@@ -26,7 +26,20 @@ const BUSY: u32 = u32::from_be_bytes(*b"busy");
 const LATE: u32 = u32::from_be_bytes(*b"late");
 /// Sends the notes that it hears an octave higher.
 const OCTAVE: u32 = u32::from_be_bytes(*b"octv");
-const MODES: [u32; 9] = [GAIN, TONE, CRASH, HANG, MONO, MUSIC, BUSY, LATE, OCTAVE];
+/// Like OCTAVE, but busy in the third block, after it has sent its notes.
+const BUSY_OCTAVE: u32 = u32::from_be_bytes(*b"boct");
+const MODES: [u32; 10] = [
+    GAIN,
+    TONE,
+    CRASH,
+    HANG,
+    MONO,
+    MUSIC,
+    BUSY,
+    LATE,
+    OCTAVE,
+    BUSY_OCTAVE,
+];
 
 pub fn id(code: [u8; 4]) -> [u8; 16] {
     let mode = u32::from_be_bytes(code);
@@ -34,7 +47,7 @@ pub fn id(code: [u8; 4]) -> [u8; 16] {
     let mut id = *b"aufxgainMssT\0\0\0\0";
     id[..4].copy_from_slice(match mode {
         TONE => b"aumu",
-        MUSIC | OCTAVE => b"aumf",
+        MUSIC | OCTAVE | BUSY_OCTAVE => b"aumf",
         _ => b"aufx",
     });
     id[4..8].copy_from_slice(&code);
@@ -263,7 +276,9 @@ unsafe extern "C" fn get(
                     .write(if gain > 1. { 96. } else { 48. } / 48000.);
             }
             kAudioUnitProperty_TailTime => out.cast::<f64>().write(0.025),
-            kAudioUnitProperty_MIDIOutputCallbackInfo if (*unit).mode == OCTAVE => {
+            kAudioUnitProperty_MIDIOutputCallbackInfo
+                if matches!((*unit).mode, OCTAVE | BUSY_OCTAVE) =>
+            {
                 let names = NSArray::from_retained_slice(&[NSString::from_str("Octave")]);
                 out.cast::<*mut NSArray<NSString>>()
                     .write(Retained::into_raw(names));
@@ -421,18 +436,42 @@ unsafe extern "C" fn render(
         {
             return -50;
         }
-        if matches!(mode, BUSY | LATE) && (*unit).sample == 512. && (*unit).refusals < 3 {
+        if let Some(output) = (*unit).output {
+            // One `MIDIPacketList` with a packet for each note: the time, the number of
+            // bytes, and the bytes, padded to 16.
+            let mut list = [0u8; 4 + 64 * 16];
+            let count = (*unit).count;
+            list[..4].copy_from_slice(&(count as u32).to_ne_bytes());
+            let packets = list[4..].as_chunks_mut::<16>().0.iter_mut();
+            let notes = &(&(*unit).notes)[..count];
+            for (packet, &(at, status, key, velocity)) in packets.zip(notes) {
+                packet[..8].copy_from_slice(&u64::from(at).to_ne_bytes());
+                packet[8..10].copy_from_slice(&3u16.to_ne_bytes());
+                let is_note = matches!(status, 0x80 | 0x90);
+                let key = key + if is_note { 12 } else { 0 };
+                packet[10..13].copy_from_slice(&[status, key, velocity].map(|v| v as u8));
+            }
+            (output.call)(output.data, stamp.as_ptr(), 0, list.as_ptr().cast());
+            // The host has no use for a second output.
+            (output.call)(output.data, stamp.as_ptr(), 1, list.as_ptr().cast());
+        }
+        let third = (512.0..768.0).contains(&(*unit).sample);
+        if matches!(mode, BUSY | BUSY_OCTAVE | LATE) && third && (*unit).refusals < 3 {
             (*unit).refusals += 1;
-            if mode == BUSY && (*unit).offline {
+            if mode != LATE && (*unit).offline {
+                // Keep the scheduled notes for the next try.
                 return kAudioUnitErr_CannotDoInCurrentContext;
             }
-            // The host goes on without this block.
+            // The host goes on without this slice.
             (*unit).sample += frames as f64;
+            (*unit).count = 0;
+            (*unit).changes = 0;
             return match mode {
-                BUSY => kAudioUnitErr_CannotDoInCurrentContext,
-                _ => kAudioUnitErr_RenderTimeout,
+                LATE => kAudioUnitErr_RenderTimeout,
+                _ => kAudioUnitErr_CannotDoInCurrentContext,
             };
         }
+        (*unit).refusals = 0;
         (*unit).sample += frames as f64;
         if let Some(cb) = (*unit).input {
             let status = cb.inputProc.unwrap()(
@@ -452,25 +491,6 @@ unsafe extern "C" fn render(
         host.beatAndTempoProc.unwrap()(host.hostUserData, ptr::null_mut(), &mut bpm);
         if bpm != 120. || moss_audio_engine::allocation_violations() != 0 {
             return -50;
-        }
-        if let Some(output) = (*unit).output {
-            // One `MIDIPacketList` with a packet for each note: the time, the number of
-            // bytes, and the bytes, padded to 16.
-            let mut list = [0u8; 4 + 64 * 16];
-            let count = (*unit).count;
-            list[..4].copy_from_slice(&(count as u32).to_ne_bytes());
-            let packets = list[4..].as_chunks_mut::<16>().0.iter_mut();
-            let notes = &(&(*unit).notes)[..count];
-            for (packet, &(at, status, key, velocity)) in packets.zip(notes) {
-                packet[..8].copy_from_slice(&u64::from(at).to_ne_bytes());
-                packet[8..10].copy_from_slice(&3u16.to_ne_bytes());
-                let is_note = matches!(status, 0x80 | 0x90);
-                let key = key + if is_note { 12 } else { 0 };
-                packet[10..13].copy_from_slice(&[status, key, velocity].map(|v| v as u8));
-            }
-            (output.call)(output.data, stamp.as_ptr(), 0, list.as_ptr().cast());
-            // The host has no use for a second output.
-            (output.call)(output.data, stamp.as_ptr(), 1, list.as_ptr().cast());
         }
         let mut gain = f32::from_bits((*unit).gain.load(Relaxed));
         for frame in 0..frames {

@@ -16,6 +16,12 @@ impl SentNotes {
         self.0.clear();
     }
 
+    /// Those from this frame on, because the plugin makes that part once more.
+    pub fn forget_from(&mut self, start: u32) {
+        let keep = self.0.partition_point(|event| event.offset < start);
+        self.0.truncate(keep);
+    }
+
     /// Returns `false` if there are too many.
     pub fn push(&mut self, event: NoteEvent) -> bool {
         if self.0.len() > MAX_EVENTS {
@@ -254,6 +260,19 @@ mod tests {
         let pushed = (0..2 * MAX_EVENTS).filter(|_| sent.push(event(9, 1, ON)));
         assert_eq!(pushed.count(), MAX_EVENTS - 4);
         assert_eq!(sent.as_slice().len(), MAX_EVENTS + 1);
+    }
+
+    #[test]
+    fn a_retry_keeps_only_the_notes_of_earlier_slices() {
+        let mut sent = SentNotes::new();
+        let first = event(7, 60, ON);
+        for note in [event(20, 61, ON), first, event(10, 60, NoteKind::Off)] {
+            sent.push(note);
+        }
+        sent.forget_from(10);
+        assert_eq!(sent.as_slice(), [first]);
+        sent.forget_from(0);
+        assert!(sent.as_slice().is_empty());
     }
 
     #[test]

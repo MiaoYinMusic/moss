@@ -414,6 +414,9 @@ impl Processor {
         self.sample += frames as i64;
         let mut flags = AudioUnitRenderActionFlags::empty();
         let status = until_free(&mut self.waits, deadline, || {
+            // It may have sent notes before it said that it is busy. It sends them again.
+            // SAFETY: only this thread uses the block, and nothing renders now.
+            unsafe { (*self.instance.block.get()).sent.forget_from(offset) };
             let mut list = Buffers {
                 count: self.channels,
                 buffers: [left.as_mut_ptr(), right.as_mut_ptr()].map(|p| AudioBuffer {
