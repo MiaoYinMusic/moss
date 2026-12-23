@@ -351,8 +351,21 @@ impl Editor {
         }
         self.edit(ChangeKind::Automatic, KEEP_EDIT, |editor| {
             let objects: BTreeSet<_> = lost.iter().map(|((object, _), _)| *object).collect();
-            for ((object, field), entry) in lost {
+            for (key @ (object, field), entry) in lost {
                 editor.put_from(object, field, entry.value, Some(entry.origin));
+                if !super::can_hide(field) {
+                    continue;
+                }
+                // The last step of mine that has given it counts. An undo or a redo can have
+                // chosen the same value again.
+                let value = editor.document.value(object, field);
+                let wrote = |w: &Write| (w.object, w.field) == key && &w.value == value;
+                let mine = |s: &&Step| editor.is_by_me(s) && s.change.writes.iter().any(wrote);
+                if let Some(step) = editor.history.steps.iter().rev().find(mine) {
+                    let change = &step.change;
+                    let first = change.repeats().get(&key).copied().unwrap_or(change.id);
+                    editor.note_repeated(object, field, first);
+                }
             }
             for object in objects {
                 let edge = |field| match editor.document.value(object, field) {

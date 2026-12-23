@@ -2,7 +2,7 @@
 //!
 //! The only way to change a project.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -62,6 +62,8 @@ struct Draft {
     stale: Vec<ObjectId>,
     /// Most edits, even large rearrangements, write each field just once.
     needs_compaction: bool,
+    /// See [`Editor::note_repeated`].
+    repeats: BTreeMap<(ObjectId, Field), ChangeId>,
     dirty: Dirty,
     /// The project before the first write, see [`Editor::keep_project`].
     original: Option<Arc<Project>>,
@@ -758,6 +760,7 @@ impl Editor {
                 before: Vec::new(),
                 stale: Vec::new(),
                 needs_compaction: false,
+                repeats: BTreeMap::new(),
                 dirty: Dirty::default(),
                 original: None,
             });
@@ -841,6 +844,14 @@ impl Editor {
         }
     }
 
+    /// Says that the computer has only repeated the value that it has just put here, and which
+    /// edit has given it first. It does not count if the value was there already.
+    pub(crate) fn note_repeated(&mut self, object: ObjectId, field: Field, first: ChangeId) {
+        if let Some(draft) = &mut self.draft {
+            draft.repeats.insert((object, field), first);
+        }
+    }
+
     /// Writes a value that `origin` wrote first.
     pub(crate) fn put_from(
         &mut self,
@@ -864,6 +875,7 @@ impl Editor {
         };
         let won = self.document.write(object, field, entry);
         debug_assert!(won, "the clock is never behind what was seen");
+        draft.repeats.remove(&(object, field));
         draft.before.push(before);
         draft.stale.push(object);
         draft.change.writes.push(Write {
@@ -995,6 +1007,7 @@ impl Editor {
         }
         let Draft {
             mut change,
+            repeats,
             before,
             dirty,
             ..
@@ -1006,6 +1019,16 @@ impl Editor {
                 && matches!(change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_)))
         {
             return Ok(());
+        }
+        let mut repeated = BTreeMap::<_, Vec<_>>::new();
+        for key in change.writes.iter().map(|w| (w.object, w.field)) {
+            if let Some(first) = repeats.get(&key) {
+                repeated.entry(*first).or_default().push(key);
+            }
+        }
+        if !repeated.is_empty() {
+            let repeated = repeated.into_iter().collect();
+            change.note(&crate::change::MixEdit::Repeats(repeated));
         }
         change.finish(self.knows_until(), &self.document);
         if self.rebuilds(&change, &before) {
