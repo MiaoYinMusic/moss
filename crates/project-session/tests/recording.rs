@@ -1203,7 +1203,9 @@ fn a_recording_keeps_to_what_was_chosen_when_it_began_on_all_its_tracks() {
 fn recorded(rig: &mut Rig) -> Vec<ClipId> {
     rig.tick();
     let changes = rig.changes.drain(..);
-    changes.flat_map(|changed| changed.recorded).collect()
+    changes
+        .flat_map(|changed| changed.recorded.regions)
+        .collect()
 }
 
 #[test]
@@ -1276,6 +1278,13 @@ fn recorded_notes_tell_which_regions_have_them() {
             let told = record(&mut rig, &bars);
             assert_eq!(told, expected, "{overlapping_midi:?}, {bars:?}");
         }
+        // Undone before anybody was told of it.
+        rig.seek(0);
+        rig.record().unwrap();
+        tap(&mut rig, 60, BEAT_TIME);
+        rig.stop();
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+        assert_eq!(recorded(&mut rig), [], "{overlapping_midi:?}");
         rig.edit(|e| e.delete_clips(&[first, second])).unwrap();
         rig.record().unwrap();
         tap(&mut rig, 60, BEAT_TIME);
@@ -2265,6 +2274,93 @@ fn a_clicked_note_sounds_with_its_own_instrument_and_gets_into_no_recording() {
     rig.stop();
     let recorded: Vec<_> = played(&rig, keys).iter().map(|note| note.2).collect();
     assert_eq!(recorded, [60]);
+}
+
+#[test]
+fn a_region_with_only_the_movement_of_a_knob_has_the_recording_too() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    for overlapping_midi in OverlappingMidi::ALL {
+        for bars_with_notes in [&[][..], &[0], &[1]] {
+            let (mut rig, keys) = pianist();
+            let preferences = Preferences {
+                count_in_bars: 0,
+                overlapping_midi,
+                ..rig.preferences().clone()
+            };
+            rig.set_preferences(preferences).unwrap();
+            rig.set_automation_mode(&[keys], AutomationMode::Touch);
+            let regions = [0, BAR].map(|start| {
+                let add = rig.edit(|e| e.add_midi_clip(keys, start, BAR, ""));
+                add.unwrap()
+            });
+            rig.record().unwrap();
+            for bar in 0..2 {
+                rig.play_for(BEAT_TIME);
+                match bars_with_notes.contains(&bar) {
+                    true => drop(tap(&mut rig, 60, BEAT_TIME)),
+                    false => drop(rig.play_for(BEAT_TIME)),
+                }
+                if bar == 0 {
+                    rig.play_for(BEAT_TIME);
+                } else {
+                    let now = rig.playhead() / BEAT as f64 * BEAT_TIME.as_nanos() as f64;
+                    let plugin = rig.plugin();
+                    plugin.gesture(now as u64, ParameterEdit::Touched(7));
+                    plugin.gesture(now as u64 + 1_000_000, ParameterEdit::Moved(7, 0.75));
+                    rig.play_for(BEAT_TIME);
+                    plugin.gesture(now as u64 + 400_000_000, ParameterEdit::Released(7));
+                }
+                rig.play_for(BEAT_TIME);
+            }
+            rig.stop();
+            // Merge puts all notes into the region where the recording began.
+            let has_notes = |index: usize| match overlapping_midi {
+                OverlappingMidi::Merge => index == 0 && !bars_with_notes.is_empty(),
+                OverlappingMidi::TakeFolder => bars_with_notes.contains(&index),
+            };
+            let expected: Vec<_> = (0..2)
+                .filter(|&index| index == 1 || has_notes(index))
+                .map(|index| regions[index])
+                .collect();
+            let case = format!("{overlapping_midi:?}, notes in {bars_with_notes:?}");
+            let has_ride = rig.project().clips_on(keys).any(|clip| {
+                let controls = rig.project().controls(clip.source);
+                let mut kinds = controls.iter().map(|c| c.kind);
+                kinds.any(|kind| matches!(kind, ControlKind::Parameter { parameter: 7, .. }))
+            });
+            assert!(has_ride, "{case}");
+            let mut told = recorded(&mut rig);
+            told.sort_unstable();
+            assert_eq!(told, expected, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_knob_held_over_several_regions_is_in_all_of_them() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    let (mut rig, keys) = pianist();
+    let preferences = Preferences {
+        count_in_bars: 0,
+        ..rig.preferences().clone()
+    };
+    rig.set_preferences(preferences).unwrap();
+    rig.set_automation_mode(&[keys], AutomationMode::Touch);
+    let regions = [0, BAR, 2 * BAR, 3 * BAR].map(|start| {
+        let add = rig.edit(|e| e.add_midi_clip(keys, start, BAR, ""));
+        add.unwrap()
+    });
+    rig.record().unwrap();
+    rig.play_for(BEAT_TIME);
+    let plugin = rig.plugin();
+    let at = |beats: u32| (beats * BEAT_TIME).as_nanos() as u64;
+    plugin.gesture(at(1), ParameterEdit::Touched(7));
+    plugin.gesture(at(1), ParameterEdit::Moved(7, 0.75));
+    rig.play_for(9 * BEAT_TIME);
+    plugin.gesture(at(10), ParameterEdit::Released(7));
+    rig.play_for(3 * BEAT_TIME);
+    rig.stop();
+    assert_eq!(recorded(&mut rig), regions[..3]);
 }
 
 #[test]

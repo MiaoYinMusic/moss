@@ -148,18 +148,17 @@ struct Talking {
 }
 
 impl NoteTake {
-    /// Also what the hands have done to plug-ins. Returns the regions with the notes, and
+    /// Also what the hands have done to plug-ins. Returns the regions with either of it, and
     /// what to tell about the plug-ins.
     fn land_with_rides(
         &self,
         editor: &mut Editor,
     ) -> Result<(Vec<ClipId>, Vec<String>), EditError> {
-        let clips = self.land(editor)?;
-        let rides = self.rides.as_ref();
-        Ok((
-            clips,
-            rides.map(|rides| rides.land(editor)).unwrap_or_default(),
-        ))
+        let mut clips = self.land(editor)?;
+        let rides = self.rides.as_ref().map(|rides| rides.land(editor));
+        let (with_rides, notices) = rides.unwrap_or_default();
+        clips.extend(with_rides);
+        Ok((clips, notices))
     }
 }
 
@@ -688,9 +687,18 @@ impl Recording {
         let last_change = |core: &Core| core.editor.unsent().last().map(|change| change.id);
         let before = self.is_undone.then(|| last_change(core));
         let had_audio = !takes.audio.is_empty();
-        let clips = self.arrive(core, takes);
+        let tracks = takes.notes.iter().map(|take| take.track);
+        let tracks = tracks.chain(takes.audio.iter().map(|take| take.facts.track));
+        let tracks: Vec<_> = tracks.collect();
+        let regions = self.arrive(core, takes);
         if !self.is_undone {
-            core.changed.recorded.extend(clips);
+            let recorded = &mut core.changed.recorded;
+            recorded.tracks.extend(tracks);
+            for region in regions {
+                if !recorded.regions.contains(&region) {
+                    recorded.regions.push(region);
+                }
+            }
         }
         // Keep the input open until the last samples arrived.
         if had_audio {

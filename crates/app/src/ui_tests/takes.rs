@@ -388,6 +388,40 @@ fn all_that_a_recording_made_is_selected_wherever_it_stops(cx: &mut TestAppConte
     }
 }
 
+/// Whoever has an instrument selected goes on playing it, although only the voice has got a
+/// region this time.
+#[gpui::test]
+fn a_recording_leaves_the_keyboard_at_its_instrument(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let voice = r.clip(DRUMS).0;
+    let start = r.project(|p| p.end()) + BAR;
+    let keys = r.document.update(r.cx, |w, cx| {
+        let sampler = moss_project_session::Instrument::Sampler;
+        let add = |e: &mut moss_project_model::Editor| {
+            let keys = e.add_track(moss_project_model::TrackKind::Instrument, "Keys", None)?;
+            let device = moss_project_model::Device::Instrument {
+                number: sampler.number(),
+                name: sampler.name().into(),
+            };
+            e.add_slot(keys, device, None, None)?;
+            Ok(keys)
+        };
+        let keys = w.edit(cx, add).unwrap();
+        w.session_mut().arm_track(voice, true);
+        keys
+    });
+    let cycle = (start, start + 4 * BAR);
+    let (mut microphone, _) = sing_round(&mut r, keys, cycle, OverlappingAudio::TakeFolder, 1.5);
+    r.press("space", false);
+    sing_until(&mut r, &mut microphone, |w| w.recording().is_empty());
+    let [clip] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_eq!(r.project(|p| p.clip(clip).unwrap().track), voice);
+    let selected = |w: &Workspace, _: &gpui::App| w.selection().track;
+    assert_eq!(r.document.read_with(r.cx, selected), Some(keys));
+}
+
 /// A folder that the recording has left as it was stays closed, and is not selected.
 #[gpui::test]
 fn a_recording_neither_selects_nor_opens_what_it_did_not_change(cx: &mut TestAppContext) {

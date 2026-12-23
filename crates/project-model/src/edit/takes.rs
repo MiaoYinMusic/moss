@@ -240,8 +240,7 @@ impl Editor {
             if places.is_empty() {
                 return editor.add_apart(track, new, name, tempo);
             }
-            editor.add_takes(&places, new)?;
-            Ok(places.iter().map(|place| place.clip.id).collect())
+            editor.add_takes(&places, new)
         })
     }
 
@@ -460,14 +459,21 @@ impl Editor {
     }
 
     /// Adds takes to regions, which grow if necessary, and lets them play the last
-    /// one of them wherever there is one.
-    fn add_takes(&mut self, places: &[Place], new: &NewTakes) -> Result<(), EditError> {
+    /// one of them wherever there is one. Returns those that have got one.
+    fn add_takes(&mut self, places: &[Place], new: &NewTakes) -> Result<Vec<ClipId>, EditError> {
         let (mut made, mut below) = (Vec::new(), 0);
+        let mut clips = Vec::new();
         for place in places {
-            self.add_takes_to(place, new, below, &mut made)?;
+            // Between the passes of a recording that began late in the cycle, there can be
+            // regions that none of them has reached.
+            let is_in = |take: &NewTake| take.start < place.until && place.from < take.end;
+            if new.takes.iter().any(is_in) {
+                self.add_takes_to(place, new, below, &mut made)?;
+                clips.push(place.clip.id);
+            }
             below = self.find_clip(place.clip.id)?.start;
         }
-        Ok(())
+        Ok(clips)
     }
 
     /// `below` is where the region before it begins, which it may lie on. `made` has the

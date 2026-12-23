@@ -748,7 +748,7 @@ fn what_is_recorded_before_a_region_keeps_its_time() {
         pedal(4 * BAR + BEAT, 0.0),
     ];
     let clips = e.record_midi(track, Some(clip), 2 * BAR, 6 * BAR, &played, &pedals);
-    let [into, before] = clips.unwrap()[..] else {
+    let [before, into] = clips.unwrap()[..] else {
         panic!("one region has the notes, and one before it");
     };
     assert_eq!(into, clip);
@@ -783,6 +783,14 @@ fn what_is_recorded_before_a_region_keeps_its_time() {
     assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Record");
     assert_eq!(e.project().clips().len(), 1);
     check(&e);
+
+    // The region has nothing of what was all played before it.
+    let clips = e.record_midi(track, Some(clip), 2 * BAR, 4 * BAR, &played[..1], &[]);
+    let [before] = clips.unwrap()[..] else {
+        panic!("only the new region has it");
+    };
+    assert_ne!(before, clip);
+    e.undo(UndoScope::Edits).unwrap();
 
     // A region whose beginning was cut off gets it back.
     let notes = [note(0, BEAT, 60)];

@@ -129,9 +129,8 @@ pub struct Changed {
     pub tracks: bool,
     /// The growing region has grown, has begun or is gone.
     pub recording: bool,
-    /// The regions with the recording that has just got into the project, new ones and those
-    /// that were there. None if it was thrown away or undone meanwhile.
-    pub recorded: Vec<ClipId>,
+    /// What has just got into the project from a recording that was stopped.
+    pub recorded: FinishedRecording,
     /// The set of keys held on local keyboards.
     pub held_keys: bool,
     /// Their peaks or their state.
@@ -152,6 +151,16 @@ pub struct Changed {
     pub keys: Vec<KeyPress>,
     /// Cmd-Q in a plugin window.
     pub wants_to_quit: bool,
+}
+
+/// A recording that has just got into the project, unless it was thrown away or undone
+/// meanwhile, or comes from an earlier session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FinishedRecording {
+    /// All that took part, also those on which nobody has played.
+    pub tracks: Vec<TrackId>,
+    /// Those that have it now, new ones and those that were there.
+    pub regions: Vec<ClipId>,
 }
 
 impl Changed {

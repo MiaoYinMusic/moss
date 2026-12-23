@@ -11,7 +11,9 @@ use moss_project_model::{
     Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, PersonId, PointId, Project, Slot,
     SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
-use moss_project_session::{Changed, RecordingPreview, RegionSound, Session, SessionError};
+use moss_project_session::{
+    Changed, FinishedRecording, RecordingPreview, RegionSound, Session, SessionError,
+};
 
 use crate::macos::{self, MicrophoneAccess};
 use crate::presenters::people::call_problem;
@@ -239,9 +241,7 @@ impl Workspace {
         } else if !changed.files.is_empty() || !changed.slots.is_empty() {
             self.sounds.get_mut().clear();
         }
-        if !changed.recorded.is_empty() {
-            self.select_recorded(changed.recorded.clone(), cx);
-        }
+        self.select_recorded(&changed.recorded, cx);
         if changed.tracks {
             // The mixer selects tracks too.
             self.selection.track = self.session().selected_track();
@@ -264,21 +264,24 @@ impl Workspace {
 
     /// As in Logic, a take is selected when it is done, so that it can be quantized
     /// or opened at once.
-    fn select_recorded(&mut self, regions: Vec<ClipId>, cx: &mut Context<Self>) {
+    fn select_recorded(&mut self, recorded: &FinishedRecording, cx: &mut Context<Self>) {
         let project = self.project();
-        let clips = regions.iter().filter_map(|id| project.clip(*id));
+        let clips = (recorded.regions.iter()).filter_map(|id| project.clip(*id));
         let clips: Vec<_> = clips.collect();
         let Some(first) = clips.first() else {
             return;
         };
         let with_takes = clips.iter().filter(|clip| clip.chosen.is_some());
         let with_takes = with_takes.map(|clip| clip.id).collect();
-        let selected = self.selection.track;
-        let selected = selected.filter(|id| clips.iter().any(|clip| clip.track == *id));
-        let track = selected.unwrap_or(first.track);
-        let track = self.session().visible_parent(track, false);
+        // Whoever has an instrument selected goes on playing it, also if only the voice was
+        // recorded this time.
+        let shown = |id| self.session().visible_parent(id, false);
+        let mut tracks = recorded.tracks.iter().copied().map(shown);
+        let selected = self.selection.track.map(shown);
+        let selected = selected.filter(|id| tracks.any(|track| track == *id));
+        let track = selected.unwrap_or_else(|| shown(first.track));
         cx.emit(Recorded(with_takes));
-        self.select(Some(track), regions, cx);
+        self.select(Some(track), recorded.regions.clone(), cx);
     }
 
     pub fn project(&self) -> &Project {
