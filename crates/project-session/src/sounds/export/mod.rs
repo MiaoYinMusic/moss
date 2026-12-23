@@ -33,6 +33,7 @@ pub struct BounceResult {
     pub track_remarks: Vec<(TrackId, String)>,
 }
 
+/// To a true peak of 0 dBTP. Overload protection only turns down what is above it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Normalize {
     #[default]

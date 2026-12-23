@@ -247,7 +247,7 @@ When `set_signature` changes meter mid-bar, the reply includes `shortened_bar` (
 - `loudness_lufs` gives integrated loudness using the same meter as region measurements. It’s `null` for less than 400 ms of audio or a level below the gate.
 - `tracks` measures several tracks in list order. Set `each` to a length such as `"1 bar"` or `"1 beat"`, or to `"section"`. Moss measures only the part within range. For `"hit"`, select one audio region or audio track. Each measurement runs from one transient to the next, up to 250 ms. With `tracks` or `each` you get `columns` and `rows`. Each row gives `track`, `from`, `to`, `peak_dbfs`, `rms_dbfs`, `loudness_lufs` and `bands_dbfs` in that order.
 - Each row lists six bands from low to high according to `band_edges_hz`. Transients add `seconds` from the song start and `strength`. Loudness filtering continues across intervals on the same track. The limit is 500 rows per request. Split longer measurements by track or time.
-- Give `normalize_regions` either `peak_dbfs` or `loudness_lufs`. Set `group` to `all`, `per_track` or `individually`. Normalization replaces existing region gain. The default `all` applies the same gain to every region. The reply gives final `gain_db` by region ID and lists limited and skipped regions separately. Skipped regions keep their original gain.
+- Give `normalize_regions` either `true_peak_dbtp` or `loudness_lufs`. Set `group` to `all`, `per_track` or `individually`. Normalization replaces existing region gain. The default `all` applies the same gain to every region. The reply gives final `gain_db` by region ID and lists limited and skipped regions separately. Skipped regions keep their original gain.
 
 ### Import
 
