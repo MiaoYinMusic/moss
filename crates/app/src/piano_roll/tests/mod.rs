@@ -763,7 +763,7 @@ fn chords_keep_separate_velocity_stems_and_the_shortest_note_limits_a_trim(
 }
 
 #[gpui::test]
-fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAppContext) {
+fn fits_the_full_midi_range_and_keeps_groups_behind_the_start(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let mut c = content();
     c.id = 43;
@@ -778,10 +778,31 @@ fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAp
     assert!(lanes.contains(&r.at(3000 * T, 127)));
     r.cx.simulate_click(r.at(2100 * T, 62), NONE);
     r.key("cmd-a");
-    for key in ["alt-up", "alt-shift-down", "alt-left"] {
-        r.key(key);
-    }
+    r.key("alt-left");
     assert!(r.edits().is_empty());
+}
+
+#[gpui::test]
+fn transposing_asks_for_the_whole_step_also_without_room(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    // C8, which has no octave above it. The editor refuses it and says why.
+    Arc::make_mut(&mut c.notes)[0].key = 120;
+    r.set(Some(c));
+    r.cx.simulate_click(r.at(2100 * T, 62), NONE);
+    r.key("cmd-a");
+    r.key("alt-shift-up");
+    r.key("alt-shift-down");
+    // As from the menus.
+    r.cx.dispatch_action(crate::commands::TransposeOctaveUp);
+    r.cx.dispatch_action(crate::commands::TransposeOctaveDown);
+    r.key("alt-up");
+    r.key("alt-down");
+    let asked = [12, -12, 12, -12, 1, -1].map(|semitones| RollEvent::Transpose {
+        ids: vec![1, 2, 3],
+        semitones,
+    });
+    assert_eq!(r.edits(), asked);
 }
 
 #[gpui::test]

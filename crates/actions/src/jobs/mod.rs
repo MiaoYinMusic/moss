@@ -27,7 +27,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action::<Normalize>(
         "normalize_regions",
         "Regions",
-        r#"{"regions":"r3","peak_dbfs":-3}"#,
+        r#"{"regions":"r3","true_peak_dbtp":-3}"#,
     ),
     action::<Audio>(
         "import_audio",
@@ -257,23 +257,25 @@ enum Group {
     PerTrack,
     Individually,
 }
-/// Replace region gains by peak in dBFS or integrated loudness in LUFS.
+/// Replace region gains by true peak in dBTP or integrated loudness in LUFS.
 /// Choose one target. The default group "all" gives every region the same gain,
 /// replacing the previous balance. Send alone and poll job.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Normalize {
     regions: Regions,
-    peak_dbfs: Option<f64>,
+    true_peak_dbtp: Option<f64>,
     loudness_lufs: Option<f64>,
     group: Option<Group>,
 }
 impl Act for Normalize {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
-        let (method, level) = match (self.peak_dbfs, self.loudness_lufs) {
+        let (method, level) = match (self.true_peak_dbtp, self.loudness_lufs) {
             (Some(v), None) => (GainMethod::Peak, v),
             (None, Some(v)) => (GainMethod::Loudness, v),
-            _ => return Err(Problem::new("Give either peak_dbfs or loudness_lufs.")),
+            _ => {
+                return Err(Problem::new("Give either true_peak_dbtp or loudness_lufs."));
+            }
         };
         let process = match self.group.unwrap_or(Group::All) {
             Group::All => GainProcess::AllEqually,

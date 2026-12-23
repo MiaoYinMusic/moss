@@ -24,6 +24,7 @@ struct Fake {
     here: HashSet<FileHash>,
     places: HashMap<SlotId, usize>,
     in_hand: HashSet<SlotId>,
+    note_effects: HashSet<TrackId>,
     asked: Cell<usize>,
 }
 
@@ -71,6 +72,10 @@ impl Material for Fake {
 
     fn is_in_hand(&self, slot: SlotId) -> bool {
         self.in_hand.contains(&slot)
+    }
+
+    fn has_note_effect(&self, track: TrackId) -> bool {
+        self.note_effects.contains(&track)
     }
 }
 
@@ -1075,4 +1080,62 @@ fn a_tempo_change_after_the_music_keeps_the_live_instrument() {
     assert_eq!(clips, [late.start]);
     let notes: Vec<_> = played.tracks[0].notes.iter().map(|n| n.start).collect();
     assert_eq!(notes, [2 * BAR]);
+
+    // An effect behind it that hears notes would not get those of a file.
+    material.note_effects.insert(track);
+    let played = plan(&mut Planner::for_bounce(), &e, &material);
+    assert!(played.tracks[0].clips.is_empty());
+    assert_eq!(played.tracks[0].notes.len(), 2);
+}
+
+#[test]
+fn a_print_has_the_notes_if_its_owner_hears_them_with_the_effect() {
+    // With and without a detector, the clock of the print is another one.
+    for has_side_chain in [false, true] {
+        let mut e = editor();
+        let (track, clip) = notes(&mut e);
+        let instrument = e.project().instrument(track).unwrap().id;
+        // A knob that moves, or the detector, keeps the effect out of the first file.
+        let eq = crate::effects::device_of(moss_effects::Effect::Eq);
+        let eq = e.add_slot(track, eq, None, None).unwrap();
+        let effect = Device::Plugin(support::effect());
+        let effect = e.add_slot(track, effect, None, None).unwrap();
+        if has_side_chain {
+            let voice = e.add_track(TrackKind::Audio, "", None).unwrap();
+            e.set_side_chain(&[effect], Some(voice)).unwrap();
+        } else {
+            e.add_points(Automated::Knob(eq, 201), &[(0, 0.5)]).unwrap();
+        }
+        let file = publish(&mut e, track, &clip);
+        let material = Fake::default().with_file(file, 100 + 3 * FRAMES_PER_BAR);
+        let print = |e: &Editor| {
+            let jobs = (e.project()).print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+            let [job] = &jobs[..] else {
+                panic!("one print, not {}", jobs.len())
+            };
+            let print = PrintPlan::new(e.project(), &material, job).unwrap();
+            let strips = print.plan.tracks.iter();
+            let mut strips = strips.filter(|strip| strip.key == key_of(track));
+            strips.next().unwrap().clone()
+        };
+        let mine = print(&e);
+        assert_eq!(mine.clips.len(), 1);
+        // The region starts in the second bar, and its note one bar later.
+        let bar = if has_side_chain { 2 * BAR } else { BAR };
+        let starts: Vec<_> = mine.notes.iter().map(|note| note.start).collect();
+        assert!(mine.is_instrument);
+        assert_eq!(starts, [bar]);
+
+        let ben = Person {
+            id: PersonId::from_raw(2),
+            name: "Ben".into(),
+            colour: None,
+        };
+        e.introduce(&ben).unwrap();
+        e.hand_over_slot(instrument, ben.id).unwrap();
+        // Now I hear a file of it myself.
+        let theirs = print(&e);
+        assert_eq!(theirs.clips.len(), 1);
+        assert!(!theirs.is_instrument && theirs.notes.is_empty());
+    }
 }

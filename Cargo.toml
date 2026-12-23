@@ -68,6 +68,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "1.0.12"
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 
+# Asks GitHub for updates. It is in the dependency tree through iroh already.
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls-no-provider", "socks"] }
+
 # Direct connections to a sharing server through home routers. Only `moss-sharing-network`
 # uses these three. The relay runs inside the server, see crates/sharing-network.
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "fast-apple-datapath"] }

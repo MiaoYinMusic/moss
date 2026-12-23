@@ -33,6 +33,7 @@ pub(super) mod live_input;
 pub(super) mod metronome;
 pub(super) mod midi_performance;
 pub(super) mod mixer;
+pub(super) mod note_path;
 pub(super) mod routing;
 pub(super) mod track;
 
@@ -499,6 +500,9 @@ impl Renderer {
                 Message::Preview(new) => self.replace_preview(new),
                 Message::Play => {
                     if self.state == State::Stopped {
+                        for track in &mut self.tracks {
+                            track.begin_to_play();
+                        }
                         self.state = State::Playing;
                         self.run.pass = 0;
                         self.start_run();

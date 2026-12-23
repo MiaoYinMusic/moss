@@ -1,4 +1,4 @@
-//! A mono gain with a detector and a two-output instrument.
+//! A mono gain with a detector, a two-output instrument and a note effect without sound.
 use super::abi::*;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
@@ -19,6 +19,7 @@ static FX: Static<[*const c_char; 3]> = Static([
 ]);
 static SYNTH: Static<[*const c_char; 3]> =
     Static([c"instrument".as_ptr(), c"synthesizer".as_ptr(), ptr::null()]);
+static NOTE_FX: Static<[*const c_char; 2]> = Static([c"note-effect".as_ptr(), ptr::null()]);
 const fn descriptor(id: &CStr, name: &CStr, features: *const *const c_char) -> PluginDescriptor {
     PluginDescriptor {
         version: VERSION,
@@ -33,12 +34,13 @@ const fn descriptor(id: &CStr, name: &CStr, features: *const *const c_char) -> P
         features,
     }
 }
-static DESCRIPTORS: Static<[PluginDescriptor; 2]> = Static([
+static DESCRIPTORS: Static<[PluginDescriptor; 3]> = Static([
     descriptor(c"org.moss.gain", c"Gain", FX.0.as_ptr()),
     descriptor(c"org.moss.synth", c"Synth", SYNTH.0.as_ptr()),
+    descriptor(c"org.moss.octave", c"Octave", NOTE_FX.0.as_ptr()),
 ]);
 extern "C" fn count(_: *const PluginFactory) -> u32 {
-    2
+    3
 }
 extern "C" fn get(_: *const PluginFactory, i: u32) -> *const PluginDescriptor {
     DESCRIPTORS
@@ -60,6 +62,8 @@ pub const NEVER_CONTENT: u32 = 2;
 pub const METER: u32 = 4;
 /// Saves nothing and refuses to read that.
 pub const NO_SETTINGS: u32 = 8;
+/// The note effect has an input for sound, as one that finds the notes in it.
+pub const LISTENS: u32 = 16;
 
 #[derive(Default)]
 pub struct Trace {
@@ -83,11 +87,15 @@ pub struct Trace {
     pub shown: AtomicU32,
     pub closed: AtomicU32,
     pub silent: AtomicU64,
+    /// The first sample that the note effect has heard.
+    pub sample: AtomicU32,
 }
 
 struct Data {
     host: *const Host,
     instrument: bool,
+    /// Sends the notes that it hears an octave higher, and everything else as it is.
+    octave: bool,
     trace: Arc<Trace>,
     values: [AtomicU64; 3],
     /// Fault 6: what the main thread has heard of them so far, as in Six Sines.
@@ -157,6 +165,7 @@ extern "C" fn create(
     let data = Box::new(Data {
         host,
         instrument: ptr::eq(d, &DESCRIPTORS.0[1]),
+        octave: ptr::eq(d, &DESCRIPTORS.0[2]),
         trace,
         values: [1f64, 0., 0.].map(|v| AtomicU64::new(v.to_bits())),
         known: [1f64, 0., 0.].map(|v| AtomicU64::new(v.to_bits())),
@@ -271,6 +280,9 @@ extern "C" fn ports(p: *const Plugin, input: bool) -> u32 {
     if d.trace.bad.load(Relaxed) == 1 {
         return u32::MAX;
     }
+    if d.octave {
+        return u32::from(input && d.has(LISTENS));
+    }
     match (input, d.instrument) {
         (true, true) => 0,
         (true, false) => 3,
@@ -295,7 +307,8 @@ extern "C" fn port(_: *const Plugin, i: u32, input: bool, out: *mut AudioPortInf
     true
 }
 extern "C" fn notes(p: *const Plugin, input: bool) -> u32 {
-    u32::from(input && data(p).trace.dialect.load(Relaxed) != 0)
+    let d = data(p);
+    u32::from((input || d.octave) && d.trace.dialect.load(Relaxed) != 0)
 }
 extern "C" fn note(p: *const Plugin, _: u32, _: bool, out: *mut NotePortInfo) -> bool {
     // SAFETY: host supplies one writable descriptor.
@@ -497,6 +510,22 @@ fn apply(p: *const Plugin, i: usize, event: *const EventHeader, out: *const Outp
     }
 }
 
+fn transpose(event: *const EventHeader, out: *const OutputEvents) {
+    // SAFETY: the host builds the typed events and keeps the lists alive.
+    unsafe {
+        let push = (*out).try_push.unwrap();
+        match (*event).kind {
+            EVENT_NOTE_ON | EVENT_NOTE_OFF => {
+                let mut e = *event.cast::<NoteEvent>();
+                e.key += 12;
+                push(out, ptr::from_ref(&e).cast());
+            }
+            EVENT_MIDI | EVENT_NOTE_EXPRESSION => _ = push(out, event),
+            _ => {}
+        }
+    }
+}
+
 fn emit(d: &Data, out: *const OutputEvents) {
     if d.trace.gestures.swap(0, Relaxed) == 0 {
         return;
@@ -599,6 +628,22 @@ extern "C" fn process(p: *const Plugin, block: *const Process) -> i32 {
         let input = b.in_events;
         let count = (*input).size.unwrap()(input);
         t.event_count.store(count as usize, Relaxed);
+        if d.octave {
+            if d.has(LISTENS) {
+                let sample = match b.input_count {
+                    1 => *(*(*b.inputs).data32),
+                    _ => f32::NAN,
+                };
+                t.sample.store(sample.to_bits(), Relaxed);
+            }
+            // The last ones first.
+            for i in (0..count).rev() {
+                let event = (*input).get.unwrap()(input, i);
+                apply(p, i as usize, event, b.out_events);
+                transpose(event, b.out_events);
+            }
+            return PROCESS_CONTINUE;
+        }
         let mut i = 0;
         for frame in 0..b.frames as usize {
             while i < count {

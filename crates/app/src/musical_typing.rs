@@ -1,13 +1,16 @@
 //! The play surface lives inside the project window. Call key on both edges
 //! before handling plain key commands when the project itself has focus.
 
+use crate::piano_roll::key_name;
 use crate::widgets::Floating;
 use crate::{widgets, widgets::theme};
 use gpui::{
-    Context, EventEmitter, FocusHandle, KeyDownEvent, KeyEvent, KeyUpEvent, MouseButton, Window,
-    div, prelude::*, px, relative,
+    App, ClickEvent, Context, EventEmitter, FocusHandle, KeyDownEvent, KeyEvent, KeyUpEvent,
+    MouseButton, Window, div, prelude::*, px, relative,
 };
+use moss_project_session::{KEYBOARD_TRANSPOSE, transposed};
 use std::any::Any;
+use std::rc::Rc;
 
 // Chromatic order, including the five black keys in each full octave.
 const NOTES: &str = "awsedftgyhujkolp;'";
@@ -22,18 +25,82 @@ const BLACK: [(char, usize); 7] = [
     ('p', 9),
 ];
 
+/// Such as "+2  C→D": what one plays, and what sounds.
+pub fn transpose_text(semitones: i8) -> String {
+    if semitones == 0 {
+        return "0".into();
+    }
+    let sign = if semitones > 0 { '+' } else { '−' };
+    let sounds = key_name(60_u8.saturating_add_signed(semitones));
+    let name = sounds.trim_end_matches(|c: char| c == '-' || c.is_ascii_digit());
+    format!("{sign}{}  C→{name}", semitones.unsigned_abs())
+}
+
+/// The keyboard transpose with a button on each side. `change` gets the new value.
+pub fn transpose_control(
+    semitones: i8,
+    change: impl Fn(&i8, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
+    let change = Rc::new(change);
+    let step = |id: &'static str, label: &'static str, by: i8| {
+        let change = change.clone();
+        let next = (semitones + by).clamp(*KEYBOARD_TRANSPOSE.start(), *KEYBOARD_TRANSPOSE.end());
+        widgets::button(id, label).on_click(move |_, window, cx| change(&next, window, cx))
+    };
+    let (down, up) = (
+        step("transpose-down", "−", -1),
+        step("transpose-up", "+", 1),
+    );
+    let value = div()
+        .id("transpose-value")
+        .debug_selector(|| "transpose-value".into())
+        .relative()
+        .min_w(px(68.))
+        .text_center()
+        .whitespace_nowrap()
+        .when(semitones != 0, |value| value.text_color(theme::cycle()))
+        .child(transpose_text(semitones))
+        .tooltip(widgets::tip(
+            "Keyboard Transpose, for MIDI keyboards and Musical Typing. Double-click to reset",
+        ))
+        .on_click(move |event: &ClickEvent, window, cx| {
+            if event.click_count() == 2 {
+                change(&0, window, cx);
+            }
+        });
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(down)
+        .child(widgets::findable(
+            value,
+            "transpose-value",
+            transpose_text(semitones),
+        ))
+        .child(up)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TypingEvent {
-    NoteOn { key: u8, velocity: u8 },
-    NoteOff { key: u8 },
+    NoteOn {
+        key: u8,
+        velocity: u8,
+    },
+    NoteOff {
+        key: u8,
+    },
     Sustain(bool),
     Bend(f32),
+    /// Somebody wants this keyboard transpose.
+    Transpose(i8),
 }
 
 struct Press {
     button: char,
     mouse: bool,
-    // Changing octaves while holding a chord must not retune its releases.
+    // What sounds. Changing octaves or the transpose while holding a chord must not
+    // retune its releases.
     note: Option<u8>,
 }
 
@@ -42,6 +109,7 @@ pub struct MusicalTyping {
     previous: Option<FocusHandle>,
     visible: bool,
     base: u8,
+    transpose: i8,
     velocity: u8,
     held: Vec<Press>,
 }
@@ -66,6 +134,7 @@ impl MusicalTyping {
             previous: None,
             visible: false,
             base: 60,
+            transpose: 0,
             velocity: 100,
             held: Vec::new(),
         };
@@ -75,6 +144,14 @@ impl MusicalTyping {
 
     pub fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    /// For keys that go down from now on.
+    pub fn set_transpose(&mut self, semitones: i8, cx: &mut Context<Self>) {
+        if self.transpose != semitones {
+            self.transpose = semitones;
+            cx.notify();
+        }
     }
 
     /// Use this before taking the panel out of the window.
@@ -155,7 +232,9 @@ impl MusicalTyping {
 
     fn press(&mut self, button: char, mouse: bool, cx: &mut Context<Self>) {
         let before = self.bend();
-        let note = NOTES.find(button).map(|offset| self.base + offset as u8);
+        let note = NOTES
+            .find(button)
+            .and_then(|offset| transposed(self.base + offset as u8, self.transpose));
         match button {
             'z' => self.base = self.base.saturating_sub(12),
             'x' => self.base = (self.base + 12).min(108),
@@ -261,6 +340,33 @@ impl MusicalTyping {
             })
     }
 
+    fn title(&self, cx: &Context<Self>) -> gpui::Div {
+        let close = widgets::close("close-typing")
+            .on_click(cx.listener(|this, _, window, cx| this.set_visible(false, window, cx)));
+        let transpose = transpose_control(
+            self.transpose,
+            cx.listener(|_, semitones: &i8, _, cx| cx.emit(TypingEvent::Transpose(*semitones))),
+        );
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(24.))
+            .child(div().flex_1().flex().child(close))
+            .child("Musical Typing")
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_end()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .child("Transpose")
+                    .child(transpose),
+            )
+    }
+
     fn controls(&self, cx: &Context<Self>) -> gpui::Div {
         let pair = |left: char, right: char, label: String| {
             div()
@@ -346,18 +452,7 @@ impl Render for MusicalTyping {
             .floating()
             .text_color(theme::text())
             .text_size(px(13.0))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(px(22.))
-                    .child("Musical Typing")
-                    .child(widgets::close("close-typing").absolute().left_0().on_click(
-                        cx.listener(|this, _, window, cx| this.set_visible(false, window, cx)),
-                    )),
-            )
+            .child(self.title(cx))
             .child(self.controls(cx))
             .child(keys)
             .when(self.held.iter().any(|p| p.mouse), |panel| {
@@ -505,6 +600,95 @@ mod tests {
             assert_eq!(events.try_recv().ok(), Some(expected));
         }
         assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn the_transpose_is_for_the_next_keys_and_drops_what_midi_lacks(cx: &mut TestAppContext) {
+        let (panel, cx) = cx.add_window_view(MusicalTyping::new);
+        let mut events = cx.events(&panel);
+        let set = |cx: &mut VisualTestContext, semitones| {
+            panel.update(cx, |panel, cx| panel.set_transpose(semitones, cx));
+        };
+        let (on, off) = (|key| NoteOn { key, velocity: 100 }, |key| NoteOff { key });
+        set(cx, 2);
+        down(cx, "a", false);
+        set(cx, 0);
+        // D sounds already. It ends with the last finger.
+        down(cx, "s", false);
+        up(cx, "a");
+        down(cx, "a", false);
+        up(cx, "s");
+        up(cx, "a");
+        for expected in [on(62), on(60), off(62), off(60)] {
+            assert_eq!(events.try_recv().ok(), Some(expected));
+        }
+        // There are no notes above G8.
+        for _ in 0..3 {
+            down(cx, "x", false);
+            up(cx, "x");
+        }
+        set(cx, 24);
+        for key in ["g", "y"] {
+            down(cx, key, false);
+        }
+        set(cx, 0);
+        for key in ["y", "g"] {
+            up(cx, key);
+        }
+        for expected in [on(127), off(127)] {
+            assert_eq!(events.try_recv().ok(), Some(expected));
+        }
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn the_transpose_in_the_panel_goes_up_down_and_back_to_zero(cx: &mut TestAppContext) {
+        let (panel, cx) = cx.add_window_view(MusicalTyping::new);
+        let mut events = cx.events(&panel);
+        cx.simulate_resize(size(px(660.), px(310.)));
+        let press = |cx: &mut VisualTestContext, id: &'static str, clicks| {
+            let at = cx.debug_bounds(id).unwrap().center();
+            for click_count in 1..=clicks {
+                cx.simulate_event(gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    click_count,
+                    ..Default::default()
+                });
+                cx.simulate_event(gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    click_count,
+                    ..Default::default()
+                });
+            }
+        };
+        panel.update(cx, |panel, cx| panel.set_transpose(23, cx));
+        cx.run_until_parked();
+        press(cx, "transpose-up", 1);
+        press(cx, "transpose-down", 1);
+        press(cx, "transpose-value", 1);
+        press(cx, "transpose-value", 2);
+        panel.update(cx, |panel, cx| panel.set_transpose(24, cx));
+        cx.run_until_parked();
+        press(cx, "transpose-up", 1);
+        for expected in [24, 22, 0, 24] {
+            assert_eq!(events.try_recv().ok(), Some(Transpose(expected)));
+        }
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_transpose_is_shown_with_what_c_becomes() {
+        for (semitones, text) in [
+            (0, "0"),
+            (2, "+2  C→D"),
+            (-2, "−2  C→A♯"),
+            (12, "+12  C→C"),
+            (-24, "−24  C→C"),
+        ] {
+            assert_eq!(transpose_text(semitones), text);
+        }
     }
 
     #[gpui::test]

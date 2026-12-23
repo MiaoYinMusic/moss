@@ -184,11 +184,17 @@ impl Agents {
             if self.server.is_some() || self.problem.is_some() {
                 self.stop(s);
             }
+            // A plug-in that changed since the person allowed it asks without agents too.
+            let status = Status {
+                plugin: self.plugins.changed(s, cx),
+                declined_plugins: self.plugins.has_declines(cx),
+                ..Default::default()
+            };
             if cx
                 .try_global::<Status>()
-                .is_some_and(|v| v != &Status::default())
+                .map_or(status != Status::default(), |v| v != &status)
             {
-                cx.set_global(Status::default());
+                cx.set_global(status);
             }
             return;
         };
@@ -282,7 +288,7 @@ impl Agents {
             }
         }
         status.plugin = self.plugins.tick(s, cx);
-        status.declined_plugins = self.plugins.has_declines();
+        status.declined_plugins = self.plugins.has_declines(cx);
         status.connected.sort();
         if cx.try_global::<Status>() != Some(&status) {
             cx.set_global(status);
@@ -554,20 +560,30 @@ impl Status {
                         .child(allow),
                 )
         } else if let Some(question) = &self.plugin {
-            let job = question.job;
-            let title = format!(
-                "{} wants to add {}",
-                question.agent,
-                question.path.file_name()?.to_string_lossy()
-            );
+            let file = question.path.file_name()?.to_string_lossy();
+            let (title, ask) = if question.changed {
+                (
+                    format!("{file} has changed since you allowed it"),
+                    format!(
+                        "{} added it. Its files are no longer those that you allowed. Allow Moss to load them?",
+                        question.agent
+                    ),
+                )
+            } else {
+                (
+                    format!("{} wants to add {file}", question.agent),
+                    "Allow this agent to add builds from this path?".into(),
+                )
+            };
             let choice = |id: &'static str, label: &'static str, yes| {
+                let question = question.clone();
                 widgets::button(id, label).on_click(move |event, _, cx| {
                     cx.stop_propagation();
                     if matches!(event, gpui::ClickEvent::Mouse(_))
                         && let Some(w) = crate::application::project(cx).cloned()
                     {
                         w.update(cx, |w, cx| {
-                            w.agents.plugins.access(job, yes, cx);
+                            w.agents.plugins.answer(&question, yes, cx);
                             cx.notify()
                         });
                     }
@@ -579,7 +595,7 @@ impl Status {
                 .child(widgets::text("plugin-question", title).font_weight(FontWeight::SEMIBOLD))
                 .child(div().child(question.path.display().to_string()))
                 .child("A plug-in is a program that can read and change everything you can.")
-                .child("Allow this agent to add builds from this path?")
+                .child(ask)
                 .child(
                     div()
                         .flex()

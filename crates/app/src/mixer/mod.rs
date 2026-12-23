@@ -13,7 +13,7 @@ use crate::mixer::channel_strip::{
 use crate::mixer::plugin_menu::PluginCatalog;
 use crate::project_window::workspace::Workspace;
 use crate::widgets::theme;
-use crate::widgets::{self, Floating};
+use crate::widgets::{self, Floating, MenuLine, Menus};
 use gpui::{DismissEvent, Div, FocusHandle, KeyDownEvent, Modifiers, px, rgb};
 use moss_project_model::{Field, ObjectId, TrackId};
 
@@ -228,6 +228,7 @@ pub(crate) struct GroupPanel {
     back: Option<FocusHandle>,
     selected: Option<ObjectId>,
     editing: Option<widgets::Editor>,
+    menu_keys: widgets::MenuKeys,
 }
 
 impl EventEmitter<DismissEvent> for GroupPanel {}
@@ -250,6 +251,7 @@ impl GroupPanel {
             back,
             selected: None,
             editing: None,
+            menu_keys: widgets::MenuKeys::default(),
         }
     }
 
@@ -307,71 +309,23 @@ impl GroupPanel {
     }
 
     fn menu(&self, cx: &Context<Self>) -> Div {
-        let doc = self.document.read(cx);
-        let project = doc.project();
-        let track = self.track;
-        let first = project
-            .groups_of(track)
-            .next()
-            .or_else(|| project.groups().next())
-            .map(|g| g.id);
-        let rows = project.groups().map(|g| {
-            let id = g.id;
-            let on = project.group_members(id).any(|t| t == track);
-            widgets::menu_row(format!("choose-group-{}", id.raw()), g.name.clone(), on)
-                .child(
-                    div()
-                        .ml_auto()
-                        .size(px(8.))
-                        .rounded_full()
-                        .bg(rgb(g.colour)),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.document.update(cx, |w, cx| {
-                        let tracks = w.session().selected_strips(track);
-                        w.edit(cx, |e| e.set_group_membership(id, &tracks, !on));
-                    });
-                    this.dismiss(window, cx);
-                }))
-        });
+        let mut rows = self.menu_rows(cx);
+        let end = rows.split_off(rows.len().saturating_sub(2));
         div()
             .w(px(220.))
             .p_1()
             .flex()
             .flex_col()
             .child(
-                widgets::menu_row("new-group", "New Group", false)
-                    .on_click(cx.listener(|this, _, w, cx| this.create(w, cx))),
-            )
-            .child(
                 div()
                     .id("group-choices")
-                    .max_h(px(240.))
+                    .max_h(px(264.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.menu_keys.scroll)
                     .children(rows),
             )
             .child(div().my_1().h(px(1.)).bg(theme::divider()))
-            .child(
-                widgets::menu_row("group-settings", "Group Settings…", false)
-                    .when(first.is_none(), |d| d.opacity(0.45))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(id) = first {
-                            this.settings(id, cx);
-                        }
-                    })),
-            )
-            .child(
-                widgets::menu_row(
-                    "groups-active",
-                    "Groups Active",
-                    doc.session().groups_active(),
-                )
-                .child(div().ml_auto().text_color(theme::text_dim()).child("⇧G"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    toggle_groups(&this.document, cx);
-                    this.dismiss(window, cx);
-                })),
-            )
+            .children(end)
     }
 
     fn group_list(&self, id: ObjectId, colour: u32, cx: &Context<Self>) -> Div {
@@ -564,6 +518,66 @@ fn heading(label: &'static str) -> Div {
     div().text_color(theme::text_dim()).mb_2().child(label)
 }
 
+/// New Group, all groups, and two lines about them.
+impl Menus for GroupPanel {
+    fn menu_lines(&self, cx: &App) -> Vec<MenuLine<Self>> {
+        let doc = self.document.read(cx);
+        let project = doc.project();
+        // Somebody else may have deleted the group whose settings were open.
+        if self.selected.is_some_and(|id| project.group(id).is_some()) {
+            return Vec::new();
+        }
+        let track = self.track;
+        let new = MenuLine::new("new-group", "New Group", false, Self::create);
+        let groups = project.groups().map(|g| {
+            let id = g.id;
+            let on = project.group_members(id).any(|t| t == track);
+            let choose = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.document.update(cx, |w, cx| {
+                    let tracks = w.session().selected_strips(track);
+                    w.edit(cx, |e| e.set_group_membership(id, &tracks, !on));
+                });
+                this.dismiss(window, cx);
+            };
+            let name = format!("choose-group-{}", id.raw());
+            let mut line = MenuLine::new(name, g.name.clone(), on, choose);
+            line.end = Some(div().size(px(8.)).rounded_full().bg(rgb(g.colour)));
+            line
+        });
+        let first = project
+            .groups_of(track)
+            .next()
+            .or_else(|| project.groups().next())
+            .map(|g| g.id);
+        let open = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(id) = first {
+                this.settings(id, cx);
+            }
+        };
+        let mut settings = MenuLine::new("group-settings", "Group Settings…", false, open);
+        settings.enabled = first.is_some();
+        let is_on = doc.session().groups_active();
+        let switch = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            toggle_groups(&this.document, cx);
+            this.dismiss(window, cx);
+        };
+        let mut active = MenuLine::new("groups-active", "Groups Active", is_on, switch);
+        active.end = Some(div().text_color(theme::text_dim()).child("⇧G"));
+        std::iter::once(new)
+            .chain(groups)
+            .chain([settings, active])
+            .collect()
+    }
+
+    fn menu_keys(&self) -> &widgets::MenuKeys {
+        &self.menu_keys
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss(window, cx);
+    }
+}
+
 impl Render for GroupPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.document.read(cx).is_closed() {
@@ -581,7 +595,8 @@ impl Render for GroupPanel {
             .track_focus(&self.focus)
             .key_context("TextField")
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-                if e.keystroke.key == "escape" && this.editing.is_none() {
+                if !this.menu_key(e, w, cx) && e.keystroke.key == "escape" && this.editing.is_none()
+                {
                     this.dismiss(w, cx);
                 }
                 cx.stop_propagation();

@@ -28,7 +28,9 @@ use gpui::{
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_project_model::{Automated, SendId, SlotId, Ticks, TrackId, TrackKind};
-use moss_project_session::{Changed, Meters, Session, ShareTarget, SharingStatus};
+use moss_project_session::{
+    Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
+};
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
 use crate::benchmark::Bench;
@@ -60,7 +62,7 @@ use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
 use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
 use crate::timeline::{OpenEditor, Timeline};
-use crate::widgets::Floating;
+use crate::widgets::{Floating, Menus};
 use crate::{application, file_dialogs, widgets, widgets::theme};
 
 /// How often the session is looked after.
@@ -116,6 +118,7 @@ pub struct ProjectWindow {
     /// Something is being typed in the LCD or a dialog.
     pub entry: Option<ControlBarInput>,
     pub open_popup: Option<Popup>,
+    pub popup_keys: widgets::MenuKeys,
     /// Where the pointer was, for a menu that the right button has opened.
     pub popup_at: Point<Pixels>,
     pub parameter_search: Option<Search>,
@@ -132,8 +135,8 @@ pub struct ProjectWindow {
     title: String,
     intervals: u64,
     awake: Option<Awake>,
-    /// When the settings for calls have changed that are not on disk yet.
-    call_settings_at: Option<Instant>,
+    /// When settings have changed in the session that are not on disk yet.
+    live_settings_at: Option<Instant>,
     /// The panel and the question of Save As, and then the wait for files.
     saving_as: Option<Task<()>>,
     import_errors: Vec<String>,
@@ -185,6 +188,7 @@ impl ProjectWindow {
                 let folder = project.clip(clip).and_then(|c| project.takes_of(c));
                 if folder.is_none_or(|f| take.is_some_and(|id| f.take(id).is_none())) {
                     this.open_popup = None;
+                    this.popup_keys.reset();
                 }
             }
             cx.notify();
@@ -296,7 +300,7 @@ impl ProjectWindow {
             effects,
             notes: Notes::default(),
             people: People::default(),
-            call_settings_at: None,
+            live_settings_at: None,
             roll,
             audio,
             sounds: Audio::default(),
@@ -313,6 +317,7 @@ impl ProjectWindow {
             number_drag: None,
             entry: None,
             open_popup: None,
+            popup_keys: widgets::MenuKeys::default(),
             popup_at: Point::default(),
             parameter_search: None,
             splitter: None,
@@ -388,8 +393,8 @@ impl ProjectWindow {
             self.refresh_title(window, cx);
         }
         // A slider that is dragged changes them many times.
-        if (self.call_settings_at).is_some_and(|at| at.elapsed() >= SAVE_INTERVAL) {
-            self.save_call_settings(cx);
+        if (self.live_settings_at).is_some_and(|at| at.elapsed() >= SAVE_INTERVAL) {
+            self.save_live_settings(cx);
         }
         // The view moves with the playhead. Where it stops is what counts.
         if self.saved_at.elapsed() >= SAVE_INTERVAL && !playing {
@@ -443,14 +448,18 @@ impl ProjectWindow {
         if changed.sharing && self.share_dialog.is_none() {
             self.tell_not_moved(cx);
         }
-        if changed.sharing {
-            self.keep_call_settings(cx);
+        if changed.sharing || changed.devices {
+            self.keep_live_settings(cx);
+        }
+        if changed.devices {
+            self.show_transpose(cx);
         }
         if changed.devices
             && let Some(Popup::Inputs { track, .. }) = self.open_popup
         {
             let channels = self.document.read(cx).session().input_channels();
             self.open_popup = (channels > 0).then_some(Popup::Inputs { track, channels });
+            self.popup_keys.reset();
         }
         if !changed.parameters.is_empty() {
             let shows_lanes = self.timeline.read(cx).automation.is_shown;
@@ -554,16 +563,16 @@ impl ProjectWindow {
         });
     }
 
-    fn keep_call_settings(&mut self, cx: &mut Context<Self>) {
+    fn keep_live_settings(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            if crate::settings_window::keep_call_settings(cx, w.session().preferences()) {
-                self.call_settings_at = Some(Instant::now());
+            if crate::settings_window::keep_live_settings(cx, w.session().preferences()) {
+                self.live_settings_at = Some(Instant::now());
             }
         });
     }
 
-    fn save_call_settings(&mut self, cx: &mut Context<Self>) {
-        if self.call_settings_at.take().is_some()
+    fn save_live_settings(&mut self, cx: &mut Context<Self>) {
+        if self.live_settings_at.take().is_some()
             && let Err(problem) = crate::settings_window::save_settings(cx)
         {
             self.complain(problem, cx);
@@ -577,8 +586,8 @@ impl ProjectWindow {
             return;
         }
         self.save_window(window, cx);
-        self.keep_call_settings(cx);
-        self.save_call_settings(cx);
+        self.keep_live_settings(cx);
+        self.save_live_settings(cx);
         self.document.update(cx, |w, cx| {
             let typing = self.typing.as_ref();
             (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);
@@ -720,7 +729,10 @@ impl ProjectWindow {
 
     pub fn region_event(&mut self, event: &RegionEvent, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            w.bridge(cx, |session, _| self.mixing.region_event(session, event));
+            let stayed = w.bridge(cx, |session, _| self.mixing.region_event(session, event));
+            if let Some(stayed) = stayed.flatten() {
+                w.complain(stayed, cx);
+            }
         });
     }
 
@@ -880,6 +892,39 @@ impl ProjectWindow {
                 cx.notify();
             });
         }
+    }
+
+    /// In semitones, for everything that is played live on this Mac.
+    pub fn keyboard_transpose(&self, cx: &App) -> i8 {
+        let session = self.document.read(cx).session();
+        session.preferences().keyboard_transpose
+    }
+
+    pub fn transpose_keyboard(&mut self, by: i8, cx: &mut Context<Self>) {
+        let (least, most) = KEYBOARD_TRANSPOSE.into_inner();
+        let semitones = (self.keyboard_transpose(cx) + by).clamp(least, most);
+        self.set_keyboard_transpose(semitones, cx);
+    }
+
+    pub fn set_keyboard_transpose(&mut self, semitones: i8, cx: &mut Context<Self>) {
+        let result =
+            crate::settings_window::change_settings(cx, |s| s.keyboard_transpose = semitones);
+        if let Err(problem) = result {
+            self.complain(problem, cx);
+        }
+        self.show_transpose(cx);
+    }
+
+    /// An agent or the settings may have changed it.
+    fn show_transpose(&mut self, cx: &mut Context<Self>) {
+        let semitones = self.keyboard_transpose(cx);
+        if let Some(typing) = &self.typing {
+            typing.update(cx, |typing, cx| typing.set_transpose(semitones, cx));
+        }
+        if semitones == 0 && self.open_popup == Some(Popup::Transpose) {
+            self.open_popup = None;
+        }
+        cx.notify();
     }
 
     pub fn toggle_count_in(&mut self, cx: &mut Context<Self>) {
@@ -1067,11 +1112,13 @@ impl ProjectWindow {
             return root;
         }
         let selected = self.document.read(cx).midi_selection().next().is_some();
-        root.on_action(cx.listener(|this, _: &commands::ImportMidi, _, cx| {
+        root.on_action(cx.listener(|this, _: &commands::ImportMidi, window, cx| {
+            this.close_menus(window, cx);
             this.choose_media(file_dialogs::Wanted::Midi, cx);
         }))
         .when(selected, |root| {
-            root.on_action(cx.listener(|this, _: &commands::ExportMidi, _, cx| {
+            root.on_action(cx.listener(|this, _: &commands::ExportMidi, window, cx| {
+                this.close_menus(window, cx);
                 this.export_midi(cx);
             }))
         })
@@ -1272,6 +1319,9 @@ impl ProjectWindow {
         }
         let typing = cx.new(|cx| MusicalTyping::new(window, cx));
         cx.subscribe(&typing, |this, _, event: &TypingEvent, cx| {
+            if let TypingEvent::Transpose(semitones) = *event {
+                return this.set_keyboard_transpose(semitones, cx);
+            }
             this.document.update(cx, |w, _| {
                 // The last releases may come while the project is closing.
                 if !w.is_closed() {
@@ -1282,7 +1332,7 @@ impl ProjectWindow {
         .detach();
         cx.observe(&typing, |_, _, cx| cx.notify()).detach();
         self.typing = Some(typing);
-        cx.notify();
+        self.show_transpose(cx);
     }
 
     /// The window of a plug-in, or the panel of one of Moss's own effects.
@@ -1342,10 +1392,6 @@ impl ProjectWindow {
         if self.typing_key(event, cx) {
             return;
         }
-        if self.open_popup.is_some() && event.keystroke.key == "escape" {
-            self.close_popup(window, cx);
-            return cx.stop_propagation();
-        }
         if event.keystroke.key == "escape" {
             self.timeline.update(cx, Timeline::cancel);
             return cx.stop_propagation();
@@ -1363,6 +1409,36 @@ impl ProjectWindow {
             window.dispatch_action((command.action)(), cx);
         }
         cx.stop_propagation();
+    }
+
+    /// A menu that is open and does not have the focus itself.
+    fn has_menu(&self, cx: &App) -> bool {
+        self.open_popup.is_some()
+            || self.effects.panels.read(cx).has_menu(cx)
+            || self.layout.inspector && self.mixing.inspector.read(cx).has_menu(cx)
+    }
+
+    /// Such a menu gets the keys before whatever has the focus. The focus stays
+    /// where it is, because it decides what the commands in the menu are about.
+    fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let is_taken = self.popup_key(event, window, cx)
+            || (self.effects.panels).update(cx, |p, cx| p.menu_key(event, window, cx))
+            || self.layout.inspector
+                && (self.mixing.inspector).update(cx, |i, cx| i.menu_key(event, window, cx));
+        if is_taken {
+            cx.stop_propagation();
+        }
+    }
+
+    /// A command that comes while a menu is open is from the menu bar. As everywhere
+    /// on the Mac, the menu closes. It would keep the keys from a dialog, too.
+    pub fn close_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_menu(cx) {
+            return;
+        }
+        self.close_popup(window, cx);
+        (self.effects.panels).update(cx, |p, cx| p.close_menus(window, cx));
+        (self.mixing.inspector).update(cx, |i, cx| i.close_menu(window, cx));
     }
 
     /// Musical typing comes before the key commands, as in Logic.
@@ -1647,10 +1723,12 @@ impl Render for ProjectWindow {
         });
         let side = (self.layout.side).map(|side| self.render_side(side, cx));
         let typing = (self.typing.clone()).filter(|typing| typing.read(cx).is_visible());
-        let is_typing_text = self.timeline.read(cx).dialog.is_some();
+        // This may close a menu that has no place any more.
+        let control_bar = self.render_control_bar(window, cx);
+        let keeps_keys = self.timeline.read(cx).dialog.is_some() || self.has_menu(cx);
         let shell = cx.weak_entity();
         let root = div()
-            .key_context(match is_typing_text {
+            .key_context(match keeps_keys {
                 true => "Daw TextField",
                 false => "Daw",
             })
@@ -1660,6 +1738,7 @@ impl Render for ProjectWindow {
                     this.timeline.update(cx, |_, cx| cx.notify());
                 }
             }))
+            .capture_key_down(cx.listener(Self::menu_key))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 this.typing_key(event, cx);
@@ -1674,7 +1753,7 @@ impl Render for ProjectWindow {
             .bg(theme::window())
             .text_color(theme::text())
             .text_size(px(13.0))
-            .child(self.render_control_bar(window, cx))
+            .child(control_bar)
             .child(
                 div()
                     .flex_1()

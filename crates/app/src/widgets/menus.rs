@@ -1,0 +1,100 @@
+//! The menus that open inside a view and belong to it.
+
+use std::rc::Rc;
+
+use gpui::{App, Context, Div, KeyDownEvent, SharedString, Stateful, Window, prelude::*};
+use moss_ui_kit::{MenuKey, MenuKeys, menu_row};
+
+type Run<V> = Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>;
+
+pub struct MenuLine<V> {
+    id: SharedString,
+    label: SharedString,
+    checked: bool,
+    pub enabled: bool,
+    /// What stands at the right.
+    pub end: Option<Div>,
+    run: Run<V>,
+}
+
+impl<V> MenuLine<V> {
+    /// `run` also closes the menu, unless the line leads further.
+    pub fn new(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        checked: bool,
+        run: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            checked,
+            enabled: true,
+            end: None,
+            run: Rc::new(run),
+        }
+    }
+}
+
+/// A view with menus of its own, of which one can be open. That one takes all
+/// keys, so that no command reaches the song behind it.
+pub trait Menus: Sized + 'static {
+    /// The lines of the open menu, and none if no menu can be seen.
+    fn menu_lines(&self, cx: &App) -> Vec<MenuLine<Self>>;
+
+    fn menu_keys(&self) -> &MenuKeys;
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>);
+
+    fn has_menu(&self, cx: &App) -> bool {
+        !self.menu_lines(cx).is_empty()
+    }
+
+    /// Returns false if no menu is open. Otherwise nobody else may get the key.
+    fn menu_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let lines = self.menu_lines(cx);
+        if lines.is_empty() {
+            return false;
+        }
+        let enabled: Vec<_> = lines.iter().map(|line| line.enabled).collect();
+        match self.menu_keys().press(event, &enabled) {
+            Some(MenuKey::Choose(line)) => self.choose_line(&lines[line].run, window, cx),
+            Some(MenuKey::Close) => {
+                self.menu_keys().reset();
+                self.close_menu(window, cx);
+            }
+            None => {}
+        }
+        cx.notify();
+        true
+    }
+
+    fn choose_line(&mut self, run: &Run<Self>, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_keys().reset();
+        run(self, window, cx);
+        cx.notify();
+    }
+
+    fn menu_rows(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        let lines = self.menu_lines(cx).into_iter().enumerate();
+        lines
+            .map(|(index, line)| {
+                let row = menu_row(line.id, line.label, line.checked)
+                    .children(line.end.map(|end| end.ml_auto()));
+                if !line.enabled {
+                    return row.opacity(0.45);
+                }
+                let run = line.run;
+                let choose = cx.listener(move |view, _, window, cx| {
+                    view.choose_line(&run, window, cx);
+                });
+                self.menu_keys().line(index, row.on_click(choose))
+            })
+            .collect()
+    }
+}

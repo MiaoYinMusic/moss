@@ -18,6 +18,7 @@ github.com/steinbergmedia/vst3sdk, with submodules, MIT since version 3.8. The n
 - `getState` and `setState` of the component have everything. `setComponentState` of the controller reads the same bytes, or windows and values disagree after loading.
 - `getLatencySamples`, and `restartComponent(kLatencyChanged)` if it changes. `getTailSamples`.
 - `setBusArrangements` accepts stereo in and out, and returns `kResultFalse` for what you cannot do.
+- Notes: `addEventInput` lets an effect hear those of an instrument track. With `addEventOutput`, the effects after it hear what you add to `data.outputEvents`: note events of bus 0, and controllers as `kLegacyMIDICCOutEvent`. Pass on what you do not change.
 - Run the SDK validator after each build and read its report.
 
 A bundle contains `Name.vst3/Contents/MacOS/Name` with `bundleEntry`, `bundleExit` and `GetPluginFactory`, Info.plist as in topic clap, and `Contents/PkgInfo` with `BNDL????`. Give the bundle to Moss in the same way as a CLAP.

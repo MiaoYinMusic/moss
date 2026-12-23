@@ -95,12 +95,7 @@ impl Ensemble {
     /// As [`render_offline`](moss_audio_engine::render_offline) wants them.
     pub fn take_processors(&mut self) -> Vec<(TrackKey, usize, Box<dyn AudioProcessor>)> {
         let members = self.members.iter_mut();
-        let mut midi = crate::sounds::plugins::processor_connection::MidiTracks::default();
-        let take = |m: &mut Member| {
-            let processor = m.processor.take()?;
-            let link = midi.connect(m.part.track, &m.part.device);
-            Some((m.part.track, m.part.place, link.offline(processor)))
-        };
+        let take = |m: &mut Member| Some((m.part.track, m.part.place, m.processor.take()?));
         members.filter_map(take).collect()
     }
 
