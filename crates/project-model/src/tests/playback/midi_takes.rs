@@ -2873,3 +2873,30 @@ fn a_paste_of_short_notes_that_fits_but_its_undo_does_not_goes_out_in_parts() {
     assert!(size < 4_194_304, "{size}");
     assert!(changes.len() > 1);
 }
+
+#[test]
+fn undo_of_one_preparation_step_keeps_a_silent_rest_silent() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let mut take = two_passes_with_controls(95_000).remove(0);
+    let clip = e.add_midi_clip(track, 0, take.end, "").unwrap();
+    // The birth of the rest is the last write that would fit in the first part.
+    take.notes = (0..24_000).map(|i| note(i * 100, 100, 60)).collect();
+    let rest = &mut take.notes[23_997];
+    rest.key = 75;
+    rest.velocity = 0;
+    rest.hold.from = Some(e.new_id());
+    e.take_outgoing();
+    e.play_in(track, Some(clip), &[take]);
+    let parts = e.take_outgoing();
+    let mut seen = std::collections::HashMap::new();
+    let split = parts.iter().any(|part| {
+        part.writes
+            .iter()
+            .any(|w| *seen.entry(w.object).or_insert(part.id) != part.id)
+    });
+    e.undo_changes(&[parts[1].id]).unwrap();
+    let notes = e.project().notes(e.source_of(clip));
+    let rest = notes.iter().find(|n| n.key == 75);
+    assert_eq!((split, rest.map(|n| n.velocity)), (false, None));
+}

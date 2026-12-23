@@ -1181,21 +1181,32 @@ impl Editor {
         }
         self.project = Project::of(&self.document);
         let change = draft.change;
-        let writes: Vec<_> = writes.into_iter().filter(is_music).collect();
+        let mut writes: Vec<_> = writes.into_iter().filter(is_music).collect();
         let write = |editor: &mut Self, writes: &[Write]| {
             for w in writes {
                 editor.put_from(w.object, w.field, w.value.clone(), w.origin);
             }
         };
-        for part in writes.chunks(WRITES_IN_A_PART) {
-            self.edit(ChangeKind::Automatic, PREPARE_TAKES, |editor| {
+        let prepare = |editor: &mut Self, part: &[Write]| {
+            editor.edit(ChangeKind::Automatic, PREPARE_TAKES, |editor| {
                 if let Some(draft) = &mut editor.draft {
                     draft.change.prepare_takes();
                 }
                 write(editor, part);
                 Ok(())
-            })?;
+            })
+        };
+        // Undo of one part must never separate a note from its hold.
+        writes.sort_by_key(|w| w.object);
+        let (mut start, mut end) = (0, 0);
+        for object in writes.chunk_by(|a, b| a.object == b.object) {
+            if end - start + object.len() > WRITES_IN_A_PART {
+                prepare(self, &writes[start..end])?;
+                start = end;
+            }
+            end += object.len();
         }
+        prepare(self, &writes[start..])?;
         self.edit(change.kind, &change.label, |editor| {
             write(editor, &change.writes);
             if let Some(draft) = &mut editor.draft {
