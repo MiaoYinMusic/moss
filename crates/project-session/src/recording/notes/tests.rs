@@ -2950,7 +2950,7 @@ fn legato_after_joining_two_bars_reaches_past_a_late_release_of_the_previous_tak
 }
 
 #[test]
-fn stretching_a_single_tick_of_expression_on_the_bar_line_keeps_its_played_range() {
+fn stretching_a_single_tick_of_expression_keeps_the_control_even_when_the_range_rounds_to_zero() {
     use moss_project_model::UndoScope::Edits;
     let mut p = Player::of_takes(2);
     p.cycle = None;
@@ -2980,5 +2980,5 @@ fn stretching_a_single_tick_of_expression_on_the_bar_line_keeps_its_played_range
     p.editor.undo(Edits).unwrap();
     assert_eq!(range(&p), Some((0, 1)));
     p.editor.redo(Edits).unwrap();
-    assert_eq!((stretched, range(&p)), (Some((0, 1)), Some((0, 1))));
+    assert_eq!((stretched, range(&p)), (Some((0, 0)), Some((0, 0))));
 }

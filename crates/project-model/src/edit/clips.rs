@@ -1472,14 +1472,22 @@ impl Editor {
         if let Some(chosen) = c.chosen {
             self.stretching_takes();
             let takes = self.project.takes_of_notes(chosen.folder, &self.document);
-            let ranges = takes.filter_map(|(id, _)| {
+            let ranges = takes.filter_map(|(id, source)| {
+                // Undo of a recording left no notes to stretch with the range.
+                if self.is_deleted(source.0) {
+                    sources.remove(&source);
+                    return None;
+                }
                 let r = self.document.record(id.0)?;
-                Some((id, r.integer(Field::LEFT)?, r.integer(Field::RIGHT)?))
-            });
-            for (id, a, b) in ranges.collect::<Vec<_>>() {
+                let (a, b) = (r.integer(Field::LEFT)?, r.integer(Field::RIGHT)?);
                 let left = position(a);
+                let notes = self.project.notes(source);
+                let played = notes.iter().any(|n| (a..b).contains(&n.start));
+                Some((id, left, position(b).max(left + Ticks::from(played))))
+            });
+            for (id, left, right) in ranges.collect::<Vec<_>>() {
                 self.put(id, Field::LEFT, left);
-                self.put(id, Field::RIGHT, position(b).max(left + Ticks::from(a < b)));
+                self.put(id, Field::RIGHT, right);
             }
         }
         for source in sources {

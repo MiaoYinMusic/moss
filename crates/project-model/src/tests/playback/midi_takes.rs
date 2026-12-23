@@ -2991,3 +2991,48 @@ fn undo_of_a_large_recording_checks_bens_later_note_in_the_new_region_after_the_
     blocked_by_ben(opened.undo(UndoScope::Edits));
     assert_eq!(keys(&opened, track), [60, 62, 90]);
 }
+
+#[test]
+fn stretching_after_undo_leaves_the_played_range_with_the_notes_if_the_recording_returns() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.keys_track();
+    let clip = clip_with(e, track, 0, &[note(0, BEAT, 48)]);
+    e.play_in(track, Some(clip), &[pass(0, BAR, &[(BEAT, 50)])]);
+    band.sync_all();
+    let e = &mut band.editors[0];
+    e.play_in(track, Some(clip), &[pass(2 * BEAT, BAR, &[(3 * BEAT, 60)])]);
+    let take = e.takes_in(clip).takes[2].clone();
+    let length = e.document().value(take.source.0, Field::LENGTH).clone();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    anna.undo(UndoScope::Edits).unwrap();
+    anna.stretch_regions(&[clip], 0.5).unwrap();
+    band.editors[1].flatten_takes(&[clip]).unwrap();
+    settle_pair(&mut band, 1);
+    let e = &band.editors[0];
+    let record = e.document().record(take.id.0).unwrap();
+    let edge = |field| record.integer(field).unwrap();
+    assert!(played(e, track).contains(&(3 * BEAT, BAR, 60)));
+    assert_eq!(Some((edge(Field::LEFT), edge(Field::RIGHT))), take.played);
+    assert_eq!(e.document().value(take.source.0, Field::LENGTH), &length);
+}
+
+#[test]
+fn stretching_a_pass_of_the_wheel_alone_keeps_the_old_note_outside_the_played_range() {
+    let mut e = editor(0);
+    let track = e.keys_track();
+    let clip = clip_with(&mut e, track, 0, &[note(BAR + 1, BEAT, 60)]);
+    let mut wheel = pass(BAR, BAR + 500, &[]);
+    wheel
+        .controls
+        .push(control(BAR, ControlKind::PitchBend, 0.5));
+    e.play_in(track, Some(clip), &[wheel]);
+    assert_eq!(e.takes_in(clip).takes[1].played, Some((BAR, BAR + 1)));
+    e.stretch_regions(&[clip], 0.25).unwrap();
+    let folder = e.takes_in(clip);
+    let take = &folder.takes[1];
+    let start = e.project().notes(take.source)[0].start;
+    assert_eq!(start, BAR / 4);
+    assert_eq!(take.played, Some((start, start)));
+}
