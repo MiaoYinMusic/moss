@@ -109,10 +109,14 @@ const PREPARE_TAKES: &str = "Prepare MIDI Takes";
 const WRITES_IN_A_PART: usize = 24_000;
 
 impl Draft {
-    /// All new sources in the same recording can be prepared together.
-    fn sources_of_new_takes(&self) -> BTreeSet<ObjectId> {
+    /// The new sources of a recording of takes, or of a copy. That can come from a region
+    /// without takes any more. Then what was held over an edge still says so.
+    fn sources_to_prepare(&self) -> BTreeSet<ObjectId> {
         let writes = &self.change.writes;
-        if !writes.iter().any(|w| w.field == Field::NOTES) {
+        if !writes
+            .iter()
+            .any(|w| matches!(w.field, Field::NOTES | Field::HOLD_FROM | Field::HOLD_TO))
+        {
             return BTreeSet::new();
         }
         let born = writes
@@ -1221,7 +1225,7 @@ impl Editor {
             }
         } else if draft.change.kind == ChangeKind::Edit && self.agent.is_none() {
             // An agent's request is refused before it gets so large, see `group_within`.
-            let sources = draft.sources_of_new_takes();
+            let sources = draft.sources_to_prepare();
             if !sources.is_empty() && draft.is_large() {
                 return self.finish_in_parts(draft, &sources);
             }

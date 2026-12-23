@@ -2647,6 +2647,98 @@ fn the_first_take_has_a_played_range_only_if_recorded_with_the_others() {
 }
 
 #[test]
+fn copying_a_flattened_region_with_a_held_wheel_reaches_the_other_copy_in_small_steps() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let mut e = editor(0);
+    let mut peer = editor(1);
+    let track = e.keys_track();
+    let edge = e.new_id();
+    let mut take = two_passes_with_controls(80_000).remove(0);
+    for (i, c) in take.controls.iter_mut().enumerate() {
+        c.kind = ControlKind::PitchBend;
+        c.amount = 0.25 + (i % 2) as f32 / 4.;
+        c.hold.to = Some(edge);
+    }
+    let length = take.end;
+    let clip = e.add_midi_clip(track, 0, length, "").unwrap();
+    let next = e.add_midi_clip(track, length, BAR, "").unwrap();
+    let mut right = pass(length, length + BAR, &[(length + BEAT, 64)]);
+    let mut wheel = control(length, ControlKind::PitchBend, 0.5);
+    wheel.hold.from = Some(edge);
+    right.controls.push(wheel);
+    e.play_in(track, Some(clip), std::slice::from_ref(&take));
+    e.play_in(track, Some(next), &[right]);
+    e.flatten_takes(&[clip, next]).unwrap();
+    let source = e.source_of(clip);
+    peer.receive((1..).zip(e.take_outgoing())).unwrap();
+    for (i, how) in ["copy", "alias", "paste"].into_iter().enumerate() {
+        let start = (i as Ticks + 1) * length + BAR;
+        let target = [ClipTarget { clip, track, start }];
+        let copy = match how {
+            "alias" => {
+                let alias = e.copy_clips(&target, true).unwrap()[0];
+                peer.receive((peer.seen() + 1..).zip(e.take_outgoing()))
+                    .unwrap();
+                e.make_independent(&[alias]).unwrap();
+                alias
+            }
+            "paste" => e
+                .group("Paste Regions", |e| {
+                    let id = e.add_midi_clip(track, start, length, "")?;
+                    e.add_notes(e.source_of(id), &take.notes)?;
+                    e.add_controls(e.source_of(id), &take.controls)?;
+                    Ok(id)
+                })
+                .unwrap(),
+            _ => {
+                assert!(
+                    e.group_within(LIMIT, "Copy", |e| e.copy_clips(&target, false))
+                        .is_err()
+                );
+                e.copy_clips(&target, false).unwrap()[0]
+            }
+        };
+        for step in [how, "undo", "redo"] {
+            match step {
+                "undo" => {
+                    e.undo(UndoScope::Edits).unwrap();
+                }
+                "redo" => {
+                    e.redo(UndoScope::Edits).unwrap();
+                }
+                _ => {}
+            }
+            let changes = e.take_outgoing();
+            let sizes: Vec<_> = changes.iter().map(|c| c.to_bytes().len()).collect();
+            assert!(sizes.iter().all(|&n| n < LIMIT), "{how} {step}: {sizes:?}");
+            let mut parts = (peer.seen() + 1..).zip(changes);
+            if step == how {
+                let first = parts.next().unwrap();
+                let between = first.1.id;
+                peer.receive([first, parts.next().unwrap()]).unwrap();
+                peer.go_back_to(between).unwrap();
+            }
+            peer.receive(parts).unwrap();
+            assert_eq!(peer.project().clip(copy), e.project().clip(copy));
+            assert!(peer.project().performance(track) == e.project().performance(track));
+            if step != "undo" {
+                assert_ne!(peer.source_of(copy), source);
+                assert_eq!(
+                    peer.project().controls(peer.source_of(copy)).len(),
+                    take.controls.len()
+                );
+            }
+        }
+    }
+    let folder = crate::tests::project_folder::Scratch::new("wheel");
+    peer.save_as(&folder.project()).unwrap();
+    drop(peer);
+    let (opened, warning) = Editor::open(&folder.project(), person(1)).unwrap();
+    assert_eq!(warning, None);
+    assert!(opened.project().performance(track) == e.project().performance(track));
+}
+
+#[test]
 fn a_late_release_with_a_wheel_move_is_no_new_attack_on_the_old_downbeat() {
     let mut e = editor(0);
     let track = e.keys_track();

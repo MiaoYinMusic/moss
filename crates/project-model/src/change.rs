@@ -464,13 +464,14 @@ impl Change {
     }
 
     /// An older reader must stop at the first part of a large recording. With only a part of
-    /// it, going back would delete that for everybody.
+    /// it, going back would delete that for everybody. No other automatic step may ever get
+    /// this format, because [`Self::prepares_takes`] knows them by it.
     pub(crate) fn prepare_takes(&mut self) {
         self.format = MIDI_TAKES;
     }
 
-    /// Whether it only holds notes for takes that a later step brings. Nothing else has this
-    /// format without a take.
+    /// Whether it only holds notes that a later step shows: a part of a large recording, or of
+    /// a copy of one. An automatic step with this format and without a take is nothing else.
     pub(crate) fn prepares_takes(&self) -> bool {
         self.kind == ChangeKind::Automatic
             && self.format == MIDI_TAKES
