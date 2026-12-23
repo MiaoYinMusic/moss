@@ -1359,19 +1359,10 @@ impl Editor {
         by: UndoBy,
         redo: bool,
     ) -> Result<(), EditError> {
-        let hides_notes = values.iter().any(|v| match self.birth(v.object) {
-            Some(Birth::Clip) => {
-                matches!(v.field, Field::DELETED | Field::SOURCE)
-                    || matches!(v.field, Field::TAKE | Field::LEFT | Field::RIGHT)
-                        && self
-                            .project
-                            .clip(ClipId(v.object))
-                            .is_some_and(|c| c.chosen.is_some())
-            }
-            Some(Birth::Take { .. } | Birth::Track(_)) => v.field == Field::DELETED,
-            _ => false,
-        });
-        let before = hides_notes.then(|| self.note_windows());
+        let takes = self.note_windows().filter(|(c, _)| c.chosen.is_some());
+        let takes: Vec<_> = { takes }
+            .map(|(c, source)| (c.id, source, c.source_start..c.source_end))
+            .collect();
         let visible: Vec<_> = self.project.clips().map(|c| (c.id, c.track)).collect();
         let used = self.takes_in_comps(born);
         let hiding: HashSet<_> = values
@@ -1395,28 +1386,25 @@ impl Editor {
             self.follow_restored(id, gone, &old);
         }
 
-        // Notes that nobody could reach any more would be gone, whichever step their source
-        // comes from.
-        if let Some(before) = before {
-            let after = self.note_windows();
-            for (source, windows) in before {
-                let kept = after.get(&source).map_or(&[][..], Vec::as_slice);
-                let parts: Vec<_> = kept.iter().map(|(_, part)| part.clone()).collect();
-                // A region without takes that stays may get its old edges back.
-                let only_moves = |clip: ClipId| {
-                    let is_plain = |clip: &crate::Clip| clip.chosen.is_none();
-                    self.project.clip(clip).is_some_and(is_plain)
-                        && kept.iter().any(|(other, _)| *other == clip)
-                };
-                let everywhere = crate::Ticks::MIN..crate::Ticks::MAX;
-                let gone = windows.iter().filter(|(clip, _)| !only_moves(*clip));
-                let gone = gone.map(|(_, part)| match kept.is_empty() {
-                    true => &everywhere,
-                    false => part,
-                });
-                gone.flat_map(|part| self.music_only_in(source, part, &parts))
-                    .try_for_each(|object| self.check_all(object, id, by, redo))?;
+        // What somebody has added to a take that no region has any more would be gone.
+        let mut shown = HashMap::<_, Vec<_>>::new();
+        for (clip, source) in self.note_windows().filter(|_| !takes.is_empty()) {
+            shown.entry(source).or_default().push(clip);
+        }
+        for (clip, source, part) in takes {
+            let shown = shown.get(&source).map_or(&[][..], Vec::as_slice);
+            if shown.iter().any(|c| c.id == clip) {
+                continue;
             }
+            let part = match shown {
+                [] => crate::Ticks::MIN..crate::Ticks::MAX,
+                _ => part,
+            };
+            let shown: Vec<_> = { shown.iter() }
+                .map(|c| c.source_start..c.source_end)
+                .collect();
+            let mut lost = self.music_only_in(source, &part, &shown).into_iter();
+            lost.try_for_each(|object| self.check_all(object, id, by, redo))?;
         }
 
         let is_deleted = |clip: ClipId| {
@@ -1854,6 +1842,17 @@ impl Editor {
             && !step.is_some_and(|step| step.change.kind == ChangeKind::Automatic)
     }
 
+    /// Every region of notes with its source, and with those of its other takes.
+    fn note_windows(&self) -> impl Iterator<Item = (&crate::Clip, SourceId)> {
+        let clips = self.project.clips();
+        let clips = clips.filter(|clip| clip.kind == TrackKind::Instrument);
+        clips.flat_map(|clip| {
+            self.project
+                .sources_of(clip)
+                .map(move |source| (clip, source))
+        })
+    }
+
     /// Fails if somebody else has changed something about this object since step `id`.
     fn check_all(
         &self,
@@ -1865,38 +1864,28 @@ impl Editor {
         // To redo a join gives back what it had copied then. What has come since is not in it,
         // even if it is older.
         let is_redo = redo || !self.history.undone_by(id).is_empty();
-        let music = matches!(
+        let place = |id| self.history.place(id);
+        let has_come =
+            |origin| is_redo && place(origin) > place(id) && self.is_work_of_others(origin, by);
+        let is_music = matches!(
             self.birth(object),
             Some(Birth::Clip | Birth::Note { .. } | Birth::Control { .. })
         );
-        let mut entries = self
-            .document
-            .record(object)
-            .into_iter()
-            .flat_map(Record::entries);
+        let record = self.document.record(object);
+        let mut entries = record.into_iter().flat_map(Record::entries);
         entries.try_for_each(|(field, entry)| {
-            let arrived =
-                is_redo && music && self.history.place(entry.origin) > self.history.place(id);
-            if (entry.origin > id || arrived) && self.is_work_of_others(entry.origin, by) {
-                let what = format!("has changed {} since", self.describe_field(object, field));
-                return Err(self.blocked(Some(entry.origin), what));
+            let is_later =
+                self.later_work(entry.origin, id, by) || is_music && has_come(entry.origin);
+            match is_later {
+                true => Err(self.changed_since(object, field, entry)),
+                false => Ok(()),
             }
-            Ok(())
         })
     }
 
-    /// The regions through which the notes of each source can be reached, also as a take that
-    /// is not chosen, and the part of it that they show.
-    fn note_windows(&self) -> HashMap<SourceId, Vec<(ClipId, std::ops::Range<crate::Ticks>)>> {
-        let mut windows = HashMap::<_, Vec<_>>::new();
-        let clips = self.project.clips();
-        for clip in clips.filter(|clip| clip.kind == TrackKind::Instrument) {
-            for source in self.project.sources_of(clip) {
-                let window = (clip.id, clip.source_start..clip.source_end);
-                windows.entry(source).or_default().push(window);
-            }
-        }
-        windows
+    fn changed_since(&self, object: ObjectId, field: Field, entry: &Entry) -> EditError {
+        let what = format!("has changed {} since", self.describe_field(object, field));
+        self.blocked(Some(entry.origin), what)
     }
 
     /// Fails if somebody else has changed later what step `id` wrote, or
@@ -1913,12 +1902,9 @@ impl Editor {
         };
         let is_mine = |origin| self.can_undo(origin, by);
         let theirs = |origin| self.later_work(origin, id, by);
-        let check = |object, field, entry: &Entry| {
-            if theirs(entry.origin) {
-                let what = format!("has changed {} since", self.describe_field(object, field));
-                return Err(self.blocked(Some(entry.origin), what));
-            }
-            Ok(())
+        let check = |object, field, entry: &Entry| match theirs(entry.origin) {
+            true => Err(self.changed_since(object, field, entry)),
+            false => Ok(()),
         };
         let check_all = |object| self.check_all(object, id, by, redo);
 
@@ -2000,8 +1986,24 @@ impl Editor {
             }
         }
         if hides_regions {
-            let mut hidden = HashSet::new();
-            let mut kept = HashSet::new();
+            // A new note belongs to the source. Deleting its last placement
+            // would make it disappear even though the region itself is untouched.
+            let mut hidden = HashMap::<_, Vec<_>>::new();
+            let mut kept = HashMap::<_, Vec<_>>::new();
+            // Where the edge of a region is then, if this step has moved it.
+            let edge = |clip: ClipId, field, now, unset| {
+                let mut writes = step.change.writes.iter().zip(&step.before);
+                let moved = writes.find(|(w, _)| (w.object, w.field) == (clip.0, field));
+                let value = moved.map(|(write, before)| match redo {
+                    true => Some(&write.value),
+                    false => before.as_ref().map(|entry| &entry.value),
+                });
+                match value {
+                    None => now,
+                    Some(Some(Value::Integer(tick))) => *tick,
+                    Some(_) => unset,
+                }
+            };
             for clip in self.project.clips() {
                 if born.contains(&clip.id.0) || born.contains(&clip.track.0) {
                     if born.contains(&clip.track.0)
@@ -2012,14 +2014,23 @@ impl Editor {
                         return Err(self.blocked(Some(placed.origin), what));
                     }
                     check_all(clip.id.0)?;
-                    if clip.kind == TrackKind::Audio {
-                        hidden.insert(clip.source.0);
-                    }
+                    let part = clip.source_start..clip.source_end;
+                    hidden.entry(clip.source).or_default().push(part);
                 } else {
-                    kept.insert(clip.source.0);
+                    let left = edge(clip.id, Field::LEFT, clip.source_start, 0);
+                    let right = edge(clip.id, Field::RIGHT, clip.source_end, crate::Ticks::MAX);
+                    kept.entry(clip.source).or_default().push(left..right);
                 }
             }
-            born.extend(hidden.difference(&kept));
+            for (source, parts) in hidden {
+                let Some(kept) = kept.get(&source) else {
+                    born.insert(source.0);
+                    continue;
+                };
+                let lost = |part| self.music_only_in(source, part, kept);
+                let mut lost = parts.iter().flat_map(lost);
+                lost.try_for_each(&check_all)?;
+            }
         }
         for object in born.iter().copied() {
             match self.birth(object) {
@@ -2393,12 +2404,9 @@ impl Editor {
                 .chain(folder.map(|folder| folder.0))
                 .collect();
             // A simultaneous edit can give it other notes than those of its takes.
-            let own = r.object(Field::SOURCE);
+            let own = r.object(Field::SOURCE).filter(|id| !shown.contains(id));
             let is_midi = |id: &ObjectId| matches!(self.birth(*id), Some(Birth::Midi { .. }));
-            shown.extend(own.filter(|id| match is_midi(id) {
-                true => !shown.contains(id),
-                false => folder.is_none(),
-            }));
+            shown.extend(own.filter(|id| folder.is_none() || is_midi(id)));
             for object in shown {
                 let regions = aliases.entry(object).or_default();
                 regions.push((ClipId(id), p.at - p.source_tick));
