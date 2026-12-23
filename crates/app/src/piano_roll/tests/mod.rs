@@ -922,3 +922,22 @@ fn note_actions_follow_the_selection_playhead_and_recording(cx: &mut TestAppCont
     }
     assert!(r.edits().is_empty());
 }
+
+#[test]
+fn a_late_release_can_be_selected_and_joined_but_never_strikes_a_key() {
+    let mut head = content().notes[0];
+    head.length = 4 * T;
+    let mut tail = RollNote {
+        id: 4,
+        start: head.start + T,
+        length: T,
+        velocity: 0,
+        ..head
+    };
+    tail.hold.from = Some(moss_project_model::ObjectId::from_raw(42));
+    let notes = Notes::new(&[head, tail]);
+    let info = SelectionInfo::new(&[head.id, tail.id], &notes);
+    assert!(info.join);
+    assert!(!info.legato && !info.overlap);
+    assert_eq!((head.attack(), tail.attack()), (Some(100), None));
+}

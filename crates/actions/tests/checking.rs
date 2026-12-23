@@ -725,3 +725,102 @@ fn very_short_restrikes_and_cuts_are_ignored() {
     ]));
     assert!(keys(&band.check()).is_empty());
 }
+
+fn late_release(start: i64, length: i64, edge: moss_project_model::ObjectId) -> NewNote {
+    let mut note = NewNote {
+        start,
+        length,
+        key: 60,
+        velocity: 0,
+        hold: Default::default(),
+    };
+    note.hold.from = Some(edge);
+    note
+}
+
+#[test]
+fn a_late_release_neither_shortens_an_overlap_nor_ends_a_legato_phrase() {
+    let ends = ["remove_overlaps", "legato"].map(|action| {
+        let mut b = Band::with(&["Pad"]);
+        b.act(
+            json!([{"do":"add_region","track":"Pad","at":"1","length":"2 bars",
+            "notes":[["1.3","3 beats","C3",96],["2.3","1/4","D3",96]]}]),
+        );
+        let source = b.rig.project().clips().next().unwrap().source;
+        b.rig
+            .edit(|e| {
+                let tail = late_release(4 * BEAT, BEAT / 8, e.new_id());
+                e.add_notes(source, &[tail])
+            })
+            .unwrap();
+        b.act(json!([{"do":action,"regions":"r1"}]));
+        let notes = b.rig.project().notes(source);
+        (notes[0].end(), notes[1].length)
+    });
+    assert_eq!(ends, [(5 * BEAT, BEAT / 8), (6 * BEAT, BEAT / 8)]);
+}
+
+#[test]
+fn a_trim_into_a_late_release_does_not_give_the_groove_a_quiet_downbeat() {
+    let mut b = Band::with(&["Pad"]);
+    b.act(json!([
+        {"do":"add_region","track":"Pad","at":"2","length":"1 bar","notes":[["2.3","1/4","G3",96]]},
+        {"do":"add_region","track":"Pad","at":"3","length":"1 bar","notes":[["3","1/4","C3",96]]}
+    ]));
+    let clip = b
+        .rig
+        .project()
+        .clips()
+        .find(|c| c.start == 4 * BEAT)
+        .unwrap()
+        .clone();
+    b.rig
+        .edit(|e| {
+            let tail = late_release(0, BEAT / 4, e.new_id());
+            e.add_notes(clip.source, &[tail])?;
+            e.trim_left(&[(clip.id, 4 * BEAT + BEAT / 16)])
+        })
+        .unwrap();
+    b.act(
+        json!([{"do":"apply_groove","from":"r1","regions":"r2","grid":"1/4",
+        "bars":1,"velocity":100,"timing":0}]),
+    );
+    let music = b.rig.project().performance(clip.track);
+    assert_eq!(music.notes.last().unwrap().velocity, 96);
+    let read = b.try_read(json!({"kind":"region","region":"r1"})).unwrap();
+    assert!(read.get("rings_in").is_none(), "{read}");
+}
+
+#[test]
+fn a_key_struck_again_during_a_late_release_is_reported() {
+    let mut b = Band::with(&["Pad"]);
+    b.act(json!([
+        {"do":"add_region","track":"Pad","at":"1","length":"1 bar"},
+        {"do":"add_region","track":"Pad","at":"2","length":"1 bar"}
+    ]));
+    let mut clips: Vec<_> = b.rig.project().clips().cloned().collect();
+    clips.sort_by_key(|c| c.start);
+    b.rig
+        .edit(|e| {
+            let edge = e.new_id();
+            let mut head = NewNote {
+                start: 3 * BEAT,
+                length: 5 * BEAT / 4,
+                key: 60,
+                velocity: 96,
+                hold: Default::default(),
+            };
+            let again = NewNote {
+                start: BEAT / 8,
+                length: BEAT / 2,
+                ..head
+            };
+            head.hold.to = Some(edge);
+            e.add_notes(clips[0].source, &[head])?;
+            e.trim_right(&[(clips[0].id, 4 * BEAT)])?;
+            e.add_notes(clips[1].source, &[late_release(0, BEAT / 4, edge), again])
+        })
+        .unwrap();
+    let check = b.check();
+    assert!(keys(&check).contains(&"struck_again"), "{check}");
+}

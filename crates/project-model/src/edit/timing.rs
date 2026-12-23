@@ -166,7 +166,7 @@ impl Clip {
 
     /// Whether a note is the rest of one from the region before. It has no attack to move.
     pub(super) fn continues(&self, note: &Note) -> bool {
-        note.hold.from.is_some() && note.start == self.source_start
+        note.velocity == 0 || note.hold.from.is_some() && note.start == self.source_start
     }
 
     /// A held note still reaches the edge after its attack has moved, because the rest behind
@@ -334,11 +334,7 @@ impl Editor {
             let mut new = Note {
                 start,
                 length,
-                velocity: if note.velocity == 0 {
-                    0
-                } else {
-                    (velocity * 127.).round().clamp(1., 127.) as u8
-                },
+                velocity: (velocity * 127.).round().clamp(1., 127.) as u8,
                 ..note
             };
             if !c.stays_visible(&windows, note.start, start) || start > MAX_TIME - length {

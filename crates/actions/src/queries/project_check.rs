@@ -764,14 +764,18 @@ impl<'a> Part<'a> {
                 });
             }
         }
-        // Nothing is cut where the next region goes on with it, see `Hold`.
-        let rests = voices.iter();
-        let rests = rests.filter_map(|v| Some((v.from, v.note.key, v.note.hold.from?)));
-        let rests: BTreeSet<_> = rests.collect();
-        for v in &mut voices {
+        // Nothing is cut where the next region goes on with it, see `Hold`. From back to front,
+        // because a late release lengthens the voice before it.
+        voices.sort_by_key(|v| v.from);
+        let mut rests = BTreeMap::new();
+        for v in voices.iter_mut().rev() {
             let next = v.note.hold.to.map(|to| (v.to, v.note.key, to));
-            if next.is_some_and(|next| rests.contains(&next)) {
-                v.cut = 0;
+            if let Some(end) = next.and_then(|next| rests.get(&next)) {
+                (v.to, v.cut) = (*end, 0);
+            }
+            if let Some(from) = v.note.hold.from {
+                let end = if v.note.velocity == 0 { v.to } else { v.from };
+                rests.insert((v.from, v.note.key, from), end);
             }
         }
         voices.retain(|v| v.note.velocity > 0);

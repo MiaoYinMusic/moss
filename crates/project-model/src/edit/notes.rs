@@ -143,7 +143,7 @@ impl Note {
     pub fn connect(notes: &mut [Note], legato: bool, mut next: Option<Ticks>) {
         let mut pitches = [None; 128];
         for chord in notes.chunk_by_mut(|a, b| a.start == b.start).rev() {
-            for n in chord.iter_mut() {
+            for n in chord.iter_mut().filter(|n| n.velocity > 0) {
                 let stop = if legato {
                     next
                 } else {
@@ -155,7 +155,7 @@ impl Note {
                     n.length = stop - n.start;
                 }
             }
-            for n in chord {
+            for n in chord.iter().filter(|n| n.velocity > 0) {
                 next = Some(n.start);
                 pitches[usize::from(n.key)] = next;
             }

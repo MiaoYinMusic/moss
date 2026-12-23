@@ -716,3 +716,30 @@ fn old_loop_pass_is_kept_when_looping_is_turned_off() {
     e.add_notes(source, &[note(BAR, BEAT, 64)]).unwrap();
     assert_eq!(e.span(id), (0, BAR));
 }
+
+#[test]
+fn a_late_release_pasted_inside_a_region_has_no_attack_to_quantize_or_retime() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    let at = BEAT + BEAT / 8;
+    let mut tail = note(at, BEAT / 8, 60);
+    tail.velocity = 0;
+    tail.hold.from = Some(e.new_id());
+    let ids = e.add_notes(source, &[tail, note(at, BEAT, 64)]).unwrap();
+    assert_eq!(e.begins(clip, &[]), [at]);
+    let starts = |e: &Editor| {
+        let notes = e.project().notes(source);
+        [60, 64].map(|key| notes.iter().find(|n| n.key == key).unwrap().start)
+    };
+    e.quantize_notes(source, &ids, BEAT, 1.).unwrap();
+    let quantized = starts(&e);
+    e.undo(UndoScope::Edits).unwrap();
+    e.retime(&[region(clip)], Moves::Beginnings, "Humanize", &|o| Onset {
+        at: o.at + 100.,
+        ..o
+    })
+    .unwrap();
+    assert_eq!((quantized, starts(&e)), ([at, BEAT], [at, at + 100]));
+}

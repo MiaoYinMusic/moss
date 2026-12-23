@@ -45,6 +45,12 @@ pub struct RollNote {
     pub velocity: u8,
 }
 
+impl RollNote {
+    fn attack(self) -> Option<u8> {
+        (self.velocity > 0).then_some(self.velocity)
+    }
+}
+
 #[derive(Clone)]
 pub struct RollContent {
     pub id: u128,
@@ -395,23 +401,26 @@ impl SelectionInfo {
             .map(|id| notes.sorted[notes.by_id[id]].note)
             .collect();
         chosen.sort_unstable_by_key(|n| n.start);
+        let mut keys = BTreeSet::new();
         let mut info = Self {
             ids: ids.to_vec(),
+            first: chosen.first().map_or(0, |n| n.start),
+            join: chosen.iter().any(|n| !keys.insert(n.key)),
             span: NoteSpan::new(chosen.iter().map(|n| (n.start - chosen[0].start, n.length))),
             ..Self::default()
         };
+        chosen.retain(|n| n.attack().is_some());
         let mut next = None;
         let mut pitches = [None; 128];
         for chord in chosen.chunk_by(|a, b| a.start == b.start).rev() {
             for n in chord {
                 let end = n.start + n.length;
-                info.first = n.start;
                 info.legato |= next.is_some_and(|t| t != end);
                 info.overlap |= pitches[usize::from(n.key)].is_some_and(|t| t < end);
             }
             for n in chord {
                 next = Some(n.start);
-                info.join |= pitches[usize::from(n.key)].replace(n.start).is_some();
+                pitches[usize::from(n.key)] = next;
             }
         }
         info
@@ -929,7 +938,6 @@ impl PianoRoll {
             }
         } else if self.areas.lanes.contains(&p) {
             if let Some((note, part)) = self.hit(p) {
-                self.last_velocity = note.velocity.max(1);
                 self.last_length = note.length;
                 if !self.selected(note.id) {
                     if !m.shift {
@@ -938,7 +946,10 @@ impl PianoRoll {
                     self.selected.push(note.id);
                     self.selected.sort_unstable();
                 }
-                self.audition(Some(note.key), note.velocity, false, cx);
+                if let Some(velocity) = note.attack() {
+                    self.last_velocity = velocity;
+                    self.audition(Some(note.key), velocity, false, cx);
+                }
                 Drag::Notes(Edit {
                     anchor: note,
                     part,
@@ -1084,7 +1095,9 @@ impl PianoRoll {
             Drag::Notes(edit) if g.moved && self.editable() => {
                 self.move_edit(edit, g.pressed, p, m);
                 let n = edit.apply(edit.anchor);
-                self.audition(Some(n.key), n.velocity, false, cx);
+                if let Some(velocity) = n.attack() {
+                    self.audition(Some(n.key), velocity, false, cx);
+                }
             }
             Drag::Draw(n) if g.moved => {
                 let end = self.snap(self.tick(p.x), m) - self.offset();

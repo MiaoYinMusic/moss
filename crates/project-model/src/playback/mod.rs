@@ -641,7 +641,7 @@ impl Project {
     pub fn notes_held_into(&self, clip: &Clip) -> Vec<crate::Note> {
         (self.notes(clip.source).iter())
             .take_while(|n| n.start < clip.source_start)
-            .filter(|n| n.end() > clip.source_start)
+            .filter(|n| n.velocity > 0 && n.end() > clip.source_start)
             .copied()
             .collect()
     }

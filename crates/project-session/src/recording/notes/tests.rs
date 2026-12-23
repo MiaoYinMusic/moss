@@ -2921,3 +2921,30 @@ fn the_first_take_keeps_the_start_of_recording_inside_the_cycle() {
     });
     assert_eq!(first, [Some((0, BAR)), Some((BEAT, BAR))]);
 }
+
+#[test]
+fn legato_after_joining_two_bars_reaches_past_a_late_release_of_the_previous_take() {
+    let mut p = Player::of_takes(2);
+    let clips = p.bars::<2>();
+    p.play(ON, 60, heard(0, 3 * BEAT));
+    p.play(NoteKind::Off, 60, heard(0, BAR + EARLY / 2));
+    p.tap(67, 0, 6 * BEAT);
+    p.tap(62, 1, 0);
+    p.tap(64, 1, 2 * BEAT);
+    p.take.look(heard(1, BAR - 1), 0., None);
+    p.cycle = None;
+    p.played();
+    p.editor.flatten_takes(&clips).unwrap();
+    let joined = p.editor.join_clips(&clips).unwrap();
+    let source = p.source(joined);
+    let mut notes = p.editor.project().notes(source).to_vec();
+    moss_project_model::Note::connect(&mut notes, true, None);
+    p.editor
+        .change_notes(source, &notes, "Force Legato")
+        .unwrap();
+    assert_eq!(p.music()[1], (2 * BEAT, 6 * BEAT, 64));
+    assert_eq!(
+        notes.iter().find(|n| n.velocity == 0).unwrap().length,
+        EARLY / 2
+    );
+}

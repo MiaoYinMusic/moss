@@ -74,7 +74,7 @@ In `read details`, `hidden_left` and `hidden_right` count notes and controller e
 
 Hidden events end with `hidden` (`left` or `right`) and `source_ticks` from the source start. They take no visible note numbers. `initial_controllers` lists controller values carried into the region.
 
-A note with velocity 0 makes no sound of its own. It is the end of a key that was let go a little late, and only lengthens the note before it in the previous region.
+A note with velocity 0 makes no sound of its own. It is the end of a key that was let go a little late, and only lengthens the note before it in the previous region. `quantize`, `legato` and `remove_overlaps` leave it as it is and never stop another note at it.
 
 `rings_in` lists notes that start before the left edge and continue into the region. It uses the `events` format and the actual start position. These notes have no numbers here. Edit them in a region that shows their starts. If you select only these notes, the error identifies the region.
 
