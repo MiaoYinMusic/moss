@@ -591,6 +591,8 @@ impl Change {
             MixEdit::Repeats(marks) => marks,
             _ => Vec::new(),
         });
+        // Only an earlier step can be repeated.
+        let marks = marks.filter(|(id, _)| *id < self.id);
         let values = marks.flat_map(|(id, keys)| keys.into_iter().map(move |key| (key, id)));
         values.collect()
     }

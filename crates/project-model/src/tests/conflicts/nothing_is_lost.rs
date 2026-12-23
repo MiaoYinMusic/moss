@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use super::*;
-use crate::Clock;
+use crate::change::MixEdit;
+use crate::{Clock, Field};
 
 /// The bars in which this key is heard, in hundredths.
 fn bars_of(e: &Editor, track: TrackId, key: u8) -> Vec<Ticks> {
@@ -716,6 +717,32 @@ fn a_trim_renewed_by_0_2_8_counts_as_made_on_purpose() {
         let keep = sent.iter_mut().find(|c| c.label == "Keep Edit").unwrap();
         keep.rest.truncate(usize::from(keep.is_looked_after()));
         band.server.extend(sent);
+        check_note(band, way, track, &[]);
+    });
+}
+
+/// Moss never writes such a mark, but a file can have it.
+#[test]
+fn a_mark_that_names_a_later_step_does_not_count() {
+    after_trimming(3, |band, way| {
+        let (track, region) = joined(band, way);
+        play(&mut band.editors[0], track, region, 5);
+        band.sync(0);
+        band.sync(1);
+        trim(&mut band.editors[1], region, 4);
+        // Carla has not received the recording.
+        band.editors[2].add_marker(BAR, "Here").unwrap();
+        let marker = band.editors[2].take_outgoing();
+        let mut sent = band.editors[1].take_outgoing();
+        let trim = sent.last_mut().unwrap();
+        let by = marker.last().unwrap().id;
+        assert!(way.late != 2 || trim.id < by);
+        if trim.id < by {
+            let key = (region.0, Field::RIGHT);
+            trim.note(&MixEdit::Repeats(vec![(by, vec![key])]));
+        }
+        band.server.extend(sent);
+        band.server.extend(marker);
         check_note(band, way, track, &[]);
     });
 }
