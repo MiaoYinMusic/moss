@@ -28,7 +28,9 @@ const LATE: u32 = u32::from_be_bytes(*b"late");
 const OCTAVE: u32 = u32::from_be_bytes(*b"octv");
 /// Like OCTAVE, but busy in the third block, after it has sent its notes.
 const BUSY_OCTAVE: u32 = u32::from_be_bytes(*b"boct");
-const MODES: [u32; 10] = [
+/// Like BUSY_OCTAVE, but sends each note as soon as it gets it.
+const FORWARD: u32 = u32::from_be_bytes(*b"fwrd");
+const MODES: [u32; 11] = [
     GAIN,
     TONE,
     CRASH,
@@ -39,6 +41,7 @@ const MODES: [u32; 10] = [
     LATE,
     OCTAVE,
     BUSY_OCTAVE,
+    FORWARD,
 ];
 
 pub fn id(code: [u8; 4]) -> [u8; 16] {
@@ -47,7 +50,7 @@ pub fn id(code: [u8; 4]) -> [u8; 16] {
     let mut id = *b"aufxgainMssT\0\0\0\0";
     id[..4].copy_from_slice(match mode {
         TONE => b"aumu",
-        MUSIC | OCTAVE | BUSY_OCTAVE => b"aumf",
+        MUSIC | OCTAVE | BUSY_OCTAVE | FORWARD => b"aumf",
         _ => b"aufx",
     });
     id[4..8].copy_from_slice(&code);
@@ -90,6 +93,7 @@ struct TestUnit {
     host: Option<HostCallbackInfo>,
     output: Option<MidiOutput>,
     offline: bool,
+    busy: Option<std::ops::Range<f64>>,
     refusals: u32,
     max: u32,
     sample: f64,
@@ -143,6 +147,7 @@ unsafe extern "C-unwind" fn factory(
         host: None,
         output: None,
         offline: false,
+        busy: None,
         refusals: 0,
         max: 0,
         sample: 0.,
@@ -277,7 +282,7 @@ unsafe extern "C" fn get(
             }
             kAudioUnitProperty_TailTime => out.cast::<f64>().write(0.025),
             kAudioUnitProperty_MIDIOutputCallbackInfo
-                if matches!((*unit).mode, OCTAVE | BUSY_OCTAVE) =>
+                if matches!((*unit).mode, OCTAVE | BUSY_OCTAVE | FORWARD) =>
             {
                 let names = NSArray::from_retained_slice(&[NSString::from_str("Octave")]);
                 out.cast::<*mut NSArray<NSString>>()
@@ -393,6 +398,30 @@ unsafe extern "C" fn schedule(unit: Unit, events: *const Event, count: u32) -> i
     };
     0
 }
+
+impl MidiOutput {
+    unsafe fn send(self, stamp: *const AudioTimeStamp, notes: &[(u32, u32, u32, u32)]) {
+        // SAFETY: the host keeps the callback alive, and there are at most 64 notes.
+        unsafe {
+            // One `MIDIPacketList` with a packet for each note: the time, the number of
+            // bytes, and the bytes, padded to 16.
+            let mut list = [0u8; 4 + 64 * 16];
+            list[..4].copy_from_slice(&(notes.len() as u32).to_ne_bytes());
+            let packets = list[4..].as_chunks_mut::<16>().0.iter_mut();
+            for (packet, &(at, status, key, velocity)) in packets.zip(notes) {
+                packet[..8].copy_from_slice(&u64::from(at).to_ne_bytes());
+                packet[8..10].copy_from_slice(&3u16.to_ne_bytes());
+                let is_note = matches!(status, 0x80 | 0x90);
+                let key = key + if is_note { 12 } else { 0 };
+                packet[10..13].copy_from_slice(&[status, key, velocity].map(|v| v as u8));
+            }
+            (self.call)(self.data, stamp, 0, list.as_ptr().cast());
+            // The host has no use for a second output.
+            (self.call)(self.data, stamp, 1, list.as_ptr().cast());
+        }
+    }
+}
+
 unsafe extern "C" fn midi(unit: Unit, status: u32, a: u32, b: u32, offset: u32) -> i32 {
     // SAFETY: MIDI and render run serially on the audio thread.
     unsafe {
@@ -402,6 +431,11 @@ unsafe extern "C" fn midi(unit: Unit, status: u32, a: u32, b: u32, offset: u32) 
         }
         (*unit).notes[i] = (offset, status, a, b);
         (*unit).count += 1;
+        if (*unit).mode == FORWARD
+            && let Some(output) = (*unit).output
+        {
+            output.send(ptr::null(), &[(*unit).notes[i]]);
+        }
     }
     0
 }
@@ -436,27 +470,26 @@ unsafe extern "C" fn render(
         {
             return -50;
         }
-        if let Some(output) = (*unit).output {
-            // One `MIDIPacketList` with a packet for each note: the time, the number of
-            // bytes, and the bytes, padded to 16.
-            let mut list = [0u8; 4 + 64 * 16];
-            let count = (*unit).count;
-            list[..4].copy_from_slice(&(count as u32).to_ne_bytes());
-            let packets = list[4..].as_chunks_mut::<16>().0.iter_mut();
-            let notes = &(&(*unit).notes)[..count];
-            for (packet, &(at, status, key, velocity)) in packets.zip(notes) {
-                packet[..8].copy_from_slice(&u64::from(at).to_ne_bytes());
-                packet[8..10].copy_from_slice(&3u16.to_ne_bytes());
-                let is_note = matches!(status, 0x80 | 0x90);
-                let key = key + if is_note { 12 } else { 0 };
-                packet[10..13].copy_from_slice(&[status, key, velocity].map(|v| v as u8));
-            }
-            (output.call)(output.data, stamp.as_ptr(), 0, list.as_ptr().cast());
-            // The host has no use for a second output.
-            (output.call)(output.data, stamp.as_ptr(), 1, list.as_ptr().cast());
+        let notes = &(&(*unit).notes)[..(*unit).count];
+        if mode != FORWARD
+            && let Some(output) = (*unit).output
+        {
+            output.send(stamp.as_ptr(), notes);
         }
-        let third = (512.0..768.0).contains(&(*unit).sample);
-        if matches!(mode, BUSY | BUSY_OCTAVE | LATE) && third && (*unit).refusals < 3 {
+        // Count from the first key so the lead-in does not use up the busy block.
+        if (*unit).busy.is_none()
+            && (matches!(mode, BUSY | LATE)
+                || (matches!(mode, BUSY_OCTAVE | FORWARD) && notes.iter().any(|n| n.1 == 0x90)))
+        {
+            let start = (*unit).sample + 2. * f64::from(frames);
+            (*unit).busy = Some(start..start + f64::from(frames));
+        }
+        if (*unit)
+            .busy
+            .as_ref()
+            .is_some_and(|range| range.contains(&(*unit).sample))
+            && (*unit).refusals < 3
+        {
             (*unit).refusals += 1;
             if mode != LATE && (*unit).offline {
                 // Keep the scheduled notes for the next try.

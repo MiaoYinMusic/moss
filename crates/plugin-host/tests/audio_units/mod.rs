@@ -105,7 +105,7 @@ pub(super) fn apple(_: &Plugins) {
     }
 }
 
-fn fixture_unit(code: [u8; 4]) -> PluginInfo {
+pub(super) fn fixture_unit(code: [u8; 4]) -> PluginInfo {
     PluginInfo {
         id: moss_plugin_host::PluginId::audio_unit(component::id(code)),
         clap_id: String::new(),
@@ -214,7 +214,9 @@ pub(super) fn fixture(_: &Plugins) {
         assert!(blocks == expected, "{}", code.escape_ascii());
         assert_eq!(rig.process.timing().refused, refused);
     }
-    busy_octave();
+    for code in [*b"boct", *b"fwrd"] {
+        busy_octave(code);
+    }
     let mut octave = load(&fixture_unit(*b"octv"), false);
     assert!(octave.process.takes_notes() && octave.process.sends_notes());
     assert!(!octave.processor.only_makes_notes());
@@ -255,10 +257,10 @@ pub(super) fn fixture(_: &Plugins) {
     hung.wait_for_health(|h| matches!(h, Health::Ended(_)));
 }
 
-fn busy_octave() {
+fn busy_octave(code: [u8; 4]) {
     for offline in [true, false] {
         for split in [false, true] {
-            let mut rig = load(&fixture_unit(*b"boct"), offline);
+            let mut rig = load(&fixture_unit(code), offline);
             assert!(rig.process.takes_notes() && rig.process.sends_notes());
             rig.input = 0.5;
             rig.block(Instant::now() + LONG, &[note(60, true)]);

@@ -99,7 +99,7 @@ fn main() -> ExitCode {
             settings_wait_until_sounds_are_loaded,
         ),
     ];
-    let tests: [Test; 25] = [
+    let tests: [Test; 27] = [
         ("in-process AU registration", audio_units::fixture),
         ("Apple Audio Units", audio_units::apple),
         ("parameter requests and edits", parameter_requests),
@@ -109,10 +109,15 @@ fn main() -> ExitCode {
         ("offline rendering and failure", offline_rendering),
         ("a note effect sends notes", a_note_effect_sends_notes),
         (
+            "a refused release comes again",
+            a_refused_release_comes_again,
+        ),
+        (
             "notes of a late or dead note effect end",
             notes_of_a_late_or_dead_effect_end,
         ),
         ("a render passes notes on", a_render_passes_notes_on),
+        ("a busy unit passes notes on", a_busy_unit_passes_notes_on),
         (
             "settings do not wait for ever",
             settings_do_not_wait_for_ever,
@@ -644,6 +649,17 @@ fn a_note_effect_sends_notes(plugins: &Plugins) {
     assert_eq!(rig.processor.sent_notes(), []);
 }
 
+fn a_refused_release_comes_again(plugins: &Plugins) {
+    let mut rig = plugins.load(OCTAVE).unwrap();
+    rig.block(Instant::now() + LONG, &[note(60, true)]);
+    assert_eq!(rig.processor.sent_notes(), [note(72, true)]);
+    let refused = [note(REFUSE_IN_PROCESS, true), at(7, note(60, false))];
+    rig.block(Instant::now() + LONG, &refused);
+    assert_eq!(rig.processor.sent_notes(), []);
+    rig.block(Instant::now() + LONG, &[]);
+    assert_eq!(rig.processor.sent_notes(), [note(72, false)]);
+}
+
 fn notes_of_a_late_or_dead_effect_end(plugins: &Plugins) {
     let mut rig = plugins.load(OCTAVE).unwrap();
     rig.block(Instant::now() + LONG, &[note(60, true)]);
@@ -678,43 +694,54 @@ fn notes_of_a_late_or_dead_effect_end(plugins: &Plugins) {
     assert_eq!(sent, [note(WAIT_FOR_RELEASE + 12, false)]);
 }
 
-/// An instrument, a note effect and two effects that hear what that sends, the first of
-/// them in this process.
-fn a_render_passes_notes_on(plugins: &Plugins) {
-    type Heard = Arc<std::sync::Mutex<Vec<(i64, u8, bool)>>>;
-    struct Listener(Heard);
-    impl AudioProcessor for Listener {
-        fn takes_notes(&self) -> bool {
-            true
-        }
-        fn process(
-            &mut self,
-            t: &Transport,
-            notes: &[NoteEvent],
-            _: Instant,
-            _: &mut [f32],
-            _: &mut [f32],
-        ) {
-            let mut heard = self.0.lock().unwrap();
-            for note in notes {
-                let is_on = match note.kind {
-                    NoteKind::On { .. } => true,
-                    NoteKind::Off => false,
-                    _ => continue,
-                };
-                let frame = t.continuous_samples + i64::from(note.offset);
-                if heard.len() < heard.capacity() {
-                    heard.push((frame, note.key, is_on));
-                }
+// A quarter note is 24 000 frames at 120 BPM.
+const QUARTER: i64 = 15_360;
+type Heard = (i64, u8, bool);
+struct Listener(Arc<std::sync::Mutex<Vec<Heard>>>);
+
+impl AudioProcessor for Listener {
+    fn takes_notes(&self) -> bool {
+        true
+    }
+    fn process(
+        &mut self,
+        t: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+        let mut heard = self.0.lock().unwrap();
+        for note in notes {
+            let is_on = match note.kind {
+                NoteKind::On { .. } => true,
+                NoteKind::Off => false,
+                _ => continue,
+            };
+            let frame = t.continuous_samples + i64::from(note.offset);
+            if heard.len() < heard.capacity() {
+                heard.push((frame, note.key, is_on));
             }
         }
     }
-    let load = |class: usize| {
-        let loading = PluginProcess::load_offline(&plugins.infos[class], CONFIG);
-        wait_for(loading, LONG).unwrap().unwrap()
+}
+
+/// An instrument, a note effect and two effects that hear what that sends, the first of
+/// them in this process.
+fn render_notes(
+    plugins: &Plugins,
+    middle: &PluginInfo,
+    notes: &[(i64, i64, u8)],
+) -> (Vec<Heard>, Vec<f32>) {
+    let load = |info| {
+        wait_for(PluginProcess::load_offline(info, CONFIG), LONG)
+            .unwrap()
+            .unwrap()
     };
-    let (instrument, octave, effect) = (load(OBEDIENT), load(OCTAVE), load(HEARS_NOTES));
-    let heard = Heard::default();
+    let instrument = load(&plugins.infos[OBEDIENT]);
+    let octave = load(middle);
+    let effect = load(&plugins.infos[HEARS_NOTES]);
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
     // The first lock allocates, too.
     heard.lock().unwrap().reserve(64);
     let processors = vec![
@@ -723,15 +750,14 @@ fn a_render_passes_notes_on(plugins: &Plugins) {
         (1, 2, Box::new(Listener(heard.clone())) as Box<_>),
         (1, 3, effect.1),
     ];
-    // A quarter note is 24 000 frames at 120 BPM.
-    let quarter = 15_360;
-    let note = |start, end, key| moss_audio_engine::PlanNote {
-        start,
-        end,
-        key,
-        velocity: 1.0,
-    };
-    let notes = [note(0, quarter / 2, 60), note(quarter, 2 * quarter, 64)];
+    let notes = notes
+        .iter()
+        .map(|&(start, end, key)| moss_audio_engine::PlanNote {
+            start,
+            end,
+            key,
+            velocity: 1.0,
+        });
     let plan = moss_audio_engine::Plan {
         tracks: vec![moss_audio_engine::PlanTrack {
             key: 1,
@@ -741,14 +767,26 @@ fn a_render_passes_notes_on(plugins: &Plugins) {
         }],
         ..Default::default()
     };
-    let rendered =
-        moss_audio_engine::render_offline(&plan, processors, 0..3 * quarter, 48_000.0, |_| true);
+    let rendered = moss_audio_engine::render_offline(
+        &plan,
+        processors,
+        0..3 * QUARTER,
+        CONFIG.sample_rate,
+        |_| true,
+    );
     for process in [&instrument.0, &octave.0, &effect.0] {
-        assert_eq!(process.timing().late, 0);
+        let timing = process.timing();
+        assert_eq!((timing.late, timing.refused), (0, 0));
     }
+    let heard = std::mem::take(&mut *heard.lock().unwrap());
+    (heard, rendered.samples)
+}
+
+fn a_render_passes_notes_on(plugins: &Plugins) {
+    let notes = [(0, QUARTER / 2, 60), (QUARTER, 2 * QUARTER, 64)];
+    let (heard, samples) = render_notes(plugins, &plugins.infos[OCTAVE], &notes);
     // Before the first note they have some time to get ready. Every plug-in says that it
     // is 42 frames late, so the sound of the instrument comes to the note effect then.
-    let heard = std::mem::take(&mut *heard.lock().unwrap());
     let start = heard[0].0;
     let heard = heard.iter().map(|&(at, key, on)| (at - start, key, on));
     let heard: Vec<_> = heard.collect();
@@ -762,9 +800,34 @@ fn a_render_passes_notes_on(plugins: &Plugins) {
         ]
     );
     // Each of the two adds an eighth while it holds a key, and neither really is late.
-    let left = |frame: usize| rendered.samples[2 * frame];
+    let left = |frame: usize| samples[2 * frame];
     for (frame, level) in [(6_000, 0.25), (18_000, 0.0), (36_000, 0.25), (60_000, 0.0)] {
         assert_eq!(left(frame), level, "frame {frame}");
+    }
+}
+
+fn a_busy_unit_passes_notes_on(plugins: &Plugins) {
+    // At 25 frames per 16 ticks, the third block has an end, a whole note
+    // and a start, even with the instrument's 42 frames of latency.
+    let notes = [(0, 672, 60), (736, 800, 62), (864, 6_000, 64)];
+    let render = |code| render_notes(plugins, &audio_units::fixture_unit(code), &notes);
+    let (heard, samples) = render(*b"octv");
+    let start = heard[0].0;
+    assert_eq!(
+        heard,
+        [
+            (start, 72, true),
+            (start + 1_050, 72, false),
+            (start + 1_150, 74, true),
+            (start + 1_250, 74, false),
+            (start + 1_350, 76, true),
+            (start + 9_375, 76, false),
+        ]
+    );
+    for code in [*b"boct", *b"fwrd"] {
+        let (busy, sound) = render(code);
+        assert_eq!(busy, heard);
+        assert!(sound == samples);
     }
 }
 

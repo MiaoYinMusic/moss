@@ -190,7 +190,8 @@ impl AudioProcessor for RemoteProcessor {
             }
             if has_refused {
                 // The file has a hole there. Before the first sound that does no harm:
-                // some plugins are not ready at once.
+                // some plugins are not ready at once, and are told about the pedal and
+                // all the other values again.
                 let counts = u64::from(self.has_begun);
                 self.link.process.timing.refused.fetch_add(counts, Relaxed);
                 left.fill(0.0);
@@ -374,6 +375,19 @@ impl MissedNotes {
             value: 0.0,
         });
         self.controllers[129] = Some(NoteKind::PitchBend(0.0));
+    }
+
+    /// The plugin has refused a block with these notes, but may have heard them all the
+    /// same. So this keeps only what it can be told twice, which a pressed key is not.
+    pub fn refused(&mut self, notes: &[NoteEvent]) {
+        for note in notes {
+            let bit = 1u128 << (note.key & 127);
+            match note.kind {
+                NoteKind::On { .. } => self.released &= !bit,
+                NoteKind::Off => self.released |= bit,
+                _ => self.record(std::slice::from_ref(note)),
+            }
+        }
     }
 
     pub fn record(&mut self, notes: &[NoteEvent]) {

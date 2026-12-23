@@ -357,9 +357,8 @@ impl AudioProcessor for Processor {
                 .get(index)
                 .map_or(left.len() as u32, |p| p.offset);
             let range = start as usize..end as usize;
-            self.schedule(start, end, notes);
             let (left, right) = (&mut left[range.clone()], &mut right[range]);
-            self.render(*t, start, deadline, left, right);
+            self.render(*t, start, notes, deadline, left, right);
             start = end;
         }
     }
@@ -370,6 +369,7 @@ impl Processor {
         &mut self,
         mut t: Transport,
         offset: u32,
+        notes: &[NoteEvent],
         deadline: Instant,
         left: &mut [f32],
         right: &mut [f32],
@@ -406,6 +406,8 @@ impl Processor {
             block.input[0][..frames].copy_from_slice(left);
             block.input[1][..frames].copy_from_slice(right);
         }
+        // Some units send notes at once when they get theirs, so the block has to be ready.
+        self.schedule(offset, offset + frames as u32, notes);
 
         // SAFETY: timestamp consists of numeric fields, unused fields are zero.
         let mut stamp: AudioTimeStamp = unsafe { std::mem::zeroed() };
@@ -413,10 +415,13 @@ impl Processor {
         stamp.mSampleTime = self.sample as f64;
         self.sample += frames as i64;
         let mut flags = AudioUnitRenderActionFlags::empty();
+        // What it has sent so far stays, because it gets its notes only once.
+        // SAFETY: only this thread uses the block, and nothing renders now.
+        unsafe { (*self.instance.block.get()).sent.keep() };
         let status = until_free(&mut self.waits, deadline, || {
             // It may have sent notes before it said that it is busy. It sends them again.
-            // SAFETY: only this thread uses the block, and nothing renders now.
-            unsafe { (*self.instance.block.get()).sent.forget_from(offset) };
+            // SAFETY: as above.
+            unsafe { (*self.instance.block.get()).sent.back_to_kept() };
             let mut list = Buffers {
                 count: self.channels,
                 buffers: [left.as_mut_ptr(), right.as_mut_ptr()].map(|p| AudioBuffer {

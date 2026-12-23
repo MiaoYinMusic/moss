@@ -18,7 +18,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{AudioThreadGuard, MAX_BLOCK};
+use moss_audio_engine::{AudioThreadGuard, MAX_BLOCK, NoteEvent};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -34,13 +34,14 @@ use objc2_foundation::{
     NSActivityOptions, NSObject, NSObjectProtocol, NSProcessInfo, NSString, ns_string,
 };
 
-use super::CLOSING_TIME;
 use super::protocol::{self, Reply, Request};
 use super::realtime::make_realtime;
 use super::settling::{Settling, Usage};
 use super::shared_memory::{QUIT, SharedMemory};
+use super::{CLOSING_TIME, MissedNotes};
 use crate::editor_window::EditorWindow;
 use crate::hosted::{self, Hosted, HostedProcessor};
+use crate::vst3::processor::BLOCK_EVENTS;
 use crate::{AudioConfig, vst3::bundle};
 
 /// How often the main thread looks for requests and lets the plugin work.
@@ -485,6 +486,9 @@ impl AudioThread {
             .buffer_frames
             .store(config.buffer_frames, Ordering::Relaxed);
         let stop = Arc::new(AtomicBool::new(false));
+        // What the plugin is told again after it has refused a block.
+        let mut missed = MissedNotes::default();
+        let mut notes = Vec::<NoteEvent>::with_capacity(BLOCK_EVENTS);
         let thread = thread::spawn({
             let stop = stop.clone();
             move || {
@@ -501,6 +505,7 @@ impl AudioThread {
                     eprintln!("moss-host: the audio thread did not become real-time");
                 }
                 let mut last_block = None;
+                let mut was_refused = false;
                 while !stop.load(Ordering::Relaxed) {
                     let served = shared.serve(STOP_INTERVAL, |block| {
                         let _guard = AudioThreadGuard::enter();
@@ -516,9 +521,17 @@ impl AudioThread {
                         if let Some([l, r]) = block.detector {
                             processor.side_chain(l, r);
                         }
+                        let input = if was_refused {
+                            notes.clear();
+                            let all = missed.iter().chain(block.notes.iter().copied());
+                            notes.extend(all.take(BLOCK_EVENTS));
+                            &notes
+                        } else {
+                            block.notes
+                        };
                         processor.process(
                             &block.transport,
-                            block.notes,
+                            input,
                             block.deadline,
                             block.left,
                             block.right,
@@ -526,8 +539,16 @@ impl AudioThread {
                         let mut sent = block.sent;
                         sent.write(processor.sent_notes());
                         shared.write_outputs(&*processor, block.left.len());
-                        let refused = offline && processor.has_refused();
-                        shared.refused.store(refused.into(), Ordering::Relaxed);
+                        let refused = processor.has_refused();
+                        if refused {
+                            missed.refused(block.notes);
+                        } else if was_refused {
+                            missed.sent(&[]);
+                        }
+                        was_refused = refused;
+                        shared
+                            .refused
+                            .store((offline && refused).into(), Ordering::Relaxed);
                     });
                     // A wake for an edit can fall between two callbacks.
                     // Allow the next block to carry it while audio is running.
@@ -634,7 +655,7 @@ fn main_menu(target: &MenuTarget, main_thread: MainThreadMarker) -> Retained<NSM
 mod tests {
     use std::sync::OnceLock;
 
-    use moss_audio_engine::{AudioProcessor, NoteEvent, Transport};
+    use moss_audio_engine::{AudioProcessor, NoteKind, Transport};
 
     use super::*;
 
@@ -672,32 +693,33 @@ mod tests {
         }
     }
 
+    const CONFIG: AudioConfig = AudioConfig {
+        sample_rate: 48_000.0,
+        buffer_frames: 512,
+    };
+    const TRANSPORT: Transport = Transport {
+        playing: false,
+        bpm: 120.0,
+        position_beats: 0.0,
+        time_signature: (4, 4),
+        bar_start_beats: 0.0,
+        bar: 0,
+        position_samples: 0,
+        continuous_samples: 0,
+        loop_beats: None,
+    };
+
     #[test]
     fn realtime_period_follows_the_callback_size() {
         static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
         let shared = MEMORY.get_or_init(SharedMemory::for_test);
-        let config = AudioConfig {
-            sample_rate: 48_000.0,
-            buffer_frames: 512,
-        };
-        let audio = AudioThread::start(shared, Box::new(Period), config, false);
-        let transport = Transport {
-            playing: false,
-            bpm: 120.0,
-            position_beats: 0.0,
-            time_signature: (4, 4),
-            bar_start_beats: 0.0,
-            bar: 0,
-            position_samples: 0,
-            continuous_samples: 0,
-            loop_beats: None,
-        };
+        let audio = AudioThread::start(shared, Box::new(Period), CONFIG, false);
         let period = |frames| {
             shared.buffer_frames.store(frames, Ordering::Relaxed);
             let deadline = Instant::now() + Duration::from_secs(1);
             let mut left = [0.0];
             assert!(shared.send(
-                &transport,
+                &TRANSPORT,
                 std::iter::empty(),
                 deadline,
                 &left,
@@ -717,9 +739,106 @@ mod tests {
         assert!((initial / short - 16.0).abs() < 0.01, "{initial} / {short}");
         assert_eq!(split, initial);
 
-        let audio = AudioThread::start(shared, Box::new(Period), config, true);
+        let audio = AudioThread::start(shared, Box::new(Period), CONFIG, true);
         assert_eq!(period(512), 0.0);
         assert_eq!(period(32), 0.0);
         drop(audio.stop());
+    }
+
+    struct Listener {
+        heard: rtrb::Producer<NoteEvent>,
+        refused: bool,
+    }
+
+    impl HostedProcessor for Listener {
+        fn has_refused(&self) -> bool {
+            self.refused
+        }
+    }
+
+    impl AudioProcessor for Listener {
+        fn process(
+            &mut self,
+            _: &Transport,
+            notes: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            _: &mut [f32],
+        ) {
+            self.refused = left[0] != 0.;
+            for &note in notes {
+                self.heard.push(note).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn after_a_refusal_only_releases_and_values_come_again() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(SharedMemory::for_test);
+        let event = |offset, key, kind| NoteEvent { offset, key, kind };
+        let on = NoteKind::On { velocity: 1. };
+        let off = NoteKind::Off;
+        let pedal = NoteKind::Control {
+            controller: 64,
+            value: 0.,
+        };
+        let pressure = NoteKind::Pressure(0.5);
+        let wheel = NoteKind::PitchBend(0.);
+        let point = NoteKind::Parameter { id: 7, value: 0.25 };
+        let first = [
+            event(1, 60, off),
+            event(2, 61, on),
+            event(3, 62, off),
+            event(4, 62, on),
+            event(5, 63, off),
+            event(6, 0, pedal),
+            event(7, 0, pressure),
+            event(8, 0, wheel),
+            event(9, 0, point),
+        ];
+        let values = [pedal, pressure, wheel, point].map(|kind| event(0, 0, kind));
+        let again = event(3, 63, on);
+        for offline in [false, true] {
+            let (heard, mut received) = rtrb::RingBuffer::new(32);
+            let listener = Listener {
+                heard,
+                refused: false,
+            };
+            let audio = AudioThread::start(shared, Box::new(listener), CONFIG, offline);
+            let mut block = |refuse: bool, notes: &[NoteEvent]| {
+                let deadline = Instant::now() + Duration::from_secs(1);
+                let mut left = [if refuse { 1. } else { 0. }; 16];
+                let mut right = [0.; 16];
+                assert!(shared.send(
+                    &TRANSPORT,
+                    notes.iter().copied(),
+                    deadline,
+                    &left,
+                    &right,
+                    None
+                ));
+                assert!(shared.receive_result(deadline, || false, &mut left, &mut right));
+                assert_eq!(
+                    shared.refused.load(Ordering::Relaxed) != 0,
+                    offline && refuse
+                );
+                std::iter::from_fn(|| received.pop().ok()).collect::<Vec<_>>()
+            };
+            let original = block(true, &first);
+            let second = block(true, &[again]);
+            let third = block(false, &[]);
+            let last = block(false, &[]);
+            drop(audio.stop());
+            assert_eq!(original, first);
+            let [pedal, pressure, wheel, point] = values;
+            let up = event(0, 60, off);
+            assert_eq!(
+                second,
+                [up, event(0, 63, off), pedal, pressure, wheel, point, again]
+            );
+            assert_eq!(third, [up, pedal, pressure, wheel, point]);
+            assert!(last.is_empty());
+        }
     }
 }
