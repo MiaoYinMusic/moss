@@ -1472,13 +1472,14 @@ impl Editor {
         if let Some(chosen) = c.chosen {
             self.stretching_takes();
             let takes = self.project.takes_of_notes(chosen.folder, &self.document);
-            let ids: Vec<_> = takes.map(|(id, _)| id).collect();
-            for id in ids {
-                for field in [Field::LEFT, Field::RIGHT] {
-                    if let Some(tick) = self.document.record(id.0).and_then(|r| r.integer(field)) {
-                        self.put(id, field, position(tick));
-                    }
-                }
+            let ranges = takes.filter_map(|(id, _)| {
+                let r = self.document.record(id.0)?;
+                Some((id, r.integer(Field::LEFT)?, r.integer(Field::RIGHT)?))
+            });
+            for (id, a, b) in ranges.collect::<Vec<_>>() {
+                let left = position(a);
+                self.put(id, Field::LEFT, left);
+                self.put(id, Field::RIGHT, position(b).max(left + Ticks::from(a < b)));
             }
         }
         for source in sources {

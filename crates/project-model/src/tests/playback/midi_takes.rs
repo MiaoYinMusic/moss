@@ -2753,3 +2753,25 @@ fn a_late_release_with_a_wheel_move_is_no_new_attack_on_the_old_downbeat() {
     assert_eq!(keys(&e, track), [60]);
     assert_eq!(e.takes_in(clip).takes[1].played, Some((0, 0)));
 }
+
+#[test]
+fn stretching_keeps_a_short_played_range_at_the_end_of_a_take_and_an_empty_one_empty() {
+    for width in [1, 2, 3, 16, 32] {
+        let mut e = editor(0);
+        let track = e.keys_track();
+        let clip = clip_with(&mut e, track, 0, &[note(0, BEAT, 48)]);
+        e.trim_right(&[(clip, BAR)]).unwrap();
+        let mut wheel = pass(0, BEAT / 8, &[]);
+        wheel.controls.push(control(0, ControlKind::PitchBend, 0.5));
+        let mut end = pass(BAR - width, BAR, &[]);
+        end.notes.push(note(end.start, width, 60));
+        e.play_in(track, Some(clip), &[wheel, end]);
+        e.stretch_regions(&[clip], 0.25).unwrap();
+        let folder = e.takes_in(clip);
+        assert_eq!(folder.takes[1].played, Some((0, 0)));
+        let (left, right) = folder.takes[2].played.unwrap();
+        let notes = e.project().notes(folder.takes[2].source);
+        assert_eq!(left, notes.last().unwrap().start);
+        assert_eq!(right, (BAR / 4).max(left + 1));
+    }
+}

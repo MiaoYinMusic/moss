@@ -2948,3 +2948,37 @@ fn legato_after_joining_two_bars_reaches_past_a_late_release_of_the_previous_tak
         EARLY / 2
     );
 }
+
+#[test]
+fn stretching_a_single_tick_of_expression_on_the_bar_line_keeps_its_played_range() {
+    use moss_project_model::UndoScope::Edits;
+    let mut p = Player::of_takes(2);
+    p.cycle = None;
+    let [_, right] = p.bars();
+    p.tap(60, 0, BEAT);
+    p.play(
+        NoteKind::Control {
+            controller: 11,
+            value: 0.5,
+        },
+        0,
+        heard(0, BAR),
+    );
+    p.played();
+    let range = |p: &Player| {
+        let project = p.editor.project();
+        let folder = project.takes_of(project.clip(right).unwrap()).unwrap();
+        folder.takes[1].played
+    };
+    assert_eq!(range(&p), Some((0, 1)));
+    p.editor.stretch_regions(&[right], 0.25).unwrap();
+    assert!(
+        p.controls(ControlKind::Controller(11))
+            .contains(&(BAR, 0.5))
+    );
+    let stretched = range(&p);
+    p.editor.undo(Edits).unwrap();
+    assert_eq!(range(&p), Some((0, 1)));
+    p.editor.redo(Edits).unwrap();
+    assert_eq!((stretched, range(&p)), (Some((0, 1)), Some((0, 1))));
+}
