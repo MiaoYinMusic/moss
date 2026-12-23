@@ -3019,6 +3019,38 @@ fn stretching_after_undo_leaves_the_played_range_with_the_notes_if_the_recording
 }
 
 #[test]
+fn stretching_includes_a_note_ben_drew_after_anna_undid_the_recording() {
+    for switch in [false, true] {
+        let mut band = Band::new(2);
+        let anna = &mut band.editors[0];
+        let track = anna.keys_track();
+        let clip = anna.play_in(track, None, &passes(0, &[48, 55]));
+        anna.play_in(track, Some(clip), &[pass(BEAT, BAR, &[(BEAT, 60)])]);
+        let recording = anna.next_undo(UndoScope::Edits).unwrap();
+        anna.choose(clip, 0).unwrap();
+        band.sync_all();
+        band.editors[0].undo_changes(&[recording]).unwrap();
+        band.editors[1].choose(clip, 2).unwrap();
+        settle_pair(&mut band, 0);
+        let ben = &mut band.editors[1];
+        ben.add_notes(ben.source_of(clip), &[note(2 * BEAT, BEAT, 72)])
+            .unwrap();
+        if switch {
+            ben.choose(clip, 0).unwrap();
+        }
+        ben.stretch_regions(&[clip], 0.5).unwrap();
+        if switch {
+            ben.choose(clip, 2).unwrap();
+        }
+        assert_eq!(played(ben, track), [(BEAT, 3 * BEAT / 2, 72)]);
+        assert_eq!(
+            ben.takes_in(clip).takes[2].played,
+            Some((BEAT / 2, BAR / 2))
+        );
+    }
+}
+
+#[test]
 fn stretching_a_pass_of_the_wheel_alone_keeps_the_old_note_outside_the_played_range() {
     let mut e = editor(0);
     let track = e.keys_track();

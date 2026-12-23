@@ -1473,15 +1473,18 @@ impl Editor {
             self.stretching_takes();
             let takes = self.project.takes_of_notes(chosen.folder, &self.document);
             let ranges = takes.filter_map(|(id, source)| {
-                // Undo of a recording left no notes to stretch with the range.
-                if self.is_deleted(source.0) {
+                let notes = self.project.notes(source);
+                // An undone recording left nothing to stretch, if nobody has drawn into it since.
+                if self.is_deleted(source.0)
+                    && notes.is_empty()
+                    && self.project.controls(source).is_empty()
+                {
                     sources.remove(&source);
                     return None;
                 }
                 let r = self.document.record(id.0)?;
                 let (a, b) = (r.integer(Field::LEFT)?, r.integer(Field::RIGHT)?);
                 let left = position(a);
-                let notes = self.project.notes(source);
                 let played = notes.iter().any(|n| (a..b).contains(&n.start));
                 Some((id, left, position(b).max(left + Ticks::from(played))))
             });
