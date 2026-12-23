@@ -493,7 +493,16 @@ impl Bouncing {
                     return Ok(false);
                 };
                 if let Some(problem) = ensemble.problem(core, &sounds.slots) {
-                    return Err(SessionError::Say(format!("{problem} Try again.")));
+                    return Err(SessionError::Say(format!(
+                        "{problem} Try again. If that does not help, bypass the plug-in."
+                    )));
+                }
+                if let Some(gap) = ensemble.gap() {
+                    let remark = format!("{gap}, so there can be a gap in it.");
+                    // Several files can go through the same plug-in.
+                    if !self.result.remarks.contains(&remark) {
+                        self.result.remarks.push(remark);
+                    }
                 }
                 if matches!(self.request.purpose, Purpose::Measure(_)) {
                     return self.advance(core, sounds);

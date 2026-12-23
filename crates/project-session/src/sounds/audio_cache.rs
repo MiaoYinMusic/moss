@@ -303,7 +303,7 @@ impl Files {
     /// Reads these again if they were missing.
     fn look_for(&mut self, files: impl Iterator<Item = FileHash>) {
         for file in files {
-            // A pending read may have looked before the file arrived.
+            // A pending read may have looked before the file was there.
             if let Some(found) = self.files.get(&file)
                 && !matches!(found.content, Content::Ready(_))
             {
@@ -630,6 +630,7 @@ impl Files {
     /// Something has been written into the store.
     pub fn add_to_store(&mut self, file: FileHash) {
         self.here.insert(file);
+        self.look_for([file].into_iter());
     }
 
     fn collect_stretches(
@@ -1228,6 +1229,52 @@ mod tests {
             if files.state(file) == FileState::Ready {
                 break;
             }
+            assert!(
+                start.elapsed() < crate::support::LIMIT,
+                "Verse never loaded"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn an_earlier_read_cannot_mark_a_rendered_sound_missing() {
+        use moss_media_files::{Format, write_wav};
+        let mut rig = Rig::new("Anna");
+        let mut files = Files::default();
+        let path = rig.folder().join("Verse.wav");
+        write_wav(&path, &[0.2; 480], SAMPLE_RATE, 1, Format::Float32).unwrap();
+        let file = file_hash(rig.core.store.put_file(&path).unwrap());
+        let need = Need {
+            file,
+            shape: Shape::faster(1.0),
+            start: 0,
+            end: 1,
+        };
+        // The reader has looked before the render was written, and says so afterwards.
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let task = Task::start(move |_| {
+            let _ = wait.recv();
+            Ok(None)
+        });
+        files.files.insert(
+            file,
+            File {
+                content: Content::Loading(task, "Verse".into()),
+                analysis: None,
+                detected: None,
+                wanted_in: 0,
+            },
+        );
+        files.tick(&mut rig.core, std::iter::once(need.clone()), &[]);
+        assert!(matches!(files.state(file), FileState::Loading(_)));
+        files.add_to_store(file);
+        drop(go_on);
+        let start = Instant::now();
+        while files.state(file) != FileState::Ready {
+            files.tick(&mut rig.core, std::iter::once(need.clone()), &[]);
+            assert!(files.is_here(file), "the render was forgotten");
+            assert_ne!(files.state(file), FileState::Missing);
             assert!(
                 start.elapsed() < crate::support::LIMIT,
                 "Verse never loaded"

@@ -8,6 +8,7 @@ use moss_media_files::Store;
 use moss_plugin_host::Health;
 use moss_project_model::{Device, FileHash};
 
+use crate::SAMPLE_RATE;
 use crate::sounds::background_task::Task;
 use crate::sounds::plugins::built_in_effects;
 use crate::sounds::plugins::live_instance::{Loaded, reason};
@@ -18,6 +19,9 @@ use crate::state::Core;
 
 /// How long a plugin may take until it can render.
 const PATIENCE: Duration = Duration::from_secs(60);
+
+/// In frames. The ear notices gaps from 2 or 3 ms on.
+const AUDIBLE_GAP: u64 = 128;
 
 /// A plugin as it is to be rendered.
 pub(in crate::sounds) struct Part {
@@ -117,7 +121,22 @@ impl Ensemble {
                 return Some(format!("“{name}” {how}."));
             }
             // A block without its result is silent, and nobody would notice.
-            (plugin.timing().late > 0).then(|| format!("“{name}” did not keep up."))
+            let timing = plugin.timing();
+            if timing.late > 0 {
+                return Some(format!("“{name}” did not keep up."));
+            }
+            (timing.refused > 0).then(|| format!("“{name}” left out a part of the sound."))
+        })
+    }
+
+    /// Which plugin has put values into the sound that no file can hold, and for how long.
+    /// That can happen in a rest, too, where nobody misses anything. So it is only said.
+    pub fn gap(&self) -> Option<String> {
+        self.members.iter().find_map(|member| {
+            let frames = member.plugin.as_ref()?.timing().unusable;
+            let name = member.part.device.name();
+            let ms = (frames as f64 / SAMPLE_RATE * 1000.0).round();
+            (frames >= AUDIBLE_GAP).then(|| format!("“{name}” gave no usable sound for {ms} ms"))
         })
     }
 }

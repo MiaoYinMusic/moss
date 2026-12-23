@@ -12,6 +12,13 @@ pub const MAX_EVENTS: usize = 768;
 /// the engine can make up for.
 pub const MAX_LATENCY: usize = (1 << 16) - MAX_BLOCK;
 
+/// Whether the engine plays this sample of a processor. In place of any other there is
+/// silence. Even a finite one can overflow in a feedback loop. Leaves 120 dB of headroom
+/// for effects that expect a hot input.
+pub fn is_usable(sample: f32) -> bool {
+    sample.abs() <= 1_000_000.0
+}
+
 /// A plugin, seen from the audio thread.
 ///
 /// The engine upholds this lifecycle, which plugin formats depend on:

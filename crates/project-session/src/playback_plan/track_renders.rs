@@ -297,8 +297,10 @@ fn clip_of(project: &Project, material: &impl Material, part: &Printed) -> Optio
             .after_frames(part.start, last.saturating_sub(part.first_frame) as f64)
     });
     let end = tail.map_or(part.end, |tail| part.start + tail.ceil() as Ticks);
-    let fade = |ms| Fade {
+    let fade = |ms, beyond| Fade {
         frames: fade_frames(ms),
+        // One line can go on over several parts.
+        beyond: if ms > 0.0 { fade_frames(beyond) } else { 0 },
         ..Fade::default()
     };
     Some(PlanClip {
@@ -308,8 +310,8 @@ fn clip_of(project: &Project, material: &impl Material, part: &Printed) -> Optio
         first_frame: part.first_frame.min(samples.data.len() as u64 / 2),
         samples: samples.data,
         gain: part.gain as f32,
-        fade_in: fade(part.fade_in_ms),
-        fade_out: fade(part.fade_out_ms),
+        fade_in: fade(part.fade_in_ms, part.fade_in_before_ms),
+        fade_out: fade(part.fade_out_ms, part.fade_out_after_ms),
     })
 }
 
