@@ -695,9 +695,10 @@ impl Editor {
         let gone = gone.filter_map(|w| self.project.clip(ClipId(w.object)));
         let mut gone: Vec<_> = gone.cloned().collect();
         gone.sort_by_key(|clip| (clip.start, clip.id));
-        let copies = join.writes.iter().filter_map(|write| {
+        let sources = join.writes.iter().filter(|w| w.field == Field::SOURCE);
+        let copies = sources.filter_map(|write| {
             let region = write.object;
-            let source = source_in(join, region).filter(|_| write.field == Field::SOURCE)?;
+            let source = source_in(join, region)?;
             let to = join.writes.iter().find_map(|w| match &w.value {
                 Value::Placement(to) if w.object == region => Some(to),
                 _ => None,
