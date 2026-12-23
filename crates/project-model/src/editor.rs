@@ -304,8 +304,17 @@ impl Editor {
 
     /// A new project in a new folder; `path` should end in `.moss`.
     pub fn create(path: &Path, me: Person) -> Result<Self, FolderError> {
+        Self::create_with(path, me, random_session(), Clock::system())
+    }
+
+    pub(crate) fn create_with(
+        path: &Path,
+        me: Person,
+        session: u64,
+        clock: Clock,
+    ) -> Result<Self, FolderError> {
         let folder = ProjectFolder::create(path, me.id)?;
-        let mut editor = Self::empty(me.id, random_session(), Clock::system());
+        let mut editor = Self::empty(me.id, session, clock);
         editor.folder = Some(folder);
         editor.introduce(&me).map_err(FolderError::from_edit)?;
         Ok(editor)
@@ -317,9 +326,18 @@ impl Editor {
     /// from another computer. Ask [`Self::me`] afterwards. The second value says
     /// what had to be repaired.
     pub fn open(path: &Path, me: Person) -> Result<(Self, Option<String>), FolderError> {
+        Self::open_with(path, me, random_session(), Clock::system())
+    }
+
+    pub(crate) fn open_with(
+        path: &Path,
+        me: Person,
+        session: u64,
+        clock: Clock,
+    ) -> Result<(Self, Option<String>), FolderError> {
         let (folder, opened) = ProjectFolder::open(path, me.id)?;
         let person = folder.local().person;
-        let mut editor = Self::empty(person, random_session(), Clock::system());
+        let mut editor = Self::empty(person, session, clock);
         let mut newest = None;
         let mut here = None;
         let mut told_at = 0;

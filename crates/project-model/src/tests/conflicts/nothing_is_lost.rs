@@ -1,0 +1,841 @@
+//! What must not become worse while two or three people edit at once: a recording stays where
+//! it was heard, a song that is settled stays as it is, and nothing is taken back without
+//! need.
+
+use std::path::Path;
+
+use super::*;
+use crate::Clock;
+
+/// The bars in which this key is heard, in hundredths.
+fn bars_of(e: &Editor, track: TrackId, key: u8) -> Vec<Ticks> {
+    let notes = e.project().performance(track).notes.into_iter();
+    let notes = notes.filter(|note| note.key == key);
+    notes.map(|note| note.start * 100 / BAR).collect()
+}
+
+fn later(e: &Editor, clip: ClipId, bars: Ticks) -> ClipTarget {
+    let clip = e.project().clip(clip).unwrap();
+    ClipTarget {
+        clip: clip.id,
+        track: clip.track,
+        start: clip.start + bars * BAR,
+    }
+}
+
+/// Anna plays a note at bar 3 into a region, while Ben cuts off its end. Her Moss makes a
+/// region for the note.
+fn hidden_recording(band: &mut Band, way: &Way) -> (TrackId, ClipId, ClipId) {
+    let anna = &mut band.editors[0];
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+    let keys = keys.unwrap();
+    let region = anna.chords(keys, 0, 4 * BAR);
+    way.part(band);
+    let played = [note(3 * BAR + BEAT, BEAT, 99)];
+    band.editors[0]
+        .record_midi(keys, Some(region), 3 * BAR, 4 * BAR, &played, &[])
+        .unwrap();
+    band.editors[1].trim_right(&[(region, 2 * BAR)]).unwrap();
+    let told = way.settle(band);
+    assert_eq!(outcomes(&told[0]), [Outcome::Recovered]);
+    assert_eq!(bars_of(&band.editors[0], keys, 99), [325]);
+    let clips = band.editors[0].project().clips_on(keys);
+    let made = clips.map(|clip| clip.id).find(|id| *id != region).unwrap();
+    (keys, region, made)
+}
+
+#[test]
+fn a_region_that_was_made_for_a_recording_stays_beside_its_alias() {
+    for who in 0..2 {
+        every_way(2, |band, way| {
+            let (keys, _, made) = hidden_recording(band, way);
+            let e = &mut band.editors[who];
+            let to = later(e, made, 20);
+            e.copy_clips(&[to], true).unwrap();
+            // Its author's Moss looks at the song again when the server has got the alias.
+            for _ in 0..2 {
+                let told = way.settle(band);
+                assert!(told.iter().all(Vec::is_empty), "{told:?}");
+                assert_eq!(bars_of(&band.editors[0], keys, 99), [325, 2325], "{who}");
+                band.editors[1 - who].add_marker(BAR, "Here").unwrap();
+            }
+        });
+    }
+}
+
+/// The old region shows the recording again for a while. Nobody has said that it should be
+/// gone after that.
+#[test]
+fn a_recording_is_heard_after_each_undo_and_redo_of_what_had_hidden_it() {
+    every_way(2, |band, way| {
+        let (keys, ..) = hidden_recording(band, way);
+        for is_undo in [true, false, true, false] {
+            let ben = &mut band.editors[1];
+            match is_undo {
+                true => drop(ben.undo(UndoScope::Edits).unwrap()),
+                false => drop(ben.redo(UndoScope::Edits).unwrap()),
+            }
+            way.settle(band);
+            let bars = bars_of(&band.editors[0], keys, 99);
+            assert!(bars.contains(&325), "undo {is_undo}: {bars:?}");
+        }
+    });
+}
+
+#[test]
+fn a_recording_is_heard_after_its_region_was_drawn_out_and_that_was_undone() {
+    for who in 0..2 {
+        every_way(2, |band, way| {
+            let (keys, region, _) = hidden_recording(band, way);
+            let e = &mut band.editors[who];
+            e.trim_right(&[(region, 4 * BAR)]).unwrap();
+            way.settle(band);
+            assert!(bars_of(&band.editors[0], keys, 99).contains(&325));
+            band.editors[who].undo(UndoScope::Edits).unwrap();
+            way.settle(band);
+            assert_eq!(bars_of(&band.editors[0], keys, 99), [325], "{who}");
+        });
+    }
+}
+
+/// A recording that is hidden gets a region of its own only if nobody hears it anywhere. An
+/// alias at another place is enough for that.
+#[test]
+#[ignore = "known to fail, see the comment"]
+fn a_recording_is_heard_where_it_was_played_also_if_an_alias_shows_it_elsewhere() {
+    every_way(2, |band, way| {
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let region = anna.chords(keys, 0, 4 * BAR);
+        way.part(band);
+        let anna = &mut band.editors[0];
+        let played = [note(3 * BAR + BEAT, BEAT, 99)];
+        anna.record_midi(keys, Some(region), 3 * BAR, 4 * BAR, &played, &[])
+            .unwrap();
+        let to = later(anna, region, 20);
+        anna.copy_clips(&[to], true).unwrap();
+        band.editors[1].trim_right(&[(region, 2 * BAR)]).unwrap();
+        way.settle(band);
+        assert_eq!(bars_of(&band.editors[0], keys, 99), [325, 2325]);
+    });
+}
+
+/// Anna plays a note into a region and splits it. Ben cuts off that end at the same moment, and
+/// his Moss does it again to the parts. Then it looks as if he had known the recording: if
+/// Anna's clock is ahead, the note is silent, and nobody is told.
+#[test]
+#[ignore = "known to fail, see the comment"]
+fn a_recording_is_heard_after_its_region_was_split_and_trimmed() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        let region = band.editors[0].join_clips(&song.clips[..2]).unwrap();
+        way.part(band);
+        let anna = &mut band.editors[0];
+        play(anna, song.track, region, 3);
+        anna.split_clips(&[region], 4 * BAR).unwrap();
+        band.editors[1].trim_right(&[(region, 2 * BAR)]).unwrap();
+        way.settle(band);
+        assert_eq!(bars_of(&band.editors[0], song.track, 99), [300]);
+    });
+}
+
+/// The region that both have joined shows the notes of one of them. What the other one has
+/// played goes there, also if she hears it somewhere else, too.
+#[test]
+fn a_recording_in_a_region_that_two_have_joined_is_heard_there() {
+    for has_alias in [false, true] {
+        every_way(2, |band, way| {
+            let song = song(&mut band.editors[0]);
+            way.part(band);
+            band.editors[1].join_clips(&song.clips[..2]).unwrap();
+            let anna = &mut band.editors[0];
+            let joined = anna.join_clips(&song.clips[..2]).unwrap();
+            if has_alias {
+                let to = later(anna, joined, 30);
+                anna.copy_clips(&[to], true).unwrap();
+            }
+            let played = [note(5 * BAR, BEAT, 99)];
+            anna.record_midi(song.track, Some(joined), 5 * BAR, 6 * BAR, &played, &[])
+                .unwrap();
+            way.settle(band);
+            let bars = bars_of(&band.editors[0], song.track, 99);
+            let expected = if has_alias {
+                vec![500, 3500]
+            } else {
+                vec![500]
+            };
+            assert_eq!(bars, expected);
+        });
+    }
+}
+
+/// Two halves of a region, which can be joined by drawing out the first one.
+fn halves(e: &mut Editor, kind: usize) -> (TrackId, ClipId, ClipId) {
+    let (track, first) = region(e, kind.min(2));
+    match kind {
+        3 => e.set_region_stretch(&[first], 150.).unwrap(),
+        4 => e.set_bpm(Bpm::new(90.).unwrap()).unwrap(),
+        _ => {}
+    }
+    let second = e.split_clips(&[first], BAR).unwrap()[0];
+    (track, first, second)
+}
+
+/// Anna joins two halves while Ben moves them. Afterwards there is one region, and nobody has
+/// to repeat anything. With notes, and with recordings forwards, backwards, stretched and at
+/// another tempo than that of the song.
+fn a_join_stays_while(bars: Ticks, moves: impl Fn(&mut Editor, [ClipId; 2])) {
+    for kind in 0..5 {
+        every_way(2, |band, way| {
+            let (track, first, second) = halves(&mut band.editors[0], kind);
+            way.part(band);
+            band.editors[0].join_clips(&[first, second]).unwrap();
+            moves(&mut band.editors[1], [first, second]);
+            let told = way.settle(band);
+            assert!(told[0].is_empty(), "{kind}: {told:?}");
+            let mut clips = band.editors[0].project().clips_on(track);
+            let joined = clips.next().unwrap();
+            assert_eq!((joined.id, joined.start), (first, bars * BAR), "{kind}");
+            assert!(clips.next().is_none(), "{kind}");
+        });
+    }
+}
+
+#[test]
+fn a_join_stays_if_both_halves_have_gone_the_same_way() {
+    a_join_stays_while(4, |e, halves| {
+        let to = halves.map(|half| later(e, half, 4));
+        e.move_clips(&to).unwrap();
+    });
+}
+
+#[test]
+fn a_join_stays_if_one_half_was_moved_after_the_other() {
+    a_join_stays_while(4, |e, halves| {
+        for half in halves.into_iter().rev() {
+            let to = later(e, half, 4);
+            e.move_clips(&[to]).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_join_stays_if_its_halves_are_where_they_were() {
+    a_join_stays_while(0, |e, halves| {
+        let to = later(e, halves[0], 4);
+        e.move_clips(&[to]).unwrap();
+        e.undo(UndoScope::Edits).unwrap();
+    });
+    a_join_stays_while(0, |e, halves| {
+        for bars in [4, -4] {
+            let to = later(e, halves[0], bars);
+            e.move_clips(&[to]).unwrap();
+        }
+    });
+}
+
+/// Both have joined the halves, so there is only one region that Ben can move.
+#[test]
+fn a_join_that_two_have_made_stays_if_one_moves_the_region() {
+    for rearranges in [false, true] {
+        every_way(2, |band, way| {
+            let song = song(&mut band.editors[0]);
+            let verse = song.clips[1];
+            let half = band.editors[0].split_clips(&[verse], 6 * BAR).unwrap()[0];
+            way.part(band);
+            for e in &mut band.editors {
+                e.join_clips(&[verse, half]).unwrap();
+            }
+            let ben = &mut band.editors[1];
+            let to = later(ben, verse, 20);
+            ben.move_clips(&[to]).unwrap();
+            let s = &song.sections;
+            let mut order = s.clone();
+            if rearranges {
+                let anna = &mut band.editors[0];
+                anna.move_song_sections(&s[1..2], Some(s[0])).unwrap();
+                order.swap(0, 1);
+            }
+            let told = way.settle(band);
+            let is_taken_back = |told: &EditConflict| told.outcome == Outcome::TakenBack;
+            assert!(!told.iter().flatten().any(is_taken_back), "{told:?}");
+            let project = band.editors[0].project();
+            let now = project.song_sections().iter().map(|section| section.id);
+            assert_eq!(now.collect::<Vec<_>>(), order);
+            assert!(project.clip(half).is_none());
+        });
+    }
+}
+
+/// Anna's join was taken back, and Ben has gone on with the song after that. Then Carla
+/// comes back, who had deleted one of the regions before all this.
+#[test]
+fn what_was_done_after_a_taking_back_stays_if_that_is_made_again() {
+    for has_got_it in [false, true] {
+        let mut band = Band::new(3);
+        let song = song(&mut band.editors[0]);
+        let way = Way {
+            order: vec![2, 0, 1],
+            late: 0,
+        };
+        way.part(&mut band);
+        band.editors[2].delete_clips(&song.clips[..1]).unwrap();
+        band.editors[1].set_clock_correction(60_000);
+        band.editors[1].join_clips(&song.clips[1..3]).unwrap();
+        band.sync(1);
+        band.editors[0].join_clips(&song.clips[..2]).unwrap();
+        let mut told = Vec::new();
+        for who in [0, 1, 0, 1, 0, 1] {
+            band.sync(who);
+            told.extend(band.editors[who].settle_crossings().unwrap());
+        }
+        assert_eq!(outcomes(&told), [Outcome::TakenBack]);
+        let mut order = song.sections.clone();
+        band.editors[1]
+            .move_song_sections(&order[..1], None)
+            .unwrap();
+        order.rotate_left(1);
+        band.sync(1);
+        if has_got_it {
+            band.sync(0);
+            assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        }
+        let told = way.settle(&mut band);
+        assert!(told[1].is_empty(), "{told:?}");
+        let project = band.editors[0].project();
+        let now = project.song_sections().iter().map(|section| section.id);
+        assert_eq!(now.collect::<Vec<_>>(), order, "{has_got_it}");
+        assert!(project.clip(song.clips[0]).is_none());
+    }
+}
+
+fn on_disk(band: &mut Band, who: usize, scratch: &Scratch) {
+    let clock = Clock::fixed(1_000_000);
+    let session = (100 + who as u64) << 40;
+    band.editors[who] =
+        Editor::create_with(&scratch.project(), person(who), session, clock).unwrap();
+}
+
+fn reopen(band: &mut Band, who: usize, scratch: &Scratch) {
+    band.editors[who] = editor(who);
+    let clock = Clock::fixed(1_000_000);
+    let (opened, repair) =
+        Editor::open_with(&scratch.project(), person(who), 1000 << 40, clock).unwrap();
+    assert_eq!(repair, None);
+    band.editors[who] = opened;
+}
+
+/// Opens the song, and nothing may happen.
+fn opens_in_silence(e: &mut Editor) {
+    let (before, steps) = (e.project().clone(), e.history_len());
+    let told = e.settle_crossings().unwrap();
+    let new = e.history.steps[steps..].iter();
+    let new: Vec<_> = new.map(|step| &step.change.label).collect();
+    assert!(new.is_empty(), "opening the song has done {new:?}");
+    assert_eq!((told, e.project()), (vec![], &before));
+}
+
+/// A settled song stays as it is, alone and connected. Also the same song as 0.2.8 has settled
+/// and saved it, in `fixtures/0.2.8`: other rules must not change it. So do not make those
+/// files again.
+fn stays_when_it_is_opened(band: &mut Band, way: &Way, who: usize, scratch: &Scratch, name: &str) {
+    way.settle(band);
+    let before = band.editors[who].project().clone();
+    let sent = band.server.len();
+    reopen(band, who, scratch);
+    opens_in_silence(&mut band.editors[who]);
+    assert_eq!(band.editors[who].project(), &before);
+    let told = way.settle(band);
+    assert_eq!(band.server.len(), sent);
+    assert!(told.iter().all(Vec::is_empty), "{told:?}");
+    assert_eq!(band.editors[who].project(), &before);
+
+    let scratch = Scratch::new(&format!("0.2.8-{name}"));
+    let old = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/fixtures/0.2.8");
+    std::fs::create_dir(scratch.project()).unwrap();
+    let old = Path::new(old).join(name).with_extension("log");
+    std::fs::copy(old, scratch.project().join("changes.log")).unwrap();
+    opens_in_silence(&mut Editor::open(&scratch.project(), person(who)).unwrap().0);
+}
+
+fn after_later_edits(name: &str, act: impl Fn(&mut Band, &Way)) {
+    for order in [[0, 1], [1, 0]] {
+        let scratch = Scratch::new(name);
+        let mut band = Band::new(2);
+        on_disk(&mut band, 0, &scratch);
+        let way = Way {
+            order: order.to_vec(),
+            late: 0,
+        };
+        act(&mut band, &way);
+        way.settle(&mut band);
+        for e in &mut band.editors {
+            e.add_marker(BAR, "Later").unwrap();
+        }
+        stays_when_it_is_opened(&mut band, &way, 0, &scratch, name);
+    }
+}
+
+#[test]
+fn a_join_stays_when_the_song_is_opened() {
+    after_later_edits("settled-join", |band, way| {
+        let (_, first, second) = halves(&mut band.editors[0], 0);
+        way.part(band);
+        band.editors[0].join_clips(&[first, second]).unwrap();
+        let to = later(&band.editors[1], first, 20);
+        band.editors[1].move_clips(&[to]).unwrap();
+    });
+}
+
+#[test]
+fn a_region_made_for_a_recording_stays_when_the_song_is_opened() {
+    after_later_edits("settled-recording", |band, way| {
+        let (_, _, made) = hidden_recording(band, way);
+        let to = later(&band.editors[1], made, 20);
+        band.editors[1].copy_clips(&[to], true).unwrap();
+    });
+}
+
+/// Carla's Moss takes back a move of a section. She had got Anna's recording before that, but
+/// not when she moved the section. Anna knows where it is already.
+#[test]
+fn a_taking_back_does_not_repeat_where_a_recording_is_now() {
+    let mut band = Band::new(3);
+    let song = song(&mut band.editors[0]);
+    let audio = band.editors[0].audio_track();
+    let way = Way {
+        order: vec![0, 1, 2],
+        late: 0,
+    };
+    way.part(&mut band);
+    let s = &song.sections;
+    band.editors[2].move_song_sections(&s[2..3], None).unwrap();
+    band.editors[1]
+        .move_song_sections(&s[1..2], Some(s[0]))
+        .unwrap();
+    let new = two_bars(1);
+    let anna = &mut band.editors[0];
+    anna.add_recording(audio, new, BAR, 0, "Take").unwrap();
+    band.sync(1);
+    band.sync(0);
+    let told = band.editors[0].settle_crossings().unwrap();
+    assert_eq!(outcomes(&told), [Outcome::Moved]);
+    band.sync(2);
+    let told = band.editors[2].settle_crossings().unwrap();
+    assert_eq!(outcomes(&told), [Outcome::TakenBack]);
+    let told = way.settle(&mut band);
+    assert!(told.iter().all(Vec::is_empty), "{told:?}");
+}
+
+/// Anna learns at once that her gain change on the second half is lost.
+#[test]
+fn who_moves_what_another_joins_is_told_at_once() {
+    let mut band = Band::new(2);
+    let (_, first, second) = halves(&mut band.editors[0], 0);
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    band.editors[1].join_clips(&[first, second]).unwrap();
+    let anna = &mut band.editors[0];
+    let to = later(anna, first, 20);
+    anna.move_clips(&[to]).unwrap();
+    anna.set_clip_gain(&[second], -6.).unwrap();
+    let mut told = [Vec::new(), Vec::new()];
+    for who in [0, 1, 0, 1] {
+        band.sync(who);
+        told[who].extend(band.editors[who].settle_crossings().unwrap());
+    }
+    assert_eq!(outcomes(&told[0]), [Outcome::Lost], "{told:?}");
+    assert!(told[1].is_empty(), "{told:?}");
+    assert!(band.editors[0].awaited().is_empty());
+    band.sync_all();
+}
+
+/// Carla plays into Anna's join before she gets Ben's. Neither has heard her yet.
+fn two_joins(band: &mut Band, way: &Way) -> (Song, TrackId, ClipId) {
+    let song = song(&mut band.editors[0]);
+    let other = band.editors[0]
+        .add_track(TrackKind::Instrument, "Other", None)
+        .unwrap();
+    way.part(band);
+    let joined = band.editors[0].join_clips(&song.clips[..2]).unwrap();
+    band.editors[1].join_clips(&song.clips[..2]).unwrap();
+    band.sync(0);
+    band.sync(2);
+    assert_eq!(band.editors[2].settle_crossings().unwrap(), []);
+    (song, other, joined)
+}
+
+fn play(e: &mut Editor, track: TrackId, region: ClipId, bar: Ticks) {
+    e.record_midi(
+        track,
+        Some(region),
+        bar * BAR,
+        (bar + 1) * BAR,
+        &[note(bar * BAR, BEAT, 99)],
+        &[],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_take_stays_in_the_join_after_its_alias_is_shortened_or_deleted() {
+    for who in 0..2 {
+        for elsewhere in [false, true] {
+            for delete in [false, true] {
+                let mut band = Band::new(3);
+                let way = Way {
+                    order: vec![0, 1, 2],
+                    late: 1,
+                };
+                let (song, other, joined) = two_joins(&mut band, &way);
+                let carla = &mut band.editors[2];
+                let mut to = later(carla, joined, 30);
+                if elsewhere {
+                    to.track = other;
+                }
+                let alias = carla.copy_clips(&[to], true).unwrap()[0];
+                play(carla, song.track, joined, 5);
+                band.sync(1);
+                band.sync(2);
+                let carla = &mut band.editors[2];
+                carla.settle_crossings().unwrap();
+                if delete {
+                    carla.delete_clips(&[alias]).unwrap();
+                } else {
+                    carla.trim_right(&[(alias, 32 * BAR)]).unwrap();
+                }
+                assert_eq!(bars_of(carla, song.track, 99), [500]);
+                band.editors[who].trim_right(&[(joined, 4 * BAR)]).unwrap();
+                way.settle(&mut band);
+                let bars = bars_of(&band.editors[2], song.track, 99);
+                assert!(bars.contains(&500), "take on Keys at {bars:?}");
+            }
+        }
+    }
+}
+
+/// Anna plays into Carla's join. Ben sends the same join, with another source.
+/// The two sources can now be heard in different places.
+#[test]
+fn a_recording_follows_its_region_even_when_another_source_plays_it_too() {
+    for how in 0..5 {
+        let mut band = Band::new(3);
+        let song = song(&mut band.editors[0]);
+        let other = band.editors[0]
+            .add_track(TrackKind::Instrument, "Other", None)
+            .unwrap();
+        let way = Way {
+            order: vec![0, 1, 2],
+            late: 1,
+        };
+        way.part(&mut band);
+        let joined = band.editors[2].join_clips(&song.clips[..2]).unwrap();
+        band.sync(2);
+        band.sync(0);
+        play(&mut band.editors[0], song.track, joined, 2);
+        band.editors[1].join_clips(&song.clips[..2]).unwrap();
+        band.sync(1);
+        let cut = [(joined, BAR + BAR / 2)];
+        let who = if how >= 3 { 1 } else { 2 };
+        band.editors[who].trim_right(&cut).unwrap();
+        let anna = &mut band.editors[0];
+        let mut to = later(anna, joined, 4);
+        match how {
+            0 => anna.move_clips(&[to]).unwrap(),
+            1 => {
+                to.track = other;
+                to.start = BAR;
+                anna.move_clips(&[to]).unwrap();
+            }
+            2 => {
+                band.editors[2].copy_clips(&[to], true).unwrap();
+            }
+            3 => anna
+                .move_song_sections(&song.sections[1..2], Some(song.sections[0]))
+                .unwrap(),
+            _ => anna.move_song_sections(&song.sections[..1], None).unwrap(),
+        }
+
+        way.settle(&mut band);
+        let track = if how == 1 { other } else { song.track };
+        let bars = bars_of(&band.editors[0], track, 99);
+        let at = [600, 200, 200, 600, 1400][how];
+        assert!(
+            bars.contains(&at),
+            "move {how}: expected {at}, heard {bars:?}"
+        );
+    }
+}
+
+#[test]
+fn a_late_join_leaves_the_last_move_in_place() {
+    for sections in [true, false] {
+        every_way(3, |band, way| {
+            if way.late != 2 {
+                return;
+            }
+            let song = song(&mut band.editors[0]);
+            let s = &song.sections;
+            way.part(band);
+            band.editors[2].join_clips(&song.clips[..2]).unwrap();
+            let ben = &mut band.editors[1];
+            ben.move_song_sections(&s[1..2], None).unwrap();
+            ben.undo(UndoScope::Edits).unwrap();
+            let joined = ben.join_clips(&song.clips[..2]).unwrap();
+            for who in [1, 0] {
+                let e = &mut band.editors[who];
+                if sections {
+                    let (from, to) = if who == 1 { (2, 0) } else { (3, 2) };
+                    e.move_song_sections(&s[from..=from], Some(s[to])).unwrap();
+                } else {
+                    let to = later(e, joined, 20);
+                    e.move_clips(&[to]).unwrap();
+                }
+                for i in [who, 1 - who] {
+                    band.sync(i);
+                    assert_eq!(band.editors[i].settle_crossings().unwrap(), []);
+                }
+            }
+            way.settle(band);
+            let p = band.editors[0].project();
+            let at = p.clip(joined).unwrap().start;
+            if sections {
+                let intro = p
+                    .song_sections()
+                    .iter()
+                    .find(|part| part.id == s[0])
+                    .unwrap();
+                assert_eq!(at / BAR, intro.start / BAR + 1, "joined region in Intro");
+            } else {
+                assert_eq!(at / BAR, 41);
+            }
+        });
+    }
+}
+
+#[test]
+fn moving_a_join_back_with_its_section_leaves_the_two_parts_in_place() {
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        band.editors[0].delete_clips(&song.clips[1..2]).unwrap();
+        way.part(band);
+        let s = &song.sections;
+        band.editors[1].join_clips(&song.clips[2..]).unwrap();
+        let anna = &mut band.editors[0];
+        anna.move_song_sections(&s[2..3], Some(s[1])).unwrap();
+        anna.undo(UndoScope::Edits).unwrap();
+        let joined = anna.join_clips(&song.clips[2..]).unwrap();
+        let to = later(anna, joined, -4);
+        anna.move_clips(&[to]).unwrap();
+        anna.move_song_sections(&s[2..3], Some(s[1])).unwrap();
+        let before = bars_of(anna, song.track, 62);
+        way.settle(band);
+        assert_eq!(bars_of(&band.editors[0], song.track, 62), before);
+    });
+}
+
+#[test]
+fn a_join_stays_when_the_person_who_moved_a_section_opens_the_song() {
+    let scratch = Scratch::new("moved-section");
+    let mut band = Band::new(3);
+    on_disk(&mut band, 2, &scratch);
+    let song = song(&mut band.editors[0]);
+    let s = &song.sections;
+    let way = Way {
+        order: vec![0, 1, 2],
+        late: 0,
+    };
+    way.part(&mut band);
+    band.editors[0].set_clock_correction(20);
+    band.editors[1].set_clock_correction(20);
+    band.editors[2]
+        .move_song_sections(&s[3..], Some(s[1]))
+        .unwrap();
+    band.editors[1].join_clips(&song.clips[1..3]).unwrap();
+    band.sync(2);
+    band.editors[2].settle_crossings().unwrap();
+    band.editors[0]
+        .move_song_sections(&s[3..], Some(s[0]))
+        .unwrap();
+    band.editors[0].join_clips(&song.clips[1..3]).unwrap();
+    band.editors[1].move_song_sections(&s[..1], None).unwrap();
+    stays_when_it_is_opened(&mut band, &way, 2, &scratch, "moved-section");
+}
+
+#[test]
+fn removing_intro_does_not_move_a_join_again_on_opening() {
+    let scratch = Scratch::new("removed-intro");
+    let mut band = Band::new(3);
+    on_disk(&mut band, 0, &scratch);
+    let song = song(&mut band.editors[0]);
+    let way = Way {
+        order: vec![0, 2, 1],
+        late: 1,
+    };
+    way.part(&mut band);
+    band.editors[2].join_clips(&song.clips[1..3]).unwrap();
+    band.editors[1]
+        .remove_song_sections(&song.sections[..1])
+        .unwrap();
+    band.sync(2);
+    band.editors[0]
+        .remove_song_sections(&song.sections[..1])
+        .unwrap();
+    band.editors[1].join_clips(&song.clips[1..3]).unwrap();
+    stays_when_it_is_opened(&mut band, &way, 0, &scratch, "removed-intro");
+}
+
+#[test]
+fn a_join_after_reopening_keeps_the_notes_of_both_regions() {
+    for remove in [true, false] {
+        let scratch = Scratch::new("join-after-reopening");
+        let mut band = Band::new(2);
+        on_disk(&mut band, 1, &scratch);
+        let song = song(&mut band.editors[0]);
+        let way = Way {
+            order: vec![0, 1],
+            late: 1,
+        };
+        way.part(&mut band);
+        for e in &mut band.editors {
+            if remove {
+                e.remove_song_sections(&song.sections[..1]).unwrap();
+            } else {
+                e.move_song_sections(&song.sections[..1], None).unwrap();
+            }
+        }
+        band.editors[0].join_clips(&song.clips[1..3]).unwrap();
+        reopen(&mut band, 1, &scratch);
+        band.editors[1].set_clock_correction(60_000);
+        band.sync(0);
+        band.server.extend(band.editors[1].unsent().cloned());
+        band.editors[1].join_clips(&song.clips[1..3]).unwrap();
+        way.settle(&mut band);
+        assert_eq!(bars_of(&band.editors[0], song.track, 61), [100, 200]);
+        assert_eq!(bars_of(&band.editors[0], song.track, 62), [500, 600]);
+    }
+}
+
+#[test]
+fn anna_gets_no_notice_when_bens_section_edit_is_taken_back() {
+    for remove in [false, true] {
+        every_way(2, |band, way| {
+            if way.order[0] != 0 {
+                return;
+            }
+            let song = song(&mut band.editors[0]);
+            way.part(band);
+            let anna = &mut band.editors[0];
+            play(anna, song.track, song.clips[0], 2);
+            anna.move_song_sections(&song.sections[1..2], Some(song.sections[0]))
+                .unwrap();
+            let ben = &mut band.editors[1];
+            if remove {
+                ben.remove_song_sections(&song.sections[..1]).unwrap();
+            } else {
+                ben.move_song_sections(&song.sections[..1], None).unwrap();
+            }
+            let told = way.settle(band);
+            assert_eq!(outcomes(&told[0]), []);
+        });
+    }
+}
+
+#[test]
+fn a_move_before_closing_does_not_move_a_later_join_twice() {
+    let scratch = Scratch::new("move-before-closing");
+    let mut band = Band::new(3);
+    on_disk(&mut band, 2, &scratch);
+    let song = song(&mut band.editors[0]);
+    let way = Way {
+        order: vec![0, 1, 2],
+        late: 2,
+    };
+    way.part(&mut band);
+    let carla = &mut band.editors[2];
+    let pair = &song.clips[1..3];
+    let to = [later(carla, pair[0], 20), later(carla, pair[1], 20)];
+    carla.move_clips(&to).unwrap();
+    reopen(&mut band, 2, &scratch);
+    let carla = &mut band.editors[2];
+    carla.set_clock_correction(60_000);
+    band.server.extend(carla.unsent().cloned());
+    carla.join_clips(pair).unwrap();
+    band.sync(2);
+    band.editors[2].settle_crossings().unwrap();
+    band.editors[0]
+        .move_song_sections(&song.sections[2..3], None)
+        .unwrap();
+    band.editors[1].join_clips(pair).unwrap();
+    way.settle(&mut band);
+    assert_eq!(bars_of(&band.editors[0], song.track, 61), [2500, 2600]);
+}
+
+/// Ben joins two regions. Anna has moved the Intro, joins the same two and moves more sections.
+/// Where Ben's Moss says that the region is, there it has to be.
+#[test]
+fn a_notice_names_the_bar_in_which_the_region_is() {
+    let told = std::cell::Cell::new(0);
+    every_way(2, |band, way| {
+        let song = song(&mut band.editors[0]);
+        let s = &song.sections;
+        way.part(band);
+        band.editors[1].join_clips(&song.clips[1..3]).unwrap();
+        let anna = &mut band.editors[0];
+        anna.move_song_sections(&s[..1], None).unwrap();
+        let joined = anna.join_clips(&song.clips[1..3]).unwrap();
+        anna.move_song_sections(&s[1..2], Some(s[0])).unwrap();
+        anna.move_song_sections(&s[2..3], None).unwrap();
+        let notices = way.settle(band).concat();
+        let bar = band.editors[0].project().clip(joined).unwrap().start / BAR + 1;
+        for it in notices.iter().filter(|it| it.outcome == Outcome::Moved) {
+            let is_right = it.text.contains(&format!("is at bar {bar},"));
+            assert!(is_right, "it is at bar {bar}: {}", it.text);
+            told.set(told.get() + 1);
+        }
+    });
+    assert!(told.get() > 0);
+}
+
+/// Ben's Moss gives the join a place that is right only until the next step comes.
+#[test]
+fn a_join_ends_in_the_section_of_its_music() {
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut band = Band::new(3);
+        let song = song(&mut band.editors[0]);
+        let s = &song.sections;
+        let way = Way {
+            order: order.to_vec(),
+            late: 0,
+        };
+        way.part(&mut band);
+        let ben = &mut band.editors[1];
+        ben.remove_song_sections(&s[..1]).unwrap();
+        ben.join_clips(&song.clips[1..3]).unwrap();
+        ben.move_song_sections(&s[1..2], Some(s[3])).unwrap();
+        band.editors[0].join_clips(&song.clips[1..3]).unwrap();
+        play(&mut band.editors[2], song.track, song.clips[1], 5);
+        way.settle(&mut band);
+        let e = &band.editors[0];
+        let verse = e.project().song_sections().iter().find(|it| it.id == s[1]);
+        let first = verse.unwrap().start * 100 / BAR + 100;
+        for key in [61, 99] {
+            let bars = bars_of(e, song.track, key);
+            assert!(
+                bars.contains(&first),
+                "{order:?}: {key} not at {first}: {bars:?}"
+            );
+        }
+    }
+}
