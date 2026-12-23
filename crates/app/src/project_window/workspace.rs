@@ -84,6 +84,7 @@ pub struct Workspace {
 /// What is being recorded.
 struct Take {
     tracks: Vec<TrackId>,
+    /// Of all passes. The last one can end long before the others.
     range: (Ticks, Ticks),
     /// All that were there when it began.
     regions: HashSet<ClipId>,
@@ -280,7 +281,10 @@ impl Workspace {
             let range = (first.start, first.end);
             let tracks = recording.iter().map(|it| it.track).collect();
             match &mut self.take {
-                Some(take) if take.tracks == tracks => take.range = range,
+                Some(take) if take.tracks == tracks => {
+                    let (start, end) = take.range;
+                    take.range = (start.min(range.0), end.max(range.1));
+                }
                 _ => {
                     let regions = self.project().clips().map(|clip| clip.id).collect();
                     self.take = Some(Take {

@@ -229,25 +229,29 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    let mut interface = r.document.update(r.cx, |w, _| {
-        let session = w.session_mut();
-        session.use_offline_input(1)
-    });
-    let track = r.clip(DRUMS).0;
-    let start = r.project(|p| p.end()) + BAR;
-    r.document.update(r.cx, |w, cx| {
+/// The number of a pass, and where the one before it is shown.
+type Pass = (u32, Option<(Ticks, Ticks)>);
+
+/// Sings on this track round a cycle after a bar to count in, until the file is written.
+/// Returns the passes that were shown.
+fn record_round(
+    r: &mut Rig,
+    track: TrackId,
+    cycle: (Ticks, Ticks),
+    overlapping: OverlappingAudio,
+    bars: f64,
+) -> Vec<Pass> {
+    r.cx.dispatch_action(SetOverlappingAudio { overlapping });
+    let mut interface = r.document.update(r.cx, |w, cx| {
+        let interface = w.session_mut().use_offline_input(1);
         w.select_track(track, cx);
-        let cycle = Some((start, start + BAR));
-        w.with_session(cx, |session| session.set_cycle(cycle, true));
-        w.session_mut().seek(start);
+        w.with_session(cx, |session| session.set_cycle(Some(cycle), true));
+        w.session_mut().seek(cycle.0);
+        interface
     });
     r.press("r", false);
     let bar = 4.0 * 60.0 / r.project(Project::bpm).get();
-    // A bar to count in, two passes, and a little too much.
-    let steps = (3.1 * bar * 100.0) as usize;
+    let steps = ((1.0 + bars) * bar * 100.0) as usize;
     let shown = |r: &Rig| {
         r.document.read_with(r.cx, |w, _| {
             let preview = &w.recording()[0];
@@ -279,9 +283,6 @@ fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut Tes
             passes.push(now);
         }
     }
-    // The pass before is still shown.
-    let whole = Some((start, start + BAR));
-    assert_eq!(passes, [(0, None), (1, whole), (2, whole)]);
     r.press("space", false);
     let until = std::time::Instant::now() + Duration::from_secs(20);
     while !r.document.read_with(r.cx, |w, _| w.recording().is_empty()) {
@@ -292,19 +293,25 @@ fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut Tes
         interface.feed(&[0.0; 480], host_time);
     }
     r.tick();
+    passes
+}
+
+#[gpui::test]
+fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let start = r.project(|p| p.end()) + BAR;
+    // Two passes, and a little too much.
+    let cycle = (start, start + BAR);
+    let passes = record_round(&mut r, track, cycle, OverlappingAudio::TakeFolder, 2.1);
+    // The pass before is still shown.
+    assert_eq!(passes, [(0, None), (1, Some(cycle)), (2, Some(cycle))]);
     let [clip] = r.selected()[..] else {
         panic!("{:?}", r.selected())
     };
     let takes = r.project(|p| {
         let clip = p.clip(clip).unwrap();
         let folder = p.takes_of(clip).unwrap();
-        eprintln!(
-            "DBG {:?} {:?} {} {}",
-            folder.takes,
-            clip.start,
-            p.recording(clip.source).unwrap().frames,
-            bar
-        );
         assert_eq!((clip.start, clip.end()), (start, start + BAR));
         let last = folder.takes.last().unwrap().id;
         assert_eq!(clip.chosen.unwrap().choice, Choice::Take(last));
@@ -312,6 +319,58 @@ fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut Tes
     });
     assert_eq!(takes, 2);
     assert!(r.timeline(|t| t.shows_takes(clip)));
+}
+
+/// Somebody who stops early in a later pass has still recorded all of the cycle before.
+#[gpui::test]
+fn all_that_a_recording_made_is_selected_wherever_it_stops(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let mut start = r.project(|p| p.end()) + BAR;
+    use OverlappingAudio::{NewRegion, TakeFolder};
+    // The last pass is left out if it is shorter than a bar.
+    for (overlapping, last_pass, takes) in [
+        (NewRegion, 0.3, 0),
+        (NewRegion, 1.2, 2),
+        (TakeFolder, 0.3, 2),
+    ] {
+        // An older region in the last bar of three, and one before it for the folders.
+        let seam = start + 2 * BAR;
+        let end = seam + BAR;
+        let older = [(start, seam), (seam, end)].map(|(start, end)| NewTakes {
+            file: FileHash([77; 32]),
+            frames: 10 * 48_000,
+            bpm: r.project(Project::bpm),
+            takes: vec![NewTake {
+                start,
+                end,
+                frame: 0.0,
+            }],
+        });
+        r.document.update(r.cx, |w, cx| {
+            for new in &older {
+                w.edit(cx, |e| e.record_takes(track, new, "")).unwrap();
+            }
+        });
+        let bars = 3.0 + last_pass;
+        record_round(&mut r, track, (start, end), overlapping, bars);
+        let case = format!("{overlapping:?}, stopped {last_pass} bars into the second pass");
+        let selected = r.selected();
+        let places: Vec<_> = r.project(|p| {
+            let clips = selected.iter().map(|id| p.clip(*id).unwrap());
+            clips.map(|clip| (clip.start, clip.end())).collect()
+        });
+        assert_eq!(places, [(start, seam), (seam, end)], "{case}");
+        for clip in selected {
+            let folder = r.project(|p| {
+                let folder = p.takes_of(p.clip(clip).unwrap());
+                folder.map_or(0, |folder| folder.takes.len())
+            });
+            assert_eq!(folder, takes, "{case}");
+            assert_eq!(r.timeline(|t| t.shows_takes(clip)), takes > 0, "{case}");
+        }
+        start = end + BAR;
+    }
 }
 
 #[gpui::test]
