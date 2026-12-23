@@ -1051,9 +1051,10 @@ fn a_later_cut_shows_the_notes_of_both_joins() {
     Partners::new(334351).run();
 }
 
-/// In about one in 100,000 songs of three people, a region ends in another section
-/// or a note plays twice. Rules that repaired these songs lost recordings or changed
-/// finished songs elsewhere.
+/// In about one in 110,000 songs of three people and one in 300,000 of two, a region
+/// ends in another section, a note plays twice or an added note is gone. Everybody still
+/// gets the same song. Rules that repaired these songs lost recordings or changed finished
+/// songs elsewhere.
 #[test]
 #[ignore = "known misplaced regions, missing and doubled notes"]
 fn still_in_another_section_or_twice() {
@@ -1079,6 +1080,18 @@ fn still_in_another_section_or_twice() {
         (Partners::who_record, &[1961922, 40383294, 2492294]),
         // Undoing a join doubles note 4.
         (Partners::with_harmony, &[40191526]),
+        // From 1,800,000 more songs: notes in another section.
+        (
+            plain,
+            &[900096218, 900473021, 900511802, 900517433, 900553317],
+        ),
+        (
+            Partners::with_harmony,
+            &[900049612, 900100452, 900298692, 900356206],
+        ),
+        (Partners::who_record, &[900118192]),
+        // The added note 21 is gone, and nobody was told.
+        (plain, &[900169591]),
     ];
     let mut wrong = Vec::new();
     for (song, seeds) in songs {

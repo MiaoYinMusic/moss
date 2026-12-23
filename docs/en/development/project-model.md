@@ -281,7 +281,7 @@ If you have already received a collaborator’s move into a stack, undoing stack
 
 Versions 0.2.3 and earlier never initiate a take-back but understand one from a newer version. If the older client’s change arrives later, it stays. The newer version tells the first editor what to check. Rarely, Moss takes back or keeps a conflicting join only when someone reopens the project.
 
-Some faults are known and have ignored tests. In about one in 100,000 random songs edited by three people, a region ends up in another section or a note plays twice (`still_in_another_section_or_twice`). If one person records into a region and splits it while another person trims off that part, the recording can fall silent without a notice (`a_recording_is_heard_after_its_region_was_split_and_trimmed`). Drawing out the edge of the region brings it back.
+Some faults are known and have ignored tests. In about one in 110,000 random songs edited by three people, and one in 300,000 edited by two, a region ends up in another section, a note plays twice or an added note disappears (`still_in_another_section_or_twice`). Everyone still gets the same song. If one person records into a region and splits it while another person trims off that part, the recording can fall silent without a notice (`a_recording_is_heard_after_its_region_was_split_and_trimmed`). Drawing out the edge of the region brings it back.
 
 ### Undo and history
 
