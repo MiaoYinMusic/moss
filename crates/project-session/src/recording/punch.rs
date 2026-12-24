@@ -1,0 +1,60 @@
+use moss_project_model::{MAX_TIME, Ticks};
+
+#[derive(Clone, Copy)]
+pub(super) struct Punch {
+    pub left: Ticks,
+    pub right: Ticks,
+}
+
+impl Punch {
+    /// The first pass and tick in the range, counting jumps from `from`.
+    pub fn first_entry(self, from: Ticks, cycle: Option<(Ticks, Ticks)>) -> Option<(u32, Ticks)> {
+        // At or past the cycle end the engine plays straight on.
+        let turn = cycle.filter(|&(_, end)| from < end.min(MAX_TIME));
+        let until = turn.map_or(self.right, |(_, end)| end.min(self.right));
+        let first = from.max(self.left);
+        if first < until {
+            return Some((0, first));
+        }
+        let (start, _) = turn?;
+        let next = start.max(self.left);
+        (next < until).then_some((1, next))
+    }
+}
+
+#[test]
+fn when_playback_first_reaches_the_punch_range() {
+    let punch = Punch {
+        left: 100,
+        right: 200,
+    };
+    for (from, cycle, expected) in [
+        (50, None, Some((0, 100))),
+        (100, None, Some((0, 100))),
+        (150, None, Some((0, 150))),
+        (200, None, None),
+        (250, None, None),
+        (50, Some((50, 250)), Some((0, 100))),
+        (200, Some((50, 250)), Some((1, 100))),
+        (225, Some((150, 250)), Some((1, 150))),
+        (50, Some((50, 150)), Some((0, 100))),
+        (125, Some((125, 175)), Some((0, 125))),
+        (50, Some((50, 100)), None),
+        (200, Some((200, 250)), None),
+        (0, Some((0, 50)), None),
+        (250, Some((250, 300)), None),
+        // The first pass can begin outside the cycle, on either side.
+        (50, Some((250, 300)), Some((0, 100))),
+        (50, Some((0, 50)), Some((0, 100))),
+        (75, Some((0, 50)), Some((0, 100))),
+        (250, Some((50, 250)), None),
+        (275, Some((50, 250)), None),
+        (MAX_TIME, Some((50, MAX_TIME + 1)), None),
+    ] {
+        assert_eq!(
+            punch.first_entry(from, cycle),
+            expected,
+            "{from}, {cycle:?}"
+        );
+    }
+}

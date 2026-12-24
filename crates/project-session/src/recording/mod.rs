@@ -28,6 +28,7 @@ mod input_monitoring;
 mod keyboards;
 mod notes;
 pub(crate) use notes::control_of;
+mod punch;
 mod recovery;
 mod take_placement;
 
@@ -59,6 +60,7 @@ use audio_take::AudioTake;
 use keyboards::Played;
 use moss_audio_engine::PlanNote;
 use notes::{Beginning, HeldMidiInput, NoteTake, Unsaved};
+use punch::Punch;
 use recovery::Unfinished;
 use take_placement::Facts;
 
@@ -425,6 +427,16 @@ impl Recording {
     /// say. Returns whether the engine needs that plan before [`Self::start`], because old
     /// notes must be silent from the first moment on.
     pub fn prepare(&mut self, core: &mut Core, from: Ticks) -> Result<bool, SessionError> {
+        let cycle = core.transport.active_cycle();
+        if let Some((left, right)) = core.transport.active_punch() {
+            let punch = Punch { left, right };
+            if punch.first_entry(from, cycle).is_none() {
+                return Err(SessionError::say(
+                    "Autopunch cannot record from here. Move the playhead before the punch range, \
+                     or turn Autopunch off.",
+                ));
+            }
+        }
         self.audition(core, None);
         self.remind_of_overload();
         if !core.mix.armed.is_empty() {
@@ -469,7 +481,7 @@ impl Recording {
                 track_name: name(*track),
                 from,
                 tempo: project.tempo().clone(),
-                cycle: core.transport.active_cycle(),
+                cycle,
                 overlapping: core.preferences.overlapping_audio,
                 first_pass,
                 rate: SAMPLE_RATE,
@@ -496,7 +508,7 @@ impl Recording {
             };
             let mut take = NoteTake::new(beginning, bars, self.hands.entry(track).or_default());
             if take.makes_takes() {
-                take.look(None, from as f64, core.transport.active_cycle());
+                take.look(None, from as f64, cycle);
             }
             take.shared = shared.remove(&track).unwrap_or_default();
             // Without its file a crash would take it along. Still record.

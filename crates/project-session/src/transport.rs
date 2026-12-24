@@ -3,7 +3,7 @@
 //! When listening together, the room decides when it starts. `sharing` then does
 //! what the engine would be told here.
 
-use moss_project_model::Ticks;
+use moss_project_model::{MAX_TIME, TICKS_PER_SHOWN_TICK, Ticks};
 
 use crate::state::Core;
 use crate::{Session, SessionError};
@@ -18,6 +18,9 @@ pub struct Transport {
     /// Stays there while the cycle is off.
     pub cycle: Option<(Ticks, Ticks)>,
     pub cycle_is_on: bool,
+    /// Stays there while Autopunch is off.
+    pub punch: Option<(Ticks, Ticks)>,
+    pub punch_is_on: bool,
     pub metronome: bool,
 }
 
@@ -25,6 +28,11 @@ impl Transport {
     /// The range that repeats now.
     pub fn active_cycle(&self) -> Option<(Ticks, Ticks)> {
         self.cycle.filter(|_| self.cycle_is_on)
+    }
+
+    /// The range in which to record.
+    pub fn active_punch(&self) -> Option<(Ticks, Ticks)> {
+        self.punch.filter(|_| self.punch_is_on)
     }
 }
 
@@ -151,7 +159,7 @@ impl Session {
     /// Moves the playhead, and goes on playing from there. A recording ends before
     /// that, and is kept.
     pub fn seek(&mut self, tick: Ticks) {
-        let tick = tick.clamp(0, moss_project_model::MAX_TIME);
+        let tick = tick.clamp(0, MAX_TIME);
         self.punch_out();
         if !self.sharing.seek(&mut self.core, tick) {
             self.core.seek(tick);
@@ -175,6 +183,39 @@ impl Session {
             cycle, cycle_is_on, ..
         } = self.core.transport;
         self.set_cycle(cycle, !cycle_is_on);
+    }
+
+    /// Sets Autopunch on this computer only. Switching it off keeps the range.
+    pub fn set_punch(
+        &mut self,
+        range: Option<(Ticks, Ticks)>,
+        on: bool,
+    ) -> Result<(), SessionError> {
+        if self.core.transport.recording {
+            return Err(SessionError::say(
+                "Stop recording first, and then change Autopunch.",
+            ));
+        }
+        if let Some((left, right)) = range {
+            if left < 0 || left >= right || right > MAX_TIME {
+                return Err(SessionError::say(
+                    "Choose a punch range within the project, from left to right.",
+                ));
+            }
+            if right - left < TICKS_PER_SHOWN_TICK {
+                return Err(SessionError::say(
+                    "Make the punch range at least one tick long.",
+                ));
+            }
+            self.core.transport.punch = range;
+        } else if on {
+            return Err(SessionError::say(
+                "Choose a punch range before turning on Autopunch.",
+            ));
+        }
+        self.core.transport.punch_is_on = on;
+        self.core.changed.transport = true;
+        Ok(())
     }
 
     pub fn set_metronome(&mut self, on: bool) {

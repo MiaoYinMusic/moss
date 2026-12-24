@@ -659,6 +659,78 @@ fn a_track_that_somebody_deletes_does_not_take_the_notes_with_it() {
 }
 
 #[test]
+fn switching_autopunch_off_keeps_the_range_without_an_edit() {
+    use moss_project_model::{MAX_TIME, TICKS_PER_SHOWN_TICK};
+
+    let mut rig = Rig::new("Keys");
+    let steps = rig.history().len();
+    assert!(rig.set_punch(None, true).is_err());
+    let range = Some((0, TICKS_PER_SHOWN_TICK));
+    rig.set_punch(range, true).unwrap();
+    assert!(rig.tick().transport);
+    assert_eq!(rig.transport().active_punch(), range);
+    for bad in [
+        (-1, BEAT),
+        (BEAT, 0),
+        (BEAT, BEAT),
+        (0, TICKS_PER_SHOWN_TICK - 1),
+        (0, MAX_TIME + 1),
+    ] {
+        assert!(rig.set_punch(Some(bad), false).is_err(), "{bad:?}");
+        assert_eq!(rig.transport().active_punch(), range);
+    }
+    rig.set_punch(None, false).unwrap();
+    assert_eq!(rig.transport().punch, range);
+    assert_eq!(rig.transport().active_punch(), None);
+    rig.set_punch(Some((BEAT, MAX_TIME)), false).unwrap();
+    assert_eq!(rig.transport().punch, Some((BEAT, MAX_TIME)));
+    assert!(!rig.transport().punch_is_on);
+    assert_eq!(rig.history().len(), steps);
+}
+
+#[test]
+fn recording_locks_autopunch_but_r_still_ends_it_after_the_range() {
+    let (mut rig, _) = pianist();
+    let range = Some((0, BEAT));
+    rig.set_punch(range, true).unwrap();
+    rig.record().unwrap();
+    let error = rig.set_punch(None, false).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Stop recording first, and then change Autopunch."
+    );
+    assert_eq!(rig.transport().active_punch(), range);
+    rig.play_for(BAR_TIME + 2 * BEAT_TIME);
+    assert!(rig.playhead() > BEAT as f64 && rig.transport().recording);
+    rig.record().unwrap();
+    assert!(rig.transport().playing && !rig.transport().recording);
+}
+
+#[test]
+fn an_unreachable_punch_opens_neither_a_recording_nor_a_note_log() {
+    let (mut singer, keys) = duet();
+    let rig = &mut singer.rig;
+    rig.arm_track(keys, true);
+    let steps = rig.history().len();
+    rig.set_punch(Some((BEAT, 2 * BEAT)), true).unwrap();
+    for (from, cycle) in [(2 * BEAT, None), (0, Some((0, BEAT)))] {
+        rig.seek(from);
+        rig.set_cycle(cycle, cycle.is_some());
+        let error = rig.record().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Autopunch cannot record from here. Move the playhead before the punch range, \
+             or turn Autopunch off."
+        );
+        assert!(!rig.transport().playing && !rig.has_pending_recording());
+        assert!(rig.recording().is_empty());
+        assert!(rig.track_state(keys).armed && rig.track_state(singer.track).armed);
+        assert_eq!(unfinished(rig), (0, 0));
+        assert_eq!(rig.history().len(), steps);
+    }
+}
+
+#[test]
 fn what_cannot_be_recorded_is_refused_with_a_reason() {
     let mut rig = Rig::new("Anna");
     let refuse = |rig: &mut Rig, what: &str| {
