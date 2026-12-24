@@ -10,6 +10,10 @@
 
 Moss starts the same executable again with the environment variable `MOSS_PLUGIN_PROCESS`. That is why `moss_plugin_host::run_child_if_requested()` must be the first call in `main()`.
 
+Before opening a project, Moss tries to raise its own soft open-file limit to 2,048. Each instance keeps three descriptors in the app for one socket and its read and write copies. Even 300 live instances and 300 more for a bounce leave 248 descriptors for recordings, saves and other work. CPU, memory and process limits can reduce the number of plug-ins that run well.
+
+Moss keeps a higher limit, respects the hard limit and on macOS checks `kern.maxfilesperproc`. If the change fails, startup continues. Scan and plug-in children restore the original limit before loading code because older plug-ins may walk the whole range or use `select` with a fixed-size set. Each instance gets its socket and shared memory through standard input and output. The other instances’ descriptors close on exec. On macOS, Moss keeps scans and loads from starting a child while the standard library sets this flag on a new socket pair. The standalone `moss-server` hosts no plug-ins and keeps its own launch limits.
+
 If the executable changes while the app runs, for example after a rebuild, Moss refuses to load more plug-ins and asks you to reopen the app. The two versions might misread each other’s data.
 
 - **Requests** to load a plug-in, open an editor or save and restore state travel over a socket. Each reply is a future. The app’s main thread never waits for it. Before reading the body, the app checks for a matching request and verifies the reply type and length. Component and controller state can each occupy up to 1 GiB.
@@ -17,7 +21,7 @@ If the executable changes while the app runs, for example after a rebuild, Moss 
 - **The deadline** falls at 75% of the callback duration. If no result arrives by then, the block plays silence. Later blocks skip the wait while the plug-in stays busy. Moss tracks key presses and releases during the gap and catches up when the plug-in is free. Notes cannot stick. Long notes start late.
 
   Only short notes that start and end inside the gap disappear. Instruments and effects share one deadline. If the instrument uses all the time, the effect gets no block and produces no sound. Only the instrument counts as late. The effect runs normally on the next block. Before passing instrument output to effects, Moss replaces NaNs, infinities and samples with an absolute value over one million with zero. Otherwise an effect with feedback could stay corrupted indefinitely.
-- **Hangs.** The main thread of the plug-in process updates a heartbeat every 10 ms. If the heartbeat or audio stalls for 3 seconds, the slot tooltip says “Crashed. It does not respond. Wait, or start it again with its last settings.” Choose Restart to restart the instance. The warning clears automatically if the plug-in recovers.
+- **Hangs.** The main thread of the plug-in process updates a heartbeat every 10 ms. If the heartbeat or audio stalls for 3 seconds, the slot tooltip says “It does not respond. Wait, or start it again with its last settings.” Choose Restart to restart the instance. The warning clears automatically if the plug-in recovers.
 - **Crashes.** The app detects a closed socket. It also checks the process itself while reading replies, every 100 ms when no data arrives. A forked process might still hold a copy of the socket, so the app reads for at most another 100 ms after detecting that the original process exited.
 
   The slot retains the plug-in, shows the reason and offers a restart with the last autosaved settings. If those settings caused the crash, reload the plug-in from the list. A failed restart leaves its reason in the slot where other messages cannot obscure it.

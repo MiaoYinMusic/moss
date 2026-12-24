@@ -7,7 +7,6 @@
 
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::parent_id;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,15 +76,13 @@ pub fn run_with_stderr(
     // A socket pair rather than a pipe, because it supports read timeouts.
     // Waiting for end-of-file would not do: a helper process started by a plugin
     // can keep the other end open forever.
-    let (mut reader, writer) = UnixStream::pair()?;
+    let (mut reader, writer) = crate::process::socket_pair()?;
     reader.set_read_timeout(Some(POLL_INTERVAL))?;
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(OwnedFd::from(writer))
-        .stderr(stderr)
-        .spawn()?;
-    // `command` still owns our copy of the child's end.
-    drop(command);
+        .stderr(stderr);
+    let mut child = crate::process::spawn(command)?;
 
     let deadline = Instant::now() + timeout;
     let mut lines = LineReader::default();

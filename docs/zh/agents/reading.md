@@ -110,7 +110,7 @@
 
   种类有 `recording`、`sample`（只算实际触发的采样区）和 `plug-in sound`（别人的插件渲染好的声音，有旧版本顶着时不列）。`downloading` 表示还在传，`loading` 表示正从本机读取，`missing` 表示眼下没人能传，`damaged` 表示文件损坏。
 - `not_heard`：有片段却听不到的轨道和原因：静音、全程静音自动化、推子到底、`No Output` 又没有打开的发送、后面的总线静音、没有乐器、乐器旁通、Sampler 没有采样、录音还在下载或缺失、插件缺失或出错。只影响一部分片段时另列片段。独奏写在 `remarks` 里，只影响本机。
-- `effects_not_heard`：本机听不到的效果器和原因。`read strip` 在这个插件的 `not_heard` 里写同一句。
+- `effects_not_heard`：本机听不到的效果器和原因。`read strip` 在这个插件的 `not_heard` 里写同一句。如果打开的文件太多导致插件无法启动，请移除不用的插件，正在导出混音时也可以等它结束，再在槽位中选择 Restart。旁通插件不会关闭它的进程。
 - `unmapped_notes`：自带 Drums 没有对应鼓垫或 Sampler 没有匹配音高和力度的采样区。按轨列出第一次的位置、次数和音名，算上循环和 MIDI 效果。已列在 `not_heard` 里的片段不算。
 - `cut_notes`：超出片段末尾而被截断的音。`note` 是 `read region` 里的序号，片段左边界之前开始的音没有序号。
 - `struck_again`：同一条轨道上，前一个音还没停就又弹了同一个音高。后一个音会截断前一个。同一片段里的用 `remove_overlaps` 修，同时起音的选出来用 `join_notes` 合并。

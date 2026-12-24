@@ -35,6 +35,8 @@ pub use library::registry::audio_units;
 #[cfg(target_os = "macos")]
 mod editor_window;
 mod error;
+mod file_limit;
+pub use file_limit::{file_limit_message, raise_file_limit};
 #[cfg(target_os = "macos")]
 mod hosted;
 mod library;
