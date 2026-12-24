@@ -113,6 +113,21 @@ impl Editor {
         for s in stretches {
             s.samples(&mut samples, !s.copy && !starts.contains(&s.to));
         }
+        // A line through a vacated span may already be right. Its points
+        // stay there, even if another stretch needs them elsewhere as well.
+        let mut used: BTreeSet<_> = samples
+            .iter()
+            .filter(|s| !s.copy)
+            .filter_map(|s| s.point.filter(|p| p.tick == s.tick).map(|p| p.id))
+            .collect();
+        for s in &mut samples {
+            if !s.copy
+                && let Some(p) = s.point
+                && p.tick != s.tick
+            {
+                s.copy = !used.insert(p.id);
+            }
+        }
         let samples = needed(samples, of.motion());
         let mut kept = BTreeSet::new();
         for group in samples.chunk_by(|a, b| a.tick == b.tick) {

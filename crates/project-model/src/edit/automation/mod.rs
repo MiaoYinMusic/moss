@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+mod follow;
 mod regions;
 mod stretches;
 
@@ -13,6 +14,7 @@ use crate::{
     Automated, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, PersonId, Point,
     PointId, Ticks, TrackId,
 };
+pub use follow::RegionAutomation;
 use regions::RegionLane;
 pub(super) use stretches::Stretch;
 
