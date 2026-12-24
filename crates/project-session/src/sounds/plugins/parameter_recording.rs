@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use moss_audio_engine::{Heard, host_time_from_nanos};
 use moss_plugin_host::ParameterEdit;
-use moss_project_model::{Automated, ClipId, Editor, MAX_TIME, SlotId, Ticks, TrackId};
+use moss_project_model::{
+    Automated, Clip, ClipId, Editor, MAX_TIME, Project, SlotId, Ticks, TrackId,
+};
 
 use crate::automation::{Pass, RAMP, TOLERANCE};
 use crate::state::Core;
@@ -57,14 +59,19 @@ impl RecordedAutomation {
                 let mut passes = ride.passes.iter();
                 passes.any(|pass| c.start <= pass.last() && pass.start < c.repeats_until)
             });
-            let reached: Vec<_> = reached
-                .map(|c| (c.id, c.source, project.controls(c.source)))
-                .collect();
+            // The parts of a region that was split share a source, but not what they play of it.
+            let played = |project: &Project, clip: &Clip| -> Vec<_> {
+                let range = clip.source_start..clip.source_end;
+                let controls = project.controls(clip.source);
+                let played = controls.iter().filter(|c| range.contains(&c.tick));
+                played.copied().collect()
+            };
+            let reached: Vec<_> = reached.map(|c| (c.clone(), played(project, c))).collect();
             // A removed or locked plug-in must never cost the musician the notes.
             notices.extend(ride.write(editor));
-            for (clip, source, before) in reached {
-                if editor.project().controls(source) != before {
-                    clips.push(clip);
+            for (clip, before) in reached {
+                if played(editor.project(), &clip) != before {
+                    clips.push(clip.id);
                 }
             }
         }

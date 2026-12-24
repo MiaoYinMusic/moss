@@ -691,7 +691,7 @@ impl Recording {
         let tracks = tracks.chain(takes.audio.iter().map(|take| take.facts.track));
         let tracks: Vec<_> = tracks.collect();
         let regions = self.arrive(core, takes);
-        if !self.is_undone {
+        if !self.is_undone && !regions.is_empty() {
             let recorded = &mut core.changed.recorded;
             recorded.tracks.extend(tracks);
             for region in regions {

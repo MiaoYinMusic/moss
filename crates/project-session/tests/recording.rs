@@ -1278,13 +1278,24 @@ fn recorded_notes_tell_which_regions_have_them() {
             let told = record(&mut rig, &bars);
             assert_eq!(told, expected, "{overlapping_midi:?}, {bars:?}");
         }
-        // Undone before anybody was told of it.
-        rig.seek(0);
-        rig.record().unwrap();
-        tap(&mut rig, 60, BEAT_TIME);
-        rig.stop();
-        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
-        assert_eq!(recorded(&mut rig), [], "{overlapping_midi:?}");
+        // Something is undone before anybody was told of the recording.
+        for is_recording_undone in [false, true] {
+            rig.seek(0);
+            rig.record().unwrap();
+            tap(&mut rig, 60, BEAT_TIME);
+            rig.stop();
+            if !is_recording_undone {
+                rig.edit(|e| e.add_marker(0, "Chorus")).unwrap();
+            }
+            let undone = rig.undo(UndoScope::Edits).unwrap();
+            assert_eq!(undone == "Record", is_recording_undone, "{undone}");
+            let expected = if is_recording_undone {
+                &[][..]
+            } else {
+                &[first]
+            };
+            assert_eq!(recorded(&mut rig), expected, "{overlapping_midi:?}");
+        }
         rig.edit(|e| e.delete_clips(&[first, second])).unwrap();
         rig.record().unwrap();
         tap(&mut rig, 60, BEAT_TIME);
@@ -2361,6 +2372,43 @@ fn a_knob_held_over_several_regions_is_in_all_of_them() {
     rig.play_for(3 * BEAT_TIME);
     rig.stop();
     assert_eq!(recorded(&mut rig), regions[..3]);
+}
+
+/// Both parts of a region that was split share a source. Only the upper one gets the ride.
+#[test]
+fn a_knob_moved_where_parts_of_a_region_overlap_is_in_the_upper_one() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    let (mut rig, keys) = pianist();
+    let preferences = Preferences {
+        count_in_bars: 0,
+        ..rig.preferences().clone()
+    };
+    rig.set_preferences(preferences).unwrap();
+    rig.set_automation_mode(&[keys], AutomationMode::Touch);
+    let left = rig.edit(|e| e.add_midi_clip(keys, 0, 4 * BAR, "")).unwrap();
+    let right = rig.edit(|e| e.split_clips(&[left], 2 * BAR)).unwrap()[0];
+    let over = ClipTarget {
+        clip: right,
+        track: keys,
+        start: 0,
+    };
+    rig.edit(|e| e.move_clips(&[over])).unwrap();
+    let height = |id| rig.project().clip(id).unwrap().height();
+    let upper = match height(left) < height(right) {
+        true => right,
+        false => left,
+    };
+    rig.record().unwrap();
+    rig.play_for(BEAT_TIME);
+    let plugin = rig.plugin();
+    let at = |beats: u32| (beats * BEAT_TIME).as_nanos() as u64;
+    plugin.gesture(at(1), ParameterEdit::Touched(7));
+    plugin.gesture(at(1), ParameterEdit::Moved(7, 0.75));
+    rig.play_for(BEAT_TIME);
+    plugin.gesture(at(2), ParameterEdit::Released(7));
+    rig.play_for(BEAT_TIME);
+    rig.stop();
+    assert_eq!(recorded(&mut rig), [upper]);
 }
 
 #[test]

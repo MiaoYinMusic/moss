@@ -552,8 +552,8 @@ impl Session {
             return Ok("Record".into());
         }
         let (label, reasons) = self.core.editor.undo_with_reasons(scope)?;
-        if scope == UndoScope::Edits {
-            // Nothing can have come after one that nobody was told of yet.
+        if label == "Record" {
+            // It may have been stopped just now, and nobody was told of it yet.
             self.core.changed.recorded = FinishedRecording::default();
         }
         for why in reasons {

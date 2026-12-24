@@ -410,16 +410,29 @@ fn a_recording_leaves_the_keyboard_at_its_instrument(cx: &mut TestAppContext) {
         w.session_mut().arm_track(voice, true);
         keys
     });
-    let cycle = (start, start + 4 * BAR);
-    let (mut microphone, _) = sing_round(&mut r, keys, cycle, OverlappingAudio::TakeFolder, 1.5);
-    r.press("space", false);
-    sing_until(&mut r, &mut microphone, |w| w.recording().is_empty());
-    let [clip] = r.selected()[..] else {
-        panic!("{:?}", r.selected())
-    };
-    assert_eq!(r.project(|p| p.clip(clip).unwrap().track), voice);
-    let selected = |w: &Workspace, _: &gpui::App| w.selection().track;
-    assert_eq!(r.document.read_with(r.cx, selected), Some(keys));
+    for is_in_closed_stack in [false, true] {
+        if is_in_closed_stack {
+            // The mixer still shows the instrument there.
+            r.document.update(r.cx, |w, cx| {
+                let folder = moss_project_model::StackKind::Folder;
+                let session = w.session_mut();
+                let stack = session.create_track_stack(&[keys], folder, "").unwrap();
+                session.follow_stacks(false);
+                w.toggle_stack(stack, false, false, cx);
+            });
+        }
+        let cycle = (start, start + 4 * BAR);
+        let (mut microphone, _) =
+            sing_round(&mut r, keys, cycle, OverlappingAudio::TakeFolder, 1.5);
+        r.press("space", false);
+        sing_until(&mut r, &mut microphone, |w| w.recording().is_empty());
+        let [clip] = r.selected()[..] else {
+            panic!("{:?}", r.selected())
+        };
+        assert_eq!(r.project(|p| p.clip(clip).unwrap().track), voice);
+        let selected = |w: &Workspace, _: &gpui::App| w.selection().track;
+        assert_eq!(r.document.read_with(r.cx, selected), Some(keys));
+    }
 }
 
 /// A folder that the recording has left as it was stays closed, and is not selected.

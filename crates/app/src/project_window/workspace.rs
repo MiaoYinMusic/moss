@@ -276,9 +276,8 @@ impl Workspace {
         // Whoever has an instrument selected goes on playing it, also if only the voice was
         // recorded this time.
         let shown = |id| self.session().visible_parent(id, false);
-        let mut tracks = recorded.tracks.iter().copied().map(shown);
-        let selected = self.selection.track.map(shown);
-        let selected = selected.filter(|id| tracks.any(|track| track == *id));
+        let took_part = |id: &TrackId| recorded.tracks.iter().any(|t| t == id || shown(*t) == *id);
+        let selected = self.selection.track.filter(took_part);
         let track = selected.unwrap_or_else(|| shown(first.track));
         cx.emit(Recorded(with_takes));
         self.select(Some(track), recorded.regions.clone(), cx);
