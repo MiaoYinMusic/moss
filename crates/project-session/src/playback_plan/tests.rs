@@ -199,6 +199,45 @@ fn notes_play_live_or_from_their_file() {
 }
 
 #[test]
+fn choosing_a_take_changes_the_performance_but_moving_the_region_does_not() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let number = |e: &Editor| live_track(e.project(), track, None).performance;
+    let without_takes = number(&editor);
+    let take = NewMidiTake {
+        start: BAR,
+        end: 3 * BAR,
+        notes: vec![NewNote {
+            start: BAR,
+            length: BAR,
+            key: 62,
+            velocity: 100,
+            hold: Default::default(),
+        }],
+        ..Default::default()
+    };
+    editor
+        .record_midi_takes(track, Some(clip.id), &[take], Some(0))
+        .unwrap();
+    let second = number(&editor);
+    assert_ne!(second, without_takes);
+    let project = editor.project();
+    let folder = project.takes_of(project.clip(clip.id).unwrap()).unwrap();
+    let first = moss_project_model::Choice::Take(folder.takes[0].id);
+    editor.choose_take(clip.id, first).unwrap();
+    let chosen = number(&editor);
+    assert_ne!(chosen, second);
+    editor
+        .move_clips(&[ClipTarget {
+            clip: clip.id,
+            track,
+            start: 4 * BAR,
+        }])
+        .unwrap();
+    assert_eq!(number(&editor), chosen);
+}
+
+#[test]
 fn a_version_is_heard_as_soon_as_it_is_there() {
     let mut editor = editor();
     let (track, clip) = notes(&mut editor);

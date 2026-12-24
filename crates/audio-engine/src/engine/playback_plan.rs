@@ -80,6 +80,9 @@ pub struct PlanTrack {
     /// Its sounds run to their own end, however long a note is. Started late,
     /// one would be out of time, so playback from the middle leaves it out.
     pub is_one_shot: bool,
+    /// Which takes are played. If it is another number, the track is picked up
+    /// in the middle, as after a jump.
+    pub performance: u64,
     /// The volume fader, as a factor.
     pub gain: f32,
     /// From -1.0, left, to 1.0, right.
@@ -186,6 +189,7 @@ impl Default for PlanTrack {
             key: 0,
             is_instrument: false,
             is_one_shot: false,
+            performance: 0,
             gain: 1.0,
             pan: 0.0,
             muted: false,

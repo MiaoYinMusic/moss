@@ -647,6 +647,58 @@ fn a_new_plan_keeps_notes_that_go_on_and_ends_those_that_are_gone() {
 }
 
 #[test]
+fn another_take_is_picked_up_in_the_middle() {
+    let wheel = |value| NoteKind::Control {
+        controller: 1,
+        value,
+    };
+    let play = |performance, is_one_shot| {
+        let mut old = instrument(&[(0, BEAT, 60), (0, BEAT, 62)]);
+        old.performance = 1;
+        old.is_one_shot = is_one_shot;
+        old.controls = [PEDAL, wheel(1.), NoteKind::PitchBend(-0.5)]
+            .map(|kind| PlanControl { tick: 0, kind })
+            .into();
+        let mut rig = Rig::new(plan(125., vec![old]));
+        rig.insert(0, Some(rig.recorder()));
+        rig.listen(&[TRACK]);
+        rig.send(Message::Play);
+        rig.play_live(HIT, 67);
+        rig.run(480, 120);
+        assert!(matches!(
+            rig.take_log().as_slice(),
+            [(0, 60, ON), (0, 62, ON), (_, 67, ON)]
+        ));
+
+        let mut new = instrument(&[(0, BEAT, 60), (T, BEAT, 62), (T, BEAT, 64), (T, BEAT, 67)]);
+        new.performance = performance;
+        new.is_one_shot = is_one_shot;
+        new.controls = [PlanControl {
+            tick: T,
+            kind: NoteKind::PitchBend(0.25),
+        }]
+        .into();
+        rig.set_plan(plan(125., vec![new]));
+        rig.run(120, 120);
+        rig.take_events()
+    };
+    let strike = NoteKind::On { velocity: 1. };
+    assert_eq!(
+        play(2, false),
+        [
+            (480, 62, NoteKind::Off),
+            (480, 0, NoteKind::PitchBend(0.25)),
+            (480, 0, PEDAL_UP),
+            (480, 0, wheel(0.)),
+            (480, 62, strike),
+            (480, 64, strike),
+        ]
+    );
+    assert_eq!(play(1, false), [(480, 62, NoteKind::Off)]);
+    assert_eq!(play(2, true), [(480, 62, NoteKind::Off)]);
+}
+
+#[test]
 fn a_new_plan_does_not_disturb_a_track_that_stays_the_same() {
     let sine: Arc<[f32]> = (0..200_000)
         .map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5)
@@ -1973,6 +2025,8 @@ fn the_audio_thread_never_allocates() {
             let mut song = rig.renderer.plan.plan.clone();
             song.tracks[n].clips = [].into();
             song.tracks[20].notes = [].into();
+            song.tracks[21].performance = n as u64 + 1;
+            song.tracks[21].notes = notes(&[(0, BEAT, 90 + n as u8)]);
             song.tempo = Bpm::new(120.0 + n as f64 / 2.0).unwrap().into();
             Compiled::new(song, RATE)
         })

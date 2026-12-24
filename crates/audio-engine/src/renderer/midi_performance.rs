@@ -186,6 +186,7 @@ pub(crate) struct Performance {
     release_plan: bool,
     release_live: bool,
     chase: bool,
+    chase_take: bool,
 
     raw: EventList<Raw>,
     raw_controls: usize,
@@ -227,6 +228,7 @@ impl Performance {
             release_plan: false,
             release_live: false,
             chase: true,
+            chase_take: false,
             raw: EventList {
                 events: Box::default(),
                 len: 0,
@@ -367,6 +369,10 @@ impl Performance {
     /// the plan.
     pub fn chase(&mut self) {
         self.chase = true;
+    }
+
+    pub fn change_take(&mut self) {
+        self.chase_take = true;
     }
 
     pub fn is_played_live(&self) -> bool {
@@ -581,9 +587,11 @@ impl Performance {
         }
         if let Some(window) = window {
             let mut chased = 0;
-            if std::mem::take(&mut self.chase) {
+            if self.chase || self.chase_take {
                 self.chase_controls(track, controls_used, window.from);
                 chased = self.chase_notes(track, notes_by_key, window.from);
+                self.chase = false;
+                self.chase_take = false;
             }
             self.collect_controls(track, &window);
             if track.midi_fx.is_none() {
@@ -758,8 +766,14 @@ impl Performance {
                 continue;
             };
             let note = &track.notes[i];
+            let bit = 1u128 << (key & 127);
             let held = &mut self.held[usize::from(key & 127)];
-            if held.is_some()
+            let keep = if self.chase_take {
+                self.by_live & bit != 0 || held.is_some_and(|(_, end)| end as f64 > from)
+            } else {
+                held.is_some()
+            };
+            if keep
                 || note.end as f64 <= from
                 || group
                     .get(due)
@@ -767,8 +781,10 @@ impl Performance {
             {
                 continue;
             }
-            *held = Some((note.start, note.end));
-            chased |= 1u128 << (key & 127);
+            if held.replace((note.start, note.end)).is_some() {
+                self.push(event(0, key, NoteKind::Off), Source::Plan, Rank::Release);
+            }
+            chased |= bit;
             self.push(
                 event(
                     0,

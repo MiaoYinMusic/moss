@@ -8,6 +8,7 @@
 mod track_renders;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use moss_audio_engine::{
@@ -257,6 +258,7 @@ struct Song {
 
 #[derive(Clone)]
 struct Planned {
+    performance: u64,
     midi_fx: Option<Arc<moss_project_model::MidiScore>>,
     ends: Arc<[Ticks]>,
     notes: Arc<[PlanNote]>,
@@ -348,6 +350,7 @@ impl Planner {
             };
             PlanTrack {
                 is_instrument: kind == TrackKind::Instrument,
+                performance: planned.performance,
                 midi_fx,
                 notes,
                 controls,
@@ -721,6 +724,7 @@ impl Planned {
         let clips = clips.filter_map(|(span, need)| audio_clip(project, material, span, need));
         let clips = vec![(Vec::new(), clips.collect())];
         Self {
+            performance: 0,
             midi_fx: None,
             ends: [].into(),
             notes: [].into(),
@@ -872,6 +876,7 @@ impl Planned {
         let in_files = project.first_segment(track);
         let in_files = in_files.iter().map(|slot| slot.id).collect();
         Self {
+            performance: choices_on(project, track),
             midi_fx: project
                 .midi_chain(track)
                 .map(|chain| Arc::new(chain.score(&performance, ends.iter().copied()))),
@@ -906,6 +911,17 @@ impl Planned {
         }
         self
     }
+}
+
+/// Another number when another take or comp is chosen for a region.
+fn choices_on(project: &Project, track: TrackId) -> u64 {
+    let mut choices = DefaultHasher::new();
+    for clip in project.clips_on(track) {
+        if let Some(chosen) = clip.chosen {
+            (clip.id, chosen.choice).hash(&mut choices);
+        }
+    }
+    choices.finish()
 }
 
 /// The clips that go through everything behind the instrument, and the others in the
