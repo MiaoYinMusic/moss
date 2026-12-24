@@ -11,8 +11,8 @@ use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{
     Choice, Clip, ClipId, ClipTarget, ControlKind, EditError, FileHash, NewNote, OverlappingAudio,
-    OverlappingMidi, Person, PersonId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
-    UndoScope,
+    OverlappingMidi, Person, PersonId, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId,
+    TrackKind, UndoScope,
 };
 use moss_project_session::{
     LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, SessionError,
@@ -734,6 +734,31 @@ fn movements(rig: &Rig, track: TrackId) -> Vec<(Ticks, ControlKind, f32)> {
         .collect()
 }
 
+/// Now, on the clock of a plug-in.
+fn nanos(rig: &Rig) -> u64 {
+    let second = moss_audio_engine::host_time_from_nanos(1_000_000_000);
+    (u128::from(rig.host_time()) * 1_000_000_000 / u128::from(second)) as u64
+}
+
+/// The newest effect that runs.
+fn running_effect(rig: &Rig) -> std::rc::Rc<support::FakePlugin> {
+    let mut running = rig.plugins.running().into_iter();
+    running.rfind(|it| !it.plugin.is_instrument).unwrap()
+}
+
+fn hand_to_partner(rig: &mut Rig, slot: SlotId) {
+    let partner = Person {
+        id: PersonId::generate(),
+        name: "Partner".into(),
+        colour: None,
+    };
+    rig.edit(|e| {
+        e.introduce(&partner)?;
+        e.hand_over_slot(slot, partner.id)
+    })
+    .unwrap();
+}
+
 #[test]
 fn recovered_knobs_and_notes_match_stop_across_cycle_passes() {
     use moss_project_session::{AutomationMode, ParameterEdit};
@@ -838,16 +863,7 @@ fn recovered_knobs_skip_only_the_removed_or_foreign_effect() {
         if removed {
             rig.remove_plugin(slot).unwrap();
         } else {
-            let other = Person {
-                id: PersonId::generate(),
-                name: "Partner".into(),
-                colour: None,
-            };
-            rig.edit(|e| {
-                e.introduce(&other)?;
-                e.hand_over_slot(slot, other.id)
-            })
-            .unwrap();
+            hand_to_partner(&mut rig, slot);
         }
         let found = rig.interrupted_recordings()[0].path.clone();
         rig.recover_recording(&found).unwrap();
@@ -857,6 +873,226 @@ fn recovered_knobs_skip_only_the_removed_or_foreign_effect() {
         assert!(points.iter().all(|p| p.2 != 0.75));
         assert!(rig.tick().notices.is_empty());
     }
+}
+
+/// A ride belongs to the track where it began, also if its effect moves to another track that
+/// records.
+#[test]
+fn moving_an_effect_while_recording_costs_neither_track_its_notes() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    for goes_back in [false, true] {
+        let (mut rig, keys) = pianist();
+        let (pad, _) = rig.add_instrument("Pad");
+        let slot = rig.insert_plugin(keys, support::effect(), None).unwrap();
+        for track in [keys, pad] {
+            rig.arm_track(track, true);
+        }
+        rig.set_automation_mode(&[keys, pad], AutomationMode::Touch);
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME + BEAT_TIME);
+        let plugin = running_effect(&rig);
+        plugin.gesture(nanos(&rig), ParameterEdit::Touched(7));
+        plugin.gesture(nanos(&rig), ParameterEdit::Moved(7, 0.25));
+        tap(&mut rig, 60, 3 * BEAT_TIME);
+        rig.move_plugin(slot, pad, 0).unwrap();
+        plugin.gesture(nanos(&rig), ParameterEdit::Moved(7, 0.5));
+        tap(&mut rig, 62, 3 * BEAT_TIME);
+        if goes_back {
+            rig.move_plugin(slot, keys, 0).unwrap();
+        }
+        plugin.gesture(nanos(&rig), ParameterEdit::Moved(7, 0.75));
+        tap(&mut rig, 64, 3 * BEAT_TIME);
+        plugin.gesture(nanos(&rig), ParameterEdit::Released(7));
+        rig.play_for(3 * BEAT_TIME);
+        let logs = note_logs(&rig);
+        rig.stop();
+        let expected = [keys, pad].map(|track| (played(&rig, track), movements(&rig, track)));
+        assert_eq!(expected[0].0.len(), 3);
+        assert_eq!(expected[0].1.is_empty(), !goes_back);
+        rig.undo(UndoScope::Edits).unwrap();
+        reopen_with_logs(&mut rig, logs);
+        for take in rig.interrupted_recordings().to_vec() {
+            rig.recover_recording(&take.path).unwrap();
+        }
+        let recovered = [keys, pad].map(|track| (played(&rig, track), movements(&rig, track)));
+        assert_eq!(recovered, expected);
+    }
+}
+
+#[test]
+fn a_stop_keeps_the_knob_of_an_effect_that_somebody_has_taken_over() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    let (mut rig, keys) = pianist();
+    let slot = rig.insert_plugin(keys, support::effect(), None).unwrap();
+    rig.set_automation_mode(&[keys], AutomationMode::Touch);
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME + BEAT_TIME);
+    running_effect(&rig).gesture(nanos(&rig), ParameterEdit::Moved(7, 0.75));
+    tap(&mut rig, 60, BEAT_TIME);
+    hand_to_partner(&mut rig, slot);
+    rig.play_for(BEAT_TIME);
+    rig.stop();
+    assert_eq!(played(&rig, keys)[0].2, 60);
+    assert!(movements(&rig, keys).iter().any(|p| p.2 == 0.75));
+}
+
+/// There may be a region or the plug-in again later, so the only copy stays.
+#[test]
+fn knobs_that_fit_nowhere_are_kept_with_a_reason() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    for (overlapping, case) in OverlappingMidi::ALL
+        .into_iter()
+        .flat_map(|it| [(it, "removed"), (it, "foreign"), (it, "no region")])
+    {
+        let (mut rig, keys) = pianist();
+        let slot = rig.insert_plugin(keys, support::effect(), None).unwrap();
+        rig.set_overlapping_midi(overlapping);
+        rig.set_automation_mode(&[keys], AutomationMode::Touch);
+        if case != "no region" {
+            rig.edit(|e| e.add_midi_clip(keys, 0, 2 * BAR, "")).unwrap();
+        }
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME + BEAT_TIME);
+        running_effect(&rig).gesture(nanos(&rig), ParameterEdit::Moved(7, 0.75));
+        rig.play_for(3 * BEAT_TIME);
+        let logs = note_logs(&rig);
+        rig.cancel_recording();
+        reopen_with_logs(&mut rig, logs);
+        match case {
+            "removed" => rig.remove_plugin(slot).unwrap(),
+            "foreign" => hand_to_partner(&mut rig, slot),
+            _ => {}
+        }
+        let steps = rig.history().len();
+        let found = rig.interrupted_recordings()[0].path.clone();
+        let error = rig.recover_recording(&found).unwrap_err().to_string();
+        let reason = match case {
+            "no region" => "no MIDI region there",
+            _ => "gone from the track or belongs to someone else",
+        };
+        assert!(error.contains(reason), "{case}: {error}");
+        assert_eq!(rig.history().len(), steps, "{case}");
+        assert_eq!(rig.interrupted_recordings().len(), 1, "{case}");
+        assert!(found.exists(), "{case}");
+        match case {
+            "removed" => drop(rig.undo(UndoScope::Everything).unwrap()),
+            "foreign" => rig.take_over_plugins(&[slot]).unwrap(),
+            _ => drop(rig.edit(|e| e.add_midi_clip(keys, 0, 2 * BAR, "")).unwrap()),
+        }
+        rig.recover_recording(&found).unwrap();
+        assert!(movements(&rig, keys).iter().any(|p| p.2 == 0.75), "{case}");
+        assert!(rig.interrupted_recordings().is_empty() && !found.exists());
+    }
+}
+
+/// What a partner has drawn since the hand took the knob stays, as after a stop.
+#[test]
+fn recovered_knobs_leave_what_a_partner_has_drawn_meanwhile() {
+    use moss_project_model::Automated;
+    use moss_project_session::{AutomationMode, Instrument, ParameterEdit};
+    let mut anna = Rig::new("Anna");
+    let add = anna.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+    let keys = add.unwrap();
+    anna.insert_instrument(keys, Instrument::Synth).unwrap();
+    let slot = anna.insert_plugin(keys, support::effect(), None).unwrap();
+    anna.edit(|e| e.add_midi_clip(keys, 0, 2 * BAR, ""))
+        .unwrap();
+    anna.select_track(Some(keys));
+    anna.set_automation_mode(&[keys], AutomationMode::Touch);
+    anna.share().unwrap();
+    anna.until("ready to invite", |s| {
+        s.sharing().status == moss_project_session::SharingStatus::Connected
+            && s.sharing().unsent == 0
+    });
+    let mut ben = Rig::without_project("Ben");
+    ben.join(anna.sharing().invite.as_deref().unwrap());
+    let same = |rigs: &mut [&mut Rig; 2]| {
+        rigs.iter().all(|rig| rig.sharing().unsent == 0) && rigs[0].project() == rigs[1].project()
+    };
+    support::until([&mut anna, &mut ben], "all is shared", same);
+
+    let of = Automated::Parameter(slot, 7);
+    // This was there before, so the gesture replaces it.
+    let old = 5 * BEAT + BEAT / 2;
+    ben.edit(|e| e.add_points(of, &[(old, 0.1)])).unwrap();
+    support::until([&mut anna, &mut ben], "the old point arrived", same);
+    let preferences = Preferences {
+        count_in_bars: 0,
+        ..anna.preferences().clone()
+    };
+    anna.set_preferences(preferences).unwrap();
+    anna.record().unwrap();
+    anna.play_for(BEAT_TIME);
+    let plugin = running_effect(&anna);
+    plugin.gesture(nanos(&anna), ParameterEdit::Touched(7));
+    plugin.gesture(nanos(&anna), ParameterEdit::Moved(7, 0.25));
+    anna.play_for(BEAT_TIME);
+    ben.edit(|e| e.add_points(of, &[(3 * BEAT, 0.9), (4 * BEAT, 0.8)]))
+        .unwrap();
+    support::until([&mut anna, &mut ben], "his points arrived", same);
+    while anna.playhead() < (6 * BEAT) as f64 {
+        anna.play_for(TICK);
+    }
+    plugin.gesture(nanos(&anna), ParameterEdit::Released(7));
+    anna.play_for(3 * BEAT_TIME);
+    let logs = note_logs(&anna);
+    anna.stop();
+    let stopped = movements(&anna, keys);
+    let has = |points: &[(Ticks, ControlKind, f32)], tick| points.iter().any(|p| p.0 == tick);
+    assert!(has(&stopped, 3 * BEAT) && has(&stopped, 4 * BEAT));
+    assert!(!has(&stopped, old), "{stopped:?}");
+    // The second time he also draws between the crash and the recovery.
+    for later in [false, true] {
+        anna.undo(UndoScope::Edits).unwrap();
+        support::until([&mut anna, &mut ben], "the undo arrived", same);
+        reopen_with_logs(&mut anna, logs.clone());
+        if later {
+            ben.edit(|e| e.add_points(of, &[(5 * BEAT, 0.7)])).unwrap();
+        }
+        support::until([&mut anna, &mut ben], "all is there again", same);
+        let found = anna.interrupted_recordings()[0].path.clone();
+        anna.recover_recording(&found).unwrap();
+        let recovered = movements(&anna, keys);
+        match later {
+            false => assert_eq!(recovered, stopped),
+            true => assert!(has(&recovered, 5 * BEAT) && !has(&recovered, old)),
+        }
+    }
+}
+
+/// Such as one of a newer version.
+#[test]
+fn a_ride_that_makes_no_sense_costs_only_itself() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    let (mut rig, keys) = pianist();
+    rig.set_automation_mode(&[keys], AutomationMode::Touch);
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME + BEAT_TIME);
+    let plugin = rig.plugin();
+    plugin.gesture(nanos(&rig), ParameterEdit::Moved(7, 0.25));
+    rig.play_for(3 * BEAT_TIME);
+    tap(&mut rig, 60, BEAT_TIME);
+    plugin.gesture(nanos(&rig), ParameterEdit::Moved(7, 0.75));
+    rig.play_for(3 * BEAT_TIME);
+    let (path, bytes) = note_logs(&rig).pop().unwrap();
+    rig.cancel_recording();
+    let text = String::from_utf8(bytes).unwrap();
+    let lines = text.split_inclusive('\n').map(|line| {
+        let is_first = line.starts_with("ride = ") && line.split(' ').nth(4) == Some("0");
+        match is_first {
+            true => line.replace(" touch ", " trim "),
+            false => line.to_owned(),
+        }
+    });
+    let text: String = lines.collect();
+    assert!(text.contains(" trim ") && text.contains(" touch "));
+    reopen_with_logs(&mut rig, vec![(path.clone(), text.into_bytes())]);
+    rig.recover_recording(&path).unwrap();
+    let (start, _, key) = played(&rig, keys)[0];
+    assert_eq!(key, 60);
+    let points = movements(&rig, keys);
+    assert!(points.iter().any(|p| p.2 == 0.75));
+    assert!(points.iter().all(|p| p.0 > start), "{points:?}");
 }
 
 #[test]

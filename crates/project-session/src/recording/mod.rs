@@ -71,6 +71,9 @@ const LAST_FILE: Duration = Duration::from_millis(700);
 const RETRY_NANOS: u64 = 1_000_000_000;
 
 const KEPT: &str = " It is kept as an interrupted recording, so you can try again.";
+const NO_PLUGIN: &str = "This recording has only knob movements, and their plug-in is gone \
+                         from the track or belongs to someone else. Put the plug-in back or take \
+                         it over, then open the project again to recover the recording.";
 const NO_INPUT: &str = "Nothing comes from the input. Check whether the \
                         microphone is switched on, or choose another input in the settings.";
 const NO_CALL_INPUT: &str = "The input for calls is not on this device. Choose another one in \
@@ -1351,10 +1354,21 @@ impl Recording {
         let place = self.place_of(path)?;
         let failed = |error| SessionError::Io("The recording could not be recovered", error);
         if recovery::has_notes(path) {
-            let take = notes::read(path, &core.editor).map_err(failed)?;
-            let (_, notices) = core
+            let mut take = notes::read(path, &core.editor).map_err(failed)?;
+            // It may fit later, and there is no other copy.
+            let only_rides = take.is_empty() && take.rides.is_some();
+            if let Some(rides) = &mut take.rides
+                && !rides.keep_usable(&core.editor)
+                && only_rides
+            {
+                return Err(SessionError::say(NO_PLUGIN));
+            }
+            let (clips, notices) = core
                 .editor
                 .group("Record", |editor| take.land_with_rides(editor))?;
+            if only_rides && clips.is_empty() {
+                return Err(SessionError::Say(notices.join(" ") + KEPT));
+            }
             for message in notices {
                 core.notice(message);
             }

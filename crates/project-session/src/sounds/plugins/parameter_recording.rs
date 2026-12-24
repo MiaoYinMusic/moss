@@ -45,13 +45,9 @@ impl RecordedAutomation {
         let mut outside = false;
         for ride in &self.finished {
             let project = editor.project();
-            let Automated::Parameter(slot, _) = ride.of else {
-                continue;
-            };
-            if project.track(self.track).is_none()
-                || project.track_of(ride.of) != Some(self.track)
-                || editor.slot_locked_by(slot).is_some()
+            if project.track(self.track).is_none() || project.track_of(ride.of) != Some(self.track)
             {
+                outside = true;
                 continue;
             }
             let regions: Vec<_> = project

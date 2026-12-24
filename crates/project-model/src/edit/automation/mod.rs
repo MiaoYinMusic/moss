@@ -16,20 +16,28 @@ use regions::RegionLane;
 /// Two values that are as near as this are the same for a curve.
 const SAME: f64 = 1e-9;
 
-/// The local history position when a gesture began. A partner's clock may
-/// be behind ours, so comparing timestamps would miss late arrivals.
+/// The newest change that was here when a gesture began. A partner's clock may
+/// be behind ours, so comparing timestamps would miss late arrivals. The log
+/// keeps the order of arrival, so this still holds after a restart.
 #[derive(Clone, Copy, Debug)]
-pub struct AutomationPass(usize);
+pub struct AutomationPass(pub Option<ChangeId>);
 
 impl AutomationPass {
-    fn concurrent(self, editor: &Editor, point: PointId) -> Option<ChangeId> {
+    /// Where the history goes on after it. If it is gone, nobody knows what was
+    /// here, so what others have written stays.
+    fn start(self, editor: &Editor) -> usize {
+        let place = self.0.and_then(|id| editor.history.place(id));
+        place.map_or(0, |place| place + 1)
+    }
+
+    fn concurrent(start: usize, editor: &Editor, point: PointId) -> Option<ChangeId> {
         // A partner can move or restore a point we created. Check every
         // current field, using its last write including Undo and Redo.
         let record = editor.document.record(point.0)?;
         record
             .entries()
             .filter_map(|(_, entry)| {
-                let change = editor.history.arrived_since(entry.stamp, self.0)?;
+                let change = editor.history.arrived_since(entry.stamp, start)?;
                 (change.author.person != editor.me()).then_some(change.id)
             })
             .max()
@@ -44,16 +52,16 @@ impl AutomationPass {
         range: &Range<Ticks>,
         points: impl Iterator<Item = Point> + Clone,
     ) -> Vec<Point> {
+        let start = self.start(editor);
         let overlapping: BTreeSet<_> = points
             .clone()
             .filter(|p| range.contains(&p.tick))
-            .filter_map(|p| self.concurrent(editor, p.id))
+            .filter_map(|p| Self::concurrent(start, editor, p.id))
             .collect();
         points
             .filter(|p| {
                 overlapping.is_empty()
-                    || self
-                        .concurrent(editor, p.id)
+                    || Self::concurrent(start, editor, p.id)
                         .is_none_or(|id| !overlapping.contains(&id))
             })
             .collect()
@@ -91,7 +99,7 @@ fn cut_count(range: &Range<Ticks>, ticks: impl Iterator<Item = Ticks>) -> usize 
 impl Editor {
     /// Keep this until the last pass of a continuous gesture.
     pub fn begin_automation(&self) -> AutomationPass {
-        AutomationPass(self.history.steps.len())
+        AutomationPass(self.history.steps.last().map(|step| step.change.id))
     }
 
     /// Adds points to a curve, as times and values.

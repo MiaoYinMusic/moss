@@ -3,6 +3,8 @@
 
 use std::fmt::Write;
 
+use moss_project_model::{AutomationPass, ChangeId};
+
 use super::{
     Automated, AutomationMode, Editor, MAX_TIME, Pass, RecordedAutomation, Ride, SlotId, Ticks,
 };
@@ -13,6 +15,16 @@ pub(super) struct Logged {
     number: usize,
     pub pass: usize,
     pub point: usize,
+}
+
+impl Logged {
+    fn new(number: usize) -> Self {
+        Self {
+            number,
+            pass: 0,
+            point: 0,
+        }
+    }
 }
 
 impl RecordedAutomation {
@@ -29,16 +41,32 @@ impl RecordedAutomation {
         self.saved = self.finished.len();
         let Some(sounds) = live else { return };
         for slot in &mut sounds.slots.live {
-            if slot.track == self.track
-                && let Phase::Running(running) = &mut slot.phase
-            {
-                for ride in running.parameters.hands.rides.values_mut() {
+            if let Phase::Running(running) = &mut slot.phase {
+                // The plug-in may be on another track by now.
+                let rides = running.parameters.hands.rides.values_mut();
+                for ride in rides.filter(|ride| ride.track == self.track) {
                     ride.log(&mut self.next, text, pass, tick);
                 }
             }
         }
     }
 
+    /// Leaves out what a plug-in did that is gone from the track or that belongs to
+    /// somebody else now. Returns whether anything is left.
+    pub fn keep_usable(&mut self, editor: &Editor) -> bool {
+        let project = editor.project();
+        self.finished.retain(|ride| {
+            let Automated::Parameter(slot, _) = ride.of else {
+                return false;
+            };
+            project.track(self.track).is_some()
+                && project.track_of(ride.of) == Some(self.track)
+                && editor.slot_locked_by(slot).is_none()
+        });
+        !self.finished.is_empty()
+    }
+
+    /// Does what a line says. `None` if that makes no sense; then it changes nothing.
     pub fn repeat<'a>(
         &mut self,
         mut fields: impl Iterator<Item = &'a str>,
@@ -53,12 +81,13 @@ impl RecordedAutomation {
             "write" => AutomationMode::Write,
             _ => return None,
         };
+        let began = u128::from_str_radix(fields.next()?, 16).ok()?;
+        let began = AutomationPass(Some(ChangeId::from_bytes(began.to_be_bytes())));
         let fixed = amount(fields.next()?)?;
         let start: Ticks = fields.next()?.parse().ok()?;
         let end: Ticks = fields.next()?.parse().ok()?;
         let index: usize = fields.next()?.parse().ok()?;
         let from: usize = fields.next()?.parse().ok()?;
-        let began = editor.begin_automation();
         let mut passes = Vec::new();
         while let Some(first) = fields.next() {
             let tick = time(first)?;
@@ -72,11 +101,13 @@ impl RecordedAutomation {
             passes.push(pass);
         }
         let value = passes.last()?.points.last()?.1;
-        if number == self.finished.len() && index == 0 && from == 0 {
-            self.finished
-                .push(Ride::new(editor, self.track, of, mode, Some(fixed)));
+        let has_number = |ride: &Ride| ride.logged.as_ref().is_some_and(|l| l.number == number);
+        if index == 0 && from == 0 && !self.finished.iter().any(has_number) {
+            let mut ride = Ride::new(editor, self.track, of, mode, Some(fixed));
+            ride.logged = Some(Logged::new(number));
+            self.finished.push(ride);
         }
-        let ride = self.finished.get_mut(number)?;
+        let ride = self.finished.iter_mut().rfind(|ride| has_number(ride))?;
         if ride.of != of || index > ride.passes.len() {
             return None;
         }
@@ -127,18 +158,18 @@ impl Ride {
         let logged = self.logged.get_or_insert_with(|| {
             let number = *next;
             *next += 1;
-            Logged {
-                number,
-                pass: 0,
-                point: 0,
-            }
+            Logged::new(number)
         });
+        let began = self
+            .began
+            .0
+            .map_or(0, |id| u128::from_be_bytes(id.to_bytes()));
         let fixed = self.fixed.unwrap_or(first.points[0].1);
         let (start, end) = self.cycle.unwrap_or_default();
         // Moss 0.2.10 checks the note pass and tick even for an unknown line.
         let _ = write!(
             text,
-            "ride = {pass} {tick} {} {:032x} {id} {mode} {fixed} {start} {end} {} {}",
+            "ride = {pass} {tick} {} {:032x} {id} {mode} {began:032x} {fixed} {start} {end} {} {}",
             logged.number,
             slot.raw(),
             logged.pass,

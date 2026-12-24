@@ -293,7 +293,8 @@ impl NoteTake {
                 let rides = self
                     .rides
                     .get_or_insert_with(|| RecordedAutomation::new(self.track));
-                rides.repeat(values, editor)?;
+                // If it makes no sense, all else still does.
+                let _ = rides.repeat(values, editor);
             }
             "takes" => self.overlapping = OverlappingMidi::TakeFolder,
             "now" => {}
