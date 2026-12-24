@@ -71,7 +71,7 @@ pub fn raise_file_limit() {
 pub fn file_limit_message(error: &io::Error) -> Option<&'static str> {
     match error.raw_os_error() {
         Some(libc::EMFILE) => Some(
-            "Moss has too many files open. Wait for a bounce to finish or remove unused plug-ins, then try again.",
+            "Moss has too many files open. Remove unused plug-ins, or wait if a bounce is running. Then try again.",
         ),
         Some(libc::ENFILE) => Some("Too many files are open. Close other apps and try again."),
         _ => None,
@@ -112,6 +112,15 @@ mod tests {
         assert_eq!(requested(256, libc::RLIM_INFINITY, 768), 768);
         assert_eq!(requested(256, 256, 10240), 256);
         assert_eq!(requested(4096, 8192, 10240), 4096);
+    }
+
+    #[test]
+    fn nobody_waits_for_a_bounce_that_does_not_run() {
+        // A bounce that fails shows this text, too.
+        let error = io::Error::from_raw_os_error(libc::EMFILE);
+        let why = file_limit_message(&error).unwrap();
+        assert!(why.contains("open. Remove unused plug-ins"), "{why}");
+        assert!(why.contains("wait if a bounce is running"), "{why}");
     }
 
     fn run_copy(role: &str) {
