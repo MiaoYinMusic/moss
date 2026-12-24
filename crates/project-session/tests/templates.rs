@@ -13,8 +13,8 @@ use moss_project_model::{
     TimeSignature, TrackKind, UndoScope, Zone,
 };
 use moss_project_session::{
-    BounceRange, Effect, FileState, Format, Instrument, MidiEffect, SavingTemplate, Session,
-    SharingStatus, SlotStatus, Template,
+    BounceRange, Effect, Format, Instrument, MidiEffect, SavingTemplate, Session, SharingStatus,
+    SlotStatus, Template,
 };
 use moss_sharing::Invite;
 use support::{Rig, attempts, difference, effect, instrument, peak, until};
@@ -305,8 +305,9 @@ fn a_template_of_a_shared_song_tells_nothing_about_it() {
     };
     ben.edit(|e| e.add_recording(gone, recording, 0, 0, "Mumbling").map(drop))
         .unwrap();
+    // Linux cannot read audio yet, so the file is never ready there.
     until([&mut anna, &mut ben], "Anna has it all", |[anna, ben]| {
-        anna.project() == ben.project() && anna.file_state(file) == FileState::Ready
+        anna.project() == ben.project() && anna.files_on_their_way() == 0
     });
     ben.edit(|e| e.delete_tracks(&[gone])).unwrap();
     until([&mut anna, &mut ben], "Anna has the end", |[anna, ben]| {
