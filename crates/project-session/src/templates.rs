@@ -135,7 +135,11 @@ impl Template {
     }
 
     fn read(&self, person: PersonId) -> Result<Snapshot, SessionError> {
-        check_media_folder(&self.path.join("files"))?;
+        let files = self.path.join("files");
+        check_media_folder(&files)?;
+        if !files.is_dir() {
+            return Err(self.explain(FolderError::Damaged(files)));
+        }
         Snapshot::read(&self.path, person).map_err(|error| self.explain(error))
     }
 

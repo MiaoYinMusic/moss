@@ -678,16 +678,17 @@ fn a_damaged_template_leaves_no_song() {
     let me = rig.profile.me().clone();
     let log = rock.path.join("changes.log");
     let whole = fs::read(&log).unwrap();
-    for bytes in [&whole[..whole.len() - 3], b"something else", b""] {
-        fs::write(&log, bytes).unwrap();
-        for error in [
-            rock.check().err(),
-            rock.begin(&song, me.clone()).map(drop).err(),
-        ] {
-            let error = error.unwrap().to_string();
+    let is_refused = || {
+        let begun = rock.begin(&song, me.clone()).map(drop);
+        for error in [rock.check(), begun].map(Result::unwrap_err) {
+            let error = error.to_string();
             assert!(error.contains("“Rock” is damaged"), "{error}");
         }
         assert!(!song.exists());
+    };
+    for bytes in [&whole[..whole.len() - 3], b"something else", b""] {
+        fs::write(&log, bytes).unwrap();
+        is_refused();
     }
     fs::write(&log, &whole).unwrap();
     rock.check().unwrap();
@@ -697,8 +698,7 @@ fn a_damaged_template_leaves_no_song() {
     assert_eq!(fs::read(&song).unwrap(), b"mine");
     fs::remove_file(&song).unwrap();
     fs::remove_dir_all(rock.path.join("files")).unwrap();
-    assert!(rock.check().is_err() && rock.begin(&song, me).is_err());
-    assert!(!song.exists());
+    is_refused();
     let left = fs::read_dir(rig.folder()).unwrap().flatten();
     let mut left = left.map(|entry| entry.file_name().into_string().unwrap());
     assert!(left.all(|name| !name.starts_with(".moss")));
