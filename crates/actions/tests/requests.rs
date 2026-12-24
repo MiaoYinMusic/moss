@@ -6,7 +6,7 @@ mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all, find};
 use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks};
-use moss_project_session::{Format, SharingStatus};
+use moss_project_session::{Format, SharingStatus, catalog_key};
 use serde_json::{Value, json};
 use support::{Rig, until};
 
@@ -3814,6 +3814,64 @@ fn plugins_list_built_ins_separately() {
                 .contains(&json!(name))
         );
     }
+}
+
+#[test]
+fn plugins_show_their_stars_and_groups_and_are_found_by_them() {
+    let (mut d, mut rig) = prepare();
+    let organ = catalog_key(&support::instrument().into()).unwrap();
+    let list = read(&mut d, &mut rig, json!({"kind":"plugins"}));
+    assert!(list.get("groups").is_none() && list["built_in"].get("starred").is_none());
+    assert!(list["items"][0].get("starred").is_none());
+    rig.plugin_favorites()
+        .change(|favorites| {
+            favorites.add_group("Vocals")?;
+            favorites.add_group("Keys")?;
+            favorites.set_starred(&organ, true);
+            favorites.set_starred("moss:1", true);
+            favorites.set_in_group("Vocals", "moss:1", true)?;
+            // Nobody has installed it.
+            favorites.set_in_group("Vocals", "clap:00000000000000000000000000000000", true)?;
+            favorites.set_in_group("Keys", "instrument:1", true)?;
+            favorites.set_in_group("Keys", &organ, true)
+        })
+        .unwrap();
+
+    let list = read(&mut d, &mut rig, json!({"kind":"plugins"}));
+    assert_eq!(list["items"][0]["starred"], true);
+    assert_eq!(list["items"][0]["groups"], json!(["Keys"]));
+    assert_eq!(list["built_in"]["starred"], json!(["EQ"]));
+    assert!(list["built_in"]["effects"].as_array().unwrap().len() > 1);
+    let synth = moss_project_session::Instrument::from_number(1).unwrap();
+    assert_eq!(
+        list["groups"],
+        json!([
+            {"name":"Vocals","built_in":["EQ"],"installed":0,"not_installed":1},
+            {"name":"Keys","built_in":[synth.name()],"installed":1}
+        ])
+    );
+
+    let list = read(&mut d, &mut rig, json!({"kind":"plugins","starred":true}));
+    assert_eq!(list["items"][0]["name"], "Fake Organ");
+    assert_eq!(list["built_in"]["effects"], json!(["EQ"]));
+    assert_eq!(list["built_in"]["instruments"], json!([]));
+    let vocals = json!({"kind":"plugins","group":"vocals"});
+    let list = read(&mut d, &mut rig, vocals);
+    assert_eq!(list["items"], json!([]));
+    assert_eq!(list["built_in"]["effects"], json!(["EQ"]));
+    let both = json!({"kind":"plugins","group":"Keys","starred":true});
+    let list = read(&mut d, &mut rig, both);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["built_in"]["instruments"], json!([]));
+
+    let mut wrong = |what: Value| {
+        let error = d.read(&mut rig, &Pointing::default(), what).unwrap_err();
+        error.text
+    };
+    let text = wrong(json!({"kind":"plugins","group":"Drums"}));
+    assert!(text.contains("no plug-in group named “Drums”"), "{text}");
+    let text = wrong(json!({"kind":"tempo","starred":true}));
+    assert!(text.contains("only for kind plugins"), "{text}");
 }
 
 #[test]

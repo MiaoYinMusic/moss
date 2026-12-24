@@ -18,7 +18,7 @@ You can write numeric values and positions back as you read them. `text` gives a
 | kind | Other arguments and results |
 | --- | --- |
 | `pointing` | No arguments. Returns the selection, playhead and cycle range. When you hold keys, `held_keys` lists the notes that sound, from lowest to highest. While [Keyboard Transpose](../features/instruments-and-routing.md#play-in-another-key) is not 0, `keyboard_transpose` gives its semitones. |
-| `project`, `tempo`, `signatures`, `history`, `plugins` | None required. For `plugins`, Moss fills `items` from the installed plug-in cache alone. The `format` is AU, VST3 or CLAP. The `built_in` field lists `instruments`, audio `effects` and `midi_effects` separately |
+| `project`, `tempo`, `signatures`, `history`, `plugins` | None required. For `plugins`, Moss fills `items` from the installed plug-in cache alone. The `format` is AU, VST3 or CLAP. The `built_in` field lists `instruments`, audio `effects` and `midi_effects` separately. See [Favorites and groups of plug-ins](#favorites-and-groups-of-plug-ins) for `starred` and `group` |
 | `keys`, `chords` | None. Key signatures appear in position order, as in `["1","Am"]`. An empty list means nobody has set a key. An entry of `not set` means the song has no key from that point on. Each chord has a short ID, position, symbol, length and notes. A specified bass note comes first |
 | `markers`, `sections` | None. A chosen color appears in `colour`. Sections containing chords include `chords`, with one cell per bar separated by `\|`. Each cell lists chords starting in that bar. The first also includes a chord held over from before the section. `%` means only a held chord, and `N.C.` means no chord throughout the bar. After 64 bars, `…` stands for the rest |
 | `check` | Optional `from` and `to`. Check the song before handing it over. See below |
@@ -31,6 +31,14 @@ You can write numeric values and positions back as you read them. `text` gives a
 | `region`, `details`, `takes`, `flex` | Give `region`, such as `"r1"`. Like `region`, `details` also accepts `regions`. Read up to 100 regions per page. Continue with `more` and `skip`. The `defaults` field lists omitted fields and values |
 
 Use `read project` for the main track and subtracks of a [track stack](editing.md#edit-several-channel-strips-at-once). Each track has `stack`. Main tracks have `stack_kind` and `subtracks`. Tracks in a Folder Stack also have `effective_volume_db`.
+
+## Favorites and groups of plug-ins
+
+`read plugins` also gives the person’s [favorites and plug-in groups](../features/instruments-and-routing.md#favorites-and-plug-in-groups). An entry in `items` has `"starred":true` if it is a favorite and `groups` with the names of its groups. `built_in.starred` names the favorites that come with Moss.
+
+The list `groups` has the groups in the person’s order. Each gives its `name`, the names of the `built_in` ones in it and how many other plug-ins are `installed`. `not_installed` appears only if some are missing on this Mac. Moss leaves out fields with nothing to tell.
+
+Send `{"kind":"plugins","starred":true}` for the favorites alone or `{"kind":"plugins","group":"Vocals"}` for one group. Both filter `items` and the three lists in `built_in`, and you can combine them. To change them, use [`favorites`](mcp.md#favorites-and-plug-in-groups).
 
 ## History
 

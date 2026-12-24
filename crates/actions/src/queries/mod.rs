@@ -25,10 +25,12 @@ use crate::{ActionRunner, Problem};
 
 mod effect_settings;
 mod history;
+mod plugins;
 pub(crate) mod project_check;
 
 pub use history::StepNumber;
 pub(crate) use history::{is_step, person};
+pub use plugins::plugin_groups;
 pub(crate) use project_check::is_drums;
 
 /// Items of a list that are told at once.
@@ -1054,6 +1056,9 @@ struct Query {
     #[serde(default)]
     hidden: bool,
     #[serde(default)]
+    starred: bool,
+    group: Option<String>,
+    #[serde(default)]
     skip: usize,
     limit: Option<usize>,
 }
@@ -1134,6 +1139,11 @@ impl ActionRunner {
         }
         if q.slots.is_some() && !matches!(q.kind.as_str(), "knobs" | "parameters") {
             return Err(Problem::new("Give slots only for kind knobs."));
+        }
+        if q.kind != "plugins" && (q.starred || q.group.is_some()) {
+            return Err(Problem::new(
+                "Give starred and group only for kind plugins.",
+            ));
         }
         let skip = q.skip;
         let mut told = Told::default();
@@ -1418,26 +1428,7 @@ impl ActionRunner {
                     row
                 }),
             ),
-            "plugins" => {
-                let installed = s.installed_plugins();
-                let mut list = page(
-                    skip,
-                    installed.iter().filter_map(|device| {
-                        let v = device.plugin()?;
-                        let format = v.format.name();
-                        Some(json!({
-                            "name":v.name, "vendor":v.vendor, "format":format,
-                            "instrument":v.is_instrument, "version":v.version
-                        }))
-                    }),
-                );
-                list["built_in"] = json!({
-                    "instruments":moss_project_session::Instrument::ALL.map(|i| i.name()),
-                    "effects":moss_effects::Effect::ALL.iter().map(|e| e.name()).collect::<Vec<_>>(),
-                    "midi_effects":moss_project_model::MidiEffect::ALL.map(|e| e.name())
-                });
-                list
-            }
+            "plugins" => plugins::read(s, q)?,
             "strip" => {
                 let track = track(&mut self.names())?;
                 mixer(s, &mut self.names(), &track, skip)

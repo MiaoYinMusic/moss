@@ -226,7 +226,7 @@ This choice stays on this Mac too, and a recording keeps the mode it began with.
 | Mixer | ⇧G / Groups Active | Suspend or resume groups for yourself. Suspended strips show Groups Off |
 | Mixer | Click a send slot / drag the adjacent knob | Select or create a bus. Choose Post Pan, Post Fader or Pre Fader / set the level. ⌥-click the name to bypass or the knob to return to 0 dB |
 | Mixer | Click the output slot | Route to Stereo Out, a bus or a new bus |
-| Channel strip | Instrument slot | Find Synth, Drums and Sampler at the top. Click Presets or the current preset name in the panel header to change sounds |
+| Channel strip | Instrument slot | Find Synth, Drums and Sampler under Moss. Click Presets or the current preset name in the panel header to change sounds |
 | Sampler | Drag a file or audio region | Drop on the panel, an empty instrument track header or empty space below the headers. Regions include track effects |
 | Sampler | Drag waveform handles or drag zone values vertically | Trim, loop, crossfade, change pitch, velocity range or choke group |
 | Audio region | Right-click → Convert to New Sampler Track | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
@@ -234,6 +234,8 @@ This choice stays on this Mac too, and a recording keeps the mode it began with.
 | Mixer | Side Chain | Choose a track, bus or None in the Compressor or Gate header or in the slot menu of a VST3 or CLAP effect with a side chain input |
 | Mixer | Output slot → No Output | Turn off direct output while keeping sends and side chains |
 | Mixer | Audio FX slot | Built-in EQ, Compressor, Gate, Reverb, Delay, Limiter and Gain come first, followed by Audio Units, VST3 and CLAP. Buses and Stereo Out accept these too |
+| Plug-in slot menu | Click the star / ⌘D | Add the plug-in, or the highlighted one, to your [favorites](../features/instruments-and-routing.md#favorites-and-plug-in-groups) at the top of the menu, or remove it |
+| Plug-in slot menu | Right-click a plug-in / a group of your own | Choose its groups or make a new one / rename, move or delete the group |
 | Built-in effects | Drag a knob or EQ point / ⇧-drag / ⌥-click / double-click | Adjust / fine-tune / reset to default / type a value. Double-clicking an EQ point turns off that band |
 | Built-in effects | Right-click a knob | Show or delete its automation |
 
