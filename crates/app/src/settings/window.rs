@@ -1859,7 +1859,7 @@ impl SettingsWindow {
 mod tests {
     use super::fixtures::{Fake, keyboard};
     use super::*;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -2289,8 +2289,8 @@ mod tests {
         rig.click("edit-plugin-groups");
         rig.click("delete-plugin-group");
         assert_eq!(names(&profile), ["Vocals"]);
-        // Nothing is left to show of it.
-        assert_eq!(status(&mut rig), "13 plug-ins available");
+        // The table goes back to the installed ones, whose scan waits for an answer.
+        assert_eq!(status(&mut rig), "Paused   16 of 17 bundles");
     }
 
     #[gpui::test]

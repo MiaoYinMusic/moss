@@ -169,11 +169,18 @@ impl FavoritesMenu {
         &mut self,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut PluginFavorites) -> Result<(), SessionError>,
-    ) -> bool {
-        self.error = change(cx, edit).err();
-        if self.error.is_none() {
+    ) {
+        if self.apply(cx, edit) {
             cx.emit(DismissEvent);
         }
+    }
+
+    fn apply(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut PluginFavorites) -> Result<(), SessionError>,
+    ) -> bool {
+        self.error = change(cx, edit).err();
         cx.notify();
         self.error.is_none()
     }
@@ -200,7 +207,7 @@ impl FavoritesMenu {
 
     fn accept_name(&mut self, group: Option<&str>, name: &str, cx: &mut Context<Self>) -> bool {
         let subject = self.subject.clone();
-        let accepted = self.change(cx, |favorites| match (group, subject) {
+        let accepted = self.apply(cx, |favorites| match (group, subject) {
             (Some(group), _) => favorites.rename_group(group, name),
             (None, Subject::Plugin(key)) => {
                 favorites.add_group(name)?;
@@ -209,7 +216,9 @@ impl FavoritesMenu {
             (None, _) => favorites.add_group(name),
         });
         if accepted {
+            // In this order, as nobody listens to a menu that is gone.
             cx.emit(Named(name.to_owned()));
+            cx.emit(DismissEvent);
         }
         accepted
     }
