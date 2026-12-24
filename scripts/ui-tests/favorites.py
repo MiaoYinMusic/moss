@@ -46,7 +46,8 @@ print("3  Ben starts Moss again and finds both")
 project, = (ben.folder / "settings" / "Projects").glob("*.moss")
 ben.restart(project)
 ben.until("sharing Connected host false unsent 0")
-ben.do("size 1440,900", "wait-idle", "key x", "wait-idle")
+# The mixer is still open.
+ben.do("size 1440,900", "wait-idle")
 open_slot(ben)
 assert rows(ben) == ["Favorites", "Reverb", "Vocals", *plain], rows(ben)
 # The favorite is the first to choose.
@@ -56,5 +57,7 @@ ben.do("key cmd-,", "wait-idle", "window settings", 'click "Plug-ins"', "wait-id
        "shot installed.png", "click #shown-plugins", 'wait-for "Vocals"', "shot choices.png",
        'click "Vocals"', 'wait-for #plugin-count "1 plug-in"', "shot settings.png",
        "click #edit-plugin-groups", 'wait-for "Move Up"', "shot groups.png",
-       "key escape", 'wait-gone "Move Up"', "click #shown-plugins", 'click "Moss"',
-       'wait-for "Star Reverb"', "shot moss.png", "key cmd-w", "window main")
+       "key escape", 'wait-gone "Move Up"', "click #shown-plugins", 'click "Favorites"',
+       'wait-for "Star Reverb"', "shot favorites.png", "click #shown-plugins", 'click "Moss"',
+       'wait-gone #plugin-count "1 plug-in"', "wait-for #plugin-star", "shot moss.png",
+       "key cmd-w", "window main")

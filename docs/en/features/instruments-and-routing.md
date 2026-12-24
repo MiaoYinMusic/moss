@@ -10,7 +10,7 @@ Different formats of the same plug-in cannot share settings. Take Over requires 
 
 **Star the plug-ins you use often and sort them into groups of your own.** Both appear at the top of the slot menu.
 
-- Click the star at the right end of a plug-in, or press ⌘D to star the highlighted one. It then appears under Favorites and comes first in search results. Click again to remove the star.
+- Click the star at the right end of a plug-in, or press ⌘D to star the highlighted one. The rows stay where they are, so a second click takes the star back. The next time you open the menu, the plug-in is under Favorites. In search results it comes first.
 - Right-click a plug-in to choose its groups or make a new one, such as Vocals. A plug-in can be in several groups. Each group has a row that opens like a category.
 - Right-click a group to rename, move or delete it. Deleting a group keeps its plug-ins and their stars.
 - The menu shows only what fits the slot. A group with nothing for this slot has no row.
