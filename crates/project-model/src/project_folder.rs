@@ -321,7 +321,7 @@ impl ProjectFolder {
     /// Deletes a project that nobody has open.
     pub(crate) fn remove(path: &Path) {
         if let Ok(_lock) = lock(path) {
-            fs::remove_dir_all(path).ok();
+            remove_folder(path);
         }
     }
 
@@ -481,30 +481,42 @@ impl ProjectFolder {
     }
 }
 
+/// The large files go first, and the log after them: by that, others know what a crash has
+/// left of this.
+pub(crate) fn remove_folder(path: &Path) {
+    let files = path.join(FILES);
+    if fs::remove_dir_all(&files).is_ok() || !files.exists() {
+        fs::remove_dir_all(path).ok();
+    }
+}
+
 fn lock(path: &Path) -> Result<File, FolderError> {
     let error = |error| FolderError::Io(path.to_owned(), error);
     let lock = path.join(LOCK);
-    match project_file::check_file(&lock) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error(e)),
-        _ => {}
-    }
-    let file = project_file::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock)
-        .map_err(error)?;
     // Who closes a project and opens it again may still find it locked for a moment:
     // a program that is just being started has copies of all open files.
     let until = Instant::now() + Duration::from_millis(100);
     loop {
+        match project_file::check_file(&lock) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error(e)),
+            _ => {}
+        }
+        let file = project_file::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)
+            .map_err(error)?;
+        let is_late = Instant::now() >= until;
         match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+            // A template can be replaced as a whole meanwhile. Then this is the lock of the
+            // old one, and the next try takes that of the new one.
+            Ok(()) if is_late || project_file::is_at(&file, &lock) => return Ok(file),
+            Ok(()) | Err(TryLockError::WouldBlock) if !is_late => {
                 std::thread::sleep(Duration::from_millis(2));
             }
-            Err(TryLockError::WouldBlock) => return Err(FolderError::InUse(path.to_owned())),
             Err(TryLockError::Error(io)) => return Err(error(io)),
+            _ => return Err(FolderError::InUse(path.to_owned())),
         }
     }
 }

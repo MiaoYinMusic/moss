@@ -394,6 +394,50 @@ fn a_template_is_replaced_as_a_whole() {
 }
 
 #[test]
+fn a_lock_is_that_of_the_folder_which_has_the_name_now() {
+    let rack = Rack::new("template-lock");
+    rack.save(&editor(0));
+    let (path, other) = (rack.template(), rack.scratch.0.join("Other.moss"));
+    drop(Editor::create(&other, person(0)).unwrap());
+    for _ in 0..3 {
+        let old = ProjectFolder::keep_closed(&path).unwrap();
+        let lock = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| ProjectFolder::keep_closed(&path));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            crate::project_file::exchange(&other, &path).unwrap();
+            drop(old);
+            waiting.join().unwrap()
+        });
+        // On a slow day it has given up before.
+        let Ok(_lock) = lock else { continue };
+        let again = ProjectFolder::keep_closed(&path);
+        assert!(matches!(again, Err(FolderError::InUse(_))));
+    }
+}
+
+#[test]
+fn what_is_left_of_a_deleted_folder_can_be_found_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let rack = Rack::new("template-half");
+    let left = rack.scratch.0.join(".moss-unfinished-1");
+    drop(Editor::create(&left, person(0)).unwrap());
+    put_files(&left.join("files"), [1]);
+    let allow = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(left.join("files"), mode).unwrap();
+    };
+    // Moss ends, or the disk refuses, before the recordings are gone.
+    allow(0o500);
+    ProjectFolder::remove(&left);
+    if left.exists() {
+        assert!(left.join("changes.log").exists());
+        allow(0o700);
+    }
+    rack.save(&editor(0));
+    assert!(!left.exists());
+}
+
+#[test]
 fn what_comes_to_its_place_while_it_is_written_stays() {
     let rack = Rack::new("template-taken");
     let folder = &rack.scratch.0;

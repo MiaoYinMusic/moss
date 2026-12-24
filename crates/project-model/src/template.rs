@@ -26,7 +26,7 @@ use crate::edit::slots::FIRST_STATE;
 use crate::history::is_quiet;
 use crate::project::id::random_session;
 use crate::project::value::{Birth, Value};
-use crate::project_folder::{LOG, Settings};
+use crate::project_folder::{LOG, Settings, remove_folder};
 use crate::{
     Automated, ChangeId, Clip, Clock, Document, EditError, Editor, Field, FileHash, FolderError,
     ObjectId, PersonId, Project, ProjectFolder, Slot, SlotId, SourceId, SourceKind, TrackId,
@@ -169,7 +169,7 @@ impl Snapshot {
             now if now == old => project_file::exchange(&unfinished, path).map_err(error),
             Some(_) => Err(taken()),
         });
-        fs::remove_dir_all(&unfinished).ok();
+        remove_folder(&unfinished);
         written
     }
 

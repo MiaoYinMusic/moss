@@ -52,6 +52,12 @@ pub(crate) fn check_file(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether this open file is still the one with this name.
+pub(crate) fn is_at(file: &File, path: &Path) -> bool {
+    let id = |meta: io::Result<fs::Metadata>| meta.map(|it| (it.dev(), it.ino())).ok();
+    id(file.metadata()) == id(path.symlink_metadata())
+}
+
 pub fn open(path: &Path) -> io::Result<File> {
     check_file(path)?;
     options().read(true).open(path)
