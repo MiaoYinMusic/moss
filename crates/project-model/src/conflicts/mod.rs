@@ -83,6 +83,9 @@ pub(crate) struct Looked {
     pub has_news: bool,
     /// Those whose edits have crossed a step before this one have been told.
     pub told: usize,
+    /// How many changes of other alternatives the log has before that place. In 0.2.10, these
+    /// are steps of Main, too, and the log can name one of them.
+    pub told_elsewhere: usize,
     /// My steps before this one have been compared with all that the server got earlier.
     pub judged: usize,
     /// Steps of others that their authors' computers are about to take back, and the one
@@ -225,7 +228,11 @@ impl Mix {
                 MixEdit::Print(source) => {
                     mix.prints.insert(source);
                 }
-                MixEdit::Actions(_) | MixEdit::UndoneActions(_) | MixEdit::Repeats(_) => {}
+                MixEdit::Actions(_)
+                | MixEdit::UndoneActions(_)
+                | MixEdit::Repeats(_)
+                | MixEdit::Packed(..)
+                | MixEdit::List(..) => {}
             }
         }
         for w in &change.writes {
@@ -735,9 +742,11 @@ impl Editor {
             }
         }
         let end = self.first_open().unwrap_or(self.history.steps.len());
+        self.told_until(self.alternatives.before(end));
         self.looked = Looked {
             has_news: false,
-            told: end.max(self.looked.told),
+            told: self.looked.told,
+            told_elsewhere: self.looked.told_elsewhere,
             judged: end,
             going: std::mem::take(&mut self.looked.going),
             renewed: self.looked.renewed,
@@ -770,30 +779,46 @@ impl Editor {
     pub(crate) fn look_again(&mut self, told_at: usize) {
         let mine = self.history.steps[told_at..]
             .iter()
-            .rposition(|step| self.is_by_me(step));
-        let told = mine.map_or(0, |place| told_at + place + 1);
-        self.looked.told = self
-            .looked
-            .told
-            .max(told.min(self.first_open().unwrap_or(told)));
+            // That can have been while another alternative was open.
+            .rposition(|step| self.is_by_me(step) && !step.change.is_of_list());
+        let all = &self.alternatives;
+        let told = mine.map_or((0, 0), |place| all.behind(told_at + place));
+        let open = self.first_open().map(|place| all.before(place));
+        self.told_until(told.min(open.unwrap_or(told)));
+    }
+
+    /// Up to this place in the whole log, see [`Alternatives::before`].
+    ///
+    /// [`Alternatives::before`]: crate::alternatives::Alternatives::before
+    pub(crate) fn told_until(&mut self, place: (usize, usize)) {
+        let looked = &mut self.looked;
+        (looked.told, looked.told_elsewhere) = place.max((looked.told, looked.told_elsewhere));
     }
 
     /// What has come during a recording or another gesture is only looked at when that is
     /// over. If the project is closed before, the log has to say that it was not.
     pub(crate) fn keep_news(&mut self) {
         let told = self.looked.told.min(self.history.steps.len());
-        if self.looked.has_news && self.history.steps[told..].iter().any(|s| s.has_arrived) {
+        let has_arrived = || {
+            let elsewhere = self.looked.told_elsewhere;
+            self.history.steps[told..].iter().any(|s| s.has_arrived)
+                || self.alternatives.has_arrived_since(elsewhere)
+        };
+        if self.looked.has_news && has_arrived() {
             self.write_told();
         }
     }
 
-    fn write_told(&mut self) {
+    pub(crate) fn write_told(&mut self) {
         let last = self.looked.told.checked_sub(1);
         let last = last.and_then(|place| self.history.steps.get(place));
         let last = last.map(|step| step.change.id);
+        let told = (self.looked.told, self.looked.told_elsewhere);
+        let last = self.alternatives.last_before(told).or(last);
+        let open = self.alternatives.open;
         if let (Some(last), Some(folder)) = (last, self.folder_mut()) {
             // If the disk refuses it, something is told twice. That is better than not now.
-            folder.told(last).ok();
+            folder.told(open, last).ok();
         }
     }
 
@@ -1119,8 +1144,7 @@ impl Editor {
         // but should not keep an unrelated loser in the song.
         let (mut gone, mut going, mut staying) = (Vec::new(), Vec::new(), Vec::new());
         for (id, winner) in losers {
-            if id.behind(0, self.session()).is_some() && !self.has_been_built_on(id, &gone, &later)
-            {
+            if self.id_behind(id).is_some() && !self.has_been_built_on(id, &gone, &later) {
                 gone.extend(self.history.place(id));
                 going.push((id, winner, self.cuts_of(id)));
             } else {
@@ -1330,16 +1354,7 @@ impl Editor {
         for id in &ids {
             let history = &self.history;
             let is_again = history.taken_back.contains_key(id);
-            let before = match is_again {
-                true => history
-                    .steps
-                    .iter()
-                    .filter(|s| s.change.id.is_behind(*id))
-                    .count(),
-                false => 0,
-            };
-            let behind = id.behind(before as u64, self.session());
-            let (Some(step), Some(behind)) = (history.step(*id), behind) else {
+            let (Some(step), Some(behind)) = (history.step(*id), self.id_behind(*id)) else {
                 continue;
             };
             let writes = written.without(&step.change);
@@ -1364,6 +1379,22 @@ impl Editor {
             changes.push(change);
         }
         self.insert(changes)
+    }
+
+    /// The next id for what takes this one back here. Each is given once, whatever is open, or
+    /// the server would drop the second change. None if there are no more.
+    fn id_behind(&self, id: ChangeId) -> Option<ChangeId> {
+        let nth = match self.history.taken_back.contains_key(&id) {
+            // Up to 0.2.10, Moss takes the first one in Main without looking whether it is free.
+            false if self.alternatives.open == ChangeId::MAIN => 0,
+            _ => {
+                let all = self.alternatives.with(&self.history.steps);
+                let there = all.filter_map(|it| it.change.id.nth_behind(id));
+                // An older one than the last would not count. The first one is left to Main.
+                there.max().unwrap_or(0) + 1
+            }
+        };
+        id.behind(nth, self.session())
     }
 
     /// Everything that was ever written to the values that these changes have written.

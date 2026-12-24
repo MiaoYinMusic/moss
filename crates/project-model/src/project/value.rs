@@ -886,6 +886,20 @@ impl Value {
         }
     }
 
+    /// No less than the bytes of [`Self::append_to`]. Quick for what there are many of.
+    pub(crate) fn size_at_most(&self) -> usize {
+        match self {
+            Self::Unset | Self::Flag(_) | Self::Integer(_) | Self::Number(_) => 16,
+            Self::Object(_)
+            | Self::File(_)
+            | Self::Placement(_)
+            | Self::Birth(
+                Birth::Clip | Birth::Note { .. } | Birth::Point { .. } | Birth::FlexMarker { .. },
+            ) => 100,
+            other => other.append_to(Vec::new()).len(),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
         self.append_to(Vec::new())

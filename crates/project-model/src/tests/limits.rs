@@ -4,7 +4,7 @@ use std::fs;
 
 use super::project_folder::Scratch;
 use super::*;
-use crate::{ChangeKind, EditError};
+use crate::{ChangeId, ChangeKind, EditError};
 
 #[test]
 fn an_existing_large_local_step_can_still_be_undone() {
@@ -99,7 +99,7 @@ fn interrupted_local_and_keep_records_preserve_the_last_complete_edit() {
         .unwrap();
     let last = e.unsent().last().unwrap().id;
     ends.push(fs::metadata(&log).unwrap().len() as usize);
-    e.folder_mut().unwrap().told(last).unwrap();
+    e.folder_mut().unwrap().told(ChangeId::MAIN, last).unwrap();
     drop(e);
     let bytes = fs::read(&log).unwrap();
     ends.push(bytes.len());
