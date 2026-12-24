@@ -594,7 +594,9 @@ fn previewing_an_edit_leaves_the_document_history_and_pending_changes_alone() {
         if fails {
             assert!(result.is_err());
         } else {
-            assert_eq!(result.unwrap().performance(track).notes.len(), 4);
+            let (project, dirty) = result.unwrap();
+            assert_eq!(project.performance(track).notes.len(), 4);
+            assert_eq!(dirty.tracks, [track].into());
         }
         assert_eq!(e.history().len(), history);
         assert_eq!(e.project(), &before);
