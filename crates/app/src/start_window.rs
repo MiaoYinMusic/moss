@@ -740,7 +740,7 @@ impl StartWindow {
             if name == renamed.name {
                 return true;
             }
-            // While the field is open. Whoever types the next name after that names a project.
+            // The field stays open. Otherwise the next name would be that of a new project.
             if let Err(problem) = renamed.renamed(name) {
                 this.set_error(problem.to_string(), cx);
                 return false;
