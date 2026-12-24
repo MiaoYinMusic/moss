@@ -253,6 +253,22 @@ fn a_call_goes_on_at_another_output() {
 }
 
 #[test]
+fn seeking_to_the_same_tick_separates_what_was_heard() {
+    let mut engine = Engine::offline(Plan::default(), RATE);
+    engine.play();
+    engine.advance(millis(100));
+    let before = engine.host_time();
+    engine.advance(millis(32));
+    engine.seek(engine.playhead().round() as Ticks);
+    engine.advance(millis(20));
+    let after = engine.heard_at(engine.host_time()).unwrap();
+    let before = engine.heard_at(before).unwrap();
+    assert!(before.playing && after.playing);
+    assert_ne!(before.seeks, after.seeks);
+    assert_eq!(after.seeks, engine.seeks());
+}
+
+#[test]
 fn the_playhead_shows_the_count_in_and_then_the_destination_of_a_seek() {
     let mut engine = Engine::offline(Plan::default(), RATE);
     let beats = |engine: &Engine| engine.playhead() / BEAT as f64;
