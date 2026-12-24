@@ -3,7 +3,7 @@
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_model::TICKS_PER_QUARTER as BEAT;
+use moss_project_model::{Automated, TICKS_PER_QUARTER as BEAT};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -495,6 +495,133 @@ fn move_and_copy_keep_row_gaps_and_trim_only_when_requested() {
     )
     .unwrap();
     assert_eq!(counts(&r), [0, 1, 0, 1]);
+}
+
+#[test]
+fn moving_with_automation() {
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"move_regions","regions":"r1","to":"2"},
+            {"do":"add_region","track":"Keys","at":"4","length":"1 beat"},
+            {"do":"add_track","kind":"bus","name":"Room"},
+            {"do":"add_send","track":"Keys","to":"Room","level_db":-18},
+            {"do":"write_automation","target":{"track":"Keys","control":"volume"},
+                "from":"1","to":"4","points":[["1",-6],["2",-6],["2.3",-24],["3",-12],["4",-12]]},
+            {"do":"write_automation","target":{"send":"b1"},"from":"2.2","to":"2.4","hold":-9}
+        ]),
+    )
+    .unwrap();
+    let before = r.project().clone();
+    let track = before.tracks_in_order()[0].id;
+    let volume = Automated::Volume(track);
+    let send = Automated::Level(before.sends(track)[0].id);
+    for along in [false, true] {
+        let mut action = json!({"do":"move_regions","regions":"r1","to":"4","overlap":"trim"});
+        if along {
+            action["automation"] = json!(true);
+        }
+        let request = serde_json::from_value(json!({"label":"Move","actions":[action]})).unwrap();
+        let Outcome::Done(done) = d.perform(&mut r, &Pointing::default(), &request).unwrap() else {
+            panic!("no analysis needed")
+        };
+        assert_eq!(done["done"][0]["deleted"], json!(["r2"]));
+        assert!(done["done"][0].get("left_out").is_none());
+        let joined = volume.motion().between(-6., -12., 0.5);
+        for (lane, old, new) in [(volume, joined, -24.), (send, -18., -9.)] {
+            if along {
+                let curve = r.project().curve(lane).unwrap();
+                assert!((curve.at((6 * BEAT) as f64) - old).abs() < 1e-8);
+                assert!((curve.at((14 * BEAT) as f64) - new).abs() < 1e-8);
+            } else {
+                assert_eq!(r.project().points(lane), before.points(lane));
+            }
+        }
+        d.undo(&mut r, done["step"].as_u64().unwrap()).unwrap();
+        assert_eq!(r.project(), &before);
+    }
+}
+
+#[test]
+fn copies_take_the_automation_along() {
+    let (mut d, mut r) = keys();
+    let source = r.project().clips().next().unwrap().source;
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_effect","track":"Keys","effect":"Compressor","as":"first"},
+            {"do":"write_automation","target":{"slot":"first","knob":"Threshold"},
+                "from":"1","to":"2","points":[["1",-30],["1.3",-24]],"keep_last":true},
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+            {"do":"add_effect","track":"Pad","effect":"Compressor","knobs":{"Threshold":-20}}
+        ]),
+    )
+    .unwrap();
+    let keys = json!({"kind":"automation","track":"Keys"});
+    let old = d.read(&mut r, &Pointing::default(), keys.clone()).unwrap();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"set_effect","slot":a[3]["slot"],"knobs":{"Threshold":-12}},
+            {"do":"copy_regions","regions":"r1","track":"Pad","to":"3","times":3,
+                "every":"2 bars","alias":true,"automation":true}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r.project().clips().len(), 4);
+    assert!(r.project().clips().all(|c| c.source == source));
+    assert_eq!(d.read(&mut r, &Pointing::default(), keys).unwrap(), old);
+    let query = json!({"kind":"automation","track":"Pad"});
+    let read = d.read(&mut r, &Pointing::default(), query).unwrap();
+    let points = read["items"].as_array().unwrap();
+    let at = |bar: &str| {
+        let p = points.iter().rfind(|p| p["at"] == bar).unwrap();
+        assert_eq!(p["target"]["knob"], "Threshold");
+        p["value"].as_f64().unwrap()
+    };
+    assert_eq!(points[0]["value"], -12.);
+    for (start, middle, end) in [("3", "3.3", "4"), ("5", "5.3", "6"), ("7", "7.3", "8")] {
+        assert_eq!(at(start), -30.);
+        assert_eq!(at(middle), -24.);
+        assert_eq!(at(end), -12.);
+    }
+}
+
+#[test]
+fn automation_that_cannot_go_along_is_named() {
+    let (mut d, mut r) = keys();
+    let a = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_effect","track":"Keys","effect":"Compressor","as":"press"},
+            {"do":"write_automation","target":{"slot":"press","knob":"Threshold"},
+                "from":"1","to":"2","line":[-30,-10]},
+            {"do":"add_track","kind":"instrument","name":"Pad"}
+        ]),
+    )
+    .unwrap();
+    let query = json!({"kind":"automation","track":"Keys"});
+    let old = d.read(&mut r, &Pointing::default(), query.clone()).unwrap();
+    let edit = json!([
+        {"do":"copy_regions","regions":"r1","track":"Pad","to":"5","automation":false},
+        {"do":"move_regions","regions":"r1","track":"Pad","to":"3","automation":true}
+    ]);
+    let done = perform(&mut d, &mut r, edit).unwrap();
+    assert!(done[0].get("left_out").is_none());
+    assert_eq!(done[1]["tracks"], json!([a[2]["track"]]));
+    let pad = r.project().tracks_in_order()[1].id;
+    assert!(r.project().clips_on(pad).any(|c| c.start == 8 * BEAT));
+    assert_eq!(d.read(&mut r, &Pointing::default(), query).unwrap(), old);
+    let left = done[1]["left_out"].as_array().unwrap();
+    assert_eq!(left.len(), 1);
+    let slot = a[0]["slot"].as_str().unwrap();
+    assert_eq!(left[0]["automation"], format!("Threshold of {slot}"));
+    assert!(left[0]["reason"].as_str().unwrap().contains("track"));
 }
 
 #[test]
