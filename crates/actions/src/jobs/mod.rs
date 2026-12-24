@@ -471,7 +471,7 @@ fn save_template(s: &mut Session, name: &str, replace: bool) -> Result<SavingTem
     match copy.missing() {
         0 => Ok(SavingTemplate::start(copy, replace)),
         files => Err(Problem::new(format!(
-            "{files} files of the others have not arrived yet. \
+            "Files of the others have not arrived yet ({files}). \
              Wait until everything is here, and save the template then."
         ))),
     }
