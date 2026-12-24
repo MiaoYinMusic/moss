@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use moss_project_model::{Bpm, Project, project_file};
+use moss_project_model::{Bpm, Editor, project_file};
 
 use super::audio_take::note_of;
 use super::controls::InterruptedRecording;
@@ -72,12 +72,13 @@ pub(super) fn has_notes(path: &Path) -> bool {
 }
 
 /// `None` if it cannot be read or has no music.
-pub(super) fn look_at(path: &Path, project: &Project) -> Option<InterruptedRecording> {
+pub(super) fn look_at(path: &Path, editor: &Editor) -> Option<InterruptedRecording> {
+    let project = editor.project();
     let bpm = project.bpm();
     let (seconds, track) = match has_notes(path) {
         true => {
-            let take = notes::read(path, project.bars()).ok()?;
-            if take.makes_takes() && take.is_empty() {
+            let take = notes::read(path, editor).ok()?;
+            if take.makes_takes() && take.is_empty() && take.rides.is_none() {
                 return None;
             }
             (take.seconds(project.tempo()), take.track_name)
@@ -97,7 +98,7 @@ pub(super) fn look_at(path: &Path, project: &Project) -> Option<InterruptedRecor
 }
 
 /// Looks for files that were never completed. Those without any music are put away.
-pub(super) fn find(folder: &Path, project: &Project) -> Vec<InterruptedRecording> {
+pub(super) fn find(folder: &Path, editor: &Editor) -> Vec<InterruptedRecording> {
     // Usually there is no such folder, because nothing was recorded yet.
     if project_file::check_directory(folder).is_err() {
         return Vec::new();
@@ -109,7 +110,7 @@ pub(super) fn find(folder: &Path, project: &Project) -> Vec<InterruptedRecording
     let mut found: Vec<_> = files
         .filter(|path| has_notes(path) || path.extension().is_some_and(|it| it == AUDIO))
         .filter_map(|path| {
-            let recording = look_at(&path, project);
+            let recording = look_at(&path, editor);
             if recording.is_none() {
                 // If this fails, it is looked at again the next time.
                 let _ = discard(&path);

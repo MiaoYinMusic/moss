@@ -9,6 +9,7 @@
 //! on = 0 62000 60 100      a key: pass, tick, key, velocity
 //! off = 0 70000 60
 //! move = 0 70100 64 1      a pedal or a wheel
+//! ride = 0 70100 …         new points of a plug-in gesture
 //! jump = 122880 61440      the cycle has jumped back
 //! now = 1 65000            until here
 //! ```
@@ -20,11 +21,12 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use moss_audio_engine::host_time_from_nanos;
-use moss_project_model::{Bars, ControlKind, OverlappingMidi, SourceId, TrackId};
+use moss_project_model::{ControlKind, Editor, OverlappingMidi, SourceId, TrackId};
 
 use super::{Beginning, HeldMidiInput, Move, NoteTake, Place};
 use crate::recording::audio_take::new_name;
 use crate::recording::recovery::NOTES;
+use crate::sounds::{RecordedAutomation, Sounds};
 
 const PAUSE_NANOS: u64 = 1_000_000_000;
 
@@ -80,10 +82,23 @@ impl NoteTake {
     }
 
     /// In every tick. Writes down what is new from time to time.
-    pub fn write_down(&mut self, host_time: u64) {
+    pub fn write_down(
+        &mut self,
+        host_time: u64,
+        rides: Option<&mut RecordedAutomation>,
+        sounds: &mut Sounds,
+    ) {
         let next = self.diary.written_at + host_time_from_nanos(PAUSE_NANOS);
         if self.diary.file.is_some() && host_time >= next {
             self.diary.written_at = host_time;
+            if let Some(rides) = rides {
+                rides.write_down(
+                    Some(sounds),
+                    &mut self.diary.news,
+                    self.now.pass,
+                    self.now.tick,
+                );
+            }
             // A full disk may have room again the next time. At the end, the user
             // hears of it.
             let _ = self.save();
@@ -96,6 +111,9 @@ impl NoteTake {
             file, length, news, ..
         } = &mut self.diary;
         let (file, _) = file.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        if let Some(rides) = &mut self.rides {
+            rides.write_down(None, news, self.now.pass, self.now.tick);
+        }
         let now = format!("now = {} {}\n", self.now.pass, self.now.tick);
         let text = [&**news, &now].concat();
         // What an error has left half written is written again at the same place.
@@ -127,19 +145,20 @@ impl NoteTake {
 
 /// Reads a recording of which only the file is left. Without its last lines, it is
 /// only shorter.
-pub(in crate::recording) fn read(path: &Path, bars: &Bars) -> io::Result<NoteTake> {
+pub(in crate::recording) fn read(path: &Path, editor: &Editor) -> io::Result<NoteTake> {
     let text = moss_project_model::project_file::read(path)?;
     let text = String::from_utf8_lossy(&text);
-    parse(&text, bars).ok_or_else(|| io::ErrorKind::InvalidData.into())
+    parse(&text, editor).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 #[test]
 fn recovery_reads_older_diaries_and_shared_sources() {
+    let rig = crate::support::Rig::new("Player");
     let header = "track = 11\nname = Pad\nfrom = 0\nstarts = 0\npass = 0\n";
     let notes = "on = 0 0 60 95\noff = 0 960 60\nnow = 0 1920\n";
     for aliases in ["", "alias = ab\nalias = cd\n"] {
         let text = format!("{header}{aliases}{notes}");
-        let take = parse(&text, &Bars::default()).unwrap();
+        let take = parse(&text, rig.editor()).unwrap();
         assert_eq!(take.track, TrackId::from_raw(0x11));
         let keys: Vec<_> = take.notes().iter().map(|n| n.key).collect();
         assert_eq!(keys, [60]);
@@ -170,13 +189,14 @@ fn an_older_moss_reads_on_after_the_line_about_takes() {
             grid: Some(960),
             overlapping,
         };
-        let mut take = NoteTake::new(beginning, Bars::default(), &HeldMidiInput::default());
+        let mut take = NoteTake::new(
+            beginning,
+            rig.project().bars().clone(),
+            &HeldMidiInput::default(),
+        );
         take.write_to(rig.folder()).unwrap();
         let text = fs::read_to_string(take.path().unwrap()).unwrap();
-        assert_eq!(
-            parse(&text, &Bars::default()).unwrap().overlapping,
-            overlapping
-        );
+        assert_eq!(parse(&text, rig.editor()).unwrap().overlapping, overlapping);
         text
     });
     let new: Vec<_> = texts[0]
@@ -186,10 +206,11 @@ fn an_older_moss_reads_on_after_the_line_about_takes() {
     assert_eq!(new, ["takes = 0 0"]);
     texts[0] = texts[0].replace("takes", "something newer");
     let text = format!("{}on = 0 0 60 95\noff = 0 960 60\n", texts[0]);
-    assert_eq!(parse(&text, &Bars::default()).unwrap().notes().len(), 1);
+    assert_eq!(parse(&text, rig.editor()).unwrap().notes().len(), 1);
 }
 
-fn parse(text: &str, bars: &Bars) -> Option<NoteTake> {
+fn parse(text: &str, editor: &Editor) -> Option<NoteTake> {
+    let bars = editor.project().bars();
     let mut lines = text.split_inclusive('\n').peekable();
     let mut field = |name: &str| {
         let line = lines.next_if(|line| line.starts_with(name))?;
@@ -226,7 +247,7 @@ fn parse(text: &str, bars: &Bars) -> Option<NoteTake> {
         let Some(line) = line.strip_suffix('\n') else {
             break;
         };
-        if take.repeat(line).is_none() {
+        if take.repeat(line, editor).is_none() {
             break;
         }
     }
@@ -235,7 +256,7 @@ fn parse(text: &str, bars: &Bars) -> Option<NoteTake> {
 
 impl NoteTake {
     /// Does what a line of the file says. `None` if that makes no sense.
-    fn repeat(&mut self, line: &str) -> Option<()> {
+    fn repeat(&mut self, line: &str, editor: &Editor) -> Option<()> {
         let (what, values) = line.split_once(" = ")?;
         let mut values = values.split(' ');
         let mut number = || values.next()?.parse::<i64>().ok();
@@ -267,6 +288,13 @@ impl NoteTake {
                     kind,
                     amount,
                 });
+            }
+            "ride" => {
+                let rides = self
+                    .rides
+                    .get_or_insert_with(|| RecordedAutomation::new(self.track));
+                // If it makes no sense, all else still does.
+                let _ = rides.repeat(values, editor);
             }
             "takes" => self.overlapping = OverlappingMidi::TakeFolder,
             "now" => {}

@@ -1703,7 +1703,7 @@ fn recovery_after_a_change_of_signature_keeps_both_takes_even_if_the_other_one_p
     p.editor
         .set_signature(0, moss_project_model::TimeSignature::new(3, 4))
         .unwrap();
-    let recovered = read(p.take.path().unwrap(), p.editor.project().bars()).unwrap();
+    let recovered = read(p.take.path().unwrap(), &p.editor).unwrap();
     let live = p.played();
     let takes = p.takes()[0].0.clone();
     p.editor.undo(moss_project_model::UndoScope::Edits).unwrap();
@@ -2196,7 +2196,7 @@ fn only_letting_go_leaves_the_region_alone() {
         let folder = crate::support::TempFolder::new("diary");
         p.take.write_to(folder.path()).unwrap();
         let path = p.take.path().unwrap();
-        assert!(crate::recording::recovery::look_at(path, p.editor.project()).is_none());
+        assert!(crate::recording::recovery::look_at(path, &p.editor).is_none());
         assert_eq!(p.take.land(&mut p.editor).unwrap(), []);
         assert_eq!(p.music(), [(0, BEAT, 40)]);
     }

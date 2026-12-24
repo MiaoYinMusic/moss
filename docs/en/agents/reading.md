@@ -80,6 +80,8 @@ A note with velocity 0 makes no sound of its own. It is the end of a key that wa
 
 ## Automation and knobs
 
+After the person recovers an interrupted recording, use `read` with `{"kind":"automation","track":"t1"}` to check the recovered plug-in movements. Use the track ID from `look`. The points belong to the same Record step as that track’s notes.
+
 In `look`, `read project` and `read strip`, the channel strip’s `automated` field lists controls that follow curves, as in `["volume","pan",{"send":"b1"}]`.
 
 Moss omits `automated` if no controls follow curves. Automation is on by default. Only when it’s off does Moss include `"automation":false`.

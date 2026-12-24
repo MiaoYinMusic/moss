@@ -6,7 +6,7 @@
 
 `moss_project_session::recording` uses a set of `Takes` for one recording. Each armed audio track has its own `AudioTake` and file writer thread. The keyboard plays all armed instrument tracks. If none are armed, it follows the selection.
 
-Pressing Record fixes the tracks for this pass. Each instrument track has a `NoteTake` for raw notes and controllers, a `RecordedAutomation` for plug-in knob movements and a backward-compatible recovery log for notes and controllers.
+Pressing Record fixes the tracks for this pass. Each instrument track has a `NoteTake` for raw notes and controllers and a `RecordedAutomation` for plug-in knob movements. Both use the same recovery log.
 
 For multitrack overdubs, the log also records shared MIDI sources. Moss makes an alias an independent copy before writing to it. Both audio and MIDI align to the position the performer heard. Count-in, latency compensation and cycle playback share one timeline. In cycle mode Moss stores audio by pass, with one exception for a short final pass (see below). MIDI notes merge across passes unless each pass becomes a take.
 
@@ -98,3 +98,15 @@ During shared recording, Moss leaves the active playback plan in place. If playb
 On stop, the whole set moves from `running` to `finishing`. Moss finishes the note logs first and waits for audio writers. It then sends notes, knob movements and usable audio to `Editor` in one change. Each track’s `Overlay` keeps playing the recorded notes until the regions enter the plan.
 
 An early undo hides every preview and silences the overlays. Once the change lands, Moss undoes it so redo still works. If the project write fails, Moss retries the whole set for recordings with notes. After a crash, it recovers note logs and individual audio files separately from `unfinished`.
+
+About once a second the main thread adds a `ride` line for each new or continuing plug-in gesture, even while the hand still holds the knob. The first two numbers are the current MIDI pass and tick. In `notes/recovery_log.rs` at tag `v0.2.10`, `NoteTake::repeat` reads those numbers and checks the pass against the jumps already in the log before skipping an unknown line. Older versions can still read the notes that follow.
+
+Each line identifies the gesture within the track, the slot and parameter, the writing mode, the newest change in the history when the gesture began, the original value and the cycle range. The next two numbers identify the first pass and point to replace. Tick and value pairs follow, with `|` between passes. The last point can still move, so the next line starts there. If a cycle overwrites a pass, the line starts at the first replaced pass. A line without its final newline changes nothing. A `ride` line that makes no sense, such as one with a mode from a newer version, is skipped, and everything else is still read.
+
+A gesture stays in the log of the track where it began, even if its plug-in moves to another recording track meanwhile.
+
+The ten-minute test moves one knob 100 times a second at 120 bpm. The `ride` and `now` lines take about 1.76 MB. The exact size depends on the number of digits in the values and times.
+
+Recovery offers each track separately, including a track with only knob movements. As on stop, `land_with_rides` places the notes first, then writes the gestures into the resulting MIDI regions. One undo removes both. Points that somebody else has written since the gesture began stay, also those written between the crash and the recovery. The log keeps changes in the order of their arrival, so `AutomationPass` finds that place again after a restart.
+
+A missing slot, one moved to another track or one owned by someone else loses only its own movements (`RecordedAutomation::keep_usable`). On a normal stop, a plug-in that changed hands during the recording keeps them. If a recording has only knob movements and none of them can land, Recover changes nothing, says why and keeps the file.
