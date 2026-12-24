@@ -7,12 +7,12 @@ menu File > Save as Template…
 wait-for #template-ok
 wait-idle
 key cmd-a
-type Rock
+type Band
 shot dialog.png
 key enter
-wait-state "Saved the template “Rock”."
+wait-state "Saved the template “Band”."
 wait-gone #template-ok
-# One more track, and the same name again.
+# One more track, another template, and the first name again.
 key alt-cmd-s
 wait-idle
 key escape
@@ -21,52 +21,62 @@ state changed.txt
 menu File > Save as Template…
 wait-for #template-ok
 key cmd-a
-type Rock
+type Sketch
+key enter
+wait-state "Saved the template “Sketch”."
+menu File > Save as Template…
+wait-for #template-ok
+key cmd-a
+type Band
 choose Replace
 key enter
 wait-gone #template-ok
-wait-state 2 "Saved the template “Rock”."
-menu File > New from Template > Rock
+wait-state 2 "Saved the template “Band”."
+menu File > New from Template > Band
 wait-state "Untitled 1"
 window main
+# Only the second time, the template had this track.
+wait-state "Inst 1"
 wait-idle
 state begun.txt
 shot begun.png
 # There is nothing to undo.
 key cmd-z
 wait-idle
+wait-state "Inst 1"
 state undone.txt
 key cmd-w
 window start
-wait-for #template "Rock"
+wait-for #template "Sketch"
+# The last one.
 click #template
 wait-idle
 key cmd-a
-type Rock Song
+type Sketch Song
 shot start.png
 key enter
 window main
-wait-state "Rock Song"
+wait-state "Sketch Song"
 wait-idle
 key cmd-w
 window start
-wait-for #template "Rock"
+wait-for #template "Sketch"
 right #template
 wait-for #template-rename
 shot menu.png
 click #template-rename
 wait-gone #template-rename
 key cmd-a
-type Loud Rock
+type Sketch 2
 shot rename.png
 key enter
-wait-for #template "Loud Rock"
+wait-for #template "Sketch 2"
 right #template
 wait-for #template-trash
 choose Cancel
 click #template-trash
 wait-idle
-wait-for #template "Loud Rock"
+wait-for #template "Sketch 2"
 double #template
 window main
 wait-state "Untitled 2"
