@@ -53,7 +53,7 @@ pub(super) fn read(s: &Session, q: &Query) -> Result<Value, Problem> {
             Some(row)
         }),
     );
-    let [instruments, effects, midi_effects] = built_ins().map(|names| with_keys(names, &fits));
+    let [instruments, effects, midi_effects] = built_ins().map(|names| with_keys(names, fits));
     list["built_in"] =
         json!({"instruments":instruments,"effects":effects,"midi_effects":midi_effects});
     let starred = built_ins().map(|names| with_keys(names, |key| favorites.is_starred(key)));
