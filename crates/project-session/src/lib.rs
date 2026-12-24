@@ -36,6 +36,7 @@ mod session;
 mod sharing;
 mod sounds;
 mod state;
+mod templates;
 mod transport;
 
 pub use automation::{AutomationMode, Movable, parameter_title};
@@ -61,6 +62,7 @@ pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Output,
     Preferences, Setup, TrackState, transposed,
 };
+pub use templates::{SavingTemplate, Template, TemplateCopy};
 pub use transport::{Audition, Transport};
 pub use voice_chat::{CallState, CallStatus, Caller, MOST_VOLUME_DB};
 

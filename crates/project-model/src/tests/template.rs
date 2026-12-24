@@ -1,0 +1,457 @@
+//! Templates, and projects that begin from one.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::project_folder::Scratch;
+use super::*;
+use crate::{
+    Automated, BuiltIn, ChangeKind, Choice, EditError, FolderError, InputChannels, NewTake,
+    NewTakes, Snapshot, UndoScope,
+};
+
+const LABEL: &str = "New from Template";
+
+/// Its settings, so that they have files.
+fn put_files(folder: &Path, numbers: impl IntoIterator<Item = u8>) {
+    fs::create_dir_all(folder).unwrap();
+    for number in numbers {
+        fs::write(folder.join(format!("{}.bin", hash(number))), [number]).unwrap();
+    }
+}
+
+fn names(folder: &Path) -> BTreeSet<String> {
+    let entries = fs::read_dir(folder).unwrap();
+    entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// Everything that lies in a folder, one after the other.
+fn bytes(folder: &Path) -> Vec<u8> {
+    let mut all = Vec::new();
+    for name in names(folder) {
+        let path = folder.join(name);
+        all.extend(match path.is_dir() {
+            true => bytes(&path),
+            false => fs::read(path).unwrap(),
+        });
+    }
+    all
+}
+
+fn contains(bytes: &[u8], text: &str) -> bool {
+    bytes
+        .windows(text.len())
+        .any(|part| part == text.as_bytes())
+}
+
+struct Rack {
+    scratch: Scratch,
+}
+
+impl Rack {
+    fn new(name: &str) -> Self {
+        Self {
+            scratch: Scratch::new(name),
+        }
+    }
+
+    fn files(&self) -> PathBuf {
+        self.scratch.0.join("files")
+    }
+
+    fn template(&self) -> PathBuf {
+        self.scratch.0.join("Rock.moss")
+    }
+
+    fn save(&self, e: &Editor) {
+        fs::create_dir_all(self.files()).unwrap();
+        let snapshot = e.snapshot().unwrap();
+        let files = self.files();
+        snapshot
+            .write(&self.template(), "Rock", "Save as Template", &files, true)
+            .unwrap();
+    }
+
+    fn begin(&self, name: &str, who: usize) -> Editor {
+        let path = self.scratch.0.join(format!("{name}.moss"));
+        let snapshot = Snapshot::read(&self.template(), person(who).id).unwrap();
+        let files = self.template().join("files");
+        snapshot.write(&path, name, LABEL, &files, false).unwrap();
+        let (editor, repaired) = Editor::open(&path, person(who)).unwrap();
+        assert_eq!(repaired, None);
+        check(&editor);
+        editor
+    }
+}
+
+/// Anna sings, Ben plays, and some of it did not stay.
+fn duet() -> (Band, TrackId, TrackId) {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    anna.rename_project("Secret Working Title").unwrap();
+    let voice = anna.audio_track();
+    let passes = [0.0, 384_000.0].map(|frame| NewTake {
+        start: 0,
+        end: 4 * BAR,
+        frame,
+    });
+    let new = NewTakes {
+        file: hash(1),
+        frames: 768_000,
+        bpm: anna.project().bpm(),
+        takes: passes.into(),
+    };
+    anna.record_takes(voice, &new, "Voice").unwrap();
+    anna.add_recording(voice, two_bars(2), 8 * BAR, 0, "Whistling")
+        .unwrap();
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let keys = ben.synth_track("Organ");
+    let organ = ben.project().slots(keys)[0].id;
+    ben.set_first_state(organ, hash(3)).unwrap();
+    ben.set_slot_state(organ, hash(4)).unwrap();
+    let part = ben.chords(keys, 0, 2 * BAR);
+    ben.render(part).unwrap();
+    ben.add_marker(BAR, "Verse").unwrap();
+    ben.add_points(Automated::Volume(keys), &[(0, -6.0), (BAR, 0.0)])
+        .unwrap();
+    let gone = ben.synth_track("Kazoo");
+    ben.rename_track(gone, "Embarrassing Idea").unwrap();
+    ben.chords(gone, 0, BAR);
+    ben.delete_tracks(&[gone]).unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let clip = anna
+        .project()
+        .clips_on(voice)
+        .max_by_key(|c| c.start)
+        .unwrap()
+        .id;
+    anna.delete_clips(&[clip]).unwrap();
+    let compressor = anna
+        .add_slot(keys, plugin("Squash", false), None, None)
+        .unwrap();
+    anna.set_slot_state(compressor, hash(5)).unwrap();
+    band.sync_all();
+    (band, voice, keys)
+}
+
+#[test]
+fn a_new_project_has_the_song_but_not_its_past() {
+    let rack = Rack::new("template-song");
+    put_files(&rack.files(), 1..=9);
+    let (band, voice, keys) = duet();
+    let anna = &band.editors[0];
+    let render = anna.project().clips_on(keys).next().unwrap();
+    let render = anna.project().version_for(render).unwrap().0.file;
+    fs::write(rack.files().join(format!("{render}.caf")), "organ").unwrap();
+    let before = anna.document().clone();
+    rack.save(anna);
+    assert_eq!(anna.document(), &before, "the song stays as it is");
+
+    let e = rack.begin("Song", 2);
+    let project = e.project();
+    assert_eq!(project.name(), "Song");
+    assert_eq!(project.tracks.len(), 2);
+    assert_eq!(project.slots(keys).len(), 2);
+    assert_eq!(project.slots(keys)[0].state, Some(hash(4)));
+    assert_eq!(project.markers()[0].name, "Verse");
+    assert_eq!(project.points(Automated::Volume(keys)).len(), 2);
+    let folder = project.takes_of(project.clips_on(voice).next().unwrap());
+    assert_eq!(folder.unwrap().takes.len(), 2);
+    let part = project.clips_on(keys).next().unwrap();
+    assert_eq!(project.version_for(part).unwrap(), {
+        let project = anna.project();
+        project
+            .version_for(project.clips_on(keys).next().unwrap())
+            .unwrap()
+    });
+
+    // Only the files that it needs.
+    let needed: BTreeSet<_> = [1, 4, 5].map(|n| format!("{}.bin", hash(n))).into();
+    let needed: BTreeSet<_> = needed
+        .into_iter()
+        .chain([format!("{render}.caf")])
+        .collect();
+    assert_eq!(names(&rack.template().join("files")), needed);
+    assert_eq!(names(&e.folder().unwrap().files()), needed);
+
+    // Nobody can undo it, and the history has nothing else.
+    for scope in [UndoScope::Edits, UndoScope::Everything] {
+        assert_eq!((e.undo_label(scope), e.redo_label(scope)), (None, None));
+    }
+    let history = e.history();
+    let labels: Vec<_> = history.iter().map(|step| &*step.label).collect();
+    assert_eq!(labels, [LABEL, "Introduce"]);
+    assert!(
+        history
+            .iter()
+            .all(|step| step.kind == ChangeKind::Automatic)
+    );
+    for folder in [rack.template(), rack.scratch.0.join("Song.moss")] {
+        let bytes = bytes(&folder);
+        for past in [
+            "Secret Working Title",
+            "Embarrassing Idea",
+            "Whistling",
+            "Kazoo",
+            "Anna",
+            "Ben",
+        ] {
+            assert!(!contains(&bytes, past), "{past} in {}", folder.display());
+        }
+        for person in [0, 1].map(person) {
+            assert!(!bytes.windows(16).any(|part| part == person.id.to_bytes()));
+        }
+        assert!(contains(&bytes, "Verse"));
+    }
+    assert_eq!(names(&rack.scratch.0).len(), 3, "nothing else is left");
+}
+
+#[test]
+fn everything_in_it_belongs_to_whoever_begins_it() {
+    let rack = Rack::new("template-owner");
+    let (band, voice, keys) = duet();
+    rack.save(&band.editors[0]);
+    let mut e = rack.begin("Song", 2);
+    let me = e.me();
+    assert_eq!(
+        e.project().people().map(|it| it.id).collect::<Vec<_>>(),
+        [me]
+    );
+    // Ben's organ is there for everybody, and what Anna had is Carla's.
+    let owners: Vec<_> = e
+        .project()
+        .slots(keys)
+        .iter()
+        .map(|slot| slot.owner)
+        .collect();
+    assert_eq!(owners, [None, Some(me)]);
+    let organ = e.project().slots(keys)[0].id;
+    e.set_slot_state(organ, hash(8)).unwrap();
+    let part = e.project().clips_on(keys).next().unwrap().source;
+    e.add_notes(part, &[note(0, BEAT, 72)]).unwrap();
+    let clip = e.project().clips_on(voice).next().unwrap();
+    let takes = e.project().takes_of(clip).unwrap().takes.clone();
+    assert!(
+        takes
+            .iter()
+            .all(|take| take.author == me && e.take_locked_by(take).is_none())
+    );
+    e.delete_take(Choice::Take(takes[0].id)).unwrap();
+    let marker = e.project().markers()[0].clone();
+    assert_eq!(marker.author, me);
+    check(&e);
+}
+
+#[test]
+fn two_projects_from_one_template_have_only_their_beginning_in_common() {
+    let rack = Rack::new("template-twice");
+    let mut anna = editor(0);
+    let track = anna.synth_track("Organ");
+    let clip = anna.chords(track, 0, BAR);
+    rack.save(&anna);
+    let before = bytes(&rack.template());
+    let mut projects = [rack.begin("One", 0), rack.begin("Two", 0)];
+    let changes = projects.each_ref().map(|e| {
+        let ids = e.unsent().map(|change| change.id);
+        ids.collect::<BTreeSet<_>>()
+    });
+    assert!(changes[0].is_disjoint(&changes[1]));
+    assert!(
+        changes.iter().all(|ids| ids.len() == 2),
+        "all of it is mine to send"
+    );
+    projects[0].delete_clips(&[clip]).unwrap();
+    projects[0].rename_track(track, "Pipes").unwrap();
+    assert!(projects[1].project().clip(clip).is_some());
+    drop(projects);
+    assert_eq!(bytes(&rack.template()), before);
+}
+
+#[test]
+fn what_cannot_be_read_leaves_no_project_behind() {
+    let rack = Rack::new("template-damage");
+    let mut e = editor(0);
+    e.synth_track("Organ");
+    rack.save(&e);
+    let read = || Snapshot::read(&rack.template(), person(1).id).map(drop);
+    let log = rack.template().join("changes.log");
+    let whole = fs::read(&log).unwrap();
+    for length in [whole.len() - 1, 20, 0] {
+        fs::write(&log, &whole[..length]).unwrap();
+        let before = bytes(&rack.template());
+        assert!(matches!(
+            read(),
+            Err(FolderError::Damaged(_) | FolderError::NotAProject(_))
+        ));
+        assert_eq!(bytes(&rack.template()), before, "it is not repaired");
+    }
+    fs::write(&log, &whole).unwrap();
+    read().unwrap();
+    // As a Moss that does not exist yet would write it.
+    let mut change = e.unsent().next().unwrap().to_bytes();
+    change[0] = crate::NEWEST_FORMAT + 1;
+    let folder = crate::ProjectFolder::create(&rack.scratch.0.join("New.moss"), person(0).id);
+    folder.unwrap().append_raw(&change);
+    let newer = Snapshot::read(&rack.scratch.0.join("New.moss"), person(1).id);
+    assert!(matches!(newer, Err(FolderError::TooNew)));
+
+    // The disk is full, or somebody has taken the files away.
+    let snapshot = Snapshot::read(&rack.template(), person(1).id).unwrap();
+    let nowhere = rack.scratch.0.join("nowhere");
+    let song = rack.scratch.0.join("Song.moss");
+    assert!(
+        snapshot
+            .write(&song, "Song", LABEL, &nowhere, false)
+            .is_err()
+    );
+    assert_eq!(
+        names(&rack.scratch.0),
+        ["New.moss", "Rock.moss", "files"].map(String::from).into()
+    );
+}
+
+#[test]
+fn a_template_is_replaced_as_a_whole() {
+    let rack = Rack::new("template-replace");
+    let mut e = editor(0);
+    let track = e.synth_track("Organ");
+    rack.save(&e);
+    // One crash has left something, and another Moss is just writing.
+    let left = rack.scratch.0.join(".moss-unfinished-1");
+    fs::create_dir(&left).unwrap();
+    let busy = rack.scratch.0.join(".moss-unfinished-2");
+    let writing = Editor::create(&busy, person(1)).unwrap();
+    e.rename_track(track, "Pipes").unwrap();
+    let files = rack.files();
+    let again = e.snapshot().unwrap();
+    let refused = again.write(&rack.template(), "Rock", "", &files, false);
+    assert!(matches!(refused, Err(FolderError::AlreadyExists(_))));
+    assert_eq!(
+        rack.begin("Before", 0).project().track(track).unwrap().name,
+        "Inst 1"
+    );
+    rack.save(&e);
+    assert_eq!(
+        rack.begin("After", 0).project().track(track).unwrap().name,
+        "Pipes"
+    );
+    assert!(!left.exists() && busy.exists());
+    drop(writing);
+
+    // A window that shows it would go on writing into nothing.
+    let (open, _) = Editor::open(&rack.template(), person(1)).unwrap();
+    let again = e.snapshot().unwrap();
+    let refused = again.write(&rack.template(), "Rock", "", &files, true);
+    assert!(matches!(refused, Err(FolderError::InUse(_))));
+    drop(open);
+    rack.begin("Open", 0);
+}
+
+#[test]
+fn a_large_song_goes_into_several_steps_of_which_one_is_shown() {
+    let rack = Rack::new("template-large");
+    let mut e = editor(0);
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clip = e.add_midi_clip(track, 0, 4_000 * BAR, "Long").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    for part in 0..5 {
+        let notes = (0..12_000).map(|i| note((part * 12_000 + i) * 60, 50, 60));
+        e.add_notes(source, &notes.collect::<Vec<_>>()).unwrap();
+    }
+    rack.save(&e);
+    let again = rack.begin("Song", 1);
+    assert_eq!(again.project().notes(source), e.project().notes(source));
+    let sizes: Vec<_> = again
+        .unsent()
+        .map(|change| change.to_bytes().len())
+        .collect();
+    assert!(
+        sizes.len() > 3 && sizes.iter().all(|size| *size < 3 << 20),
+        "{sizes:?}"
+    );
+    let history = again.history();
+    assert_eq!(history.iter().filter(|step| step.label == LABEL).count(), 1);
+    assert_eq!(history.len(), 2);
+    let mut again = again;
+    again.delete_clips(&[clip]).unwrap();
+    again.go_back_to(history[0].id).unwrap();
+    assert_eq!(again.project().notes(source).len(), 60_000);
+}
+
+#[test]
+fn what_only_a_newer_moss_knows_is_never_left_out_in_silence() {
+    let rack = Rack::new("template-newer");
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let slot = e
+        .add_slot(
+            track,
+            Device::BuiltIn(BuiltIn {
+                effect: 1,
+                name: "EQ".into(),
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    // Such as a new kind of effect.
+    let id = e.unsent().last().unwrap().id;
+    let mut change = Change::new(
+        crate::ChangeId {
+            time: id.time + 1,
+            session: 77,
+        },
+        crate::Author {
+            person: person(1).id,
+            agent: None,
+        },
+        ChangeKind::Plugin,
+        "Add",
+    );
+    change.writes = vec![crate::change::Write {
+        object: slot.into(),
+        field: crate::Field::BIRTH,
+        value: crate::Value::Raw([200, 1, 2].into()),
+        origin: None,
+    }];
+    e.receive([(1, change)]).unwrap();
+    assert!(matches!(e.snapshot(), Err(EditError::Impossible(why)) if why.contains("update Moss")));
+    e.delete_tracks(&[track]).unwrap();
+    rack.save(&e);
+}
+
+#[test]
+fn the_window_and_the_inputs_come_with_it() {
+    let rack = Rack::new("template-window");
+    let mut e = Editor::create(&rack.scratch.project(), person(0)).unwrap();
+    let (voice, gone) = (e.audio_track(), e.audio_track());
+    let input = InputChannels {
+        first: 2,
+        stereo: true,
+    };
+    let folder = e.folder_mut().unwrap();
+    folder
+        .update_local(|local| {
+            local.window = vec![1, 2];
+            local.window_extra = vec![3];
+            local.inputs = [voice, gone].map(|track| (track, input)).into();
+            local.invite = Some("moss://secret".to_owned());
+        })
+        .unwrap();
+    e.delete_tracks(&[gone]).unwrap();
+    rack.save(&e);
+    assert!(!contains(&bytes(&rack.template()), "secret"));
+    let again = rack.begin("Again", 1);
+    let local = again.folder().unwrap().local();
+    assert_eq!(
+        (&*local.window, &*local.window_extra),
+        (&[1, 2][..], &[3][..])
+    );
+    assert_eq!(local.inputs, [(voice, input)].into());
+    assert_eq!((local.invite.as_ref(), local.person), (None, person(1).id));
+}

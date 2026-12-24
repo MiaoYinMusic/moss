@@ -10,6 +10,7 @@ mod multitrack_takes;
 mod playback;
 mod project_folder;
 mod random;
+mod template;
 mod undo;
 
 use crate::{

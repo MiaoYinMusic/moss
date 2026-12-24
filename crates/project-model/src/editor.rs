@@ -252,7 +252,7 @@ impl Clock {
         }
     }
 
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         let since_1970 = || SystemTime::now().duration_since(UNIX_EPOCH);
         let now = self.fixed_ms.unwrap_or_else(|| {
             // A computer whose clock is before 1970 counts from what it has seen.

@@ -18,6 +18,7 @@
 mod availability;
 mod controls;
 pub use availability::UnavailableAudio;
+pub(crate) use background_task::Task;
 pub(crate) use export::bounce::remove_old_measurements;
 mod audio_cache;
 mod export;

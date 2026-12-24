@@ -25,6 +25,7 @@ mod editor;
 mod history;
 mod midi_effects;
 mod project_folder;
+mod template;
 pub use midi_effects::{
     MAX_MIDI_FX, MidiChain, MidiEffect, MidiInput, MidiKnob, MidiPlayer, MidiScore, chord_start,
 };
@@ -78,6 +79,7 @@ pub use project::{
     TempoPoint, Track, Version,
 };
 pub use project_folder::{FolderError, InputChannels, Local, ProjectFolder};
+pub use template::Snapshot;
 pub use time::bars::{Bar, Bars, Beat};
 pub use time::chord::{Chord, ChordKind, ChordSpan, Extension, Extensions};
 pub use time::groove::{Anchors, Groove, GrooveStep, Onset, SwingGrid};

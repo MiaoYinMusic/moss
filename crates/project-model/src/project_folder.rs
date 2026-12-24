@@ -98,10 +98,47 @@ pub struct Local {
     pub inputs: BTreeMap<TrackId, InputChannels>,
 }
 
+/// The part of [`Local`] that a copy of the project gets, too.
+#[derive(Clone, Default)]
+pub(crate) struct Settings {
+    window: Vec<u8>,
+    window_extra: Vec<u8>,
+    pub inputs: BTreeMap<TrackId, InputChannels>,
+}
+
+impl Local {
+    fn new(person: PersonId) -> Self {
+        Self {
+            person,
+            sessions: 0,
+            window: Vec::new(),
+            window_extra: Vec::new(),
+            invite: None,
+            inputs: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn settings(&self) -> Settings {
+        Settings {
+            window: self.window.clone(),
+            window_extra: self.window_extra.clone(),
+            inputs: self.inputs.clone(),
+        }
+    }
+
+    pub(crate) fn set_settings(&mut self, settings: Settings) {
+        self.window = settings.window;
+        self.window_extra = settings.window_extra;
+        self.inputs = settings.inputs;
+    }
+}
+
 #[derive(Debug)]
 pub enum FolderError {
     AlreadyExists(PathBuf),
     NotAProject(PathBuf),
+    /// Only of a folder that is read without repairing it.
+    Damaged(PathBuf),
     /// By another copy of Moss, or by another window.
     InUse(PathBuf),
     TooNew,
@@ -115,6 +152,7 @@ impl fmt::Display for FolderError {
                 write!(f, "{} exists already; choose another name", path.display())
             }
             Self::NotAProject(path) => write!(f, "{} is not a Moss project", path.display()),
+            Self::Damaged(path) => write!(f, "{} is damaged", path.display()),
             Self::InUse(path) => write!(
                 f,
                 "{} is open in another copy of Moss; close it there first",
@@ -183,14 +221,7 @@ impl ProjectFolder {
             log,
             session: None,
             log_length: LOG_HEADER.len() as u64,
-            local: Local {
-                person,
-                sessions: 0,
-                window: Vec::new(),
-                window_extra: Vec::new(),
-                invite: None,
-                inputs: BTreeMap::new(),
-            },
+            local: Local::new(person),
             _lock: lock,
         };
         folder
@@ -236,21 +267,8 @@ impl ProjectFolder {
         log.seek(SeekFrom::Start(length as u64)).map_err(error)?;
         project_file::directory(&path.join(FILES)).map_err(error)?;
 
-        // Nothing in there is worth refusing to open the project.
-        let mut local = read_local(&path.join(LOCAL)).unwrap_or(Local {
-            person,
-            sessions: 0,
-            window: Vec::new(),
-            window_extra: Vec::new(),
-            invite: None,
-            inputs: BTreeMap::new(),
-        });
-        if let Ok(bytes) = project_file::read(&path.join(EXTRA))
-            && let Some(data) = bytes.strip_prefix(EXTRA_HEADER)
-            && let Ok(extra) = postcard::from_bytes(data)
-        {
-            (local.inputs, local.window_extra) = extra;
-        } else if !local.inputs.is_empty() {
+        let mut local = read_local(path).unwrap_or(Local::new(person));
+        if !read_extra(path, &mut local) && !local.inputs.is_empty() {
             // Earlier builds appended these to local. Move them before rewriting it.
             local.write_extra(path).map_err(error)?;
         }
@@ -272,6 +290,41 @@ impl ProjectFolder {
         Ok((folder, opened))
     }
 
+    /// The changes and the local settings of a project, without opening it: nothing is
+    /// written there, not even to repair it.
+    pub(crate) fn read(path: &Path) -> Result<(Vec<Change>, Local), FolderError> {
+        let log_path = path.join(LOG);
+        if !log_path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err(FolderError::NotAProject(path.to_owned()));
+        }
+        let bytes = project_file::read(&log_path);
+        let bytes = bytes.map_err(|error| FolderError::Io(path.to_owned(), error))?;
+        if !bytes.starts_with(LOG_HEADER) {
+            return Err(FolderError::NotAProject(path.to_owned()));
+        }
+        let (records, length) = read_log(&bytes)?;
+        let local = read_local(path).filter(|_| length == bytes.len());
+        let mut local = local.ok_or_else(|| FolderError::Damaged(path.to_owned()))?;
+        read_extra(path, &mut local);
+        let changes = records.into_iter().filter_map(|record| match record {
+            Logged::Change(change) => Some(change),
+            _ => None,
+        });
+        Ok((changes.collect(), local))
+    }
+
+    /// Nobody can open the project before this is dropped. Fails if somebody has it open.
+    pub fn keep_closed(path: &Path) -> Result<File, FolderError> {
+        lock(path)
+    }
+
+    /// Deletes a project that nobody has open.
+    pub(crate) fn remove(path: &Path) {
+        if let Ok(_lock) = lock(path) {
+            fs::remove_dir_all(path).ok();
+        }
+    }
+
     /// A new folder with the same files, these changes, and no invitation.
     pub(crate) fn copy_to<'a>(
         &self,
@@ -279,11 +332,7 @@ impl ProjectFolder {
         changes: impl Iterator<Item = &'a Change>,
     ) -> Result<Self, FolderError> {
         let mut copy = Self::create(path, self.local.person)?;
-        let change = |local: &mut Local| {
-            local.window.clone_from(&self.local.window);
-            local.window_extra.clone_from(&self.local.window_extra);
-            local.inputs.clone_from(&self.local.inputs);
-        };
+        let change = |local: &mut Local| local.set_settings(self.local.settings());
         let copied = copy_files(&self.files(), &copy.files())
             .and_then(|()| copy.update_local(change))
             .map_err(|error| FolderError::Io(path.to_owned(), error))
@@ -411,6 +460,12 @@ impl ProjectFolder {
         }
         self.log_length += record.len() as u64;
         Ok(())
+    }
+
+    /// A change that this Moss could not have written.
+    #[cfg(test)]
+    pub(crate) fn append_raw(&mut self, change: &[u8]) {
+        self.append_record(0, change).unwrap();
     }
 
     /// Makes all writes to the log fail, as on a full disk.
@@ -545,10 +600,22 @@ fn write_local(folder: &Path, name: &str, header: &[u8], value: &impl Serialize)
     project_file::write(&folder.join(name), bytes)
 }
 
-fn read_local(path: &Path) -> Option<Local> {
-    let bytes = project_file::read(path).ok()?;
+/// Nothing in there is worth refusing to open the project.
+fn read_local(folder: &Path) -> Option<Local> {
+    let bytes = project_file::read(&folder.join(LOCAL)).ok()?;
     let bytes = bytes.strip_prefix(LOCAL_HEADER)?;
     let (mut local, rest) = postcard::take_from_bytes::<Local>(bytes).ok()?;
     local.inputs = postcard::from_bytes(rest).unwrap_or_default();
     Some(local)
+}
+
+fn read_extra(folder: &Path, local: &mut Local) -> bool {
+    let bytes = project_file::read(&folder.join(EXTRA)).unwrap_or_default();
+    let data = bytes.strip_prefix(EXTRA_HEADER);
+    let extra = data.and_then(|data| postcard::from_bytes(data).ok());
+    let is_there = extra.is_some();
+    if let Some(extra) = extra {
+        (local.inputs, local.window_extra) = extra;
+    }
+    is_there
 }
