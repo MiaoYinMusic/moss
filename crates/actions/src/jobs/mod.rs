@@ -10,7 +10,7 @@ use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
 use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget};
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FilesPerBounce, Format, InPlaceOptions, JobId, Late,
-    Session, SourceAction,
+    SavingTemplate, Session, SourceAction,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -45,6 +45,7 @@ pub(crate) const ACTIONS: &[Action] = &[
         r#"{"regions":"r3","name":"Printed"}"#,
     ),
     action::<Export>("export", "Files", r#"{"from":"1","to":"2"}"#),
+    action::<SaveTemplate>("save_template", "Files", r#"{"name":"Rock"}"#),
     action::<Measure>("measure", "Files", r#"{"from":"1","to":"2"}"#),
 ];
 pub(crate) enum Local {
@@ -130,6 +131,7 @@ pub(crate) enum Work {
     Place(BounceSource, InPlaceOptions, bool),
     Export(Option<BounceSource>, BounceRange, bool),
     Measure(Box<measure::Plan>),
+    Template(String, bool),
 }
 
 /// Import audio at a song position. Give path with an optional track, or paths
@@ -436,6 +438,42 @@ impl Act for Export {
     }
 }
 
+/// Save the project as it is now as a template, which a person can begin new projects with.
+/// It has no history. The project does not change. Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SaveTemplate {
+    /// Shown in File > New from Template. Not a path.
+    name: String,
+    /// Replace a template of this name. Default false. Nobody can undo that.
+    #[serde(default)]
+    replace: bool,
+}
+impl Act for SaveTemplate {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        *s.work = Some(Work::Template(self.name, self.replace));
+        Ok(json!({"queued":true}))
+    }
+}
+fn save_template(s: &mut Session, name: &str, replace: bool) -> Result<SavingTemplate, Problem> {
+    let wrong = |e: moss_project_session::SessionError| Problem::new(e.to_string());
+    let template = s.template(name).map_err(wrong)?;
+    if !replace && template.exists() {
+        return Err(Problem::new(format!(
+            r#"There is already a template named “{}”. Choose another name, or ask the person and set "replace":true."#,
+            template.name
+        )));
+    }
+    let copy = s.copy_for(&template).map_err(wrong)?;
+    match copy.missing() {
+        0 => Ok(SavingTemplate::start(copy, replace)),
+        files => Err(Problem::new(format!(
+            "{files} files of the others have not arrived yet. \
+             Wait until everything is here, and save the template then."
+        ))),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Jobs {
     next: u64,
@@ -443,8 +481,11 @@ pub(crate) struct Jobs {
     microphone_denied: Option<&'static str>,
     finished: std::collections::VecDeque<(u64, Value)>,
     pending: BTreeMap<u64, Pending>,
+    /// Who has saved which templates, for the window.
+    templates: Vec<(String, String)>,
 }
 enum Pending {
+    Template(SavingTemplate),
     Plugin(std::rc::Rc<std::cell::RefCell<Value>>),
     Sample(Box<FileImport>, SlotId, u64),
     Import(Box<FileImport>, u64, Option<TrackId>),
@@ -797,6 +838,10 @@ impl Jobs {
                 }
                 result
             }
+            Work::Template(name, replace) => {
+                let saving = save_template(s, &name, replace)?;
+                return Ok(self.queue(owner, Pending::Template(saving)));
+            }
             Work::Measure(mut plan) => {
                 if plan.tracks.contains(&TrackId::OUTPUT) && solo() {
                     plan.remarks
@@ -910,6 +955,11 @@ impl crate::SharedRunnerState {
         }
     }
 
+    /// The agents and the templates that they have saved since the last call.
+    pub fn take_saved_templates(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.jobs.borrow_mut().templates)
+    }
+
     pub fn cancel_jobs(&self, s: &mut Session, agent: Option<&str>) {
         let mut jobs = self.jobs.borrow_mut();
         let pending: Vec<_> = jobs
@@ -977,6 +1027,18 @@ impl Jobs {
                 Ok(reply)
             }
             Pending::Cancelled => Ok(done(Err("Cancelled".into()))),
+            Pending::Template(saving) => {
+                let Some(result) = saving.poll() else {
+                    self.pending.insert(number, Pending::Template(saving));
+                    return Ok(running(None));
+                };
+                let saved = result.map(|template| {
+                    let agent = self.owners[&number].1.clone();
+                    self.templates.push((agent, template.name.clone()));
+                    json!({"template":template.name})
+                });
+                Ok(done(saved.map_err(|e| e.to_string())))
+            }
             Pending::Sample(task, slot, step) => {
                 let Some(result) = task.poll_zone(s, slot) else {
                     let progress = task.progress();
@@ -1133,7 +1195,8 @@ impl Jobs {
                 self.pending.insert(number, Pending::Cancelled);
                 true
             }
-            Some(Pending::Cancelled) => false,
+            // It is there in a moment.
+            Some(Pending::Cancelled | Pending::Template(_)) => false,
             Some(Pending::Levels(id, ..) | Pending::Rendering(id, ..)) => s.cancel(*id),
             None => false,
         }

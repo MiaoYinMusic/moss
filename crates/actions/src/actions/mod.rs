@@ -276,6 +276,7 @@ fn related(action: &str) -> &'static str {
         "copy_sections" => "repeat chorus verse",
         "measure" => "level loudness spectrum peak frequency",
         "export" => "stem wav mixdown",
+        "save_template" => "reuse starting point new project",
         "bounce_in_place" => "print render audio",
         _ => "",
     }

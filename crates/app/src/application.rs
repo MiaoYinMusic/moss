@@ -2242,6 +2242,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_template_can_wait_for_the_files_of_the_others(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let files = rig.folder().join("Song.moss/files");
+        let files = moss_media_files::Store::open(files).unwrap();
+        let arrive = || files.put_bytes(b"of somebody else", "wav").unwrap();
+        let recording = moss_project_model::NewRecording {
+            file: moss_project_model::FileHash(arrive().0),
+            frames: 1_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        std::fs::remove_file(files.path(&arrive()).unwrap()).unwrap();
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let kind = moss_project_model::TrackKind::Audio;
+            w.edit(cx, |e| {
+                let track = e.add_track(kind, "Voice", None)?;
+                e.add_recording(track, recording, 0, 0, "Take")
+            })
+            .unwrap();
+            w.session_mut().share().unwrap();
+        });
+        let mut window = in_project_window(cx);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_keystrokes("enter");
+        let question = cx.pending_prompt().expect("a question").0;
+        assert_eq!(question, "A file of the others is still on its way.");
+        cx.simulate_prompt_answer("Wait");
+        cx.run_until_parked();
+        assert!(window.debug_bounds("template").is_none(), "one can go on");
+        // It has what was there when it was saved.
+        add_track("Later", cx);
+        cx.executor().advance_clock(FILES_EVERY * 3);
+        cx.run_until_parked();
+        let song = template(&rig, "Song");
+        assert!(!song.exists());
+        arrive();
+        cx.executor().advance_clock(FILES_EVERY);
+        cx.run_until_parked();
+        assert!(song.path.join("files").read_dir().unwrap().next().is_some());
+        assert_eq!(templates_in_menu(cx), ["Song"]);
+        document
+            .update(cx, |w, _| w.session_mut().stop_sharing())
+            .unwrap();
+        begin_from(&song, cx);
+        assert_eq!(tracks(cx), ["Voice"]);
+    }
+
+    #[gpui::test]
     fn a_damaged_template_says_so_and_makes_no_project(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Ann");
         begin(&rig, &[], cx);

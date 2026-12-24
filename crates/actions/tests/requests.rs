@@ -591,6 +591,12 @@ fn run_every_example_twice_and_restore_the_song() {
                         std::path::Path::new(output["files"][0].as_str().unwrap())
                             .starts_with(rig.path().unwrap())
                     ),
+                    "save_template" => {
+                        assert_eq!(output["template"], "Rock");
+                        // The next one asks before it replaces this.
+                        let template = rig.template("Rock").unwrap();
+                        std::fs::remove_dir_all(template.path).unwrap();
+                    }
                     "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi"
                     | "slice_region" => {
                         if action.name != "normalize_regions" {
@@ -802,6 +808,7 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("draw a pitch bend", "write_controller"),
         ("how loud is the mix peak", "measure"),
         ("print this track to audio", "bounce_in_place"),
+        ("save this project as a template", "save_template"),
     ] {
         let top: Vec<_> = find(words).into_iter().take(3).map(|a| a.name).collect();
         assert!(top.contains(&expected), "{words}: {top:?}");

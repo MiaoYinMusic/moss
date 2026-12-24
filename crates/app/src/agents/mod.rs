@@ -295,6 +295,11 @@ impl Agents {
         }
     }
 
+    /// The agents and the templates that they have saved since the last call.
+    pub fn take_saved_templates(&self) -> Vec<(String, String)> {
+        self.shared.take_saved_templates()
+    }
+
     /// Take our completions before Workspace drains the human's jobs.
     pub fn collect(&mut self, s: &mut Session) {
         self.shared.collect(s);
