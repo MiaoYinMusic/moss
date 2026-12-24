@@ -1556,6 +1556,17 @@ impl Session {
         changed
     }
 
+    /// The next block can play the capture before tick collects its edits.
+    pub(crate) fn plan_capture(&mut self, regions: &[ClipId]) {
+        let project = self.core.editor.project();
+        self.unplanned.1.tracks.extend(
+            regions
+                .iter()
+                .filter_map(|&id| project.clip(id).map(|clip| clip.track)),
+        );
+        self.update_plan();
+    }
+
     /// Tells the engine what to play, if that is different now.
     ///
     /// During a recording, nothing that others do may change what is heard.
