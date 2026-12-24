@@ -780,20 +780,25 @@ impl Menus for StartWindow {
                 "template-rename",
                 "Rename…",
                 false,
-                move |this, window, cx| {
+                move |this: &mut Self, window, cx| {
                     this.menu = None;
                     this.rename(renamed.clone(), window, cx);
                 },
             ),
-            MenuLine::new("template-show", SHOW, false, move |this, _, cx| {
-                this.menu = None;
-                cx.reveal_path(&shown);
-            }),
+            MenuLine::new(
+                "template-show",
+                SHOW,
+                false,
+                move |this: &mut Self, _, cx| {
+                    this.menu = None;
+                    cx.reveal_path(&shown);
+                },
+            ),
             MenuLine::new(
                 "template-trash",
                 "Move to Trash…",
                 false,
-                move |this, _, cx| {
+                move |this: &mut Self, _, cx| {
                     this.menu = None;
                     cx.emit(StartEvent::TrashTemplate(template.clone()));
                 },
@@ -1894,6 +1899,115 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert!(matches!(events.try_recv(), Ok(StartEvent::Close)));
         assert!(events.try_recv().is_err());
+    }
+
+    fn press(cx: &mut VisualTestContext, id: &'static str, button: MouseButton, clicks: usize) {
+        let position = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button,
+            click_count: clicks,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            button,
+            click_count: clicks,
+            ..Default::default()
+        });
+    }
+
+    fn with_templates() -> StartData {
+        let template = |name: &str| Template {
+            name: name.into(),
+            path: Path::new("Templates").join(name),
+        };
+        StartData {
+            templates: ["Band", "Rock"].map(template).into(),
+            ..data()
+        }
+    }
+
+    #[gpui::test]
+    fn a_project_begins_from_the_chosen_template(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
+        cx.simulate_resize(size(px(600.), px(470.)));
+        let mut events = cx.events(&view);
+        let mut begins = |name: &str, from: &str| {
+            let event = events.try_recv();
+            assert!(
+                matches!(&event, Ok(StartEvent::FromTemplate { template, folder, name: new })
+                    if template.name == from && new == name && folder == Path::new("Music")),
+                "{name} from {from}"
+            );
+            assert!(events.try_recv().is_err());
+        };
+        cx.simulate_keystrokes("down enter");
+        begins("Untitled 3", "Band");
+        // The name can still be typed.
+        cx.simulate_keystrokes("down");
+        cx.simulate_input("Song");
+        cx.simulate_keystrokes("enter");
+        begins("Song", "Rock");
+        press(cx, "template-0", MouseButton::Left, 2);
+        begins("Song", "Band");
+        press(cx, "template-1", MouseButton::Left, 1);
+        click(cx, "choose-project");
+        begins("Song", "Rock");
+        press(cx, "template-0", MouseButton::Right, 1);
+        click(cx, "template-new");
+        begins("Song", "Band");
+
+        let mut events = cx.events(&view);
+        // The recent projects come next, and the first line is the empty project.
+        cx.simulate_keystrokes("down down enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::Open { path }) if path == Path::new("Music/Verse"))
+        );
+        cx.simulate_keystrokes("up up up enter");
+        assert!(matches!(events.try_recv(), Ok(StartEvent::New { name, .. }) if name == "Song"));
+        click(cx, "open-panel");
+        assert!(cx.debug_bounds("template-0").is_none());
+        assert!(cx.debug_bounds("recent-0").is_some());
+    }
+
+    #[gpui::test]
+    fn the_right_button_opens_the_menu_of_a_template(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
+        cx.simulate_resize(size(px(600.), px(470.)));
+        let mut events = cx.events(&view);
+        press(cx, "template-1", MouseButton::Right, 1);
+        // Escape is for the menu, and not for the window.
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("template-trash").is_none());
+        assert!(events.try_recv().is_err());
+
+        press(cx, "template-1", MouseButton::Right, 1);
+        click(cx, "template-trash");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::TrashTemplate(it)) if it.name == "Rock")
+        );
+
+        press(cx, "template-1", MouseButton::Right, 1);
+        click(cx, "template-rename");
+        cx.simulate_keystrokes("escape");
+        assert!(events.try_recv().is_err(), "the window stays open");
+        press(cx, "template-1", MouseButton::Right, 1);
+        cx.simulate_keystrokes("down down enter");
+        cx.simulate_input("Metal");
+        cx.simulate_keystrokes("enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::RenameTemplate { template, name })
+                if template.name == "Rock" && name == "Metal")
+        );
+        // Then the name of the project has the keys again.
+        cx.simulate_input("Song");
+        cx.simulate_keystrokes("enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::FromTemplate { name, .. }) if name == "Song")
+        );
     }
 
     #[gpui::test]

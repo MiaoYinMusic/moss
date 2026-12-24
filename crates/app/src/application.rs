@@ -2137,6 +2137,191 @@ mod tests {
         assert!(start_window(cx).is_none());
     }
 
+    /// What File > New from Template shows above its line, in brackets if it is grey.
+    fn templates_in_menu(cx: &mut TestAppContext) -> Vec<String> {
+        use gpui::OwnedMenuItem::{Action, Submenu};
+        let menus = cx.update(|cx| cx.get_menus()).unwrap();
+        let file = menus.into_iter().find(|menu| menu.name == "File").unwrap();
+        let menu = file.items.into_iter().find_map(|item| match item {
+            Submenu(menu) if menu.name == "New from Template" => Some(menu),
+            _ => None,
+        });
+        let name = |item| match item {
+            Action { name, disabled, .. } => Some(match disabled {
+                true => format!("({name})"),
+                false => name,
+            }),
+            _ => None,
+        };
+        menu.unwrap().items.into_iter().map_while(name).collect()
+    }
+
+    fn template(rig: &Rig, name: &str) -> Template {
+        Template::named(rig.profile.folder(), name).unwrap()
+    }
+
+    fn begin_from(template: &Template, cx: &mut TestAppContext) {
+        let template = template.clone();
+        cx.update(|cx| cx.dispatch_action(&commands::NewFromTemplate { template }));
+        cx.run_until_parked();
+    }
+
+    fn in_project_window(cx: &mut TestAppContext) -> gpui::VisualTestContext {
+        let window = cx.update(|cx| cx.global::<Application>().project.as_ref().unwrap().0);
+        gpui::VisualTestContext::from_window(window.into(), cx)
+    }
+
+    fn add_track(name: &str, cx: &mut TestAppContext) {
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let kind = moss_project_model::TrackKind::Instrument;
+            w.edit(cx, |e| e.add_track(kind, name, None)).unwrap();
+        });
+    }
+
+    fn tracks(cx: &mut TestAppContext) -> Vec<String> {
+        cx.update(|cx| {
+            let project = project(cx).unwrap().read(cx).project();
+            let tracks = project.strips_in_order().into_iter();
+            tracks
+                .filter(|t| t.id != moss_project_model::TrackId::OUTPUT)
+                .map(|t| t.name.clone())
+                .collect()
+        })
+    }
+
+    fn start_error(cx: &mut TestAppContext) -> String {
+        let window = start_window(cx).expect("the start window");
+        let error = cx.update(|cx| window.read(cx).unwrap().error().map(str::to_owned));
+        error.unwrap_or_default()
+    }
+
+    #[gpui::test]
+    fn a_project_is_saved_as_a_template_and_others_begin_from_it(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        assert_eq!(templates_in_menu(cx), ["(No Templates)"]);
+        new_project(&rig, "Song", cx);
+        add_track("Organ", cx);
+        let mut window = in_project_window(cx);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_input("a/b");
+        window.simulate_keystrokes("enter");
+        assert!(window.debug_bounds("template").is_some(), "no such name");
+        window.simulate_keystrokes("cmd-a");
+        window.simulate_input("Rock");
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        assert!(window.debug_bounds("template").is_none());
+        assert_eq!(newest_notice(cx), "Saved the template “Rock”.");
+        assert_eq!(templates_in_menu(cx), ["Rock"]);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+
+        // The same name asks first.
+        add_track("Bass", cx);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_input("Rock");
+        window.simulate_keystrokes("enter");
+        let question = cx.pending_prompt().expect("a question").0;
+        assert_eq!(question, "Replace the template “Rock”?");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        window.simulate_keystrokes("enter");
+        cx.simulate_prompt_answer("Replace");
+        cx.run_until_parked();
+        assert!(window.debug_bounds("template").is_none());
+        add_track("Not in the template", cx);
+
+        begin_from(&template(&rig, "Rock"), cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 1"));
+        assert_eq!(tracks(cx), ["Organ", "Bass"]);
+        assert!(rig.folder().join("Untitled 1.moss").is_dir());
+        assert!(start_window(cx).is_none());
+        begin_from(&template(&rig, "Rock"), cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 2"));
+    }
+
+    #[gpui::test]
+    fn a_damaged_template_says_so_and_makes_no_project(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        // One that is gone does not even close the project.
+        begin_from(&template(&rig, "Rock"), cx);
+        assert_eq!(
+            newest_notice(cx),
+            "The template “Rock” is not there any more."
+        );
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+        let rock = template(&rig, "Rock").path;
+        std::fs::create_dir_all(&rock).unwrap();
+        std::fs::write(rock.join("changes.log"), b"nothing").unwrap();
+        begin_from(&template(&rig, "Rock"), cx);
+        let error = start_error(cx);
+        assert!(error.contains("“Rock” is damaged"), "{error}");
+        assert!(!rig.folder().join("Untitled 1.moss").exists());
+    }
+
+    #[gpui::test]
+    fn templates_are_renamed_and_removed_in_the_start_window(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            w.with_session(cx, |session| {
+                for name in ["Rock", "Jazz"] {
+                    let copy = session.copy_for(&template(&rig, name)).unwrap();
+                    copy.write(false).unwrap();
+                }
+            });
+        });
+        // The menu finds out when somebody comes back from another program.
+        cx.update(look_for_templates);
+        cx.run_until_parked();
+        assert_eq!(templates_in_menu(cx), ["Jazz", "Rock"]);
+        cx.update(close_project);
+        cx.run_until_parked();
+        let in_window = |cx: &mut TestAppContext| -> Vec<String> {
+            let window = start_window(cx).unwrap();
+            cx.update(|cx| {
+                let templates = &window.read(cx).unwrap().data().templates;
+                templates.iter().map(|it| it.name.clone()).collect()
+            })
+        };
+        assert_eq!(in_window(cx), ["Jazz", "Rock"]);
+
+        let rename = |to: &str| StartEvent::RenameTemplate {
+            template: template(&rig, "Rock"),
+            name: to.into(),
+        };
+        perform_and_wait(rename("Jazz"), cx);
+        let error = start_error(cx);
+        assert_eq!(
+            error,
+            "There is already a template named “Jazz”. Choose another name."
+        );
+        perform_and_wait(rename("Blues"), cx);
+        assert_eq!(in_window(cx), ["Blues", "Jazz"]);
+        assert_eq!(templates_in_menu(cx), ["Blues", "Jazz"]);
+
+        // Nothing here may reach the Trash of whoever runs this test.
+        let blues = template(&rig, "Blues");
+        let trash = || StartEvent::TrashTemplate(template(&rig, "Blues"));
+        perform_and_wait(trash(), cx);
+        let question = cx.pending_prompt().expect("a question").0;
+        assert_eq!(question, "Move the template “Blues” to the Trash?");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        let _open = blues.keep_closed().unwrap();
+        perform_and_wait(trash(), cx);
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        let error = start_error(cx);
+        assert!(error.contains("“Blues” is open as a project"), "{error}");
+        assert_eq!(in_window(cx), ["Blues", "Jazz"]);
+    }
+
     #[gpui::test]
     fn a_replaced_session_copy_is_never_opened_or_repaired(cx: &mut TestAppContext) {
         use std::fs;
