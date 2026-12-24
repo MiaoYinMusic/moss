@@ -1175,6 +1175,14 @@ impl Render for SettingsWindow {
             .on_action(|_: &crate::commands::Settings, window, _| window.activate_window())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                if key.key == "escape" && this.tab == Tab::Plugins {
+                    if this.plugins.read(cx).has_menu() {
+                        return;
+                    }
+                    if this.plugins.update(cx, |tab, cx| tab.close_list(cx)) {
+                        return cx.stop_propagation();
+                    }
+                }
                 if key.key == "escape" || (key.modifiers.platform && key.key == "w") {
                     this.close(window, cx);
                     cx.stop_propagation();

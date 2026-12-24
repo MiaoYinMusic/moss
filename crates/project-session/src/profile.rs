@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use moss_project_model::{Person, PersonId};
 
-use crate::SessionError;
+use crate::{FavoritesFile, SessionError};
 use moss_sharing::{Address, ClockCorrection, ServerLink, TlsOptions};
 
 const MAX_SERVERS: usize = 16;
@@ -111,6 +111,7 @@ pub struct Profile {
     data: RefCell<Data>,
     server_save_failed: Cell<bool>,
     tls: RefCell<moss_sharing::TlsOptions>,
+    plugin_favorites: FavoritesFile,
     /// Released by the system even if Moss crashes.
     _lock: File,
 }
@@ -173,6 +174,7 @@ impl Profile {
             tls: RefCell::default(),
             server_save_failed: Cell::new(false),
             data: RefCell::new(parsed.unwrap_or_else(Data::new)),
+            plugin_favorites: FavoritesFile::open(folder),
             _lock: lock,
         };
         if is_new {
@@ -183,6 +185,10 @@ impl Profile {
 
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    pub fn plugin_favorites(&self) -> &FavoritesFile {
+        &self.plugin_favorites
     }
 
     /// Who works here. The id never changes; it is in all shared projects.

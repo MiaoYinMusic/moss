@@ -22,7 +22,7 @@ use crate::state::{
     Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, key_of,
 };
 use crate::voice_chat::Call;
-use crate::{SAMPLE_RATE, SessionError, Transport};
+use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
 
 type AddedSends = (TrackId, Vec<(TrackId, moss_project_model::SendId)>);
 
@@ -1409,6 +1409,11 @@ impl Session {
 
     pub fn preferences(&self) -> &Preferences {
         &self.core.preferences
+    }
+
+    /// The stars and groups of plug-ins on this Mac. No project has them.
+    pub fn plugin_favorites(&self) -> &FavoritesFile {
+        self.core.profile.plugin_favorites()
     }
 
     /// Uses other settings at once. If a device cannot be opened, the old ones stay.

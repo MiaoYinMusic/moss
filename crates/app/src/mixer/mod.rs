@@ -631,6 +631,7 @@ pub(crate) mod examples {
                 .chain(PluginCatalog::default().choices)
                 .collect(),
             recent: vec!["2".into(), "0".into(), "7".into(), "9".into()],
+            favorites: Rc::default(),
             scanning: Some((400, 512)),
         })
     }

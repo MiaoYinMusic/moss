@@ -29,6 +29,7 @@ mod error;
 mod midi_files;
 pub use midi_files::MidiPreview;
 mod playback_plan;
+mod plugin_favorites;
 mod plugin_ownership;
 mod profile;
 mod recording;
@@ -42,6 +43,7 @@ pub use automation::{AutomationMode, Movable, parameter_title};
 pub use error::SessionError;
 pub use moss_instruments::{Instrument, PADS};
 pub use playback_plan::RegionSound;
+pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};
 pub use profile::{Profile, SavedServer};
 pub use recording::{
     InterruptedRecording, Keyboards, LiveEvent, MONITORING_NOTICE, PreviousPass, RecordingPreview,

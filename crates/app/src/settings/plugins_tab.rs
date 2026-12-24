@@ -1,15 +1,20 @@
 //! The Plug-ins tab and the shared, per-app library behind it.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Div, Entity, Global, ScrollStrategy, SharedString, UniformListScrollHandle,
-    Window, div, prelude::*, px, relative, uniform_list,
+    App, ClickEvent, Context, DismissEvent, Div, Entity, FocusHandle, Global, MouseDownEvent,
+    Pixels, Point, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window,
+    div, prelude::*, px, relative, uniform_list,
 };
 use moss_plugin_host::{BundleState, Format, PluginLibrary, ScanError, ScanProgress};
+use moss_project_session::PluginFavorites;
 
+use crate::favorites::{self, FavoritesMenu, Named, Subject};
+use crate::mixer::plugin_menu::PluginCatalog;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{
     agents::plugins::{self, Home},
@@ -119,12 +124,15 @@ pub(crate) fn share(library: PluginLibrary, cx: &mut App) {
 
 struct Row {
     path: PathBuf,
+    /// None before a bundle has been scanned.
+    key: Option<String>,
     name: String,
     maker: String,
     format: &'static str,
     kind: &'static str,
     state: &'static str,
     enabled: bool,
+    comes_with_moss: bool,
     warning: bool,
     can_retry: bool,
     detail: String,
@@ -163,6 +171,41 @@ fn rows(library: &PluginLibrary, query: &str) -> Vec<Row> {
         );
     }
     rows.sort_by_cached_key(|r| r.name.to_lowercase());
+    rows
+}
+
+/// Those that come with Moss. Nobody has to install them or can switch them off.
+fn moss_rows(query: &str) -> Vec<Row> {
+    let query = query.trim().to_lowercase();
+    let choices = PluginCatalog::default().choices.into_iter();
+    let mut rows: Vec<_> = choices
+        .filter(|choice| {
+            let text = format!("{} moss {}", choice.name, choice.category).to_lowercase();
+            query.split_whitespace().all(|word| text.contains(word))
+        })
+        .map(|choice| Row {
+            // Only tells the rows apart.
+            path: PathBuf::from(&choice.key),
+            key: Some(choice.key),
+            name: choice.name,
+            maker: choice.vendor,
+            format: "—",
+            kind: if choice.midi.is_some() {
+                "MIDI FX"
+            } else if choice.instrument {
+                "Instrument"
+            } else {
+                "Audio FX"
+            },
+            state: "Ready",
+            enabled: true,
+            comes_with_moss: true,
+            warning: false,
+            can_retry: false,
+            detail: "Comes with Moss.".into(),
+        })
+        .collect();
+    rows.sort_by_cached_key(|row| row.name.to_lowercase());
     rows
 }
 
@@ -220,6 +263,7 @@ fn add_rows(
         };
         rows.push(Row {
             path: path.to_owned(),
+            key: class.map(|p| p.id.to_string()),
             name: name.to_owned(),
             maker: maker.to_owned(),
             format: if standard == Format::AudioUnit {
@@ -231,6 +275,7 @@ fn add_rows(
             state,
             detail,
             enabled: status != &SwitchedOff,
+            comes_with_moss: false,
             warning: matches!(status, NeedsAttention { .. }),
             can_retry: standard != Format::AudioUnit && !matches!(status, Scanning | SwitchedOff),
         });
@@ -276,8 +321,42 @@ fn clap_rows_show_the_format_and_allow_retry_even_after_a_failed_scan() {
     assert_eq!(bundle_format(Path::new("Echo.vst3")), Format::Vst3);
 }
 
+/// Which plug-ins the table shows.
+#[derive(Clone, PartialEq)]
+enum Shown {
+    Installed,
+    Moss,
+    Favorites,
+    Group(String),
+}
+
+impl Shown {
+    /// The keys of the favorites or of a group.
+    fn keys<'a>(&self, favorites: &'a PluginFavorites) -> Option<Vec<&'a str>> {
+        match self {
+            Self::Installed | Self::Moss => None,
+            Self::Favorites => Some(favorites.starred().collect()),
+            Self::Group(name) => Some(favorites.group(name).ok()?.plugins().collect()),
+        }
+    }
+}
+
+/// What the right button or the button for the groups has opened.
+struct Menu {
+    at: Point<Pixels>,
+    view: Entity<FavoritesMenu>,
+    back: Option<FocusHandle>,
+    _events: [Subscription; 2],
+}
+
 pub struct PluginsTab {
     search: Entity<TextField>,
+    shown: Shown,
+    /// Whether the list of what can be shown is open.
+    is_choosing: bool,
+    menu: Option<Menu>,
+    /// How many are in what is shown, and how many of them are not installed.
+    count: (usize, usize),
     rows: Vec<Row>,
     selected: Option<PathBuf>,
     scroll: UniformListScrollHandle,
@@ -298,8 +377,16 @@ impl PluginsTab {
             cx.observe(&library, |this, _, cx| this.refresh(cx))
                 .detach();
         }
+        if let Some(favorites) = favorites::shared(cx) {
+            cx.observe(&favorites, |this, _, cx| this.refresh(cx))
+                .detach();
+        }
         let mut tab = Self {
             search,
+            shown: Shown::Installed,
+            is_choosing: false,
+            menu: None,
+            count: (0, 0),
             rows: vec![],
             selected: None,
             scroll: UniformListScrollHandle::default(),
@@ -311,7 +398,33 @@ impl PluginsTab {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(library) = library(cx) {
-            self.rows = rows(library.read(cx), self.search.read(cx).text());
+            let favorites = favorites::current(cx);
+            if let Shown::Group(name) = &self.shown
+                && favorites.group(name).is_err()
+            {
+                self.shown = Shown::Installed;
+            }
+            let query = self.search.read(cx).text();
+            let library = library.read(cx);
+            self.rows = match self.shown {
+                Shown::Installed => rows(library, query),
+                Shown::Moss => moss_rows(query),
+                Shown::Favorites | Shown::Group(_) => {
+                    let mut all = rows(library, query);
+                    all.extend(moss_rows(query));
+                    all.sort_by_cached_key(|row| row.name.to_lowercase());
+                    all
+                }
+            };
+            if let Some(keys) = self.shown.keys(&favorites) {
+                let is_shown =
+                    |row: &Row| row.key.as_deref().is_some_and(|key| keys.contains(&key));
+                self.rows.retain(is_shown);
+                let known = rows(library, "").into_iter().chain(moss_rows(""));
+                let known: BTreeSet<_> = known.filter_map(|row| row.key).collect();
+                let gone = keys.iter().filter(|key| !known.contains(**key)).count();
+                self.count = (keys.len(), gone);
+            }
             if let Some(home) = cx.try_global::<Home>() {
                 for row in &mut self.rows {
                     if let Some(agent) = home.added_by(&row.path) {
@@ -343,6 +456,99 @@ impl PluginsTab {
         self.rows
             .iter()
             .find(|row| Some(&row.path) == self.selected.as_ref())
+    }
+
+    /// Escape closes this list before the window. The menu closes itself.
+    pub fn close_list(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        std::mem::take(&mut self.is_choosing)
+    }
+
+    pub fn has_menu(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        self.shown = shown;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.refresh(cx);
+    }
+
+    fn open_menu(
+        &mut self,
+        subject: Subject,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let back = window.focused(cx);
+        let is_about_groups = matches!(subject, Subject::Groups(_));
+        let view = cx.new(|cx| FavoritesMenu::new(subject, window, cx));
+        let events = [
+            cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_menu(window, cx)
+            }),
+            cx.subscribe(&view, move |this, _, Named(name), cx| {
+                if is_about_groups {
+                    this.show(Shown::Group(name.clone()), cx);
+                }
+            }),
+        ];
+        self.error = None;
+        self.menu = Some(Menu {
+            at,
+            view,
+            back,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(back) = self.menu.take().and_then(|menu| menu.back) {
+            back.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// What the table shows, and a button for its group and for new ones.
+    fn choice(&self, cx: &Context<Self>) -> Div {
+        let mut choices = vec![
+            (Shown::Installed, "Installed".to_owned()),
+            (Shown::Moss, "Moss".into()),
+            (Shown::Favorites, "Favorites".into()),
+        ];
+        let favorites = favorites::current(cx);
+        let groups = favorites.groups().iter().map(|group| group.name());
+        choices.extend(groups.map(|name| (Shown::Group(name.into()), name.into())));
+        let list = widgets::popup(
+            "shown-plugins",
+            choices,
+            &self.shown,
+            self.is_choosing,
+            None,
+            cx.listener(|this, choice: &Option<Shown>, _, cx| {
+                this.is_choosing = !this.is_choosing;
+                if let Some(shown) = choice {
+                    this.show(shown.clone(), cx);
+                }
+                cx.notify();
+            }),
+        );
+        let group = match &self.shown {
+            Shown::Group(name) => Some(name.clone()),
+            _ => None,
+        };
+        let edit = widgets::button("edit-plugin-groups", "Groups…").on_click(cx.listener(
+            move |this, event: &ClickEvent, window, cx| {
+                this.open_menu(Subject::Groups(group.clone()), event.position(), window, cx);
+            },
+        ));
+        div()
+            .flex()
+            .gap_2()
+            .child(div().w(px(130.)).child(list))
+            .child(edit)
     }
 
     fn change(
@@ -380,7 +586,20 @@ impl PluginsTab {
             tip.push_str(&format!("\n{}", row.path.display()));
         }
         let path = row.path.clone();
+        let name = SharedString::from(format!("plugin-line-{i}"));
+        let star = row.key.clone().map(|key| {
+            let is_on = favorites::current(cx).is_starred(&key);
+            favorites::star(&row.name, is_on, selected, name.clone()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.error = favorites::toggle_star(&key, cx).err();
+                    cx.notify();
+                },
+            ))
+        });
+        let key = row.key.clone();
         line()
+            .group(name)
             .id((SharedString::from(path.to_string_lossy().into_owned()), i))
             .debug_selector(|| format!("plugin-{i}"))
             .bg(if selected {
@@ -396,14 +615,29 @@ impl PluginsTab {
             .when(!enabled && !selected, |line| {
                 line.text_color(theme::text_dim())
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(path.clone());
-                cx.notify();
+            .on_click(cx.listener({
+                let path = path.clone();
+                move |this, _, _, cx| {
+                    this.selected = Some(path.clone());
+                    cx.notify();
+                }
             }))
+            .on_any_mouse_down(
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if widgets::wants_menu(event)
+                        && let Some(key) = &key
+                    {
+                        this.selected = Some(path.clone());
+                        this.open_menu(Subject::Plugin(key.clone()), event.position, window, cx);
+                    }
+                }),
+            )
             .tooltip(move |_, cx| cx.new(|_| widgets::Tip(tip.clone())).into())
             .when_else(
-                cx.try_global::<Home>()
-                    .is_some_and(|home| home.added_by(&row.path).is_some()),
+                row.comes_with_moss
+                    || cx
+                        .try_global::<Home>()
+                        .is_some_and(|home| home.added_by(&row.path).is_some()),
                 |line| line.child(div().w(px(30.)).flex_none()),
                 |line| line.child(check),
             )
@@ -416,6 +650,7 @@ impl PluginsTab {
                     .when(row.warning, |d| d.text_color(theme::cycle()))
                     .child(row.state),
             )
+            .child(star_cell().children(star))
     }
 
     fn footer(&self, progress: ScanProgress, cx: &Context<Self>) -> Div {
@@ -498,6 +733,9 @@ fn kind_cell() -> Div {
 fn state_cell() -> Div {
     div().w(px(124.)).flex_none().truncate()
 }
+fn star_cell() -> Div {
+    div().w(px(20.)).flex_none()
+}
 
 impl Render for PluginsTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -513,7 +751,18 @@ impl Render for PluginsTab {
         };
         let library = library.read(cx);
         let progress = library.progress();
-        let status = if progress.other_copy {
+        let plugins = |count| match count {
+            1 => "1 plug-in".to_owned(),
+            count => format!("{count} plug-ins"),
+        };
+        let status = if matches!(self.shown, Shown::Favorites | Shown::Group(_)) {
+            match self.count {
+                (all, 0) => plugins(all),
+                (all, gone) => format!("{}, {gone} not installed", plugins(all)),
+            }
+        } else if self.shown == Shown::Moss {
+            plugins(moss_rows("").len())
+        } else if progress.other_copy {
             "Scanning in another copy of Moss…".into()
         } else if progress.done < progress.total {
             let action = if progress.paused {
@@ -523,16 +772,22 @@ impl Render for PluginsTab {
             };
             format!("{action}   {} of {} bundles", progress.done, progress.total)
         } else {
-            match library.plugins().len() {
-                1 => "1 plug-in available".into(),
-                count => format!("{count} plug-ins available"),
-            }
+            format!("{} available", plugins(library.plugins().len()))
         };
         let error = self
             .error
             .as_deref()
             .or(library.error())
-            .or_else(|| cx.try_global::<HomeError>().map(|e| e.0.as_str()));
+            .or_else(|| cx.try_global::<HomeError>().map(|e| e.0.as_str()))
+            .map(str::to_owned)
+            .or_else(|| favorites::problem(cx));
+        let nothing = match self.shown {
+            _ if !self.search.read(cx).text().trim().is_empty() => "No matching plug-ins.",
+            Shown::Installed if progress.total == 0 => "No plug-ins installed.",
+            Shown::Installed | Shown::Moss => "No matching plug-ins.",
+            Shown::Favorites => "No favorites. Click the star of a plug-in to add it.",
+            Shown::Group(_) => "Nothing in this group. Right-click a plug-in to add it.",
+        };
         let list = uniform_list(
             "library",
             self.rows.len(),
@@ -561,7 +816,8 @@ impl Render for PluginsTab {
                     .child(maker_cell().child("Maker"))
                     .child(format_cell().child("Format"))
                     .child(kind_cell().child("Kind"))
-                    .child(state_cell().child("State")),
+                    .child(state_cell().child("State"))
+                    .child(star_cell()),
             )
             .child(
                 div()
@@ -572,11 +828,7 @@ impl Render for PluginsTab {
                             .items_center()
                             .justify_center()
                             .debug_selector(|| "empty-plugins".into())
-                            .child(if progress.total == 0 {
-                                "No plug-ins installed."
-                            } else {
-                                "No matching plug-ins."
-                            })
+                            .child(nothing)
                     }),
             );
         div()
@@ -589,8 +841,19 @@ impl Render for PluginsTab {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().w(relative(0.49)).child(self.search.clone()))
-                    .child(div().text_xs().text_color(theme::text_dim()).child(status)),
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(self.search.clone()))
+                    .child(self.choice(cx))
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .flex_none()
+                            .text_right()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme::text_dim())
+                            .child(widgets::text("plugin-count", status)),
+                    ),
             )
             .when(progress.paused, |d| {
                 d.child(
@@ -615,7 +878,17 @@ impl Render for PluginsTab {
             .child(table)
             .child(self.footer(progress, cx))
             .when_some(error, |d, e| {
-                d.child(div().text_color(theme::cycle()).child(e.to_owned()))
+                d.child(div().text_color(theme::cycle()).child(e))
+            })
+            .when_some(self.menu.as_ref(), |d, menu| {
+                let view = cx.weak_entity();
+                d.child(widgets::popup_at(
+                    menu.at,
+                    menu.view.clone(),
+                    move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.close_menu(window, cx));
+                    },
+                ))
             })
     }
 }
