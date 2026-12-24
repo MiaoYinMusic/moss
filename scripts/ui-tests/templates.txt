@@ -70,7 +70,7 @@ wait-gone #template-rename
 key cmd-a
 type Band
 key enter
-wait-for "There is already a template named “Band”. Choose another name."
+wait-for #start-error "already a template named “Band”"
 shot refused.png
 key cmd-a
 type Sketch 2

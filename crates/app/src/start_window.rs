@@ -639,11 +639,10 @@ impl StartWindow {
                         }),
                 )
             })
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().text_xs().text_color(theme::alarm()).child(error)),
-            )
+            .children(self.error.clone().map(|error| {
+                let error = widgets::text("start-error", error);
+                error.text_xs().text_color(theme::alarm())
+            }))
     }
 }
 
