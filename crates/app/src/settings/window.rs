@@ -2199,6 +2199,101 @@ mod tests {
     }
 
     #[gpui::test]
+    fn plugins_are_starred_and_grouped(cx: &mut TestAppContext) {
+        let (devices, folder) = setup(cx);
+        let library = crate::settings::plugins_tab::preview::fixture(&folder, false).unwrap();
+        let chorus = library.find(2_u128.to_be_bytes()).unwrap().id.to_string();
+        let own = folder.join("favorites");
+        std::fs::create_dir(&own).unwrap();
+        let profile = Rc::new(moss_project_session::Profile::open(&own).unwrap().0);
+        cx.update(|cx| {
+            crate::favorites::install(profile.clone(), cx);
+            crate::settings::plugins_tab::share(library, cx);
+        });
+        let (view, cx) = cx.add_window_view(SettingsWindow::new);
+        cx.simulate_resize(size(px(WIDTH), px(Tab::Plugins.height())));
+        let mut rig = Rig {
+            view,
+            devices,
+            folder,
+            cx,
+        };
+        let status = |rig: &mut Rig<'_>| {
+            let tab = rig.view.read_with(rig.cx, |view, _| view.plugins.clone());
+            rig.cx.read(|cx| {
+                let library = crate::settings::plugins_tab::library(cx).unwrap();
+                tab.read(cx).status(library.read(cx))
+            })
+        };
+        let shows = |rig: &mut Rig<'_>, id| rig.cx.debug_bounds(id).is_some();
+        let choose = |rig: &mut Rig<'_>, id| {
+            rig.click("shown-plugins");
+            rig.click(id);
+        };
+        rig.click("Plug-ins");
+        rig.click("star-Air Chorus");
+        assert!(profile.plugin_favorites().current().is_starred(&chorus));
+        // Those that come with Moss have a list of their own.
+        choose(&mut rig, "shown-plugins-1");
+        rig.click("star-EQ");
+        let gone = "clap:00000000000000000000000000000000";
+        let star = |_: &mut Window, cx: &mut App| crate::favorites::toggle_star(gone, cx);
+        rig.cx.update(star).unwrap();
+        choose(&mut rig, "shown-plugins-2");
+        assert_eq!(status(&mut rig), "3 plug-ins, 1 not installed");
+        assert!(shows(&mut rig, "plugin-1") && !shows(&mut rig, "plugin-2"));
+
+        // A new group is shown at once, and a second one can go before it.
+        for name in ["Vocals", "Drums"] {
+            rig.click("edit-plugin-groups");
+            rig.click("new-plugin-group");
+            rig.cx.simulate_input(name);
+            rig.cx.simulate_keystrokes("enter");
+        }
+        assert_eq!(status(&mut rig), "0 plug-ins");
+        assert!(shows(&mut rig, "empty-plugins"));
+        rig.click("edit-plugin-groups");
+        rig.click("plugin-group-up");
+        let names = |profile: &moss_project_session::Profile| {
+            let favorites = profile.plugin_favorites().current();
+            let names = favorites
+                .groups()
+                .iter()
+                .map(|group| group.name().to_owned());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(names(&profile), ["Drums", "Vocals"]);
+        rig.click("edit-plugin-groups");
+        rig.click("rename-plugin-group");
+        rig.cx.simulate_keystrokes("cmd-a");
+        rig.cx.simulate_input("Kit");
+        rig.cx.simulate_keystrokes("enter");
+        assert_eq!(names(&profile), ["Kit", "Vocals"]);
+
+        choose(&mut rig, "shown-plugins-1");
+        let eq = rig.cx.debug_bounds("star-EQ").unwrap().center();
+        rig.cx
+            .simulate_mouse_down(eq, MouseButton::Right, Modifiers::default());
+        rig.cx
+            .simulate_mouse_up(eq, MouseButton::Right, Modifiers::default());
+        rig.click("in-group-0");
+        choose(&mut rig, "shown-plugins-3");
+        assert_eq!(status(&mut rig), "1 plug-in");
+        // Escape closes one thing after the other, and the window last.
+        rig.click("edit-plugin-groups");
+        rig.cx.simulate_keystrokes("escape");
+        assert!(!shows(&mut rig, "new-plugin-group"));
+        rig.click("shown-plugins");
+        rig.cx.simulate_keystrokes("escape");
+        assert!(!shows(&mut rig, "shown-plugins-0") && shows(&mut rig, "plugin-0"));
+        rig.click("edit-plugin-groups");
+        rig.click("delete-plugin-group");
+        assert_eq!(names(&profile), ["Vocals"]);
+        // Nothing is left to show of it.
+        assert_eq!(status(&mut rig), "13 plug-ins available");
+    }
+
+    #[gpui::test]
     fn the_call_input_goes_only_with_its_device(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
         rig.click("Audio");

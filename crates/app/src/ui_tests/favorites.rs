@@ -62,16 +62,21 @@ impl Rig<'_> {
 #[gpui::test]
 fn a_star_only_changes_the_star_and_opens_the_favorites_next_time(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let (effects, tracks) = (r.effects(), r.project(|p| p.strips_in_order().len()));
+    let effects = r.effects();
     r.open_slot("Audio FX");
     assert!(!r.shows("menu-Favorites"));
     r.cx.simulate_keystrokes("down down");
     r.frames();
-    r.click_and_draw("star-EQ");
-    assert!(r.favorites().is_starred(EQ));
-    assert_eq!(r.effects(), effects);
-    assert!(r.shows("menu-Favorites"));
-    // Still the third one, below the new heading and row.
+    let eq = r.top("menu-EQ");
+    for starred in [true, false, true] {
+        r.click_and_draw("star-EQ");
+        assert_eq!(r.favorites().is_starred(EQ), starred);
+        assert_eq!(r.effects(), effects);
+        // Nothing moves, so a second click takes it back.
+        assert!(!r.shows("menu-Favorites"));
+        assert_eq!(r.top("menu-EQ"), eq);
+    }
+    // Still the third one.
     r.cx.simulate_keystrokes("enter");
     r.frames();
     assert!(!r.shows("menu-Gain"));
@@ -85,7 +90,6 @@ fn a_star_only_changes_the_star_and_opens_the_favorites_next_time(cx: &mut TestA
     r.cx.simulate_keystrokes("enter");
     r.frames();
     assert_eq!(r.effects(), ["Compressor", "EQ"]);
-    assert_eq!(r.project(|p| p.strips_in_order().len()), tracks);
 }
 
 #[gpui::test]
@@ -104,16 +108,15 @@ fn starred_plug_ins_come_first_in_a_search_and_only_once(cx: &mut TestAppContext
     assert!(r.favorites().is_starred(REVERB));
     // The same key duplicates a track in the song behind the menu.
     assert_eq!(r.project(|p| p.strips_in_order().len()), tracks);
-    assert!(r.shows("menu-Favorites") && !r.shows("menu-Moss"));
     r.cx.simulate_keystrokes("cmd-a");
     r.cx.simulate_input("e");
     r.frames();
+    assert!(!r.shows("menu-Favorites"));
     assert!(r.top("menu-Reverb") < r.top("menu-Moss"));
     assert!(r.top("menu-Moss") < r.top("menu-EQ"));
     r.press("cmd-d", false);
     r.frames();
     assert!(!r.favorites().is_starred(REVERB));
-    assert!(!r.shows("menu-Favorites"));
 }
 
 #[gpui::test]
@@ -129,20 +132,25 @@ fn the_rows_stay_under_the_pointer_in_a_long_menu(cx: &mut TestAppContext) {
     let over = r.center("menu-Reverb");
     r.scroll(over, point(px(0.), px(-72.)), Modifiers::default());
     r.frames();
-    let (reverb, marimba) = (r.top("menu-Reverb"), r.top("menu-Marimba"));
+    let places = |r: &mut Rig| ["menu-Reverb", "menu-Marimba", "menu-Hall"].map(|row| r.top(row));
+    let before = places(&mut r);
     r.click_and_draw("star-Reverb");
-    assert!(r.favorites().is_starred(REVERB));
-    assert_eq!(r.top("menu-Marimba"), marimba);
-    assert_eq!(r.top("menu-Reverb"), reverb);
-    // A recent one goes to the favorites. What follows it stays.
-    let hall = r.top("menu-Hall");
     r.click_and_draw("star-Marimba");
-    assert!(!r.shows("menu-Marimba"));
-    assert_eq!(r.top("menu-Hall"), hall);
+    assert!(r.favorites().is_starred(REVERB));
+    assert_eq!(places(&mut r), before);
+    // The new group and the favorites now get their rows above, out of sight.
+    r.context("menu-Hall");
+    r.click_and_draw("new-plugin-group");
+    r.cx.simulate_input("Rooms");
+    r.cx.simulate_keystrokes("enter");
+    r.frames();
+    assert_eq!(r.top("menu-Reverb"), before[0]);
+    assert!(!r.shows("menu-Rooms"));
     r.scroll(over, point(px(0.), px(500.)), Modifiers::default());
     r.frames();
-    assert!(r.top("menu-Marimba") > r.top("menu-Favorites"));
-    assert!(r.top("menu-Marimba") < r.top("menu-Moss"));
+    let order = ["menu-Favorites", "menu-Marimba", "menu-Rooms", "menu-Moss"];
+    let order = order.map(|row| r.top(row));
+    assert!(order.is_sorted(), "{order:?}");
 }
 
 #[gpui::test]

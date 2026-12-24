@@ -18,6 +18,8 @@ use crate::{widgets, widgets::theme};
 
 /// How high a row is.
 const ROW: Pixels = px(24.);
+/// How many of them the menu shows at once.
+const SHOWN: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginChoice {
@@ -175,8 +177,6 @@ pub(crate) struct PluginMenu {
     rows: Vec<Row>,
     selected: usize,
     scroll: UniformListScrollHandle,
-    /// The row whose star was changed. It should not move away from the pointer.
-    touched: Option<usize>,
     /// What the right button has opened.
     context: Option<(Point<Pixels>, Entity<FavoritesMenu>, Subscription)>,
     error: Option<String>,
@@ -213,7 +213,6 @@ impl PluginMenu {
             rows: vec![],
             selected: 0,
             scroll: UniformListScrollHandle::default(),
-            touched: None,
             context: None,
             error: None,
         };
@@ -233,38 +232,42 @@ impl PluginMenu {
     /// Leaves the rows where they are on the screen as far as that is possible.
     pub fn set_catalog(&mut self, catalog: Rc<PluginCatalog>, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.catalog, catalog);
+        let new = &self.catalog;
+        // A star moves nothing before the next search or the next menu. The pointer is on
+        // it, and a second click has to take it back.
+        if old.choices == new.choices
+            && old.recent == new.recent
+            && old.favorites.groups() == new.favorites.groups()
+        {
+            return cx.notify();
+        }
         if let Some(Row::Group(name)) = &self.folder
-            && self.catalog.favorites.group(name).is_err()
+            && new.favorites.group(name).is_err()
         {
             self.folder = None;
             return self.refresh(cx);
         }
         let before = std::mem::take(&mut self.rows);
         self.rows = self.items(&self.query(cx));
-        let touched = self.touched.take();
-        let anchor = touched.unwrap_or(self.selected);
-        // One that is gone cannot stay, but the next one can.
-        let moved = (anchor..before.len())
-            .chain((0..anchor).rev())
-            .find_map(|index| Some((index, self.find(before.get(index)?, &old, true)?)));
-        if let Some((from, to)) = moved {
-            let list = self.scroll.0.borrow().base_handle.clone();
-            let mut offset = list.offset();
+        let find = |index: usize, in_place| self.find(before.get(index)?, &old, in_place);
+        let list = self.scroll.0.borrow().base_handle.clone();
+        let mut offset = list.offset();
+        let top = (-offset.y / ROW) as usize;
+        if top > 0
+            && let Some((from, to)) =
+                (top..before.len()).find_map(|index| Some((index, find(index, true)?)))
+        {
             offset.y = (offset.y + ROW * from as f32 - ROW * to as f32).min(px(0.));
             list.set_offset(offset);
         }
-        let row = before.get(self.selected);
-        let find = |in_place| row.and_then(|row| self.find(row, &old, in_place));
-        if let Some(index) = find(true) {
-            self.selected = index;
+        let selected = find(self.selected, true).or_else(|| find(self.selected, false));
+        let selected = selected.unwrap_or(self.selected);
+        if (top..top + SHOWN).contains(&self.selected) {
+            self.highlight(selected, cx);
         } else {
-            let index = find(false).unwrap_or(self.selected);
-            if touched.is_none() {
-                return self.highlight(index, cx);
-            }
-            self.selected = self.beside_heading(index);
+            self.selected = self.beside_heading(selected);
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Where a row of the `old` catalogue is now. With `in_place`, only in the same part
@@ -334,10 +337,11 @@ impl PluginMenu {
             let found = choices.clone();
             let found = found.filter(|(_, p)| is_starred(p) && matches_query(p, query));
             let mut starred = by_name(found).peekable();
-            if starred.peek().is_some() {
+            // What is found has no heading, as other plug-ins can follow at once.
+            if starred.peek().is_some() && query.is_empty() {
                 rows.push(Row::Favorites);
-                rows.extend(starred.map(Row::Favorite));
             }
+            rows.extend(starred.map(Row::Favorite));
             if query.is_empty() {
                 let fits =
                     |group: &&PluginGroup| (choices.clone()).any(|(_, p)| group.contains(&p.key));
@@ -570,16 +574,8 @@ impl PluginMenu {
         let line = SharedString::from(format!("choice-{index}"));
         let star = choice.map(|choice| {
             let is_on = self.catalog.favorites.is_starred(&choice.key);
-            favorites::star(&name, is_on, selected, line.clone()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.touched = Some(index);
-                    this.toggle_star(index, cx);
-                    if this.error.is_some() {
-                        this.touched = None;
-                    }
-                },
-            ))
+            let toggle = cx.listener(move |this, _, _, cx| this.toggle_star(index, cx));
+            favorites::star(&name, is_on, selected, line.clone(), toggle)
         });
         let row = div()
             .id((SharedString::from(id), index))
@@ -737,7 +733,9 @@ impl Render for PluginMenu {
                 )
             })
             .when(!self.rows.is_empty(), |d| {
-                d.child(list.h((ROW * self.rows.len().min(12) as f32).min(size.height - px(100.))))
+                d.child(
+                    list.h((ROW * self.rows.len().min(SHOWN) as f32).min(size.height - px(100.))),
+                )
             })
             .when_some(self.error.clone(), |d, error| {
                 d.child(

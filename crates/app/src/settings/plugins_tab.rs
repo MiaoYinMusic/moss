@@ -458,6 +458,34 @@ impl PluginsTab {
             .find(|row| Some(&row.path) == self.selected.as_ref())
     }
 
+    /// How many plug-ins there are in what the table shows, or how far the scan is.
+    pub(crate) fn status(&self, library: &PluginLibrary) -> String {
+        let progress = library.progress();
+        let plugins = |count| match count {
+            1 => "1 plug-in".to_owned(),
+            count => format!("{count} plug-ins"),
+        };
+        if matches!(self.shown, Shown::Favorites | Shown::Group(_)) {
+            match self.count {
+                (all, 0) => plugins(all),
+                (all, gone) => format!("{}, {gone} not installed", plugins(all)),
+            }
+        } else if self.shown == Shown::Moss {
+            plugins(moss_rows("").len())
+        } else if progress.other_copy {
+            "Scanning in another copy of Moss…".into()
+        } else if progress.done < progress.total {
+            let action = if progress.paused {
+                "Paused"
+            } else {
+                "Scanning"
+            };
+            format!("{action}   {} of {} bundles", progress.done, progress.total)
+        } else {
+            format!("{} available", plugins(library.plugins().len()))
+        }
+    }
+
     /// Escape closes this list before the window. The menu closes itself.
     pub fn close_list(&mut self, cx: &mut Context<Self>) -> bool {
         cx.notify();
@@ -589,13 +617,11 @@ impl PluginsTab {
         let name = SharedString::from(format!("plugin-line-{i}"));
         let star = row.key.clone().map(|key| {
             let is_on = favorites::current(cx).is_starred(&key);
-            favorites::star(&row.name, is_on, selected, name.clone()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.error = favorites::toggle_star(&key, cx).err();
-                    cx.notify();
-                },
-            ))
+            let toggle = cx.listener(move |this, _, _, cx| {
+                this.error = favorites::toggle_star(&key, cx).err();
+                cx.notify();
+            });
+            favorites::star(&row.name, is_on, selected, name.clone(), toggle)
         });
         let key = row.key.clone();
         line()
@@ -751,29 +777,7 @@ impl Render for PluginsTab {
         };
         let library = library.read(cx);
         let progress = library.progress();
-        let plugins = |count| match count {
-            1 => "1 plug-in".to_owned(),
-            count => format!("{count} plug-ins"),
-        };
-        let status = if matches!(self.shown, Shown::Favorites | Shown::Group(_)) {
-            match self.count {
-                (all, 0) => plugins(all),
-                (all, gone) => format!("{}, {gone} not installed", plugins(all)),
-            }
-        } else if self.shown == Shown::Moss {
-            plugins(moss_rows("").len())
-        } else if progress.other_copy {
-            "Scanning in another copy of Moss…".into()
-        } else if progress.done < progress.total {
-            let action = if progress.paused {
-                "Paused"
-            } else {
-                "Scanning"
-            };
-            format!("{action}   {} of {} bundles", progress.done, progress.total)
-        } else {
-            format!("{} available", plugins(library.plugins().len()))
-        };
+        let status = self.status(library);
         let error = self
             .error
             .as_deref()

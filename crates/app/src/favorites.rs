@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent,
-    SharedString, Stateful, Window, div, prelude::*, px,
+    App, ClickEvent, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Global,
+    KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px,
 };
 use moss_project_session::{PluginFavorites, Profile, SessionError};
 
@@ -74,8 +74,15 @@ pub fn refresh(cx: &mut App) {
 }
 
 /// The star at the right end of a line, which is the GPUI group `line`. An empty one
-/// shows only under the pointer, or if the line `is_marked`.
-pub fn star(name: &str, is_on: bool, is_marked: bool, line: SharedString) -> Stateful<Div> {
+/// shows only under the pointer, or if the line `is_marked`. The line does not get the
+/// click on it.
+pub fn star(
+    name: &str,
+    is_on: bool,
+    is_marked: bool,
+    line: SharedString,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let tip = if is_on {
         "Remove from Favorites"
     } else {
@@ -100,6 +107,13 @@ pub fn star(name: &str, is_on: bool, is_marked: bool, line: SharedString) -> Sta
             star.opacity(0.).group_hover(line, |star| star.opacity(1.))
         })
         .tooltip(widgets::tip(tip))
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            // With this key it is the click of the right button.
+            if !event.modifiers().control {
+                toggle(event, window, cx);
+            }
+        })
         .child(icon(shape, 14., color));
     widgets::findable(star, "plugin-star", format!("Star {name}"))
 }
