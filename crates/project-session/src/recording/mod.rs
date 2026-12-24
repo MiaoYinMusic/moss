@@ -171,7 +171,7 @@ impl Recording {
         self.live = Some(live);
         (core.keyboards).set_transpose(core.preferences.keyboard_transpose);
         if let Some(folder) = core.unfinished_folder() {
-            self.interrupted = recovery::find(&folder, core.editor.project());
+            self.interrupted = recovery::find(&folder, &core.editor);
         }
     }
 
@@ -224,10 +224,14 @@ impl Recording {
         while let Some(played) = self.played.as_ref().and_then(|p| p.try_recv().ok()) {
             self.play(&played);
         }
+    }
+
+    /// Once both the keyboard and the plug-ins have reported this tick.
+    pub fn write_down(&mut self, core: &mut Core, sounds: &mut crate::sounds::Sounds) {
         if !self.running.notes.is_empty() {
             let now = core.engine.host_time();
             for take in &mut self.running.notes {
-                take.write_down(now);
+                take.write_down(now, core.note_rides.get_mut(&take.track), sounds);
             }
         }
     }
@@ -872,7 +876,7 @@ impl Recording {
     }
 
     fn keep(&mut self, core: &mut Core, path: &Path, mut text: String) {
-        if let Some(kept) = recovery::look_at(path, core.editor.project()) {
+        if let Some(kept) = recovery::look_at(path, &core.editor) {
             text += KEPT;
             self.interrupted.push(kept);
             core.changed.recording = true;
@@ -1347,8 +1351,13 @@ impl Recording {
         let place = self.place_of(path)?;
         let failed = |error| SessionError::Io("The recording could not be recovered", error);
         if recovery::has_notes(path) {
-            let take = notes::read(path, core.editor.project().bars()).map_err(failed)?;
-            take.land(&mut core.editor)?;
+            let take = notes::read(path, &core.editor).map_err(failed)?;
+            let (_, notices) = core
+                .editor
+                .group("Record", |editor| take.land_with_rides(editor))?;
+            for message in notices {
+                core.notice(message);
+            }
             // What cannot be removed is offered after the next start.
             let _ = std::fs::remove_file(path);
             self.interrupted.remove(place);

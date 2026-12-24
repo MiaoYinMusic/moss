@@ -705,6 +705,198 @@ fn unfinished(rig: &Rig) -> (usize, usize) {
     (count(&folder) - is_there, count(&discarded))
 }
 
+fn note_logs(rig: &Rig) -> Vec<(PathBuf, Vec<u8>)> {
+    std::fs::read_dir(rig.song().join("unfinished"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "notes"))
+        .map(|path| {
+            let bytes = std::fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+fn reopen_with_logs(rig: &mut Rig, logs: Vec<(PathBuf, Vec<u8>)>) {
+    rig.close();
+    for (path, bytes) in logs {
+        std::fs::write(path, bytes).unwrap();
+    }
+    rig.open();
+}
+
+fn movements(rig: &Rig, track: TrackId) -> Vec<(Ticks, ControlKind, f32)> {
+    let clip = only_clip(rig, track);
+    rig.project()
+        .controls(clip.source)
+        .iter()
+        .map(|c| (c.tick, c.kind, c.amount))
+        .collect()
+}
+
+#[test]
+fn recovered_knobs_and_notes_match_stop_across_cycle_passes() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    for overlapping_midi in OverlappingMidi::ALL {
+        let (mut rig, track) = pianist();
+        let preferences = Preferences {
+            count_in_bars: 0,
+            overlapping_midi,
+            ..rig.preferences().clone()
+        };
+        rig.set_preferences(preferences).unwrap();
+        rig.set_automation_mode(&[track], AutomationMode::Touch);
+        rig.set_cycle(Some((0, BAR)), true);
+        rig.record().unwrap();
+        let plugin = rig.plugin();
+        rig.play_for(BEAT_TIME);
+        plugin.gesture(500_000_000, ParameterEdit::Touched(7));
+        for beat in 1..=13 {
+            let time = (beat * BEAT_TIME).as_nanos() as u64;
+            plugin.gesture(time, ParameterEdit::Moved(7, f64::from(beat) / 16.));
+            tap(&mut rig, 60 + beat as u8, BEAT_TIME);
+        }
+        plugin.gesture(7_000_000_000, ParameterEdit::Released(7));
+        rig.play_for(3 * BEAT_TIME);
+        let logs = note_logs(&rig);
+        rig.stop();
+        let notes = played(&rig, track);
+        let points = movements(&rig, track);
+        assert!(!notes.is_empty() && points.len() > 3);
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+        reopen_with_logs(&mut rig, logs);
+        let found = rig.interrupted_recordings()[0].path.clone();
+        rig.recover_recording(&found).unwrap();
+        assert_eq!(played(&rig, track), notes);
+        assert_eq!(movements(&rig, track), points);
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+        assert!(clips(&rig, track).is_empty());
+    }
+}
+
+#[test]
+fn recovered_knobs_still_in_hand_need_no_notes_on_either_track() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    for mode in OverlappingMidi::ALL {
+        let (mut rig, keys) = pianist();
+        let first = rig.plugin();
+        let (pad, _) = rig.add_instrument("Pad");
+        rig.tick();
+        let second = rig.plugin();
+        rig.set_overlapping_midi(mode);
+        rig.set_automation_mode(&[keys, pad], AutomationMode::Touch);
+        for track in [keys, pad] {
+            rig.edit(|e| e.add_midi_clip(track, 0, 2 * BAR, ""))
+                .unwrap();
+            rig.arm_track(track, true);
+        }
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME + BEAT_TIME);
+        for (plugin, amount) in [(first, 0.25), (second, 0.75)] {
+            plugin.gesture(2_500_000_000, ParameterEdit::Touched(7));
+            plugin.gesture(2_500_000_000, ParameterEdit::Moved(7, amount));
+        }
+        rig.play_for(3 * BEAT_TIME);
+        let logs = note_logs(&rig);
+        rig.cancel_recording();
+        reopen_with_logs(&mut rig, logs);
+        let found = rig.interrupted_recordings().to_vec();
+        assert_eq!(found.len(), 2);
+        for take in found {
+            rig.recover_recording(&take.path).unwrap();
+        }
+        for (track, amount) in [(keys, 0.25), (pad, 0.75)] {
+            let points = movements(&rig, track);
+            assert!(points.iter().any(|p| p.2 == amount));
+            assert!(points.iter().all(|p| p.2 != 1. - amount));
+        }
+        for _ in 0..2 {
+            assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+        }
+        assert!(movements(&rig, keys).is_empty() && movements(&rig, pad).is_empty());
+    }
+}
+
+#[test]
+fn recovered_knobs_skip_only_the_removed_or_foreign_effect() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    for removed in [true, false] {
+        let (mut rig, keys) = pianist();
+        let instrument = rig.plugin();
+        let slot = rig.insert_plugin(keys, support::effect(), None).unwrap();
+        rig.set_automation_mode(&[keys], AutomationMode::Touch);
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME + BEAT_TIME);
+        for (plugin, amount) in [(instrument, 0.25), (rig.plugin(), 0.75)] {
+            plugin.gesture(2_500_000_000, ParameterEdit::Moved(7, amount));
+        }
+        tap(&mut rig, 60, BEAT_TIME);
+        rig.play_for(BAR_TIME);
+        let logs = note_logs(&rig);
+        rig.cancel_recording();
+        reopen_with_logs(&mut rig, logs);
+        if removed {
+            rig.remove_plugin(slot).unwrap();
+        } else {
+            let other = Person {
+                id: PersonId::generate(),
+                name: "Partner".into(),
+                colour: None,
+            };
+            rig.edit(|e| {
+                e.introduce(&other)?;
+                e.hand_over_slot(slot, other.id)
+            })
+            .unwrap();
+        }
+        let found = rig.interrupted_recordings()[0].path.clone();
+        rig.recover_recording(&found).unwrap();
+        assert_eq!(played(&rig, keys)[0].2, 60);
+        let points = movements(&rig, keys);
+        assert!(points.iter().any(|p| p.2 == 0.25));
+        assert!(points.iter().all(|p| p.2 != 0.75));
+        assert!(rig.tick().notices.is_empty());
+    }
+}
+
+#[test]
+fn an_older_reader_skips_rides_and_a_torn_ride_leaves_the_previous_one() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    let (mut rig, keys) = pianist();
+    rig.set_automation_mode(&[keys], AutomationMode::Touch);
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME + BEAT_TIME);
+    let plugin = rig.plugin();
+    plugin.gesture(2_500_000_000, ParameterEdit::Touched(7));
+    plugin.gesture(2_500_000_000, ParameterEdit::Moved(7, 0.25));
+    rig.play_for(2 * BEAT_TIME);
+    tap(&mut rig, 60, BEAT_TIME);
+    rig.play_for(BEAT_TIME);
+    plugin.gesture(4_500_000_000, ParameterEdit::Moved(7, 0.75));
+    rig.play_for(2 * BEAT_TIME);
+    let (path, bytes) = note_logs(&rig).pop().unwrap();
+    rig.cancel_recording();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.find("ride = ").unwrap() < text.find("on = ").unwrap());
+    // v0.2.10, NoteTake::repeat: check the pass and tick, then skip an unknown name.
+    let old = text.replace("ride = ", "unknown = ");
+    reopen_with_logs(&mut rig, vec![(path.clone(), old.into_bytes())]);
+    rig.recover_recording(&path).unwrap();
+    assert_eq!(played(&rig, keys)[0].2, 60);
+    assert!(movements(&rig, keys).is_empty());
+    rig.undo(UndoScope::Edits).unwrap();
+
+    let last = text.rfind("ride = ").unwrap();
+    let torn = &text[..last + text[last..].find('\n').unwrap()];
+    assert!(torn[last..].contains("0.75"));
+    reopen_with_logs(&mut rig, vec![(path.clone(), torn.as_bytes().to_vec())]);
+    rig.recover_recording(&path).unwrap();
+    assert_eq!(played(&rig, keys)[0].2, 60);
+    let points = movements(&rig, keys);
+    assert!(points.iter().any(|p| p.2 == 0.25));
+    assert!(points.iter().all(|p| p.2 != 0.75));
+}
+
 #[test]
 fn notes_survive_a_crash() {
     let (mut rig, track) = pianist();

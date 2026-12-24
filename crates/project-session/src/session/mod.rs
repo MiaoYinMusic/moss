@@ -1501,6 +1501,7 @@ impl Session {
             online: &online,
         };
         let news = self.sounds.tick(core, &around);
+        self.recording.write_down(core, &mut self.sounds);
         self.turn_waiting_parameters();
         let core = &mut self.core;
         self.unseen = core.editor.take_dirty();
