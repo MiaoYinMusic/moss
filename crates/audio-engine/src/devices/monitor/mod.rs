@@ -283,6 +283,7 @@ impl Switch {
         own: &mut Stereo,
         gains: &mut [f32],
         step: f32,
+        punch: Option<impl Fn(usize) -> bool>,
     ) {
         let source = input.zip(self.selection).filter(|(input, s)| {
             self.on
@@ -290,29 +291,49 @@ impl Switch {
                 && input.first >= s.since
                 && usize::from(s.channels.first) + usize::from(s.channels.stereo) < input.channels
         });
-        if source.is_none() {
-            self.disconnect();
-        } else if !self.connected {
-            self.connected = true;
-            self.remaining = 1.;
-            self.tail = self.last;
-        }
-        for (i, gain) in gains.iter_mut().enumerate() {
-            let step_up = if self.on { step } else { -step };
-            self.level = (self.level + step_up).clamp(0., 1.);
-            self.muted = (self.muted + step_up).clamp(0., 1.);
-            *gain = 1. - self.muted;
-            self.remaining = (self.remaining - step).max(0.);
-            for (side, (channel, own)) in clips.iter_mut().zip(&mut *own).enumerate() {
-                let sample = source.map_or(0., |(input, s)| {
-                    let c = usize::from(s.channels.first) + side * usize::from(s.channels.stereo);
-                    let value = input.block[i * input.channels + c];
-                    if value.is_finite() { value } else { 0. }
-                });
-                self.last[side] = self.remaining * self.tail[side] + (1. - self.remaining) * sample;
-                channel[i] = channel[i] * *gain + self.last[side];
-                own[i] += self.last[side];
+        let enabled = self.on;
+        let mut mix = |from: usize, gains: &mut [f32], on: bool, mute: bool| {
+            let source = source.filter(|_| on);
+            if source.is_none() {
+                self.disconnect();
+            } else if !self.connected {
+                self.connected = true;
+                self.remaining = 1.;
+                self.tail = self.last;
             }
+            let input_step = if on { step } else { -step };
+            let mute_step = if mute { step } else { -step };
+            for (i, gain) in (from..).zip(gains) {
+                self.level = (self.level + input_step).clamp(0., 1.);
+                self.muted = (self.muted + mute_step).clamp(0., 1.);
+                *gain = 1. - self.muted;
+                self.remaining = (self.remaining - step).max(0.);
+                for (side, (channel, own)) in clips.iter_mut().zip(&mut *own).enumerate() {
+                    let sample = source.map_or(0., |(input, s)| {
+                        let c =
+                            usize::from(s.channels.first) + side * usize::from(s.channels.stereo);
+                        let value = input.block[i * input.channels + c];
+                        if value.is_finite() { value } else { 0. }
+                    });
+                    self.last[side] =
+                        self.remaining * self.tail[side] + (1. - self.remaining) * sample;
+                    channel[i] = channel[i] * *gain + self.last[side];
+                    own[i] += self.last[side];
+                }
+            }
+        };
+        if let Some(inside) = punch.filter(|_| enabled) {
+            let mut from = 0;
+            while from < gains.len() {
+                let on = inside(from);
+                let end = (from + 1..gains.len())
+                    .find(|&i| inside(i) != on)
+                    .unwrap_or(gains.len());
+                mix(from, &mut gains[from..end], on, false);
+                from = end;
+            }
+        } else {
+            mix(0, gains, enabled, enabled);
         }
     }
 

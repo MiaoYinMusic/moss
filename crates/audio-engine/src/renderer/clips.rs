@@ -353,6 +353,42 @@ pub(crate) fn add_clips(
     add_started_clips(clips, stretch, i64::MAX, from, fades, left, right);
 }
 
+/// A jump takes the sound that was playing with it. Don't open the gate
+/// again in that tail if the cycle ended at the right locator.
+pub(crate) fn punch_out(
+    (start, end): (Ticks, Ticks),
+    stretch: &Stretch,
+    from: u64,
+    cut: i64,
+    jump: Option<u64>,
+    left: &mut [f32],
+    right: &mut [f32],
+) {
+    let start = stretch.frame_of(start as f64);
+    let end = stretch.frame_of(end as f64);
+    let first = jump.map_or(from as i64, |at| at as i64 - 1);
+    if end <= 0
+        || end <= start
+        || first >= end.saturating_add(cut)
+        || start >= first + left.len() as i64
+    {
+        return;
+    }
+    for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
+        let frame = first + if jump.is_some() { 0 } else { i as i64 };
+        // Starting inside the range, there is nothing to fade out.
+        let down = if start <= 0 {
+            1.
+        } else {
+            ramp(frame - start, cut).max(0.)
+        };
+        let up = ramp(frame - end, cut).max(0.);
+        let gain = 1. - down + up;
+        *l *= gain;
+        *r *= gain;
+    }
+}
+
 /// Like [`add_clips`], but without the clips that start at frame `before` or later.
 pub(crate) fn add_started_clips(
     clips: &[PlanClip],

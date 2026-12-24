@@ -11,7 +11,7 @@ use crate::processor::{
     AudioProcessor, MAX_BLOCK, MAX_EVENTS, MAX_LATENCY, NoteEvent, NoteKind, Transport, is_usable,
 };
 use crate::renderer::automation::{Automation, Knobs, Timeline};
-use crate::renderer::clips::{Fades, Stretch, add_clips, add_started_clips, skip_past};
+use crate::renderer::clips::{Fades, Stretch, add_clips, add_started_clips, punch_out, skip_past};
 use crate::renderer::midi_performance::{Performance, Scratch, Window};
 use crate::renderer::mixer::{DelayLine, Fader, Tail};
 use crate::renderer::note_path::{Listener, NotePath, Source};
@@ -127,6 +127,8 @@ impl Slot {
 
 pub(crate) type Stereo = [[f32; MAX_BLOCK]; 2];
 
+type Regions<'a> = (&'a [PlanClip], Option<(Ticks, Ticks)>);
+
 /// One entry into a strip. Fade in project time, then wait for the sound
 /// that passed through the processors in front of this entry.
 struct ClipInput {
@@ -154,13 +156,15 @@ impl ClipInput {
     fn fade_to(
         &mut self,
         scratch: &mut Stereo,
-        old: &[PlanClip],
-        new: &[PlanClip],
+        old: Regions<'_>,
+        new: Option<Regions<'_>>,
         stretch: &Stretch,
         frame: u64,
         fades: Fades,
     ) {
-        if old.is_empty() && new.is_empty() {
+        let jump = new.is_none().then_some(frame);
+        let new = new.unwrap_or_default();
+        if old.0.is_empty() && new.0.is_empty() {
             return;
         }
         let [left, right] = scratch;
@@ -169,11 +173,14 @@ impl ClipInput {
         while done < self.tail.frames() {
             let frames = (self.tail.frames() - done).min(MAX_BLOCK);
             let from = frame + done as u64;
-            for (clips, sign) in [(old, 1.0), (new, -1.0)] {
+            for ((clips, punch), sign) in [(old, 1.0), (new, -1.0)] {
                 let (left, right) = (&mut left[..frames], &mut right[..frames]);
                 left.fill(0.0);
                 right.fill(0.0);
                 add_started_clips(clips, stretch, frame as i64, from, fades, left, right);
+                if let Some(range) = punch {
+                    punch_out(range, stretch, from, fades.cut, jump, left, right);
+                }
                 self.tail.add(done, sign, left, right);
             }
             done += frames;
@@ -182,7 +189,7 @@ impl ClipInput {
 
     fn render(
         &mut self,
-        clips: &[PlanClip],
+        (clips, punch): Regions<'_>,
         longest: Ticks,
         margin: i64,
         block: &Block,
@@ -206,6 +213,9 @@ impl ClipInput {
                 );
                 let clips = skip_past(clips, longest, stretch, from, fades);
                 add_clips(clips, stretch, from, fades, left, right);
+                if let Some(range) = punch {
+                    punch_out(range, stretch, from, fades.cut, None, left, right);
+                }
             }
             self.tail.add_to(left, right);
         }
@@ -613,15 +623,22 @@ impl Track {
         frame: u64,
         fades: Fades,
     ) {
-        if new.is_none_or(|new| !same_clips(&old.clips, &new.clips)) {
-            let next = new.map_or(&[][..], |track| &track.clips);
-            self.input
-                .fade_to(&mut self.signal, &old.clips, next, stretch, frame, fades);
+        let same_punch = new.is_some_and(|track| track.punch == old.punch);
+        if !same_punch || new.is_none_or(|new| !same_clips(&old.clips, &new.clips)) {
+            self.input.fade_to(
+                &mut self.signal,
+                (&old.clips, old.punch),
+                new.map(|track| (track.clips.as_ref(), track.punch)),
+                stretch,
+                frame,
+                fades,
+            );
         }
         for print in &mut self.prints {
             let previous = print.clips(old);
             let next = new.and_then(|track| print.clips(track));
             if let (Some(a), Some(b)) = (previous, next)
+                && same_punch
                 && Arc::ptr_eq(a, b)
             {
                 continue;
@@ -631,9 +648,14 @@ impl Track {
                 let clips = group.map_or(&[][..], |clips| clips);
                 skip_past(clips, longest, stretch, frame, fades)
             });
-            print
-                .input
-                .fade_to(&mut self.signal, from, to, stretch, frame, fades);
+            print.input.fade_to(
+                &mut self.signal,
+                (from, old.punch),
+                new.map(|track| (to, track.punch)),
+                stretch,
+                frame,
+                fades,
+            );
         }
     }
 
@@ -645,6 +667,7 @@ impl Track {
         facts: Facts,
         block: &Block,
         input: Option<&crate::devices::monitor::Reader>,
+        timeline: &Timeline,
     ) -> (&mut Stereo, Option<&mut Stereo>) {
         let delay = self.input_time();
         let clips = if self.is_instrument {
@@ -653,7 +676,7 @@ impl Track {
             &mut self.signal
         };
         self.input.render(
-            &track.clips,
+            (&track.clips, track.punch),
             facts.longest_clip,
             facts.cross_margin,
             block,
@@ -666,12 +689,21 @@ impl Track {
             }
         }
         if self.monitor.active() {
+            let punch = track.punch.filter(|_| {
+                block.from.is_some() && self.monitor.selection.is_some_and(|s| s.stopped_only)
+            });
+            if punch.is_some() && block.from == Some(0) {
+                self.monitor.release_regions();
+            }
             self.monitor.mix(
                 input,
                 clips,
                 &mut self.monitored,
                 &mut self.clip_gain[..block.frames],
                 self.bypass_step,
+                punch.map(|(left, right)| {
+                    move |i| (left as f64..right as f64).contains(&timeline.input_tick(delay, i))
+                }),
             );
         } else if !self.prints.is_empty() {
             self.clip_gain[..block.frames].fill(1.);
@@ -769,7 +801,7 @@ impl Track {
                 continue;
             }
             print.input.render(
-                clips,
+                (clips, track.punch),
                 print.longest,
                 0,
                 block,

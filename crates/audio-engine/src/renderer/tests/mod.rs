@@ -2127,6 +2127,7 @@ fn bus_cost() {
 }
 
 mod note_path;
+mod punch;
 mod routing;
 mod track_renders;
 

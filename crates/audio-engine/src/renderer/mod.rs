@@ -758,12 +758,33 @@ impl Renderer {
         let final_mix = self.tracks.len();
         self.inputs[..=final_mix].fill(Inputs::default());
         for (index, track) in self.tracks.iter_mut().enumerate() {
-            track.monitor.on = enabled
-                && !track.is_leaving
-                && track
-                    .monitor
-                    .selection
-                    .is_some_and(|s| !s.stopped_only || self.state != State::Playing);
+            let selected = track
+                .monitor
+                .selection
+                .filter(|_| enabled && !track.is_leaving);
+            track.monitor.on =
+                selected.is_some_and(|s| !s.stopped_only || self.state != State::Playing);
+            if selected.is_some()
+                && !track.monitor.on
+                && let Some((left, right)) =
+                    track.place.and_then(|p| self.plan.plan.tracks[p].punch)
+            {
+                // The reader runs from the beginning, so that nothing is missing at the left
+                // end. The strip is live only near the range, on either side of a jump. What
+                // is heard is decided frame by frame.
+                listening = true;
+                let near = (2 * frames + track.input_time()) as f64;
+                // After a jump the position can be a fraction of a frame early.
+                let [early, here, late] =
+                    [-near, 1.0, near].map(|by| self.stretch.at(self.frame as f64 + by));
+                let touches = |from: f64, to: f64| from < right as f64 && to > left as f64;
+                track.monitor.on = touches(early, late)
+                    || self.looping.is_some_and(|(start, end)| {
+                        let (start, end) = (start as f64, end as f64);
+                        late >= end && touches(start, start + late - end)
+                            || early < start && start <= here && touches(end - (start - early), end)
+                    });
+            }
             if !track.monitor.on && self.state == State::Playing && self.frame == 0 {
                 // The regions begin here too, and must keep their first attack.
                 track.monitor.release_regions();
@@ -1114,7 +1135,7 @@ impl Renderer {
         let (stretch, frame) = (&self.stretch, self.frame as i64);
         self.plan
             .timeline
-            .push(self.frame, frames, |at| match self.state {
+            .push(self.frame, frames, playing, |at| match self.state {
                 State::Playing => stretch.tick_at(at).max(self.automation_from),
                 State::CountIn(start) => start as f64,
                 State::Stopped => stretch.tick_at(self.frame),
@@ -1137,7 +1158,13 @@ impl Renderer {
                     Some(p) => (&self.plan.plan.tracks[p], self.plan.facts[p]),
                     None => (&self.nothing, Facts::default()),
                 };
-                let mix = track.prepare_input(plan, facts, &block, self.input.as_deref());
+                let mix = track.prepare_input(
+                    plan,
+                    facts,
+                    &block,
+                    self.input.as_deref(),
+                    &self.plan.timeline,
+                );
                 self.inputs[i].mix(before, after, mix, &self.plan, &self.nothing, frames);
                 let state = match track.place {
                     Some(p) => &mut self.plan.states[p],
