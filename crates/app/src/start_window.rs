@@ -3,7 +3,7 @@
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Window, div,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window, div,
     prelude::*, px,
 };
 use std::path::{Path, PathBuf};
@@ -36,6 +36,12 @@ pub struct StartData {
 }
 
 impl StartData {
+    /// The newest project that is still there, without those before `place`.
+    fn first_from(&self, place: usize) -> Option<PathBuf> {
+        let mut recents = self.recents.iter().skip(place);
+        recents.find(|it| !it.missing).map(|it| it.path.clone())
+    }
+
     /// When even the list of recent projects cannot be read.
     pub fn without_recents(default_folder: PathBuf) -> Self {
         Self {
@@ -106,20 +112,6 @@ pub enum StartEvent {
     Close,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum StartPage {
-    New,
-    Open,
-    Join,
-}
-
-/// What is selected in the lists of [`StartPage::New`] and [`StartPage::Open`].
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Row {
-    Template(usize),
-    Recent(usize),
-}
-
 type SessionKey = (String, moss_sharing::Id);
 
 struct Group {
@@ -147,19 +139,38 @@ impl Group {
     }
 }
 
+enum Page {
+    New,
+    Join(Step),
+}
+
+enum Step {
+    /// An invitation or a server link is asked for.
+    Link,
+    /// This one is chosen in the list.
+    Session(SessionKey),
+    /// The copy that the invitation makes gets its name.
+    Copy {
+        invite: Invite,
+        name: Entity<TextField>,
+    },
+}
+
 pub struct StartWindow {
     profile: Option<Rc<Profile>>,
     groups: Vec<Group>,
     refresh: Option<gpui::Task<()>>,
-    checking: Option<gpui::Task<()>>,
-    selected_session: Option<SessionKey>,
-    session_invite: Option<Invite>,
-    suggestion: Option<gpui::Task<()>>,
     data: StartData,
     project_open: bool,
+    /// Has the keys while they are for a list and not for a field.
     focus: FocusHandle,
-    page: StartPage,
-    selected: Option<Row>,
+    page: Page,
+    /// What a new project begins with. `None` is empty.
+    template: Option<Template>,
+    /// The recent project that ⌘↩ opens.
+    stage: Option<PathBuf>,
+    /// Checks a server link or looks for the name of a copy, until there is another step.
+    work: Option<gpui::Task<()>>,
     scroll: ScrollHandle,
     template_scroll: ScrollHandle,
     /// The menu of a template, and where the pointer was.
@@ -170,7 +181,6 @@ pub struct StartWindow {
     renamed: Option<[Template; 2]>,
     name: Entity<TextField>,
     invite: Entity<TextField>,
-    naming_copy: bool,
     error: Option<SharedString>,
     /// What Moss does or has done, until there is something else to say.
     note: Option<SharedString>,
@@ -192,29 +202,13 @@ impl StartWindow {
             field
         });
         for field in [&name, &invite] {
-            cx.subscribe_in(
-                field,
-                window,
-                |this, field, event, window, cx| match event {
-                    TextFieldEvent::Confirmed => this.confirm(window, cx),
-                    TextFieldEvent::Cancelled if this.project_open => cx.emit(StartEvent::Close),
-                    TextFieldEvent::Changed => {
-                        if field == &this.invite {
-                            this.checking = None;
-                        }
-                        this.error = None;
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            )
-            .detach();
+            Self::listen(field, window, cx);
         }
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 return;
             }
-            if this.page == StartPage::Join {
+            if matches!(this.page, Page::Join(_)) {
                 this.refresh_sessions(cx);
             }
             crate::application::look_for_templates(cx);
@@ -225,15 +219,13 @@ impl StartWindow {
             profile: None,
             groups: Vec::new(),
             refresh: None,
-            checking: None,
-            suggestion: None,
-            selected_session: None,
-            session_invite: None,
+            stage: data.first_from(0),
             data,
             project_open,
             focus: cx.focus_handle(),
-            page: StartPage::New,
-            selected: None,
+            page: Page::New,
+            template: None,
+            work: None,
             scroll: ScrollHandle::new(),
             template_scroll: ScrollHandle::new(),
             menu: None,
@@ -242,10 +234,23 @@ impl StartWindow {
             renamed: None,
             name,
             invite,
-            naming_copy: false,
             error: None,
             note: None,
         }
+    }
+
+    fn listen(field: &Entity<TextField>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
+            TextFieldEvent::Confirmed => this.confirm(window, cx),
+            TextFieldEvent::Cancelled if this.project_open => cx.emit(StartEvent::Close),
+            TextFieldEvent::Changed => {
+                this.work = None;
+                this.error = None;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
     }
 
     pub fn with_profile(mut self, profile: Rc<Profile>) -> Self {
@@ -296,66 +301,59 @@ impl StartWindow {
     }
 
     pub fn set_data(&mut self, data: StartData, window: &mut Window, cx: &mut Context<Self>) {
-        if self.name.read(cx).text() == self.data.suggested_name {
-            self.name.update(cx, |field, cx| {
-                field.set_value(data.suggested_name.clone(), true, cx)
-            });
+        let mut names = vec![&self.name];
+        if let Page::Join(Step::Copy { name, .. }) = &self.page {
+            names.push(name);
         }
-        self.selected = self.selected.and_then(|row| match row {
-            Row::Template(i) => self.place_in(&data.templates, i),
-            Row::Recent(i) => {
-                let path = &self.data.recents[i].path;
-                let place = data.recents.iter().position(|it| it.path == *path);
-                place.map(Row::Recent)
+        for name in names {
+            if name.read(cx).text() == self.data.suggested_name {
+                let suggested = data.suggested_name.clone();
+                name.update(cx, |field, cx| field.set_value(suggested, true, cx));
             }
-        });
+        }
+        self.template = self.kept(&data.templates);
+        let place = self.place_on_stage();
         self.data = data;
-        self.focus_selection(window, cx);
+        if self.place_on_stage().is_none() {
+            // The next one has moved up to the place of the one that is gone.
+            let next = self.data.first_from(place.unwrap_or(0));
+            self.stage = next.or_else(|| self.data.first_from(0));
+        }
+        self.give_keys(self.is_in_list(window), window, cx);
     }
 
     /// When they have changed meanwhile. All else stays as it is.
     pub fn set_templates(&mut self, templates: Vec<Template>, cx: &mut Context<Self>) {
-        if let Some(Row::Template(i)) = self.selected {
-            self.selected = self.place_in(&templates, i);
-        }
+        self.template = self.kept(&templates);
         self.data.templates = templates;
         cx.notify();
     }
 
-    /// Where a template of the present list is in a new one, perhaps with its new name.
-    fn place_in(&self, new: &[Template], i: usize) -> Option<Row> {
-        let template = &self.data.templates[i];
-        let find = |template| new.iter().position(|it| it == template);
-        let renamed = || match self.renamed.as_ref()? {
-            [old, new] if old == template => find(new),
-            _ => None,
+    /// The chosen template if it is in the new list, perhaps with its new name.
+    fn kept(&self, new: &[Template]) -> Option<Template> {
+        let template = self.template.as_ref()?;
+        let renamed = match &self.renamed {
+            Some([old, new]) if old == template => new,
+            _ => template,
         };
-        find(template).or_else(renamed).map(Row::Template)
+        let there = [template, renamed].into_iter().find(|it| new.contains(it));
+        there.cloned()
     }
 
-    /// What the arrow keys go through.
-    fn rows(&self) -> Vec<Row> {
-        let templates = match self.page {
-            StartPage::New => self.data.templates.len(),
-            _ => 0,
-        };
-        let templates = (0..templates).map(Row::Template);
-        let recents = (0..self.data.recents.len()).map(Row::Recent);
-        templates.chain(recents).collect()
+    fn place_on_stage(&self) -> Option<usize> {
+        let stage = self.stage.as_ref()?;
+        self.data.recents.iter().position(|it| it.path == *stage)
     }
 
-    pub fn select(&mut self, page: StartPage, window: &mut Window, cx: &mut Context<Self>) {
-        if self.naming_copy {
-            self.name.update(cx, |field, cx| {
-                field.set_value(self.data.suggested_name.clone(), true, cx)
-            });
-        }
+    fn show_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh = None;
-        self.checking = None;
-        self.selected_session = None;
-        self.session_invite = None;
-        self.suggestion = None;
-        if page == StartPage::Join && self.profile.is_some() {
+        self.scroll = ScrollHandle::new();
+        self.turn_to(Page::New, window, cx);
+    }
+
+    /// Asks for an invitation or a server link, and lists the sessions of the servers.
+    pub fn show_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.profile.is_some() {
             self.refresh_sessions(cx);
             self.refresh = Some(cx.spawn_in(window, async move |this, cx| {
                 loop {
@@ -375,112 +373,152 @@ impl StartWindow {
                 }
             }));
         }
-        if self.page != page {
+        if matches!(self.page, Page::New) {
             self.scroll = ScrollHandle::new();
         }
-        self.page = page;
-        self.selected = None;
-        self.naming_copy = false;
-        self.focus_selection(window, cx);
+        self.turn_to(Page::Join(Step::Link), window, cx);
     }
 
-    fn field(&self) -> Option<&Entity<TextField>> {
-        match self.page {
-            StartPage::Open => None,
-            StartPage::Join if !self.naming_copy => Some(&self.invite),
-            _ => Some(&self.name),
+    fn turn_to(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let in_list = matches!(page, Page::Join(Step::Session(_)));
+        self.page = page;
+        self.work = None;
+        self.give_keys(in_list, window, cx);
+    }
+
+    /// The one that can be typed in now.
+    fn field(&self) -> &Entity<TextField> {
+        match &self.page {
+            Page::New => &self.name,
+            Page::Join(Step::Copy { name, .. }) => name,
+            Page::Join(_) => &self.invite,
         }
     }
 
-    fn focus_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the keys are for the list of songs or sessions, and not for a field.
+    fn is_in_list(&self, window: &Window) -> bool {
+        let is_chosen = match &self.page {
+            Page::New => self.stage.is_some(),
+            Page::Join(step) => matches!(step, Step::Session(_)),
+        };
+        is_chosen && self.focus.is_focused(window)
+    }
+
+    fn give_keys(&mut self, to_list: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
-        if let Some(Row::Recent(i)) = self.selected {
-            self.scroll.scroll_to_item(i);
-            self.focus.focus(window, cx);
-        } else if let Some(key) = &self.selected_session {
-            self.scroll_to_session(key);
-            self.focus.focus(window, cx);
-        } else if let Some(field) = self.field() {
-            field.focus_handle(cx).focus(window, cx);
-            // The new project still gets a name.
-            if let Some(Row::Template(i)) = self.selected {
-                self.template_scroll.scroll_to_item(i);
+        if to_list {
+            match &self.page {
+                Page::Join(Step::Session(key)) => self.scroll_to_session(key),
+                _ => {
+                    if let Some(i) = self.place_on_stage() {
+                        self.scroll.scroll_to_item(i);
+                    }
+                }
             }
-        } else {
             self.focus.focus(window, cx);
+        } else {
+            self.field().focus_handle(cx).focus(window, cx);
+            self.template_scroll.scroll_to_item(self.template_place());
         }
         cx.notify();
     }
 
+    /// What Return does now.
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Row::Recent(i)) = self.selected {
-            let recent = &self.data.recents[i];
-            if !recent.missing {
-                cx.emit(StartEvent::Open {
-                    path: recent.path.clone(),
-                });
-            }
-            return;
-        }
-        if let Some(key) = self.selected_session.clone() {
-            return self.open_session(&key, window, cx);
-        }
-        if self.page == StartPage::Open {
-            return cx.emit(StartEvent::OpenPanel);
-        }
-        if self.page == StartPage::Join && !self.naming_copy {
-            let text = self.invite.read(cx).text().trim();
-            if text.starts_with("moss+server://") {
-                return self.add_link(text.parse(), window, cx);
-            }
-            match check_invite(text) {
-                Ok(()) => {
-                    self.naming_copy = true;
-                    self.focus_selection(window, cx);
-                }
-                Err(reason) => {
-                    // The next paste replaces the rejected invite.
-                    self.invite.focus_handle(cx).dispatch_action(
-                        &crate::widgets::text_field::SelectAll,
-                        window,
-                        cx,
-                    );
-                    self.error = Some(reason.into());
-                    cx.notify();
+        match &self.page {
+            Page::New if self.is_in_list(window) => self.open_stage(cx),
+            Page::New => self.create(cx),
+            Page::Join(Step::Link) => self.follow_link(window, cx),
+            Page::Join(Step::Session(key)) => self.open_session(&key.clone(), window, cx),
+            Page::Join(Step::Copy { invite, name }) => {
+                let (invite, name) = (invite.to_string(), name.clone());
+                if let Some(name) = self.folder_name(&name, cx) {
+                    let folder = self.data.default_folder.clone();
+                    cx.emit(StartEvent::Join {
+                        invite,
+                        folder,
+                        name,
+                    });
                 }
             }
-            return;
         }
-        let name = self.name.read(cx).text().trim().to_owned();
+    }
+
+    fn open_stage(&self, cx: &mut Context<Self>) {
+        let recent = self.place_on_stage().map(|i| &self.data.recents[i]);
+        if let Some(recent) = recent.filter(|it| !it.missing) {
+            let path = recent.path.clone();
+            cx.emit(StartEvent::Open { path });
+        }
+    }
+
+    fn create(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.folder_name(&self.name.clone(), cx) else {
+            return;
+        };
+        let folder = self.data.default_folder.clone();
+        cx.emit(match self.template.clone() {
+            Some(template) => StartEvent::FromTemplate {
+                template,
+                folder,
+                name,
+            },
+            None => StartEvent::New { folder, name },
+        });
+    }
+
+    /// What is in the field, if a folder can have that name.
+    fn folder_name(&mut self, field: &Entity<TextField>, cx: &mut Context<Self>) -> Option<String> {
+        let name = field.read(cx).text().trim().to_owned();
         if matches!(name.as_str(), "" | "." | "..")
             || name.contains(['/', ':'])
             || name.chars().any(char::is_control)
         {
             self.error = Some("Enter a folder name without a slash or colon.".into());
             cx.notify();
+            return None;
+        }
+        Some(name)
+    }
+
+    fn follow_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_checking() {
             return;
         }
-        let folder = self.data.default_folder.clone();
-        if self.page == StartPage::Join {
-            let invite = self
-                .session_invite
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_else(|| self.invite.read(cx).text().trim().to_owned());
-            cx.emit(StartEvent::Join {
-                invite,
-                folder,
-                name,
-            });
-        } else if let Some(Row::Template(i)) = self.selected {
-            cx.emit(StartEvent::FromTemplate {
-                template: self.data.templates[i].clone(),
-                folder,
-                name,
-            });
-        } else {
-            cx.emit(StartEvent::New { folder, name });
+        self.turn_to(Page::Join(Step::Link), window, cx);
+        let text = self.invite.read(cx).text().trim().to_owned();
+        let why = match text.parse() {
+            Ok(invite) => {
+                let name = self.data.suggested_name.clone();
+                return self.name_copy(invite, name, window, cx);
+            }
+            Err(why) => why,
+        };
+        // The next paste replaces it.
+        let all = &crate::widgets::text_field::SelectAll;
+        self.invite
+            .focus_handle(cx)
+            .dispatch_action(all, window, cx);
+        match text.starts_with("moss+server://") {
+            true => self.add_link(text.parse(), cx),
+            false => self.set_error(why, cx),
         }
+    }
+
+    fn name_copy(
+        &mut self,
+        invite: Invite,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = cx.new(|cx| TextField::with_value(name, cx));
+        Self::listen(&name, window, cx);
+        self.turn_to(Page::Join(Step::Copy { invite, name }), window, cx);
+    }
+
+    fn is_checking(&self) -> bool {
+        self.work.is_some() && matches!(self.page, Page::Join(Step::Link))
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -492,56 +530,83 @@ impl StartWindow {
         }
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
-        // Plain up/down browse recents. Editing and confirmation belong
-        // to the focused field, including the input method's candidate list.
-        if modifiers == gpui::Modifiers::command() && key == "w" {
-            cx.emit(StartEvent::Close);
+        if modifiers == gpui::Modifiers::command() {
+            match key {
+                "w" => cx.emit(StartEvent::Close),
+                // In the field it would create a project.
+                "enter" if matches!(self.page, Page::New) => {
+                    if self.name.read(cx).is_composing() {
+                        return;
+                    }
+                    if !event.is_held {
+                        self.open_stage(cx);
+                    }
+                }
+                _ => return,
+            }
             return cx.stop_propagation();
         }
-        if modifiers.platform
-            || (self
-                .field()
-                .is_some_and(|field| field.focus_handle(cx).is_focused(window))
-                && (modifiers != Default::default() || !matches!(key, "down" | "up")))
-        {
+        // Only up and down leave the field, and not that of a copy. Editing and confirmation
+        // belong to it, including the input method's candidate list.
+        let leaves = modifiers == Default::default()
+            && matches!(key, "down" | "up")
+            && !matches!(self.page, Page::Join(Step::Copy { .. }));
+        if modifiers.platform || (self.field().focus_handle(cx).is_focused(window) && !leaves) {
             return;
         }
         match key {
             "escape" if self.project_open && !event.is_held => cx.emit(StartEvent::Close),
             "enter" if !event.is_held => self.confirm(window, cx),
             "escape" | "enter" => {}
-            "down" | "up" => {
-                if self.page == StartPage::Join {
-                    self.browse_sessions(key == "down", window, cx);
-                    return cx.stop_propagation();
-                }
-                let rows = self.rows();
-                let place = rows.iter().position(|row| Some(*row) == self.selected);
-                self.selected = match (key, place) {
-                    ("down", None) => rows.first(),
-                    ("down", Some(i)) => rows.get((i + 1).min(rows.len() - 1)),
-                    (_, Some(i)) => i.checked_sub(1).and_then(|i| rows.get(i)),
-                    _ => None,
-                }
-                .copied();
-                self.focus_selection(window, cx);
-            }
-            "left" | "right" => {
-                let page = match (self.page, key) {
-                    (StartPage::Open, "left") | (StartPage::New, "left") => StartPage::New,
-                    (StartPage::Open, _) | (StartPage::Join, "right") => StartPage::Join,
-                    _ => StartPage::Open,
-                };
-                self.select(page, window, cx);
-            }
+            "down" | "up" => match &self.page {
+                Page::New => self.browse(key == "down", window, cx),
+                Page::Join(_) => self.browse_sessions(key == "down", window, cx),
+            },
             _ => return,
         }
         cx.stop_propagation();
     }
 
+    /// From the empty project through the templates to the song on the stage, and on from there.
+    fn browse(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_in_list(window) {
+            let place = self.place_on_stage().unwrap_or_default();
+            if !down && place == 0 {
+                return self.give_keys(false, window, cx);
+            }
+            let next = if down { place + 1 } else { place - 1 };
+            if let Some(recent) = self.data.recents.get(next) {
+                self.stage = Some(recent.path.clone());
+            }
+            return self.give_keys(true, window, cx);
+        }
+        let place = self.template_place();
+        if down && place == self.data.templates.len() {
+            if self.stage.is_none() {
+                self.stage = self.data.recents.first().map(|it| it.path.clone());
+            }
+            return self.give_keys(self.stage.is_some(), window, cx);
+        }
+        let next = if down {
+            place + 1
+        } else {
+            place.saturating_sub(1)
+        };
+        let template = next.checked_sub(1).map(|i| &self.data.templates[i]);
+        self.template = template.cloned();
+        self.give_keys(false, window, cx);
+    }
+
+    /// Where the chosen one is in the list, which begins with the empty project.
+    fn template_place(&self) -> usize {
+        let mut templates = self.data.templates.iter();
+        let place = templates.position(|it| Some(it) == self.template.as_ref());
+        place.map_or(0, |i| i + 1)
+    }
+
     fn recent(&self, i: usize, recent: &Recent, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let selected = self.selected == Some(Row::Recent(i));
-        let path = recent.path.clone();
+        let selected = self.stage.as_ref() == Some(&recent.path);
+        let (path, chosen) = (recent.path.clone(), recent.path.clone());
         let folder = path.parent().map(shown).unwrap_or_default();
         let shared = if recent.shared_with.is_empty() {
             String::new()
@@ -565,10 +630,10 @@ impl StartWindow {
                 row.cursor_pointer()
                     .when(!selected, |row| row.hover(|s| s.bg(theme::control())))
                     .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                        this.selected = Some(Row::Recent(i));
-                        this.focus_selection(window, cx);
+                        this.stage = Some(chosen.clone());
+                        this.give_keys(true, window, cx);
                         if click.click_count() == 2 {
-                            this.confirm(window, cx);
+                            this.open_stage(cx);
                         }
                     }))
             })
@@ -604,71 +669,52 @@ impl StartWindow {
     }
 
     fn form(&self, cx: &Context<Self>) -> Div {
-        let asking = self.page == StartPage::Join && !self.naming_copy;
-        let title = if asking {
-            "Link"
-        } else if self.naming_copy {
-            "Folder Name"
-        } else {
-            "Name"
+        let (title, asking) = match self.page {
+            Page::New => ("Name", false),
+            Page::Join(Step::Copy { .. }) => ("Folder Name", false),
+            Page::Join(_) => ("Link", true),
         };
-        let hint = if asking {
-            if self.checking.is_some() {
-                "Checking the server…".into()
-            } else {
-                "Use an invitation from Share Project or a link from the server owner.".into()
-            }
+        let hint = if self.is_checking() {
+            "Checking the server…".into()
+        } else if asking {
+            "Use an invitation from Share Project or a link from the server owner.".into()
         } else {
             format!("Location  {}", shown(&self.data.default_folder))
         };
+        let leave_session = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            if this.chosen_session().is_some() {
+                this.page = Page::Join(Step::Link);
+                this.work = None;
+                cx.notify();
+            }
+        });
+        let field = div()
+            .min_w_0()
+            .flex_1()
+            .on_mouse_down(MouseButton::Left, leave_session)
+            .child(self.field().clone());
+        let follow = widgets::button("continue-link", "Continue")
+            .on_click(cx.listener(|this, _, window, cx| this.follow_link(window, cx)));
+        let choose = widgets::button("project-folder", "Choose…")
+            .text_xs()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::ChooseFolder)));
+        let row = || div().flex().gap_2().items_center();
         div()
             .flex_none()
             .flex()
             .flex_col()
             .gap_1()
-            .children(self.field().map(|field| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
+            .child(
+                row()
                     .child(div().flex_none().child(title))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    let keeps = |row: &Row| matches!(row, Row::Template(_));
-                                    this.selected = this.selected.filter(keeps);
-                                    this.selected_session = None;
-                                    this.suggestion = None;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(field.clone()),
-                    )
-            }))
-            .when(self.page != StartPage::Open, |form| {
-                form.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(dim(hint).min_w_0().flex_1())
-                        .when(!asking, |row| {
-                            row.child(
-                                widgets::button("project-folder", "Choose…")
-                                    .text_xs()
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| {
-                                            cx.emit(StartEvent::ChooseFolder)
-                                        }),
-                                    ),
-                            )
-                        }),
-                )
-            })
+                    .child(field)
+                    .when(asking, |row| row.child(follow)),
+            )
+            .child(
+                row()
+                    .child(dim(hint).min_w_0().flex_1())
+                    .when(!asking, |row| row.child(choose)),
+            )
             .children(self.error.clone().map(|error| {
                 let error = widgets::text("start-error", error);
                 error.text_xs().text_color(theme::alarm())
@@ -696,14 +742,14 @@ impl StartWindow {
         if templates.is_empty() {
             return None;
         }
-        let rows = templates.iter().enumerate();
+        let rows = std::iter::once(None).chain(templates.iter().map(Some));
         let list = div()
             .id("templates")
             .debug_selector(|| "templates".into())
             .track_scroll(&self.template_scroll)
             .max_h(templates_height(window))
             .overflow_y_scroll()
-            .children(rows.map(|(i, template)| self.template_row(i, template, cx)));
+            .children(rows.map(|template| self.template_row(template, cx)));
         let section = div()
             .flex_none()
             .pt_2()
@@ -714,50 +760,64 @@ impl StartWindow {
         Some(section)
     }
 
+    /// `None` is the empty project.
     fn template_row(
         &self,
-        i: usize,
-        template: &Template,
+        template: Option<&Template>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let selected = self.selected == Some(Row::Template(i));
+        let selected = self.template.as_ref() == template;
+        let place = self
+            .data
+            .templates
+            .iter()
+            .position(|it| Some(it) == template);
+        let selector = place.map_or("template-empty".into(), |i| format!("template-{i}"));
+        let (id, name) = match template {
+            Some(template) => ("template", template.name.clone()),
+            None => ("template-empty", "Empty".into()),
+        };
         let row = div()
-            .id(("template", i))
-            .debug_selector(move || format!("template-{i}"))
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(|| selector)
             .relative();
-        let row = widgets::findable(row, "template", template.name.clone())
+        let row = widgets::findable(row, id, name.clone())
             .flex()
             .items_center()
             .px_2()
             .h(px(TEMPLATE_HEIGHT))
             .rounded_md();
         if let Some((renamed, editor)) = &self.renaming
-            && renamed == template
+            && template == Some(renamed)
         {
             return row.child(div().flex_1().child(editor.field.clone()));
         }
-        row.cursor_pointer()
-            .when(selected, |row| row.bg(theme::accent_soft()))
-            .when(!selected, |row| row.hover(|s| s.bg(theme::control())))
-            .on_any_mouse_down(
+        let clicked = template.cloned();
+        let open_menu = |row: Stateful<Div>, template: Template| {
+            row.on_any_mouse_down(
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     if widgets::wants_menu(event) {
-                        // The focus stays where the next line puts it.
+                        // The focus stays where the next lines put it.
                         window.prevent_default();
-                        this.selected = Some(Row::Template(i));
-                        this.focus_selection(window, cx);
-                        this.menu = Some((this.data.templates[i].clone(), event.position));
+                        this.template = Some(template.clone());
+                        this.give_keys(false, window, cx);
+                        this.menu = Some((template.clone(), event.position));
                     }
                 }),
             )
+        };
+        row.cursor_pointer()
+            .when(selected, |row| row.bg(theme::accent_soft()))
+            .when(!selected, |row| row.hover(|s| s.bg(theme::control())))
+            .when_some(template.cloned(), open_menu)
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                this.selected = Some(Row::Template(i));
-                this.focus_selection(window, cx);
+                this.template = clicked.clone();
+                this.give_keys(false, window, cx);
                 if click.click_count() == 2 {
-                    this.confirm(window, cx);
+                    this.create(cx);
                 }
             }))
-            .child(div().truncate().child(template.name.clone()))
+            .child(div().truncate().child(name))
     }
 
     fn template_menu(&self, cx: &Context<Self>) -> Option<Div> {
@@ -826,9 +886,9 @@ impl Menus for StartWindow {
                 "template-new",
                 "New Project from Template",
                 false,
-                |this: &mut Self, window, cx| {
+                |this: &mut Self, _, cx| {
                     this.menu = None;
-                    this.confirm(window, cx);
+                    this.create(cx);
                 },
             ),
             MenuLine::new(
@@ -873,20 +933,7 @@ impl Menus for StartWindow {
 }
 
 impl StartWindow {
-    fn add_link(
-        &mut self,
-        link: Result<ServerLink, &'static str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.checking.is_some() {
-            return;
-        }
-        self.invite.focus_handle(cx).dispatch_action(
-            &crate::widgets::text_field::SelectAll,
-            window,
-            cx,
-        );
+    fn add_link(&mut self, link: Result<ServerLink, &'static str>, cx: &mut Context<Self>) {
         let link = match link {
             Ok(link) => link,
             Err(reason) => return self.set_error(reason, cx),
@@ -897,7 +944,7 @@ impl StartWindow {
         let server = SavedServer::from(link);
         let tls = profile.tls_options();
         self.error = None;
-        self.checking = Some(cx.spawn(async move |this, cx| {
+        self.work = Some(cx.spawn(async move |this, cx| {
             let checked = cx
                 .background_spawn(async move {
                     server
@@ -907,7 +954,7 @@ impl StartWindow {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.checking = None;
+                this.work = None;
                 match checked
                     .and_then(|server| profile.add_server(server).map_err(|e| e.to_string()))
                 {
@@ -937,7 +984,7 @@ impl StartWindow {
         for i in 0..self.groups.len() {
             self.fetch(i, cx);
         }
-        self.keep_selection();
+        self.keep_session();
         cx.notify();
     }
 
@@ -993,7 +1040,7 @@ impl StartWindow {
                             group.sessions.clear();
                         }
                     }
-                    this.keep_selection();
+                    this.keep_session();
                     cx.notify();
                 }
             });
@@ -1007,14 +1054,23 @@ impl StartWindow {
             .flat_map(|group| group.sessions.iter().map(move |song| (group, song)))
     }
 
-    fn keep_selection(&mut self) {
-        if let Some(key) = &self.selected_session {
-            if self.sessions().any(|(group, song)| group.key(song) == *key) {
-                self.scroll_to_session(key);
-            } else {
-                self.selected_session = None;
-                self.suggestion = None;
-            }
+    /// Nothing is chosen any more if it is gone from the list.
+    fn keep_session(&mut self) {
+        let Page::Join(Step::Session(key)) = &self.page else {
+            return;
+        };
+        if self.sessions().any(|(group, song)| group.key(song) == *key) {
+            self.scroll_to_session(key);
+        } else {
+            self.page = Page::Join(Step::Link);
+            self.work = None;
+        }
+    }
+
+    fn chosen_session(&self) -> Option<&SessionKey> {
+        match &self.page {
+            Page::Join(Step::Session(key)) => Some(key),
+            _ => None,
         }
     }
 
@@ -1033,16 +1089,15 @@ impl StartWindow {
         let keys: Vec<_> = self.sessions().map(|(g, s)| g.key(s)).collect();
         let current = keys
             .iter()
-            .position(|key| Some(key) == self.selected_session.as_ref());
-        self.selected_session = match (current, down) {
+            .position(|key| Some(key) == self.chosen_session());
+        let next = match (current, down) {
             (None, true) => keys.first(),
             (Some(i), true) => keys.get((i + 1).min(keys.len() - 1)),
             (Some(i), false) => i.checked_sub(1).and_then(|i| keys.get(i)),
             _ => None,
-        }
-        .cloned();
-        self.suggestion = None;
-        self.focus_selection(window, cx);
+        };
+        let step = next.cloned().map_or(Step::Link, Step::Session);
+        self.turn_to(Page::Join(step), window, cx);
     }
 
     fn local_copy(&self, key: &SessionKey) -> Option<(&Path, bool)> {
@@ -1071,21 +1126,14 @@ impl StartWindow {
         }
         let title = song.name.clone();
         let folder = self.data.default_folder.clone();
-        self.suggestion = Some(cx.spawn_in(window, async move |this, cx| {
+        self.work = Some(cx.spawn_in(window, async move |this, cx| {
             let name = cx
                 .background_spawn(async move { ProjectStore::copy_name(&folder, &title) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.suggestion = None;
+                this.work = None;
                 match name {
-                    Ok(name) => {
-                        this.name
-                            .update(cx, |field, cx| field.set_value(name, true, cx));
-                        this.session_invite = Some(invite);
-                        this.naming_copy = true;
-                        this.selected_session = None;
-                        this.focus_selection(window, cx);
-                    }
+                    Ok(name) => this.name_copy(invite, name, window, cx),
                     Err(reason) => this.set_error(reason, cx),
                 }
             });
@@ -1157,7 +1205,7 @@ impl StartWindow {
         song: &ListedSession,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let selected = self.selected_session.as_ref() == Some(&key);
+        let selected = self.chosen_session() == Some(&key);
         let local = self.local_copy(&key).map(|(_, left)| {
             if left {
                 "On this Mac · Left"
@@ -1211,11 +1259,9 @@ impl StartWindow {
             )
             .children(local.map(|text| session_detail("session-local", text.into()).flex_none()))
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                this.suggestion = None;
-                this.selected_session = Some(key.clone());
-                this.focus_selection(window, cx);
+                this.turn_to(Page::Join(Step::Session(key.clone())), window, cx);
                 if click.click_count() == 2 {
-                    this.confirm(window, cx);
+                    this.open_session(&key, window, cx);
                 }
             }))
     }
@@ -1273,33 +1319,44 @@ pub(crate) fn check_invite(text: &str) -> Result<(), &'static str> {
 
 impl Render for StartWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = |page, id: &'static str, label: &'static str| {
-            let shows_recent = matches!(self.selected, Some(Row::Recent(_)));
-            widgets::toggle(id, label, self.page == page && !shows_recent).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.select(page, window, cx);
-                    if page == StartPage::Open {
-                        cx.emit(StartEvent::OpenPanel);
-                    }
-                },
-            ))
-        };
-        let rejoin = self
-            .selected_session
-            .as_ref()
+        let on_new = matches!(self.page, Page::New);
+        let session = self.chosen_session();
+        let rejoin = session
             .and_then(|key| self.local_copy(key))
             .is_some_and(|(_, left)| left);
-        let label = match (self.selected, self.page) {
-            _ if rejoin => "Rejoin",
-            _ if self.selected_session.is_some() => "Open",
-            (Some(Row::Recent(_)), _) => "Open",
-            (_, StartPage::New) => "Create",
-            (_, StartPage::Open) => "Open…",
-            (_, StartPage::Join) if self.naming_copy => "Join",
-            _ => "Continue",
+        let label = match &self.page {
+            Page::New => Some("Create"),
+            Page::Join(Step::Link) => None,
+            Page::Join(Step::Session(_)) if rejoin => Some("Rejoin"),
+            Page::Join(Step::Session(_)) => Some("Open"),
+            Page::Join(Step::Copy { .. }) => Some("Join"),
         };
-        let is_missing = |row| matches!(row, Row::Recent(i) if self.data.recents[i].missing);
-        let missing = self.selected.is_some_and(is_missing);
+        let in_list = on_new && self.is_in_list(window);
+        let stage = self.place_on_stage().filter(|_| on_new);
+        let open = stage.map(|i| {
+            if self.data.recents[i].missing {
+                return widgets::placeholder("missing-project", "Missing");
+            }
+            // The one that Return presses is lit.
+            widgets::toggle_in(theme::accent(), "open-stage", "Open", in_list)
+                .on_click(cx.listener(|this, _, _, cx| this.open_stage(cx)))
+        });
+        let go_on = label.map(|label| {
+            widgets::toggle_in(theme::accent(), "choose-project", label, !in_list)
+                .min_w(px(80.))
+                .on_click(cx.listener(|this, _, window, cx| match this.page {
+                    Page::New => this.create(cx),
+                    Page::Join(_) => this.confirm(window, cx),
+                }))
+        });
+        let back = match &self.page {
+            Page::New => widgets::button("join-invite", "Join")
+                .on_click(cx.listener(|this, _, window, cx| this.show_join(window, cx))),
+            Page::Join(Step::Copy { .. }) => widgets::button("back-to-invite", "Back")
+                .on_click(cx.listener(|this, _, window, cx| this.show_join(window, cx))),
+            Page::Join(_) => widgets::button("new-project", "Back")
+                .on_click(cx.listener(|this, _, window, cx| this.show_new(window, cx))),
+        };
         let update = crate::updates::ready(cx).map(|version| {
             widgets::button("update", format!("Update to Moss {version}…")).on_click(
                 |_, window, cx| {
@@ -1325,12 +1382,14 @@ impl Render for StartWindow {
                     .gap_1()
                     .items_center()
                     .flex_wrap()
-                    .child(tab(StartPage::New, "new-project", "New Project"))
-                    .child(tab(StartPage::Open, "open-panel", "Open…"))
-                    .child(tab(StartPage::Join, "join-invite", "Join")),
+                    .child(
+                        widgets::button("open-panel", "Open…")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenPanel))),
+                    )
+                    .child(back),
             )
             .child(self.form(cx))
-            .when(self.page == StartPage::Join, |chooser| {
+            .when(!on_new, |chooser| {
                 chooser
                     .child(
                         div()
@@ -1352,11 +1411,9 @@ impl Render for StartWindow {
                         )
                     })
             })
-            .when(self.page == StartPage::New, |chooser| {
-                chooser.children(self.template_list(window, cx))
-            })
-            .when(self.page != StartPage::Join, |chooser| {
+            .when(on_new, |chooser| {
                 chooser
+                    .children(self.template_list(window, cx))
                     .child(
                         div()
                             .pt_2()
@@ -1407,13 +1464,6 @@ impl Render for StartWindow {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .when(self.naming_copy, |row| {
-                        row.child(
-                            widgets::button("back-to-invite", "Back").on_click(cx.listener(
-                                |this, _, window, cx| this.select(StartPage::Join, window, cx),
-                            )),
-                        )
-                    })
                     .children(update)
                     .child(div().flex_1())
                     .when(self.project_open, |row| {
@@ -1422,18 +1472,8 @@ impl Render for StartWindow {
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::Close))),
                         )
                     })
-                    .when(missing, |row| {
-                        row.child(widgets::placeholder("missing-project", "Missing"))
-                    })
-                    .when(!missing, |row| {
-                        row.child(
-                            widgets::primary("choose-project", label)
-                                .min_w(px(80.))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.confirm(window, cx)),
-                                ),
-                        )
-                    }),
+                    .children(open)
+                    .children(go_on),
             );
         div()
             .size_full()
@@ -1625,7 +1665,7 @@ pub(crate) mod preview {
                 cx.new(|cx| {
                     let mut view = StartWindow::new(data, name.starts_with("join"), window, cx);
                     if name.starts_with("join") {
-                        view.select(StartPage::Join, window, cx);
+                        view.show_join(window, cx);
                         if name == "join-error" {
                             view.invite.update(cx, |field, cx| {
                                 field.set_value("moss://127.0.0.1".into(), false, cx)
@@ -1886,23 +1926,25 @@ pub(crate) mod preview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{ClipboardItem, TestAppContext, VisualTestContext, size};
+    use gpui::{ClipboardItem, EntityInputHandler, TestAppContext, VisualTestContext, size};
     use std::path::Path;
 
     fn data() -> StartData {
-        let recents = ["Verse", "Chorus", "Bridge"]
-            .into_iter()
-            .map(|title| Recent {
-                name: title.into(),
-                path: Path::new("Music").join(title),
-                missing: title == "Chorus",
-                shared: None,
-                when: "Today".into(),
-                shared_with: vec![],
-            })
-            .collect();
+        with_songs(&["Verse", "Chorus", "Bridge"])
+    }
+
+    /// “Chorus” is missing.
+    fn with_songs(titles: &[&str]) -> StartData {
+        let recents = titles.iter().map(|title| Recent {
+            name: (*title).into(),
+            path: Path::new("Music").join(title),
+            missing: *title == "Chorus",
+            shared: None,
+            when: "Today".into(),
+            shared_with: vec![],
+        });
         StartData {
-            recents,
+            recents: recents.collect(),
             templates: Vec::new(),
             reopen_last: false,
             default_folder: "Music".into(),
@@ -1945,7 +1987,7 @@ mod tests {
             matches!(events.try_recv(), Ok(StartEvent::Open { path }) if path == Path::new("Music/Bridge"))
         );
         click(cx, "recent-0");
-        click(cx, "choose-project");
+        click(cx, "open-stage");
         assert!(
             matches!(events.try_recv(), Ok(StartEvent::Open { path }) if path == Path::new("Music/Verse"))
         );
@@ -2022,9 +2064,97 @@ mod tests {
         );
         cx.simulate_keystrokes("up up up enter");
         assert!(matches!(events.try_recv(), Ok(StartEvent::New { name, .. }) if name == "Song"));
-        click(cx, "open-panel");
-        assert!(cx.debug_bounds("template-0").is_none());
-        assert!(cx.debug_bounds("recent-0").is_some());
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn a_song_and_a_template_are_two_choices(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
+        cx.simulate_resize(size(px(600.), px(600.)));
+        let mut events = cx.events(&view);
+        press(cx, "template-1", MouseButton::Left, 1);
+        press(cx, "recent-2", MouseButton::Left, 1);
+        click(cx, "choose-project");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::FromTemplate { template, .. })
+                if template.name == "Rock")
+        );
+        // Return is for the list, and another template takes nothing from the stage.
+        cx.simulate_keystrokes("enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::Open { path }) if path.ends_with("Bridge"))
+        );
+        click(cx, "template-empty");
+        cx.simulate_keystrokes("enter");
+        assert!(matches!(events.try_recv(), Ok(StartEvent::New { .. })));
+        click(cx, "open-stage");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::Open { path }) if path.ends_with("Bridge"))
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn a_forgotten_song_leaves_the_stage_to_the_next(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let mut stage_with = |songs: &[&str]| {
+            let new = with_songs(songs);
+            cx.update(|window, cx| view.update(cx, |view, cx| view.set_data(new, window, cx)));
+            let stage = cx.read(|cx| view.read(cx).stage.clone());
+            stage.map(|it| it.display().to_string())
+        };
+        let music = |song: &str| Some(format!("Music/{song}"));
+        assert_eq!(stage_with(&["New", "Verse", "Bridge"]), music("Verse"));
+        assert_eq!(stage_with(&["New", "Chorus", "Bridge"]), music("Bridge"));
+        assert_eq!(stage_with(&["New", "Chorus"]), music("New"));
+        assert_eq!(stage_with(&["Chorus"]), None);
+    }
+
+    #[gpui::test]
+    fn command_return_opens_the_song_and_creates_nothing(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
+        cx.simulate_resize(size(px(600.), px(600.)));
+        let mut events = cx.events(&view);
+        let mut opens = |name: &str| {
+            let event = events.try_recv();
+            assert!(
+                matches!(&event, Ok(StartEvent::Open { path }) if path.ends_with(name)),
+                "{name}"
+            );
+            assert!(events.try_recv().is_err());
+        };
+        // The newest one, while the name has the keys.
+        cx.simulate_keystrokes("cmd-enter");
+        opens("Verse");
+        cx.simulate_input("Song");
+        press(cx, "template-1", MouseButton::Left, 1);
+        cx.simulate_keystrokes("cmd-enter");
+        opens("Verse");
+        press(cx, "recent-2", MouseButton::Left, 1);
+        cx.simulate_keystrokes("cmd-enter");
+        opens("Bridge");
+
+        // A missing one stays closed.
+        let mut events = cx.events(&view);
+        cx.simulate_keystrokes("up cmd-enter");
+        // A held key opens nothing, and the input method keeps the keys that are for it.
+        cx.simulate_keystrokes("up up");
+        let held = gpui::Keystroke::parse("cmd-enter").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: held,
+            is_held: true,
+            prefer_character_input: false,
+        });
+        cx.update(|window, cx| {
+            view.read(cx).name.clone().update(cx, |name, cx| {
+                name.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+            });
+        });
+        cx.simulate_keystrokes("cmd-enter enter");
+        assert!(events.try_recv().is_err());
     }
 
     #[gpui::test]
@@ -2191,7 +2321,7 @@ mod tests {
         }
         cx.write_to_clipboard(ClipboardItem::new_string(format!(" {invite}\n")));
         cx.simulate_keystrokes("cmd-v enter");
-        assert!(cx.read(|cx| view.read(cx).naming_copy));
+        assert!(cx.debug_bounds("back-to-invite").is_some());
         assert!(events.try_recv().is_err());
         cx.simulate_input("../test");
         cx.simulate_keystrokes("enter");
@@ -2323,7 +2453,7 @@ mod session_tests {
         double_click(cx);
         cx.run_until_parked();
         assert_eq!(
-            cx.read(|cx| view.read(cx).name.read(cx).text().to_owned()),
+            cx.read(|cx| view.read(cx).field().read(cx).text().to_owned()),
             "Song 2"
         );
         cx.simulate_keystrokes("enter");
@@ -2342,7 +2472,7 @@ mod session_tests {
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
                 v.set_data(data, window, cx);
-                v.select(StartPage::Join, window, cx);
+                v.show_join(window, cx);
             })
         });
         cx.simulate_keystrokes("down enter");
@@ -2385,6 +2515,51 @@ mod session_tests {
     }
 
     #[gpui::test]
+    fn the_name_of_a_copy_keeps_the_keys(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            StartWindow::new(
+                StartData::without_recents("Music".into()),
+                false,
+                window,
+                cx,
+            )
+        });
+        let mut events = cx.events(&view);
+        let tab = cx.debug_bounds("join-invite").unwrap().center();
+        cx.simulate_click(tab, Default::default());
+        view.update(cx, |view, cx| {
+            let mut group = Group::new(SavedServer::parse("a.test:443", &"ab".repeat(32)).unwrap());
+            group.sessions.push(ListedSession {
+                project: [1; 16],
+                secret: [0; 32],
+                name: "Low Tide".into(),
+                people: Vec::new(),
+                changed: 1,
+            });
+            view.groups = vec![group];
+            cx.notify();
+        });
+        let invite = format!(
+            "moss://127.0.0.1:4050/{}/{}",
+            "ab".repeat(16),
+            "cd".repeat(32)
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(invite.clone()));
+        cx.simulate_keystrokes("cmd-v enter");
+        cx.simulate_input("Duet");
+        cx.simulate_keystrokes("down enter");
+        assert!(
+            events.try_recv().unwrap()
+                == StartEvent::Join {
+                    invite,
+                    folder: "Music".into(),
+                    name: "Duet".into()
+                }
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
     fn refresh_keeps_the_project_and_server_even_if_the_order_changes(cx: &mut TestAppContext) {
         let mut data = StartData::without_recents("Music".into());
         data.recents.push(Recent {
@@ -2401,7 +2576,7 @@ mod session_tests {
         });
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut view = StartWindow::new(data, false, window, cx);
-            view.select(StartPage::Join, window, cx);
+            view.show_join(window, cx);
             view.groups = ["a.test:443", "b.test:443"]
                 .map(|address| {
                     let mut group =
@@ -2425,7 +2600,7 @@ mod session_tests {
         view.update(cx, |v, cx| {
             v.groups.reverse();
             v.groups[0].sessions.reverse();
-            v.keep_selection();
+            v.keep_session();
             cx.notify();
         });
         cx.simulate_keystrokes("enter");
@@ -2434,8 +2609,8 @@ mod session_tests {
         );
         view.update(cx, |v, cx| {
             v.groups[0].sessions.pop();
-            v.keep_selection();
-            assert!(v.selected_session.is_none());
+            v.keep_session();
+            assert!(v.chosen_session().is_none());
             cx.notify();
         });
         cx.simulate_keystrokes("enter");

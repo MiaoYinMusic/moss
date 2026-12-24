@@ -207,6 +207,11 @@ impl TextField {
         self.masked || self.sensitive
     }
 
+    /// The input method is still at work, and the keys are for it.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     pub fn text(&self) -> &str {
         &self.value.text
     }

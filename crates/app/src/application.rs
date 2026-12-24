@@ -28,7 +28,7 @@ use crate::project_window::ProjectWindow;
 use crate::project_window::layout::SavedWindow;
 use crate::project_window::workspace::Workspace;
 use crate::settings::Settings;
-use crate::start_window::{StartData, StartEvent, StartPage, StartWindow};
+use crate::start_window::{StartData, StartEvent, StartWindow};
 use crate::{
     commands, macos, settings::plugins_tab, settings_window, updates, widgets, widgets::theme,
 };
@@ -333,21 +333,21 @@ pub fn tell_in_dialog(message: &str, detail: &str, cx: &mut App) {
 
 /// `problem` says why the last wish could not be fulfilled.
 pub fn show_start(problem: Option<String>, cx: &mut App) {
-    show_chooser(problem, None, cx);
+    show_chooser(problem, false, cx);
 }
 
 pub fn join_with_invite(cx: &mut App) {
-    show_chooser(None, Some(StartPage::Join), cx);
+    show_chooser(None, true, cx);
 }
 
-fn show_chooser(problem: Option<String>, page: Option<StartPage>, cx: &mut App) {
+fn show_chooser(problem: Option<String>, to_join: bool, cx: &mut App) {
     let program = cx.global::<Application>();
     if let Some((window, view)) = program.start.clone() {
         let has_project = program.project.is_some();
         let _ = window.update(cx, |view, window, cx| {
             view.set_project_open(has_project, cx);
-            if let Some(page) = page {
-                view.select(page, window, cx);
+            if to_join {
+                view.show_join(window, cx);
             }
             window.activate_window();
         });
@@ -369,7 +369,7 @@ fn show_chooser(problem: Option<String>, page: Option<StartPage>, cx: &mut App) 
             // Without the list one can still make a project, or choose one.
             Err(error) => (StartData::without_recents(folder), Some(error)),
         };
-        let opening = cx.update(|cx| open_start(data, problem, page, cx));
+        let opening = cx.update(|cx| open_start(data, problem, to_join, cx));
         let opened = opening.await;
         cx.update(|cx| {
             let view = opened.and_then(|window| Ok((window, window.entity(cx)?)));
@@ -396,7 +396,7 @@ fn show_chooser(problem: Option<String>, page: Option<StartPage>, cx: &mut App) 
 fn open_start(
     data: StartData,
     problem: Option<String>,
-    page: Option<StartPage>,
+    to_join: bool,
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<WindowHandle<StartWindow>>> {
     let program = cx.global::<Application>();
@@ -417,8 +417,8 @@ fn open_start(
         macos::colour_title_bar(window, theme::panel());
         let start =
             cx.new(|cx| StartWindow::new(data, has_project, window, cx).with_profile(profile));
-        if let Some(page) = page {
-            start.update(cx, |start, cx| start.select(page, window, cx));
+        if to_join {
+            start.update(cx, |start, cx| start.show_join(window, cx));
         }
         cx.subscribe(&start, |_, event: &StartEvent, cx| {
             let event = event.clone();
@@ -811,7 +811,7 @@ fn replace_project(event: StartEvent, cx: &mut App) {
                 Err(problem) if matches!(event, StartEvent::OpenSession { .. }) => {
                     // Refresh both the local identities and the server lists.
                     close_start(cx);
-                    show_chooser(Some(problem), Some(StartPage::Join), cx);
+                    show_chooser(Some(problem), true, cx);
                 }
                 Err(problem) => show_start(Some(problem), cx),
             }

@@ -1511,8 +1511,6 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let cx = start_window(cx);
-        let tab = cx.debug_bounds("new-project").unwrap();
-        cx.simulate_click(tab.center(), Modifiers::default());
         let step = Rc::new(Cell::new(0));
         let done = step.clone();
         cx.update(|_, cx| {
