@@ -58,6 +58,9 @@ ben.do("key cmd-,", "wait-idle", "window settings", 'click "Plug-ins"', "wait-id
        'click "Vocals"', 'wait-for #plugin-count "1 plug-in"', "shot settings.png",
        "click #edit-plugin-groups", 'wait-for "Move Up"', "shot groups.png",
        "key escape", 'wait-gone "Move Up"', "click #shown-plugins", 'click "Favorites"',
-       'wait-for "Star Reverb"', "shot favorites.png", "click #shown-plugins", 'click "Moss"',
+       'wait-for "Star Reverb"', "shot favorites.png",
+       # The small menu has the keys, and Escape does not close the window.
+       'right "Star Reverb"', 'wait-for "New Group…"', "shot menu-in-settings.png",
+       "key escape", 'wait-gone "New Group…"', "click #shown-plugins", 'click "Moss"',
        'wait-gone #plugin-count "1 plug-in"', "wait-for #plugin-star", "shot moss.png",
        "key cmd-w", "window main")
