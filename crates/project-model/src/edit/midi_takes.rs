@@ -454,7 +454,10 @@ impl Editor {
     /// empty. If several people have, it is the one who made it.
     fn player_of(&self, source: SourceId) -> PersonId {
         let author = |id: ObjectId| {
-            let step = self.history.step(self.document.record(id)?.created());
+            let birth = self.document.record(id)?.entry(Field::BIRTH)?;
+            // Of what comes from a template, only who began the project is known.
+            let step = self.history.step(birth.origin);
+            let step = step.or_else(|| self.history.step(birth.stamp));
             Some(step.map_or(self.me, |step| step.change.author.person))
         };
         let maker = author(source.0).unwrap_or(self.me);

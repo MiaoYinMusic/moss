@@ -87,7 +87,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 - **It leaves out the past.** There are no steps to undo, deleted material, unused recordings, invitations or names of the people who worked on the song. Names that you see in the project stay, for example of tracks and regions.
 - **Organize.** Right-click a template in the start window to rename it, show it in the Finder or move it to the Trash. **File → New from Template → Show Templates in Finder** opens their folder.
 - Templates are ordinary project folders. If you open one with **File → Open…** or in the Finder, you change the template itself.
-- If files of the others are still on their way, Moss can wait for them and save the template then. During a recording, stop first.
+- If files of the others are still on their way, Moss can wait for them and save the template then. If you quit before a template is saved, Moss asks first. During a recording, stop first.
 
 ## Arrange regions
 

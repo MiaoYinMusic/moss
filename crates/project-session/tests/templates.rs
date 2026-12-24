@@ -519,6 +519,42 @@ fn templates_are_replaced_and_renamed_by_their_names() {
 }
 
 #[test]
+fn a_song_can_begin_while_its_template_is_replaced() {
+    // Each has files of its own, so a mixture of both is found.
+    let mut rigs = ["Anna", "Ben"].map(Rig::new);
+    for (number, rig) in (0u8..).zip(&mut rigs) {
+        let store = Store::open(rig.path().unwrap().join("files")).unwrap();
+        rig.edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            for i in 0..40 {
+                let recording = NewRecording {
+                    file: FileHash(store.put_bytes(&[number, i], "wav").unwrap().0),
+                    frames: 1_000,
+                    beat_zero: 0,
+                    bpm: None,
+                    follow_tempo: false,
+                };
+                e.add_recording(track, recording, Ticks::from(i) * BAR, 0, "Voice")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    let rock = template(&rigs[0], "Rock");
+    rigs[0].copy_for(&rock).unwrap().write(false).unwrap();
+    for round in 0..20 {
+        let rig = &mut rigs[round % 2];
+        let job = SavingTemplate::start(rig.copy_for(&rock).unwrap(), true);
+        let song = begin(rig, &rock, &format!("Song {round}"));
+        assert_eq!(song.project().clips().len(), 40);
+        let files = fs::read_dir(song.folder().unwrap().files()).unwrap();
+        assert_eq!(files.count(), 40, "in round {round}");
+        let saved = attempts().find_map(|()| job.poll());
+        saved.unwrap().unwrap();
+    }
+}
+
+#[test]
 fn a_damaged_template_leaves_no_song() {
     let mut rig = Rig::new("Anna");
     let rock = save(&mut rig, "Rock");

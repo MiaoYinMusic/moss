@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::project_file;
 use crate::{Change, ChangeError, ChangeId, EditError, PersonId, TrackId};
 
-const LOG: &str = "changes.log";
+pub(crate) const LOG: &str = "changes.log";
 const FILES: &str = "files";
 const LOCAL: &str = "local";
 const EXTRA: &str = "local-extra";

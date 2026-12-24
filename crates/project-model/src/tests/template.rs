@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use super::project_folder::Scratch;
 use super::*;
 use crate::{
-    Automated, BuiltIn, ChangeKind, Choice, EditError, FolderError, InputChannels, NewTake,
-    NewTakes, Snapshot, UndoScope,
+    Automated, BuiltIn, ChangeKind, Choice, EditError, FolderError, InputChannels, NewMidiTake,
+    NewTake, NewTakes, ProjectFolder, Snapshot, UndoScope,
 };
 
 const LABEL: &str = "New from Template";
@@ -45,6 +45,13 @@ fn contains(bytes: &[u8], text: &str) -> bool {
     bytes
         .windows(text.len())
         .any(|part| part == text.as_bytes())
+}
+
+/// As the author of something, or as its owner.
+fn is_in(person: PersonId, changes: &[Change]) -> bool {
+    let text = format!("{changes:?}");
+    let forms = [format!("{person:?}"), format!("Object({:?})", person.0)];
+    forms.iter().any(|form| text.contains(form))
 }
 
 struct Rack {
@@ -203,8 +210,10 @@ fn a_new_project_has_the_song_but_not_its_past() {
         ] {
             assert!(!contains(&bytes, past), "{past} in {}", folder.display());
         }
-        for person in [0, 1].map(person) {
-            assert!(!bytes.windows(16).any(|part| part == person.id.to_bytes()));
+        let (changes, local) = ProjectFolder::read(&folder).unwrap();
+        for who in [0, 1].map(|who| person(who).id) {
+            assert!(!is_in(who, &changes) && local.person != who);
+            assert!(is_in(who, &band.server), "or this finds nobody");
         }
         assert!(contains(&bytes, "Verse"));
     }
@@ -245,6 +254,37 @@ fn everything_in_it_belongs_to_whoever_begins_it() {
     let marker = e.project().markers()[0].clone();
     assert_eq!(marker.author, me);
     check(&e);
+}
+
+#[test]
+fn a_guest_who_records_does_not_become_the_player_of_what_was_there() {
+    let rack = Rack::new("template-guest");
+    let mut e = editor(0);
+    let keys = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clip = e.chords(keys, 0, BAR);
+    rack.save(&e);
+    let anna = rack.begin("Song", 0);
+    let mut band = Band {
+        server: anna.unsent().cloned().collect(),
+        editors: vec![anna, editor(1)],
+    };
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let new = NewMidiTake {
+        start: 0,
+        end: BAR,
+        notes: vec![note(0, BEAT, 72)],
+        ..Default::default()
+    };
+    ben.record_midi_takes(keys, Some(clip), &[new], Some(0))
+        .unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let clip = anna.project().clip(clip).unwrap();
+    let takes = anna.project().takes_of(clip).unwrap().takes.clone();
+    let players: Vec<_> = takes.iter().map(|take| take.author).collect();
+    assert_eq!(players, [0, 1].map(|who| person(who).id));
+    anna.delete_take(Choice::Take(takes[0].id)).unwrap();
 }
 
 #[test]
@@ -295,7 +335,7 @@ fn what_cannot_be_read_leaves_no_project_behind() {
     // As a Moss that does not exist yet would write it.
     let mut change = e.unsent().next().unwrap().to_bytes();
     change[0] = crate::NEWEST_FORMAT + 1;
-    let folder = crate::ProjectFolder::create(&rack.scratch.0.join("New.moss"), person(0).id);
+    let folder = ProjectFolder::create(&rack.scratch.0.join("New.moss"), person(0).id);
     folder.unwrap().append_raw(&change);
     let newer = Snapshot::read(&rack.scratch.0.join("New.moss"), person(1).id);
     assert!(matches!(newer, Err(FolderError::TooNew)));
@@ -324,6 +364,7 @@ fn a_template_is_replaced_as_a_whole() {
     // One crash has left something, and another Moss is just writing.
     let left = rack.scratch.0.join(".moss-unfinished-1");
     fs::create_dir(&left).unwrap();
+    fs::write(left.join("changes.log"), "half").unwrap();
     let busy = rack.scratch.0.join(".moss-unfinished-2");
     let writing = Editor::create(&busy, person(1)).unwrap();
     e.rename_track(track, "Pipes").unwrap();
@@ -350,6 +391,75 @@ fn a_template_is_replaced_as_a_whole() {
     assert!(matches!(refused, Err(FolderError::InUse(_))));
     drop(open);
     rack.begin("Open", 0);
+}
+
+#[test]
+fn what_comes_to_its_place_while_it_is_written_stays() {
+    let rack = Rack::new("template-taken");
+    let folder = &rack.scratch.0;
+    put_files(&rack.files(), 0..=255);
+    let mut e = editor(0);
+    let track = e.audio_track();
+    for file in 0..=255 {
+        let start = Ticks::from(file) * BAR;
+        e.add_recording(track, two_bars(file), start, 0, "")
+            .unwrap();
+    }
+    for (name, replace) in [("One", false), ("Two", true)] {
+        let path = folder.join(format!("{name}.moss"));
+        let song = e.snapshot().unwrap();
+        let (written, other) = std::thread::scope(|scope| {
+            let written = scope.spawn(|| song.write(&path, name, "", &rack.files(), replace));
+            let is_writing = || names(folder).iter().any(|it| it.starts_with(".moss-un"));
+            while !is_writing() && !written.is_finished() {
+                std::thread::yield_now();
+            }
+            // Another Moss makes a project there, and has it open.
+            let other = Editor::create(&path, person(1));
+            (written.join().unwrap(), other)
+        });
+        let Ok(mut other) = other else {
+            // It came too late, on a slow day.
+            written.unwrap();
+            continue;
+        };
+        assert!(matches!(written, Err(FolderError::AlreadyExists(_))));
+        other.audio_track();
+        drop(other);
+        let (other, repaired) = Editor::open(&path, person(1)).unwrap();
+        assert_eq!((other.project().track_count(), repaired), (1, None));
+    }
+    let left = names(folder);
+    assert!(left.iter().all(|it| !it.starts_with('.')), "{left:?}");
+}
+
+#[test]
+fn many_are_written_at_the_same_time() {
+    let rack = Rack::new("template-many");
+    rack.save(&editor(0));
+    let write = |name: &str| {
+        let path = rack.scratch.0.join(name);
+        let song = Snapshot::read(&rack.template(), person(1).id).unwrap();
+        song.write(&path, "", "", &rack.files(), false)?;
+        Snapshot::read(&path, person(1).id).map(drop)
+    };
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            let write = &write;
+            scope.spawn(move || {
+                (0..60).for_each(|i| write(&format!("{thread} {i}.moss")).unwrap());
+            });
+        }
+    });
+    // Of the same name, there is only one.
+    for i in 0..20 {
+        let name = format!("Same {i}.moss");
+        let results = std::thread::scope(|scope| {
+            let both = [scope.spawn(|| write(&name)), scope.spawn(|| write(&name))];
+            both.map(|it| it.join().unwrap().is_ok())
+        });
+        assert!(results[0] != results[1], "{results:?}");
+    }
 }
 
 #[test]

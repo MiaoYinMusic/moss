@@ -736,20 +736,26 @@ impl StartWindow {
     /// Its line becomes a field.
     fn rename(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
         let renamed = template.clone();
-        let accept = move |_: &mut Self, name: &str, cx: &mut Context<Self>| {
-            if name.is_empty() {
+        let accept = move |this: &mut Self, name: &str, cx: &mut Context<Self>| {
+            if name == renamed.name {
+                return true;
+            }
+            // While the field is open. Whoever types the next name after that names a project.
+            if let Err(problem) = renamed.renamed(name) {
+                this.set_error(problem.to_string(), cx);
                 return false;
             }
-            if name != renamed.name {
-                cx.emit(StartEvent::RenameTemplate {
-                    template: renamed.clone(),
-                    name: name.to_owned(),
-                });
-            }
+            cx.emit(StartEvent::RenameTemplate {
+                template: renamed.clone(),
+                name: name.to_owned(),
+            });
             true
         };
         let name = template.name.clone();
-        let editor = Editor::open(name, window, cx, accept, |this| this.renaming = None);
+        let editor = Editor::open(name, window, cx, accept, |this| {
+            this.renaming = None;
+            this.error = None;
+        });
         self.renaming = Some((template, editor));
     }
 }
@@ -2008,6 +2014,44 @@ mod tests {
         assert!(
             matches!(events.try_recv(), Ok(StartEvent::FromTemplate { name, .. }) if name == "Song")
         );
+    }
+
+    #[gpui::test]
+    fn a_refused_name_of_a_template_is_typed_again(cx: &mut TestAppContext) {
+        let rig = crate::presenters::support::Rig::without_project("Ann");
+        let template = |name| Template::named(rig.profile.folder(), name).unwrap();
+        let templates = ["Band", "Rock"].map(template);
+        std::fs::create_dir_all(&templates[0].path).unwrap();
+        let data = StartData {
+            templates: templates.into(),
+            ..data()
+        };
+        let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, true, window, cx));
+        cx.simulate_resize(size(px(600.), px(470.)));
+        let mut events = cx.events(&view);
+        press(cx, "template-1", MouseButton::Right, 1);
+        click(cx, "template-rename");
+        for (name, problem) in [
+            ("Band", "already a template named “Band”"),
+            ("a/b", "without a slash"),
+            (".hidden", "period"),
+        ] {
+            cx.simulate_keystrokes("cmd-a");
+            cx.simulate_input(name);
+            cx.simulate_keystrokes("enter");
+            let told = cx.read(|cx| view.read(cx).error().unwrap_or_default().to_owned());
+            assert!(told.contains(problem), "{told}");
+            assert!(events.try_recv().is_err());
+        }
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("Metal");
+        cx.simulate_keystrokes("enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::RenameTemplate { template, name })
+                if template.name == "Rock" && name == "Metal")
+        );
+        assert!(events.try_recv().is_err(), "no project begins");
+        assert!(cx.read(|cx| view.read(cx).error().is_none()));
     }
 
     #[gpui::test]

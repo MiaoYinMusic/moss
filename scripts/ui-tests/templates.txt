@@ -66,6 +66,12 @@ wait-for #template-rename
 shot menu.png
 click #template-rename
 wait-gone #template-rename
+# A name that is taken leaves the field open.
+key cmd-a
+type Band
+key enter
+wait-for "There is already a template named “Band”. Choose another name."
+shot refused.png
 key cmd-a
 type Sketch 2
 shot rename.png

@@ -9,10 +9,12 @@
 //! They lie in the profile, and are ordinary project folders with only what their song was
 //! when somebody saved them. `template.rs` in the project model says what that is.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use moss_media_files::Store;
 use moss_project_model::{Editor, FolderError, Person, ProjectFolder, Snapshot};
@@ -92,23 +94,33 @@ impl Template {
         ProjectFolder::keep_closed(&self.path).map_err(|error| self.explain(error))
     }
 
-    pub fn rename(&self, name: &str) -> Result<Self, SessionError> {
+    /// What it would be with another name. Refuses a name that another one has.
+    pub fn renamed(&self, name: &str) -> Result<Self, SessionError> {
         let profile = self.path.ancestors().nth(2).unwrap_or(Path::new(""));
         let new = Self::named(profile, name)?;
-        let _closed = self.keep_closed()?;
         let id = |path: &Path| path.symlink_metadata().map(|it| (it.dev(), it.ino())).ok();
         // Most disks take "rock" and "Rock" for the same name.
         if new.exists() && id(&new.path) != id(&self.path) {
             return Err(new.explain(FolderError::AlreadyExists(new.path.clone())));
         }
+        Ok(new)
+    }
+
+    pub fn rename(&self, name: &str) -> Result<Self, SessionError> {
+        let _turn = Turn::wait(self);
+        let _closed = self.keep_closed()?;
+        let new = self.renamed(name)?;
         fs::rename(&self.path, &new.path)
             .map_err(|error| SessionError::Io("The template could not be renamed", error))?;
         Ok(new)
     }
 
     /// Makes a new project at `path`, which gets its name from there. All of it belongs to
-    /// `me`. After an error, nothing is there.
+    /// `me`. After an error, nothing is there. Blocks while somebody saves this template.
     pub fn begin(&self, path: &Path, me: Person) -> Result<Editor, SessionError> {
+        let _turn = Turn::wait(self);
+        // Otherwise another Moss could exchange it while this reads one file after the other.
+        let _closed = self.keep_closed()?;
         let files = self.path.join("files");
         check_media_folder(&files)?;
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -143,6 +155,34 @@ impl Template {
     }
 }
 
+/// The templates that this Moss is saving, reading or renaming.
+static IN_USE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static FREED: Condvar = Condvar::new();
+
+/// One after the other uses a template. The lock of its folder cannot wait, because a window
+/// can hold that for hours.
+struct Turn(String);
+
+impl Turn {
+    fn wait(template: &Template) -> Self {
+        // Most disks take "rock" and "Rock" for the same name.
+        let path = template.path.to_string_lossy().to_lowercase();
+        let in_use = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
+        let in_use = FREED.wait_while(in_use, |all| all.contains(&path));
+        let mut in_use = in_use.unwrap_or_else(PoisonError::into_inner);
+        in_use.insert(path.clone());
+        Self(path)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut in_use = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
+        in_use.remove(&self.0);
+        FREED.notify_all();
+    }
+}
+
 /// What a project was in one moment. The project can go on while a worker writes this.
 pub struct TemplateCopy {
     template: Template,
@@ -172,6 +212,7 @@ impl TemplateCopy {
     /// Blocks while it copies. A template of this name stays as it is unless `replace` is set,
     /// and in any case after an error.
     pub fn write(self, replace: bool) -> Result<Template, SessionError> {
+        let _turn = Turn::wait(&self.template);
         let Template { name, path } = &self.template;
         let folder = path.parent().unwrap_or(Path::new(""));
         fs::create_dir_all(folder).map_err(|error| {

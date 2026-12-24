@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::change::{Author, Change, ChangeKind, Write};
@@ -25,7 +26,7 @@ use crate::edit::slots::FIRST_STATE;
 use crate::history::is_quiet;
 use crate::project::id::random_session;
 use crate::project::value::{Birth, Value};
-use crate::project_folder::Settings;
+use crate::project_folder::{LOG, Settings};
 use crate::{
     Automated, ChangeId, Clip, Clock, Document, EditError, Editor, Field, FileHash, FolderError,
     ObjectId, PersonId, Project, ProjectFolder, Slot, SlotId, SourceId, SourceKind, TrackId,
@@ -127,7 +128,8 @@ impl Snapshot {
 
     /// Writes a new project. Nothing is at `path` before all of it is there. `files` is the
     /// folder that has its files, and `label` what the history says about it. If `replace` is
-    /// set, what is there already goes away, unless somebody has it open.
+    /// set, what is there already goes away, unless somebody has it open. What comes there
+    /// while this copies always stays, and then this fails.
     ///
     /// It leaves out files that are missing.
     pub fn write(
@@ -140,14 +142,16 @@ impl Snapshot {
     ) -> Result<(), FolderError> {
         let folder = path.parent().unwrap_or(Path::new(""));
         remove_unfinished(folder);
-        let is_there = || path.symlink_metadata().is_ok();
-        if !replace && is_there() {
-            return Err(FolderError::AlreadyExists(path.to_owned()));
+        let taken = || FolderError::AlreadyExists(path.to_owned());
+        let id = || path.symlink_metadata().map(|it| (it.dev(), it.ino())).ok();
+        let old = id();
+        if !replace && old.is_some() {
+            return Err(taken());
         }
         // A window that shows the old one would go on writing into nothing.
-        let _old = match is_there() {
-            true => Some(ProjectFolder::keep_closed(path)?),
-            false => None,
+        let _closed = match old {
+            Some(_) => Some(ProjectFolder::keep_closed(path)?),
+            None => None,
         };
         self.writes.push(Write {
             object: ObjectId::PROJECT,
@@ -157,19 +161,24 @@ impl Snapshot {
         });
         let unfinished = folder.join(format!("{UNFINISHED}{}", ulid::Ulid::generate()));
         let error = |error| FolderError::Io(path.to_owned(), error);
-        let written = self.write_to(&unfinished, label, files).and_then(|()| {
-            if is_there() {
-                // The old one is gone with the next line.
-                project_file::exchange(&unfinished, path).map_err(error)
-            } else {
-                fs::rename(&unfinished, path).map_err(error)
-            }
+        // Nobody takes it for the rest of a crash while `_new` lives.
+        let written = (self.write_to(&unfinished, label, files)).and_then(|_new| match id() {
+            // Never onto a folder with something in it.
+            None => fs::rename(&unfinished, path).map_err(error),
+            // The old one is gone with the next line.
+            now if now == old => project_file::exchange(&unfinished, path).map_err(error),
+            Some(_) => Err(taken()),
         });
         fs::remove_dir_all(&unfinished).ok();
         written
     }
 
-    fn write_to(self, path: &Path, label: &str, files: &Path) -> Result<(), FolderError> {
+    fn write_to(
+        self,
+        path: &Path,
+        label: &str,
+        files: &Path,
+    ) -> Result<ProjectFolder, FolderError> {
         let error = |error| FolderError::Io(path.to_owned(), error);
         let mut folder = ProjectFolder::create(path, self.person)?;
         folder
@@ -179,22 +188,21 @@ impl Snapshot {
         for change in changes(self.writes, self.person, label) {
             folder.append(&change, true).map_err(error)?;
         }
-        folder.flush().map_err(error)
+        folder.flush().map_err(error)?;
+        Ok(folder)
     }
 }
 
 /// What a crash has left of a project that was being written begins with this.
 const UNFINISHED: &str = ".moss-unfinished-";
 
-/// A project that somebody is writing is locked.
+/// A project that somebody is writing is locked, as soon as it has a log.
 fn remove_unfinished(folder: &Path) {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     for entry in entries {
         let name = entry.file_name();
-        if name
-            .to_str()
-            .is_some_and(|name| name.starts_with(UNFINISHED))
-        {
+        let is_unfinished = name.to_str().is_some_and(|it| it.starts_with(UNFINISHED));
+        if is_unfinished && entry.path().join(LOG).exists() {
             ProjectFolder::remove(&entry.path());
         }
     }
