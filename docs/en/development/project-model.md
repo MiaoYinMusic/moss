@@ -342,3 +342,62 @@ Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second p
 - See [what users can undo](../features/collaboration.md#undo-and-history).
 - History contains every group of changes, with author, time and contents. It uses server arrival order for shared projects and local log order otherwise. It flags values both people changed while disconnected, even if they later undid those changes.
 - Go Back to Here restores the state after group n, including other people’s notes and plug-in settings. Moss writes the difference as one **new** group without erasing any history. You can undo the return itself. Matching recipes bring back the audio files from that point too.
+
+## Project alternatives
+
+A project can hold several versions of a song beside each other, like the branches of git. So far only the model has them. The app does not offer them yet.
+
+All alternatives share one `changes.log`, one room and one sequence of server numbers. An `Editor` has one of them open, and its project, history and undo are about that one. Every project has **Main**, which is stored as it always was. Versions up to 0.2.10 know nothing else. [alternatives.rs](../../../crates/project-model/src/alternatives.rs) holds the rule and the format below. Both are permanent.
+
+### Which change belongs where
+
+1. Every change was made in exactly one alternative. A packed change names it. Everything else was made in Main, including every change to the list of alternatives.
+2. An alternative begins with a change that holds its name, its parent and `Known`, a note of what its maker had of the parent at that moment. The ID of that change is the ID of the alternative. Main is 0:0.
+3. A change belongs to the alternative in which it was made. It also belongs to every other alternative whose `Known` covers it, if it belongs to the parent of that one.
+4. `Known` covers a change if it lists its ID by itself, or if it lists a change of the same session that is not older. A session sends its changes in the order of their dates, so whoever has one of them has all earlier ones. This holds on every way that a change can take: each one waits until the server has the one before, the server keeps all in one sequence, and everybody reads that from its beginning without a gap. It is wrong for two kinds, and `Known` lists each of these by itself: take-backs, which have borrowed dates and session numbers of their own, and changes of more than 4 MiB as stored. No server takes those, but it takes later ones of the same session.
+
+It follows that:
+
+- An edit changes only the alternative in which it was made.
+- Work from before the split that reaches the maker later, such as a recording made on a train, belongs only to the parent.
+- A take-back belongs only to the alternative in which it was written, and to those that begin there later. If an alternative begins when both crossed edits are there and the take-back is not, it shows both until the author of the later edit opens it: their computer then takes that edit back there as well. `ChangeId::behind` numbers the take-backs of an edit across all alternatives, because two with the same ID would be one change for the server. The next one gets the greatest number so far plus one. The first ID always stays free for Main, because 0.2.10 takes that one there without asking.
+- The rule looks only at the ID and the size of a change. So a change from a newer version has its place, too.
+
+### How they are stored
+
+All numbers are varints as in postcard, and an ID is its time and its session. The tests in `alternatives.rs` hold the exact bytes.
+
+**A change made outside Main** is packed into a harmless one with format 1, the same ID, person 0, no agent, kind 7 (automatic), the label `Plug-in Settings`, no writes and the greatest number (2⁶⁴ − 1) as `seen`. The real person and the real `seen` are only inside. If the outer change named the person, versions 0.2.4 through 0.2.10 would take it for an edit in Main that knew everything up to its `seen`, and would lose an edit of that person without a word. If it named the real `seen` of somebody who had been offline, they would compare old edits of Main again, and sometimes take one back. Behind it come:
+
+| Bytes | Meaning |
+| --- | --- |
+| `00` | Moss never takes this change back by itself |
+| `05` | A packed change, variant 5 of `MixEdit` |
+| ID | The alternative in which it was made |
+| Length, bytes | The whole change as `Change::to_bytes` writes it in Main |
+
+Versions 0.2.4 through 0.2.10 keep this and pass it on. History hides it there because of the label. Packing adds up to 100 bytes, which count towards the 4 MiB that the server accepts. A change that names Main here, has no complete entry, or does anything in 0.2.10 does not count as packed. It is a change of Main, with the same effect as in 0.2.10. If the contents have a newer format, another ID or damage, Moss refuses to open the alternatives to which the change belongs. All others stay open to edits.
+
+**The list of alternatives** consists of changes of Main with format 1, person 0, kind 7, the greatest number as `seen` and no writes. Their labels are what 0.2.10 shows in History, as the work of somebody else. Behind them come `00`, `06` for variant 6, the real person, and one of these:
+
+| Bytes | Contents | Label |
+| --- | --- | --- |
+| `00` | Name, ID of the parent, `Known` | `New Alternative “Slow”` |
+| `01` | ID of the alternative, new name | `Rename Alternative “Slow” to “Slower”` |
+| `02` | ID of the alternative, `01` for deleted or `00` for restored | `Delete Alternative “Slow”`, `Restore Alternative “Slow”` |
+
+`Known` is two lists of IDs: the last change of each session, and those listed by themselves. A name and each list start with their length. The greatest ID decides the name and whether the alternative is deleted, in whatever order the changes arrive. Deleting only hides an alternative. A beginning whose parent is not older does not count, and an alternative is there only once all its parents are. Moss ignores entries that it does not know, a new name or a deletion of Main, and anything behind these bytes.
+
+A name is one line of at most 128 bytes. Moss shows as much of a longer one, and “Untitled” if nothing is left. New Alternative refuses a beginning of more than 4 MiB, because the others would get the edits in there but never the beginning. In a shared project it also refuses while a step that is too large to send changes the song, or while Redo can bring such a step back: the others would begin with another song. A copy made with Save As is not a shared project.
+
+**The open alternative** is record 5 of `changes.log`, with 16 bytes: time and session, big-endian. Zeros stand for Main. The last one counts. It is local, like records 2 to 4, and `read_log` in 0.2.10 skips it. If only this record cannot be written, a new alternative is there and open all the same.
+
+**What this person has heard of** in Main is record 3 as before. It names a change, and its place in the whole log counts: everything up to there has been looked at. For any other alternative, record 6 says the same: the ID of the alternative, and then that of the change. What was written down about a parent counts for the alternative, too, if both had the same song at that moment. It does not count after that, because what was taken back or made again in the parent can be missing in the alternative. Versions up to 0.2.10 skip record 6. They take record 3 as a place in Main and would keep quiet about everything before it, so Moss never writes that about what was looked at elsewhere. For 0.2.10, a packed change is one of Main, so record 3 can name one of these. Moss writes record 3 exactly as 0.2.10 does: the same bytes at the same moments.
+
+### Opening, copying and sharing
+
+- Opening an alternative is the same as closing the project and opening it with that one, so both show and tell the same. Moss reads the log again. With 100,000 changes and ten alternatives, that took 59–68 ms on a Mac mini (`examples/speed.rs`). The folder, the session, the clock, the counter of object IDs and the changes to send stay. If Moss cannot read the log, nothing changes, and it asks the person to use Save As: that writes a copy from memory, where everything still is.
+- Changes for other alternatives stay packed in memory. They count in `Editor::seen`, `Editor::unsent` and `Editor::take_outgoing` like all others.
+- `Editor::open` opens Main and stays there, because the app cannot show or leave another alternative yet. `Editor::open_as_left` opens the one that was open last. If that cannot be opened, it opens Main and says why.
+- [Crossed edits](#when-two-people-edit-at-once) are settled in the open alternative only. In another one, they are settled as soon as their author opens it. `Editor::is_settled` and `Editor::awaited` speak of the open one, too. That is enough as long as nobody can make an alternative in a shared song. It has to change before that, because in a copy or on another server it can be too late.
+- Save As copies all alternatives and gives each of them the new name. This works also while one is open that is locked because it holds something newer.
