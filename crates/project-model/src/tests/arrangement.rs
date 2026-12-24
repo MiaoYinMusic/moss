@@ -108,6 +108,28 @@ fn clear_only_empties_regions_then_remove_closes_the_gap_in_every_lane() {
 }
 
 #[test]
+fn a_jump_at_a_join_stays_a_jump() {
+    let mut e = editor(0);
+    let [_, verse, _] = sections(&mut e);
+    e.add_song_section("Bridge", BAR).unwrap();
+    let lane = Automated::Volume(e.audio_track());
+    e.add_points(
+        lane,
+        &[(BAR, -6.), (BAR, 0.), (2 * BAR, 0.), (2 * BAR, -6.)],
+    )
+    .unwrap();
+
+    e.move_song_sections(&[verse], None).unwrap();
+    let curve = e.project().curve(lane).unwrap();
+    for bar in 1..=4 {
+        let tick = (bar * BAR) as f64;
+        assert_eq!(curve.at(tick - 0.5), if bar == 4 { 0. } else { -6. });
+        assert_eq!(curve.at(tick), if bar == 3 { 0. } else { -6. });
+    }
+    check(&e);
+}
+
+#[test]
 fn every_lane_including_the_tail_keeps_its_values_through_a_ramp() {
     let mut e = editor(0);
     let [a, b, c] = sections(&mut e);

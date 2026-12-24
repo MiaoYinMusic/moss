@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 mod regions;
+mod stretches;
+
 use super::{finite, title};
 use crate::change::MixEdit;
 use crate::project::value::Birth;
@@ -12,6 +14,7 @@ use crate::{
     PointId, Ticks, TrackId,
 };
 use regions::RegionLane;
+pub(super) use stretches::Stretch;
 
 /// Two values that are as near as this are the same for a curve.
 const SAME: f64 = 1e-9;
