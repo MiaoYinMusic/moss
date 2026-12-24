@@ -64,6 +64,8 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Anyone with the matching plug-in can use Take Over from the plug-in slot, Piano Roll, shortcut menu or Track menu. ⌘Z reverses it | No other member | Work can continue while the owner is away |
 | A region moved to someone else’s instrument track uses that instrument. On an empty track it can keep its borrowed instrument | The track determines the sound | The person moving it may lack the original plug-in |
 | Moss saves each edit immediately. ⌘S marks History | ⌘S saves | Shared projects have no unsaved state |
+| A project from a [template](../guide/key-commands.md#templates) is on disk at once, as Untitled 1 and so on, or with the name from the start window | It has no name until you save it | Moss has no unsaved projects |
+| A template has no undo history and none of the names of the people who worked on the song | One editor | Whoever gets a template or a project from it should not see who worked on the song before |
 | A built-in instrument with someone else’s effects plays dry until the render arrives | One editor | Both people can keep editing notes |
 | Third-party track effects render per region for collaborators | One editor | [Collaborators can listen without the plug-in](mixing.md#how-collaborators-hear-third-party-effects) |
 | Plug-ins on buses and Stereo Out require local installation | One editor | Mixed audio belongs to no single region |

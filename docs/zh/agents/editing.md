@@ -250,6 +250,13 @@
 - 每行的六段按表头 `band_edges_hz` 从低到高排列。起音另有从歌曲开头算起的秒数 `seconds` 和强度 `strength`。同一轨的响度滤波不中断。一次最多 500 行，超过时按轨道或时间分开测。
 - `normalize_regions` 选 `true_peak_dbtp` 或 `loudness_lufs`，`group` 可用 `all`、`per_track`、`individually`。它替换片段原有的增益，默认的 `all` 给各片段相同增益。结果的 `gain_db` 按片段编号给出处理后的增益，另列受限的和跳过的片段。跳过的保留原增益。
 
+### 模板
+
+- `save_template` 把工程现在的样子存成[模板](../guide/key-commands.md#模板)。只给 `name`，不能给路径。工程不变，`result.template` 是模板名。已有哪些模板，用 `{"kind":"templates"}` 读。
+- 已有同名模板时会拒绝。先问过用户，再给 `"replace":true`。替换不能撤销。
+- 录音时、别人的文件还在路上时，或这个模板正作为工程打开时，也会拒绝。
+- 智能体只在打开的工程里工作，不能从模板开始新工程，要由人在 **File → New from Template** 里选。
+
 ### 导入
 
 - `import_audio` 和 `import_midi` 给 `path` 和歌曲位置 `at`，音频还可给已有的 `track`。若导入期间该轨被删，`remarks` 说明录音现在在哪条新轨。

@@ -252,4 +252,5 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `song` | 只有甲有乐器，导入 MIDI，检查弯音、踏板和同时录乐器与人声 | imported.png、bend.png、playing.png、watching.png |
 | `stacks` | 创建、嵌套、收起、展开、混音器和智能体操作 | dialog.png、nested.png、closed.png、expanded.png、mixer.png、agent.png |
 | `takes` | 录音、分段菜单、文件夹遮挡、末圈波形和补录 | during.png、menu.png、overlap.png、loop.png、punched.png |
+| `template` | 把歌曲存成模板、替换模板、从启动窗口开始工程、在那里改名、移到废纸篓前先问 | dialog.png、replace.png、start.png、menu.png、rename.png、begun.png |
 | `tracks` | 多选、移动、推子联动、接线、录音启用和导出 | selected.png、moved.png、faders.png、routed.png、armed.png、export.png |
