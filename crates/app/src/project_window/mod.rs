@@ -348,6 +348,7 @@ impl ProjectWindow {
             return;
         }
         let changed = self.document.update(cx, Workspace::tick);
+        crate::favorites::refresh(cx);
         // The session has now posted the omissions from successful imports.
         if !self.import_errors.is_empty() {
             self.complain(self.import_errors.join(" "), cx);

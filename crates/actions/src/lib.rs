@@ -21,15 +21,23 @@ mod short_ids;
 
 use std::fmt;
 
+use moss_project_model::Device;
+use moss_project_session::Session;
+
 pub use action_context::Pointing;
 pub use action_runner::{ActionRunner, Outcome, Request, SharedRunnerState, Undo};
 pub use actions::{Action, all, check_tool_arguments, find};
 pub use collaborator_changes::with_sharing;
 pub use musical_input::Position;
-pub use queries::StepNumber;
+pub use queries::{StepNumber, plugin_groups};
 
 /// Largest serialized reply that the local MCP helper can receive.
 pub const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
+
+/// One that comes with Moss or is installed, by its name in `read plugins`.
+pub fn plugin_named(session: &Session, name: &str) -> Result<Device, Problem> {
+    actions::effects::Catalog::named(&session.installed_plugins(), name)
+}
 
 /// Why nothing was done, and what to do instead. For the one who sent the request.
 #[derive(Clone, Debug, PartialEq, Eq)]

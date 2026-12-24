@@ -12,6 +12,7 @@ mod commands;
 #[cfg(feature = "drive")]
 mod drive;
 pub mod effect_panel;
+mod favorites;
 mod file_dialogs;
 mod issue_report;
 #[cfg_attr(target_os = "linux", path = "macos_linux.rs")]

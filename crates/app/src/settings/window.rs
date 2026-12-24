@@ -1175,6 +1175,14 @@ impl Render for SettingsWindow {
             .on_action(|_: &crate::commands::Settings, window, _| window.activate_window())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                if key.key == "escape" && this.tab == Tab::Plugins {
+                    if this.plugins.read(cx).has_menu() {
+                        return;
+                    }
+                    if this.plugins.update(cx, |tab, cx| tab.close_list(cx)) {
+                        return cx.stop_propagation();
+                    }
+                }
                 if key.key == "escape" || (key.modifiers.platform && key.key == "w") {
                     this.close(window, cx);
                     cx.stop_propagation();
@@ -1851,7 +1859,7 @@ impl SettingsWindow {
 mod tests {
     use super::fixtures::{Fake, keyboard};
     use super::*;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -1929,6 +1937,40 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {id}"));
             self.cx
                 .simulate_click(bounds.center(), Modifiers::default());
+        }
+
+        fn right_click(&mut self, id: &'static str) {
+            let at = self.cx.debug_bounds(id).unwrap().center();
+            let none = Modifiers::default();
+            self.cx.simulate_mouse_down(at, MouseButton::Right, none);
+            self.cx.simulate_mouse_up(at, MouseButton::Right, none);
+        }
+
+        fn shows(&mut self, id: &'static str) -> bool {
+            self.cx.debug_bounds(id).is_some()
+        }
+
+        /// What the table of plug-ins shows.
+        fn choose(&mut self, choice: &'static str) {
+            self.click("shown-plugins");
+            self.click(choice);
+        }
+
+        /// How many plug-ins the table shows.
+        fn status(&mut self) -> String {
+            self.cx.read(|cx| {
+                let library = crate::settings::plugins_tab::library(cx).unwrap();
+                let tab = self.view.read(cx).plugins.read(cx);
+                tab.status(library.read(cx))
+            })
+        }
+
+        /// The names of the marked plug-ins.
+        fn marked(&mut self) -> Vec<String> {
+            self.cx.read(|cx| {
+                let marked = self.view.read(cx).plugins.read(cx).marked();
+                marked.into_iter().map(str::to_owned).collect()
+            })
         }
 
         fn tick(&mut self) {
@@ -2188,6 +2230,152 @@ mod tests {
         rig.click("scan-failed");
         assert_eq!(rig.cx.read(|cx| library.read(cx).progress().scanning), 3);
         settle(&mut rig);
+    }
+
+    /// The tab with the plug-ins, among them two in one bundle, and the key of Air Chorus.
+    fn with_favorites(
+        cx: &mut TestAppContext,
+    ) -> (Rig<'_>, Rc<moss_project_session::Profile>, String) {
+        let (devices, folder) = setup(cx);
+        let kit = folder.join("Kit.vst3/Contents/Resources");
+        std::fs::create_dir_all(&kit).unwrap();
+        let classes = [(90, "Kit Echo"), (91, "Kit Hall")].map(|(number, name)| {
+            format!(
+                "{{CID: '{number:032x}', Category: 'Audio Module Class', Name: '{name}', \
+                 Vendor: 'Sundial', Version: '1', 'Sub Categories': ['Fx']}}"
+            )
+        });
+        let json = format!("{{Classes: [{}]}}", classes.join(","));
+        std::fs::write(kit.join("moduleinfo.json"), json).unwrap();
+        let library = crate::settings::plugins_tab::preview::fixture(&folder, false).unwrap();
+        let chorus = library.find(2_u128.to_be_bytes()).unwrap().id.to_string();
+        let own = folder.join("favorites");
+        std::fs::create_dir(&own).unwrap();
+        let profile = Rc::new(moss_project_session::Profile::open(&own).unwrap().0);
+        cx.update(|cx| {
+            crate::favorites::install(profile.clone(), cx);
+            crate::settings::plugins_tab::share(library, cx);
+        });
+        let (view, cx) = cx.add_window_view(SettingsWindow::new);
+        cx.simulate_resize(size(px(WIDTH), px(Tab::Plugins.height())));
+        let mut rig = Rig {
+            view,
+            devices,
+            folder,
+            cx,
+        };
+        rig.click("Plug-ins");
+        (rig, profile, chorus)
+    }
+
+    #[gpui::test]
+    fn plugins_are_starred_and_grouped(cx: &mut TestAppContext) {
+        let (mut rig, profile, chorus) = with_favorites(cx);
+        rig.click("star-Air Chorus");
+        assert!(profile.plugin_favorites().current().is_starred(&chorus));
+        // Those that come with Moss have a list of their own.
+        rig.choose("shown-plugins-1");
+        rig.click("star-EQ");
+        let gone = "clap:00000000000000000000000000000000";
+        let star = |_: &mut Window, cx: &mut App| crate::favorites::toggle_star(gone, cx);
+        rig.cx.update(star).unwrap();
+        rig.choose("shown-plugins-2");
+        assert_eq!(rig.status(), "3 plug-ins, 1 not available");
+        assert!(rig.shows("plugin-1") && !rig.shows("plugin-2"));
+
+        // A new group is shown at once, and a second one can go before it.
+        for name in ["Vocals", "Drums"] {
+            rig.click("edit-plugin-groups");
+            rig.click("new-plugin-group");
+            rig.cx.simulate_input(name);
+            rig.cx.simulate_keystrokes("enter");
+        }
+        assert_eq!(rig.status(), "0 plug-ins");
+        assert!(rig.shows("empty-plugins"));
+        rig.click("edit-plugin-groups");
+        rig.click("plugin-group-up");
+        let names = |profile: &moss_project_session::Profile| {
+            let favorites = profile.plugin_favorites().current();
+            let names = favorites
+                .groups()
+                .iter()
+                .map(|group| group.name().to_owned());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(names(&profile), ["Drums", "Vocals"]);
+        rig.click("edit-plugin-groups");
+        rig.click("rename-plugin-group");
+        rig.cx.simulate_keystrokes("cmd-a");
+        rig.cx.simulate_input("Kit");
+        rig.cx.simulate_keystrokes("enter");
+        assert_eq!(names(&profile), ["Kit", "Vocals"]);
+
+        rig.choose("shown-plugins-1");
+        rig.right_click("star-EQ");
+        rig.click("in-group-0");
+        rig.choose("shown-plugins-3");
+        assert_eq!(rig.status(), "1 plug-in");
+        // Escape closes one thing after the other, and the window last.
+        rig.click("edit-plugin-groups");
+        rig.cx.simulate_keystrokes("escape");
+        assert!(!rig.shows("new-plugin-group"));
+        rig.click("shown-plugins");
+        rig.cx.simulate_keystrokes("escape");
+        assert!(!rig.shows("shown-plugins-0") && rig.shows("plugin-0"));
+        rig.click("edit-plugin-groups");
+        rig.click("delete-plugin-group");
+        assert_eq!(names(&profile), ["Vocals"]);
+        // The table goes back to the installed ones, whose scan waits for an answer.
+        assert_eq!(rig.status(), "Paused   17 of 18 bundles");
+    }
+
+    #[gpui::test]
+    fn the_menu_and_the_star_of_a_plugin_are_for_that_one(cx: &mut TestAppContext) {
+        let (mut rig, profile, chorus) = with_favorites(cx);
+        rig.click("text-field");
+        rig.cx.simulate_input("kit");
+        rig.right_click("star-Kit Echo");
+        // The switch and the scan are for the whole bundle, but the menu is not.
+        assert_eq!(rig.marked(), ["Kit Echo"]);
+        rig.cx.simulate_keystrokes("escape");
+        assert!(!rig.shows("favorite") && rig.shows("plugin-1"));
+        rig.click("plugin-0");
+        assert_eq!(rig.marked(), ["Kit Echo", "Kit Hall"]);
+        rig.right_click("star-Kit Echo");
+        rig.cx.simulate_keystrokes("down enter");
+        assert_eq!(profile.plugin_favorites().current().starred().len(), 1);
+        rig.click("text-field");
+        rig.cx.simulate_keystrokes("cmd-a backspace");
+
+        // Among the favorites a second click takes the first one back.
+        rig.click("star-Air Chorus");
+        rig.choose("shown-plugins-2");
+        let star = rig.cx.debug_bounds("star-Air Chorus").unwrap().center();
+        for (is_on, status) in [(false, "1 plug-in"), (true, "2 plug-ins")] {
+            rig.cx.simulate_click(star, Modifiers::default());
+            assert_eq!(rig.status(), status);
+            let favorites = profile.plugin_favorites().current();
+            assert_eq!(favorites.is_starred(&chorus), is_on);
+        }
+        rig.click("star-Air Chorus");
+        rig.choose("shown-plugins-2");
+        assert!(rig.shows("star-Kit Echo") && !rig.shows("star-Air Chorus"));
+
+        // The shown group is still known after a change of upper and lower case.
+        for name in ["Drums", "vocals"] {
+            rig.click("edit-plugin-groups");
+            rig.click("new-plugin-group");
+            rig.cx.simulate_input(name);
+            rig.cx.simulate_keystrokes("enter");
+        }
+        let rename = |_: &mut Window, cx: &mut App| {
+            crate::favorites::change(cx, |favorites| favorites.rename_group("vocals", "Vocals"))
+        };
+        rig.cx.update(rename).unwrap();
+        rig.click("edit-plugin-groups");
+        rig.click("plugin-group-up");
+        let favorites = profile.plugin_favorites().current();
+        assert_eq!(favorites.groups()[0].name(), "Vocals");
     }
 
     #[gpui::test]

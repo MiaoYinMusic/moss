@@ -80,6 +80,23 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 能关本人的麦克风，不能打开，也没有别的操作能打开。音量只在本机生效，不进工程，不能撤销。
 
+### 收藏和插件分组
+
+`favorites` 改本人的[插件星标和分组](../features/instruments-and-routing.md#收藏和插件分组)，用 [`read plugins`](reading.md#收藏和插件分组) 看现在有哪些。
+
+| `action` | 参数 |
+| --- | --- |
+| `star`、`unstar` | `plugins`，一串名字 |
+| `add_group` | `group` 是名字，可以用 `plugins` 直接放进插件 |
+| `add_to_group`、`remove_from_group` | `group` 和 `plugins` |
+| `rename_group` | `group` 和新名字 `name` |
+| `move_group` | `group` 和新位置 `position`，从 1 数起 |
+| `delete_group` | `group`。里面的插件和星标都还在 |
+
+插件名的写法和 `add_effect` 一样，例如 `EQ` 或 `Echo (CLAP)`，每种格式各有自己的星标。有一个名字不认识，就什么都不改。分组名不分大小写。
+
+每次都返回 `changed`、收藏的个数 `starred`，以及和 `read plugins` 一样的 `groups`。收藏和分组属于这台 Mac，不进工程，也不占撤销步骤。只改本人要求改的。
+
 ### 原生插件
 
 `plugin` 管智能体写的原生插件，见[原生插件](native-plug-ins.md)。`{"action":"guide"}` 返回说明，可给 `topic`：`start`、`clap`、`vst3`、`au`、`share`，没打开 Moss 也能读。
@@ -108,7 +125,7 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 - 智能体和人走同一个编辑入口，遵守同样的插件归属规则。
 - 安装原生插件需要本人在窗口同意。智能体不能通过 MCP 打开麦克风、发邀请或把音频导出到任意目录。
-- 智能体不能开始录音、删除电脑上的文件，或改 Settings 窗口里的选项。`arm_tracks`、`set_track_inputs` 和 `transport` 的 `overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。
+- 智能体不能开始录音、删除电脑上的文件，或改 Settings 窗口里的选项。`arm_tracks`、`set_track_inputs` 和 `transport` 的 `overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`favorites` 只改插件的星标和分组。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。
 
 只导入用户明确指定的文件，共享工程会把文件传给搭档。
 

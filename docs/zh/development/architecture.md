@@ -121,7 +121,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
   播放时每个屏幕帧重画一次，其余时间只在有变化时重画。混音台、inspector、钢琴卷帘和右侧面板有各自的缓存，没变就不重新布局。
 - **命令**都在 `commands/mod.rs` 的一张表里，菜单、快捷键、弹出菜单和插件窗口传回来的按键共用这张表。单个字符的快捷键不用 GPUI 的 key binding，因为按住不放时它会重复触发，打字时也会触发。插件窗口只能触发一小部分命令：插件可能把自己用过的键也传回来。
 - **提示**：`workspace.complain` 和 `Session` 的通知显示成一条横幅，几秒后消失，并留在右侧的 Messages 里。
-- **本机设置**：窗口布局、缩放、循环范围和主音量随工程保存在本机的工程设置里。音频设备、count-in、名字和颜色存在配置文件夹里（默认 `~/Library/Application Support/Moss`，`--profile` 可以换，这样一台电脑上能开两个独立的 Moss）。
+- **本机设置**：窗口布局、缩放、循环范围和主音量随工程保存在本机的工程设置里。音频设备、count-in、名字、颜色、收藏的插件和插件分组存在配置文件夹里（默认 `~/Library/Application Support/Moss`，`--profile` 可以换，这样一台电脑上能开两个独立的 Moss）。
 - **文件面板**都经过 `file_dialogs.rs`，脚本才能替用户选文件。用脚本操作 Moss 的方法见 [界面测试](ui-tests.md)。
 - **图标**全部自己画，在 `ui-kit/src/icons.rs`。
 - **颜色**在 `ui-kit/src/theme.rs`。

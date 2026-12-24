@@ -123,7 +123,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
   The window redraws every display frame during playback. Otherwise it redraws only on changes. The mixer, inspector, Piano Roll and right panel each cache their layout and skip layout work when unchanged.
 - **Commands** share one table in `commands/mod.rs` across menus, shortcuts, pop-up menus and keys forwarded by plug-in windows. GPUI key bindings repeat when held and can fire while typing, so Moss handles single-character shortcuts separately. Plug-in windows can trigger only a small subset of commands because plug-ins sometimes forward keys they already used.
 - **Messages** from `workspace.complain` and `Session` appear in a banner for a few seconds and remain in Messages on the right.
-- **Local settings** for each project include window layout, zoom, cycle range and master volume. The profile stores audio devices, count-in, name and color. It defaults to `~/Library/Application Support/Moss`. Use `--profile` to run two independent copies on one Mac.
+- **Local settings** for each project include window layout, zoom, cycle range and master volume. The profile stores audio devices, count-in, name, color, and favorite plug-ins with their groups. It defaults to `~/Library/Application Support/Moss`. Use `--profile` to run two independent copies on one Mac.
 - **File dialogs** all go through `file_dialogs.rs` so scripts can choose files for the user. See [UI tests](ui-tests.md).
 - **Icons** are custom drawings in `ui-kit/src/icons.rs`.
 - **Colors** live in `ui-kit/src/theme.rs`.

@@ -4,6 +4,7 @@
 mod audio;
 mod automation;
 mod calls;
+mod favorites;
 mod fields;
 mod file_drag;
 mod global_tracks;
@@ -48,6 +49,8 @@ struct Rig<'a> {
     cx: &'a mut VisualTestContext,
     /// The profile, the keyboards and the fake plugins.
     parts: support::Rig,
+    /// The menus follow it as long as it is there.
+    _library: Library,
 }
 
 impl<'a> Rig<'a> {
@@ -74,6 +77,7 @@ impl<'a> Rig<'a> {
             let devices = SessionDevices::new(parts.profile.clone(), parts.keyboards.clone());
             devices.attach(&document);
             settings_window::install(parts.folder().into(), Rc::new(devices), cx);
+            crate::favorites::install(parts.profile.clone(), cx);
             Library::new(Rc::default(), cx)
         });
         let (shell, cx) = cx.add_window_view(|window, cx| {
@@ -86,6 +90,7 @@ impl<'a> Rig<'a> {
             shell,
             cx,
             parts,
+            _library: library,
         }
     }
 

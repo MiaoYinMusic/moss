@@ -2,9 +2,24 @@
 
 [中文](../../zh/features/instruments-and-routing.md)
 
-New software instrument tracks start empty. Click an empty Instrument or Audio FX slot to search. On an occupied slot, click the left side to switch the plug-in on or off, the middle to open its window or the right side to replace or remove it. The menu lists Moss’s own plug-ins first, then recent choices, categories and manufacturers. Type to search all of them. Audio Units, VST3 or CLAP appears only when the same name has several formats. Scan or disable plug-ins in Settings → Plug-ins.
+New software instrument tracks start empty. Click an empty Instrument or Audio FX slot to search. On an occupied slot, click the left side to switch the plug-in on or off, the middle to open its window or the right side to replace or remove it. The menu lists your [favorites and groups](#favorites-and-plug-in-groups) first, then Moss’s own plug-ins, recent choices, categories and manufacturers. Type to search all of them. Audio Units, VST3 or CLAP appears only when the same name has several formats. Scan or disable plug-ins in Settings → Plug-ins.
 
 Different formats of the same plug-in cannot share settings. Take Over requires the same format.
+
+## Favorites and plug-in groups
+
+**Star the plug-ins you use often and sort them into groups of your own.** Both appear at the top of the slot menu.
+
+- Click the star at the right end of a plug-in, or press ⌘D to star the highlighted one. If that one is scrolled out of sight, ⌘D only shows it. The rows stay where they are, so a second click takes the star back. The next time you open the menu, the plug-in is under Favorites. In search results it comes first.
+- Right-click a plug-in to choose its groups or make a new one, such as Vocals. A plug-in can be in several groups. Each group has a row that opens like a category.
+- Right-click a group to rename, move or delete it. It moves past the next group that the menu shows. Deleting a group keeps its plug-ins and their stars.
+- The menu shows only what fits the slot. A group with nothing for this slot has no row.
+- The VST3, Audio Units and CLAP versions of a plug-in each have a star and groups of their own.
+- Settings → Plug-ins has the same stars and shortcut menus. Choose Moss, Favorites or a group beside the search field to see what is in it. Groups… also makes, renames, moves and deletes groups.
+- Favorites and groups belong to this Mac and work in all projects. They never reach the people you share with and have no undo step.
+- A plug-in that isn’t installed at the moment keeps its star and groups. Settings counts it as not available, like one that hasn’t been scanned.
+
+Moss keeps them in `plug-in-favorites.txt` in the profile. If the file is damaged, Moss tells you, leaves it alone and works without favorites. Move the file aside to start a new list.
 
 ## Play from a keyboard
 

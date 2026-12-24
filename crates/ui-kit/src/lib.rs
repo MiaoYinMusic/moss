@@ -354,7 +354,7 @@ pub fn menu_row(
         .hover(|s| s.bg(theme::accent_soft()))
         .cursor_pointer()
         .child(check(checked))
-        .child(label.clone());
+        .child(div().min_w_0().truncate().child(label.clone()));
     findable(row, id, label)
 }
 
@@ -854,5 +854,30 @@ impl Render for Tip {
                 .rounded_md()
                 .child(self.0.clone()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Menu;
+
+    impl Render for Menu {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let row = menu_row("row", "A line that is much wider than its button", false);
+            let button = div().relative().size(px(22.0));
+            div()
+                .pl(px(600.0))
+                .child(button.child(menu_below([row], |_, _, _| {})))
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_is_as_wide_as_its_lines(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Menu);
+        cx.simulate_resize(size(px(800.0), px(200.0)));
+        let row = cx.debug_bounds("row").unwrap();
+        assert!(row.size.width > px(250.0), "{row:?}");
     }
 }

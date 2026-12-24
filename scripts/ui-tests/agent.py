@@ -125,7 +125,7 @@ def story():
     assert receive(number)["protocolVersion"] == "2025-06-18"
     send("notifications/initialized", {}, True)
     tools = receive(send("tools/list", {}))["tools"]
-    assert len(tools) == 10
+    assert len(tools) == 11
     read = next(t for t in tools if t["name"] == "read")
     assert {"keys", "chords"} <= set(read["inputSchema"]["properties"]["kind"]["enum"])
     key = send("tools/call", {"name": "look"})
@@ -339,7 +339,7 @@ def story():
     anna.do("click #allow-agents")
     anna.agents(False)
     assert not (profile / "Agents/moss.sock").exists()
-    assert len(receive(send("tools/list", {}))["tools"]) == 10
+    assert len(receive(send("tools/list", {}))["tools"]) == 11
     print("Shared song, local undo, identical bounces and disconnect verified.")
 
 
