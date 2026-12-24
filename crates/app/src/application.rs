@@ -2278,6 +2278,13 @@ mod tests {
         assert!(start_window(cx).is_none());
         begin_from(&template(&rig, "Rock"), cx);
         assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 2"));
+
+        // Also while the template itself is the open project, which is closed first.
+        let path = template(&rig, "Rock").path;
+        perform_and_wait(StartEvent::Open { path }, cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Rock"));
+        begin_from(&template(&rig, "Rock"), cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 3"));
     }
 
     #[gpui::test]
