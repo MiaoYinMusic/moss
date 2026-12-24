@@ -301,7 +301,7 @@ fn a_command_from_the_menu_bar_closes_an_open_menu(cx: &mut TestAppContext) {
     r.tick();
     assert_eq!(r.project(|p| p.clip(MIDI).unwrap().name.clone()), "Hello");
 
-    // This dialog leaves the focus where it was.
+    // A knob has the keys, and then the dialog.
     r.open_delay();
     r.click_widget("knob-1");
     r.frames();

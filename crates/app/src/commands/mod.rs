@@ -582,6 +582,9 @@ pub fn bind_keys(cx: &mut App) {
     let predicate = |text| Rc::new(KeyBindingContextPredicate::parse(text).expect("valid"));
     let in_window = predicate("Daw && !TextField");
     let tracks = predicate("Daw && !TextField && !PianoRoll");
+    // In an empty song these keys are for the cards of New Track.
+    let start = predicate("Daw && !TextField && !FirstTrack");
+    let neighbours = predicate("Daw && !TextField && !PianoRoll && !FirstTrack");
     // Only tells the menus which key to show: nothing has this context.
     let in_menus = predicate("MenuHint");
     let bindings: Vec<_> = COMMANDS
@@ -591,6 +594,8 @@ pub fn bind_keys(cx: &mut App) {
             let context = match command.key {
                 "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" => None,
                 _ if command.is_plain() => Some(in_menus.clone()),
+                "enter" => Some(start.clone()),
+                "left" | "right" => Some(neighbours.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
                 _ => Some(in_window.clone()),
             };

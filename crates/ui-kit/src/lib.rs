@@ -696,6 +696,18 @@ pub fn popup<T: PartialEq + 'static>(
     if !open {
         return root;
     }
+    root.children(popup_list(id, px(332.0), choices, selected, keys, choose))
+}
+
+/// The open list of a [`popup`], and what notices a press beside it.
+pub fn popup_list<T: PartialEq + 'static>(
+    id: &'static str,
+    width: Pixels,
+    choices: Vec<(T, String)>,
+    selected: &T,
+    keys: Option<&MenuKeys>,
+    choose: std::rc::Rc<impl Fn(&Option<T>, &mut Window, &mut App) + 'static>,
+) -> [gpui::Deferred; 2] {
     let close = choose.clone();
     let backdrop = gpui::anchored().position(point(px(0.0), px(0.0))).child(
         div()
@@ -710,7 +722,7 @@ pub fn popup<T: PartialEq + 'static>(
         .id(SharedString::from(format!("{id}-choices")))
         .occlude()
         .py_1()
-        .w(px(332.0))
+        .w(width)
         .max_h(px(196.0))
         .overflow_y_scroll()
         .when_some(keys, |list, keys| list.track_scroll(&keys.scroll))
@@ -748,8 +760,10 @@ pub fn popup<T: PartialEq + 'static>(
                     }
                 }),
         );
-    root.child(gpui::deferred(backdrop).priority(1))
-        .child(gpui::deferred(gpui::anchored().snap_to_window().child(list)).priority(2))
+    [
+        gpui::deferred(backdrop).priority(1),
+        gpui::deferred(gpui::anchored().snap_to_window().child(list)).priority(2),
+    ]
 }
 
 /// Keeps a temporary text field alive until Return, Escape or loss of focus.

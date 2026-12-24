@@ -1,15 +1,22 @@
 //! What is asked about tracks and regions. A rename keeps its original IDs
 //! even if the selection changes before Return.
 
-use crate::timeline::Timeline;
+use crate::project_window::new_track::{Created, NewTrack, upper_light};
+use crate::timeline::{HEADER_WIDTH, RULER_HEIGHT, Timeline};
 use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
-use gpui::{Context, Div, FontWeight, MouseButton, Window, div, prelude::*, px};
-use moss_project_model::{StackKind, TrackId, TrackKind};
+use gpui::{
+    BoxShadow, Context, Div, Entity, FontWeight, KeyDownEvent, MouseButton, Window, div,
+    prelude::*, px, rgb, rgba,
+};
+use moss_project_model::{StackKind, TrackId};
+
+/// Of the cards, with their margins.
+const NEW_TRACK_WIDTH: f32 = 684.0;
 
 pub enum Dialog {
-    New,
+    New(Entity<NewTrack>),
     Stack,
     Delete(Vec<TrackId>),
     Rename(&'static str, widgets::Editor),
@@ -17,6 +24,17 @@ pub enum Dialog {
 
 fn title(text: &'static str) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(text)
+}
+
+fn new_track_title() -> Div {
+    let title = div()
+        .text_size(px(17.0))
+        .font_weight(FontWeight(650.0))
+        .child("New Track");
+    (div().h(px(52.0)).px(px(20.0)).pt(px(1.0)))
+        .flex()
+        .items_center()
+        .child(title)
 }
 
 fn panel() -> Div {
@@ -67,11 +85,6 @@ impl Timeline {
                 w.select_tracks(first, &ids, false, cx);
             }
         });
-        cx.notify();
-    }
-
-    pub fn new_tracks(&mut self, cx: &mut Context<Self>) {
-        self.dialog = Some(Dialog::New);
         cx.notify();
     }
 
@@ -170,58 +183,188 @@ impl Timeline {
         self.dialog = Some(Dialog::Rename(title, field));
     }
 
-    /// One large button for each kind of track.
-    fn choices(&self, cx: &Context<Self>) -> Div {
-        let kinds = [
-            (
-                "new-instrument",
-                "Software Instrument",
-                Icon::Keys,
-                TrackKind::Instrument,
-            ),
-            ("new-audio", "Audio", Icon::Wave, TrackKind::Audio),
-        ];
-        div()
-            .flex()
-            .gap_2()
-            .children(kinds.map(|(id, label, shape, kind)| {
-                widgets::button(id, label)
-                    .w(px(148.))
-                    .h(px(84.))
-                    .flex_col_reverse()
-                    .gap_2()
-                    .child(icon(shape, 26.0, theme::accent()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.add_track(kind, cx);
-                    }))
-            }))
+    // ---- new tracks --------------------------------------------------------
+
+    pub fn new_tracks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = self.new_form(cx);
+        form.update(cx, |form, cx| form.take_focus(window, cx));
+        self.dialog = Some(Dialog::New(form));
+        cx.notify();
     }
 
-    /// What a project without tracks shows in their place.
-    pub fn first_track(&self, cx: &Context<Self>) -> Option<Div> {
-        if self.dialog.is_some()
-            || !self
-                .document
-                .read(cx)
-                .session()
-                .visible_tracks(false)
-                .is_empty()
-        {
-            return None;
+    fn new_form(&self, cx: &mut Context<Self>) -> Entity<NewTrack> {
+        let form = cx.new(|cx| NewTrack::new(self.document.clone(), cx));
+        cx.observe(&form, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&form, |this, _, Created(tracks), cx| {
+            this.dialog = None;
+            this.first = None;
+            if let Some(&first) = tracks.first() {
+                (this.document).update(cx, |w, cx| w.select_tracks(first, tracks, false, cx));
+                this.reveal(first, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        form
+    }
+
+    /// The cards that are on the screen.
+    pub fn new_track_form(&self) -> Option<&Entity<NewTrack>> {
+        match &self.dialog {
+            Some(Dialog::New(form)) => Some(form),
+            Some(_) => None,
+            None => self.first.as_ref(),
         }
-        let choices = panel()
-            .items_center()
-            .child(title("New Track"))
-            .child(self.choices(cx));
-        Some(center().child(choices))
+    }
+
+    /// An empty song shows the cards in its lanes.
+    pub fn offer_first_track(&mut self, cx: &mut Context<Self>) {
+        let session = self.document.read(cx).session();
+        if session.visible_tracks(false).is_empty() {
+            if self.first.is_none() {
+                self.first = Some(self.new_form(cx));
+            }
+            return;
+        }
+        let Some(form) = self.first.take() else {
+            return;
+        };
+        let editor = session.editor();
+        let is_own_track = (editor.changes_since(0).next_back())
+            .is_some_and(|change| editor.is_from_here(change) && change.author.agent.is_none());
+        // Somebody else was faster. Who is choosing something can go on.
+        if !is_own_track && self.dialog.is_none() && form.read(cx).is_in_use() {
+            self.dialog = Some(Dialog::New(form));
+        }
+    }
+
+    pub fn render_first_track(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let form = self.first.as_ref().filter(|_| self.dialog.is_none())?;
+        let (cards, problem, create) = form.update(cx, |form, cx| {
+            let cards = form.render_cards(cx);
+            (cards, form.render_problem(), form.render_create(cx))
+        });
+        let content = div()
+            .w(px(NEW_TRACK_WIDTH))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            // Without `occlude`, or no file could be dropped here.
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                this.focus.focus(window, cx);
+                cx.stop_propagation();
+            }))
+            .child(new_track_title().justify_center())
+            .child(cards)
+            .child(
+                div()
+                    .h(px(37.0))
+                    .px(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .children(problem)
+                    .child(create),
+            );
+        let lanes = center()
+            .left(px(HEADER_WIDTH))
+            .top(px(RULER_HEIGHT + self.globals.height()))
+            .overflow_hidden();
+        Some(lanes.child(content))
+    }
+
+    fn render_new_track(
+        &self,
+        form: &Entity<NewTrack>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (cards, problem, create) = form.update(cx, |form, cx| {
+            let cards = form.render_cards(cx);
+            (cards, form.render_problem(), form.render_create(cx))
+        });
+        // It was in the lanes a moment ago.
+        if !form.read(cx).has_taken_focus() {
+            let form = form.clone();
+            window.defer(cx, move |window, cx| {
+                form.update(cx, |form, cx| form.take_focus(window, cx));
+            });
+        }
+        let cancel = widgets::button("cancel-track", "Cancel")
+            .h(px(29.0))
+            .w(px(84.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(rgba(0xffffff0e))
+            .bg(rgb(0x393d3f))
+            .font_weight(FontWeight::MEDIUM)
+            .on_click(cx.listener(|this, _, window, cx| this.close_new_track(window, cx)));
+        let keys = form.clone();
+        // Where it stays when it gets higher.
+        let top = (window.viewport_size().height / 2.0 - px(231.0)).max(px(6.0));
+        div()
+            .debug_selector(|| "new-track".into())
+            .self_start()
+            .mt(top)
+            .w(px(NEW_TRACK_WIDTH))
+            .flex()
+            .flex_col()
+            .occlude()
+            .rounded(px(16.0))
+            .border_1()
+            .border_color(rgba(0xffffff2e))
+            .bg(theme::raised())
+            .shadow(vec![
+                BoxShadow::new(px(0.0), px(0.0), rgba(0x00000099).into()).spread_radius(px(1.0)),
+                BoxShadow::new(px(0.0), px(18.0), rgba(0x00000099).into()).blur_radius(px(48.0)),
+                BoxShadow::new(px(0.0), px(5.0), rgba(0x00000044).into()).blur_radius(px(12.0)),
+                upper_light(),
+            ])
+            .track_focus(&form.read(cx).focus)
+            .key_context("TextField")
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let is_used = keys.update(cx, |form, cx| form.key(event, true, window, cx));
+                if !is_used && event.keystroke.key == "escape" && !event.is_held {
+                    this.close_new_track(window, cx);
+                }
+                cx.stop_propagation();
+            }))
+            .child(new_track_title())
+            .child(cards)
+            .child(div().h(px(37.0)))
+            .child(
+                div()
+                    .h(px(56.0))
+                    .px(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(9.0))
+                    .rounded_b(px(15.0))
+                    .border_t_1()
+                    .border_color(rgba(0xffffff19))
+                    .bg(theme::panel())
+                    .children(problem)
+                    .child(cancel)
+                    .child(create),
+            )
+    }
+
+    /// As if it had never been there.
+    fn close_new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Dialog::New(form)) = self.dialog.take() {
+            form.update(cx, |form, cx| form.give_back_focus(window, cx));
+        }
+        cx.notify();
     }
 
     /// Goes over the whole window, as the tracks may not have enough room for it.
-    pub fn render_dialog(&self, cx: &Context<Self>) -> Option<Div> {
+    pub fn render_dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let cancel = widgets::button("cancel-track", "Cancel")
             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         let content = match self.dialog.as_ref()? {
+            Dialog::New(form) => self.render_new_track(form, window, cx),
             Dialog::Rename(name, editor) => panel()
                 .w(px(268.))
                 .child(title(name))
@@ -258,10 +401,6 @@ impl Timeline {
                         }),
                     ),
                 )
-                .child(div().flex().justify_end().child(cancel)),
-            Dialog::New => panel()
-                .child(title("New Track"))
-                .child(self.choices(cx))
                 .child(div().flex().justify_end().child(cancel)),
             Dialog::Delete(ids) => {
                 let ids = ids.clone();

@@ -10,6 +10,7 @@ mod file_drag;
 mod global_tracks;
 mod loops;
 mod menus;
+mod new_track;
 mod stacks;
 mod takes;
 
@@ -1973,6 +1974,7 @@ fn tracks_are_inserted_below_the_selection_and_delete_asks_only_for_content(
     let mut r = Rig::new(cx);
     r.press("alt-cmd-n", false);
     r.click_widget("new-instrument");
+    r.click_widget("create-track");
     let instrument = r.selected_track();
     assert_eq!(r.project(|p| p.tracks_in_order()[1].id), instrument);
     let blank = r.at(2 * BAR, 1);
@@ -2431,6 +2433,7 @@ fn empty_project_offers_both_kinds_and_keeps_the_choice_until_created(cx: &mut T
         .unwrap();
     assert!(r.cx.debug_bounds("new-instrument").is_some());
     r.click_widget("new-audio");
+    r.click_widget("create-track");
     assert_eq!(
         r.project(|p| p.tracks_in_order()[0].kind),
         moss_project_model::TrackKind::Audio
@@ -2441,6 +2444,7 @@ fn empty_project_offers_both_kinds_and_keeps_the_choice_until_created(cx: &mut T
     assert_eq!(r.project(|p| p.clips().len()), 0);
     r.press("cmd-backspace", false);
     r.click_widget("new-instrument");
+    r.click_widget("create-track");
     assert_eq!(
         r.project(|p| p.tracks_in_order()[0].kind),
         moss_project_model::TrackKind::Instrument
@@ -2809,7 +2813,9 @@ fn a_dialog_about_tracks_can_be_closed_in_a_low_window(cx: &mut TestAppContext) 
     rig.click_widget("mixer-toggle");
     rig.frames();
     let timeline = rig.timeline.clone();
-    timeline.update(rig.cx, |timeline, cx| timeline.new_tracks(cx));
+    rig.cx.update(|window, cx| {
+        timeline.update(cx, |timeline, cx| timeline.new_tracks(window, cx));
+    });
     rig.frames();
     rig.click_widget("cancel-track");
     assert!(rig.timeline(|timeline| timeline.dialog.is_none()));

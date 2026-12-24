@@ -1101,7 +1101,9 @@ fn a_track_disappears_under_the_pointer_then_the_project_is_empty(cx: &mut TestA
     r.cx.run_until_parked();
     assert!(r.timeline(|t| t.gesture.is_none()));
     r.lift(to);
-    r.cx.simulate_keystrokes("a a");
+    for _ in 0..2 {
+        r.cx.dispatch_action(commands::ToggleAutomation);
+    }
     r.double_click(b);
     r.cx.dispatch_action(commands::DeleteAllAutomation);
     assert_eq!(r.project(Project::track_count), 0);

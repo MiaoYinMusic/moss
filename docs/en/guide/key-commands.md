@@ -67,7 +67,9 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
 | Window | ⌘, / ⌘Q | Open Settings / quit. In Settings, ⌘W closes Settings. ⌘， also opens Settings |
 | Window | I / X / P or E | Toggle the inspector / mixer / editor. P and E open the same pane. MIDI selections show the Piano Roll and audio selections show the Audio Editor |
-| Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Choose a track type / create an audio track / create a software instrument track |
+| Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Open New Track / create an audio track / create a software instrument track |
+| New Track | S / A / B | Create a software instrument track / an audio track / a bus. A song without tracks shows the same cards in the Tracks area, and the keys work there too. While Musical Typing is open, its letters play notes |
+| New Track | ← / →, Return, Esc | Choose another card / create the track / close the dialog. A double-click on a card also creates the track |
 | Tracks | ⌘D / ⌘⌫ | Duplicate settings in order without regions. Moss selects the copies together below the last selected track. ⌘⌫ deletes selected tracks. For multiple tracks or tracks with regions, confirm the track and region counts once |
 | Tracks | ⇧Return | Rename selected tracks, as with a double-click on the name |
 | Tracks | ↑ / ↓, M / S | Select previous / next track, mute / solo |

@@ -1078,20 +1078,25 @@ impl Recording {
         result
     }
 
-    pub fn input_channels(&self, core: &Core) -> u16 {
-        if let Some(input) = &self.input {
-            return input.info().channels;
+    pub fn find_input_device(
+        &self,
+        core: &Core,
+    ) -> impl FnOnce() -> Option<(String, u16)> + Send + use<> {
+        let open = (self.input.as_ref()).map(AudioInput::info);
+        let open = open.map(|info| (info.device.clone(), info.channels));
+        let may_ask = open.is_none() && !self.input_is_fed && !core.is_offline;
+        let wanted = core.preferences.input.clone();
+        move || {
+            if !may_ask {
+                return open;
+            }
+            let mut devices = moss_audio_engine::input_devices().into_iter();
+            let found = devices.find(|device| match &wanted {
+                Some(id) => device.id == *id,
+                None => device.is_default,
+            })?;
+            Some((found.name, found.channels))
         }
-        if self.input_is_fed || core.is_offline {
-            return 0;
-        }
-        let wanted = core.preferences.input.as_ref();
-        let devices = moss_audio_engine::input_devices();
-        let found = devices.iter().find(|device| match wanted {
-            Some(id) => device.id == *id,
-            None => device.is_default,
-        });
-        found.map_or(0, |device| device.channels)
     }
 
     /// The highest level of each channel of the input since the last call. Empty while

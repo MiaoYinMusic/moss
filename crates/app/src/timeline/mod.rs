@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::benchmark::Bench;
 use crate::benchmark::frame_stats::FrameClock;
 use crate::menus::{OpenMenu, Popup};
+use crate::project_window::new_track::NewTrack;
 use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, ProjectChanged, Recorded, Selection, Workspace};
 use crate::timeline::automation::{Automation, CurveDrag};
@@ -48,6 +49,7 @@ pub const HEADER_WIDTH: f32 = 250.0;
 const CYCLE_HEIGHT: f32 = 16.0;
 /// The lower part, for the playhead.
 const SEEK_HEIGHT: f32 = 22.0;
+pub const RULER_HEIGHT: f32 = CYCLE_HEIGHT + SEEK_HEIGHT;
 
 /// Things stay put until the pointer has moved this far, so that a click with
 /// an unsteady hand moves nothing.
@@ -80,6 +82,8 @@ pub struct Timeline {
     pub moving_tracks: Vec<TrackId>,
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
+    /// The cards for the first track, as long as there is none.
+    pub first: Option<Entity<NewTrack>>,
     pub tool: Tool,
     pub drag_mode: moss_project_model::DragMode,
     pub takes: Takes,
@@ -236,6 +240,7 @@ impl Timeline {
             moving_tracks: Vec::new(),
             focus: cx.focus_handle(),
             dialog: None,
+            first: None,
             tool: Tool::default(),
             takes: Takes::default(),
             stack_view: moss_project_session::StackView::default(),
@@ -344,6 +349,7 @@ impl Timeline {
             self.show_sample(None, cx);
         }
         self.check_selected_global(cx);
+        self.offer_first_track(cx);
     }
 
     pub fn selected_clip<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Clip> {
@@ -616,7 +622,7 @@ impl Timeline {
         } else if self.areas.lanes.contains(&position) {
             self.press_lane(event, window, cx);
         } else if position.x < self.areas.lanes.left() && !self.press_global_header(position, cx) {
-            self.press_tools(position, cx);
+            self.press_tools(position, window, cx);
         }
         cx.notify();
     }
@@ -865,6 +871,6 @@ impl Render for Timeline {
             .size_full()
             .track_focus(&self.focus)
             .child(TimelineElement(cx.entity()))
-            .children(self.first_track(cx))
+            .children(self.render_first_track(cx))
     }
 }

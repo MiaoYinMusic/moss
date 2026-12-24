@@ -17,6 +17,7 @@ pub(super) mod track_dialogs;
 pub mod workspace;
 
 mod export_dialog;
+pub mod new_track;
 mod template_dialog;
 use crate::timeline::files::{self, Placement};
 
@@ -1428,6 +1429,13 @@ impl ProjectWindow {
         if self.timeline.read(cx).dialog.is_some() {
             return cx.stop_propagation();
         }
+        let plays_notes = (self.typing.as_ref()).is_some_and(|t| t.read(cx).is_visible());
+        let first_track = self.timeline.read(cx).new_track_form().cloned();
+        if first_track.is_some_and(|form| {
+            form.update(cx, |form, cx| form.key(event, !plays_notes, window, cx))
+        }) {
+            return cx.stop_propagation();
+        }
         let Some(command) = plain_command(&event.keystroke) else {
             return;
         };
@@ -1445,6 +1453,8 @@ impl ProjectWindow {
         self.open_popup.is_some()
             || self.effects.panels.read(cx).has_menu(cx)
             || self.layout.inspector && self.mixing.inspector.read(cx).has_menu(cx)
+            || (self.timeline.read(cx).new_track_form())
+                .is_some_and(|form| form.read(cx).has_menu())
     }
 
     /// Such a menu gets the keys before whatever has the focus. The focus stays
@@ -1453,7 +1463,9 @@ impl ProjectWindow {
         let is_taken = self.popup_key(event, window, cx)
             || (self.effects.panels).update(cx, |p, cx| p.menu_key(event, window, cx))
             || self.layout.inspector
-                && (self.mixing.inspector).update(cx, |i, cx| i.menu_key(event, window, cx));
+                && (self.mixing.inspector).update(cx, |i, cx| i.menu_key(event, window, cx))
+            || (self.timeline.read(cx).new_track_form().cloned())
+                .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)));
         if is_taken {
             cx.stop_propagation();
         }
@@ -1468,6 +1480,9 @@ impl ProjectWindow {
         self.close_popup(window, cx);
         (self.effects.panels).update(cx, |p, cx| p.close_menus(window, cx));
         (self.mixing.inspector).update(cx, |i, cx| i.close_menu(window, cx));
+        if let Some(form) = self.timeline.read(cx).new_track_form().cloned() {
+            form.update(cx, |form, cx| form.close_menu(cx));
+        }
     }
 
     /// Musical typing comes before the key commands, as in Logic.
@@ -1769,10 +1784,12 @@ impl Render for ProjectWindow {
         // This may close a menu that has no place any more.
         let control_bar = self.render_control_bar(window, cx);
         let keeps_keys = self.timeline.read(cx).dialog.is_some() || self.has_menu(cx);
+        let is_empty_song = self.timeline.read(cx).first.is_some();
         let shell = cx.weak_entity();
         let root = div()
             .key_context(match keeps_keys {
                 true => "Daw TextField",
+                false if is_empty_song => "Daw FirstTrack",
                 false => "Daw",
             })
             .track_focus(&self.focus)
@@ -1823,7 +1840,10 @@ impl Render for ProjectWindow {
             .child(self.effects.panels.clone())
             .children(self.render_banner(cx))
             .children(self.render_menu(window, cx))
-            .children(self.timeline.update(cx, |t, cx| t.render_dialog(cx)))
+            .children(
+                self.timeline
+                    .update(cx, |t, cx| t.render_dialog(window, cx)),
+            )
             .children(self.render_dialog(cx))
             .children(self.bounce_dialog.clone())
             .children(self.share_dialog.clone())

@@ -834,6 +834,17 @@ impl Workspace {
         cx: &mut Context<Self>,
         gesture: impl FnOnce(&mut Session) -> Result<R, E>,
     ) -> Option<R> {
+        self.attempt(cx, gesture)
+            .map_err(|error| self.notices.complain(error.into().to_string()))
+            .ok()
+    }
+
+    /// Like [`change`](Self::change), for a dialog that shows the error itself.
+    pub fn attempt<R, E>(
+        &mut self,
+        cx: &mut Context<Self>,
+        gesture: impl FnOnce(&mut Session) -> Result<R, E>,
+    ) -> Result<R, E> {
         self.notices.dismiss();
         let result = gesture(self.session_mut());
         // The next tick reports the same change, but the views may be drawn before.
@@ -841,8 +852,6 @@ impl Workspace {
         cx.emit(ProjectChanged);
         cx.notify();
         result
-            .map_err(|error| self.notices.complain(error.into().to_string()))
-            .ok()
     }
 
     /// Computes again what is looked up in every frame.
