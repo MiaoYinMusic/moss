@@ -1,6 +1,7 @@
 //! Project files may arrive with links already in place. Only replace a name
 //! after the complete new contents have been written beside it.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -49,6 +50,12 @@ pub(crate) fn check_file(path: &Path) -> io::Result<()> {
             path.display()
         )))
     }
+}
+
+/// Whether this open file is still the one with this name.
+pub(crate) fn is_at(file: &File, path: &Path) -> bool {
+    let id = |meta: io::Result<fs::Metadata>| meta.map(|it| (it.dev(), it.ino())).ok();
+    id(file.metadata()) == id(path.symlink_metadata())
 }
 
 pub fn open(path: &Path) -> io::Result<File> {
@@ -115,6 +122,60 @@ pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
         return Err(error);
     }
     copy_via(open(from)?, temporary(to), to)
+}
+
+/// Copies those of these files that are there. Their names begin with their hash.
+pub(crate) fn copy_named(
+    from: &Path,
+    to: &Path,
+    wanted: &BTreeSet<crate::FileHash>,
+) -> io::Result<()> {
+    check_directory(from)?;
+    for file in fs::read_dir(from)? {
+        let file = file?;
+        let name = file.file_name();
+        let hash = name
+            .to_str()
+            .and_then(|name| name.split('.').next()?.parse().ok());
+        if hash.is_some_and(|hash| wanted.contains(&hash)) {
+            copy(&file.path(), &to.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Each of two folders gets the name of the other, so that there is never none of a name.
+/// Where the disk cannot do that, there is none for a moment.
+pub(crate) fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if exchange_names(a, b).is_ok() {
+        return Ok(());
+    }
+    let aside = temporary(b);
+    fs::rename(b, &aside)?;
+    if let Err(error) = fs::rename(a, b) {
+        fs::rename(&aside, b)?;
+        return Err(error);
+    }
+    fs::rename(aside, a)
+}
+
+#[cfg(target_os = "macos")]
+fn exchange_names(a: &Path, b: &Path) -> io::Result<()> {
+    use std::ffi::{CString, c_char};
+    use std::os::unix::ffi::OsStrExt;
+
+    const RENAME_SWAP: u32 = 2;
+    unsafe extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: u32) -> i32;
+    }
+    let [a, b] = [a, b].map(|path| CString::new(path.as_os_str().as_bytes()));
+    let (a, b) = (a?, b?);
+    // SAFETY: Both NUL-terminated paths live through the call.
+    match unsafe { renamex_np(a.as_ptr(), b.as_ptr(), RENAME_SWAP) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 fn copy_via(mut source: File, temp: PathBuf, to: &Path) -> io::Result<()> {

@@ -17,4 +17,4 @@
 | [片段](editing.md#片段) | `move_regions`、`copy_regions`、`delete_regions`、`split_regions`、`join_regions`、`trim_region`、`set_region`、`make_independent`、`duplicate_part`、`stretch_midi`、`pack_takes`、`unpack_takes`、`edit_take`、`choose_take`、`comp`、`flatten_takes`、`slice_at_hits`、`reset_flex` |
 | [时间](editing.md#量化摇摆和对齐) | `flex_marker`、`quantize`、`swing`、`align`、`apply_groove`、`humanize` |
 | [速度和段落](editing.md#速度拍号和段落)、[调号和和弦](editing.md#调号和弦和颜色) | `rename_song`、`set_tempo`、`write_tempo`、`edit_change`、`set_signature`、`set_key`、`add_chord`、`set_chord`、`write_chords`、`copy_chords`、`delete_chords`、`add_marker`、`set_marker`、`delete_marker`、`add_section`、`set_section`、`split_section`、`move_sections`、`copy_sections`、`clear_sections`、`remove_sections` |
-| [文件与测量](editing.md#文件与测量) | `import_audio`、`import_midi`、`normalize_regions`、`bounce_in_place`、`export`、`measure` |
+| [文件与测量](editing.md#文件与测量) | `import_audio`、`import_midi`、`normalize_regions`、`bounce_in_place`、`export`、`measure`、`save_template` |

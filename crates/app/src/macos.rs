@@ -87,7 +87,7 @@ pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
             ptr::null_mut(),
         ) == 0
         {
-            return Err("Check permissions to move this bundle to the Trash.".into());
+            return Err("Check permissions to move this to the Trash.".into());
         }
     }
     Ok(())

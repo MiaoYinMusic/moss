@@ -1405,6 +1405,7 @@ fn random_requests() {
                 | "bounce_in_place"
                 | "export"
                 | "measure"
+                | "save_template"
         ) {
             continue;
         }

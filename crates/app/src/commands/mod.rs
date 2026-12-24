@@ -13,7 +13,7 @@ use gpui::{
     actions,
 };
 use moss_project_model::{OverlappingAudio, OverlappingMidi};
-use moss_project_session::KeyPress;
+use moss_project_session::{KeyPress, Template};
 pub use moss_ui_kit::text_field::{Copy, Cut, DeleteSelection, Paste, Redo, SelectAll, Undo};
 
 use crate::start_window::StartEvent;
@@ -42,6 +42,9 @@ actions!(
         CloseProject,
         Save,
         SaveAs,
+        SaveAsTemplate,
+        NoTemplates,
+        ShowTemplates,
         Share,
         ImportAudio,
         ImportMidi,
@@ -170,6 +173,18 @@ pub struct OpenRecent {
     pub path: PathBuf,
 }
 
+/// File > New from Template.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = daw, no_json)]
+pub struct NewFromTemplate {
+    pub template: Template,
+}
+
+const SHOW_TEMPLATES: &str = match cfg!(target_os = "macos") {
+    true => "Show Templates in Finder",
+    false => "Show Templates in Files",
+};
+
 /// What the setting is called here and at the Record button.
 pub const OVERLAPPING_AUDIO: &str = "Overlapping Audio Recordings";
 
@@ -241,6 +256,7 @@ pub const COMMANDS: &[Command] = &[
     command::<CloseProject>("Close Project", "cmd-w"),
     command::<Save>("Save", "cmd-s"),
     command::<SaveAs>("Save As…", "cmd-shift-s"),
+    command::<SaveAsTemplate>("Save as Template…", ""),
     command::<Share>("Share…", ""),
     command::<ImportAudio>("Import Audio File…", "cmd-shift-i"),
     command::<ImportMidi>("MIDI File…", "cmd-i"),
@@ -551,6 +567,11 @@ pub fn listen(cx: &mut App) {
         let path = action.path.clone();
         cx.defer(|cx| application::perform(StartEvent::Open { path }, cx));
     });
+    cx.on_action(|action: &NewFromTemplate, cx| {
+        let template = action.template.clone();
+        cx.defer(|cx| application::new_from_template(template, cx));
+    });
+    cx.on_action(|_: &ShowTemplates, cx| application::show_templates(cx));
     cx.on_action(|_: &CheckForUpdates, cx| cx.defer(updates::check));
     cx.on_action(|_: &WhatsNew, cx| cx.defer(updates::whats_new));
     cx.on_action(|_: &ReportProblem, cx| issue_report::open(cx));
@@ -595,10 +616,11 @@ fn item<A: Action + Default>() -> MenuItem {
 }
 
 /// The menu bar at the top of the screen, with the same menus as in Logic Pro.
-/// `recent` are the projects of File > Open Recent.
+/// `recent` are the projects of File > Open Recent, and `templates` those of New from Template.
 /// `update` is the version that is ready to be installed.
 pub fn app_menus(
     recent: &[PathBuf],
+    templates: &[Template],
     update: Option<Version>,
     overlapping: Overlapping,
 ) -> Vec<Menu> {
@@ -611,6 +633,17 @@ pub fn app_menus(
         let path = path.clone();
         MenuItem::action(name(&path), OpenRecent { path })
     });
+    let mut from_template: Vec<_> = (templates.iter())
+        .map(|template| {
+            let template = template.clone();
+            MenuItem::action(template.name.clone(), NewFromTemplate { template })
+        })
+        .collect();
+    if templates.is_empty() {
+        // Nothing listens to it, so macOS shows it in grey.
+        from_template.push(MenuItem::action("No Templates", NoTemplates).disabled(true));
+    }
+    from_template.extend([line(), MenuItem::action(SHOW_TEMPLATES, ShowTemplates)]);
     let update = match update {
         Some(version) => MenuItem::action(format!("Update to Moss {version}…"), CheckForUpdates),
         None => item::<CheckForUpdates>(),
@@ -627,12 +660,14 @@ pub fn app_menus(
         ]),
         Menu::new("File").items([
             item::<New>(),
+            MenuItem::submenu(Menu::new("New from Template").items(from_template)),
             item::<Open>(),
             MenuItem::submenu(Menu::new("Open Recent").items(recent)),
             item::<CloseProject>(),
             line(),
             item::<Save>(),
             item::<SaveAs>(),
+            item::<SaveAsTemplate>(),
             line(),
             item::<Share>(),
             item::<ToggleCallMicrophone>(),
@@ -850,7 +885,7 @@ mod tests {
     #[test]
     fn whats_new_follows_the_update_command_even_when_a_release_is_ready() {
         for ready in [None, Some(Version::current())] {
-            let moss = &app_menus(&[], ready, Default::default())[0];
+            let moss = &app_menus(&[], &[], ready, Default::default())[0];
             assert_eq!(moss.name, "Moss");
             assert!(
                 matches!(&moss.items[0], MenuItem::Action { action, .. } if action.partial_eq(&CheckForUpdates))
@@ -864,7 +899,7 @@ mod tests {
 
     #[test]
     fn midi_file_menus_and_shortcuts() {
-        let file = app_menus(&[], None, Default::default())
+        let file = app_menus(&[], &[], None, Default::default())
             .into_iter()
             .find(|m| m.name == "File")
             .unwrap();
@@ -972,7 +1007,7 @@ mod tests {
 
     #[test]
     fn octaves_follow_the_semitones_in_the_functions_menu() {
-        let functions = app_menus(&[], None, Default::default())
+        let functions = app_menus(&[], &[], None, Default::default())
             .into_iter()
             .find(|m| m.name == "Functions")
             .unwrap();

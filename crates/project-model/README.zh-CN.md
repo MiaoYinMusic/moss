@@ -10,4 +10,4 @@
 - [conflicts/](src/conflicts) 处理互相冲突的编辑：收回后到的一步，或在现在的内容上再做一次。
 - [history/](src/history) 记录谁改了什么，执行撤销和重做。
 - [time/](src/time) 计算节拍和速度，[playback/](src/playback) 推算实际发声的内容。
-- [project_folder.rs](src/project_folder.rs) 读写工程目录，[tests/](src/tests) 检查编辑结果，[examples/speed.rs](examples/speed.rs) 测量处理速度。
+- [project_folder.rs](src/project_folder.rs) 读写工程目录，[template.rs](src/template.rs) 写出工程现在的样子，不带历史，[tests/](src/tests) 检查编辑结果，[examples/speed.rs](examples/speed.rs) 测量处理速度。

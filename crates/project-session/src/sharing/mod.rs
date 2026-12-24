@@ -1202,10 +1202,10 @@ impl Sharing {
 
     /// Files that the project needs and the store does not have, if there is somebody
     /// who can send them.
-    pub fn count_missing(&self, core: &Core) -> usize {
+    pub fn missing(&self, core: &Core) -> BTreeSet<FileHash> {
         match self.is_shared() {
-            true => missing_files(core, None).len(),
-            false => 0,
+            true => missing_files(core, None),
+            false => BTreeSet::new(),
         }
     }
 

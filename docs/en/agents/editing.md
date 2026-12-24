@@ -250,6 +250,13 @@ When `set_signature` changes meter mid-bar, the reply includes `shortened_bar` (
 - Each row lists six bands from low to high according to `band_edges_hz`. Transients add `seconds` from the song start and `strength`. Loudness filtering continues across intervals on the same track. The limit is 500 rows per request. Split longer measurements by track or time.
 - Give `normalize_regions` either `true_peak_dbtp` or `loudness_lufs`. Set `group` to `all`, `per_track` or `individually`. Normalization replaces existing region gain. The default `all` applies the same gain to every region. The reply gives final `gain_db` by region ID and lists limited and skipped regions separately. Skipped regions keep their original gain.
 
+### Templates
+
+- `save_template` keeps the project as it is now as a [template](../guide/key-commands.md#templates). Give only a `name`, never a path. The project does not change, and `result.template` gives the name. Read `{"kind":"templates"}` for the names that exist.
+- If a template of this name exists, Moss refuses. Ask the person before you set `"replace":true`. Nobody can undo that.
+- Moss also refuses during a recording, while files of the others are on their way, and if the template is open as a project.
+- Agents cannot begin a project from a template, because they work only in the open project. A person does that in **File → New from Template**.
+
 ### Import
 
 - Give `import_audio` and `import_midi` a `path` and song position `at`. Audio also accepts an existing `track`. If someone deletes that track during import, `remarks` tells you which new track holds the recording.

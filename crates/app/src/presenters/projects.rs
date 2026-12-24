@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moss_project_model::{Editor, Person};
-use moss_project_session::{InterruptedRecording, Session, SessionError, Setup};
+use moss_project_session::{InterruptedRecording, Session, SessionError, Setup, Template};
 use serde::{Deserialize, Serialize};
 
 use crate::file_dialogs::{self, Wanted};
@@ -161,6 +161,7 @@ impl ProjectStore {
         }
         .map_err(|e| format!("Choose another project folder. {e}"))?;
         data.reopen_last = list.reopen_last;
+        data.templates = Template::all(&self.profile);
         Ok(data)
     }
 
@@ -338,9 +339,39 @@ pub fn start_event(
                     .await
                     .map(|()| Outcome::ReopenLast(on));
             }
+            StartEvent::RenameTemplate { template, name } => {
+                return cx
+                    .background_spawn(async move {
+                        template.rename(&name).map_err(sentence)?;
+                        store.start_data(folder)
+                    })
+                    .await
+                    .map(Outcome::Updated);
+            }
+            StartEvent::TrashTemplate(template) => {
+                let _closed = template.keep_closed().map_err(sentence)?;
+                crate::macos::trash(&template.path)?;
+                return cx
+                    .background_spawn(async move { store.start_data(folder) })
+                    .await
+                    .map(Outcome::Updated);
+            }
             StartEvent::New { folder, name } => {
                 let editor = cx
                     .background_spawn(async move { ProjectStore::create(&folder, &name, me) })
+                    .await?;
+                Session::with_editor(editor, setup)
+            }
+            StartEvent::FromTemplate {
+                template,
+                folder,
+                name,
+            } => {
+                let editor = cx
+                    .background_spawn(async move {
+                        let path = ProjectStore::destination(&folder, &name)?;
+                        template.begin(&path, me).map_err(sentence)
+                    })
                     .await?;
                 Session::with_editor(editor, setup)
             }

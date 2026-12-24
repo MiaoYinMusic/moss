@@ -850,3 +850,41 @@ fn a_flattened_comp_keeps_its_crossfades() {
     assert_eq!(flat.len(), 2);
     assert!(slope(&mut song).abs_diff(before) <= 2);
 }
+
+#[test]
+fn a_template_is_saved_beside_the_project_and_replaced_only_on_purpose() {
+    let mut song = Song::new();
+    let templates = |song: &mut Song| {
+        let query = json!({"kind":"templates"});
+        let answer = song.0.read(&mut song.1, &Pointing::default(), query);
+        let answer = answer.unwrap();
+        answer["items"].clone()
+    };
+    assert_eq!(templates(&mut song), json!([]));
+    let before = song.1.editor().document().clone();
+    let result = song.render(json!({"do":"save_template","name":"Rock"}));
+    assert_eq!(result, json!({"template":"Rock"}));
+    assert_eq!(templates(&mut song), json!(["Rock"]));
+    let saved = song.0.shared().take_saved_templates();
+    assert_eq!(saved, [("Band".to_owned(), "Rock".to_owned())]);
+    assert!(song.0.shared().take_saved_templates().is_empty());
+    assert_eq!(song.1.editor().document(), &before);
+
+    let again = json!({"do":"save_template","name":"Rock"});
+    song.refuse(again, r#""replace":true"#);
+    song.render(json!({"do":"save_template","name":"Rock","replace":true}));
+    let path = json!({"do":"save_template","name":"../Rock"});
+    song.refuse(path, "without a slash");
+    song.refuse(
+        json!([
+            {"do":"save_template","name":"Jazz"},
+            {"do":"set_strip","track":"Pad","mute":true}
+        ]),
+        "send this action alone",
+    );
+    assert_eq!(templates(&mut song), json!(["Rock"]));
+    let template = song.1.template("Rock").unwrap();
+    let new = song.1.folder().join("New.moss");
+    let new = template.begin(&new, song.1.profile.me().clone()).unwrap();
+    assert_eq!(new.project().clips().len(), 1);
+}

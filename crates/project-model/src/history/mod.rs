@@ -2604,15 +2604,7 @@ impl Editor {
             .filter(|step| {
                 let change = &step.change;
                 !is_first_state(change)
-                    && !(change.kind == ChangeKind::Automatic
-                        && change.writes.iter().any(|w| {
-                            w.field == Field::PARAMETER_NAMES
-                                || w.field == Field::PLUGIN_BUILD
-                                || matches!(
-                                    w.value,
-                                    Value::Birth(Birth::Version(_) | Birth::Print(_))
-                                )
-                        }))
+                    && !(change.kind == ChangeKind::Automatic && change.writes.iter().any(is_quiet))
             })
             .map(|step| HistoryEntry {
                 id: step.change.id,
@@ -2749,6 +2741,16 @@ impl Editor {
             Ok(())
         })
     }
+}
+
+/// Generated sounds and what a plug-in says about itself.
+pub(crate) fn is_quiet(write: &Write) -> bool {
+    write.field == Field::PARAMETER_NAMES
+        || write.field == Field::PLUGIN_BUILD
+        || matches!(
+            write.value,
+            Value::Birth(Birth::Version(_) | Birth::Print(_))
+        )
 }
 
 /// See [`Editor::set_first_state`].

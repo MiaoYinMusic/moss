@@ -6,8 +6,10 @@ mod concurrent_edits;
 mod partial_undo;
 mod single_actions;
 mod song_sharing;
+mod templates;
 
 use std::collections::{BTreeMap, HashSet};
+use std::fs;
 
 use super::*;
 use crate::demo::SplitMix64;

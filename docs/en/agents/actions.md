@@ -64,6 +64,6 @@ The same Rust types define action arguments and descriptions. Use `find_actions`
 
 ## Background jobs
 
-Send a separate request for each bounce, import (including sample files), slice to Sampler, normalization, export or measurement. Use the returned `job` number to [check or cancel the job](mcp.md#check-or-cancel-a-job). When `finished` is true, read `result` or `error`. You can read the last 100 completed results again. Moss applies imports, sampling operations, normalization and bounces in place only when they finish. It uses the original agent and label.
+Send a separate request for each bounce, import (including sample files), slice to Sampler, normalization, export, measurement or template. Use the returned `job` number to [check or cancel the job](mcp.md#check-or-cancel-a-job). When `finished` is true, read `result` or `error`. You can read the last 100 completed results again. Moss applies imports, sampling operations, normalization and bounces in place only when they finish. It uses the original agent and label.
 
 For jobs that edit the project, find the step number in `result.step`. See [Files and measurements](editing.md#files-and-measurements) for arguments.

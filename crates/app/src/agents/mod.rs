@@ -295,6 +295,11 @@ impl Agents {
         }
     }
 
+    /// The agents and the templates that they have saved since the last call.
+    pub fn take_saved_templates(&self) -> Vec<(String, String)> {
+        self.shared.take_saved_templates()
+    }
+
     /// Take our completions before Workspace drains the human's jobs.
     pub fn collect(&mut self, s: &mut Session) {
         self.shared.collect(s);
@@ -906,6 +911,35 @@ mod tests {
         let p = pointing(Selected::Chords([chord].into()));
         assert_eq!(p.chords, [chord]);
         assert!(p.markers.is_empty() && p.sections.is_empty());
+    }
+
+    #[gpui::test]
+    fn the_window_says_which_template_an_agent_has_saved(cx: &mut gpui::TestAppContext) {
+        use crate::{presenters::support::Rig, project_window::workspace::Workspace};
+        use gpui::AppContext;
+
+        let rig = Rig::without_project("Anna");
+        let session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let document = cx.new(|_| Workspace::new(session));
+        document.update(cx, |w, cx| {
+            let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+            let wait = Duration::from_secs(30);
+            other.set_read_timeout(Some(wait)).unwrap();
+            let peer = Peer::start(peer).unwrap();
+            let mut client = Client::new(1, "Band".into(), peer, true, w.agents.shared.clone());
+            let mut reader = std::io::BufReader::new(other);
+            let save = json!({"label":"Save","actions":[{"do":"save_template","name":"Rock"}]});
+            ask(&mut client, &mut reader, w.session_mut(), "do", save);
+            let start = Instant::now();
+            while w.notices.banner().is_none() {
+                assert!(start.elapsed() < wait, "the template takes too long");
+                w.tick(cx);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let told = &w.notices.banner().unwrap().text;
+            assert_eq!(told, "Band saved the template “Rock”.");
+            assert!(w.session().template("Rock").unwrap().exists());
+        });
     }
 
     #[test]

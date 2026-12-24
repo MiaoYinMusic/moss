@@ -14,7 +14,8 @@ use gpui::{
 };
 use moss_project_model::demo;
 use moss_project_session::{
-    Keyboards, Output, PersonState, PluginHost, Profile, Session, Setup, SystemPlugins,
+    Keyboards, Output, PersonState, PluginHost, Profile, Session, Setup, SystemPlugins, Template,
+    TemplateCopy,
 };
 
 use crate::args::Args;
@@ -52,12 +53,16 @@ pub struct Application {
     store: ProjectStore,
     /// What File > Open Recent shows.
     recent: Vec<PathBuf>,
+    /// What File > New from Template shows.
+    templates: Vec<Template>,
+    /// The names of those that are not written yet.
+    saving: Vec<String>,
     project: Option<(WindowHandle<ProjectWindow>, Entity<Workspace>)>,
     start: Option<(WindowHandle<StartWindow>, Entity<StartWindow>)>,
     /// A window is being opened, or a project. Nothing else may be meanwhile.
     is_busy: bool,
-    /// The question whether to leave the others is on the screen.
-    is_asking: bool,
+    /// The window with the question whether to leave, see [`is_asking`].
+    asking: Option<AnyWindowHandle>,
 }
 
 impl Global for Application {}
@@ -162,7 +167,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
     let mut overlapping = commands::Overlapping::of(settings.read(cx));
-    cx.set_menus(commands::app_menus(&[], None, overlapping));
+    cx.set_menus(commands::app_menus(&[], &[], None, overlapping));
     cx.observe(&settings, move |settings, cx| {
         let now = commands::Overlapping::of(settings.read(cx));
         if std::mem::replace(&mut overlapping, now) != now {
@@ -185,10 +190,12 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         library,
         store,
         recent: Vec::new(),
+        templates: Vec::new(),
+        saving: Vec::new(),
         project: None,
         start: None,
         is_busy: false,
-        is_asking: false,
+        asking: None,
     });
     // Quitting ends in `exit`, which runs no Rust destructors.
     cx.on_app_quit(|cx| {
@@ -293,6 +300,13 @@ pub fn updates_by_itself(cx: &App) -> bool {
     program.settings.read(cx).update_by_itself
 }
 
+/// The one that can show a message or a question.
+fn front_window(cx: &App) -> Option<AnyWindowHandle> {
+    let program = cx.global::<Application>();
+    let start = program.start.as_ref().map(|start| start.0.into());
+    start.or_else(|| program.project.as_ref().map(|open| open.0.into()))
+}
+
 /// Asks in the window that is in front. Returns the index of the button, or `None`
 /// if there is no window.
 pub fn ask(
@@ -301,10 +315,7 @@ pub fn ask(
     buttons: &'static [&'static str],
     cx: &mut App,
 ) -> Task<Option<usize>> {
-    let program = cx.global::<Application>();
-    let start = program.start.as_ref().map(|start| start.0.into());
-    let project = || program.project.as_ref().map(|open| open.0.into());
-    let Some(window): Option<AnyWindowHandle> = start.or_else(project) else {
+    let Some(window) = front_window(cx) else {
         return Task::ready(None);
     };
     let detail = (!detail.is_empty()).then_some(detail);
@@ -330,8 +341,11 @@ pub fn join_with_invite(cx: &mut App) {
 }
 
 fn show_chooser(problem: Option<String>, page: Option<StartPage>, cx: &mut App) {
-    if let Some((window, view)) = cx.global::<Application>().start.clone() {
+    let program = cx.global::<Application>();
+    if let Some((window, view)) = program.start.clone() {
+        let has_project = program.project.is_some();
         let _ = window.update(cx, |view, window, cx| {
+            view.set_project_open(has_project, cx);
             if let Some(page) = page {
                 view.select(page, window, cx);
             }
@@ -449,7 +463,7 @@ pub fn perform(event: StartEvent, cx: &mut App) {
         StartEvent::Close => {
             let program = cx.global::<Application>();
             if program.project.is_none() && !program.is_busy {
-                return end(cx);
+                return ask_to_end(&["Quit", "Cancel"], cx, end);
             }
             close_start(cx);
         }
@@ -469,6 +483,7 @@ pub fn perform(event: StartEvent, cx: &mut App) {
             .detach();
         }
         StartEvent::New { .. }
+        | StartEvent::FromTemplate { .. }
         | StartEvent::Open { .. }
         | StartEvent::Join { .. }
         | StartEvent::OpenSession { .. } => {
@@ -477,9 +492,21 @@ pub fn perform(event: StartEvent, cx: &mut App) {
             }
             open_project(event, cx);
         }
-        StartEvent::ChooseFolder | StartEvent::Forget { .. } | StartEvent::ReopenLast(_) => {
-            change_start(event, cx);
+        StartEvent::TrashTemplate(ref template) => {
+            let question = format!("Move the template “{}” to the Trash?", template.name);
+            let detail = "Projects that began with it stay as they are.";
+            let answer = ask(&question, detail, &["Move to Trash", "Cancel"], cx);
+            cx.spawn(async move |cx| {
+                if answer.await == Some(0) {
+                    cx.update(|cx| change_start(event, cx));
+                }
+            })
+            .detach();
         }
+        StartEvent::ChooseFolder
+        | StartEvent::Forget { .. }
+        | StartEvent::ReopenLast(_)
+        | StartEvent::RenameTemplate { .. } => change_start(event, cx),
     }
 }
 
@@ -495,10 +522,35 @@ fn tell(problem: String, cx: &mut App) {
     }
 }
 
+/// Says there what Moss does, or has done.
+fn note(text: String, cx: &mut App) {
+    let program = cx.global::<Application>();
+    if let Some((_, view)) = program.start.clone() {
+        view.update(cx, |view, cx| view.set_note(text, cx));
+    } else if let Some((_, workspace)) = program.project.clone() {
+        workspace.update(cx, |w, cx| {
+            w.notices.tell(text);
+            cx.notify();
+        });
+    }
+}
+
 /// Finds the usual mistakes before the open project is closed for nothing.
 fn check(event: &StartEvent) -> Result<(), String> {
     match event {
         StartEvent::New { folder, name } | StartEvent::Join { folder, name, .. } => {
+            ProjectStore::destination(folder, name).map(drop)
+        }
+        StartEvent::FromTemplate {
+            template,
+            folder,
+            name,
+        } => {
+            if !template.path.join("changes.log").is_file() {
+                let name = &template.name;
+                return Err(format!("The template “{name}” is not there any more."));
+            }
+            template.check().map_err(|error| error.to_string())?;
             ProjectStore::destination(folder, name).map(drop)
         }
         StartEvent::Open { path } if !path.join("changes.log").is_file() => Err(format!(
@@ -536,25 +588,35 @@ fn change_start(event: StartEvent, cx: &mut App) {
     .detach();
 }
 
-/// The menus, with File > Open Recent.
+/// The menus, with File > Open Recent and New from Template.
 pub fn refresh_recent(cx: &mut App) {
     let store = cx.global::<Application>().store.clone();
-    let data = cx.background_spawn(async move { store.start_data(None) });
+    let lists = cx.background_spawn(async move {
+        let templates = Template::all(&store.profile);
+        (store.start_data(None), templates)
+    });
     cx.spawn(async move |cx| {
-        let data = data.await;
-        let paths = cx.update(|cx| {
-            let recent = &mut cx.global_mut::<Application>().recent;
+        let (data, templates) = lists.await;
+        cx.update(|cx| {
+            let program = cx.global_mut::<Application>();
             // The start window says what is wrong with the list. The other menus still change.
             if let Ok(data) = data {
                 let there = data.recents.into_iter().filter(|recent| !recent.missing);
-                *recent = there.map(|recent| recent.path).collect();
+                program.recent = there.map(|recent| recent.path).collect();
             }
-            recent.clone()
-        });
-        cx.update(|cx| {
-            let settings = cx.global::<Application>().settings.read(cx);
-            let overlapping = commands::Overlapping::of(settings);
-            cx.set_menus(commands::app_menus(&paths, updates::ready(cx), overlapping));
+            program.templates = templates.clone();
+            let start = program.start.as_ref().map(|start| start.1.clone());
+            let program = cx.global::<Application>();
+            let menus = commands::app_menus(
+                &program.recent,
+                &program.templates,
+                updates::ready(cx),
+                commands::Overlapping::of(program.settings.read(cx)),
+            );
+            cx.set_menus(menus);
+            if let Some(start) = start {
+                start.update(cx, |start, cx| start.set_templates(templates, cx));
+            }
         });
     })
     .detach();
@@ -570,6 +632,126 @@ pub fn remember(session: &Session, cx: &App) {
         // Only the list would be out of date. The project itself is safe.
         let _ = remembered.await;
         cx.update(refresh_recent);
+    })
+    .detach();
+}
+
+// ---- templates -----------------------------------------------------------------
+
+/// How often a template that waits for files looks whether they are here.
+const FILES_EVERY: Duration = Duration::from_millis(500);
+
+/// File > New from Template: where New… would make a project, and with the same name.
+pub fn new_from_template(template: Template, cx: &mut App) {
+    let folder = cx.global::<Application>().store.projects.clone();
+    match StartData::in_folder(Vec::new(), folder) {
+        Ok(place) => {
+            let event = StartEvent::FromTemplate {
+                template,
+                folder: place.default_folder,
+                name: place.suggested_name,
+            };
+            perform(event, cx);
+        }
+        Err(error) => tell(format!("Choose another project folder. {error}"), cx),
+    }
+}
+
+/// Opens their folder, also before there is one of them.
+pub fn show_templates(cx: &mut App) {
+    let folder = Template::folder(&cx.global::<Application>().store.profile);
+    match std::fs::create_dir_all(&folder) {
+        Ok(()) => cx.open_with_system(&folder),
+        Err(error) => {
+            let problem = format!("Moss could not make the folder for templates. {error}");
+            cx.defer(|cx| tell(problem, cx));
+        }
+    }
+}
+
+/// Somebody may have changed their folder, for example in the Finder.
+pub fn look_for_templates(cx: &mut App) {
+    let Some(program) = cx.try_global::<Application>() else {
+        return;
+    };
+    let profile = program.store.profile.clone();
+    let templates = cx.background_spawn(async move { Template::all(&profile) });
+    cx.spawn(async move |cx| {
+        let templates = templates.await;
+        cx.update(|cx| {
+            if cx.global::<Application>().templates != templates {
+                refresh_recent(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Writes it while `document` goes on, and says there when it is done. With `wait`, the files
+/// of the others come first. An older copy that still waits for them gives up.
+pub fn save_template(
+    mut copy: TemplateCopy,
+    replace: bool,
+    wait: bool,
+    document: Entity<Workspace>,
+    cx: &mut App,
+) {
+    copy.choose();
+    let name = copy.name().to_owned();
+    cx.global_mut::<Application>().saving.push(name.clone());
+    cx.spawn(async move |cx| {
+        let is_complete = loop {
+            if !wait || copy.missing() == 0 {
+                break true;
+            }
+            let can_complete =
+                |w: &Workspace, _: &App| !w.is_closed() && w.session().can_complete(&copy);
+            if copy.is_outdated() || !document.read_with(cx, can_complete) {
+                break false;
+            }
+            cx.background_executor().timer(FILES_EVERY).await;
+        };
+        let saved = if copy.is_outdated() {
+            // The newer one has something to say.
+            None
+        } else if is_complete {
+            let written = cx.background_spawn(async move { copy.write(replace) });
+            Some(written.await.map_err(|error| error.to_string()))
+        } else {
+            let why = match document.read_with(cx, |w, _| w.is_closed()) {
+                true => "The project was closed before all files of the others were here.",
+                false => {
+                    "Not all files of the others can arrive any more. \
+                     Save it again to go without them."
+                }
+            };
+            Some(Err(format!("The template “{name}” was not saved. {why}")))
+        };
+        cx.update(|cx| {
+            let saving = &mut cx.global_mut::<Application>().saving;
+            if let Some(place) = saving.iter().position(|it| *it == name) {
+                saving.remove(place);
+            }
+            look_for_templates(cx);
+        });
+        let Some(saved) = saved else { return };
+        // Between two windows, nobody would see it.
+        while cx.update(|cx| front_window(cx).is_none()) {
+            cx.background_executor().timer(FILES_EVERY).await;
+        }
+        cx.update(|cx| {
+            let is_closed = document.read(cx).is_closed();
+            let told = format!("Saved the template “{name}”.");
+            match saved {
+                Ok(_) if is_closed => note(told, cx),
+                Ok(_) => document.update(cx, |w, cx| {
+                    w.notices.tell(told);
+                    cx.notify();
+                }),
+                Err(problem) if is_closed => tell(problem, cx),
+                Err(problem) => document.update(cx, |w, cx| w.complain(problem, cx)),
+            }
+        });
     })
     .detach();
 }
@@ -610,6 +792,11 @@ fn replace_project(event: StartEvent, cx: &mut App) {
     if let Err(problem) = close_window(cx) {
         cx.global_mut::<Application>().is_busy = false;
         return show_start(Some(problem), cx);
+    }
+    if let StartEvent::FromTemplate { template, name, .. } = &event {
+        // It can take a while if it is large, or if Moss still saves it.
+        let told = format!("Making “{name}” from the template “{}”…", template.name);
+        note(told, cx);
     }
     let program = cx.global::<Application>();
     let setup = program.setup(cx);
@@ -768,7 +955,7 @@ pub(crate) fn ask_to_leave(
     cx: &mut App,
     then: impl FnOnce(&mut App) + 'static,
 ) {
-    if cx.global::<Application>().is_asking {
+    if is_asking(cx) {
         return;
     }
     let question = project(cx).cloned().and_then(|workspace| {
@@ -786,17 +973,58 @@ pub(crate) fn ask_to_leave(
         file_dialogs::ask(&question, Some(detail), buttons, window, cx)
     });
     let Ok(answer) = answer else { return };
-    cx.global_mut::<Application>().is_asking = true;
+    after(answer, window.into(), cx, then);
+}
+
+/// A question goes away with its window, and macOS never says so. Nobody can answer it then.
+fn is_asking(cx: &App) -> bool {
+    let asking = cx.global::<Application>().asking;
+    asking.is_some_and(|window| cx.windows().contains(&window))
+}
+
+/// Goes on with the first button. There is only one question at a time.
+fn after(
+    answer: Task<Option<usize>>,
+    window: AnyWindowHandle,
+    cx: &mut App,
+    then: impl FnOnce(&mut App) + 'static,
+) {
+    cx.global_mut::<Application>().asking = Some(window);
     cx.spawn(async move |cx| {
         let answer = answer.await;
         cx.update(|cx| {
-            cx.global_mut::<Application>().is_asking = false;
+            cx.global_mut::<Application>().asking = None;
             if answer == Some(0) {
                 then(cx);
             }
         });
     })
     .detach();
+}
+
+/// The same before Moss ends, which would also lose a template that is not written yet.
+fn ask_to_end(
+    buttons: &'static [&'static str],
+    cx: &mut App,
+    then: impl FnOnce(&mut App) + 'static,
+) {
+    let name = cx.global::<Application>().saving.first();
+    let (Some(name), Some(window)) = (name, front_window(cx)) else {
+        return ask_to_leave(buttons, cx, then);
+    };
+    if is_asking(cx) {
+        return;
+    }
+    let question = format!(
+        "The template “{name}” is not saved yet. {} anyway?",
+        buttons[0]
+    );
+    let detail = "Moss is still copying it or waiting for files of the others. \
+        It tells you when the template is saved.";
+    let answer = ask(&question, detail, buttons, cx);
+    after(answer, window, cx, move |cx| {
+        ask_to_leave(buttons, cx, then)
+    });
 }
 
 fn leave_question(session: &mut Session, action: &str) -> Option<(String, &'static str)> {
@@ -868,12 +1096,12 @@ fn close_session(cx: &mut App) -> Result<(), String> {
 
 /// Moss > Quit, also from a plugin window.
 pub fn quit(cx: &mut App) {
-    ask_to_leave(&["Quit", "Cancel"], cx, quit_now);
+    ask_to_end(&["Quit", "Cancel"], cx, quit_now);
 }
 
 /// Quits, and opens the same project in the new version.
 pub fn restart(cx: &mut App) {
-    ask_to_leave(&["Restart", "Cancel"], cx, |cx| {
+    ask_to_end(&["Restart", "Cancel"], cx, |cx| {
         let path = project(cx).and_then(|workspace| workspace.read(cx).session().path());
         let options = cx.global::<Application>().args.for_restart(path);
         updates::restart_with(options, cx);
@@ -2014,6 +2242,540 @@ mod tests {
         });
         assert_eq!(problems, 3);
         assert!(start_window(cx).is_none());
+    }
+
+    /// What File > New from Template shows above its line, in brackets if it is grey.
+    fn templates_in_menu(cx: &mut TestAppContext) -> Vec<String> {
+        use gpui::OwnedMenuItem::{Action, Submenu};
+        let menus = cx.update(|cx| cx.get_menus()).unwrap();
+        let file = menus.into_iter().find(|menu| menu.name == "File").unwrap();
+        let menu = file.items.into_iter().find_map(|item| match item {
+            Submenu(menu) if menu.name == "New from Template" => Some(menu),
+            _ => None,
+        });
+        let name = |item| match item {
+            Action { name, disabled, .. } => Some(match disabled {
+                true => format!("({name})"),
+                false => name,
+            }),
+            _ => None,
+        };
+        menu.unwrap().items.into_iter().map_while(name).collect()
+    }
+
+    fn template(rig: &Rig, name: &str) -> Template {
+        Template::named(rig.profile.folder(), name).unwrap()
+    }
+
+    fn begin_from(template: &Template, cx: &mut TestAppContext) {
+        let template = template.clone();
+        cx.update(|cx| cx.dispatch_action(&commands::NewFromTemplate { template }));
+        cx.run_until_parked();
+    }
+
+    fn in_project_window(cx: &mut TestAppContext) -> gpui::VisualTestContext {
+        let window = cx.update(|cx| cx.global::<Application>().project.as_ref().unwrap().0);
+        gpui::VisualTestContext::from_window(window.into(), cx)
+    }
+
+    fn add_track(name: &str, cx: &mut TestAppContext) {
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let kind = moss_project_model::TrackKind::Instrument;
+            w.edit(cx, |e| e.add_track(kind, name, None)).unwrap();
+        });
+    }
+
+    fn tracks(cx: &mut TestAppContext) -> Vec<String> {
+        cx.update(|cx| {
+            let project = project(cx).unwrap().read(cx).project();
+            let tracks = project.strips_in_order().into_iter();
+            tracks
+                .filter(|t| t.id != moss_project_model::TrackId::OUTPUT)
+                .map(|t| t.name.clone())
+                .collect()
+        })
+    }
+
+    fn start_error(cx: &mut TestAppContext) -> String {
+        let window = start_window(cx).expect("the start window");
+        let error = cx.update(|cx| window.read(cx).unwrap().error().map(str::to_owned));
+        error.unwrap_or_default()
+    }
+
+    #[gpui::test]
+    fn a_project_is_saved_as_a_template_and_others_begin_from_it(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        assert_eq!(templates_in_menu(cx), ["(No Templates)"]);
+        new_project(&rig, "Song", cx);
+        add_track("Organ", cx);
+        let mut window = in_project_window(cx);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_input("a/b");
+        window.simulate_keystrokes("enter");
+        assert!(window.debug_bounds("template").is_some(), "no such name");
+        window.simulate_keystrokes("cmd-a");
+        window.simulate_input("Rock");
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        assert!(window.debug_bounds("template").is_none());
+        assert_eq!(newest_notice(cx), "Saved the template “Rock”.");
+        assert_eq!(templates_in_menu(cx), ["Rock"]);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+
+        // The same name asks first. Most disks take this for the same.
+        add_track("Bass", cx);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_input(match template(&rig, "ROCK").exists() {
+            true => "ROCK",
+            false => "Rock",
+        });
+        window.simulate_keystrokes("enter");
+        let question = cx.pending_prompt().expect("a question").0;
+        assert_eq!(question, "Replace the template “Rock”?");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        window.simulate_keystrokes("enter");
+        cx.simulate_prompt_answer("Replace");
+        cx.run_until_parked();
+        assert!(window.debug_bounds("template").is_none());
+        assert_eq!(newest_notice(cx), "Saved the template “Rock”.");
+        add_track("Not in the template", cx);
+
+        begin_from(&template(&rig, "Rock"), cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 1"));
+        assert_eq!(tracks(cx), ["Organ", "Bass"]);
+        assert!(rig.folder().join("Untitled 1.moss").is_dir());
+        assert!(start_window(cx).is_none());
+        begin_from(&template(&rig, "Rock"), cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 2"));
+
+        // Also while the template itself is the open project, which is closed first.
+        let path = template(&rig, "Rock").path;
+        perform_and_wait(StartEvent::Open { path }, cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Rock"));
+        begin_from(&template(&rig, "Rock"), cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 3"));
+    }
+
+    /// It comes from somebody else.
+    fn arrive(files: &moss_media_files::Store) -> moss_media_files::Hash {
+        files.put_bytes(b"of somebody else", "wav").unwrap()
+    }
+
+    /// The shared project “Song” has one region, whose file is not here yet.
+    fn song_that_waits(rig: &Rig, cx: &mut TestAppContext) -> moss_media_files::Store {
+        new_project(rig, "Song", cx);
+        let files = rig.folder().join("Song.moss/files");
+        let files = moss_media_files::Store::open(files).unwrap();
+        let recording = moss_project_model::NewRecording {
+            file: moss_project_model::FileHash(arrive(&files).0),
+            frames: 1_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        std::fs::remove_file(files.path(&arrive(&files)).unwrap()).unwrap();
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let kind = moss_project_model::TrackKind::Audio;
+            w.edit(cx, |e| {
+                let track = e.add_track(kind, "Voice", None)?;
+                e.add_recording(track, recording, 0, 0, "Take")
+            })
+            .unwrap();
+            w.session_mut().share().unwrap();
+        });
+        files
+    }
+
+    /// Goes through the dialog, with these answers to its questions.
+    fn save_as_template(name: &str, answers: &[&str], cx: &mut TestAppContext) {
+        let mut window = in_project_window(cx);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_keystrokes("cmd-a");
+        window.simulate_input(name);
+        window.simulate_keystrokes("enter");
+        for answer in answers {
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+        }
+        assert!(!cx.has_pending_prompt());
+        assert!(window.debug_bounds("template").is_none());
+    }
+
+    fn wait_for_files(cx: &mut TestAppContext) {
+        cx.executor().advance_clock(FILES_EVERY);
+        cx.run_until_parked();
+    }
+
+    fn unsaved_templates(cx: &mut TestAppContext) -> Vec<String> {
+        cx.update(|cx| cx.global::<Application>().saving.clone())
+    }
+
+    #[gpui::test]
+    fn a_newer_template_ends_the_wait_of_an_older_one(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let files = song_that_waits(&rig, cx);
+        save_as_template("Rock", &["Save Anyway"], cx);
+        save_as_template("Rock", &["Replace", "Wait"], cx);
+        // Whoever changes their mind does not end the wait.
+        let mut window = in_project_window(cx);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_input("Rock");
+        window.simulate_keystrokes("enter");
+        for answer in ["Replace", "Cancel"] {
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+        }
+        window.simulate_keystrokes("escape");
+        wait_for_files(cx);
+        assert_eq!(unsaved_templates(cx), ["Rock"]);
+        add_track("Newer", cx);
+        save_as_template("Rock", &["Replace", "Save Anyway"], cx);
+        assert_eq!(newest_notice(cx), "Saved the template “Rock”.");
+        wait_for_files(cx);
+        assert!(unsaved_templates(cx).is_empty(), "nobody is asked any more");
+
+        // The last of two that wait is the one that is saved.
+        save_as_template("Pop", &["Wait"], cx);
+        add_track("Last", cx);
+        save_as_template("Pop", &["Wait"], cx);
+        wait_for_files(cx);
+        assert_eq!(unsaved_templates(cx), ["Pop"]);
+        arrive(&files);
+        wait_for_files(cx);
+        assert!(unsaved_templates(cx).is_empty());
+        begin_from(&template(&rig, "Rock"), cx);
+        assert_eq!(tracks(cx), ["Voice", "Newer"]);
+        begin_from(&template(&rig, "Pop"), cx);
+        assert_eq!(tracks(cx), ["Voice", "Newer", "Last"]);
+    }
+
+    #[gpui::test]
+    fn a_template_does_not_wait_for_what_cannot_come(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let is_given_up = |name: &str, cx: &mut TestAppContext| {
+            assert_eq!(unsaved_templates(cx), [name]);
+            wait_for_files(cx);
+            let expected = format!(
+                "The template “{name}” was not saved. Not all files of the others can arrive \
+                 any more. Save it again to go without them."
+            );
+            assert_eq!(newest_notice(cx), expected);
+            assert!(unsaved_templates(cx).is_empty());
+            assert!(!template(&rig, name).exists());
+        };
+        save_as_template("Deleted", &["Wait"], cx);
+        document.update(cx, |w, cx| {
+            let clip = w.project().clips().next().unwrap().id;
+            w.edit(cx, |e| e.delete_clips(&[clip])).unwrap();
+        });
+        is_given_up("Deleted", cx);
+        document.update(cx, |w, _| {
+            w.session_mut()
+                .undo(moss_project_model::UndoScope::Edits)
+                .unwrap();
+        });
+        save_as_template("Moved", &["Wait"], cx);
+        let elsewhere = rig.folder().join("Elsewhere.moss");
+        document.update(cx, |w, _| {
+            let session = w.session_mut();
+            session.save_as_confirmed(&elsewhere, true).unwrap();
+            session.share().unwrap();
+        });
+        is_given_up("Moved", cx);
+        save_as_template("Alone", &["Wait"], cx);
+        document.update(cx, |w, _| w.session_mut().stop_sharing().unwrap());
+        is_given_up("Alone", cx);
+        // Now nobody is asked.
+        save_as_template("Alone", &[], cx);
+        assert_eq!(newest_notice(cx), "Saved the template “Alone”.");
+    }
+
+    #[gpui::test]
+    fn a_template_can_wait_for_the_files_of_the_others(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let files = song_that_waits(&rig, cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let mut window = in_project_window(cx);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_keystrokes("enter");
+        let question = cx.pending_prompt().expect("a question").0;
+        assert_eq!(question, "A file of the others is still on its way.");
+        cx.simulate_prompt_answer("Wait");
+        cx.run_until_parked();
+        assert!(window.debug_bounds("template").is_none(), "one can go on");
+        // It has what was there when it was saved.
+        add_track("Later", cx);
+        cx.executor().advance_clock(FILES_EVERY * 3);
+        cx.run_until_parked();
+        let song = template(&rig, "Song");
+        assert!(!song.exists());
+        for (action, label) in [(quit as fn(&mut App), "Quit"), (restart, "Restart")] {
+            cx.update(action);
+            let question = cx.pending_prompt().expect("a question").0;
+            let expected = format!("The template “Song” is not saved yet. {label} anyway?");
+            assert_eq!(question, expected);
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+        }
+        arrive(&files);
+        wait_for_files(cx);
+        assert!(song.path.join("files").read_dir().unwrap().next().is_some());
+        assert_eq!(templates_in_menu(cx), ["Song"]);
+
+        // Without the project, nobody sends them.
+        std::fs::remove_file(files.path(&arrive(&files)).unwrap()).unwrap();
+        save_as_template("Rock", &["Wait"], cx);
+        document
+            .update(cx, |w, _| w.session_mut().stop_sharing())
+            .unwrap();
+        begin_from(&song, cx);
+        assert_eq!(tracks(cx), ["Voice"]);
+        wait_for_files(cx);
+        assert!(!template(&rig, "Rock").exists());
+        let notice = newest_notice(cx);
+        assert!(notice.contains("“Rock” was not saved"), "{notice}");
+    }
+
+    #[gpui::test]
+    fn moss_asks_before_it_ends_without_a_template(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let is_saving = |cx: &mut TestAppContext| {
+            cx.update(|cx| cx.global_mut::<Application>().saving = vec!["Rock".into()]);
+        };
+        // The start window ends Moss, too.
+        is_saving(cx);
+        perform_and_wait(StartEvent::Close, cx);
+        let question = cx.pending_prompt().expect("a question").0;
+        assert_eq!(
+            question,
+            "The template “Rock” is not saved yet. Quit anyway?"
+        );
+        // Only once.
+        cx.update(quit);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        cx.update(|cx| cx.global_mut::<Application>().saving.clear());
+        new_project(&rig, "Song", cx);
+        // Without one, nobody is asked.
+        cx.update(close_project);
+        cx.run_until_parked();
+        new_project(&rig, "Next", cx);
+        is_saving(cx);
+        cx.update(quit);
+        cx.simulate_prompt_answer("Quit");
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_damaged_template_says_so_and_makes_no_project(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        // One that is gone does not even close the project.
+        begin_from(&template(&rig, "Rock"), cx);
+        assert_eq!(
+            newest_notice(cx),
+            "The template “Rock” is not there any more."
+        );
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+        let rock = template(&rig, "Rock").path;
+        std::fs::create_dir_all(&rock).unwrap();
+        std::fs::write(rock.join("changes.log"), b"nothing").unwrap();
+        begin_from(&template(&rig, "Rock"), cx);
+        let error = newest_notice(cx);
+        assert!(error.contains("“Rock” is damaged"), "{error}");
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+        // The same from the start window, which goes back to the project.
+        cx.update(|cx| show_start(None, cx));
+        cx.run_until_parked();
+        begin_from(&template(&rig, "Rock"), cx);
+        let error = start_error(cx);
+        assert!(error.contains("“Rock” is damaged"), "{error}");
+        perform_and_wait(StartEvent::Close, cx);
+        assert!(start_window(cx).is_none());
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+        assert!(!rig.folder().join("Untitled 1.moss").exists());
+
+        // Any other project is closed before that. Then there is nothing to go back to.
+        cx.update(|cx| show_start(None, cx));
+        cx.run_until_parked();
+        perform_and_wait(StartEvent::Open { path: rock }, cx);
+        assert!(!start_error(cx).is_empty());
+        assert_eq!(open_project_name(cx), None);
+        let window = start_window(cx).unwrap();
+        let mut window = gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(window.debug_bounds("cancel-start").is_none());
+        window.simulate_keystrokes("escape");
+        assert!(start_window(cx).is_some() && !cx.has_pending_prompt());
+    }
+
+    fn start_note(cx: &mut TestAppContext) -> Option<String> {
+        let window = start_window(cx).expect("the start window");
+        cx.update(|cx| window.read(cx).unwrap().note().map(str::to_owned))
+    }
+
+    #[gpui::test]
+    fn a_project_closes_at_once_for_one_from_a_template(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        save_as_template("Rock", &[], cx);
+        let rock = template(&rig, "Rock");
+        // Nothing has run yet, as if the template was large. Nobody can change the old project
+        // any more, or go back to it.
+        cx.update(|cx| {
+            new_from_template(rock.clone(), cx);
+            assert!(project(cx).is_none());
+        });
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 1"));
+
+        // The start window stays until then, and says what happens.
+        cx.update(|cx| show_start(None, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let event = StartEvent::FromTemplate {
+                template: rock,
+                folder: rig.folder().to_owned(),
+                name: "Two".into(),
+            };
+            perform(event, cx);
+            assert!(project(cx).is_none());
+        });
+        let told = "Making “Two” from the template “Rock”…";
+        assert_eq!(start_note(cx).as_deref(), Some(told));
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("Two"));
+        assert!(start_window(cx).is_none());
+
+        // Who has closed a project still hears that its template is saved.
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let jazz = template(&rig, "Jazz");
+            let copy = w.with_session(cx, |session| session.copy_for(&jazz));
+            save_template(copy.unwrap(), false, false, document.clone(), cx);
+        });
+        cx.update(close_project);
+        cx.run_until_parked();
+        wait_for_files(cx);
+        let told = "Saved the template “Jazz”.";
+        assert_eq!(start_note(cx).as_deref(), Some(told));
+    }
+
+    #[gpui::test]
+    fn a_question_ends_with_its_window(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(close_project);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let path = rig.folder().join("Song.moss");
+            perform(StartEvent::Open { path }, cx);
+            cx.global_mut::<Application>().saving = vec!["Rock".into()];
+            quit(cx);
+        });
+        assert!(cx.has_pending_prompt());
+        // Nobody has answered, and the start window goes when the project opens.
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+        assert!(start_window(cx).is_none());
+        cx.update(close_project);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+    }
+
+    #[gpui::test]
+    fn the_share_dialog_does_not_cover_that_of_a_template(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let mut window = in_project_window(cx);
+        window.dispatch_action(commands::Share);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.dispatch_action(commands::Bounce);
+        assert!(window.debug_bounds("template").is_none());
+        let project = cx.update(|cx| cx.global::<Application>().project.as_ref().unwrap().0);
+        let is_open = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let shell = project.read(cx).unwrap();
+                [shell.share_dialog.is_some(), shell.bounce_dialog.is_some()]
+            })
+        };
+        assert_eq!(is_open(cx), [true, false]);
+    }
+
+    #[gpui::test]
+    fn templates_are_renamed_and_removed_in_the_start_window(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            w.with_session(cx, |session| {
+                for name in ["Rock", "Jazz"] {
+                    let copy = session.copy_for(&template(&rig, name)).unwrap();
+                    copy.write(false).unwrap();
+                }
+            });
+        });
+        // The menu finds out when somebody comes back from another program.
+        cx.update(look_for_templates);
+        cx.run_until_parked();
+        assert_eq!(templates_in_menu(cx), ["Jazz", "Rock"]);
+        cx.update(close_project);
+        cx.run_until_parked();
+        let in_window = |cx: &mut TestAppContext| -> Vec<String> {
+            let window = start_window(cx).unwrap();
+            cx.update(|cx| {
+                let templates = &window.read(cx).unwrap().data().templates;
+                templates.iter().map(|it| it.name.clone()).collect()
+            })
+        };
+        assert_eq!(in_window(cx), ["Jazz", "Rock"]);
+
+        let rename = |to: &str| StartEvent::RenameTemplate {
+            template: template(&rig, "Rock"),
+            name: to.into(),
+        };
+        perform_and_wait(rename("Jazz"), cx);
+        let error = start_error(cx);
+        assert_eq!(
+            error,
+            "There is already a template named “Jazz”. Choose another name."
+        );
+        perform_and_wait(rename("Blues"), cx);
+        assert_eq!(in_window(cx), ["Blues", "Jazz"]);
+        assert_eq!(templates_in_menu(cx), ["Blues", "Jazz"]);
+
+        // Nothing here may reach the Trash of whoever runs this test.
+        let blues = template(&rig, "Blues");
+        let trash = || StartEvent::TrashTemplate(template(&rig, "Blues"));
+        perform_and_wait(trash(), cx);
+        let question = cx.pending_prompt().expect("a question").0;
+        assert_eq!(question, "Move the template “Blues” to the Trash?");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        let _open = blues.keep_closed().unwrap();
+        perform_and_wait(trash(), cx);
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        let error = start_error(cx);
+        assert!(error.contains("“Blues” is open as a project"), "{error}");
+        assert_eq!(in_window(cx), ["Blues", "Jazz"]);
     }
 
     #[gpui::test]

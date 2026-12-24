@@ -218,6 +218,12 @@ impl Workspace {
         if let Some(session) = self.session.as_mut() {
             self.agents.collect(session);
         }
+        for (agent, name) in self.agents.take_saved_templates() {
+            self.notices
+                .tell(format!("{agent} saved the template “{name}”."));
+            crate::application::look_for_templates(cx);
+            cx.notify();
+        }
         // Follow a replacement before refresh falls back to the first track.
         if changed.jobs {
             // The session reports normalization limits and failures as notices.

@@ -1,0 +1,381 @@
+//! Templates: songs that others begin from.
+//!
+//! ```text
+//!  Session ── copy_for ──► TemplateCopy ── write, on a worker ──► Templates/Rock.moss
+//!                                                                        │
+//!                                 Song.moss, a new project ◄── begin ────┘
+//! ```
+//!
+//! They lie in the profile, and are ordinary project folders with only what their song was
+//! when somebody saved them. `template.rs` in the project model says what that is.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, PoisonError};
+
+use moss_media_files::Store;
+use moss_project_model::{
+    Editor, FileHash, FolderError, Person, PersonId, ProjectFolder, Snapshot,
+};
+
+use crate::session::check_media_folder;
+use crate::sounds::Task;
+use crate::state::media_hash;
+use crate::{Session, SessionError};
+
+const FOLDER: &str = "Templates";
+const ENDING: &str = ".moss";
+/// In bytes. A disk allows 255, with the ending.
+const MAX_NAME: usize = 200;
+
+/// A place for a template. Its folder has its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Template {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// These read or write the disk. Only [`Self::folder`] and [`Self::named`] do not.
+impl Template {
+    /// Where the templates of a profile are. It is there after the first has been saved.
+    pub fn folder(profile: &Path) -> PathBuf {
+        profile.join(FOLDER)
+    }
+
+    /// The one with this name, which need not be there. Refuses what cannot be the name of
+    /// a folder that people see.
+    pub fn named(profile: &Path, name: &str) -> Result<Self, SessionError> {
+        let name = name.trim();
+        let name = name.strip_suffix(ENDING).unwrap_or(name).trim();
+        if name.is_empty() || name.contains(['/', ':']) || name.chars().any(char::is_control) {
+            return Err(SessionError::say(
+                "Enter a template name without a slash or colon.",
+            ));
+        }
+        if name.starts_with('.') {
+            return Err(SessionError::say(
+                "Enter a template name that does not begin with a period.",
+            ));
+        }
+        if name.len() > MAX_NAME {
+            return Err(SessionError::say("Enter a shorter template name."));
+        }
+        Ok(Self {
+            path: Self::folder(profile).join(format!("{name}{ENDING}")),
+            name: name.to_owned(),
+        })
+    }
+
+    /// Those that are there, sorted by name.
+    pub fn all(profile: &Path) -> Vec<Self> {
+        let entries = fs::read_dir(Self::folder(profile)).into_iter().flatten();
+        let template = |entry: io::Result<fs::DirEntry>| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?.strip_suffix(ENDING)?;
+            // What a crash has left is hidden.
+            let is_shown = !name.starts_with('.') && path.join("changes.log").is_file();
+            is_shown.then(|| Self {
+                name: name.to_owned(),
+                path: path.clone(),
+            })
+        };
+        let mut all: Vec<_> = entries.filter_map(template).collect();
+        all.sort_by_cached_key(|it| (sorting_key(&it.name), it.name.clone()));
+        all
+    }
+
+    pub fn exists(&self) -> bool {
+        id_of(&self.path).is_some()
+    }
+
+    /// What is there with this name, as it is written there: most disks take "rock" and "Rock"
+    /// for the same name.
+    pub fn existing(&self) -> Option<Self> {
+        let id = id_of(&self.path)?;
+        let mut all = Self::all(self.profile()).into_iter();
+        let is_this = |it: &Self| id_of(&it.path) == Some(id);
+        Some(all.find(is_this).unwrap_or_else(|| self.clone()))
+    }
+
+    fn profile(&self) -> &Path {
+        self.path.ancestors().nth(2).unwrap_or(Path::new(""))
+    }
+
+    /// Nobody can open it as a project before this is dropped.
+    pub fn keep_closed(&self) -> Result<File, SessionError> {
+        ProjectFolder::keep_closed(&self.path).map_err(|error| self.explain(error))
+    }
+
+    /// What it would be with another name. Refuses a name that another one has.
+    pub fn renamed(&self, name: &str) -> Result<Self, SessionError> {
+        let new = Self::named(self.profile(), name)?;
+        // It can also get other upper and lower case.
+        if new.exists() && id_of(&new.path) != id_of(&self.path) {
+            return Err(new.explain(FolderError::AlreadyExists(new.path.clone())));
+        }
+        Ok(new)
+    }
+
+    pub fn rename(&self, name: &str) -> Result<Self, SessionError> {
+        let _turn = Turn::wait(self);
+        let _closed = self.keep_closed()?;
+        let new = self.renamed(name)?;
+        fs::rename(&self.path, &new.path)
+            .map_err(|error| SessionError::Io("The template could not be renamed", error))?;
+        Ok(new)
+    }
+
+    /// Whether it can be read, before somebody closes a project for it. Does not look at the
+    /// recordings, so it takes only a moment.
+    pub fn check(&self) -> Result<(), SessionError> {
+        self.read(PersonId::generate()).map(drop)
+    }
+
+    fn read(&self, person: PersonId) -> Result<Snapshot, SessionError> {
+        let files = self.path.join("files");
+        check_media_folder(&files)?;
+        if !files.is_dir() {
+            return Err(self.explain(FolderError::Damaged(files)));
+        }
+        Snapshot::read(&self.path, person).map_err(|error| self.explain(error))
+    }
+
+    /// Makes a new project at `path`, which gets its name from there. All of it belongs to
+    /// `me`. After an error, nothing is there. Blocks while somebody saves this template.
+    pub fn begin(&self, path: &Path, me: Person) -> Result<Editor, SessionError> {
+        let _turn = Turn::wait(self);
+        // Otherwise another Moss could exchange it while this reads one file after the other.
+        let _closed = self.keep_closed()?;
+        let snapshot = self.read(me.id)?;
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let files = self.path.join("files");
+        snapshot.write(path, &name, "New from Template", &files, false)?;
+        match Session::prepare_open(path, me) {
+            Ok((editor, _)) => Ok(editor),
+            Err(error) => {
+                fs::remove_dir_all(path).ok();
+                Err(error)
+            }
+        }
+    }
+
+    fn explain(&self, error: FolderError) -> SessionError {
+        let name = &self.name;
+        SessionError::Say(match error {
+            FolderError::AlreadyExists(_) => {
+                format!("There is already a template named “{name}”. Choose another name.")
+            }
+            FolderError::InUse(_) => {
+                format!("The template “{name}” is open as a project. Close it and try again.")
+            }
+            FolderError::Damaged(_) | FolderError::NotAProject(_) => format!(
+                "The template “{name}” is damaged. Move it to the Trash and save a new one."
+            ),
+            FolderError::TooNew => format!(
+                "The template “{name}” comes from a newer version of Moss. Update Moss and try again."
+            ),
+            other => return other.into(),
+        })
+    }
+}
+
+fn id_of(path: &Path) -> Option<(u64, u64)> {
+    let meta = path.symlink_metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+/// As in the Finder, "Rock 9" comes before "rock 10": a number with more digits is larger.
+fn sorting_key(name: &str) -> String {
+    let mut key = String::new();
+    let mut rest = name;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (text, number) = rest.split_at(start);
+        let end = number.find(|c: char| !c.is_ascii_digit());
+        let (number, after) = number.split_at(end.unwrap_or(number.len()));
+        let number = number.trim_start_matches('0');
+        key += &format!("{}{:03}{number}", text.to_lowercase(), number.len());
+        rest = after;
+    }
+    key + &rest.to_lowercase()
+}
+
+/// The templates that this Moss is saving, reading or renaming.
+static IN_USE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static FREED: Condvar = Condvar::new();
+
+/// Which copy of each template somebody has wanted last, see [`TemplateCopy::choose`].
+static CHOSEN: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+
+/// Most Macs take "rock" and "Rock" for the same name, and Linux does not.
+fn key_of(template: &Template) -> String {
+    let path = template.path.to_string_lossy();
+    match cfg!(target_os = "macos") {
+        true => path.to_lowercase(),
+        false => path.into_owned(),
+    }
+}
+
+/// One after the other uses a template. The lock of its folder cannot wait, because a window
+/// can hold that for hours.
+struct Turn(String);
+
+impl Turn {
+    fn wait(template: &Template) -> Self {
+        let path = key_of(template);
+        let in_use = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
+        let in_use = FREED.wait_while(in_use, |all| all.contains(&path));
+        let mut in_use = in_use.unwrap_or_else(PoisonError::into_inner);
+        in_use.insert(path.clone());
+        Self(path)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut in_use = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
+        in_use.remove(&self.0);
+        FREED.notify_all();
+    }
+}
+
+/// What a project was in one moment. The project can go on while a worker writes this.
+pub struct TemplateCopy {
+    template: Template,
+    snapshot: Snapshot,
+    /// The folder of the project that has its files.
+    files: PathBuf,
+    /// The same folder.
+    store: Store,
+    /// Those that the others were still sending.
+    awaited: BTreeSet<FileHash>,
+    /// See [`Self::choose`].
+    number: Option<u64>,
+}
+
+impl TemplateCopy {
+    pub fn name(&self) -> &str {
+        &self.template.name
+    }
+
+    /// How many files of the others have not arrived yet, and would be silent for good. Reads
+    /// the folder: do not ask in every frame.
+    pub fn missing(&self) -> usize {
+        self.missing_files().len()
+    }
+
+    fn missing_files(&self) -> BTreeSet<FileHash> {
+        let mut missing = self.awaited.clone();
+        if !missing.is_empty() {
+            let here = self.store.list().unwrap_or_default();
+            missing.retain(|file| here.binary_search(&media_hash(*file)).is_err());
+        }
+        missing
+    }
+
+    /// Somebody wants this copy now. All older ones for the same template are outdated then:
+    /// one that has waited for files must not take the place of a newer one.
+    pub fn choose(&mut self) {
+        let mut chosen = CHOSEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = chosen.entry(key_of(&self.template)).or_default();
+        *last += 1;
+        self.number = Some(*last);
+    }
+
+    pub fn is_outdated(&self) -> bool {
+        let chosen = CHOSEN.lock().unwrap_or_else(PoisonError::into_inner);
+        (self.number).is_some_and(|number| chosen.get(&key_of(&self.template)) != Some(&number))
+    }
+
+    /// Blocks while it copies. A template of this name stays as it is unless `replace` is set,
+    /// and in any case after an error. An outdated copy leaves the place to the newer one.
+    pub fn write(mut self, replace: bool) -> Result<Template, SessionError> {
+        if self.number.is_none() {
+            self.choose();
+        }
+        let _turn = Turn::wait(&self.template);
+        if self.is_outdated() {
+            return Ok(self.template);
+        }
+        let Template { name, path } = &self.template;
+        let folder = path.parent().unwrap_or(Path::new(""));
+        fs::create_dir_all(folder).map_err(|error| {
+            SessionError::Io("Moss could not make the folder for templates", error)
+        })?;
+        (self.snapshot)
+            .write(path, name, "Save as Template", &self.files, replace)
+            .map_err(|error| self.template.explain(error))?;
+        Ok(self.template)
+    }
+}
+
+/// A template that is being written while the project goes on.
+pub struct SavingTemplate(Task<Template>);
+
+impl SavingTemplate {
+    pub fn start(mut copy: TemplateCopy, replace: bool) -> Self {
+        copy.choose();
+        Self(Task::start(move |_| copy.write(replace)))
+    }
+
+    /// The result, once it is there. Do not ask again afterwards.
+    pub fn poll(&self) -> Option<Result<Template, SessionError>> {
+        self.0.poll()
+    }
+}
+
+impl Session {
+    /// Those in the profile. Reads the folder.
+    pub fn templates(&self) -> Vec<Template> {
+        Template::all(self.core.profile.folder())
+    }
+
+    /// The one with this name in the profile, see [`Template::named`].
+    pub fn template(&self, name: &str) -> Result<Template, SessionError> {
+        Template::named(self.core.profile.folder(), name)
+    }
+
+    /// Takes the project as it is now for a template. Nothing in the project changes, except
+    /// that it gets the last settings of its plug-ins, which can take a moment.
+    ///
+    /// Refuses during a recording, and while Moss still writes one.
+    pub fn copy_for(&mut self, template: &Template) -> Result<TemplateCopy, SessionError> {
+        self.check_recordings()?;
+        if self.recording.is_finishing() {
+            return Err(SessionError::say(crate::session::STILL_WRITING));
+        }
+        self.finish_settings(false);
+        let snapshot = self.core.editor.snapshot()?;
+        let files = self.files();
+        check_media_folder(&files)?;
+        // The snapshot also has files that nobody hears and nobody sends, such as the renders
+        // of other takes. A copy that waits for these would wait for good.
+        let mut awaited = self.sharing.missing(&self.core);
+        awaited.retain(|file| snapshot.files().contains(file));
+        Ok(TemplateCopy {
+            template: template.clone(),
+            snapshot,
+            files,
+            store: self.core.store.clone(),
+            awaited,
+            number: None,
+        })
+    }
+
+    /// Whether all files that `copy` waits for can still come. They do not if sharing has
+    /// ended here, or if the project does not need them any more. Reads the folder: do not ask
+    /// in every frame.
+    pub fn can_complete(&self, copy: &TemplateCopy) -> bool {
+        // In this order, so that nothing which arrives in between seems to be lost.
+        let coming = self.sharing.missing(&self.core);
+        // After Save As, they would come to another folder.
+        copy.missing_files().is_subset(&coming) && copy.files == self.files()
+    }
+
+    fn files(&self) -> PathBuf {
+        let folder = self.core.editor.folder().map(|folder| folder.files());
+        folder.or(self.temporary.clone()).unwrap_or_default()
+    }
+}

@@ -56,7 +56,7 @@ pub struct Session {
     /// What the plan does not contain yet. Grows during a recording.
     unplanned: (Dirty, News),
     /// Where the files of a project are that is not on disk.
-    temporary: Option<PathBuf>,
+    pub(crate) temporary: Option<PathBuf>,
     last_agent_task: u64,
     agent_seen: Option<u64>,
     /// What agents have not been told yet. See [`Session::take_crossings`].
@@ -70,6 +70,9 @@ pub struct Session {
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
 }
+
+pub(crate) const STILL_WRITING: &str =
+    "The last recording is still being written. Try again in a moment.";
 
 /// How many edits of one agent that others have crossed the window tells one by one.
 const SHOWN_CROSSINGS: usize = 3;
@@ -314,6 +317,23 @@ impl Session {
         self.save_as_it_is(path)
     }
 
+    /// Nothing that somebody plays may be missing in a copy.
+    pub(crate) fn check_recordings(&self) -> Result<(), SessionError> {
+        if self.core.transport.recording {
+            return Err(SessionError::say("Stop recording first."));
+        }
+        // One that the disk refuses lands in the copy.
+        if self.recording.is_being_written() {
+            return Err(SessionError::say(STILL_WRITING));
+        }
+        if self.recording.is_recovering() {
+            return Err(SessionError::say(
+                "A recording is being recovered. Try again in a moment.",
+            ));
+        }
+        Ok(())
+    }
+
     fn check_incoming(&self) -> Result<(), SessionError> {
         let waits_for = match self.files_on_their_way() {
             0 => return Ok(()),
@@ -329,7 +349,7 @@ impl Session {
     /// How many recordings, renders and settings of a shared project are not on this
     /// computer yet. Reads the folder: do not ask in every frame.
     pub fn files_on_their_way(&self) -> usize {
-        self.sharing.count_missing(&self.core)
+        self.sharing.missing(&self.core).len()
     }
 
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their
@@ -354,20 +374,7 @@ impl Session {
         if !allow_missing {
             self.check_incoming()?;
         }
-        if self.core.transport.recording {
-            return Err(SessionError::say("Stop recording first."));
-        }
-        // One that the disk refuses lands in the copy.
-        if self.recording.is_being_written() {
-            return Err(SessionError::say(
-                "The last recording is still being written. Try again in a moment.",
-            ));
-        }
-        if self.recording.is_recovering() {
-            return Err(SessionError::say(
-                "A recording is being recovered. Try again in a moment.",
-            ));
-        }
+        self.check_recordings()?;
         // The model copies the whole tree, including files outside the store index.
         if let Some(folder) = self.core.editor.folder() {
             check_media_tree(&folder.files())?;

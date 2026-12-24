@@ -17,6 +17,7 @@ pub(super) mod track_dialogs;
 pub mod workspace;
 
 mod export_dialog;
+mod template_dialog;
 use crate::timeline::files::{self, Placement};
 
 use std::path::{Path, PathBuf};
@@ -61,6 +62,7 @@ use crate::project_window::layout::{
 };
 use crate::project_window::people_panel::{PeopleEvent, PeoplePanel};
 use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
+use crate::project_window::template_dialog::TemplateDialog;
 use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
 use crate::timeline::{OpenEditor, Timeline};
@@ -103,7 +105,7 @@ pub struct ProjectWindow {
     typing: Option<Entity<MusicalTyping>>,
     pub people_panel: Entity<PeoplePanel>,
     pub history: Entity<HistoryPanel>,
-    share_dialog: Option<Entity<ShareDialog>>,
+    pub share_dialog: Option<Entity<ShareDialog>>,
     pub bounce_dialog: Option<gpui::AnyView>,
 
     /// Levels and load with a slow fall, so short peaks stay readable.
@@ -180,6 +182,12 @@ impl ProjectWindow {
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
 
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                crate::application::look_for_templates(cx);
+            }
+        })
+        .detach();
         cx.observe(&document, |this, document, cx| {
             this.check_entry(cx);
             let w = document.read(cx);
@@ -1031,6 +1039,16 @@ impl ProjectWindow {
         }));
     }
 
+    /// Asks for a name. The project stays what it is.
+    pub fn save_as_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What begins from it looks like this window.
+        self.save_window(window, cx);
+        let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        let document = self.document.clone();
+        let dialog = cx.new(|cx| TemplateDialog::new(document, window, cx));
+        self.show_bounce(dialog, previous, window, cx);
+    }
+
     fn files_on_their_way(&self, cx: &App) -> usize {
         let w = self.document.read(cx);
         match w.is_closed() {
@@ -1039,27 +1057,13 @@ impl ProjectWindow {
         }
     }
 
-    /// A copy without the files of the others stays silent there for good.
     fn ask_about_files(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Task<Option<usize>>> {
-        let question = match self.files_on_their_way(cx) {
-            0 => return None,
-            1 => "A file of the others is still on its way.".to_owned(),
-            files => format!("{files} files of the others are still on their way."),
-        };
-        let detail = "Without them, their regions stay silent in the copy for good. \
-            Moss can wait, and then save the copy by itself.";
-        let buttons = &["Wait", "Save Anyway", "Cancel"];
-        Some(file_dialogs::ask(
-            &question,
-            Some(detail),
-            buttons,
-            window,
-            cx,
-        ))
+        let files = self.files_on_their_way(cx);
+        (files > 0).then(|| ask_to_wait(files, "copy", window, cx))
     }
 
     /// Onto the selected audio track, or else a new one.
@@ -1619,6 +1623,20 @@ fn restore(w: &mut Workspace, saved: &SavedWindow, cx: &mut Context<Workspace>) 
     if let Some(track) = saved.track {
         w.select(Some(TrackId::from_raw(track)), Vec::new(), cx);
     }
+}
+
+/// Without the files of the others, their regions stay silent in a `copy` for good.
+fn ask_to_wait(files: usize, copy: &str, window: &mut Window, cx: &mut App) -> Task<Option<usize>> {
+    let question = match files {
+        1 => "A file of the others is still on its way.".to_owned(),
+        files => format!("{files} files of the others are still on their way."),
+    };
+    let detail = format!(
+        "Without them, their regions stay silent in the {copy} for good. \
+         Moss can wait, and then save the {copy} by itself."
+    );
+    let buttons = &["Wait", "Save Anyway", "Cancel"];
+    file_dialogs::ask(&question, Some(&detail), buttons, window, cx)
 }
 
 fn ask_to_connect(

@@ -232,6 +232,22 @@ Built-in effects run inside Moss. They need no installation and have no owner. E
 - Set only the fields you want to change in `PitchEdit`. Vibrato uses percent, gain uses 0.1 dB and the other fields use cents. For relative transposition of a group, use `Editor::shift_pitch(clip, notes, cents)`.
 - Pass region ID lists to `Editor::set_region_transpose` (±24 semitones) and `Editor::set_region_fine_tune` (±100 cents).
 
+## Templates
+
+A template is an ordinary project folder in `Templates/` of the profile. Its folder has its name. `template.rs` in the project model writes it, and `templates.rs` in the project session finds, renames and opens them.
+
+- **Save as Template** takes a `Snapshot` on the main thread and writes it on a worker, so the project can go on. **New from Template** reads a snapshot from the template and writes it into the new project.
+- A snapshot is not a copy of `changes.log`. It gathers what the project shows and plays, object by object, and writes the values as one or a few changes of `ChangeKind::Automatic`, which nobody can undo. Each part stays below the size that a sharing server accepts. The values are the same as in every other change, and `Change::finish` gives each change the lowest format that it needs. So an older Moss reads a template whenever it can read the song. Moss 0.2.10 reads all of them.
+- `files/` gets only the files that the snapshot refers to. The disk shares their contents with the original where it can.
+- **What remains besides visible content:** the window with its zoom, the input channels of the tracks, and for deleted tracks, takes and comps only that there was one, because colors and default names count them. Object IDs stay. They are random, and other objects and the names of renders are made from them. The settings files of plug-ins are copied as the plug-ins wrote them.
+- **What goes:** older values, times and sessions of changes, labels, people, agents, marks in History, deleted objects, unused recordings and renders, the invitation and everything about a server. An unknown person owns a template. In a new project its place goes to the person who begins it. Their own plug-ins stay their own. Those of others belong to nobody, so nobody has to use Take Over.
+- **Sharing.** Neither the folder nor an object identifies a shared project, only the random number in its invitation. A template has none, so two projects from one template get different ones, also on one server. Their changes have IDs of their own, too.
+- **Crashes and errors.** A template is written as `.moss-unfinished-…` next to its place and gets its name when Moss has written all of it. When it replaces another, both exchange their names. Only what was there and locked at the beginning can be replaced: if something else has taken the name meanwhile, that stays and the save fails. The list skips what begins with a period, and the next save in that folder removes it. Moss deletes recordings before the log, because it finds the remains by their log. Where a disk cannot exchange names, as on Linux, Moss renames three times. A crash exactly between them hides the old template as `.moss-….tmp`, and nothing removes that. Moss forces only `changes.log` to the disk, as in Save As, so a power cut right after a save can damage the files.
+- **Several at a time.** A template that is open as a project is locked, so nobody can replace, rename or remove it, or begin from it in another Moss. Within one Moss, saving, renaming and beginning wait until the same template is free. Of several copies for one template, only the last that somebody has chosen is written (`TemplateCopy::choose`), so one that has waited for files never replaces a newer one.
+- **Files of the others.** A copy waits only for the files that sharing was getting when it was made. The snapshot can also refer to files that sharing does not get, such as the renders of takes that nobody plays. When a file cannot come any more, the save fails with a message (`Session::can_complete`).
+- **The open project** closes before a worker copies the files, as for any other project, so nobody works in it meanwhile. Before that, Moss reads the template without its files (`Template::check`), so a damaged one closes nothing.
+- If a newer Moss has added objects that this one does not know, it saves no template and begins nothing from one, because it could not say what is missing.
+
 ## Concurrent editing and undo
 
 ### Why Moss implements its own CRDT

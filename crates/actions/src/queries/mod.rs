@@ -1428,6 +1428,10 @@ impl ActionRunner {
                     row
                 }),
             ),
+            "templates" => {
+                let names = s.templates().into_iter().map(|template| template.name);
+                page(skip, names.map(Value::from))
+            }
             "plugins" => plugins::read(s, q)?,
             "strip" => {
                 let track = track(&mut self.names())?;
@@ -1539,7 +1543,7 @@ impl ActionRunner {
             "takes" => takes(s, region(&self.names())?, skip, told)?,
             _ => {
                 return Err(Problem::new(
-                    "choose check, groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, automation, tempo, signatures, keys, chords, markers, sections or history",
+                    "choose check, groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
                 ));
             }
         })
