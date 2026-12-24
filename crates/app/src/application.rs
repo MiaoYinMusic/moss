@@ -672,6 +672,11 @@ pub fn save_template(
         while wait && copy.missing() > 0 {
             if document.read_with(cx, |w, _| w.is_closed()) {
                 // Nobody sends them any more.
+                let problem = format!(
+                    "The template “{}” was not saved. The project was closed before all files of the others were here.",
+                    copy.name()
+                );
+                cx.update(|cx| tell(problem, cx));
                 return;
             }
             cx.background_executor().timer(FILES_EVERY).await;
@@ -2286,11 +2291,25 @@ mod tests {
         cx.run_until_parked();
         assert!(song.path.join("files").read_dir().unwrap().next().is_some());
         assert_eq!(templates_in_menu(cx), ["Song"]);
+
+        // Without the project, nobody sends them.
+        std::fs::remove_file(files.path(&arrive()).unwrap()).unwrap();
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_keystrokes("cmd-a");
+        window.simulate_input("Rock");
+        window.simulate_keystrokes("enter");
+        cx.simulate_prompt_answer("Wait");
+        cx.run_until_parked();
         document
             .update(cx, |w, _| w.session_mut().stop_sharing())
             .unwrap();
         begin_from(&song, cx);
         assert_eq!(tracks(cx), ["Voice"]);
+        cx.executor().advance_clock(FILES_EVERY);
+        cx.run_until_parked();
+        assert!(!template(&rig, "Rock").exists());
+        let notice = newest_notice(cx);
+        assert!(notice.contains("“Rock” was not saved"), "{notice}");
     }
 
     #[gpui::test]

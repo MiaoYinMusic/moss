@@ -154,6 +154,10 @@ pub struct TemplateCopy {
 }
 
 impl TemplateCopy {
+    pub fn name(&self) -> &str {
+        &self.template.name
+    }
+
     /// How many files of the others have not arrived yet, and would be silent for good. Reads
     /// the folder: do not ask in every frame.
     pub fn missing(&self) -> usize {
