@@ -10,6 +10,7 @@ A project is a folder such as `Song.moss`. Moss only appends to `changes.log`. T
 - **The project document** stores only the arrangement and references. Audio stays outside it. Only the document uses a CRDT to merge changes.
 - **Every computer** derives the same arrangement from the same document. A BPM edit writes one value. Moss derives note timing and whether to stretch audio. If each object rewrote itself on receiving an event, both computers would make the change and overwrite each other.
 - When Moss renders a version or saves plug-in settings, it writes a file reference into the project. For multiple versions of one recipe, it uses the newer version.
+- **The start window** draws recent projects without opening them. `ProjectFolder::glance` reads `changes.log`, `local` and `local-extra`, takes no lock and writes nothing. If the end of `changes.log` is damaged, it shows what comes before.
 
 **Change formats.** Every change in `changes.log` carries a format number. If Moss does not recognize it, it stops at that change and asks for an upgrade. The project stays intact.
 

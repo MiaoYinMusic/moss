@@ -1,22 +1,27 @@
-//! Project chooser. No file is opened or created here. The owner shows the
-//! system panel on OpenPanel and supplies fresh recents after Forget.
+//! Project chooser. No project is opened or created here, only read. The owner shows
+//! the system panel on OpenPanel and supplies fresh recents after Forget.
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window, div,
     prelude::*, px,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::presenters::projects::ProjectStore;
 use crate::project_window::people_panel::PersonData;
+use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::{Editor, Floating, MenuKeys, MenuLine, Menus};
 use crate::{widgets, widgets::theme};
 use moss_project_session::{Profile, SavedServer, SharedCopy, Template};
 use moss_sharing::{Invite, ListedSession, ServerLink};
+use picture::Picture;
 use std::rc::Rc;
 use std::time::{Duration, UNIX_EPOCH};
+
+mod picture;
 
 pub struct Recent {
     pub path: PathBuf,
@@ -171,6 +176,10 @@ pub struct StartWindow {
     stage: Option<PathBuf>,
     /// Checks a server link or looks for the name of a copy, until there is another step.
     work: Option<gpui::Task<()>>,
+    /// Of songs and templates, or why there is none. What is not in it is not read yet.
+    pictures: HashMap<PathBuf, Result<Rc<Picture>, SharedString>>,
+    /// Fills `pictures`.
+    reading: Option<gpui::Task<()>>,
     scroll: ScrollHandle,
     template_scroll: ScrollHandle,
     /// The menu of a template, and where the pointer was.
@@ -215,7 +224,7 @@ impl StartWindow {
         })
         .detach();
         name.focus_handle(cx).focus(window, cx);
-        Self {
+        let mut this = Self {
             profile: None,
             groups: Vec::new(),
             refresh: None,
@@ -226,6 +235,8 @@ impl StartWindow {
             page: Page::New,
             template: None,
             work: None,
+            pictures: HashMap::new(),
+            reading: None,
             scroll: ScrollHandle::new(),
             template_scroll: ScrollHandle::new(),
             menu: None,
@@ -236,7 +247,9 @@ impl StartWindow {
             invite,
             error: None,
             note: None,
-        }
+        };
+        this.read_pictures(cx);
+        this
     }
 
     fn listen(field: &Entity<TextField>, window: &mut Window, cx: &mut Context<Self>) {
@@ -319,6 +332,7 @@ impl StartWindow {
             let next = self.data.first_from(place.unwrap_or(0));
             self.stage = next.or_else(|| self.data.first_from(0));
         }
+        self.read_pictures(cx);
         self.give_keys(self.is_in_list(window), window, cx);
     }
 
@@ -326,6 +340,7 @@ impl StartWindow {
     pub fn set_templates(&mut self, templates: Vec<Template>, cx: &mut Context<Self>) {
         self.template = self.kept(&templates);
         self.data.templates = templates;
+        self.read_pictures(cx);
         cx.notify();
     }
 
@@ -338,6 +353,36 @@ impl StartWindow {
         };
         let there = [template, renamed].into_iter().find(|it| new.contains(it));
         there.cloned()
+    }
+
+    /// One after the other, so that there is never more than one song in memory.
+    fn read_pictures(&mut self, cx: &mut Context<Self>) {
+        if self.reading.as_ref().is_some_and(|it| !it.is_ready()) {
+            return;
+        }
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            while let Ok(Some(path)) =
+                this.read_with(cx, |this, _| this.unread().map(Path::to_owned))
+            {
+                let song = path.clone();
+                let picture = cx.background_spawn(async move { Picture::read(&song) });
+                let picture = picture.await.map(Rc::new);
+                let _ = this.update(cx, |this, cx| {
+                    this.pictures.insert(path, picture);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    /// The song on the stage first, then the list, then the templates.
+    fn unread(&self) -> Option<&Path> {
+        let recents = self.data.recents.iter().filter(|it| !it.missing);
+        let recents = recents.map(|it| &it.path);
+        let templates = self.data.templates.iter().map(|it| &it.path);
+        let mut all = self.stage.iter().chain(recents).chain(templates);
+        let next = all.find(|path| !self.pictures.contains_key(*path));
+        next.map(PathBuf::as_path)
     }
 
     fn place_on_stage(&self) -> Option<usize> {
@@ -626,6 +671,7 @@ impl StartWindow {
             .rounded_md()
             .when(selected, |row| row.bg(theme::accent_soft()))
             .when(recent.missing, |row| row.text_color(theme::text_dim()))
+            .child(self.picture(recent))
             .when(!recent.missing, |row| {
                 row.cursor_pointer()
                     .when(!selected, |row| row.hover(|s| s.bg(theme::control())))
@@ -666,6 +712,24 @@ impl StartWindow {
                         })),
                 )
             })
+    }
+
+    fn picture(&self, recent: &Recent) -> Div {
+        let picture = self.pictures.get(&recent.path);
+        let picture = picture.and_then(|it| it.as_ref().ok());
+        let place = div()
+            .flex_none()
+            .w(px(68.))
+            .h(px(31.))
+            .mr_1()
+            .rounded(px(picture::CORNER))
+            .bg(theme::lcd())
+            .overflow_hidden();
+        if recent.missing {
+            let sign = icon(Icon::MissingFile, 18., theme::text_dim());
+            return place.flex().items_center().justify_center().child(sign);
+        }
+        place.children(picture.map(Picture::small))
     }
 
     fn form(&self, cx: &Context<Self>) -> Div {
@@ -1497,6 +1561,7 @@ pub(crate) mod preview {
     };
     use crate::project_window::share_dialog::{ShareData, ShareDialog, ShareState, share_button};
     use gpui::{AnyView, App, HeadlessAppContext, size};
+    use moss_project_model::{Editor, Person, PersonId, Project, TICKS_PER_WHOLE, TrackKind};
     use moss_project_session::ShareTarget;
     use std::{
         process::ExitCode,
@@ -1595,6 +1660,49 @@ pub(crate) mod preview {
         }
     }
 
+    /// The colour of each track, and the first bar and the length of each region.
+    type Tracks = &'static [(usize, &'static [(f32, f32)])];
+
+    const SONGS: [Tracks; 2] = [
+        &[
+            (0, &[(2., 8.), (10., 8.), (18., 4.), (22., 8.)]),
+            (1, &[(2., 4.), (6., 4.), (10., 8.), (18., 4.), (22., 8.)]),
+            (2, &[(0., 2.), (2., 8.), (10., 8.), (22., 4.), (26., 6.)]),
+            (3, &[(10., 4.), (14., 4.), (20., 2.), (22., 4.), (26., 4.)]),
+            (4, &[(4., 6.), (10., 8.), (18., 4.), (22., 8.)]),
+            (5, &[(2., 4.), (6., 3.6), (10., 8.), (22., 4.), (26., 3.6)]),
+            (6, &[(7., 2.6), (12., 6.), (23., 3.), (26., 4.)]),
+            (7, &[(0., 6.), (10., 8.), (18., 4.), (22., 8.), (30., 2.)]),
+        ],
+        &[
+            (2, &[(0., 32.), (32., 32.)]),
+            (7, &[(8., 48.)]),
+            (3, &[(16., 24.), (40., 24.)]),
+            (0, &[(0., 24.), (32., 32.)]),
+        ],
+    ];
+
+    fn song(tracks: Tracks) -> Project {
+        let me = Person {
+            id: PersonId::from_raw(1),
+            name: "Sam Lee".into(),
+            colour: None,
+        };
+        let mut editor = Editor::in_memory(me);
+        for (colour, regions) in tracks {
+            let track = editor.add_track(TrackKind::Instrument, "Track", None);
+            let track = track.expect("fixture track");
+            let colour = Some(theme::person(*colour));
+            (editor.set_track_colour(track, colour)).expect("fixture colour");
+            for (start, length) in *regions {
+                let ticks = |bars: f32| (f64::from(bars) * TICKS_PER_WHOLE as f64) as i64;
+                let region = editor.add_midi_clip(track, ticks(*start), ticks(*length), "");
+                region.expect("fixture region");
+            }
+        }
+        editor.project().clone()
+    }
+
     fn build(name: &str, window: &mut Window, cx: &mut App) -> Preview {
         let people: Vec<_> = [
             ("Sam Lee", "Editing Bass"),
@@ -1664,6 +1772,10 @@ pub(crate) mod preview {
                 };
                 cx.new(|cx| {
                     let mut view = StartWindow::new(data, name.starts_with("join"), window, cx);
+                    for (recent, tracks) in view.data.recents.iter().zip(SONGS) {
+                        let picture = Rc::new(Picture::of(&song(tracks), None));
+                        view.pictures.insert(recent.path.clone(), Ok(picture));
+                    }
                     if name.starts_with("join") {
                         view.show_join(window, cx);
                         if name == "join-error" {
@@ -1926,6 +2038,7 @@ pub(crate) mod preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::presenters::support::Rig;
     use gpui::{ClipboardItem, EntityInputHandler, TestAppContext, VisualTestContext, size};
     use std::path::Path;
 
@@ -2155,6 +2268,102 @@ mod tests {
         });
         cx.simulate_keystrokes("cmd-enter enter");
         assert!(events.try_recv().is_err());
+    }
+
+    /// Songs that can be read, except “Chorus”.
+    fn songs(rig: &Rig) -> StartData {
+        let mut data = data();
+        data.templates = with_templates().templates;
+        let paths = data.recents.iter_mut().map(|it| &mut it.path);
+        for path in paths.chain(data.templates.iter_mut().map(|it| &mut it.path)) {
+            *path = rig.folder().join(&path);
+            if !path.ends_with("Chorus") {
+                std::fs::create_dir_all(&path).unwrap();
+                let log = "changes.log";
+                std::fs::copy(rig.song().join(log), path.join(log)).unwrap();
+            }
+        }
+        data
+    }
+
+    #[gpui::test]
+    fn each_song_is_read_once_and_the_one_on_the_stage_first(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Sam");
+        rig.close();
+        let data = songs(&rig);
+        let recents: Vec<_> = data.recents.iter().map(|it| it.path.clone()).collect();
+        let templates: Vec<_> = data.templates.iter().map(|it| it.path.clone()).collect();
+        let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, false, window, cx));
+        cx.simulate_resize(size(px(600.), px(600.)));
+        view.update(cx, |this, cx| {
+            assert!(this.pictures.values().all(|it| it.is_ok()));
+            assert_eq!(this.pictures.len(), 2 + templates.len());
+            assert_eq!(this.unread(), None);
+            this.pictures.clear();
+            this.stage = Some(recents[2].clone());
+            for path in [&recents[2], &recents[0]].into_iter().chain(&templates) {
+                assert_eq!(this.unread(), Some(path.as_path()));
+                this.pictures
+                    .insert(path.clone(), Err("Moss cannot read this.".into()));
+            }
+            assert_eq!(this.unread(), None);
+            cx.notify();
+        });
+        // A row without a picture is as good as the others.
+        click(cx, "recent-0");
+        view.read_with(cx, |this, _| {
+            assert_eq!(this.stage, Some(recents[0].clone()))
+        });
+    }
+
+    #[gpui::test]
+    fn a_song_that_is_read_slowly_holds_up_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = StartWindow::new(data(), false, window, cx);
+            view.pictures.clear();
+            view.reading = Some(cx.spawn(async |_, _| std::future::pending().await));
+            view
+        });
+        cx.simulate_resize(size(px(600.), px(470.)));
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&view, move |_, event: &StartEvent, _| {
+                events.borrow_mut().push(event.clone())
+            })
+            .detach();
+        });
+        click(cx, "choose-project");
+        cx.simulate_keystrokes("cmd-enter");
+        view.read_with(cx, |this, _| assert!(this.pictures.is_empty()));
+        assert!(matches!(
+            &events.borrow()[..],
+            [StartEvent::New { .. }, StartEvent::Open { .. }]
+        ));
+    }
+
+    #[gpui::test]
+    fn a_song_can_go_while_it_is_read_and_others_can_come(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Sam");
+        rig.close();
+        let (mut before, mut after) = (songs(&rig), songs(&rig));
+        before.recents.truncate(1);
+        let gone = after.recents.remove(0).path;
+        let last = after.recents[1].path.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = StartWindow::new(before, false, window, cx);
+            // It has begun with this one.
+            assert!(view.reading.is_some());
+            std::fs::remove_dir_all(&gone).unwrap();
+            view.set_data(after, window, cx);
+            view
+        });
+        view.read_with(cx, |this, _| {
+            assert_eq!(this.stage.as_ref(), Some(&last));
+            assert!(this.pictures[&last].is_ok());
+            assert_eq!(this.unread(), None);
+        });
+        click(cx, "recent-1");
     }
 
     #[gpui::test]
