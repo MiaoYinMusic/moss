@@ -3826,7 +3826,8 @@ fn plugins_list_built_ins_separately() {
 
 #[test]
 fn plugins_show_their_stars_and_groups_and_are_found_by_them() {
-    let (mut d, mut rig) = prepare();
+    let (mut d, mut rig) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    rig.add_instrument("Organ");
     let organ = catalog_key(&support::instrument().into()).unwrap();
     let list = read(&mut d, &mut rig, json!({"kind":"plugins"}));
     assert!(list.get("groups").is_none() && list["built_in"].get("starred").is_none());
