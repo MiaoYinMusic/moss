@@ -244,7 +244,12 @@ pub enum RegionSound {
 #[derive(Default)]
 pub(crate) struct Planner {
     bouncing: bool,
+    /// Always as the project says.
     tracks: HashMap<TrackId, Planned>,
+    /// The same tracks with the take that somebody listens to.
+    instead: HashMap<TrackId, Planned>,
+    /// Until its files are ready, `instead` is not played.
+    pub hearing_take: bool,
     song: Song,
 }
 
@@ -256,7 +261,6 @@ struct Song {
     tracks: Vec<(TrackId, TrackKind)>,
 }
 
-#[derive(Clone)]
 struct Planned {
     performance: u64,
     midi_fx: Option<Arc<moss_project_model::MidiScore>>,
@@ -275,6 +279,34 @@ struct Planned {
 }
 
 impl Planner {
+    /// `project` is how it would be with the take, and `dirty` what is different in it.
+    pub fn try_take(&mut self, project: &Project, dirty: &Dirty, material: &impl Material) {
+        self.instead.clear();
+        for track in project.strips_in_order() {
+            let id = track.id;
+            let borrowed = self
+                .tracks
+                .get(&id)
+                .is_some_and(|plan| plan.borrowed.iter().any(|t| dirty.tracks.contains(t)));
+            if track.kind.has_clips() && (dirty.tracks.contains(&id) || borrowed) {
+                let planned = Planned::new(project, material, id, track.kind, false);
+                self.instead.insert(id, planned);
+            }
+        }
+    }
+
+    pub fn end_audition(&mut self) {
+        self.hearing_take = false;
+        self.instead.clear();
+    }
+
+    pub fn audition_needs(&self, (start, end): (Ticks, Ticks)) -> impl Iterator<Item = &Need> {
+        self.instead
+            .values()
+            .flat_map(|t| &t.needs)
+            .filter(move |need| need.start < end && need.end > start)
+    }
+
     pub fn for_bounce() -> Self {
         Self {
             bouncing: true,
@@ -328,14 +360,15 @@ impl Planner {
                 && material.includes_track(strip.id)
         });
 
+        let instead = self.hearing_take.then_some(&self.instead);
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
-            let planned = (self.tracks.entry(id))
-                .or_insert_with(|| Planned::new(project, material, id, kind, self.bouncing))
-                .clone();
+            let real = (self.tracks.entry(id))
+                .or_insert_with(|| Planned::new(project, material, id, kind, self.bouncing));
+            let planned = instead.and_then(|tracks| tracks.get(&id)).unwrap_or(real);
             let overlay = overlay.and_then(|takes| takes.get(&id));
             let (notes, controls) = match overlay {
-                Some(overlay) => overlay.onto(&planned),
+                Some(overlay) => overlay.onto(planned),
                 None => (planned.notes.clone(), planned.controls.clone()),
             };
             let midi_fx = planned.midi_score(project, id, mix, overlay, &notes, &controls);
@@ -368,7 +401,10 @@ impl Planner {
                 if material.plays_live(from) {
                     strip.input = Some((key_of(from), pair));
                 }
-                if let Some(clips) = self.tracks.get(&from).and_then(|t| t.outputs.get(&pair)) {
+                let source = instead
+                    .and_then(|tracks| tracks.get(&from))
+                    .or_else(|| self.tracks.get(&from));
+                if let Some(clips) = source.and_then(|t| t.outputs.get(&pair)) {
                     strip.clips = match overlay.and_then(|takes| takes.get(&from)) {
                         Some(overlay) => overlay.outside(clips),
                         None => clips.clone(),
@@ -394,7 +430,8 @@ impl Planner {
     /// The files of the last plan, also those that are there already. What is
     /// heard next comes first.
     pub fn needs(&self, playhead: Ticks) -> Vec<Need> {
-        let mut needs: Vec<_> = self.tracks.values().flat_map(|t| &t.needs).collect();
+        let tracks = self.tracks.values().chain(self.instead.values());
+        let mut needs: Vec<_> = tracks.flat_map(|t| &t.needs).collect();
         // What lies behind the playhead is heard after the rest.
         needs.sort_by_key(|need| match need.end > playhead {
             true => (0, (need.start - playhead).max(0), need.file),

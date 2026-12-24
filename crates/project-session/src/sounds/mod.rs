@@ -229,6 +229,18 @@ impl Sounds {
         }
     }
 
+    pub fn is_settled<'a>(
+        &self,
+        needs: impl Iterator<Item = &'a Need>,
+    ) -> Result<bool, SessionError> {
+        for need in needs {
+            if !self.files.is_settled(std::slice::from_ref(need))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Files that the project needs and the store does not have, the most urgent
     /// first. The other part downloads them.
     pub fn missing(&self) -> Vec<FileHash> {

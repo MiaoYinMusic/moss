@@ -246,7 +246,7 @@ impl SharedPlayback {
     /// Makes what this computer does the command of the room, without a jump here.
     fn go_on(&mut self, core: &Core, client: &Client) {
         let playing = core.transport.playing;
-        let here = core.engine.playhead().max(0.0);
+        let here = core.shared_playhead().max(0.0);
         let tick = match self.start {
             Some(start) if !start.is_correction => start.tick,
             _ if playing => {

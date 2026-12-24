@@ -233,6 +233,9 @@ pub(crate) struct Core {
     pub preferences: Preferences,
     pub note_rides: BTreeMap<TrackId, crate::sounds::RecordedAutomation>,
     pub transport: Transport,
+    pub audition: Option<crate::take_audition::TakeAudition>,
+    /// Plug-in moves can arrive after private playback has stopped.
+    pub private_until: Option<u64>,
     pub mix: Mix,
     /// Goes up whenever the playhead starts, stops or goes somewhere else by a
     /// command. At the end of the cycle it does not.

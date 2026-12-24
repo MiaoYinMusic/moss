@@ -272,6 +272,8 @@ impl Session {
                 preferences: setup.preferences,
                 note_rides: Default::default(),
                 transport: Transport::default(),
+                audition: None,
+                private_until: None,
                 mix: Mix {
                     is_new: true,
                     inputs,
@@ -423,6 +425,7 @@ impl Session {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(());
         }
+        self.end_audition();
         // Nobody is heard any more while the rest takes its time.
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
@@ -1540,6 +1543,9 @@ impl Session {
         add(&mut self.unplanned.0, &dirty);
         self.unplanned.1.files.extend(&news.files);
         self.unplanned.1.tracks.extend(news.tracks);
+        let (edits, pending) = &self.unplanned;
+        let changed = !edits.is_empty() || !pending.files.is_empty() || !pending.tracks.is_empty();
+        self.check_audition(changed || !self.core.changed.files.is_empty());
         self.update_plan();
 
         // The plugins that come back close here, on the main thread.
@@ -1586,9 +1592,13 @@ impl Session {
         let (mix, overlay) = (&self.core.mix, self.overlay.as_ref());
         let plan = (self.planner).plan(project, &self.sounds, mix, overlay, is_held);
         self.core.engine.set_plan(plan);
+        self.update_needs();
+        self.core.mix.is_new = false;
+    }
+
+    pub(crate) fn update_needs(&mut self) {
         let playhead = self.core.engine.playhead() as Ticks;
         self.needs = (self.planner.needs(playhead), playhead);
-        self.core.mix.is_new = false;
     }
 
     /// Plays on for at least this long, in blocks of 256 frames, and returns what is

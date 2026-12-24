@@ -106,12 +106,13 @@ struct Ride {
     logged: Option<recovery::Logged>,
 }
 
-fn mode(core: &Core, track: TrackId) -> AutomationMode {
-    if core
-        .editor
-        .project()
-        .track(track)
-        .is_none_or(|t| t.ignores_automation)
+fn mode(core: &Core, track: TrackId, time: u64) -> AutomationMode {
+    if core.private_at(time)
+        || core
+            .editor
+            .project()
+            .track(track)
+            .is_none_or(|t| t.ignores_automation)
     {
         return AutomationMode::Read;
     }
@@ -119,11 +120,15 @@ fn mode(core: &Core, track: TrackId) -> AutomationMode {
 }
 
 fn position(core: &Core, time: u64) -> Heard {
-    core.engine.heard_at(time).unwrap_or_else(|| Heard {
+    let mut at = core.engine.heard_at(time).unwrap_or_else(|| Heard {
         tick: core.engine.playhead(),
         pass: 0,
         playing: core.transport.playing,
-    })
+    });
+    if core.private_at(time) {
+        at.playing = false;
+    }
+    at
 }
 
 impl PluginAutomation {
@@ -193,6 +198,14 @@ impl PluginAutomation {
         {
             self.release(core, id, position(core, deadline));
         }
+        if core.private_at(time)
+            && self
+                .rides
+                .get(&id)
+                .is_some_and(|ride| ride.mode != AutomationMode::Read)
+        {
+            self.finish(core, id);
+        }
         let project = core.editor.project();
         let Some(track) = project.slot(slot).and_then(|s| project.track(s.track)) else {
             return;
@@ -211,7 +224,7 @@ impl PluginAutomation {
                 &core.editor,
                 track.id,
                 Automated::Parameter(slot, id),
-                mode(core, track.id),
+                mode(core, track.id, time),
                 fixed,
             )
         });
@@ -282,10 +295,10 @@ impl PluginAutomation {
     /// Write starts at the current position of every existing curve, even
     /// before the first touch. A region ride stops at that region's edge.
     pub fn begin_write(&mut self, core: &mut Core, slot: SlotId, track: TrackId) {
-        if !core.transport.playing || mode(core, track) != AutomationMode::Write {
+        let now = core.engine.host_time();
+        if !core.transport.playing || mode(core, track, now) != AutomationMode::Write {
             return;
         }
-        let now = core.engine.host_time();
         let here = position(core, now);
         if !here.playing || here.tick < 0.0 {
             return;
@@ -346,7 +359,7 @@ impl PluginAutomation {
             if closing
                 || at_end
                 || (jumped && ride.mode != AutomationMode::Read)
-                || ride.mode != mode(core, ride.track)
+                || ride.mode != mode(core, ride.track, now)
                 || (!core.transport.playing && !ride.passes.is_empty())
             {
                 self.finish(core, id);
