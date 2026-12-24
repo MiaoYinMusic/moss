@@ -14,6 +14,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use moss_media_files::Store;
 use moss_project_model::{Editor, FolderError, Person, ProjectFolder, Snapshot};
 
 use crate::session::check_media_folder;
@@ -146,15 +147,22 @@ impl Template {
 pub struct TemplateCopy {
     template: Template,
     snapshot: Snapshot,
-    /// The folder of the project that has them.
+    /// The folder of the project that has its files.
     files: PathBuf,
-    missing: usize,
+    /// The same, if others can still send some.
+    awaited: Option<Store>,
 }
 
 impl TemplateCopy {
-    /// How many files of the others have not arrived, and would be silent for good.
+    /// How many files of the others have not arrived yet, and would be silent for good. Reads
+    /// the folder: do not ask in every frame.
     pub fn missing(&self) -> usize {
-        self.missing
+        let Some(store) = &self.awaited else {
+            return 0;
+        };
+        let here = store.list().unwrap_or_default();
+        let is_missing = |file: &&_| here.binary_search(&media_hash(**file)).is_err();
+        self.snapshot.files().iter().filter(is_missing).count()
     }
 
     /// Blocks while it copies. A template of this name stays as it is unless `replace` is set,
@@ -187,6 +195,16 @@ impl SavingTemplate {
 }
 
 impl Session {
+    /// Those in the profile. Reads the folder.
+    pub fn templates(&self) -> Vec<Template> {
+        Template::all(self.core.profile.folder())
+    }
+
+    /// The one with this name in the profile, see [`Template::named`].
+    pub fn template(&self, name: &str) -> Result<Template, SessionError> {
+        Template::named(self.core.profile.folder(), name)
+    }
+
     /// Takes the project as it is now for a template. Nothing in the project changes, except
     /// that it gets the last settings of its plug-ins, which can take a moment.
     ///
@@ -201,17 +219,11 @@ impl Session {
         let folder = self.core.editor.folder().map(|folder| folder.files());
         let files = folder.or(self.temporary.clone()).unwrap_or_default();
         check_media_folder(&files)?;
-        let mut missing = 0;
-        if self.sharing.is_shared() {
-            let here = self.core.store.list()?;
-            let is_missing = |file: &&_| here.binary_search(&media_hash(**file)).is_err();
-            missing = snapshot.files().iter().filter(is_missing).count();
-        }
         Ok(TemplateCopy {
             template: template.clone(),
             snapshot,
             files,
-            missing,
+            awaited: (self.sharing.is_shared()).then(|| self.core.store.clone()),
         })
     }
 }

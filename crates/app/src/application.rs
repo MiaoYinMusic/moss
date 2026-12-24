@@ -14,7 +14,8 @@ use gpui::{
 };
 use moss_project_model::demo;
 use moss_project_session::{
-    Keyboards, Output, PersonState, PluginHost, Profile, Session, Setup, SystemPlugins,
+    Keyboards, Output, PersonState, PluginHost, Profile, Session, Setup, SystemPlugins, Template,
+    TemplateCopy,
 };
 
 use crate::args::Args;
@@ -52,6 +53,8 @@ pub struct Application {
     store: ProjectStore,
     /// What File > Open Recent shows.
     recent: Vec<PathBuf>,
+    /// What File > New from Template shows.
+    templates: Vec<Template>,
     project: Option<(WindowHandle<ProjectWindow>, Entity<Workspace>)>,
     start: Option<(WindowHandle<StartWindow>, Entity<StartWindow>)>,
     /// A window is being opened, or a project. Nothing else may be meanwhile.
@@ -159,7 +162,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
     let mut overlapping = commands::Overlapping::of(settings.read(cx));
-    cx.set_menus(commands::app_menus(&[], None, overlapping));
+    cx.set_menus(commands::app_menus(&[], &[], None, overlapping));
     cx.observe(&settings, move |settings, cx| {
         let now = commands::Overlapping::of(settings.read(cx));
         if std::mem::replace(&mut overlapping, now) != now {
@@ -181,6 +184,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         library,
         store,
         recent: Vec::new(),
+        templates: Vec::new(),
         project: None,
         start: None,
         is_busy: false,
@@ -465,6 +469,7 @@ pub fn perform(event: StartEvent, cx: &mut App) {
             .detach();
         }
         StartEvent::New { .. }
+        | StartEvent::FromTemplate { .. }
         | StartEvent::Open { .. }
         | StartEvent::Join { .. }
         | StartEvent::OpenSession { .. } => {
@@ -473,9 +478,21 @@ pub fn perform(event: StartEvent, cx: &mut App) {
             }
             open_project(event, cx);
         }
-        StartEvent::ChooseFolder | StartEvent::Forget { .. } | StartEvent::ReopenLast(_) => {
-            change_start(event, cx);
+        StartEvent::TrashTemplate(ref template) => {
+            let question = format!("Move the template “{}” to the Trash?", template.name);
+            let detail = "Projects that began with it stay as they are.";
+            let answer = ask(&question, detail, &["Move to Trash", "Cancel"], cx);
+            cx.spawn(async move |cx| {
+                if answer.await == Some(0) {
+                    cx.update(|cx| change_start(event, cx));
+                }
+            })
+            .detach();
         }
+        StartEvent::ChooseFolder
+        | StartEvent::Forget { .. }
+        | StartEvent::ReopenLast(_)
+        | StartEvent::RenameTemplate { .. } => change_start(event, cx),
     }
 }
 
@@ -495,6 +512,17 @@ fn tell(problem: String, cx: &mut App) {
 fn check(event: &StartEvent) -> Result<(), String> {
     match event {
         StartEvent::New { folder, name } | StartEvent::Join { folder, name, .. } => {
+            ProjectStore::destination(folder, name).map(drop)
+        }
+        StartEvent::FromTemplate {
+            template,
+            folder,
+            name,
+        } => {
+            if !template.path.join("changes.log").is_file() {
+                let name = &template.name;
+                return Err(format!("The template “{name}” is not there any more."));
+            }
             ProjectStore::destination(folder, name).map(drop)
         }
         StartEvent::Open { path } if !path.join("changes.log").is_file() => Err(format!(
@@ -532,25 +560,35 @@ fn change_start(event: StartEvent, cx: &mut App) {
     .detach();
 }
 
-/// The menus, with File > Open Recent.
+/// The menus, with File > Open Recent and New from Template.
 pub fn refresh_recent(cx: &mut App) {
     let store = cx.global::<Application>().store.clone();
-    let data = cx.background_spawn(async move { store.start_data(None) });
+    let lists = cx.background_spawn(async move {
+        let templates = Template::all(&store.profile);
+        (store.start_data(None), templates)
+    });
     cx.spawn(async move |cx| {
-        let data = data.await;
-        let paths = cx.update(|cx| {
-            let recent = &mut cx.global_mut::<Application>().recent;
+        let (data, templates) = lists.await;
+        cx.update(|cx| {
+            let program = cx.global_mut::<Application>();
             // The start window says what is wrong with the list. The other menus still change.
             if let Ok(data) = data {
                 let there = data.recents.into_iter().filter(|recent| !recent.missing);
-                *recent = there.map(|recent| recent.path).collect();
+                program.recent = there.map(|recent| recent.path).collect();
             }
-            recent.clone()
-        });
-        cx.update(|cx| {
-            let settings = cx.global::<Application>().settings.read(cx);
-            let overlapping = commands::Overlapping::of(settings);
-            cx.set_menus(commands::app_menus(&paths, updates::ready(cx), overlapping));
+            program.templates = templates.clone();
+            let start = program.start.as_ref().map(|start| start.1.clone());
+            let program = cx.global::<Application>();
+            let menus = commands::app_menus(
+                &program.recent,
+                &program.templates,
+                updates::ready(cx),
+                commands::Overlapping::of(program.settings.read(cx)),
+            );
+            cx.set_menus(menus);
+            if let Some(start) = start {
+                start.update(cx, |start, cx| start.set_templates(templates, cx));
+            }
         });
     })
     .detach();
@@ -566,6 +604,93 @@ pub fn remember(session: &Session, cx: &App) {
         // Only the list would be out of date. The project itself is safe.
         let _ = remembered.await;
         cx.update(refresh_recent);
+    })
+    .detach();
+}
+
+// ---- templates -----------------------------------------------------------------
+
+/// How often a template that waits for files looks whether they are here.
+const FILES_EVERY: Duration = Duration::from_millis(500);
+
+/// File > New from Template: where New… would make a project, and with the same name.
+pub fn new_from_template(template: Template, cx: &mut App) {
+    let folder = cx.global::<Application>().store.projects.clone();
+    match StartData::in_folder(Vec::new(), folder) {
+        Ok(place) => {
+            let event = StartEvent::FromTemplate {
+                template,
+                folder: place.default_folder,
+                name: place.suggested_name,
+            };
+            perform(event, cx);
+        }
+        Err(error) => tell(format!("Choose another project folder. {error}"), cx),
+    }
+}
+
+/// Opens their folder, also before there is one of them.
+pub fn show_templates(cx: &mut App) {
+    let folder = Template::folder(&cx.global::<Application>().store.profile);
+    match std::fs::create_dir_all(&folder) {
+        Ok(()) => cx.open_with_system(&folder),
+        Err(error) => {
+            let problem = format!("Moss could not make the folder for templates. {error}");
+            cx.defer(|cx| tell(problem, cx));
+        }
+    }
+}
+
+/// Somebody may have changed their folder, for example in the Finder.
+pub fn look_for_templates(cx: &mut App) {
+    let Some(program) = cx.try_global::<Application>() else {
+        return;
+    };
+    let profile = program.store.profile.clone();
+    let templates = cx.background_spawn(async move { Template::all(&profile) });
+    cx.spawn(async move |cx| {
+        let templates = templates.await;
+        cx.update(|cx| {
+            if cx.global::<Application>().templates != templates {
+                refresh_recent(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Writes it while `document` goes on, and says there when it is done. With `wait`, the files
+/// of the others come first.
+pub fn save_template(
+    copy: TemplateCopy,
+    replace: bool,
+    wait: bool,
+    document: Entity<Workspace>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        while wait && copy.missing() > 0 {
+            if document.read_with(cx, |w, _| w.is_closed()) {
+                // Nobody sends them any more.
+                return;
+            }
+            cx.background_executor().timer(FILES_EVERY).await;
+        }
+        let saved = cx
+            .background_spawn(async move { copy.write(replace) })
+            .await;
+        cx.update(|cx| {
+            look_for_templates(cx);
+            match saved {
+                Ok(template) => document.update(cx, |w, cx| {
+                    let name = template.name;
+                    w.notices.tell(format!("Saved the template “{name}”."));
+                    cx.notify();
+                }),
+                Err(error) if document.read(cx).is_closed() => tell(error.to_string(), cx),
+                Err(error) => document.update(cx, |w, cx| w.complain(error.to_string(), cx)),
+            }
+        });
     })
     .detach();
 }

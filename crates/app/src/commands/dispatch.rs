@@ -142,6 +142,7 @@ impl ProjectWindow {
         root.on_action(|_: &CloseProject, _, cx| cx.defer(crate::application::close_project))
             .on_action(in_shell::<Save>(cx, Self::save))
             .on_action(in_window::<SaveAs>(cx, Self::save_as))
+            .on_action(in_window::<SaveAsTemplate>(cx, Self::save_as_template))
             .on_action(in_shell::<ImportAudio>(cx, Self::choose_audio))
             .on_action(in_window::<Bounce>(cx, Self::open_bounce))
             .on_action(in_window::<Share>(cx, Self::open_share))

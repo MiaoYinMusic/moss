@@ -2,16 +2,18 @@
 //! system panel on OpenPanel and supplies fresh recents after Forget.
 
 use gpui::{
-    ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, ScrollHandle, SharedString, Window, div, prelude::*, px,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Window, div,
+    prelude::*, px,
 };
 use std::path::{Path, PathBuf};
 
 use crate::presenters::projects::ProjectStore;
 use crate::project_window::people_panel::PersonData;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
+use crate::widgets::{Editor, Floating, MenuKeys, MenuLine, Menus};
 use crate::{widgets, widgets::theme};
-use moss_project_session::{Profile, SavedServer, SharedCopy};
+use moss_project_session::{Profile, SavedServer, SharedCopy, Template};
 use moss_sharing::{Invite, ListedSession, ServerLink};
 use std::rc::Rc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -27,6 +29,7 @@ pub struct Recent {
 
 pub struct StartData {
     pub recents: Vec<Recent>,
+    pub templates: Vec<Template>,
     pub reopen_last: bool,
     pub default_folder: PathBuf,
     pub suggested_name: String,
@@ -37,6 +40,7 @@ impl StartData {
     pub fn without_recents(default_folder: PathBuf) -> Self {
         Self {
             recents: Vec::new(),
+            templates: Vec::new(),
             reopen_last: false,
             default_folder,
             suggested_name: "Untitled".into(),
@@ -54,6 +58,7 @@ impl StartData {
         };
         Ok(Self {
             recents,
+            templates: Vec::new(),
             reopen_last: false,
             default_folder,
             suggested_name,
@@ -68,6 +73,17 @@ pub enum StartEvent {
         folder: PathBuf,
         name: String,
     },
+    /// A new project that begins with everything in the template.
+    FromTemplate {
+        template: Template,
+        folder: PathBuf,
+        name: String,
+    },
+    RenameTemplate {
+        template: Template,
+        name: String,
+    },
+    TrashTemplate(Template),
     Open {
         path: PathBuf,
     },
@@ -95,6 +111,17 @@ pub enum StartPage {
     New,
     Open,
     Join,
+}
+
+/// What is selected in the lists of [`StartPage::New`] and [`StartPage::Open`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Template(usize),
+    Recent(usize),
+}
+
+fn place_of(template: &Template, all: &[Template]) -> Option<Row> {
+    all.iter().position(|it| it == template).map(Row::Template)
 }
 
 type SessionKey = (String, moss_sharing::Id);
@@ -136,8 +163,13 @@ pub struct StartWindow {
     project_open: bool,
     focus: FocusHandle,
     page: StartPage,
-    selected: Option<usize>,
+    selected: Option<Row>,
     scroll: ScrollHandle,
+    template_scroll: ScrollHandle,
+    /// The menu of a template, and where the pointer was.
+    menu: Option<(Template, Point<Pixels>)>,
+    menu_keys: MenuKeys,
+    renaming: Option<(Template, Editor)>,
     name: Entity<TextField>,
     invite: Entity<TextField>,
     naming_copy: bool,
@@ -179,9 +211,13 @@ impl StartWindow {
             .detach();
         }
         cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() && this.page == StartPage::Join {
+            if !window.is_window_active() {
+                return;
+            }
+            if this.page == StartPage::Join {
                 this.refresh_sessions(cx);
             }
+            crate::application::look_for_templates(cx);
         })
         .detach();
         name.focus_handle(cx).focus(window, cx);
@@ -199,6 +235,10 @@ impl StartWindow {
             page: StartPage::New,
             selected: None,
             scroll: ScrollHandle::new(),
+            template_scroll: ScrollHandle::new(),
+            menu: None,
+            menu_keys: MenuKeys::default(),
+            renaming: None,
             name,
             invite,
             naming_copy: false,
@@ -242,13 +282,36 @@ impl StartWindow {
                 field.set_value(data.suggested_name.clone(), true, cx)
             });
         }
-        self.selected = self.selected.and_then(|i| {
-            data.recents
-                .iter()
-                .position(|r| r.path == self.data.recents[i].path)
+        self.selected = self.selected.and_then(|row| match row {
+            Row::Template(i) => place_of(&self.data.templates[i], &data.templates),
+            Row::Recent(i) => {
+                let path = &self.data.recents[i].path;
+                let place = data.recents.iter().position(|it| it.path == *path);
+                place.map(Row::Recent)
+            }
         });
         self.data = data;
         self.focus_selection(window, cx);
+    }
+
+    /// When they have changed meanwhile. All else stays as it is.
+    pub fn set_templates(&mut self, templates: Vec<Template>, cx: &mut Context<Self>) {
+        if let Some(Row::Template(i)) = self.selected {
+            self.selected = place_of(&self.data.templates[i], &templates);
+        }
+        self.data.templates = templates;
+        cx.notify();
+    }
+
+    /// What the arrow keys go through.
+    fn rows(&self) -> Vec<Row> {
+        let templates = match self.page {
+            StartPage::New => self.data.templates.len(),
+            _ => 0,
+        };
+        let templates = (0..templates).map(Row::Template);
+        let recents = (0..self.data.recents.len()).map(Row::Recent);
+        templates.chain(recents).collect()
     }
 
     pub fn select(&mut self, page: StartPage, window: &mut Window, cx: &mut Context<Self>) {
@@ -301,7 +364,7 @@ impl StartWindow {
 
     fn focus_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
-        if let Some(i) = self.selected {
+        if let Some(Row::Recent(i)) = self.selected {
             self.scroll.scroll_to_item(i);
             self.focus.focus(window, cx);
         } else if let Some(key) = &self.selected_session {
@@ -309,6 +372,10 @@ impl StartWindow {
             self.focus.focus(window, cx);
         } else if let Some(field) = self.field() {
             field.focus_handle(cx).focus(window, cx);
+            // The new project still gets a name.
+            if let Some(Row::Template(i)) = self.selected {
+                self.template_scroll.scroll_to_item(i);
+            }
         } else {
             self.focus.focus(window, cx);
         }
@@ -316,7 +383,7 @@ impl StartWindow {
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.selected {
+        if let Some(Row::Recent(i)) = self.selected {
             let recent = &self.data.recents[i];
             if !recent.missing {
                 cx.emit(StartEvent::Open {
@@ -375,12 +442,24 @@ impl StartWindow {
                 folder,
                 name,
             });
+        } else if let Some(Row::Template(i)) = self.selected {
+            cx.emit(StartEvent::FromTemplate {
+                template: self.data.templates[i].clone(),
+                folder,
+                name,
+            });
         } else {
             cx.emit(StartEvent::New { folder, name });
         }
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_key(event, window, cx) {
+            return cx.stop_propagation();
+        }
+        if self.renaming.is_some() {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         // Plain up/down browse recents. Editing and confirmation belong
@@ -406,13 +485,15 @@ impl StartWindow {
                     self.browse_sessions(key == "down", window, cx);
                     return cx.stop_propagation();
                 }
-                let len = self.data.recents.len();
-                self.selected = match (key, self.selected) {
-                    ("down", None) => (len > 0).then_some(0),
-                    ("down", Some(i)) => Some((i + 1).min(len - 1)),
-                    (_, Some(i)) => i.checked_sub(1),
+                let rows = self.rows();
+                let place = rows.iter().position(|row| Some(*row) == self.selected);
+                self.selected = match (key, place) {
+                    ("down", None) => rows.first(),
+                    ("down", Some(i)) => rows.get((i + 1).min(rows.len() - 1)),
+                    (_, Some(i)) => i.checked_sub(1).and_then(|i| rows.get(i)),
                     _ => None,
-                };
+                }
+                .copied();
                 self.focus_selection(window, cx);
             }
             "left" | "right" => {
@@ -429,7 +510,7 @@ impl StartWindow {
     }
 
     fn recent(&self, i: usize, recent: &Recent, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let selected = self.selected == Some(i);
+        let selected = self.selected == Some(Row::Recent(i));
         let path = recent.path.clone();
         let folder = path.parent().map(shown).unwrap_or_default();
         let shared = if recent.shared_with.is_empty() {
@@ -454,7 +535,7 @@ impl StartWindow {
                 row.cursor_pointer()
                     .when(!selected, |row| row.hover(|s| s.bg(theme::control())))
                     .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                        this.selected = Some(i);
+                        this.selected = Some(Row::Recent(i));
                         this.focus_selection(window, cx);
                         if click.click_count() == 2 {
                             this.confirm(window, cx);
@@ -528,7 +609,8 @@ impl StartWindow {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
-                                    this.selected = None;
+                                    let keeps = |row: &Row| matches!(row, Row::Template(_));
+                                    this.selected = this.selected.filter(keeps);
                                     this.selected_session = None;
                                     this.suggestion = None;
                                     cx.notify();
@@ -562,6 +644,171 @@ impl StartWindow {
                     .clone()
                     .map(|error| div().text_xs().text_color(theme::alarm()).child(error)),
             )
+    }
+}
+
+/// So many templates are seen at once.
+const TEMPLATES_SHOWN: f32 = 3.;
+const TEMPLATE_HEIGHT: f32 = 26.;
+
+impl StartWindow {
+    /// Nothing without a template.
+    fn template_list(&self, cx: &Context<Self>) -> Option<Div> {
+        let templates = &self.data.templates;
+        if templates.is_empty() {
+            return None;
+        }
+        let rows = templates.iter().enumerate();
+        let list = div()
+            .id("templates")
+            .track_scroll(&self.template_scroll)
+            .max_h(px(TEMPLATES_SHOWN * TEMPLATE_HEIGHT))
+            .overflow_y_scroll()
+            .children(rows.map(|(i, template)| self.template_row(i, template, cx)));
+        let section = div()
+            .flex_none()
+            .pt_2()
+            .border_t_1()
+            .border_color(theme::border())
+            .child(div().pb_1().text_xs().child("Templates"))
+            .child(list);
+        Some(section)
+    }
+
+    fn template_row(
+        &self,
+        i: usize,
+        template: &Template,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selected = self.selected == Some(Row::Template(i));
+        let row = div()
+            .id(("template", i))
+            .debug_selector(move || format!("template-{i}"))
+            .relative();
+        let row = widgets::findable(row, "template", template.name.clone())
+            .flex()
+            .items_center()
+            .px_2()
+            .h(px(TEMPLATE_HEIGHT))
+            .rounded_md();
+        if let Some((renamed, editor)) = &self.renaming
+            && renamed == template
+        {
+            return row.child(div().flex_1().child(editor.field.clone()));
+        }
+        row.cursor_pointer()
+            .when(selected, |row| row.bg(theme::accent_soft()))
+            .when(!selected, |row| row.hover(|s| s.bg(theme::control())))
+            .on_any_mouse_down(
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if widgets::wants_menu(event) {
+                        // The focus stays where the next line puts it.
+                        window.prevent_default();
+                        this.selected = Some(Row::Template(i));
+                        this.focus_selection(window, cx);
+                        this.menu = Some((this.data.templates[i].clone(), event.position));
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                this.selected = Some(Row::Template(i));
+                this.focus_selection(window, cx);
+                if click.click_count() == 2 {
+                    this.confirm(window, cx);
+                }
+            }))
+            .child(div().truncate().child(template.name.clone()))
+    }
+
+    fn template_menu(&self, cx: &Context<Self>) -> Option<Div> {
+        let (_, at) = self.menu.as_ref()?;
+        let list = div()
+            .p_1()
+            .floating()
+            .occlude()
+            .text_color(theme::text())
+            .children(self.menu_rows(cx));
+        let close = cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_menu(window, cx));
+        Some(widgets::popup_at(*at, list, close))
+    }
+
+    /// Its line becomes a field.
+    fn rename(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
+        let renamed = template.clone();
+        let accept = move |_: &mut Self, name: &str, cx: &mut Context<Self>| {
+            if name.is_empty() {
+                return false;
+            }
+            if name != renamed.name {
+                cx.emit(StartEvent::RenameTemplate {
+                    template: renamed.clone(),
+                    name: name.to_owned(),
+                });
+            }
+            true
+        };
+        let name = template.name.clone();
+        let editor = Editor::open(name, window, cx, accept, |this| this.renaming = None);
+        self.renaming = Some((template, editor));
+    }
+}
+
+const SHOW: &str = match cfg!(target_os = "macos") {
+    true => "Show in Finder",
+    false => "Show in Files",
+};
+
+/// What the right button opens on a template.
+impl Menus for StartWindow {
+    fn menu_lines(&self, _: &App) -> Vec<MenuLine<Self>> {
+        let Some((template, _)) = self.menu.clone() else {
+            return Vec::new();
+        };
+        let (renamed, shown) = (template.clone(), template.path.clone());
+        vec![
+            MenuLine::new(
+                "template-new",
+                "New Project from Template",
+                false,
+                |this: &mut Self, window, cx| {
+                    this.menu = None;
+                    this.confirm(window, cx);
+                },
+            ),
+            MenuLine::new(
+                "template-rename",
+                "Rename…",
+                false,
+                move |this, window, cx| {
+                    this.menu = None;
+                    this.rename(renamed.clone(), window, cx);
+                },
+            ),
+            MenuLine::new("template-show", SHOW, false, move |this, _, cx| {
+                this.menu = None;
+                cx.reveal_path(&shown);
+            }),
+            MenuLine::new(
+                "template-trash",
+                "Move to Trash…",
+                false,
+                move |this, _, cx| {
+                    this.menu = None;
+                    cx.emit(StartEvent::TrashTemplate(template.clone()));
+                },
+            ),
+        ]
+    }
+
+    fn menu_keys(&self) -> &MenuKeys {
+        &self.menu_keys
+    }
+
+    fn close_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.menu_keys.reset();
+        cx.notify();
     }
 }
 
@@ -967,14 +1214,15 @@ pub(crate) fn check_invite(text: &str) -> Result<(), &'static str> {
 impl Render for StartWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |page, id: &'static str, label: &'static str| {
-            widgets::toggle(id, label, self.page == page && self.selected.is_none()).on_click(
-                cx.listener(move |this, _, window, cx| {
+            let shows_recent = matches!(self.selected, Some(Row::Recent(_)));
+            widgets::toggle(id, label, self.page == page && !shows_recent).on_click(cx.listener(
+                move |this, _, window, cx| {
                     this.select(page, window, cx);
                     if page == StartPage::Open {
                         cx.emit(StartEvent::OpenPanel);
                     }
-                }),
-            )
+                },
+            ))
         };
         let rejoin = self
             .selected_session
@@ -984,13 +1232,14 @@ impl Render for StartWindow {
         let label = match (self.selected, self.page) {
             _ if rejoin => "Rejoin",
             _ if self.selected_session.is_some() => "Open",
-            (Some(_), _) => "Open",
+            (Some(Row::Recent(_)), _) => "Open",
             (_, StartPage::New) => "Create",
             (_, StartPage::Open) => "Open…",
             (_, StartPage::Join) if self.naming_copy => "Join",
             _ => "Continue",
         };
-        let missing = self.selected.is_some_and(|i| self.data.recents[i].missing);
+        let is_missing = |row| matches!(row, Row::Recent(i) if self.data.recents[i].missing);
+        let missing = self.selected.is_some_and(is_missing);
         let update = crate::updates::ready(cx).map(|version| {
             widgets::button("update", format!("Update to Moss {version}…")).on_click(
                 |_, window, cx| {
@@ -1042,6 +1291,9 @@ impl Render for StartWindow {
                             .text_xs(),
                         )
                     })
+            })
+            .when(self.page == StartPage::New, |chooser| {
+                chooser.children(self.template_list(cx))
             })
             .when(self.page != StartPage::Join, |chooser| {
                 chooser
@@ -1128,6 +1380,7 @@ impl Render for StartWindow {
             .text_size(px(13.0))
             .text_color(theme::text())
             .child(chooser)
+            .children(self.template_menu(cx))
     }
 }
 
@@ -1294,7 +1547,16 @@ pub(crate) mod preview {
                 if name == "start-empty" {
                     recents.clear();
                 }
+                let templates = ["Band", "Podcast with two microphones", "Rock", "Trailer"];
+                let template = |name: &str| Template {
+                    path: PathBuf::from("Templates").join(name),
+                    name: name.into(),
+                };
                 let data = StartData {
+                    templates: match recents.is_empty() {
+                        true => Vec::new(),
+                        false => templates.map(template).into(),
+                    },
                     recents,
                     reopen_last: false,
                     suggested_name: "Untitled 3".into(),
@@ -1581,6 +1843,7 @@ mod tests {
             .collect();
         StartData {
             recents,
+            templates: Vec::new(),
             reopen_last: false,
             default_folder: "Music".into(),
             suggested_name: "Untitled 3".into(),
