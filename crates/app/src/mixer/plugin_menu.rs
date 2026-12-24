@@ -608,6 +608,7 @@ impl PluginMenu {
             favorites::star(&name, is_on, selected, line.clone(), toggle)
         });
         let subject = self.subject(index);
+        let drawn = (row.clone(), self.catalog.clone());
         let row = div()
             .id((SharedString::from(id), index))
             .group(line)
@@ -633,7 +634,11 @@ impl PluginMenu {
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if !event.modifiers().control {
+                // Other rows can be there since this one was drawn.
+                let (row, catalog) = &drawn;
+                if !event.modifiers().control
+                    && let Some(index) = this.find(row, catalog, false)
+                {
                     this.choose(index, window, cx);
                 }
             }));
@@ -715,8 +720,21 @@ fn a_press_before_the_next_frame_is_for_the_row_that_was_there(cx: &mut gpui::Te
     let (menu, cx) =
         cx.add_window_view(|window, cx| PluginMenu::new(target, Rc::default(), window, cx));
     cx.simulate_resize(gpui::size(px(400.), px(600.)));
+    let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = chosen.clone();
+    cx.update(|_, cx| {
+        let listen = move |_, Dismiss(event): &Dismiss, _: &mut App| {
+            if let Some(StripEvent::AddPlugin { choice, .. }) = event {
+                events.borrow_mut().push(choice.name.clone());
+            }
+        };
+        cx.subscribe(&menu, listen).detach();
+    });
     for (row, button, left) in [
+        ("menu-Reverb", MouseButton::Left, 6),
         ("star-Reverb", MouseButton::Left, 5),
+        // This one is gone.
+        ("menu-Compressor", MouseButton::Left, 4),
         ("menu-Gate", MouseButton::Right, 1),
     ] {
         let position = cx.debug_bounds(row).unwrap().center();
@@ -744,6 +762,7 @@ fn a_press_before_the_next_frame_is_for_the_row_that_was_there(cx: &mut gpui::Te
     let starred = profile.plugin_favorites().current();
     assert_eq!(starred.starred().collect::<Vec<_>>(), ["moss:3"]);
     assert!(cx.debug_bounds("favorite").is_some());
+    assert_eq!(*chosen.borrow(), ["Reverb"]);
 }
 
 impl Render for PluginMenu {

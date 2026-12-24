@@ -237,7 +237,6 @@ fn favorites(s: &Session, args: &Value) -> Result<Value, Problem> {
         keys.extend(catalog_key(&moss_actions::plugin_named(s, name)?));
     }
     let file = s.plugin_favorites();
-    let before = file.current();
     let star = |favorites: &mut PluginFavorites, on| {
         keys.iter().for_each(|key| favorites.set_starred(key, on));
         Ok(())
@@ -246,24 +245,28 @@ fn favorites(s: &Session, args: &Value) -> Result<Value, Problem> {
         keys.iter()
             .try_for_each(|key| favorites.set_in_group(group, key, is_in))
     };
-    file.change(|favorites| match &command {
-        Star { .. } => star(favorites, true),
-        Unstar { .. } => star(favorites, false),
-        AddGroup { group, .. } => {
-            favorites.add_group(group)?;
-            put(favorites, group, true)
-        }
-        RenameGroup { group, name } => favorites.rename_group(group, name),
-        MoveGroup { group, position } => favorites.move_group(group, position.get() - 1),
-        DeleteGroup { group } => favorites.delete_group(group),
-        AddToGroup { group, .. } => put(favorites, group, true),
-        RemoveFromGroup { group, .. } => put(favorites, group, false),
-    })
-    .map_err(|e| Problem::new(e.to_string()))?;
-    let now = file.current();
+    let changed = file.change(|favorites| {
+        // The file can be newer than what Moss has read of it.
+        let before = favorites.clone();
+        match &command {
+            Star { .. } => star(favorites, true),
+            Unstar { .. } => star(favorites, false),
+            AddGroup { group, .. } => {
+                favorites.add_group(group)?;
+                put(favorites, group, true)
+            }
+            RenameGroup { group, name } => favorites.rename_group(group, name),
+            MoveGroup { group, position } => favorites.move_group(group, position.get() - 1),
+            DeleteGroup { group } => favorites.delete_group(group),
+            AddToGroup { group, .. } => put(favorites, group, true),
+            RemoveFromGroup { group, .. } => put(favorites, group, false),
+        }?;
+        Ok(*favorites != before)
+    });
+    let changed = changed.map_err(|e| Problem::new(e.to_string()))?;
     Ok(json!({
-        "changed": now != before,
-        "starred": now.starred().len(),
+        "changed": changed,
+        "starred": file.current().starred().len(),
         "groups": moss_actions::plugin_groups(s),
         "names_are_data": true,
     }))
@@ -608,8 +611,17 @@ mod tests {
         assert_eq!((&done["starred"], &done["groups"]), (&json!(2), &json!([])));
         let again = ask(json!({"action":"star","plugins":["EQ"]})).unwrap();
         assert_eq!(again["changed"], false);
+        let path = rig.profile.folder().join("plug-in-favorites.txt");
+        let with_eq = std::fs::read(&path).unwrap();
         let done = ask(json!({"action":"unstar","plugins":["EQ"]})).unwrap();
         assert_eq!(done["starred"], 1);
+        // Somebody puts the older file back.
+        std::fs::write(&path, with_eq).unwrap();
+        let done = ask(json!({"action":"unstar","plugins":["EQ"]})).unwrap();
+        assert_eq!(
+            (&done["changed"], &done["starred"]),
+            (&json!(true), &json!(1))
+        );
         let gain = catalog_key(&effect().into()).unwrap();
         assert!(rig.plugin_favorites().current().is_starred(&gain));
 

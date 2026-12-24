@@ -3884,6 +3884,26 @@ fn plugins_show_their_stars_and_groups_and_are_found_by_them() {
 }
 
 #[test]
+fn an_agent_hears_why_there_are_no_favorites() {
+    let (mut d, mut rig) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let plugins = json!({"kind":"plugins"});
+    let list = read(&mut d, &mut rig, plugins.clone());
+    assert!(list.get("favorites_problem").is_none());
+    rig.close();
+    let path = rig.profile.folder().join("plug-in-favorites.txt");
+    std::fs::write(path, "?").unwrap();
+    rig.restart();
+    rig.open();
+    let list = read(&mut d, &mut rig, plugins);
+    let problem = list["favorites_problem"].as_str().unwrap();
+    assert!(problem.contains("damaged"), "{problem}");
+    assert!(!list["built_in"]["effects"].as_array().unwrap().is_empty());
+    let group = json!({"kind":"plugins","group":"Vocals"});
+    let error = d.read(&mut rig, &Pointing::default(), group).unwrap_err();
+    assert!(error.text.ends_with(problem), "{}", error.text);
+}
+
+#[test]
 fn job_points_to_an_available_tool() {
     let mut rig = Rig::new("Anna");
     let why = ActionRunner::new("Arranger")

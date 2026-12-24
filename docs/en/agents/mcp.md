@@ -6,7 +6,7 @@
 
 1. Open Settings → Agents and select Let agents on this Mac work in Moss. It’s off by default.
 2. Copy the command for Claude Code or Codex. Run it in Terminal, then start the client. The Claude Code command sets up Moss for your user account across all directories.
-3. Each time you open a project, the first connection from a client prompts you in the upper right of the project window. When you see “… wants to work in this project”, click Allow only if you just started that client. Otherwise, click Not Now.
+3. Each time you open a project, the first connection from a client prompts you in the upper right of the project window. When you see “… wants to work in this project”, click Allow only if you just started that client. It can then edit the song, import files, save templates and change your favorite plug-ins. Otherwise, click Not Now.
 
 While a client is connected, **AI** replaces Share on the right of the control bar. Click it to open Settings → Agents, then click **Disconnect** to end the connection.
 

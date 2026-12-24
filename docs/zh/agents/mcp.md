@@ -6,7 +6,7 @@
 
 1. 打开 Settings → Agents，勾选 Let agents on this Mac work in Moss。默认关闭。
 2. 复制 Claude Code 或 Codex 的命令，在终端运行，再启动客户端。Claude Code 按用户安装，各个目录都能用。
-3. 每次打开工程后，客户端第一次连接时，工程窗口右上角会问 “… wants to work in this project”。只有这个客户端是你刚刚启动的，才点 Allow，否则点 Not Now。
+3. 每次打开工程后，客户端第一次连接时，工程窗口右上角会问 “… wants to work in this project”。只有这个客户端是你刚刚启动的，才点 Allow，否则点 Not Now。允许以后，它能改歌、导入文件、存模板，也能改你的插件收藏。
 
 连接期间，控制条右边的 Share 变成 **AI**。点它打开 Settings → Agents，在那里点 **Disconnect** 就能断开。
 

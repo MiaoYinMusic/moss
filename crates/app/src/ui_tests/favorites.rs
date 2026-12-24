@@ -293,6 +293,19 @@ fn a_group_moves_past_the_next_one_that_the_menu_shows(cx: &mut TestAppContext) 
     r.context("menu-Drums");
     r.click_and_draw("plugin-group-down");
     assert_eq!(r.group_names(), ["Vocals", "Drums", "Keys", "Pads"]);
+    // The small menu is still open. An agent changes only upper and lower case.
+    r.parts
+        .profile
+        .plugin_favorites()
+        .change(|favorites| {
+            favorites.rename_group("Drums", "DRUMS")?;
+            favorites.rename_group("Vocals", "VOCALS")
+        })
+        .unwrap();
+    r.cx.update(|_, cx| crate::favorites::refresh(cx));
+    r.frames();
+    r.click_and_draw("plugin-group-up");
+    assert_eq!(r.group_names(), ["DRUMS", "VOCALS", "Keys", "Pads"]);
 }
 
 #[gpui::test]
