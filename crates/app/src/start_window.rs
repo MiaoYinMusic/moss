@@ -120,10 +120,6 @@ enum Row {
     Recent(usize),
 }
 
-fn place_of(template: &Template, all: &[Template]) -> Option<Row> {
-    all.iter().position(|it| it == template).map(Row::Template)
-}
-
 type SessionKey = (String, moss_sharing::Id);
 
 struct Group {
@@ -170,10 +166,14 @@ pub struct StartWindow {
     menu: Option<(Template, Point<Pixels>)>,
     menu_keys: MenuKeys,
     renaming: Option<(Template, Editor)>,
+    /// The last one that got another name, before and after that.
+    renamed: Option<[Template; 2]>,
     name: Entity<TextField>,
     invite: Entity<TextField>,
     naming_copy: bool,
     error: Option<SharedString>,
+    /// What Moss does or has done, until there is something else to say.
+    note: Option<SharedString>,
 }
 
 impl EventEmitter<StartEvent> for StartWindow {}
@@ -239,10 +239,12 @@ impl StartWindow {
             menu: None,
             menu_keys: MenuKeys::default(),
             renaming: None,
+            renamed: None,
             name,
             invite,
             naming_copy: false,
             error: None,
+            note: None,
         }
     }
 
@@ -268,6 +270,23 @@ impl StartWindow {
 
     pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.error = Some(error.into());
+        self.note = None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    pub fn set_note(&mut self, note: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.note = Some(note.into());
+        cx.notify();
+    }
+
+    /// Without one, there is nothing to go back to.
+    pub fn set_project_open(&mut self, is_open: bool, cx: &mut Context<Self>) {
+        self.project_open = is_open;
         cx.notify();
     }
 
@@ -283,7 +302,7 @@ impl StartWindow {
             });
         }
         self.selected = self.selected.and_then(|row| match row {
-            Row::Template(i) => place_of(&self.data.templates[i], &data.templates),
+            Row::Template(i) => self.place_in(&data.templates, i),
             Row::Recent(i) => {
                 let path = &self.data.recents[i].path;
                 let place = data.recents.iter().position(|it| it.path == *path);
@@ -297,10 +316,21 @@ impl StartWindow {
     /// When they have changed meanwhile. All else stays as it is.
     pub fn set_templates(&mut self, templates: Vec<Template>, cx: &mut Context<Self>) {
         if let Some(Row::Template(i)) = self.selected {
-            self.selected = place_of(&self.data.templates[i], &templates);
+            self.selected = self.place_in(&templates, i);
         }
         self.data.templates = templates;
         cx.notify();
+    }
+
+    /// Where a template of the present list is in a new one, perhaps with its new name.
+    fn place_in(&self, new: &[Template], i: usize) -> Option<Row> {
+        let template = &self.data.templates[i];
+        let find = |template| new.iter().position(|it| it == template);
+        let renamed = || match self.renamed.as_ref()? {
+            [old, new] if old == template => find(new),
+            _ => None,
+        };
+        find(template).or_else(renamed).map(Row::Template)
     }
 
     /// What the arrow keys go through.
@@ -643,16 +673,25 @@ impl StartWindow {
                 let error = widgets::text("start-error", error);
                 error.text_xs().text_color(theme::alarm())
             }))
+            .children(self.note.clone().map(|note| {
+                let note = widgets::text("start-note", note);
+                note.text_xs().text_color(theme::text_dim())
+            }))
     }
 }
 
-/// So many templates are seen at once.
-const TEMPLATES_SHOWN: f32 = 3.;
 const TEMPLATE_HEIGHT: f32 = 26.;
+
+/// How high the list is at most: about a fifth of the window. Half a row at its end shows that
+/// it goes on.
+fn templates_height(window: &Window) -> Pixels {
+    let rows = window.viewport_size().height / px(5. * TEMPLATE_HEIGHT);
+    px((rows.floor() + 0.5) * TEMPLATE_HEIGHT)
+}
 
 impl StartWindow {
     /// Nothing without a template.
-    fn template_list(&self, cx: &Context<Self>) -> Option<Div> {
+    fn template_list(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let templates = &self.data.templates;
         if templates.is_empty() {
             return None;
@@ -660,8 +699,9 @@ impl StartWindow {
         let rows = templates.iter().enumerate();
         let list = div()
             .id("templates")
+            .debug_selector(|| "templates".into())
             .track_scroll(&self.template_scroll)
-            .max_h(px(TEMPLATES_SHOWN * TEMPLATE_HEIGHT))
+            .max_h(templates_height(window))
             .overflow_y_scroll()
             .children(rows.map(|(i, template)| self.template_row(i, template, cx)));
         let section = div()
@@ -740,9 +780,12 @@ impl StartWindow {
                 return true;
             }
             // The field stays open. Otherwise the next name would be that of a new project.
-            if let Err(problem) = renamed.renamed(name) {
-                this.set_error(problem.to_string(), cx);
-                return false;
+            match renamed.renamed(name) {
+                Ok(new) => this.renamed = Some([renamed.clone(), new]),
+                Err(problem) => {
+                    this.set_error(problem.to_string(), cx);
+                    return false;
+                }
             }
             cx.emit(StartEvent::RenameTemplate {
                 template: renamed.clone(),
@@ -755,6 +798,13 @@ impl StartWindow {
             this.renaming = None;
             this.error = None;
         });
+        cx.subscribe(&editor.field, |this, _, event, cx| {
+            if matches!(event, TextFieldEvent::Changed) {
+                this.error = None;
+                cx.notify();
+            }
+        })
+        .detach();
         self.renaming = Some((template, editor));
     }
 }
@@ -1222,7 +1272,7 @@ pub(crate) fn check_invite(text: &str) -> Result<(), &'static str> {
 }
 
 impl Render for StartWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |page, id: &'static str, label: &'static str| {
             let shows_recent = matches!(self.selected, Some(Row::Recent(_)));
             widgets::toggle(id, label, self.page == page && !shows_recent).on_click(cx.listener(
@@ -1303,7 +1353,7 @@ impl Render for StartWindow {
                     })
             })
             .when(self.page == StartPage::New, |chooser| {
-                chooser.children(self.template_list(cx))
+                chooser.children(self.template_list(window, cx))
             })
             .when(self.page != StartPage::Join, |chooser| {
                 chooser
@@ -2051,6 +2101,54 @@ mod tests {
         );
         assert!(events.try_recv().is_err(), "no project begins");
         assert!(cx.read(|cx| view.read(cx).error().is_none()));
+
+        // Another one has come meanwhile. The one with the new name stays selected.
+        let new = StartData {
+            templates: ["Band", "Jazz", "Metal"].map(template).into(),
+            ..with_templates()
+        };
+        cx.update(|window, cx| view.update(cx, |view, cx| view.set_data(new, window, cx)));
+        cx.simulate_keystrokes("enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::FromTemplate { template, .. })
+                if template.name == "Metal")
+        );
+    }
+
+    #[gpui::test]
+    fn the_message_about_a_name_goes_with_the_next_letter(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
+        cx.simulate_resize(size(px(600.), px(470.)));
+        press(cx, "template-1", MouseButton::Right, 1);
+        click(cx, "template-rename");
+        cx.simulate_input("a/b");
+        cx.simulate_keystrokes("enter");
+        assert!(cx.read(|cx| view.read(cx).error().is_some()));
+        cx.simulate_input("c");
+        assert!(cx.read(|cx| view.read(cx).error().is_none()));
+    }
+
+    #[gpui::test]
+    fn half_a_row_shows_that_there_are_more_templates(cx: &mut TestAppContext) {
+        let many = (0..20).map(|number| Template {
+            name: number.to_string(),
+            path: Path::new("Templates").join(number.to_string()),
+        });
+        let many = StartData {
+            templates: many.collect(),
+            ..data()
+        };
+        let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(many, true, window, cx));
+        let mut last = 0.;
+        for height in [470., 800., 1200.] {
+            cx.simulate_resize(size(px(600.), px(height)));
+            let list = cx.debug_bounds("templates").unwrap().size.height;
+            let rows = list / px(TEMPLATE_HEIGHT);
+            assert_eq!(rows.fract(), 0.5, "at {height}");
+            assert!(rows > last && rows < 20., "{rows} at {height}");
+            last = rows;
+        }
     }
 
     #[gpui::test]

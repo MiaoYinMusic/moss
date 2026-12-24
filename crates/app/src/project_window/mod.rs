@@ -105,7 +105,7 @@ pub struct ProjectWindow {
     typing: Option<Entity<MusicalTyping>>,
     pub people_panel: Entity<PeoplePanel>,
     pub history: Entity<HistoryPanel>,
-    share_dialog: Option<Entity<ShareDialog>>,
+    pub share_dialog: Option<Entity<ShareDialog>>,
     pub bounce_dialog: Option<gpui::AnyView>,
 
     /// Levels and load with a slow fall, so short peaks stay readable.

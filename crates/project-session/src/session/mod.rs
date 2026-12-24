@@ -349,7 +349,7 @@ impl Session {
     /// How many recordings, renders and settings of a shared project are not on this
     /// computer yet. Reads the folder: do not ask in every frame.
     pub fn files_on_their_way(&self) -> usize {
-        self.sharing.count_missing(&self.core)
+        self.sharing.missing(&self.core).len()
     }
 
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their

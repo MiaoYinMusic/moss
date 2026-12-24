@@ -60,9 +60,9 @@ impl TemplateDialog {
             Ok(template) => template,
             Err(problem) => return self.complain(problem, cx),
         };
-        if !template.exists() {
+        let Some(template) = template.existing() else {
             return self.copy(&template, false, window, cx);
-        }
+        };
         let question = format!("Replace the template “{}”?", template.name);
         let detail = "Projects that began with the old one stay as they are.";
         let buttons = &["Replace", "Cancel"];

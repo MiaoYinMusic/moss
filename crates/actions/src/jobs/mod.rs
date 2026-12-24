@@ -460,12 +460,15 @@ impl Act for SaveTemplate {
 }
 fn save_template(s: &mut Session, name: &str, replace: bool) -> Result<SavingTemplate, Problem> {
     let wrong = |e: moss_project_session::SessionError| Problem::new(e.to_string());
-    let template = s.template(name).map_err(wrong)?;
-    if !replace && template.exists() {
-        return Err(Problem::new(format!(
-            r#"There is already a template named “{}”. Choose another name, or ask the person and set "replace":true."#,
-            template.name
-        )));
+    let mut template = s.template(name).map_err(wrong)?;
+    if let Some(old) = template.existing() {
+        if !replace {
+            return Err(Problem::new(format!(
+                r#"There is already a template named “{}”. Choose another name, or ask the person and set "replace":true."#,
+                old.name
+            )));
+        }
+        template = old;
     }
     let copy = s.copy_for(&template).map_err(wrong)?;
     match copy.missing() {

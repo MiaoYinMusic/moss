@@ -9,7 +9,7 @@
 //! They lie in the profile, and are ordinary project folders with only what their song was
 //! when somebody saved them. `template.rs` in the project model says what that is.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
 
 use moss_media_files::Store;
-use moss_project_model::{Editor, FolderError, Person, ProjectFolder, Snapshot};
+use moss_project_model::{Editor, FileHash, FolderError, Person, ProjectFolder, Snapshot};
 
 use crate::session::check_media_folder;
 use crate::sounds::Task;
@@ -81,12 +81,25 @@ impl Template {
             })
         };
         let mut all: Vec<_> = entries.filter_map(template).collect();
-        all.sort_by_cached_key(|it| (it.name.to_lowercase(), it.name.clone()));
+        all.sort_by_cached_key(|it| (sorting_key(&it.name), it.name.clone()));
         all
     }
 
     pub fn exists(&self) -> bool {
-        self.path.symlink_metadata().is_ok()
+        id_of(&self.path).is_some()
+    }
+
+    /// What is there with this name, as it is written there: most disks take "rock" and "Rock"
+    /// for the same name.
+    pub fn existing(&self) -> Option<Self> {
+        let id = id_of(&self.path)?;
+        let mut all = Self::all(self.profile()).into_iter();
+        let is_this = |it: &Self| id_of(&it.path) == Some(id);
+        Some(all.find(is_this).unwrap_or_else(|| self.clone()))
+    }
+
+    fn profile(&self) -> &Path {
+        self.path.ancestors().nth(2).unwrap_or(Path::new(""))
     }
 
     /// Nobody can open it as a project before this is dropped.
@@ -96,11 +109,9 @@ impl Template {
 
     /// What it would be with another name. Refuses a name that another one has.
     pub fn renamed(&self, name: &str) -> Result<Self, SessionError> {
-        let profile = self.path.ancestors().nth(2).unwrap_or(Path::new(""));
-        let new = Self::named(profile, name)?;
-        let id = |path: &Path| path.symlink_metadata().map(|it| (it.dev(), it.ino())).ok();
-        // Most disks take "rock" and "Rock" for the same name.
-        if new.exists() && id(&new.path) != id(&self.path) {
+        let new = Self::named(self.profile(), name)?;
+        // It can also get other upper and lower case.
+        if new.exists() && id_of(&new.path) != id_of(&self.path) {
             return Err(new.explain(FolderError::AlreadyExists(new.path.clone())));
         }
         Ok(new)
@@ -155,9 +166,37 @@ impl Template {
     }
 }
 
+fn id_of(path: &Path) -> Option<(u64, u64)> {
+    let meta = path.symlink_metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+/// As in the Finder, "Rock 9" comes before "rock 10": a number with more digits is larger.
+fn sorting_key(name: &str) -> String {
+    let mut key = String::new();
+    let mut rest = name;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (text, number) = rest.split_at(start);
+        let end = number.find(|c: char| !c.is_ascii_digit());
+        let (number, after) = number.split_at(end.unwrap_or(number.len()));
+        let number = number.trim_start_matches('0');
+        key += &format!("{}{:03}{number}", text.to_lowercase(), number.len());
+        rest = after;
+    }
+    key + &rest.to_lowercase()
+}
+
 /// The templates that this Moss is saving, reading or renaming.
 static IN_USE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static FREED: Condvar = Condvar::new();
+
+/// Which copy of each template somebody has wanted last, see [`TemplateCopy::choose`].
+static CHOSEN: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+
+/// Most disks take "rock" and "Rock" for the same name.
+fn key_of(template: &Template) -> String {
+    template.path.to_string_lossy().to_lowercase()
+}
 
 /// One after the other uses a template. The lock of its folder cannot wait, because a window
 /// can hold that for hours.
@@ -165,8 +204,7 @@ struct Turn(String);
 
 impl Turn {
     fn wait(template: &Template) -> Self {
-        // Most disks take "rock" and "Rock" for the same name.
-        let path = template.path.to_string_lossy().to_lowercase();
+        let path = key_of(template);
         let in_use = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
         let in_use = FREED.wait_while(in_use, |all| all.contains(&path));
         let mut in_use = in_use.unwrap_or_else(PoisonError::into_inner);
@@ -189,8 +227,12 @@ pub struct TemplateCopy {
     snapshot: Snapshot,
     /// The folder of the project that has its files.
     files: PathBuf,
-    /// The same, if others can still send some.
-    awaited: Option<Store>,
+    /// The same folder.
+    store: Store,
+    /// Those that the others were still sending.
+    awaited: BTreeSet<FileHash>,
+    /// See [`Self::choose`].
+    number: Option<u64>,
 }
 
 impl TemplateCopy {
@@ -201,18 +243,42 @@ impl TemplateCopy {
     /// How many files of the others have not arrived yet, and would be silent for good. Reads
     /// the folder: do not ask in every frame.
     pub fn missing(&self) -> usize {
-        let Some(store) = &self.awaited else {
-            return 0;
-        };
-        let here = store.list().unwrap_or_default();
-        let is_missing = |file: &&_| here.binary_search(&media_hash(**file)).is_err();
-        self.snapshot.files().iter().filter(is_missing).count()
+        self.missing_files().len()
+    }
+
+    fn missing_files(&self) -> BTreeSet<FileHash> {
+        let mut missing = self.awaited.clone();
+        if !missing.is_empty() {
+            let here = self.store.list().unwrap_or_default();
+            missing.retain(|file| here.binary_search(&media_hash(*file)).is_err());
+        }
+        missing
+    }
+
+    /// Somebody wants this copy now. All older ones for the same template are outdated then:
+    /// one that has waited for files must not take the place of a newer one.
+    pub fn choose(&mut self) {
+        let mut chosen = CHOSEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = chosen.entry(key_of(&self.template)).or_default();
+        *last += 1;
+        self.number = Some(*last);
+    }
+
+    pub fn is_outdated(&self) -> bool {
+        let chosen = CHOSEN.lock().unwrap_or_else(PoisonError::into_inner);
+        (self.number).is_some_and(|number| chosen.get(&key_of(&self.template)) != Some(&number))
     }
 
     /// Blocks while it copies. A template of this name stays as it is unless `replace` is set,
-    /// and in any case after an error.
-    pub fn write(self, replace: bool) -> Result<Template, SessionError> {
+    /// and in any case after an error. An outdated copy leaves the place to the newer one.
+    pub fn write(mut self, replace: bool) -> Result<Template, SessionError> {
+        if self.number.is_none() {
+            self.choose();
+        }
         let _turn = Turn::wait(&self.template);
+        if self.is_outdated() {
+            return Ok(self.template);
+        }
         let Template { name, path } = &self.template;
         let folder = path.parent().unwrap_or(Path::new(""));
         fs::create_dir_all(folder).map_err(|error| {
@@ -229,7 +295,8 @@ impl TemplateCopy {
 pub struct SavingTemplate(Task<Template>);
 
 impl SavingTemplate {
-    pub fn start(copy: TemplateCopy, replace: bool) -> Self {
+    pub fn start(mut copy: TemplateCopy, replace: bool) -> Self {
+        copy.choose();
         Self(Task::start(move |_| copy.write(replace)))
     }
 
@@ -261,14 +328,34 @@ impl Session {
         }
         self.finish_settings(false);
         let snapshot = self.core.editor.snapshot()?;
-        let folder = self.core.editor.folder().map(|folder| folder.files());
-        let files = folder.or(self.temporary.clone()).unwrap_or_default();
+        let files = self.files();
         check_media_folder(&files)?;
+        // The snapshot also has files that nobody hears and nobody sends, such as the renders
+        // of other takes. A copy that waits for these would wait for good.
+        let mut awaited = self.sharing.missing(&self.core);
+        awaited.retain(|file| snapshot.files().contains(file));
         Ok(TemplateCopy {
             template: template.clone(),
             snapshot,
             files,
-            awaited: (self.sharing.is_shared()).then(|| self.core.store.clone()),
+            store: self.core.store.clone(),
+            awaited,
+            number: None,
         })
+    }
+
+    /// Whether all files that `copy` waits for can still come. They do not if sharing has
+    /// ended here, or if the project does not need them any more. Reads the folder: do not ask
+    /// in every frame.
+    pub fn can_complete(&self, copy: &TemplateCopy) -> bool {
+        // In this order, so that nothing which arrives in between seems to be lost.
+        let coming = self.sharing.missing(&self.core);
+        // After Save As, they would come to another folder.
+        copy.missing_files().is_subset(&coming) && copy.files == self.files()
+    }
+
+    fn files(&self) -> PathBuf {
+        let folder = self.core.editor.folder().map(|folder| folder.files());
+        folder.or(self.temporary.clone()).unwrap_or_default()
     }
 }

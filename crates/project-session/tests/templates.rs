@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bpm, Chord, Editor, FileHash, KeySignature, NewNote, NewRecording, NewTake,
-    NewTakes, Project, TICKS_PER_QUARTER as BEAT, Ticks, TimeSignature, TrackKind, UndoScope, Zone,
+    Automated, Bpm, Chord, Device, Editor, FileHash, KeySignature, NewMidiTake, NewNote,
+    NewRecording, NewTake, NewTakes, NewVersion, Plugin, Project, TICKS_PER_QUARTER as BEAT, Ticks,
+    TimeSignature, TrackKind, UndoScope, Zone,
 };
 use moss_project_session::{
     BounceRange, Effect, FileState, Format, Instrument, MidiEffect, SavingTemplate, Session,
@@ -446,9 +447,96 @@ fn a_template_says_what_has_not_arrived() {
     copy.write(false).unwrap();
     let song = begin(&rig, &rock, "New");
     assert_eq!(song.project().clips().len(), 1);
-    // Of a deleted region, nothing is missing.
+    // Of a deleted region, nothing is missing. But a copy that has it waits for nothing.
+    let copy = rig.copy_for(&rock).unwrap();
+    assert!(rig.can_complete(&copy));
     rig.edit(|e| e.delete_tracks(&[track])).unwrap();
     assert_eq!(rig.copy_for(&rock).unwrap().missing(), 0);
+    assert!(copy.missing() == 1 && !rig.can_complete(&copy));
+    rig.undo(UndoScope::Edits).unwrap();
+    assert!(rig.can_complete(&copy));
+    // Neither does one whose project is not shared any more, or goes on elsewhere.
+    let elsewhere = rig.folder().join("Elsewhere.moss");
+    rig.save_as_confirmed(&elsewhere, true).unwrap();
+    assert!(!rig.can_complete(&copy));
+    rig.share().unwrap();
+    assert!(!rig.can_complete(&copy));
+    let copy = rig.copy_for(&rock).unwrap();
+    assert!(rig.can_complete(&copy));
+    rig.stop_sharing().unwrap();
+    assert!(!rig.can_complete(&copy));
+}
+
+#[test]
+fn a_template_does_not_wait_for_what_nobody_sends() {
+    let mut rig = Rig::new("Anna");
+    let store = Store::open(rig.path().unwrap().join("files")).unwrap();
+    let here = FileHash(store.put_bytes(b"what plays", "caf").unwrap().0);
+    // Only somebody else has the plug-in, and has made these.
+    let organ = Plugin {
+        name: "Nobody's Organ".into(),
+        class_id: [9; 16],
+        ..instrument()
+    };
+    rig.edit(|e| {
+        let track = e.add_track(TrackKind::Instrument, "Organ", None)?;
+        e.add_slot(track, Device::Plugin(organ), None, None)?;
+        let render = |e: &mut Editor, clip, file| {
+            let project = e.project();
+            let clip = project.clip(clip).unwrap();
+            let slots = project.first_segment(track).into_iter();
+            let version = NewVersion {
+                is_cut: false,
+                source: clip.source,
+                slots: slots.map(|slot| slot.id).collect(),
+                recipe: project.recipe_for(clip).unwrap(),
+                file,
+                gain: 1.0,
+                bpm: project.bpm(),
+                beat_zero: 0,
+                frames: 1_000,
+                length: BAR,
+            };
+            e.publish_version(version)
+        };
+        let take = |key| NewMidiTake {
+            start: 0,
+            end: BAR,
+            notes: vec![note(0, key)],
+            ..Default::default()
+        };
+        let clip = e.record_midi_takes(track, None, &[take(60)], Some(0))?;
+        render(e, clip, FileHash([7; 32]))?;
+        e.record_midi_takes(track, Some(clip), &[take(72)], Some(0))?;
+        render(e, clip, here).map(drop)
+    })
+    .unwrap();
+    rig.share().unwrap();
+    // Sharing gets the render of a take when somebody plays that.
+    assert_eq!(rig.files_on_their_way(), 0);
+    let rock = template(&rig, "Rock");
+    let copy = rig.copy_for(&rock).unwrap();
+    assert_eq!(copy.missing(), 0);
+    copy.write(false).unwrap();
+}
+
+#[test]
+fn an_older_copy_never_takes_the_place_of_a_newer_one() {
+    let mut rig = Rig::new("Anna");
+    let rock = template(&rig, "Rock");
+    let mut older = rig.copy_for(&rock).unwrap();
+    older.choose();
+    let jazz = template(&rig, "Jazz");
+    let mut other = rig.copy_for(&jazz).unwrap();
+    other.choose();
+    let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    track.unwrap();
+    let newer = rig.copy_for(&rock).unwrap();
+    assert!(!older.is_outdated(), "nobody has chosen the newer one yet");
+    newer.write(false).unwrap();
+    assert!(older.is_outdated() && !other.is_outdated());
+    older.write(true).unwrap();
+    assert_eq!(begin(&rig, &rock, "New").project().track_count(), 1);
 }
 
 #[test]
@@ -470,6 +558,12 @@ fn templates_are_replaced_and_renamed_by_their_names() {
     }
     assert_eq!(template(&rig, " Rock.moss ").name, "Rock");
     save(&mut rig, "rock");
+    // Most disks have only one of these names.
+    assert_eq!(template(&rig, "rock").existing().unwrap().name, "rock");
+    if template(&rig, "Rock").exists() {
+        assert_eq!(template(&rig, "Rock").existing().unwrap().name, "rock");
+    }
+    assert!(template(&rig, "Jazz").existing().is_none());
     let jazz = save(&mut rig, "Jazz & 爵士");
     // What a crash or a person has left there is no template.
     fs::create_dir(folder.join("Templates/.moss-unfinished-1.moss")).unwrap();
@@ -516,6 +610,19 @@ fn templates_are_replaced_and_renamed_by_their_names() {
     drop(open);
     upper.rename("Soul").unwrap();
     assert_eq!(names(&rig), ["rock", "Soul"]);
+    for name in ["Rock 10", "rock 9b", "Rock 9", "rock 010 2", "Rock Band"] {
+        save(&mut rig, name);
+    }
+    let sorted = [
+        "rock",
+        "Rock 9",
+        "rock 9b",
+        "Rock 10",
+        "rock 010 2",
+        "Rock Band",
+        "Soul",
+    ];
+    assert_eq!(names(&rig), sorted, "as in the Finder");
 }
 
 #[test]
