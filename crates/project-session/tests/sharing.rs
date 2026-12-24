@@ -16,13 +16,13 @@ use moss_media_files::{Store, write_wav};
 use moss_midi_input::Message;
 use moss_project_model::demo::SplitMix64;
 use moss_project_model::{
-    Bpm, Choice, Chord, Clip, ClipId, Control, ControlKind, FileHash, KeySignature, NewControl,
-    NewNote, NewRecording, NewTake, NewTakes, Section, SongSectionId, Stroke, TICKS_PER_QUARTER,
-    TrackId, TrackKind, UndoScope,
+    Bpm, Choice, Chord, Clip, ClipId, Control, ControlKind, Device, FileHash, KeySignature,
+    NewControl, NewNote, NewRecording, NewTake, NewTakes, Section, SongSectionId, StackKind,
+    Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     FileState, Format, JobKind, MidiEvent, PersonState, Preferences, RegionSound, Session,
-    SharingStatus, SlotStatus,
+    SharingStatus, SlotStatus, TrackSetup, TracksToAdd,
 };
 use moss_sharing::Invite;
 use support::{Rig, TICK, TempFolder, difference, instrument, peak, until};
@@ -468,6 +468,104 @@ fn of_two_arrangements_at_the_same_moment_one_is_taken_back() {
         b.open();
         agree(&mut a, &mut b);
     }
+}
+
+#[test]
+fn several_new_tracks_are_one_step_for_both() {
+    let (mut a, mut b) = together();
+    let band = a
+        .edit(|e| {
+            e.group("Before", |e| {
+                e.add_track(TrackKind::Audio, "Vocal 2", None)?;
+                e.add_track(TrackKind::Bus, "Band", None)
+            })
+        })
+        .unwrap();
+    agree(&mut a, &mut b);
+    let steps = [&a, &b].map(|rig| rig.history().len());
+
+    let new = TracksToAdd {
+        setup: TrackSetup::Instrument(Some(Device::Plugin(instrument()))),
+        name: "Vocal".into(),
+        count: 3,
+        colour: Some(0xf0_80_a0),
+        output: Some(band),
+        after: None,
+    };
+    let added = a.add_tracks(&new).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(
+        [&a, &b].map(|rig| rig.history().len()),
+        steps.map(|n| n + 1)
+    );
+    let check = |rig: &Rig| {
+        for (&id, name) in added.iter().zip(["Vocal 1", "Vocal 3", "Vocal 4"]) {
+            let track = rig.project().track(id).unwrap();
+            assert_eq!((track.name.as_str(), track.colour), (name, new.colour));
+            assert_eq!(track.output, Some(band));
+            assert_eq!(
+                rig.project().instrument(id).unwrap().device,
+                Device::Plugin(instrument())
+            );
+        }
+        let rows = rig.project().tracks_in_order();
+        let ids: Vec<_> = rows.iter().map(|track| track.id).collect();
+        assert!(ids.ends_with(&added), "{ids:?}");
+    };
+    check(&a);
+    check(&b);
+
+    // Unlike a plug-in that is added to a track, these go with one Cmd-Z.
+    a.undo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(track_names(&b), ["Vocal 2"]);
+    a.redo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    check(&a);
+    check(&b);
+
+    // All or nothing, if the bus is gone meanwhile.
+    b.edit(|e| e.delete_tracks(&[band])).unwrap();
+    agree(&mut a, &mut b);
+    let before = (a.project().clone(), a.history().len());
+    a.add_tracks(&new).unwrap_err();
+    assert_eq!((a.project(), a.history().len()), (&before.0, before.1));
+}
+
+#[test]
+fn new_tracks_go_where_the_chosen_track_is() {
+    let mut rig = Rig::new("Anna");
+    let kick = add_track(&mut rig, "Kick");
+    let last = add_track(&mut rig, "Last");
+    let drums = rig
+        .create_track_stack(&[kick], StackKind::Summing, "Drums")
+        .unwrap();
+    let mut new = TracksToAdd {
+        setup: TrackSetup::Audio,
+        name: String::new(),
+        count: 2,
+        colour: None,
+        output: None,
+        after: Some(kick),
+    };
+    let inside = rig.add_tracks(&new).unwrap();
+    assert_eq!(rig.project().subtracks(drums), [&[kick], &*inside].concat());
+    for &id in &inside {
+        assert_eq!(rig.project().track(id).unwrap().output, Some(drums));
+    }
+
+    // A bus of its own would be hidden, and the empty song would stay empty.
+    new.setup = TrackSetup::Bus;
+    new.after = Some(last);
+    let buses = rig.add_tracks(&new).unwrap();
+    new.after = Some(kick);
+    let subgroup = rig.add_tracks(&new).unwrap();
+    let rows = rig.project().tracks_in_order();
+    let shown: Vec<_> = rows.iter().map(|track| track.id).collect();
+    assert!(shown.ends_with(&[&[last], &*buses].concat()), "{shown:?}");
+    assert!(subgroup.iter().all(|id| shown.contains(id)));
+    let names = buses.iter().map(|&id| rig.project().track(id).unwrap());
+    assert!(names.map(|t| t.name.as_str()).eq(["Bus 1", "Bus 2"]));
 }
 
 /// Both have worked for a long time without a connection. The changes come in many parts.

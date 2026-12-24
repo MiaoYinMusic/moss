@@ -49,7 +49,7 @@ pub use profile::{Profile, SavedServer};
 pub use recording::{
     InterruptedRecording, Keyboards, LiveEvent, MONITORING_NOTICE, PreviousPass, RecordingPreview,
 };
-pub use session::{AgentEdit, Session, StackView};
+pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
     FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
 };

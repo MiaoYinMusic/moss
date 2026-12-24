@@ -99,6 +99,27 @@ pub(crate) fn job_edit<R>(
     result
 }
 
+/// What New Track makes. A folder has nothing to set up, and a bus no instrument.
+#[derive(Clone, Debug)]
+pub enum TrackSetup {
+    Instrument(Option<Device>),
+    Audio,
+    Bus,
+}
+
+#[derive(Clone, Debug)]
+pub struct TracksToAdd {
+    pub setup: TrackSetup,
+    /// Several get a number behind it. Without one they are named as usual.
+    pub name: String,
+    pub count: u16,
+    pub colour: Option<u32>,
+    /// `None` where a new track goes by itself.
+    pub output: Option<TrackId>,
+    /// The first one goes below this track, the others follow.
+    pub after: Option<TrackId>,
+}
+
 impl Session {
     /// Reserve before starting work. Two queued jobs can finish in either order.
     pub fn agent_edit(&mut self, name: &str, label: &str) -> AgentEdit {
@@ -904,6 +925,48 @@ impl Session {
                 return Err(EditError::WrongKind("select a track to rename"));
             }
             Ok(())
+        })
+    }
+
+    /// The New Track dialog: tracks below each other with all their settings, as one step.
+    pub fn add_tracks(&mut self, new: &TracksToAdd) -> Result<Vec<TrackId>, EditError> {
+        let (kind, one, several) = match new.setup {
+            TrackSetup::Instrument(_) => (
+                TrackKind::Instrument,
+                "New Software Instrument Track",
+                "New Software Instrument Tracks",
+            ),
+            TrackSetup::Audio => (TrackKind::Audio, "New Audio Track", "New Audio Tracks"),
+            TrackSetup::Bus => (TrackKind::Bus, "New Bus", "New Buses"),
+        };
+        let label = if new.count == 1 { one } else { several };
+        self.edit(|e| {
+            e.group_within(moss_sharing::MAX_CHANGE, label, |e| {
+                let mut added: Vec<TrackId> = Vec::new();
+                for _ in 0..new.count {
+                    let name = match new.name.trim() {
+                        name if name.is_empty() || new.count == 1 => name.to_owned(),
+                        name => e.unused_name(name),
+                    };
+                    let after = added.last().copied().or(new.after);
+                    let id = e.add_track(kind, &name, after)?;
+                    if new.colour.is_some() {
+                        e.set_track_colour(id, new.colour)?;
+                    }
+                    if let TrackSetup::Instrument(Some(device)) = &new.setup {
+                        e.add_slot(id, device.clone(), None, None)?;
+                    }
+                    // Otherwise only the mixer would show it.
+                    if e.project().track(id).is_some_and(|t| !t.is_shown) {
+                        e.show_in_tracks(&[id], true)?;
+                    }
+                    if let Some(output) = new.output {
+                        e.set_output(&[id], output)?;
+                    }
+                    added.push(id);
+                }
+                Ok(added)
+            })
         })
     }
 
