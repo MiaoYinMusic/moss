@@ -73,6 +73,8 @@ library::tests::profile_build_wins_over_an_installed_copy
 library::tests::shell_metadata_and_folder_priority_survive_restart
 presenters::mixing::tests::menu_search_inserts_and_remembers_only_available_classes
 settings_window::tests::opens_and_searches_plugins
+settings_window::tests::plugins_are_starred_and_grouped
+ui_tests::favorites::the_rows_stay_under_the_pointer_in_a_long_menu
 
 # The sound of a voice call.
 each_person_has_a_volume_here
