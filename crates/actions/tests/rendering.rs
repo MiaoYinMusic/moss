@@ -855,9 +855,9 @@ fn a_flattened_comp_keeps_its_crossfades() {
 fn a_template_is_saved_beside_the_project_and_replaced_only_on_purpose() {
     let mut song = Song::new();
     let templates = |song: &mut Song| {
-        let query = serde_json::from_value(json!({"kind":"templates"})).unwrap();
-        let pointing = Pointing::default();
-        let answer = song.0.read(&mut song.1, &pointing, &query).unwrap();
+        let query = json!({"kind":"templates"});
+        let answer = song.0.read(&mut song.1, &Pointing::default(), query);
+        let answer = answer.unwrap();
         answer["items"].clone()
     };
     assert_eq!(templates(&mut song), json!([]));

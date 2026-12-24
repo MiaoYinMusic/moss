@@ -743,6 +743,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "normalize_regions" => ("regions", json!("r1")),
             "import_audio" | "import_midi" => ("path", json!("hidden.wav")),
             "export" | "measure" => ("to", json!("1")),
+            "save_template" => ("name", json!("a/b")),
             _ => panic!("add a failure for {}", action.name),
         };
         example[field] = bad;

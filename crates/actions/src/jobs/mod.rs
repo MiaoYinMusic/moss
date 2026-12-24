@@ -10,13 +10,13 @@ use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
 use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget};
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FilesPerBounce, Format, InPlaceOptions, JobId, Late,
-    SavingTemplate, Session, SourceAction,
+    SavingTemplate, Session, SourceAction, Template,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 mod measure;
 mod meter;
@@ -451,7 +451,10 @@ struct SaveTemplate {
 }
 impl Act for SaveTemplate {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
-        *s.work = Some(Work::Template(self.name, self.replace));
+        // Only the session knows where they are.
+        let template = Template::named(Path::new(""), &self.name);
+        let name = template.map_err(|e| Problem::new(e.to_string()))?.name;
+        *s.work = Some(Work::Template(name, self.replace));
         Ok(json!({"queued":true}))
     }
 }
