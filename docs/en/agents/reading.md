@@ -37,7 +37,7 @@ Use `read project` for the main track and subtracks of a [track stack](editing.m
 
 `read plugins` also gives the person’s [favorites and plug-in groups](../features/instruments-and-routing.md#favorites-and-plug-in-groups). An entry in `items` has `"starred":true` if it is a favorite and `groups` with the names of its groups. `built_in.starred` names the favorites that come with Moss.
 
-The list `groups` has the groups in the person’s order. Each gives its `name`, the names of the `built_in` ones in it and how many other plug-ins are `installed`. `unavailable` appears only if Moss can’t offer some on this Mac now, because they aren’t installed, are switched off in Settings or haven’t been scanned. Moss leaves out fields with nothing to tell. If the file with the favorites can’t be read, `favorites_problem` says why, and stars and groups are missing.
+The list `groups` has the groups in the person’s order. Each gives its `name`, the names of the `built_in` ones in it and how many other plug-ins are `installed`. `unavailable` appears only if Moss can’t offer some on this Mac now, because they aren’t installed, are switched off in Settings or haven’t been scanned. Moss leaves out fields with nothing to tell. If the file with the favorites can’t be read, `favorites_problem` says why, and stars and groups are missing. A request for one `group` then fails with the same reason.
 
 Send `{"kind":"plugins","starred":true}` for the favorites alone or `{"kind":"plugins","group":"Vocals"}` for one group. Both filter `items` and the three lists in `built_in`, and you can combine them. To change them, use [`favorites`](mcp.md#favorites-and-plug-in-groups).
 

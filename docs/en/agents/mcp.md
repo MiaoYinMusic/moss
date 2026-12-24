@@ -6,7 +6,7 @@
 
 1. Open Settings → Agents and select Let agents on this Mac work in Moss. It’s off by default.
 2. Copy the command for Claude Code or Codex. Run it in Terminal, then start the client. The Claude Code command sets up Moss for your user account across all directories.
-3. Each time you open a project, the first connection from a client prompts you in the upper right of the project window. When you see “… wants to work in this project”, click Allow only if you just started that client. It can then edit the song, import files, save templates and change your favorite plug-ins. Otherwise, click Not Now.
+3. Each time you open a project, the first connection from a client prompts you in the upper right of the project window. When you see “… wants to work in this project”, click Allow only if you just started that client. It can then edit the song, import files, save or replace templates and change your favorite plug-ins. Otherwise, click Not Now.
 
 While a client is connected, **AI** replaces Share on the right of the control bar. Click it to open Settings → Agents, then click **Disconnect** to end the connection.
 
@@ -126,7 +126,7 @@ Jobs continue after an ordinary connection loss. An authorized agent with the sa
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
 - Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone, send invitations or export audio to arbitrary directories.
 - Agents work only in the open project. They cannot open another, or begin one from a template. `save_template` writes only into the folder for templates, under a name and not a path.
-- Agents can’t start recording, delete files from the computer or change options in Settings. `arm_tracks`, `set_track_inputs` and `overlapping_audio` and `overlapping_midi` in `transport` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
+- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `set_track_inputs` and `overlapping_audio` and `overlapping_midi` in `transport` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 

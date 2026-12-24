@@ -538,7 +538,7 @@ impl Status {
         let panel = if let Some((id, name)) = &self.asking {
             let id = *id;
             let title = format!("{name} wants to work in this project");
-            let note = "This local client can read and edit the song, import files, save templates and change your favorite plug-ins. Allow only a client you just started.";
+            let note = "This local client can read and edit the song, import files, save or replace templates and change your favorite plug-ins. Allow only a client you just started.";
             let decline = widgets::button("agent-decline", "Not Now").on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 access(cx, id, false);

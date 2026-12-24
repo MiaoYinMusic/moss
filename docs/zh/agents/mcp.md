@@ -6,7 +6,7 @@
 
 1. 打开 Settings → Agents，勾选 Let agents on this Mac work in Moss。默认关闭。
 2. 复制 Claude Code 或 Codex 的命令，在终端运行，再启动客户端。Claude Code 按用户安装，各个目录都能用。
-3. 每次打开工程后，客户端第一次连接时，工程窗口右上角会问 “… wants to work in this project”。只有这个客户端是你刚刚启动的，才点 Allow，否则点 Not Now。允许以后，它能改歌、导入文件、存模板，也能改你的插件收藏。
+3. 每次打开工程后，客户端第一次连接时，工程窗口右上角会问 “… wants to work in this project”。只有这个客户端是你刚刚启动的，才点 Allow，否则点 Not Now。允许以后，它能改歌、导入文件、存模板或替换已有的模板，也能改你的插件收藏。
 
 连接期间，控制条右边的 Share 变成 **AI**。点它打开 Settings → Agents，在那里点 **Disconnect** 就能断开。
 
@@ -126,7 +126,7 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 - 智能体和人走同一个编辑入口，遵守同样的插件归属规则。
 - 安装原生插件需要本人在窗口同意。智能体不能通过 MCP 打开麦克风、发邀请或把音频导出到任意目录。
 - 智能体只在打开的工程里工作，不能打开别的工程，也不能从模板开始新工程。`save_template` 只写进存放模板的文件夹，给的是名字，不是路径。
-- 智能体不能开始录音、删除电脑上的文件，或改 Settings 窗口里的选项。`arm_tracks`、`set_track_inputs` 和 `transport` 的 `overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`favorites` 只改插件的星标和分组。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。
+- 智能体不能开始录音、删除电脑上的文件，或改 Settings 窗口里的选项（Keyboard Transpose 除外）。`arm_tracks`、`set_track_inputs` 和 `transport` 的 `overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`favorites` 只改插件的星标和分组。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。
 
 只导入用户明确指定的文件，共享工程会把文件传给搭档。
 

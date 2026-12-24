@@ -37,7 +37,7 @@
 
 `read plugins` 也给出本人的[收藏和插件分组](../features/instruments-and-routing.md#收藏和插件分组)。`items` 里收藏的插件有 `"starred":true`，在分组里的有 `groups`，列出分组名。`built_in.starred` 是自带插件里收藏的那些。
 
-`groups` 按本人排的顺序列出分组，每个有名字 `name`、里面自带插件的名字 `built_in`，以及另外装了几个插件 `installed`。有几个现在用不了时才有 `unavailable`：没有安装、在 Settings 里停用了，或者还没扫描。没有内容的字段会省略。收藏文件读不出来时，`favorites_problem` 说明原因，这时没有星标和分组。
+`groups` 按本人排的顺序列出分组，每个有名字 `name`、里面自带插件的名字 `built_in`，以及另外装了几个插件 `installed`。有几个现在用不了时才有 `unavailable`：没有安装、在 Settings 里停用了，或者还没扫描。没有内容的字段会省略。收藏文件读不出来时，`favorites_problem` 说明原因，这时没有星标和分组，只问一个 `group` 会报错，原因相同。
 
 `{"kind":"plugins","starred":true}` 只列收藏，`{"kind":"plugins","group":"Vocals"}` 只列一个分组。两者都筛选 `items` 和 `built_in` 里的三个列表，也可以一起用。要改就用 [`favorites`](mcp.md#收藏和插件分组)。
 
