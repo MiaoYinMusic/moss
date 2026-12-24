@@ -383,7 +383,11 @@ impl SharedPlayback {
                 true => position(&command, heard, core.editor.project().tempo()).round() as Ticks,
                 false => start.tick,
             };
-            core.play_from(tick);
+            if start.is_correction {
+                core.correct_playback(tick);
+            } else {
+                core.play_from(tick);
+            }
             return;
         }
         let error = ahead(
@@ -411,7 +415,7 @@ impl SharedPlayback {
             }
         } else if since > Duration::from_millis(200) {
             if error > FAR {
-                core.play_from(
+                core.correct_playback(
                     position(&command, heard, core.editor.project().tempo()).round() as Ticks,
                 );
                 self.wrong_since = None;
@@ -693,6 +697,34 @@ mod tests {
             );
             assert!(!room.needs_anchor);
         }
+    }
+
+    #[test]
+    fn only_commands_begin_another_playback() {
+        let mut rig = crate::support::Rig::new("Keys");
+        let core = &mut rig.core;
+        let command = playing(None);
+        let mut room = SharedPlayback {
+            command: Some(command),
+            ..SharedPlayback::default()
+        };
+        let now = command.server_time_us;
+        room.obey(core, now);
+        room.tick_at(core, now, None);
+        assert_eq!(core.starts, 1);
+        let jumps = core.jumps;
+        let seam = next_seam(&command, core.editor.project(), now);
+        room.start = Some(seam);
+        room.tick_at(core, seam.at, None);
+        room.wrong_since = Some(Instant::now() - Duration::from_secs(1));
+        room.tick_at(core, seam.at + SECOND, None);
+        assert_eq!(core.jumps, jumps + 2);
+        assert_eq!(core.starts, 1);
+        core.seek(0);
+        assert_eq!(core.starts, 2);
+        core.stop_playing();
+        core.seek(0);
+        assert_eq!(core.starts, 2);
     }
 
     #[test]

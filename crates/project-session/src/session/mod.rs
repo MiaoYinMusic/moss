@@ -278,6 +278,8 @@ impl Session {
                     ..Mix::default()
                 },
                 jumps: 0,
+                starts: 0,
+                started_at: 0,
                 changed: Changed::default(),
             },
             automation: Automation::default(),

@@ -31,6 +31,17 @@ impl Transport {
 impl Core {
     /// Plays from `tick`, on this computer only.
     pub fn play_from(&mut self, tick: Ticks) {
+        self.begin_at(tick);
+        self.correct_playback(tick);
+    }
+
+    fn begin_at(&mut self, tick: Ticks) {
+        self.starts += 1;
+        self.started_at = tick.clamp(0, moss_project_model::MAX_TIME);
+    }
+
+    /// Keep playing with the room after drifting away.
+    pub fn correct_playback(&mut self, tick: Ticks) {
         self.jumps += 1;
         self.engine.seek(tick);
         self.engine.play();
@@ -47,6 +58,9 @@ impl Core {
 
     /// Moves the playhead, whether it plays or not.
     pub fn seek(&mut self, tick: Ticks) {
+        if self.transport.playing {
+            self.begin_at(tick);
+        }
         self.jumps += 1;
         self.engine.seek(tick);
     }
