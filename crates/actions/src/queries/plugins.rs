@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use moss_effects::Effect;
 use moss_project_model::{Device, MidiEffect};
-use moss_project_session::{Instrument, PluginFavorites, PluginGroup, Session, catalog_key};
+use moss_project_session::{
+    Instrument, PluginFavorites, PluginGroup, Session, SessionError, catalog_key,
+};
 use serde_json::{Value, json};
 
 use super::{Query, page};
@@ -18,10 +20,12 @@ fn key(device: &Device) -> String {
 
 pub(super) fn read(s: &Session, q: &Query) -> Result<Value, Problem> {
     let favorites = s.plugin_favorites().current();
+    let problem = s.plugin_favorites().problem();
     let group = match &q.group {
         Some(name) => {
             let group = favorites.group(name);
-            Some(group.map_err(|error| Problem::new(error.to_string()))?)
+            let why = |error: SessionError| problem.clone().unwrap_or_else(|| error.to_string());
+            Some(group.map_err(|error| Problem::new(why(error)))?)
         }
         None => None,
     };
@@ -64,6 +68,9 @@ pub(super) fn read(s: &Session, q: &Query) -> Result<Value, Problem> {
     let groups = rows(&favorites, &installed);
     if !groups.is_empty() {
         list["groups"] = json!(groups);
+    }
+    if let Some(problem) = problem {
+        list["favorites_problem"] = json!(problem);
     }
     Ok(list)
 }

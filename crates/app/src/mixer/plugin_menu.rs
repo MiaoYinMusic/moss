@@ -241,11 +241,15 @@ impl PluginMenu {
         {
             return cx.notify();
         }
-        if let Some(Row::Group(name)) = &self.folder
-            && new.favorites.group(name).is_err()
-        {
-            self.folder = None;
-            return self.refresh(cx);
+        if let Some(Row::Group(name)) = &mut self.folder {
+            match new.favorites.group(name) {
+                // Somebody may have changed only upper and lower case.
+                Ok(group) => *name = group.name().to_owned(),
+                Err(_) => {
+                    self.folder = None;
+                    return self.refresh(cx);
+                }
+            }
         }
         let before = std::mem::take(&mut self.rows);
         self.rows = self.items(&self.query(cx));
@@ -275,10 +279,16 @@ impl PluginMenu {
     /// of the menu.
     fn find(&self, row: &Row, old: &PluginCatalog, in_place: bool) -> Option<usize> {
         let key = row.choice(old).map(|choice| &choice.key);
+        let group = match row {
+            Row::Group(name) => self.catalog.favorites.group(name).ok(),
+            _ => None,
+        };
+        let group = group.map(PluginGroup::name);
         self.rows.iter().position(|other| {
-            let is_same = match key {
-                Some(_) => other.choice(&self.catalog).map(|choice| &choice.key) == key,
-                None => other == row,
+            let is_same = match (key, other) {
+                (Some(_), _) => other.choice(&self.catalog).map(|choice| &choice.key) == key,
+                (None, Row::Group(name)) => Some(name.as_str()) == group,
+                (None, _) => other == row,
             };
             is_same && (!in_place || discriminant(other) == discriminant(row))
         })
@@ -608,6 +618,7 @@ impl PluginMenu {
             favorites::star(&name, is_on, selected, line.clone(), toggle)
         });
         let subject = self.subject(index);
+        let drawn = (row.clone(), self.catalog.clone());
         let row = div()
             .id((SharedString::from(id), index))
             .group(line)
@@ -633,7 +644,11 @@ impl PluginMenu {
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if !event.modifiers().control {
+                // Other rows can be there since this one was drawn.
+                let (row, catalog) = &drawn;
+                if !event.modifiers().control
+                    && let Some(index) = this.find(row, catalog, false)
+                {
                     this.choose(index, window, cx);
                 }
             }));
@@ -715,16 +730,32 @@ fn a_press_before_the_next_frame_is_for_the_row_that_was_there(cx: &mut gpui::Te
     let (menu, cx) =
         cx.add_window_view(|window, cx| PluginMenu::new(target, Rc::default(), window, cx));
     cx.simulate_resize(gpui::size(px(400.), px(600.)));
-    for (row, button, left) in [
-        ("star-Reverb", MouseButton::Left, 5),
-        ("menu-Gate", MouseButton::Right, 1),
-    ] {
+    let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = chosen.clone();
+    cx.update(|_, cx| {
+        let listen = move |_, Dismiss(event): &Dismiss, _: &mut App| {
+            if let Some(StripEvent::AddPlugin { choice, .. }) = event {
+                events.borrow_mut().push(choice.name.clone());
+            }
+        };
+        cx.subscribe(&menu, listen).detach();
+    });
+    let next = |left: usize, group: Option<&str>| {
+        let mut next = PluginCatalog::default();
+        next.choices.retain(|choice| choice.built_in.is_some());
+        next.choices.drain(..next.choices.len() - left);
+        if let Some(group) = group {
+            let mut favorites = moss_project_session::PluginFavorites::default();
+            favorites.add_group(group).unwrap();
+            favorites.set_in_group(group, "moss:3", true).unwrap();
+            next.favorites = Rc::new(favorites);
+        }
+        Rc::new(next)
+    };
+    let press = |cx: &mut gpui::VisualTestContext, row, button, next| {
         let position = cx.debug_bounds(row).unwrap().center();
         cx.update(|window, cx| {
-            let mut next = PluginCatalog::default();
-            next.choices.retain(|choice| choice.built_in.is_some());
-            next.choices.drain(..next.choices.len() - left);
-            menu.update(cx, |menu, cx| menu.set_catalog(Rc::new(next), cx));
+            menu.update(cx, |menu, cx| menu.set_catalog(next, cx));
             let down = MouseDownEvent {
                 button,
                 position,
@@ -740,10 +771,28 @@ fn a_press_before_the_next_frame_is_for_the_row_that_was_there(cx: &mut gpui::Te
             window.dispatch_event(down.to_platform_input(), cx);
             window.dispatch_event(up.to_platform_input(), cx);
         });
-    }
+    };
+    press(cx, "menu-Reverb", MouseButton::Left, next(6, None));
+    assert_eq!(*chosen.borrow(), ["Reverb"]);
+    press(cx, "star-Reverb", MouseButton::Left, next(5, None));
     let starred = profile.plugin_favorites().current();
     assert_eq!(starred.starred().collect::<Vec<_>>(), ["moss:3"]);
+    // This one is gone.
+    let vocals = next(4, Some("Vocals"));
+    press(cx, "menu-Compressor", MouseButton::Left, vocals);
+    assert_eq!(chosen.borrow().len(), 1);
+    // Somebody changes only upper and lower case, also while the group is open.
+    let vocals = next(4, Some("VOCALS"));
+    press(cx, "menu-Vocals", MouseButton::Left, vocals);
+    menu.update(cx, |menu, cx| {
+        assert!(menu.folder == Some(Row::Group("VOCALS".into())));
+        menu.set_catalog(next(4, Some("vocals")), cx);
+        menu.back(cx);
+        assert!(menu.rows[menu.selected] == Row::Group("vocals".into()));
+    });
+    press(cx, "menu-Gate", MouseButton::Right, next(1, None));
     assert!(cx.debug_bounds("favorite").is_some());
+    assert_eq!(chosen.borrow().len(), 1);
 }
 
 impl Render for PluginMenu {

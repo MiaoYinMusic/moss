@@ -266,9 +266,14 @@ impl FavoritesMenu {
         cx: &App,
     ) -> Vec<MenuLine<Self>> {
         let favorites = current(cx);
+        // Somebody may have changed only upper and lower case since the menu opened.
+        let now = |name: &str| favorites.group(name).ok().map(PluginGroup::name);
+        let group = group.and_then(now);
+        let shown: Option<Vec<_>> =
+            shown.map(|shown| shown.iter().filter_map(|name| now(name)).collect());
         let groups = favorites.groups().iter().map(PluginGroup::name).enumerate();
         let groups: Vec<_> = groups
-            .filter(|(_, name)| shown.is_none_or(|shown| shown.iter().any(|one| one == name)))
+            .filter(|(_, name)| shown.as_ref().is_none_or(|shown| shown.contains(name)))
             .collect();
         let place = groups.iter().position(|(_, name)| Some(*name) == group);
         let name = group.unwrap_or_default().to_owned();
