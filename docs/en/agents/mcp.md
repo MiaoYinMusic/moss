@@ -80,6 +80,23 @@ Voice chat is available when `status` is `ready`. Other values are `not_shared`,
 
 An agent can mute the local microphone. No action can turn it on. Volume changes apply only on this Mac, stay outside the project and can’t be undone.
 
+### Favorites and plug-in groups
+
+`favorites` changes the person’s [stars and groups of plug-ins](../features/instruments-and-routing.md#favorites-and-plug-in-groups). [`read plugins`](reading.md#favorites-and-groups-of-plug-ins) shows them.
+
+| `action` | Arguments |
+| --- | --- |
+| `star`, `unstar` | `plugins`, a list of names |
+| `add_group` | `group` for the name. Optional `plugins` go into the new group |
+| `add_to_group`, `remove_from_group` | `group` and `plugins` |
+| `rename_group` | `group` and the new `name` |
+| `move_group` | `group` and its new `position`, counted from 1 |
+| `delete_group` | `group`. Its plug-ins and their stars stay |
+
+Name plug-ins as for `add_effect`, for example `EQ` or `Echo (CLAP)`. Each format has a star of its own. If one name is unknown, nothing changes. Group names ignore upper and lower case.
+
+Every reply gives `changed`, the number of favorites in `starred` and the list `groups` as in `read plugins`. Favorites and groups belong to this Mac, stay outside the project and have no undo step. Change only what the person asked for.
+
 ### Native plug-ins
 
 Use `plugin` for [native plug-ins](native-plug-ins.md) that agents write. Send `{"action":"guide"}` for instructions, optionally with a `topic` of `start`, `clap`, `vst3`, `au` or `share`. This works even when Moss is closed.
@@ -109,7 +126,7 @@ Jobs continue after an ordinary connection loss. An authorized agent with the sa
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
 - Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone, send invitations or export audio to arbitrary directories.
 - Agents work only in the open project. They cannot open another, or begin one from a template. `save_template` writes only into the folder for templates, under a name and not a path.
-- Agents can’t start recording, delete files from the computer or change options in Settings. `arm_tracks`, `set_track_inputs` and `overlapping_audio` and `overlapping_midi` in `transport` prepare for recording. A person must start recording. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
+- Agents can’t start recording, delete files from the computer or change options in Settings. `arm_tracks`, `set_track_inputs` and `overlapping_audio` and `overlapping_midi` in `transport` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 

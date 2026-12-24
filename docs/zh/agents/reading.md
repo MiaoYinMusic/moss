@@ -18,7 +18,7 @@
 | kind | 还要给什么 |
 | --- | --- |
 | `pointing` | 无需参数。返回当前选择、播放头位置和循环范围。按住琴键时，`held_keys` 按从低到高的顺序列出响的音。[Keyboard Transpose](../features/instruments-and-routing.md#换一个调弹) 不是 0 时，`keyboard_transpose` 给出半音数。 |
-| `project`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 是 AU、VST3 或 CLAP。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects` |
+| `project`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 是 AU、VST3 或 CLAP。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects`。`starred` 和 `group` 见[收藏和插件分组](#收藏和插件分组) |
 | `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。没人定过调时是空的，从某处起又没有调时写 `not set`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
 | `templates` | 不用参数。`items` 是各个[模板](editing.md#模板)的名字。模板属于用户，不属于工程 |
 | `markers`、`sections` | 无。选过颜色的给出 `colour`。段落里有和弦时给出 `chords`，每小节一格，用 `\|` 隔开。写这一小节开始的和弦，第一格也写从前面延续过来的和弦。只有延续的和弦写 `%`，整小节没有和弦写 `N.C.`。超过 64 小节，后面用 `…` 代替 |
@@ -32,6 +32,14 @@
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"`。`details` 也能用和 `region` 一样的 `regions`，每页最多 100 个片段，按 `more` 和 `skip` 续读，省略的字段同样列在 `defaults` |
 
 [轨道文件夹](editing.md#同时改几条通道条)的主轨和子轨可用 `read project` 查看。每条轨道有 `stack`，主轨有 `stack_kind` 和 `subtracks`，Folder 里的轨道另给 `effective_volume_db`。
+
+## 收藏和插件分组
+
+`read plugins` 也给出本人的[收藏和插件分组](../features/instruments-and-routing.md#收藏和插件分组)。`items` 里收藏的插件有 `"starred":true`，在分组里的有 `groups`，列出分组名。`built_in.starred` 是自带插件里收藏的那些。
+
+`groups` 按本人排的顺序列出分组，每个有名字 `name`、里面自带插件的名字 `built_in`，以及另外装了几个插件 `installed`。有几个现在用不了时才有 `unavailable`：没有安装、在 Settings 里停用了，或者还没扫描。没有内容的字段会省略。
+
+`{"kind":"plugins","starred":true}` 只列收藏，`{"kind":"plugins","group":"Vocals"}` 只列一个分组。两者都筛选 `items` 和 `built_in` 里的三个列表，也可以一起用。要改就用 [`favorites`](mcp.md#收藏和插件分组)。
 
 ## 历史
 
@@ -81,6 +89,8 @@
 
 ## 自动化和旋钮
 
+用户恢复中断的录音后，用 `read` 传入 `{"kind":"automation","track":"t1"}` 检查恢复的插件旋钮动作。轨道编号取自 `look`。这些点和这条轨道的音符同属一个 Record 步骤。
+
 `look`、`read project` 和 `read strip` 里，跟着曲线走的控件记在通道条的 `automated` 里，如 `["volume","pan",{"send":"b1"}]`。
 
 没有这样的控件时省略 `automated`。自动化默认开着，关掉时只写 `"automation":false`。
@@ -109,7 +119,7 @@
 
   种类有 `recording`、`sample`（只算实际触发的采样区）和 `plug-in sound`（别人的插件渲染好的声音，有旧版本顶着时不列）。`downloading` 表示还在传，`loading` 表示正从本机读取，`missing` 表示眼下没人能传，`damaged` 表示文件损坏。
 - `not_heard`：有片段却听不到的轨道和原因：静音、全程静音自动化、推子到底、`No Output` 又没有打开的发送、后面的总线静音、没有乐器、乐器旁通、Sampler 没有采样、录音还在下载或缺失、插件缺失或出错。只影响一部分片段时另列片段。独奏写在 `remarks` 里，只影响本机。
-- `effects_not_heard`：本机听不到的效果器和原因。`read strip` 在这个插件的 `not_heard` 里写同一句。
+- `effects_not_heard`：本机听不到的效果器和原因。`read strip` 在这个插件的 `not_heard` 里写同一句。如果打开的文件太多导致插件无法启动，请移除不用的插件，正在导出混音时也可以等它结束，再在槽位中选择 Restart。旁通插件不会关闭它的进程。
 - `unmapped_notes`：自带 Drums 没有对应鼓垫或 Sampler 没有匹配音高和力度的采样区。按轨列出第一次的位置、次数和音名，算上循环和 MIDI 效果。已列在 `not_heard` 里的片段不算。
 - `cut_notes`：超出片段末尾而被截断的音。`note` 是 `read region` 里的序号，片段左边界之前开始的音没有序号。
 - `struck_again`：同一条轨道上，前一个音还没停就又弹了同一个音高。后一个音会截断前一个。同一片段里的用 `remove_overlaps` 修，同时起音的选出来用 `join_notes` 合并。

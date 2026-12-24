@@ -118,9 +118,12 @@ pub struct Parts {
 
 impl Parts {
     /// The real ones, with the profile in `folder`. The string says what was
-    /// repaired there.
+    /// repaired or could not be read there.
     pub fn open(args: &Args, folder: &Path) -> Result<(Self, Option<String>), String> {
         let (profile, repaired) = Profile::open(folder).map_err(|error| error.to_string())?;
+        let problems = [repaired, profile.plugin_favorites().problem()];
+        let problems: Vec<_> = problems.into_iter().flatten().collect();
+        let notice = (!problems.is_empty()).then(|| problems.join(" "));
         let extra_root_pem = args
             .server_root
             .as_ref()
@@ -145,7 +148,7 @@ impl Parts {
             keyboards,
             system,
         };
-        Ok((parts, repaired))
+        Ok((parts, notice))
     }
 }
 
@@ -173,6 +176,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         }
     })
     .detach();
+    crate::favorites::install(profile.clone(), cx);
     plugins_tab::install(&args, &store.profile, cx);
     let library = Rc::new(Library::new(system, cx));
     cx.set_global(Application {

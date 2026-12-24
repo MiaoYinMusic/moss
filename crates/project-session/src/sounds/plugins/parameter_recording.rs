@@ -13,6 +13,8 @@ use crate::automation::{Pass, RAMP, TOLERANCE};
 use crate::state::Core;
 use crate::{AutomationMode, SessionError};
 
+mod recovery;
+
 #[derive(Default)]
 pub(in crate::sounds) struct PluginAutomation {
     rides: BTreeMap<u32, Ride>,
@@ -23,6 +25,8 @@ pub(in crate::sounds) struct PluginAutomation {
 pub(crate) struct RecordedAutomation {
     pub track: TrackId,
     finished: Vec<Ride>,
+    saved: usize,
+    next: usize,
 }
 
 impl RecordedAutomation {
@@ -30,6 +34,8 @@ impl RecordedAutomation {
         Self {
             track,
             finished: Vec::new(),
+            saved: 0,
+            next: 0,
         }
     }
 
@@ -97,6 +103,7 @@ struct Ride {
     pass: u32,
     passes: Vec<Pass>,
     stopped: Option<Ticks>,
+    logged: Option<recovery::Logged>,
 }
 
 fn mode(core: &Core, track: TrackId) -> AutomationMode {
@@ -198,18 +205,15 @@ impl PluginAutomation {
                 .is_none_or(|r| r.deadline.is_some() || r.latched_until.is_some());
         let ride = self.rides.entry(id).or_insert_with(|| Ride {
             cycle: core.transport.active_cycle(),
-            began: core.editor.begin_automation(),
-            track: track.id,
-            of: Automated::Parameter(slot, id),
-            mode: mode(core, track.id),
             jumps: core.jumps,
-            fixed,
-            value: None,
-            deadline: None,
-            latched_until: None,
             pass: at.pass,
-            passes: Vec::new(),
-            stopped: None,
+            ..Ride::new(
+                &core.editor,
+                track.id,
+                Automated::Parameter(slot, id),
+                mode(core, track.id),
+                fixed,
+            )
         });
         ride.latched_until = None;
         ride.deadline = implicit.then(|| time.saturating_add(host_time_from_nanos(500_000_000)));
@@ -353,6 +357,31 @@ impl PluginAutomation {
 }
 
 impl Ride {
+    fn new(
+        editor: &Editor,
+        track: TrackId,
+        of: Automated,
+        mode: AutomationMode,
+        fixed: Option<f64>,
+    ) -> Self {
+        Self {
+            cycle: None,
+            began: editor.begin_automation(),
+            track,
+            of,
+            mode,
+            jumps: 0,
+            fixed,
+            value: None,
+            deadline: None,
+            latched_until: None,
+            pass: 0,
+            passes: Vec::new(),
+            stopped: None,
+            logged: None,
+        }
+    }
+
     fn note(&mut self, core: &Core, at: Heard, value: f64) {
         if !at.playing
             || self.mode == AutomationMode::Read
@@ -386,6 +415,13 @@ impl Ride {
                 let mut index = 0;
                 self.passes.retain(|p| {
                     let keep = index == newest || p.start < start || p.last() >= end;
+                    if !keep
+                        && let Some(log) = &mut self.logged
+                        && index <= log.pass
+                    {
+                        log.pass = index;
+                        log.point = 0;
+                    }
                     index += 1;
                     keep
                 });

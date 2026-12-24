@@ -9,16 +9,17 @@ use moss_plugin_host::{PluginInfo, PluginLibrary};
 use moss_project_model::Device;
 use moss_project_session::{SessionError, SystemPlugins};
 
+use crate::favorites;
 use crate::mixer::plugin_menu::{PluginCatalog, PluginChoice};
 use crate::settings::plugins_tab;
 
 pub struct Library {
     pub catalog: Entity<Rc<PluginCatalog>>,
-    _scan: Option<Subscription>,
+    _subscriptions: [Option<Subscription>; 2],
 }
 
 impl Library {
-    /// After plugins_tab::install, before opening the first project.
+    /// After favorites::install and plugins_tab::install, before opening the first project.
     pub fn new(system: Rc<SystemPlugins>, cx: &mut App) -> Self {
         if cx.has_global::<crate::agents::plugins::Home>() {
             let home = cx.global_mut::<crate::agents::plugins::Home>();
@@ -26,28 +27,45 @@ impl Library {
             system.check_before_load(home.guard());
         }
         let source = plugins_tab::library(cx);
-        let catalog = cx.new(|cx| {
-            source
-                .as_ref()
-                .map_or_else(Rc::default, |lib| catalog_of(lib.read(cx), &system))
+        let catalog = match &source {
+            Some(library) => catalog_of(library, &system, cx),
+            None => PluginCatalog {
+                favorites: favorites::current(cx),
+                ..PluginCatalog::default()
+            },
+        };
+        let catalog = cx.new(|_| Rc::new(catalog));
+        let target = catalog.clone();
+        let scan = source.map(|library| {
+            cx.observe(&library, move |library, cx| {
+                let next = catalog_of(&library, &system, cx);
+                show(&target, next, cx);
+            })
         });
         let target = catalog.clone();
-        let scan = source.map(|lib| {
-            cx.observe(&lib, move |lib, cx| {
-                let next = catalog_of(lib.read(cx), &system);
-                target.update(cx, |current, cx| {
-                    if *current != next {
-                        *current = next;
-                        cx.notify();
-                    }
-                });
+        let stars = favorites::shared(cx).map(|shared| {
+            cx.observe(&shared, move |shared, cx| {
+                let next = PluginCatalog {
+                    favorites: shared.read(cx).clone(),
+                    ..PluginCatalog::clone(target.read(cx))
+                };
+                show(&target, next, cx);
             })
         });
         Self {
             catalog,
-            _scan: scan,
+            _subscriptions: [scan, stars],
         }
     }
+}
+
+fn show(catalog: &Entity<Rc<PluginCatalog>>, next: PluginCatalog, cx: &mut App) {
+    catalog.update(cx, |current, cx| {
+        if **current != next {
+            *current = Rc::new(next);
+            cx.notify();
+        }
+    });
 }
 
 fn key(info: &PluginInfo) -> String {
@@ -98,19 +116,21 @@ fn choices(plugins: &[PluginInfo]) -> Vec<PluginChoice> {
         .collect()
 }
 
-fn catalog_of(source: &PluginLibrary, system: &SystemPlugins) -> Rc<PluginCatalog> {
+fn catalog_of(source: &Entity<PluginLibrary>, system: &SystemPlugins, cx: &App) -> PluginCatalog {
+    let source = source.read(cx);
     let plugins = source.plugins();
     let progress = source.progress();
     let mut catalog = PluginCatalog {
         recent: source.recent().iter().map(key).collect(),
         scanning: (!progress.paused && progress.done < progress.total)
             .then_some((progress.done, progress.total)),
+        favorites: favorites::current(cx),
         ..PluginCatalog::default()
     };
     catalog.choices.extend(choices(&plugins));
     system.refresh(plugins);
     system.set_builds(&source.profile);
-    Rc::new(catalog)
+    catalog
 }
 
 /// A menu can stay open while someone switches off a bundle. Resolve the

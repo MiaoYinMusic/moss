@@ -5,9 +5,12 @@ use super::Client;
 use crate::project_window::people_panel::QUIETEST_DB;
 use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
 use moss_project_model::{OverlappingAudio, OverlappingMidi};
-use moss_project_session::{Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, Session};
+use moss_project_session::{
+    Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, PluginFavorites, Session, catalog_key,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::num::NonZeroUsize;
 
 /// Every schema is several hundred words long.
 const NAMES: usize = 30;
@@ -91,6 +94,7 @@ impl Client {
             "undo" => self.desk.undo(s, Undo::parse(args.clone())?),
             "transport" => transport(s, args),
             "call" => call(s, args),
+            "favorites" => favorites(s, args),
             "job" => {
                 let id = args["job"]
                     .as_u64()
@@ -176,6 +180,93 @@ fn local_state(s: &Session) -> Value {
         "overlapping_midi": s.preferences().overlapping_midi.name(),
         "keyboard_transpose": s.preferences().keyboard_transpose,
     })
+}
+
+/// The stars and groups of plug-ins, which belong to this Mac.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Favorites {
+    Star {
+        plugins: Vec<String>,
+    },
+    Unstar {
+        plugins: Vec<String>,
+    },
+    AddGroup {
+        group: String,
+        #[serde(default)]
+        plugins: Vec<String>,
+    },
+    RenameGroup {
+        group: String,
+        name: String,
+    },
+    MoveGroup {
+        group: String,
+        position: NonZeroUsize,
+    },
+    DeleteGroup {
+        group: String,
+    },
+    AddToGroup {
+        group: String,
+        plugins: Vec<String>,
+    },
+    RemoveFromGroup {
+        group: String,
+        plugins: Vec<String>,
+    },
+}
+
+fn favorites(s: &Session, args: &Value) -> Result<Value, Problem> {
+    let command = serde_json::from_value(args.clone()).map_err(|e| {
+        Problem::new(format!(
+            r#"{e}. Use plugins for star and unstar, group and plugins for add_to_group and remove_from_group, group for add_group and delete_group, group and name for rename_group, and group and position for move_group, for example {{"action":"add_to_group","group":"Vocals","plugins":["EQ"]}}."#
+        ))
+    })?;
+    use Favorites::*;
+    let names = match &command {
+        Star { plugins } | Unstar { plugins } => plugins.as_slice(),
+        AddGroup { plugins, .. } | AddToGroup { plugins, .. } | RemoveFromGroup { plugins, .. } => {
+            plugins
+        }
+        RenameGroup { .. } | MoveGroup { .. } | DeleteGroup { .. } => &[],
+    };
+    let mut keys = Vec::new();
+    for name in names {
+        keys.extend(catalog_key(&moss_actions::plugin_named(s, name)?));
+    }
+    let file = s.plugin_favorites();
+    let before = file.current();
+    let star = |favorites: &mut PluginFavorites, on| {
+        keys.iter().for_each(|key| favorites.set_starred(key, on));
+        Ok(())
+    };
+    let put = |favorites: &mut PluginFavorites, group: &str, is_in| {
+        keys.iter()
+            .try_for_each(|key| favorites.set_in_group(group, key, is_in))
+    };
+    file.change(|favorites| match &command {
+        Star { .. } => star(favorites, true),
+        Unstar { .. } => star(favorites, false),
+        AddGroup { group, .. } => {
+            favorites.add_group(group)?;
+            put(favorites, group, true)
+        }
+        RenameGroup { group, name } => favorites.rename_group(group, name),
+        MoveGroup { group, position } => favorites.move_group(group, position.get() - 1),
+        DeleteGroup { group } => favorites.delete_group(group),
+        AddToGroup { group, .. } => put(favorites, group, true),
+        RemoveFromGroup { group, .. } => put(favorites, group, false),
+    })
+    .map_err(|e| Problem::new(e.to_string()))?;
+    let now = file.current();
+    Ok(json!({
+        "changed": now != before,
+        "starred": now.starred().len(),
+        "groups": moss_actions::plugin_groups(s),
+        "names_are_data": true,
+    }))
 }
 
 /// There is no way to switch the microphone on. Only the person at this Mac does that.
@@ -499,6 +590,77 @@ mod tests {
             rig.preferences().overlapping_midi,
             OverlappingMidi::TakeFolder
         );
+    }
+
+    #[test]
+    fn an_agent_stars_and_groups_plug_ins_of_this_mac() {
+        use crate::presenters::support::{effect, instrument};
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Organ");
+        rig.insert_plugin(track, effect(), None).unwrap();
+        let before = (rig.editor().document().clone(), rig.history().len());
+        let ask = |args: Value| {
+            super::super::mcp::check_arguments("favorites", &args)?;
+            favorites(&rig, &args)
+        };
+        let done = ask(json!({"action":"star","plugins":["eq","Fake Gain (VST3)"]})).unwrap();
+        assert_eq!(done["changed"], true);
+        assert_eq!((&done["starred"], &done["groups"]), (&json!(2), &json!([])));
+        let again = ask(json!({"action":"star","plugins":["EQ"]})).unwrap();
+        assert_eq!(again["changed"], false);
+        let done = ask(json!({"action":"unstar","plugins":["EQ"]})).unwrap();
+        assert_eq!(done["starred"], 1);
+        let gain = catalog_key(&effect().into()).unwrap();
+        assert!(rig.plugin_favorites().current().is_starred(&gain));
+
+        let new = json!({"action":"add_group","group":"Vocals","plugins":["EQ","Fake Gain"]});
+        ask(new.clone()).unwrap();
+        ask(json!({"action":"add_group","group":"Drums"})).unwrap();
+        ask(json!({"action":"move_group","group":"drums","position":1})).unwrap();
+        ask(json!({"action":"rename_group","group":"Vocals","name":"Voice"})).unwrap();
+        ask(json!({"action":"add_to_group","group":"Drums","plugins":["Gate"]})).unwrap();
+        let out = json!({"action":"remove_from_group","group":"Voice","plugins":["EQ"]});
+        assert_eq!(
+            ask(out).unwrap()["groups"],
+            json!([
+                {"name":"Drums","built_in":["Gate"],"installed":0},
+                {"name":"Voice","built_in":[],"installed":1}
+            ])
+        );
+        let now = rig.plugin_favorites().current();
+        for (args, why) in [
+            (json!({"action":"star","plugins":["Echo"]}), "Unknown"),
+            // All of them or none.
+            (json!({"action":"star","plugins":["EQ","Echo"]}), "Unknown"),
+            (json!({"action":"star"}), "Use plugins for star"),
+            (json!({"action":"star","plugins":[]}), "plugins"),
+            (
+                json!({"action":"star","plugins":["EQ"],"group":"Voice"}),
+                "group",
+            ),
+            (
+                json!({"action":"move_group","group":"Voice","position":0}),
+                "position",
+            ),
+            (json!({"action":"add_group","group":"voice"}), "already"),
+            (json!({"action":"add_group","group":" "}), "Enter a name"),
+            (
+                json!({"action":"delete_group","group":"Vocals"}),
+                "no plug-in group",
+            ),
+        ] {
+            let error = ask(args).unwrap_err().text;
+            assert!(error.contains(why), "{error}");
+        }
+        let organ = catalog_key(&instrument().into()).unwrap();
+        assert!(!now.is_starred(&organ));
+        assert_eq!(rig.plugin_favorites().current(), now);
+        let done = ask(json!({"action":"delete_group","group":"Voice"})).unwrap();
+        assert_eq!(done["groups"].as_array().unwrap().len(), 1);
+        assert!(rig.plugin_favorites().current().is_starred(&gain));
+        // Not in the song, and so not in its history.
+        let after = (rig.editor().document().clone(), rig.history().len());
+        assert!(before == after);
     }
 
     #[test]

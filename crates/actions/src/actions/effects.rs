@@ -84,11 +84,14 @@ impl Catalog {
         }
     }
     fn device(&self, name: &str) -> Result<Device, Problem> {
+        Self::named(&self.plugins, name)
+    }
+    /// One that comes with Moss, or one of the `installed` ones.
+    pub(crate) fn named(installed: &[Device], name: &str) -> Result<Device, Problem> {
         if let Some(device) = built_in(name) {
             return Ok(device);
         }
-        let found: Vec<_> = self
-            .plugins
+        let found: Vec<_> = installed
             .iter()
             .filter(|device| {
                 let Some(p) = device.plugin() else {

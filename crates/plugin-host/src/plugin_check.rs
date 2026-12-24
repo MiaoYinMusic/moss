@@ -4,7 +4,7 @@ use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{self, Read};
-use std::os::{fd::OwnedFd, unix::net::UnixStream};
+use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -159,7 +159,7 @@ fn lines(bytes: &[u8]) -> Vec<String> {
 
 // A helper may inherit stderr. Stop reading when the last test owner leaves.
 pub(crate) fn capture(log: &Arc<Mutex<Vec<u8>>>) -> io::Result<std::process::Stdio> {
-    let (mut read, write) = UnixStream::pair()?;
+    let (mut read, write) = crate::process::socket_pair()?;
     read.set_read_timeout(Some(Duration::from_millis(50)))?;
     let log = Arc::downgrade(log);
     std::thread::Builder::new().spawn(move || {

@@ -237,7 +237,7 @@
 | 混音器 | ⇧G / Groups Active | 暂停或恢复自己的编组。暂停时通道条显示 Groups Off |
 | 混音器 | 点发送槽 / 拖旁边的旋钮 | 选总线，或新建一条。选从哪里取（声像之后、推子之后、推子之前） / 调发送量。⌥ 点名称是旁通，⌥ 点旋钮回到 0 dB |
 | 混音器 | 点输出槽 | 送到 Stereo Out、一条总线或新的总线 |
-| 通道条 | Instrument 槽 | 顶部是 Synth、Drums、Sampler。点面板标题栏的 Presets 或当前预设名换音色 |
+| 通道条 | Instrument 槽 | Moss 下面是 Synth、Drums、Sampler。点面板标题栏的 Presets 或当前预设名换音色 |
 | Sampler | 拖文件或音频片段 | 放在面板、空乐器轨道头或轨道头下方空白处。拖片段会带上轨道效果 |
 | Sampler | 拖动波形把手、上下拖分区数值 | 修剪、循环、交叉渐变，改音高、力度范围和互斥组 |
 | 音频片段 | 右键 → Convert to New Sampler Track | 选 Hits 或 Flex Markers，原片段静音，新轨道的 MIDI 片段按原位置触发切片 |
@@ -245,6 +245,8 @@
 | 混音器 | Side Chain | 在 Compressor 或 Gate 标题栏、支持侧链的 VST3 或 CLAP 效果槽菜单选择轨道、总线或 None |
 | 混音器 | 输出槽 → No Output | 关掉直达输出，保留发送和侧链 |
 | 混音器 | Audio FX 槽 | 最上面是自带的 EQ、Compressor、Gate、Reverb、Delay、Limiter、Gain，下面是 Audio Units、VST3 和 CLAP。总线和 Stereo Out 上也能加 |
+| 插件槽菜单 | 点星标 / ⌘D | 把这个插件或高亮的插件加进菜单顶部的[收藏](../features/instruments-and-routing.md#收藏和插件分组)，或者取消 |
+| 插件槽菜单 | 右键点插件 / 自己的分组 | 选它属于哪些分组，或新建一个 / 给分组改名、移动或删除 |
 | 自带效果器 | 拖旋钮或 EQ 的点 / 按住 ⇧ 拖 / ⌥ 点 / 双击 | 调节 / 细调 / 恢复默认 / 输入数值，双击 EQ 的点是关掉这一段 |
 | 自带效果器 | 右键点旋钮 | 显示它的自动化，或者删掉 |
 

@@ -137,8 +137,12 @@ impl PluginProcess {
         outputs: u16,
         stderr: Option<std::process::Stdio>,
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
-        let link = Link::start(info.id.format, outputs, stderr)
-            .map_err(|error| PluginError::NotStarted(error.to_string()))?;
+        let link = Link::start(info.id.format, outputs, stderr).map_err(|error| {
+            match crate::file_limit_message(&error) {
+                Some(why) => PluginError::NotAllowed(why.into()),
+                None => PluginError::NotStarted(error.to_string()),
+            }
+        })?;
         let link = Arc::new(link);
         link.process
             .shared
@@ -583,14 +587,15 @@ impl Link {
                 "main() must call run_child_if_requested() first",
             ));
         }
-        let (socket, theirs) = UnixStream::pair()?;
+        let (socket, theirs) = super::socket_pair()?;
         socket.set_read_timeout(Some(LOOK_INTERVAL))?;
         let mut writer = socket.try_clone()?;
         let reader = socket.try_clone()?;
         let (shared, memory) = SharedMemory::with_outputs(outputs)?;
         // Taking the place of stdin and stdout is the one way to pass on
         // descriptors that the standard library offers.
-        let child = executable::command()?
+        let mut command = executable::command()?;
+        command
             // A child can register process-local Audio Units before entering main's event loop.
             .env(
                 VARIABLE,
@@ -601,8 +606,8 @@ impl Link {
             )
             .stdin(OwnedFd::from(theirs))
             .stdout(memory)
-            .stderr(stderr.unwrap_or_else(std::process::Stdio::inherit))
-            .spawn()?;
+            .stderr(stderr.unwrap_or_else(std::process::Stdio::inherit));
+        let child = super::spawn(command)?;
         let process = Arc::new(Process::new(shared, child));
 
         let (requests, outgoing) = mpsc::channel::<Option<Request>>();

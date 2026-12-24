@@ -12,6 +12,7 @@ mod commands;
 #[cfg(feature = "drive")]
 mod drive;
 pub mod effect_panel;
+mod favorites;
 mod file_dialogs;
 mod issue_report;
 #[cfg_attr(target_os = "linux", path = "macos_linux.rs")]
@@ -65,6 +66,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    moss_plugin_host::raise_file_limit();
     let args = std::env::args_os().skip(1);
     #[cfg(feature = "drive")]
     let (args, drive) = match drive::options(args) {

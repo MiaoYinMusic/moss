@@ -613,6 +613,14 @@ mod tests {
         (app, SharedMemory::open(&descriptor).unwrap())
     }
 
+    #[test]
+    fn another_child_cannot_inherit_the_memory_descriptor() {
+        let (_mapping, descriptor) = SharedMemory::create().unwrap();
+        // SAFETY: the descriptor stays open through the query.
+        let flags = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFD) };
+        assert_eq!(flags, libc::FD_CLOEXEC);
+    }
+
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(30)
     }

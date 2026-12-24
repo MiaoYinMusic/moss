@@ -142,6 +142,7 @@ fn scan(
 /// reports the result and exits.
 pub fn run_child_if_requested() {
     if let Some(bundle) = env::var_os(SCAN_VARIABLE) {
+        crate::file_limit::restore();
         background_priority();
         scan_process::exit_with_parent();
         report_classes(&bundle);
