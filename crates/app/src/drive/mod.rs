@@ -17,8 +17,8 @@ use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Global, HeadlessAppContext, InputEvent, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, QuitMode, ScrollDelta,
-    ScrollEvent, Task, TouchPhase, Window, point, px,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, OwnedMenu, OwnedMenuItem, Pixels, Point,
+    QuitMode, ScrollDelta, ScrollEvent, Task, TouchPhase, Window, point, px,
 };
 
 use moss_audio_engine::{host_time, host_time_from_nanos, now_nanos};
@@ -31,6 +31,8 @@ use crate::{Args, widgets};
 const FRAME: Duration = Duration::from_millis(16);
 /// How long a command waits for a window, for example while a project opens.
 const WINDOW_LIMIT: Duration = Duration::from_secs(15);
+/// How long it looks for what a command should click.
+const TARGET_LIMIT: Duration = Duration::from_secs(3);
 type Position = Point<Pixels>;
 
 #[derive(Default)]
@@ -372,6 +374,7 @@ enum Action<'a> {
     Windows,
     Window(&'a str),
     Key(&'a str, Keystroke),
+    Menu(&'a str),
     Type(&'a str),
     PasteFile(&'a str),
     Mouse(&'a str, Target<'a>, Modifiers),
@@ -495,11 +498,12 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
         }
         "drop-file" => Action::DropFile,
         "exit-file" => Action::ExitFile,
-        "window" | "type" | "paste-file" | "choose" | "shot" | "text" | "state" | "project"
-        | "clock" => {
+        "window" | "menu" | "type" | "paste-file" | "choose" | "shot" | "text" | "state"
+        | "project" | "clock" => {
             ensure!(!line.is_empty(), "Supply an argument for {verb}.");
             return Ok(match verb {
                 "window" => Action::Window(line),
+                "menu" => Action::Menu(line),
                 "type" => Action::Type(line),
                 "paste-file" => Action::PasteFile(line),
                 "choose" => Action::Choose(line),
@@ -646,6 +650,26 @@ impl Script {
 
 async fn pause(duration: Duration, cx: &AsyncApp) {
     cx.background_executor().timer(duration).await;
+}
+
+/// `path` names the menus from left to right, as in `File > Open Recent > Song`.
+fn menu_action(menus: Vec<OwnedMenu>, path: &str) -> Option<Box<dyn gpui::Action>> {
+    let mut rows: Vec<_> = menus.into_iter().map(OwnedMenuItem::Submenu).collect();
+    for wanted in path.split(" > ") {
+        let row = rows.into_iter().find(|row| match row {
+            OwnedMenuItem::Submenu(menu) => menu.name == wanted,
+            OwnedMenuItem::Action { name, .. } => name == wanted,
+            _ => false,
+        });
+        rows = match row? {
+            OwnedMenuItem::Submenu(menu) => menu.items,
+            OwnedMenuItem::Action {
+                action, disabled, ..
+            } => return (!disabled).then_some(action),
+            _ => return None,
+        };
+    }
+    None
 }
 
 fn windows(cx: &mut AsyncApp) -> Result<Vec<(AnyWindowHandle, String)>> {
@@ -847,6 +871,7 @@ impl Driver {
                 })??,
             },
             Action::Key(verb, stroke) => self.press(verb, stroke, cx).await?,
+            Action::Menu(path) => self.choose_in_menu(path, cx).await?,
             Action::Type(text) => {
                 self.frame(cx)?;
                 self.update(cx, |w, cx| type_text(w, cx, text))??;
@@ -968,6 +993,25 @@ impl Driver {
         self.update(cx, |w, _| w.activate_window())
     }
 
+    /// In the menu bar at the top of the screen, which scripts cannot see.
+    async fn choose_in_menu(&self, path: &str, cx: &mut AsyncApp) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            self.frame(cx)?;
+            let action = cx.update(|cx| menu_action(cx.get_menus()?, path));
+            if let Some(action) = action
+                && self.update(cx, |w, cx| w.is_action_available(&*action, cx))?
+            {
+                return self.update(cx, |w, cx| w.dispatch_action(action, cx));
+            }
+            ensure!(
+                start.elapsed() < TARGET_LIMIT,
+                "The menu bar has no {path:?}, or it is grey now."
+            );
+            pause(FRAME, cx).await;
+        }
+    }
+
     async fn wait_idle(&self, cx: &mut AsyncApp) -> Result<()> {
         // Meters and the playhead keep animating. Wait for input and
         // the layout of controls to settle, not for all painting to stop.
@@ -1069,7 +1113,7 @@ impl Driver {
             };
             let waited = start.elapsed();
             ensure!(
-                waited < Duration::from_secs(3),
+                waited < TARGET_LIMIT,
                 "Target {target:?} not found after {:.2} s. Check text output or use x,y.",
                 waited.as_secs_f64()
             );
@@ -1558,6 +1602,25 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_row_of_the_menu_bar_by_its_path() {
+        let menus = crate::commands::app_menus(&[], &[], None, Default::default());
+        let menus: Vec<_> = menus.into_iter().map(|menu| menu.owned()).collect();
+        let find = |path| menu_action(menus.clone(), path);
+        let action = find("File > Save as Template…").unwrap();
+        assert!(action.partial_eq(&crate::commands::SaveAsTemplate));
+        assert!(find("File > Import > Audio File…").is_some());
+        for path in [
+            "Save as Template…",
+            "File",
+            "File > New from Template",
+            "File > New from Template > No Templates",
+            "Edit > Save as Template…",
+        ] {
+            assert!(find(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
     fn rejects_mistakes_before_dispatch() {
         for line in [
             "wait NaN",
@@ -1574,6 +1637,7 @@ mod tests {
             "key cmd-z more",
             "type",
             "paste-file",
+            "menu",
             "window",
             "wait-gone unquoted",
             "quit x",

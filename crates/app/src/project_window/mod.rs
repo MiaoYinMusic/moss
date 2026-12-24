@@ -182,6 +182,12 @@ impl ProjectWindow {
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
 
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                crate::application::look_for_templates(cx);
+            }
+        })
+        .detach();
         cx.observe(&document, |this, document, cx| {
             this.check_entry(cx);
             let w = document.read(cx);
