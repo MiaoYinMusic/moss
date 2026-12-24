@@ -279,11 +279,15 @@ impl Workspace {
         };
         let with_takes = clips.iter().filter(|clip| clip.chosen.is_some());
         let with_takes = with_takes.map(|clip| clip.id).collect();
-        // Whoever has an instrument selected goes on playing it, also if only the voice was
-        // recorded this time.
+        // The player may have switched instruments since the last note we captured.
         let shown = |id| self.session().visible_parent(id, false);
-        let took_part = |id: &TrackId| recorded.tracks.iter().any(|t| t == id || shown(*t) == *id);
-        let selected = self.selection.track.filter(took_part);
+        let live = self.session().live_tracks();
+        let plays = |id| live.contains(&id) && project.instrument(id).is_some();
+        let selected = self.selection.track.filter(|&id| {
+            recorded.tracks.iter().any(|&t| t == id || shown(t) == id)
+                || plays(id)
+                || project.descendants(id).any(plays)
+        });
         let track = selected.unwrap_or_else(|| shown(first.track));
         cx.emit(Recorded(with_takes));
         self.select(Some(track), recorded.regions.clone(), cx);

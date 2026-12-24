@@ -36,6 +36,7 @@ actions!(
         ToggleMetronome,
         ToggleCountIn,
         Record,
+        CaptureRecording,
         DiscardRecording,
         New,
         Open,
@@ -250,6 +251,7 @@ pub const COMMANDS: &[Command] = &[
     command::<ToggleMetronome>("Metronome Click", "k"),
     command::<ToggleCountIn>("Count-in", "shift-k"),
     command::<Record>("Record", "r"),
+    command::<CaptureRecording>("Capture as Recording", "shift-r"),
     command::<DiscardRecording>("Discard Recording", "cmd-."),
     command::<New>("New…", "cmd-n"),
     command::<Open>("Open…", "cmd-o"),
@@ -764,6 +766,7 @@ pub fn app_menus(
         ]),
         Menu::new("Record").items([
             item::<Record>(),
+            item::<CaptureRecording>(),
             item::<DiscardRecording>(),
             line(),
             MenuItem::submenu(
