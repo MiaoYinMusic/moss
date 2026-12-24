@@ -5,6 +5,7 @@ use std::io;
 
 use moss_audio_engine::EngineError;
 use moss_media_files::MediaError;
+use moss_plugin_host::file_limit_message;
 use moss_project_model::{EditError, FolderError};
 
 /// Why something did not work. Its `Display` is a sentence for the user, with
@@ -31,6 +32,20 @@ impl SessionError {
 impl fmt::Display for SessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
+            Self::Edit(EditError::Disk(error)) if let Some(why) = file_limit_message(error) => {
+                format!("The change could not be saved. {why}")
+            }
+            Self::Folder(FolderError::Io(path, error))
+                if let Some(why) = file_limit_message(error) =>
+            {
+                format!("Moss could not use {}. {why}", path.display())
+            }
+            Self::Media(MediaError::Io(error)) if let Some(why) = file_limit_message(error) => {
+                why.to_owned()
+            }
+            Self::Io(what, error) if let Some(why) = file_limit_message(error) => {
+                format!("{what}. {why}")
+            }
             Self::Edit(error) => error.to_string(),
             Self::Folder(error) => error.to_string(),
             Self::Engine(error) => error.to_string(),
@@ -84,6 +99,23 @@ from!(EditError => Edit, FolderError => Folder, EngineError => Engine, MediaErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_at_the_file_limit_does_not_blame_disk_space() {
+        // EMFILE on macOS and Linux.
+        let full = || io::Error::from_raw_os_error(24);
+        for error in [
+            SessionError::Edit(EditError::Disk(full())),
+            SessionError::Folder(FolderError::Io("Song".into(), full())),
+            SessionError::Media(MediaError::Io(full())),
+            SessionError::Io("The project could not be saved", full()),
+        ] {
+            let message = error.to_string();
+            assert!(message.contains("too many files open"), "{message}");
+            assert!(message.contains("plug-ins"), "{message}");
+            assert!(!message.contains("free space"), "{message}");
+        }
+    }
 
     #[test]
     fn an_error_is_a_sentence() {

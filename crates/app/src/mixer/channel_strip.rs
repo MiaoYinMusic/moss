@@ -1887,7 +1887,7 @@ impl SlotData {
             tip.push_str(" · Bypassed");
         }
         match &self.state {
-            SlotState::Crashed(reason) => tip.push_str(&format!(" · Crashed. {reason}")),
+            SlotState::Crashed(reason) => tip.push_str(&format!(" · {reason}")),
             SlotState::Missing(reason) => tip.push_str(&format!(" · Missing. {reason}")),
             SlotState::NeedsUpdate => tip.push_str(" · Needs a newer Moss"),
             SlotState::Loading => tip.push_str(" · Loading…"),
@@ -2658,7 +2658,7 @@ mod tests {
             StripEvent::RemovePlugin { slot: 3 }
         );
         let data = strip(1);
-        assert!(data.slots[0].tip().contains("Crashed"));
+        assert!(data.slots[0].tip().ends_with("The process ended."));
         view.update(cx, |v, cx| v.set_data(data, cx));
         cx.run_until_parked();
         let menu = center(cx, "slot-11") + point(px(40.), px(0.));
@@ -2668,6 +2668,14 @@ mod tests {
             events.try_recv().unwrap(),
             StripEvent::RestartPlugin { slot: 11 }
         );
+    }
+
+    #[test]
+    fn a_failed_start_is_not_a_crash() {
+        let mut data = strip(1);
+        let slot = &mut data.slots[0];
+        slot.state = SlotState::Crashed("It did not start.".into());
+        assert_eq!(slot.tip(), format!("{} · It did not start.", slot.name));
     }
 
     #[gpui::test]

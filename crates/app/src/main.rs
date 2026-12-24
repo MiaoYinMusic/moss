@@ -65,6 +65,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    moss_plugin_host::raise_file_limit();
     let args = std::env::args_os().skip(1);
     #[cfg(feature = "drive")]
     let (args, drive) = match drive::options(args) {
