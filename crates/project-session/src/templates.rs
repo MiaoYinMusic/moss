@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
 
 use moss_media_files::Store;
-use moss_project_model::{Editor, FileHash, FolderError, Person, ProjectFolder, Snapshot};
+use moss_project_model::{
+    Editor, FileHash, FolderError, Person, PersonId, ProjectFolder, Snapshot,
+};
 
 use crate::session::check_media_folder;
 use crate::sounds::Task;
@@ -126,16 +128,26 @@ impl Template {
         Ok(new)
     }
 
+    /// Whether it can be read, before somebody closes a project for it. Does not look at the
+    /// recordings, so it takes only a moment.
+    pub fn check(&self) -> Result<(), SessionError> {
+        self.read(PersonId::generate()).map(drop)
+    }
+
+    fn read(&self, person: PersonId) -> Result<Snapshot, SessionError> {
+        check_media_folder(&self.path.join("files"))?;
+        Snapshot::read(&self.path, person).map_err(|error| self.explain(error))
+    }
+
     /// Makes a new project at `path`, which gets its name from there. All of it belongs to
     /// `me`. After an error, nothing is there. Blocks while somebody saves this template.
     pub fn begin(&self, path: &Path, me: Person) -> Result<Editor, SessionError> {
         let _turn = Turn::wait(self);
         // Otherwise another Moss could exchange it while this reads one file after the other.
         let _closed = self.keep_closed()?;
-        let files = self.path.join("files");
-        check_media_folder(&files)?;
+        let snapshot = self.read(me.id)?;
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        let snapshot = Snapshot::read(&self.path, me.id).map_err(|error| self.explain(error))?;
+        let files = self.path.join("files");
         snapshot.write(path, &name, "New from Template", &files, false)?;
         match Session::prepare_open(path, me) {
             Ok((editor, _)) => Ok(editor),
@@ -193,9 +205,13 @@ static FREED: Condvar = Condvar::new();
 /// Which copy of each template somebody has wanted last, see [`TemplateCopy::choose`].
 static CHOSEN: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
 
-/// Most disks take "rock" and "Rock" for the same name.
+/// Most Macs take "rock" and "Rock" for the same name, and Linux does not.
 fn key_of(template: &Template) -> String {
-    template.path.to_string_lossy().to_lowercase()
+    let path = template.path.to_string_lossy();
+    match cfg!(target_os = "macos") {
+        true => path.to_lowercase(),
+        false => path.into_owned(),
+    }
 }
 
 /// One after the other uses a template. The lock of its folder cannot wait, because a window

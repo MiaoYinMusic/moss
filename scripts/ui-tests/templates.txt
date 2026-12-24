@@ -32,13 +32,11 @@ choose Replace
 key enter
 wait-gone #template-ok
 wait-state 2 "Saved the template “Band”."
-# Now only the template has this track, since the second time.
-key cmd-z
-wait-idle
 menu File > New from Template > Band
-# The other window stays until this project is ready.
-wait-state "Inst 1"
+wait-state "Untitled 1"
 window main
+# Only the second time, the template had this track.
+wait-state "Inst 1"
 wait-idle
 state begun.txt
 shot begun.png

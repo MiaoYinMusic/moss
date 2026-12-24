@@ -344,11 +344,8 @@ fn what_cannot_be_read_leaves_no_project_behind() {
     let snapshot = Snapshot::read(&rack.template(), person(1).id).unwrap();
     let nowhere = rack.scratch.0.join("nowhere");
     let song = rack.scratch.0.join("Song.moss");
-    assert!(
-        snapshot
-            .write(&song, "Song", LABEL, &nowhere, false)
-            .is_err()
-    );
+    let error = snapshot.write(&song, "Song", LABEL, &nowhere, false);
+    assert!(matches!(error, Err(FolderError::Io(path, _)) if path == song));
     assert_eq!(
         names(&rack.scratch.0),
         ["New.moss", "Rock.moss", "files"].map(String::from).into()

@@ -162,7 +162,13 @@ impl Snapshot {
         let unfinished = folder.join(format!("{UNFINISHED}{}", ulid::Ulid::generate()));
         let error = |error| FolderError::Io(path.to_owned(), error);
         // Nobody takes it for the rest of a crash while `_new` lives.
-        let written = (self.write_to(&unfinished, label, files)).and_then(|_new| match id() {
+        let written = self.write_to(&unfinished, label, files);
+        let written = written.map_err(|problem| match problem {
+            // Nobody knows the unfinished folder.
+            FolderError::Io(_, cause) => error(cause),
+            other => other,
+        });
+        let written = written.and_then(|_new| match id() {
             // Never onto a folder with something in it.
             None => fs::rename(&unfinished, path).map_err(error),
             // The old one is gone with the next line.

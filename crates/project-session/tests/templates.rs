@@ -537,6 +537,15 @@ fn an_older_copy_never_takes_the_place_of_a_newer_one() {
     assert!(older.is_outdated() && !other.is_outdated());
     older.write(true).unwrap();
     assert_eq!(begin(&rig, &rock, "New").project().track_count(), 1);
+
+    // On Linux, these are two templates.
+    let [lower, _upper] = ["pop", "Pop"].map(|name| {
+        let template = template(&rig, name);
+        let mut copy = rig.copy_for(&template).unwrap();
+        copy.choose();
+        copy
+    });
+    assert_eq!(lower.is_outdated(), cfg!(target_os = "macos"));
 }
 
 #[test]
@@ -671,18 +680,24 @@ fn a_damaged_template_leaves_no_song() {
     let whole = fs::read(&log).unwrap();
     for bytes in [&whole[..whole.len() - 3], b"something else", b""] {
         fs::write(&log, bytes).unwrap();
-        let error = rock.begin(&song, me.clone()).err().unwrap().to_string();
-        assert!(error.contains("“Rock” is damaged"), "{error}");
+        for error in [
+            rock.check().err(),
+            rock.begin(&song, me.clone()).map(drop).err(),
+        ] {
+            let error = error.unwrap().to_string();
+            assert!(error.contains("“Rock” is damaged"), "{error}");
+        }
         assert!(!song.exists());
     }
     fs::write(&log, &whole).unwrap();
+    rock.check().unwrap();
     // The name is taken, by a file of somebody.
     fs::write(&song, "mine").unwrap();
     assert!(rock.begin(&song, me.clone()).is_err());
     assert_eq!(fs::read(&song).unwrap(), b"mine");
     fs::remove_file(&song).unwrap();
     fs::remove_dir_all(rock.path.join("files")).unwrap();
-    assert!(rock.begin(&song, me).is_err());
+    assert!(rock.check().is_err() && rock.begin(&song, me).is_err());
     assert!(!song.exists());
     let left = fs::read_dir(rig.folder()).unwrap().flatten();
     let mut left = left.map(|entry| entry.file_name().into_string().unwrap());

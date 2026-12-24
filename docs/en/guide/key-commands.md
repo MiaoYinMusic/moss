@@ -82,13 +82,13 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 ### Templates
 
 - **Save.** **File → Save as Template…** asks for a name. If a template has this name, Moss asks before it replaces it. The open project stays as it is, also if you share it.
-- **Begin.** Choose a template in **File → New from Template**. Or select it in the start window, type a name for the project and click **Create**. A double-click begins at once. The open project stays on the screen until the new one is ready. The new project goes where other new projects go. It has a copy of everything, so nothing that you do there changes the template.
+- **Begin.** Choose a template in **File → New from Template**. Or select it in the start window, type a name for the project and click **Create**. A double-click begins at once. The open project closes, as for any other new project. The new project goes where other new projects go. It has a copy of everything, so nothing that you do there changes the template.
 - **A template has what the project has when you save it.** That includes tracks, routing, plug-ins with their settings, automation, regions with their recordings and takes, tempo, keys, chords, sections and markers. To save only your tracks and sounds, delete the regions first and undo that afterward.
 - **It leaves out the past.** There are no steps to undo, deleted material, unused recordings, invitations or names of the people who worked on the song. Names that you see in the project stay, for example of tracks and regions.
 - **Organize.** Right-click a template in the start window to rename it, show it in the Finder or move it to the Trash. **File → New from Template → Show Templates in Finder** opens their folder.
 - Templates are ordinary project folders. If you open one with **File → Open…** or in the Finder, you change the template itself.
 - If files of the others are still on their way, Moss can wait for them and save the template then. If they can no longer arrive, for example after **Stop Sharing**, Moss says so and saves nothing. Saving a template with the same name ends an earlier wait.
-- If you quit before a template is saved or a new project is ready, Moss asks first. During a recording, stop first.
+- If you quit before a template is saved, Moss asks first. During a recording, stop first.
 
 ## Arrange regions
 
