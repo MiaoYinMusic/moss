@@ -43,7 +43,7 @@ impl Rig<'_> {
     /// Of the output, by their names.
     fn effects(&mut self) -> Vec<String> {
         self.project(|project| {
-            let slots = project.slots(TrackId::OUTPUT).into_iter();
+            let slots = project.slots(TrackId::OUTPUT).iter();
             slots.map(|slot| slot.device.name().to_owned()).collect()
         })
     }
