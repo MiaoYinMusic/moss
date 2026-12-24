@@ -343,6 +343,8 @@ impl Shown {
 
 /// What the right button or the button for the groups has opened.
 struct Menu {
+    /// The key of the plug-in that it is about.
+    plugin: Option<String>,
     at: Point<Pixels>,
     view: Entity<FavoritesMenu>,
     back: Option<FocusHandle>,
@@ -355,9 +357,13 @@ pub struct PluginsTab {
     /// Whether the list of what can be shown is open.
     is_choosing: bool,
     menu: Option<Menu>,
-    /// How many are in what is shown, and how many of them are not installed.
+    /// How many are in what is shown, and how many of them are not available: not
+    /// installed, or not scanned.
     count: (usize, usize),
     rows: Vec<Row>,
+    /// Keys that stay among the favorites without a star until the table shows
+    /// something else.
+    kept: BTreeSet<String>,
     selected: Option<PathBuf>,
     scroll: UniformListScrollHandle,
     error: Option<String>,
@@ -368,6 +374,7 @@ impl PluginsTab {
         let search = cx.new(|cx| TextField::new("Search Plug-ins", cx));
         cx.subscribe(&search, |this, _, event, cx| {
             if let TextFieldEvent::Changed = event {
+                this.kept.clear();
                 this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 this.refresh(cx);
             }
@@ -378,8 +385,16 @@ impl PluginsTab {
                 .detach();
         }
         if let Some(favorites) = favorites::shared(cx) {
-            cx.observe(&favorites, |this, _, cx| this.refresh(cx))
-                .detach();
+            cx.observe(&favorites, |this, _, cx| {
+                // The pointer is on a star, and a second click has to take the first one
+                // back.
+                if this.shown == Shown::Favorites {
+                    let keys = this.rows.iter().filter_map(|row| row.key.clone());
+                    this.kept = keys.collect();
+                }
+                this.refresh(cx);
+            })
+            .detach();
         }
         let mut tab = Self {
             search,
@@ -388,6 +403,7 @@ impl PluginsTab {
             menu: None,
             count: (0, 0),
             rows: vec![],
+            kept: BTreeSet::new(),
             selected: None,
             scroll: UniformListScrollHandle::default(),
             error: None,
@@ -399,10 +415,12 @@ impl PluginsTab {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(library) = library(cx) {
             let favorites = favorites::current(cx);
-            if let Shown::Group(name) = &self.shown
-                && favorites.group(name).is_err()
-            {
-                self.shown = Shown::Installed;
+            if let Shown::Group(name) = &mut self.shown {
+                match favorites.group(name) {
+                    // Somebody may have changed only upper and lower case.
+                    Ok(group) => *name = group.name().to_owned(),
+                    Err(_) => self.shown = Shown::Installed,
+                }
             }
             let query = self.search.read(cx).text();
             let library = library.read(cx);
@@ -417,9 +435,9 @@ impl PluginsTab {
                 }
             };
             if let Some(keys) = self.shown.keys(&favorites) {
-                let is_shown =
-                    |row: &Row| row.key.as_deref().is_some_and(|key| keys.contains(&key));
-                self.rows.retain(is_shown);
+                let is_shown = |key: &str| keys.contains(&key) || self.kept.contains(key);
+                self.rows
+                    .retain(|row| row.key.as_deref().is_some_and(is_shown));
                 let known = rows(library, "").into_iter().chain(moss_rows(""));
                 let known: BTreeSet<_> = known.filter_map(|row| row.key).collect();
                 let gone = keys.iter().filter(|key| !known.contains(**key)).count();
@@ -458,6 +476,20 @@ impl PluginsTab {
             .find(|row| Some(&row.path) == self.selected.as_ref())
     }
 
+    /// The plug-in that the menu is about, or else all of the selected bundle.
+    fn is_marked(&self, row: &Row) -> bool {
+        match self.menu.as_ref().and_then(|menu| menu.plugin.as_ref()) {
+            Some(plugin) => row.key.as_ref() == Some(plugin),
+            None => Some(&row.path) == self.selected.as_ref(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn marked(&self) -> Vec<&str> {
+        let rows = self.rows.iter().filter(|row| self.is_marked(row));
+        rows.map(|row| row.name.as_str()).collect()
+    }
+
     /// How many plug-ins there are in what the table shows, or how far the scan is.
     pub(crate) fn status(&self, library: &PluginLibrary) -> String {
         let progress = library.progress();
@@ -468,7 +500,7 @@ impl PluginsTab {
         if matches!(self.shown, Shown::Favorites | Shown::Group(_)) {
             match self.count {
                 (all, 0) => plugins(all),
-                (all, gone) => format!("{}, {gone} not installed", plugins(all)),
+                (all, gone) => format!("{}, {gone} not available", plugins(all)),
             }
         } else if self.shown == Shown::Moss {
             plugins(moss_rows("").len())
@@ -498,6 +530,7 @@ impl PluginsTab {
 
     fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
         self.shown = shown;
+        self.kept.clear();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.refresh(cx);
     }
@@ -511,6 +544,10 @@ impl PluginsTab {
     ) {
         let back = window.focused(cx);
         let is_about_groups = matches!(subject, Subject::Groups(_));
+        let plugin = match &subject {
+            Subject::Plugin(key) => Some(key.clone()),
+            _ => None,
+        };
         let view = cx.new(|cx| FavoritesMenu::new(subject, window, cx));
         let events = [
             cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| {
@@ -524,6 +561,7 @@ impl PluginsTab {
         ];
         self.error = None;
         self.menu = Some(Menu {
+            plugin,
             at,
             view,
             back,
@@ -598,7 +636,7 @@ impl PluginsTab {
 
     fn row(&self, i: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let row = &self.rows[i];
-        let selected = Some(&row.path) == self.selected.as_ref();
+        let selected = self.is_marked(row);
         let path = row.path.clone();
         let enabled = row.enabled;
         let check = widgets::checkbox(format!("use-{i}"), enabled)
@@ -653,7 +691,6 @@ impl PluginsTab {
                     if widgets::wants_menu(event)
                         && let Some(key) = &key
                     {
-                        this.selected = Some(path.clone());
                         this.open_menu(Subject::Plugin(key.clone()), event.position, window, cx);
                     }
                 }),
@@ -677,6 +714,23 @@ impl PluginsTab {
                     .child(row.state),
             )
             .child(star_cell().children(star))
+    }
+
+    /// What to do next if no plug-in is selected.
+    fn advice(&self, progress: ScanProgress, cx: &App) -> &'static str {
+        let is_empty = self.rows.is_empty();
+        let has_none = is_empty && self.search.read(cx).text().trim().is_empty();
+        match self.shown {
+            Shown::Favorites if has_none => {
+                "Choose Installed or Moss above, then click the star of a plug-in to add it."
+            }
+            Shown::Group(_) if has_none => {
+                "Choose Installed or Moss above, then right-click a plug-in to add it."
+            }
+            _ if progress.total == 0 => "After installing a plug-in, scan for new plug-ins.",
+            _ if is_empty => "Try a different name or maker.",
+            _ => "Select a plug-in to see its location or scan it again.",
+        }
     }
 
     fn footer(&self, progress: ScanProgress, cx: &Context<Self>) -> Div {
@@ -713,12 +767,7 @@ impl PluginsTab {
         } else {
             widgets::placeholder("scan-failed", label)
         };
-        let detail = match selected {
-            Some(row) => &row.detail,
-            None if progress.total == 0 => "After installing a plug-in, scan for new plug-ins.",
-            None if self.rows.is_empty() => "Try a different name or maker.",
-            None => "Select a plug-in to see its location or scan it again.",
-        };
+        let detail = selected.map_or_else(|| self.advice(progress, cx), |row| row.detail.as_str());
         div()
             .flex()
             .flex_col()
@@ -789,8 +838,9 @@ impl Render for PluginsTab {
             _ if !self.search.read(cx).text().trim().is_empty() => "No matching plug-ins.",
             Shown::Installed if progress.total == 0 => "No plug-ins installed.",
             Shown::Installed | Shown::Moss => "No matching plug-ins.",
-            Shown::Favorites => "No favorites. Click the star of a plug-in to add it.",
-            Shown::Group(_) => "Nothing in this group. Right-click a plug-in to add it.",
+            _ if self.count.0 > 0 => "None of these plug-ins is available.",
+            Shown::Favorites => "No favorites.",
+            Shown::Group(_) => "Nothing in this group.",
         };
         let list = uniform_list(
             "library",

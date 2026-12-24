@@ -82,10 +82,11 @@ fn rows(favorites: &PluginFavorites, installed: &[Device]) -> Vec<Value> {
             .plugins()
             .filter(|key| installed.contains(*key))
             .count();
-        let gone = group.plugins().len() - built_in.len() - here;
+        // Not installed, switched off, or not scanned yet.
+        let unavailable = group.plugins().len() - built_in.len() - here;
         let mut row = json!({"name":group.name(),"built_in":built_in,"installed":here});
-        if gone > 0 {
-            row["not_installed"] = json!(gone);
+        if unavailable > 0 {
+            row["unavailable"] = json!(unavailable);
         }
         row
     });

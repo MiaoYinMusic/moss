@@ -194,6 +194,8 @@ fn a_group_is_made_opened_renamed_moved_and_deleted_in_the_menu(cx: &mut TestApp
     assert!(r.shows("menu-EQ") && r.shows("menu-Reverb") && !r.shows("menu-Gain"));
     r.cx.simulate_keystrokes("left");
     r.frames();
+    r.context("menu-EQ");
+    r.click_and_draw("in-group-1");
     r.context("menu-Vocals");
     r.click_and_draw("plugin-group-down");
     assert_eq!(r.group_names(), ["Drums", "Vocals"]);
@@ -252,6 +254,75 @@ fn a_click_beside_the_small_menu_leaves_the_slot_menu_open(cx: &mut TestAppConte
     r.frames();
     assert!(!r.shows("favorite") && r.shows("menu-Gain"));
     assert_eq!(r.effects(), effects);
+    // The highlight went to the row that the menu was about.
+    r.cx.simulate_keystrokes("enter");
+    r.frames();
+    assert_eq!(r.effects().last().unwrap(), "Limiter");
+}
+
+#[gpui::test]
+fn a_group_moves_past_the_next_one_that_the_menu_shows(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.parts
+        .profile
+        .plugin_favorites()
+        .change(|favorites| {
+            for (group, plugin) in [
+                ("Vocals", EQ),
+                ("Keys", "instrument:1"),
+                ("Drums", EQ),
+                ("Pads", "instrument:1"),
+            ] {
+                favorites.add_group(group)?;
+                favorites.set_in_group(group, plugin, true)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    r.cx.update(|_, cx| crate::favorites::refresh(cx));
+    r.open_slot("Audio FX");
+    assert!(!r.shows("menu-Keys"));
+    r.context("menu-Drums");
+    r.click_and_draw("plugin-group-up");
+    assert_eq!(r.group_names(), ["Drums", "Vocals", "Keys", "Pads"]);
+    assert!(r.top("menu-Drums") < r.top("menu-Vocals"));
+    r.context("menu-Drums");
+    r.click_and_draw("plugin-group-down");
+    assert_eq!(r.group_names(), ["Vocals", "Drums", "Keys", "Pads"]);
+    // Only what this slot does not show is behind it.
+    r.context("menu-Drums");
+    r.click_and_draw("plugin-group-down");
+    assert_eq!(r.group_names(), ["Vocals", "Drums", "Keys", "Pads"]);
+}
+
+#[gpui::test]
+fn the_key_for_the_star_shows_a_favorite_that_is_scrolled_away(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.parts
+        .profile
+        .plugin_favorites()
+        .change(|favorites| {
+            favorites.set_starred(EQ, true);
+            for number in 0..10 {
+                let group = format!("Group {number}");
+                favorites.add_group(&group)?;
+                favorites.set_in_group(&group, REVERB, true)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    r.cx.update(|_, cx| crate::favorites::refresh(cx));
+    r.open_slot("Audio FX");
+    let over = r.center("menu-Group 5");
+    r.scroll(over, point(px(0.), px(-96.)), Modifiers::default());
+    r.frames();
+    assert!(!r.shows("menu-Group 1"));
+    r.press("cmd-d", false);
+    r.frames();
+    assert!(r.favorites().is_starred(EQ));
+    assert!(r.shows("menu-Group 1"));
+    r.press("cmd-d", false);
+    assert!(!r.favorites().is_starred(EQ));
 }
 
 #[gpui::test]

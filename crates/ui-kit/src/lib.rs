@@ -354,7 +354,7 @@ pub fn menu_row(
         .hover(|s| s.bg(theme::accent_soft()))
         .cursor_pointer()
         .child(check(checked))
-        .child(label.clone());
+        .child(div().min_w_0().truncate().child(label.clone()));
     findable(row, id, label)
 }
 

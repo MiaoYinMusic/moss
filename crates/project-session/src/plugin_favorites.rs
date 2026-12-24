@@ -14,6 +14,8 @@ use crate::{SessionError, SystemPlugins};
 
 /// Next to `profile.txt`. Moss before 0.2.11 never opens it.
 const FILE: &str = "plug-in-favorites.txt";
+/// The last line, without which a part of the file is missing.
+const END: &str = "end";
 const MAX_GROUPS: usize = 64;
 /// In characters.
 const MAX_NAME: usize = 60;
@@ -25,7 +27,8 @@ pub fn catalog_key(device: &Device) -> Option<String> {
         Device::Plugin(_) => SystemPlugins::id(device).map(|id| id.to_string()),
         Device::BuiltIn(built_in) => Some(format!("moss:{}", built_in.effect)),
         Device::Instrument { number, .. } => Some(format!("instrument:{number}")),
-        Device::MidiFx(effect) => Some(format!("midi:{}", effect.name())),
+        // As in a project, its place in the list. Its name can change.
+        Device::MidiFx(effect) => Some(format!("midi:{}", *effect as u8)),
         Device::Unknown => None,
     }
 }
@@ -174,13 +177,18 @@ impl PluginFavorites {
             lines.extend(group.plugins.iter().map(|key| format!("plug-in = {key}")));
             lines.extend_from_slice(&group.unknown);
         }
+        lines.push(END.to_owned());
         lines.iter().map(|line| format!("{line}\n")).collect()
     }
 
     /// `None` if it is damaged.
     fn parse(text: &str) -> Option<Self> {
         let mut favorites = Self::default();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+        if lines.next_back()?.trim() != END {
+            return None;
+        }
+        for line in lines {
             let (key, value) = line.split_once('=')?;
             let value = value.trim();
             match (key.trim(), favorites.groups.last_mut()) {
@@ -384,7 +392,14 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_reported_and_stays_until_somebody_moves_it() {
-        for damage in ["group = A\ngroup = a\n", "plug-in = moss:1\n", "star\n"] {
+        for damage in [
+            "group = A\ngroup = a\nend\n",
+            "plug-in = moss:1\nend\n",
+            "star\nend\n",
+            // Cut short.
+            "star = moss:1\n",
+            "",
+        ] {
             let folder = TempFolder::new("damaged-favorites");
             let path = folder.path().join(FILE);
             fs::write(&path, damage).unwrap();
@@ -452,6 +467,7 @@ plug-in = moss:1
 group.icon = drum
 group = B
 group.icon = harp
+end
 ";
         let mut favorites = PluginFavorites::parse(text).unwrap();
         assert_eq!(favorites.encode(), text);
@@ -460,8 +476,22 @@ group.icon = harp
         assert_eq!(
             favorites.encode(),
             "star.colour = red\ngroup = B\ngroup.icon = harp\n\
-             group = A\nplug-in = moss:1\ngroup.icon = drum\n"
+             group = A\nplug-in = moss:1\ngroup.icon = drum\nend\n"
         );
+    }
+
+    #[test]
+    fn a_file_that_was_cut_anywhere_is_damaged() {
+        let mut favorites = PluginFavorites::default();
+        favorites.set_starred(EQ, true);
+        favorites.add_group("Weekend").unwrap();
+        favorites.set_in_group("Weekend", AWAY, true).unwrap();
+        let text = favorites.encode();
+        let whole = text.trim_end().len();
+        for length in 0..whole {
+            assert_eq!(PluginFavorites::parse(&text[..length]), None, "{length}");
+        }
+        assert_eq!(PluginFavorites::parse(&text[..whole]), Some(favorites));
     }
 
     #[test]
@@ -507,8 +537,12 @@ group.icon = harp
         };
         let expected = format!("instrument:{}", sampler.number());
         assert_eq!(catalog_key(&device), Some(expected));
-        let chord = Device::MidiFx(MidiEffect::Chord);
-        assert_eq!(catalog_key(&chord).unwrap(), "midi:Chord");
+        for (number, effect) in MidiEffect::ALL.into_iter().enumerate() {
+            let key = catalog_key(&Device::MidiFx(effect)).unwrap();
+            assert_eq!(key, format!("midi:{number}"));
+        }
+        let repeater = Device::MidiFx(MidiEffect::NoteRepeater);
+        assert_eq!(catalog_key(&repeater).unwrap(), "midi:4");
         assert_eq!(catalog_key(&Device::Unknown), None);
     }
 }

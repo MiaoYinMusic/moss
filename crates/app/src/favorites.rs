@@ -6,7 +6,7 @@ use gpui::{
     App, ClickEvent, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Global,
     KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px,
 };
-use moss_project_session::{PluginFavorites, Profile, SessionError};
+use moss_project_session::{PluginFavorites, PluginGroup, Profile, SessionError};
 
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::{self, Floating, theme};
@@ -118,11 +118,12 @@ pub fn star(
     widgets::findable(star, "plugin-star", format!("Star {name}"))
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum Subject {
     /// The key of a plug-in, for its star and its groups.
     Plugin(String),
-    Group(String),
+    /// One of the groups that the menu of a slot shows, and all that it shows.
+    Group(String, Vec<String>),
     /// All groups, and the one that Settings shows.
     Groups(Option<String>),
 }
@@ -150,6 +151,8 @@ impl EventEmitter<Named> for FavoritesMenu {}
 
 impl FavoritesMenu {
     pub fn new(subject: Subject, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // What is behind the pointer does not take the focus.
+        window.prevent_default();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         if let Some(shared) = shared(cx) {
@@ -254,14 +257,20 @@ impl FavoritesMenu {
             .collect()
     }
 
-    /// The same four lines without a group, but nothing can be done with them.
-    fn group_lines(&self, group: Option<&str>, cx: &App) -> Vec<MenuLine<Self>> {
+    /// The same four lines without a group, but nothing can be done with them. It moves
+    /// among the `shown` groups, and among all without them.
+    fn group_lines(
+        &self,
+        group: Option<&str>,
+        shown: Option<&[String]>,
+        cx: &App,
+    ) -> Vec<MenuLine<Self>> {
         let favorites = current(cx);
-        let groups = favorites.groups();
-        let place = groups
-            .iter()
-            .position(|other| Some(other.name()) == group)
-            .filter(|_| group.is_some());
+        let groups = favorites.groups().iter().map(PluginGroup::name).enumerate();
+        let groups: Vec<_> = groups
+            .filter(|(_, name)| shown.is_none_or(|shown| shown.iter().any(|one| one == name)))
+            .collect();
+        let place = groups.iter().position(|(_, name)| Some(*name) == group);
         let name = group.unwrap_or_default().to_owned();
         let old = name.clone();
         let rename = MenuLine::new(
@@ -280,8 +289,9 @@ impl FavoritesMenu {
             line.enabled = position.is_some();
             line
         };
-        let up = place.and_then(|place| place.checked_sub(1));
-        let down = place.map(|place| place + 1).filter(|&to| to < groups.len());
+        let at = |place: usize| groups.get(place).map(|(position, _)| *position);
+        let up = place.and_then(|place| at(place.checked_sub(1)?));
+        let down = place.and_then(|place| at(place + 1));
         let gone = name.clone();
         let delete = MenuLine::new(
             "delete-plugin-group",
@@ -325,7 +335,7 @@ impl FavoritesMenu {
                 .child(line())
                 .children(new)
             }
-            Subject::Group(_) => list.children(rows),
+            Subject::Group(..) => list.children(rows),
             Subject::Groups(_) => {
                 let group = rows.split_off(1);
                 list.children(rows).child(line()).children(group)
@@ -350,10 +360,10 @@ impl Menus for FavoritesMenu {
         }
         match &self.subject {
             Subject::Plugin(key) => self.plugin_lines(key, cx),
-            Subject::Group(name) => self.group_lines(Some(name), cx),
+            Subject::Group(name, shown) => self.group_lines(Some(name), Some(shown), cx),
             Subject::Groups(shown) => {
                 let mut lines = vec![new_group()];
-                lines.extend(self.group_lines(shown.as_deref(), cx));
+                lines.extend(self.group_lines(shown.as_deref(), None, cx));
                 lines
             }
         }

@@ -3846,7 +3846,7 @@ fn plugins_show_their_stars_and_groups_and_are_found_by_them() {
     assert_eq!(
         list["groups"],
         json!([
-            {"name":"Vocals","built_in":["EQ"],"installed":0,"not_installed":1},
+            {"name":"Vocals","built_in":["EQ"],"installed":0,"unavailable":1},
             {"name":"Keys","built_in":[synth.name()],"installed":1}
         ])
     );

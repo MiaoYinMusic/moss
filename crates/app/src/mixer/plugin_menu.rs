@@ -250,6 +250,7 @@ impl PluginMenu {
         let before = std::mem::take(&mut self.rows);
         self.rows = self.items(&self.query(cx));
         let find = |index: usize, in_place| self.find(before.get(index)?, &old, in_place);
+        let was_in_view = self.is_in_view(self.selected);
         let list = self.scroll.0.borrow().base_handle.clone();
         let mut offset = list.offset();
         let top = (-offset.y / ROW) as usize;
@@ -262,7 +263,7 @@ impl PluginMenu {
         }
         let selected = find(self.selected, true).or_else(|| find(self.selected, false));
         let selected = selected.unwrap_or(self.selected);
-        if (top..top + SHOWN).contains(&self.selected) {
+        if was_in_view {
             self.highlight(selected, cx);
         } else {
             self.selected = self.beside_heading(selected);
@@ -430,7 +431,7 @@ impl PluginMenu {
         match event.keystroke.key.as_str() {
             "d" if event.keystroke.modifiers == Modifiers::command() => {
                 if !event.is_held {
-                    self.toggle_star(self.selected, cx);
+                    self.star_selected(cx);
                 }
             }
             "up" => self.highlight(self.selected.saturating_sub(1), cx),
@@ -449,28 +450,56 @@ impl PluginMenu {
         cx.stop_propagation();
     }
 
-    fn toggle_star(&mut self, index: usize, cx: &mut Context<Self>) {
-        let row = self.rows.get(index);
-        if let Some(choice) = row.and_then(|row| row.choice(&self.catalog)) {
-            self.error = favorites::toggle_star(&choice.key, cx).err();
-            cx.notify();
+    fn toggle_star(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.error = favorites::toggle_star(key, cx).err();
+        cx.notify();
+    }
+
+    fn star_selected(&mut self, cx: &mut Context<Self>) {
+        let row = self.rows.get(self.selected);
+        let Some(choice) = row.and_then(|row| row.choice(&self.catalog)) else {
+            return;
+        };
+        let key = choice.key.clone();
+        if self.is_in_view(self.selected) {
+            self.toggle_star(&key, cx);
+        } else {
+            // Nobody can mean a plug-in that is scrolled away, so this only shows it.
+            self.highlight(self.selected, cx);
+        }
+    }
+
+    fn is_in_view(&self, index: usize) -> bool {
+        let top = (-self.scroll.0.borrow().base_handle.offset().y / ROW) as usize;
+        (top..top + SHOWN).contains(&index)
+    }
+
+    /// What the right button is for on a row.
+    fn subject(&self, index: usize) -> Option<Subject> {
+        match self.rows.get(index)? {
+            Row::Group(name) => {
+                let shown = self.rows.iter().filter_map(|row| match row {
+                    Row::Group(name) => Some(name.clone()),
+                    _ => None,
+                });
+                Some(Subject::Group(name.clone(), shown.collect()))
+            }
+            row => Some(Subject::Plugin(row.choice(&self.catalog)?.key.clone())),
         }
     }
 
     fn open_context(
         &mut self,
+        subject: Subject,
         index: usize,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let subject = match &self.rows[index] {
-            Row::Group(name) => Subject::Group(name.clone()),
-            row => match row.choice(&self.catalog) {
-                Some(choice) => Subject::Plugin(choice.key.clone()),
-                None => return,
-            },
-        };
+        // The highlight shows what the menu is about, unless the rows have just changed.
+        if self.subject(index).as_ref() == Some(&subject) {
+            self.selected = index;
+        }
         let menu = cx.new(|cx| FavoritesMenu::new(subject, window, cx));
         let closed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.close_context(window, cx)
@@ -574,9 +603,11 @@ impl PluginMenu {
         let line = SharedString::from(format!("choice-{index}"));
         let star = choice.map(|choice| {
             let is_on = self.catalog.favorites.is_starred(&choice.key);
-            let toggle = cx.listener(move |this, _, _, cx| this.toggle_star(index, cx));
+            let key = choice.key.clone();
+            let toggle = cx.listener(move |this, _, _, cx| this.toggle_star(&key, cx));
             favorites::star(&name, is_on, selected, line.clone(), toggle)
         });
+        let subject = self.subject(index);
         let row = div()
             .id((SharedString::from(id), index))
             .group(line)
@@ -594,8 +625,10 @@ impl PluginMenu {
             .hover(|d| d.bg(theme::control_hover()))
             .on_any_mouse_down(
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if widgets::wants_menu(event) {
-                        this.open_context(index, event.position, window, cx);
+                    if widgets::wants_menu(event)
+                        && let Some(subject) = subject.clone()
+                    {
+                        this.open_context(subject, index, event.position, window, cx);
                     }
                 }),
             )
@@ -665,6 +698,54 @@ fn a_clap_menu_item_is_found_by_its_format() {
     assert!(!matches_query(&item, "vst3"));
 }
 
+#[gpui::test]
+fn a_press_before_the_next_frame_is_for_the_row_that_was_there(cx: &mut gpui::TestAppContext) {
+    use gpui::{InputEvent, MouseUpEvent};
+    let folder = crate::presenters::support::TempFolder::new("drawn-rows");
+    let (profile, _) = moss_project_session::Profile::open(folder.path()).unwrap();
+    let profile = Rc::new(profile);
+    cx.update(|cx| favorites::install(profile.clone(), cx));
+    let target = Target {
+        midi: false,
+        track: 0,
+        instrument: false,
+        position: 0,
+        slot: None,
+    };
+    let (menu, cx) =
+        cx.add_window_view(|window, cx| PluginMenu::new(target, Rc::default(), window, cx));
+    cx.simulate_resize(gpui::size(px(400.), px(600.)));
+    for (row, button, left) in [
+        ("star-Reverb", MouseButton::Left, 5),
+        ("menu-Gate", MouseButton::Right, 1),
+    ] {
+        let position = cx.debug_bounds(row).unwrap().center();
+        cx.update(|window, cx| {
+            let mut next = PluginCatalog::default();
+            next.choices.retain(|choice| choice.built_in.is_some());
+            next.choices.drain(..next.choices.len() - left);
+            menu.update(cx, |menu, cx| menu.set_catalog(Rc::new(next), cx));
+            let down = MouseDownEvent {
+                button,
+                position,
+                click_count: 1,
+                ..Default::default()
+            };
+            let up = MouseUpEvent {
+                button,
+                position,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+    }
+    let starred = profile.plugin_favorites().current();
+    assert_eq!(starred.starred().collect::<Vec<_>>(), ["moss:3"]);
+    assert!(cx.debug_bounds("favorite").is_some());
+}
+
 impl Render for PluginMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = uniform_list(
@@ -725,12 +806,11 @@ impl Render for PluginMenu {
                     .child(div().flex_1().min_w_0().child(self.field.clone())),
             )
             .when(self.rows.is_empty(), |d| {
-                d.child(
-                    div()
-                        .p_2()
-                        .text_color(theme::text_dim())
-                        .child("No matching plug-ins"),
-                )
+                let nothing = match &self.folder {
+                    Some(Row::Group(_)) => "Nothing in this group fits this slot",
+                    _ => "No matching plug-ins",
+                };
+                d.child(div().p_2().text_color(theme::text_dim()).child(nothing))
             })
             .when(!self.rows.is_empty(), |d| {
                 d.child(
