@@ -1,0 +1,482 @@
+//! Songs and servers that nobody has, for the pictures of `--show start` and `--show join`.
+
+use super::*;
+use moss_project_model::{
+    Bpm, Editor, FileHash, KeySignature, NewNote, NewRecording, Person, PersonId, Project,
+    SAMPLE_RATE, TICKS_PER_QUARTER, TICKS_PER_WHOLE, TrackKind,
+};
+
+struct Song {
+    name: &'static str,
+    folder: &'static str,
+    when: &'static str,
+    bpm: f64,
+    /// Sharps, or flats below zero, and whether it is minor.
+    key: (i8, bool),
+    people: &'static [&'static str],
+    tracks: Tracks,
+}
+
+/// The colour of each track, what it holds, and the first bar and the length of each region.
+type Tracks = &'static [(usize, TrackKind, &'static [(f32, f32)])];
+
+const NOTES: TrackKind = TrackKind::Instrument;
+const SOUND: TrackKind = TrackKind::Audio;
+
+const SONGS: [Song; 5] = [
+    Song {
+        name: "Low Tide",
+        folder: "~/Music/Moss",
+        when: "Dec 23, 2026 · 18:23",
+        bpm: 96.,
+        key: (-1, true),
+        people: &["Anna", "Ben"],
+        tracks: &[
+            (0, SOUND, &[(2., 8.), (10., 8.), (18., 4.), (22., 8.)]),
+            (
+                1,
+                NOTES,
+                &[(2., 4.), (6., 4.), (10., 8.), (18., 4.), (22., 8.)],
+            ),
+            (
+                2,
+                NOTES,
+                &[(0., 2.), (2., 8.), (10., 8.), (22., 4.), (26., 6.)],
+            ),
+            (
+                3,
+                NOTES,
+                &[(10., 4.), (14., 4.), (20., 2.), (22., 4.), (26., 4.)],
+            ),
+            (4, SOUND, &[(4., 6.), (10., 8.), (18., 4.), (22., 8.)]),
+            (
+                5,
+                SOUND,
+                &[(2., 4.), (6., 3.6), (10., 8.), (22., 4.), (26., 3.6)],
+            ),
+            (6, SOUND, &[(7., 2.6), (12., 6.), (23., 3.), (26., 4.)]),
+            (
+                7,
+                NOTES,
+                &[(0., 6.), (10., 8.), (18., 4.), (22., 8.), (30., 2.)],
+            ),
+        ],
+    },
+    Song {
+        name: "Signal Path",
+        folder: "~/Music/Moss",
+        when: "Dec 22, 2026 · 14:06",
+        bpm: 120.,
+        key: (3, false),
+        people: &[],
+        tracks: &[
+            (2, NOTES, &[(0., 32.), (32., 32.)]),
+            (7, NOTES, &[(8., 48.)]),
+            (3, NOTES, &[(16., 24.), (40., 24.)]),
+            (0, SOUND, &[(0., 24.), (32., 32.)]),
+        ],
+    },
+    Song {
+        name: "Glass Garden",
+        folder: "~/Music/Demos",
+        when: "Dec 21, 2026 · 21:48",
+        bpm: 80.,
+        key: (1, false),
+        people: &["Mei"],
+        tracks: &[
+            (1, NOTES, &[(0., 8.), (8., 8.), (24., 16.)]),
+            (4, NOTES, &[(4., 4.), (8., 6.), (26., 4.), (32., 4.)]),
+            (6, NOTES, &[(2., 12.), (24., 8.), (32., 8.)]),
+            (2, SOUND, &[(8., 8.), (28., 8.)]),
+            (5, SOUND, &[(4., 8.), (24., 6.), (32., 8.)]),
+            (1, SOUND, &[(0., 16.), (24., 16.)]),
+        ],
+    },
+    Song {
+        name: "Night Shift",
+        folder: "~/Music/Moss",
+        when: "Dec 19, 2026 · 09:15",
+        bpm: 128.,
+        key: (-4, true),
+        people: &[],
+        tracks: &[
+            (
+                4,
+                SOUND,
+                &[
+                    (0., 8.),
+                    (8., 8.),
+                    (16., 8.),
+                    (24., 8.),
+                    (32., 8.),
+                    (40., 8.),
+                ],
+            ),
+            (
+                0,
+                SOUND,
+                &[
+                    (2., 4.),
+                    (6., 6.),
+                    (12., 4.),
+                    (16., 8.),
+                    (24., 4.),
+                    (32., 8.),
+                ],
+            ),
+            (
+                3,
+                SOUND,
+                &[
+                    (0., 6.),
+                    (6., 4.),
+                    (10., 6.),
+                    (24., 6.),
+                    (30., 6.),
+                    (42., 6.),
+                ],
+            ),
+            (
+                5,
+                SOUND,
+                &[
+                    (4., 8.),
+                    (12., 8.),
+                    (20., 4.),
+                    (26., 6.),
+                    (32., 8.),
+                    (40., 4.),
+                ],
+            ),
+            (
+                2,
+                SOUND,
+                &[
+                    (0., 4.),
+                    (4., 6.),
+                    (10., 8.),
+                    (18., 6.),
+                    (24., 8.),
+                    (40., 8.),
+                ],
+            ),
+            (
+                1,
+                NOTES,
+                &[
+                    (0., 12.),
+                    (12., 4.),
+                    (16., 8.),
+                    (24., 12.),
+                    (36., 4.),
+                    (40., 8.),
+                ],
+            ),
+            (
+                3,
+                NOTES,
+                &[
+                    (2., 6.),
+                    (8., 4.),
+                    (12., 8.),
+                    (20., 4.),
+                    (24., 8.),
+                    (36., 8.),
+                ],
+            ),
+            (
+                4,
+                NOTES,
+                &[
+                    (4., 4.),
+                    (8., 8.),
+                    (16., 6.),
+                    (24., 4.),
+                    (28., 4.),
+                    (40., 8.),
+                ],
+            ),
+            (
+                5,
+                SOUND,
+                &[
+                    (0., 6.),
+                    (8., 6.),
+                    (16., 4.),
+                    (20., 4.),
+                    (24., 6.),
+                    (40., 6.),
+                ],
+            ),
+            (
+                7,
+                SOUND,
+                &[
+                    (4., 4.),
+                    (8., 4.),
+                    (12., 8.),
+                    (20., 4.),
+                    (26., 6.),
+                    (40., 4.),
+                ],
+            ),
+            (
+                0,
+                SOUND,
+                &[
+                    (0., 8.),
+                    (8., 8.),
+                    (16., 8.),
+                    (24., 8.),
+                    (32., 8.),
+                    (40., 8.),
+                ],
+            ),
+        ],
+    },
+    Song {
+        name: "Soft Focus",
+        folder: "~/Music/Sketches",
+        when: "Dec 17, 2026 · 16:32",
+        bpm: 72.,
+        key: (0, false),
+        people: &[],
+        tracks: &[
+            (3, NOTES, &[(0., 36.)]),
+            (5, SOUND, &[(4., 24.)]),
+            (4, SOUND, &[(12., 24.)]),
+        ],
+    },
+];
+
+/// The colours of Anna, Ben and Mei, and of those after them.
+const PEOPLE: [usize; 5] = [3, 0, 1, 2, 4];
+
+fn editor(bpm: f64) -> Editor {
+    let mut editor = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: "Sam".into(),
+        colour: None,
+    });
+    let bpm = Bpm::new(bpm).expect("sample tempo");
+    editor.set_bpm(bpm).expect("sample tempo");
+    editor
+}
+
+fn add_track(editor: &mut Editor, colour: usize, kind: TrackKind, regions: &[(f32, f32)]) {
+    let track = editor.add_track(kind, "Track", None);
+    let track = track.expect("sample track");
+    let colour = Some(theme::person(colour));
+    (editor.set_track_colour(track, colour)).expect("sample colour");
+    let ticks = |bars: f32| (f64::from(bars) * TICKS_PER_WHOLE as f64) as i64;
+    for (start, length) in regions {
+        let (start, length) = (ticks(*start), ticks(*length));
+        if kind == SOUND {
+            let samples = editor.project().bpm().samples_per_tick(SAMPLE_RATE);
+            let sound = NewRecording {
+                file: FileHash([0; 32]),
+                frames: (length as f64 * samples) as u64,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: true,
+            };
+            let region = editor.add_recording(track, sound, start, 0, "");
+            region.expect("sample region");
+            continue;
+        }
+        let region = editor.add_midi_clip(track, start, length, "");
+        let region = region.expect("sample region");
+        let source = editor.project().clip(region).expect("sample region").source;
+        let notes = (0..length / TICKS_PER_QUARTER / 2).map(|i| NewNote {
+            start: i * TICKS_PER_QUARTER * 2,
+            length: TICKS_PER_QUARTER * 5 / 4,
+            key: [60, 64, 67, 71, 62, 65, 69, 72][i as usize % 8],
+            velocity: 100,
+            hold: Default::default(),
+        });
+        let notes: Vec<_> = notes.collect();
+        editor.add_notes(source, &notes).expect("sample notes");
+    }
+}
+
+fn picture(project: &Project, people: &[&str]) -> Picture {
+    let people = people.iter().zip(PEOPLE).zip(0..);
+    let people = people.map(|((name, colour), i)| {
+        online_person(&moss_sharing::Person {
+            id: [i; 16],
+            name: (*name).into(),
+            colour: theme::person(colour),
+            status: vec![],
+        })
+    });
+    Picture {
+        people: people.collect(),
+        ..Picture::of(project, Some(PersonId::from_raw(1)))
+    }
+}
+
+/// `start`, or with the name of what is unusual about the song on the stage.
+pub(super) fn window(
+    name: &str,
+    window: &mut Window,
+    cx: &mut Context<StartWindow>,
+) -> StartWindow {
+    let recent = |path: PathBuf, when: &str| Recent {
+        name: path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
+        path,
+        when: when.into(),
+        shared_with: Vec::new(),
+        missing: false,
+        shared: None,
+    };
+    let path = |folder: &str, name: &str| Path::new(folder).join(format!("{name}.moss"));
+    let mut pictures = HashMap::new();
+    let mut recents = Vec::new();
+    for song in &SONGS {
+        let mut editor = editor(song.bpm);
+        let key = KeySignature::new(song.key.0, song.key.1);
+        editor.set_key(0, key, false).expect("sample key");
+        for (colour, kind, regions) in song.tracks {
+            add_track(&mut editor, *colour, *kind, regions);
+        }
+        let path = path(song.folder, song.name);
+        let picture = picture(editor.project(), song.people);
+        pictures.insert(path.clone(), Ok(Rc::new(picture)));
+        recents.push(recent(path, song.when));
+    }
+    let templates = ["Band", "Podcast", "Beat"];
+    let mut templates: Vec<_> = templates.map(String::from).into();
+    let mut folder = "~/Music/Moss";
+    if name.contains("many") {
+        folder = "~/Documents/Music Projects/Commissions 2026";
+        templates.push("Live Recording with Strings and Choir".into());
+        templates.extend((1..=6).map(|i| format!("Room {i}")));
+        let mut editor = editor(96.);
+        for i in 0..40 {
+            let start = (i * 5 % 23) as f32;
+            let kind = if i % 3 == 0 { SOUND } else { NOTES };
+            add_track(&mut editor, i, kind, &[(start, 6.), (start + 9., 14.)]);
+        }
+        let point = editor.add_tempo_point(TICKS_PER_WHOLE, Bpm::new(180.5));
+        point.expect("sample tempo");
+        let title = "Rehearsal Recording from the Old Theatre, Second Evening";
+        let path = path(folder, title);
+        let people = ["Anna", "Ben", "Mei", "Jonas", "Maximilian Reyes de la Cruz"];
+        let picture = picture(editor.project(), &people);
+        pictures.insert(path.clone(), Ok(Rc::new(picture)));
+        recents.insert(0, recent(path, "Dec 24, 2026 · 10:30"));
+    }
+    let on_stage = recents[0].path.clone();
+    if name.contains("short") {
+        let mut editor = editor(120.);
+        add_track(&mut editor, 1, NOTES, &[(0., 2.)]);
+        let picture = picture(editor.project(), &[]);
+        pictures.insert(on_stage, Ok(Rc::new(picture)));
+        templates.clear();
+    } else if name.contains("damaged") {
+        let mut editor = editor(120.);
+        add_track(&mut editor, 1, NOTES, &[(0., 8.)]);
+        let picture = Picture {
+            is_damaged: true,
+            ..picture(editor.project(), &["Anna"])
+        };
+        pictures.insert(on_stage, Ok(Rc::new(picture)));
+    } else if name.contains("refused") {
+        let newer = "This project was changed by a newer version of Moss. Update Moss to open it.";
+        pictures.insert(on_stage, Err(newer.into()));
+    } else if name.contains("unread") {
+        pictures.clear();
+        recents[0].shared_with = vec!["Anna".into(), "Ben".into()];
+    }
+    recents.push(Recent {
+        missing: true,
+        ..recent(
+            path("/Volumes/Studio", "Paper Planes"),
+            "Dec 12, 2026 · 11:04",
+        )
+    });
+    if name.contains("empty") {
+        recents.clear();
+        templates.clear();
+    }
+    let template = |(i, name): (usize, String)| {
+        let mut editor = editor(120.);
+        add_track(
+            &mut editor,
+            [0, 5, 3][i % 3],
+            [SOUND, SOUND, NOTES][i % 3],
+            &[],
+        );
+        let path = Path::new("Templates").join(&name);
+        let picture = picture(editor.project(), &[]);
+        pictures.insert(path.clone(), Ok(Rc::new(picture)));
+        Template { path, name }
+    };
+    let data = StartData {
+        templates: templates.into_iter().enumerate().map(template).collect(),
+        recents,
+        reopen_last: false,
+        suggested_name: "Untitled 2".into(),
+        default_folder: folder.into(),
+    };
+    let mut view = StartWindow::new(data, name.starts_with("join"), window, cx);
+    view.pictures = pictures;
+    view.reading = Some(cx.spawn(async |_, _| std::future::pending().await));
+    if name.contains("missing") {
+        view.stage = view.data.recents.last().map(|it| it.path.clone());
+    }
+    if name.starts_with("join") {
+        view.show_join(window, cx);
+        if name == "join-error" {
+            view.invite.update(cx, |field, cx| {
+                field.set_value("moss://127.0.0.1".into(), false, cx)
+            });
+        }
+        if matches!(name, "join" | "join-failed") {
+            add_sessions(&mut view, name == "join-failed");
+        }
+    }
+    view
+}
+
+fn add_sessions(view: &mut StartWindow, one_fails: bool) {
+    let group = |address: &str, key: &str| {
+        let server = SavedServer::parse(address, &key.repeat(32));
+        Group::new(server.expect("sample address"))
+    };
+    let mut studio = group("studio.moss.test:8443", "ab");
+    let mut band = group("band.moss.test:443", "cd");
+    let song = |id, title: &str, names: &[&str]| ListedSession {
+        project: [id; 16],
+        name: title.into(),
+        secret: [0; 32],
+        changed: 1797160800 - u64::from(id) * 3600,
+        people: names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| moss_sharing::Person {
+                id: [i as u8; 16],
+                name: (*name).into(),
+                colour: theme::person(i + id as usize),
+                status: vec![],
+            })
+            .collect(),
+    };
+    let there = song(1, "Pacific Avenue", &["Jamie Rivera", "Sam Lee"]);
+    studio.sessions = vec![there, song(2, "Summer Demo", &[])];
+    view.data.recents[0].shared = Some(SharedCopy {
+        server: "studio.moss.test:8443".into(),
+        project: [1; 16],
+        left: false,
+    });
+    if one_fails {
+        band.error = Some("Couldn’t reach the sharing server. Check your connection.".into());
+    } else {
+        band.sessions.push(song(3, "Ferry Song", &["Max Reyes"]));
+    }
+    view.groups = vec![studio, band];
+}

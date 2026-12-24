@@ -28,7 +28,7 @@ use crate::project_window::ProjectWindow;
 use crate::project_window::layout::SavedWindow;
 use crate::project_window::workspace::Workspace;
 use crate::settings::Settings;
-use crate::start_window::{StartData, StartEvent, StartWindow};
+use crate::start_window::{BUTTONS, StartData, StartEvent, StartWindow};
 use crate::{
     commands, macos, settings::plugins_tab, settings_window, updates, widgets, widgets::theme,
 };
@@ -36,7 +36,8 @@ use crate::{
 pub const DEMO_SEED: u64 = 7;
 const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0));
 const MIN_WINDOW: Size<Pixels> = size(px(1120.0), px(480.0));
-const START_WINDOW: Size<Pixels> = size(px(600.0), px(470.0));
+const START_WINDOW: Size<Pixels> = size(px(976.0), px(640.0));
+const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0));
 /// How often Moss looks for files that the Finder has passed on.
 const REQUESTS_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -287,6 +288,12 @@ pub fn title(workspace: &Workspace, cx: &App) -> String {
     title_with(name, workspace.project().name())
 }
 
+/// The same for the start window.
+pub fn start_title(cx: &App) -> String {
+    let name = cx.try_global::<Application>().and_then(Application::name);
+    title_with(name, "Moss")
+}
+
 fn title_with(name: Option<String>, title: &str) -> String {
     match name {
         Some(name) => format!("{title} — {name}"),
@@ -404,17 +411,21 @@ fn open_start(
     let profile = program.profile.clone();
     let options = WindowOptions {
         window_bounds: Some(centered(START_WINDOW, cx)),
-        window_min_size: Some(START_WINDOW),
+        window_min_size: Some(MIN_START_WINDOW),
+        // Its toolbar is in the title bar of a Mac.
         titlebar: Some(TitlebarOptions {
-            title: Some(title_with(program.name(), "Moss").into()),
-            ..Default::default()
+            title: Some(start_title(cx).into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(BUTTONS.0), px(BUTTONS.1))),
         }),
+        // Otherwise macOS 27 waits for a second click before it passes one on.
+        app_owns_titlebar_drag: true,
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
         #[cfg(all(target_os = "linux", not(test)))]
         check_first_window(window, cx);
-        macos::colour_title_bar(window, theme::panel());
+        macos::colour_title_bar(window, theme::bar());
         let start =
             cx.new(|cx| StartWindow::new(data, has_project, window, cx).with_profile(profile));
         if to_join {

@@ -88,6 +88,10 @@ icons! {
     Chevron = r##"<path stroke-width="2.2" d="M7.5 10l4.5 4.5 4.5-4.5"/>"##;
     Close = r##"<path stroke-width="2" d="M7 7l10 10M17 7L7 17"/>"##;
     Folder = r##"<path d="M3 7V5h7l2 3h9v11H3V7zm0 4h18"/>"##;
+    Back = r##"<path d="M14 5l-7 7 7 7"/>"##;
+    Clock = r##"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"##;
+    Download = r##"<path d="M12 3v12M7 10l5 5 5-5M4 16v4h16v-4"/>"##;
+    Tracks = r##"<path fill="#000" stroke-width="1" d="M3 5h11v2H3zM7 11h14v2H7zM3 17h13v2H3z"/>"##;
     TriangleRight = r##"<path fill="#000" stroke-width="2" d="M8.5 5.5v13l9-6.5z"/>"##;
     TriangleDown = r##"<path fill="#000" stroke-width="2" d="M5.5 8.5h13l-6.5 9z"/>"##;
     // Calls.

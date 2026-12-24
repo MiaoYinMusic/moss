@@ -6,11 +6,12 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Corners, IntoElement, Pixels, SharedString, Styled, Window, canvas, fill, point,
-    px, size,
+    App, Bounds, Corners, Hsla, IntoElement, Pixels, SharedString, Styled, Window, canvas, fill,
+    point, px, size,
 };
 use moss_project_model::{
-    Bpm, KeySignature, Note, PersonId, Project, ProjectFolder, SAMPLE_RATE, Ticks, Track, TrackKind,
+    Bars, Bpm, KeySignature, Note, PersonId, Project, ProjectFolder, SAMPLE_RATE, Ticks, Track,
+    TrackKind,
 };
 use moss_project_session::SessionError;
 
@@ -27,10 +28,6 @@ const LEAST_BARS: i64 = 8;
 /// Of a small picture.
 pub(super) const CORNER: f32 = 4.;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage will show the rest of it")
-)]
 pub(super) struct Picture {
     /// The slowest and the fastest.
     pub tempo: (Bpm, Bpm),
@@ -38,6 +35,7 @@ pub(super) struct Picture {
     pub key: Option<KeySignature>,
     pub seconds: f64,
     pub width: Ticks,
+    pub bars: Bars,
     pub lanes: Vec<Lane>,
     /// Also those that have no lane, because there are too many.
     pub tracks: usize,
@@ -46,12 +44,9 @@ pub(super) struct Picture {
     pub is_damaged: bool,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage will show the rest of it")
-)]
 pub(super) struct Lane {
     pub kind: TrackKind,
+    pub color: Hsla,
     /// What lies on top comes last.
     pub regions: Vec<Region>,
 }
@@ -102,6 +97,7 @@ impl Picture {
             key: project.keys().chosen_at(0),
             seconds: tempo.frames_between(0, project.end()) / SAMPLE_RATE,
             width,
+            bars: project.bars().clone(),
             lanes: lanes(project, &tracks[..tracks.len().min(MOST_LANES)], width),
             tracks: tracks.len(),
             people: people.collect(),
@@ -147,6 +143,7 @@ impl Picture {
 fn lanes(project: &Project, tracks: &[&Track], width: Ticks) -> Vec<Lane> {
     let lanes = tracks.iter().map(|track| Lane {
         kind: track.kind,
+        color: colors(track.created, track.colour, track.muted).wave,
         regions: Vec::new(),
     });
     let mut lanes: Vec<_> = lanes.collect();

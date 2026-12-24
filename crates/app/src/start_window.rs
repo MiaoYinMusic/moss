@@ -2,9 +2,9 @@
 //! the system panel on OpenPanel and supplies fresh recents after Forget.
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful,
+    Window, div, prelude::*, px,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,7 +21,13 @@ use picture::Picture;
 use std::rc::Rc;
 use std::time::{Duration, UNIX_EPOCH};
 
+pub use frame::BUTTONS;
+
+mod frame;
 mod picture;
+#[cfg(feature = "capture")]
+mod samples;
+mod stage;
 
 pub struct Recent {
     pub path: PathBuf,
@@ -193,6 +199,8 @@ pub struct StartWindow {
     error: Option<SharedString>,
     /// What Moss does or has done, until there is something else to say.
     note: Option<SharedString>,
+    /// The toolbar is pressed, and moves the window with the pointer.
+    is_grabbed: bool,
 }
 
 impl EventEmitter<StartEvent> for StartWindow {}
@@ -247,6 +255,7 @@ impl StartWindow {
             invite,
             error: None,
             note: None,
+            is_grabbed: false,
         };
         this.read_pictures(cx);
         this
@@ -812,13 +821,13 @@ impl StartWindow {
             .debug_selector(|| "templates".into())
             .track_scroll(&self.template_scroll)
             .max_h(templates_height(window))
+            .min_h_0()
             .overflow_y_scroll()
             .children(rows.map(|template| self.template_row(template, cx)));
         let section = div()
-            .flex_none()
-            .pt_2()
-            .border_t_1()
-            .border_color(theme::border())
+            .min_h_0()
+            .flex()
+            .flex_col()
             .child(div().pb_1().text_xs().child("Templates"))
             .child(list);
         Some(section)
@@ -1360,10 +1369,16 @@ fn session_detail(_id: &'static str, text: String) -> Div {
     dim(text)
 }
 
+/// The color of text that is not the first one to be read.
+fn soft() -> Hsla {
+    gpui::rgb(0xc9cdcf).into()
+}
+
 fn dim(text: String) -> Div {
     div()
-        .text_xs()
-        .text_color(theme::text_dim())
+        .text_size(px(11.5))
+        .text_color(gpui::rgb(0xacb0b2))
+        .font_features(widgets::even_digits())
         .truncate()
         .child(text)
 }
@@ -1381,164 +1396,122 @@ pub(crate) fn check_invite(text: &str) -> Result<(), &'static str> {
     text.trim().parse::<moss_sharing::Invite>().map(|_| ())
 }
 
-impl Render for StartWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let on_new = matches!(self.page, Page::New);
+impl StartWindow {
+    /// What Return does.
+    fn go_on(&self, label: &'static str, cx: &Context<Self>) -> Stateful<Div> {
+        widgets::primary("choose-project", label)
+            .min_w(px(80.))
+            .on_click(cx.listener(|this, _, window, cx| match this.page {
+                Page::New => this.create(cx),
+                Page::Join(_) => this.confirm(window, cx),
+            }))
+    }
+
+    fn new_page(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let recents = &self.data.recents;
+        let list = div()
+            .id("recents")
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .when(recents.is_empty(), |list| {
+                list.child(dim("No recent projects.".into()))
+            })
+            .children(
+                recents
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| self.recent(i, r, cx)),
+            );
+        let column = || div().min_h_0().p_4().flex().flex_col().gap_3();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(self.stage(window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child("Recent Projects")
+                            .child(list),
+                    )
+                    .child(
+                        column()
+                            .flex_none()
+                            .w(px(356.))
+                            .border_l_1()
+                            .border_color(theme::border())
+                            .children(self.template_list(window, cx))
+                            .child(self.form(cx))
+                            .child(div().flex().justify_end().child(self.go_on("Create", cx))),
+                    ),
+            )
+    }
+
+    fn join_page(&self, cx: &Context<Self>) -> Div {
         let session = self.chosen_session();
         let rejoin = session
             .and_then(|key| self.local_copy(key))
             .is_some_and(|(_, left)| left);
         let label = match &self.page {
-            Page::New => Some("Create"),
-            Page::Join(Step::Link) => None,
             Page::Join(Step::Session(_)) if rejoin => Some("Rejoin"),
             Page::Join(Step::Session(_)) => Some("Open"),
             Page::Join(Step::Copy { .. }) => Some("Join"),
+            _ => None,
         };
-        let in_list = on_new && self.is_in_list(window);
-        let stage = self.place_on_stage().filter(|_| on_new);
-        let open = stage.map(|i| {
-            if self.data.recents[i].missing {
-                return widgets::placeholder("missing-project", "Missing");
-            }
-            // The one that Return presses is lit.
-            widgets::toggle_in(theme::accent(), "open-stage", "Open", in_list)
-                .on_click(cx.listener(|this, _, _, cx| this.open_stage(cx)))
-        });
-        let go_on = label.map(|label| {
-            widgets::toggle_in(theme::accent(), "choose-project", label, !in_list)
-                .min_w(px(80.))
-                .on_click(cx.listener(|this, _, window, cx| match this.page {
-                    Page::New => this.create(cx),
-                    Page::Join(_) => this.confirm(window, cx),
-                }))
-        });
-        let back = match &self.page {
-            Page::New => widgets::button("join-invite", "Join")
-                .on_click(cx.listener(|this, _, window, cx| this.show_join(window, cx))),
-            Page::Join(Step::Copy { .. }) => widgets::button("back-to-invite", "Back")
-                .on_click(cx.listener(|this, _, window, cx| this.show_join(window, cx))),
-            Page::Join(_) => widgets::button("new-project", "Back")
-                .on_click(cx.listener(|this, _, window, cx| this.show_new(window, cx))),
-        };
-        let update = crate::updates::ready(cx).map(|version| {
-            widgets::button("update", format!("Update to Moss {version}…")).on_click(
-                |_, window, cx| {
-                    window.dispatch_action(Box::new(crate::commands::CheckForUpdates), cx);
-                },
+        let warning = widgets::text(
+            "rejoin-warning",
+            "Rejoining will send changes made since you left to everyone.",
+        );
+        div()
+            .flex_1()
+            .min_h_0()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.form(cx))
+            .child(
+                div()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .text_xs()
+                    .child("Sessions"),
             )
-        });
+            .child(self.session_list(cx))
+            .when(rejoin, |page| page.child(warning.flex_none().text_xs()))
+            .children(label.map(|label| div().flex().justify_end().child(self.go_on(label, cx))))
+    }
+}
+
+impl Render for StartWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = match self.page {
+            Page::New => self.new_page(window, cx),
+            Page::Join(_) => self.join_page(cx),
+        };
         let chooser = div()
             .size_full()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_4()
             .bg(theme::panel())
             .key_context("TextField")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             .on_key_down(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .items_center()
-                    .flex_wrap()
-                    .child(
-                        widgets::button("open-panel", "Open…")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenPanel))),
-                    )
-                    .child(back),
-            )
-            .child(self.form(cx))
-            .when(!on_new, |chooser| {
-                chooser
-                    .child(
-                        div()
-                            .pt_2()
-                            .border_t_1()
-                            .border_color(theme::border())
-                            .text_xs()
-                            .child("Sessions"),
-                    )
-                    .child(self.session_list(cx))
-                    .when(rejoin, |chooser| {
-                        chooser.child(
-                            widgets::text(
-                                "rejoin-warning",
-                                "Rejoining will send changes made since you left to everyone.",
-                            )
-                            .flex_none()
-                            .text_xs(),
-                        )
-                    })
-            })
-            .when(on_new, |chooser| {
-                chooser
-                    .children(self.template_list(window, cx))
-                    .child(
-                        div()
-                            .pt_2()
-                            .border_t_1()
-                            .border_color(theme::border())
-                            .text_xs()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_1()
-                            .child("Recent Projects")
-                            .child(
-                                widgets::toggle(
-                                    "reopen-last",
-                                    "Reopen Last Project",
-                                    self.data.reopen_last,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        cx.emit(StartEvent::ReopenLast(!this.data.reopen_last))
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("recents")
-                            .track_scroll(&self.scroll)
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .when(self.data.recents.is_empty(), |list| {
-                                list.child(dim("No recent projects.".into()))
-                            })
-                            .children(
-                                self.data
-                                    .recents
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, r)| self.recent(i, r, cx)),
-                            ),
-                    )
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .children(update)
-                    .child(div().flex_1())
-                    .when(self.project_open, |row| {
-                        row.child(
-                            widgets::button("cancel-start", "Cancel")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::Close))),
-                        )
-                    })
-                    .children(open)
-                    .children(go_on),
-            );
+            .child(self.toolbar(cx))
+            .child(page)
+            .child(self.footer(cx));
         div()
             .size_full()
             .text_size(px(13.0))
@@ -1561,7 +1534,6 @@ pub(crate) mod preview {
     };
     use crate::project_window::share_dialog::{ShareData, ShareDialog, ShareState, share_button};
     use gpui::{AnyView, App, HeadlessAppContext, size};
-    use moss_project_model::{Editor, Person, PersonId, Project, TICKS_PER_WHOLE, TrackKind};
     use moss_project_session::ShareTarget;
     use std::{
         process::ExitCode,
@@ -1601,8 +1573,12 @@ pub(crate) mod preview {
         let (width, height) = match name {
             "field" | "field-selection" => (352., 196.),
             "field-narrow" => (184., 196.),
-            "start" | "join" | "join-empty" | "join-failed" => (640., 500.),
-            "start-empty" | "start-narrow" | "join-error" => (380., 420.),
+            _ if name.starts_with("start") || name.starts_with("join") => {
+                match name.ends_with("-narrow") {
+                    true => (800., 470.),
+                    false => (976., 640.),
+                }
+            }
             "people" | "history" | "history-hover" => (280., 540.),
             "people-empty" | "history-empty" | "people-narrow" | "history-narrow" => (202., 400.),
             "offline" | "refused" => (466., 480.),
@@ -1660,49 +1636,6 @@ pub(crate) mod preview {
         }
     }
 
-    /// The colour of each track, and the first bar and the length of each region.
-    type Tracks = &'static [(usize, &'static [(f32, f32)])];
-
-    const SONGS: [Tracks; 2] = [
-        &[
-            (0, &[(2., 8.), (10., 8.), (18., 4.), (22., 8.)]),
-            (1, &[(2., 4.), (6., 4.), (10., 8.), (18., 4.), (22., 8.)]),
-            (2, &[(0., 2.), (2., 8.), (10., 8.), (22., 4.), (26., 6.)]),
-            (3, &[(10., 4.), (14., 4.), (20., 2.), (22., 4.), (26., 4.)]),
-            (4, &[(4., 6.), (10., 8.), (18., 4.), (22., 8.)]),
-            (5, &[(2., 4.), (6., 3.6), (10., 8.), (22., 4.), (26., 3.6)]),
-            (6, &[(7., 2.6), (12., 6.), (23., 3.), (26., 4.)]),
-            (7, &[(0., 6.), (10., 8.), (18., 4.), (22., 8.), (30., 2.)]),
-        ],
-        &[
-            (2, &[(0., 32.), (32., 32.)]),
-            (7, &[(8., 48.)]),
-            (3, &[(16., 24.), (40., 24.)]),
-            (0, &[(0., 24.), (32., 32.)]),
-        ],
-    ];
-
-    fn song(tracks: Tracks) -> Project {
-        let me = Person {
-            id: PersonId::from_raw(1),
-            name: "Sam Lee".into(),
-            colour: None,
-        };
-        let mut editor = Editor::in_memory(me);
-        for (colour, regions) in tracks {
-            let track = editor.add_track(TrackKind::Instrument, "Track", None);
-            let track = track.expect("fixture track");
-            let colour = Some(theme::person(*colour));
-            (editor.set_track_colour(track, colour)).expect("fixture colour");
-            for (start, length) in *regions {
-                let ticks = |bars: f32| (f64::from(bars) * TICKS_PER_WHOLE as f64) as i64;
-                let region = editor.add_midi_clip(track, ticks(*start), ticks(*length), "");
-                region.expect("fixture region");
-            }
-        }
-        editor.project().clone()
-    }
-
     fn build(name: &str, window: &mut Window, cx: &mut App) -> Preview {
         let people: Vec<_> = [
             ("Sam Lee", "Editing Bass"),
@@ -1730,109 +1663,8 @@ pub(crate) mod preview {
             "field" | "field-selection" | "field-narrow" => {
                 crate::widgets::text_field::preview(name, window, cx)
             }
-            "start" | "start-empty" | "start-narrow" | "join" | "join-empty" | "join-failed"
-            | "join-error" => {
-                let mut recents: Vec<_> = [
-                    "Pacific Avenue",
-                    "Summer Demo with a rather long project title and an alternate ending",
-                    "Ferry Song",
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(i, title)| Recent {
-                    path: PathBuf::from("~/Music/Moss").join(title),
-                    name: title.into(),
-                    when: ["Today, 9:47 AM", "Yesterday", "Dec 4, 2026 · 20:43"][i].into(),
-                    shared_with: if i == 0 {
-                        vec!["Jamie".into(), "Max".into()]
-                    } else {
-                        vec![]
-                    },
-                    missing: i == 2,
-                    shared: None,
-                })
-                .collect();
-                if name == "start-empty" {
-                    recents.clear();
-                }
-                let templates = ["Band", "Podcast with two microphones", "Rock", "Trailer"];
-                let template = |name: &str| Template {
-                    path: PathBuf::from("Templates").join(name),
-                    name: name.into(),
-                };
-                let data = StartData {
-                    templates: match recents.is_empty() {
-                        true => Vec::new(),
-                        false => templates.map(template).into(),
-                    },
-                    recents,
-                    reopen_last: false,
-                    suggested_name: "Untitled 3".into(),
-                    default_folder: "~/Music/Moss".into(),
-                };
-                cx.new(|cx| {
-                    let mut view = StartWindow::new(data, name.starts_with("join"), window, cx);
-                    for (recent, tracks) in view.data.recents.iter().zip(SONGS) {
-                        let picture = Rc::new(Picture::of(&song(tracks), None));
-                        view.pictures.insert(recent.path.clone(), Ok(picture));
-                    }
-                    if name.starts_with("join") {
-                        view.show_join(window, cx);
-                        if name == "join-error" {
-                            view.invite.update(cx, |field, cx| {
-                                field.set_value("moss://127.0.0.1".into(), false, cx)
-                            });
-                        }
-                        if matches!(name, "join" | "join-failed") {
-                            let mut studio = Group::new(
-                                SavedServer::parse("studio.moss.test:8443", &"ab".repeat(32))
-                                    .expect("fixture address"),
-                            );
-                            let mut band = Group::new(
-                                SavedServer::parse("band.moss.test:443", &"cd".repeat(32))
-                                    .expect("fixture address"),
-                            );
-                            let song = |id, title: &str, names: &[&str]| ListedSession {
-                                project: [id; 16],
-                                name: title.into(),
-                                secret: [0; 32],
-                                changed: 1797160800 - u64::from(id) * 3600,
-                                people: names
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, name)| moss_sharing::Person {
-                                        id: [i as u8; 16],
-                                        name: (*name).into(),
-                                        colour: theme::person(i + id as usize),
-                                        status: vec![],
-                                    })
-                                    .collect(),
-                            };
-                            studio.sessions.push(song(
-                                1,
-                                "Pacific Avenue",
-                                &["Jamie Rivera", "Sam Lee"],
-                            ));
-                            studio.sessions.push(song(2, "Summer Demo", &[]));
-                            view.data.recents[0].shared = Some(SharedCopy {
-                                server: "studio.moss.test:8443".into(),
-                                project: [1; 16],
-                                left: false,
-                            });
-                            if name == "join-failed" {
-                                band.error = Some(
-                                    "Couldn’t reach the sharing server. Check your connection."
-                                        .into(),
-                                );
-                            } else {
-                                band.sessions.push(song(3, "Ferry Song", &["Max Reyes"]));
-                            }
-                            view.groups = vec![studio, band];
-                        }
-                    }
-                    view
-                })
-                .into()
+            _ if name.starts_with("start") || name.starts_with("join") => {
+                cx.new(|cx| samples::window(name, window, cx)).into()
             }
             "people" | "people-empty" | "people-narrow" => cx
                 .new(|cx| {
@@ -2088,7 +1920,7 @@ mod tests {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
         let mut events = cx.events(&view);
-        cx.simulate_resize(size(px(425.), px(420.)));
+        cx.simulate_resize(size(px(800.), px(470.)));
         cx.simulate_keystrokes("down down enter");
         assert!(events.try_recv().is_err());
         click(cx, "forget-1");
@@ -2142,7 +1974,7 @@ mod tests {
     fn a_project_begins_from_the_chosen_template(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(600.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470.)));
         let mut events = cx.events(&view);
         let mut begins = |name: &str, from: &str| {
             let event = events.try_recv();
@@ -2184,7 +2016,7 @@ mod tests {
     fn a_song_and_a_template_are_two_choices(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(600.), px(600.)));
+        cx.simulate_resize(size(px(800.), px(600.)));
         let mut events = cx.events(&view);
         press(cx, "template-1", MouseButton::Left, 1);
         press(cx, "recent-2", MouseButton::Left, 1);
@@ -2229,7 +2061,7 @@ mod tests {
     fn command_return_opens_the_song_and_creates_nothing(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(600.), px(600.)));
+        cx.simulate_resize(size(px(800.), px(600.)));
         let mut events = cx.events(&view);
         let mut opens = |name: &str| {
             let event = events.try_recv();
@@ -2294,7 +2126,7 @@ mod tests {
         let recents: Vec<_> = data.recents.iter().map(|it| it.path.clone()).collect();
         let templates: Vec<_> = data.templates.iter().map(|it| it.path.clone()).collect();
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, false, window, cx));
-        cx.simulate_resize(size(px(600.), px(600.)));
+        cx.simulate_resize(size(px(800.), px(600.)));
         view.update(cx, |this, cx| {
             assert!(this.pictures.values().all(|it| it.is_ok()));
             assert_eq!(this.pictures.len(), 2 + templates.len());
@@ -2324,7 +2156,7 @@ mod tests {
             view.reading = Some(cx.spawn(async |_, _| std::future::pending().await));
             view
         });
-        cx.simulate_resize(size(px(600.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470.)));
         let events = Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|_, cx| {
             let events = events.clone();
@@ -2370,7 +2202,7 @@ mod tests {
     fn the_right_button_opens_the_menu_of_a_template(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(600.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470.)));
         let mut events = cx.events(&view);
         press(cx, "template-1", MouseButton::Right, 1);
         // Escape is for the menu, and not for the window.
@@ -2415,7 +2247,7 @@ mod tests {
             ..data()
         };
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, true, window, cx));
-        cx.simulate_resize(size(px(600.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470.)));
         let mut events = cx.events(&view);
         press(cx, "template-1", MouseButton::Right, 1);
         click(cx, "template-rename");
@@ -2458,7 +2290,7 @@ mod tests {
     fn the_message_about_a_name_goes_with_the_next_letter(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(600.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470.)));
         press(cx, "template-1", MouseButton::Right, 1);
         click(cx, "template-rename");
         cx.simulate_input("a/b");
@@ -2481,13 +2313,92 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(many, true, window, cx));
         let mut last = 0.;
         for height in [470., 800., 1200.] {
-            cx.simulate_resize(size(px(600.), px(height)));
+            cx.simulate_resize(size(px(800.), px(height)));
             let list = cx.debug_bounds("templates").unwrap().size.height;
             let rows = list / px(TEMPLATE_HEIGHT);
             assert_eq!(rows.fract(), 0.5, "at {height}");
             assert!(rows > last && rows < 20., "{rows} at {height}");
             last = rows;
         }
+    }
+
+    #[gpui::test]
+    fn all_of_it_is_in_reach_in_the_smallest_window(cx: &mut TestAppContext) {
+        let songs: Vec<_> = (0..20).map(|i| format!("Song {i}")).collect();
+        let songs: Vec<_> = songs.iter().map(|it| it.as_str()).collect();
+        let data = StartData {
+            templates: (0..8).flat_map(|_| with_templates().templates).collect(),
+            ..with_songs(&songs)
+        };
+        let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, true, window, cx));
+        for (width, height, stage) in [(976., 640., 230.), (800., 470., 120.), (1600., 1200., 230.)]
+        {
+            cx.simulate_resize(size(px(width), px(height)));
+            view.update(cx, |view, cx| view.set_error("Choose another name.", cx));
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("stage").unwrap().size.height, px(stage));
+            let footer = cx.debug_bounds("start-footer").unwrap();
+            assert_eq!(footer.bottom(), px(height));
+            for id in [
+                "open-panel",
+                "join-invite",
+                "open-stage",
+                "recent-0",
+                "template-empty",
+                "text-field",
+                "project-folder",
+                "start-error",
+                "choose-project",
+            ] {
+                let place = cx.debug_bounds(id).unwrap();
+                assert!(
+                    place.bottom() <= footer.top() && place.right() <= px(width),
+                    "{id} is at {place:?} with {width} x {height}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_missing_song_on_the_stage_can_only_be_removed(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let mut events = cx.events(&view);
+        cx.simulate_keystrokes("down down enter cmd-enter");
+        assert!(cx.debug_bounds("open-stage").is_none());
+        assert!(events.try_recv().is_err());
+        click(cx, "forget-stage");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::Forget { path }) if path.ends_with("Chorus"))
+        );
+    }
+
+    /// Presses on `start`, or on the empty toolbar, and moves within the toolbar. GPUI has
+    /// no windows to move in a test, and says so with a panic.
+    #[cfg(target_os = "macos")]
+    fn drag_into_the_toolbar(start: Option<&'static str>, cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let bar = cx.debug_bounds("start-toolbar").unwrap();
+        let empty = gpui::point(bar.left() + px(120.), bar.center().y);
+        let start = start.map_or(empty, |start| cx.debug_bounds(start).unwrap().center());
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(empty, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(empty, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(empty, None, Default::default());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn the_toolbar_moves_the_window(cx: &mut TestAppContext) {
+        drag_into_the_toolbar(None, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn a_press_on_a_button_or_a_field_moves_no_window(cx: &mut TestAppContext) {
+        drag_into_the_toolbar(Some("join-invite"), cx);
+        drag_into_the_toolbar(Some("text-field"), cx);
     }
 
     #[gpui::test]
