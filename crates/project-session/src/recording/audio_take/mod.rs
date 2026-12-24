@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
     AtomicBool, AtomicU64,
@@ -18,8 +19,8 @@ use moss_project_model::{
     Ticks, TrackId, TrackKind,
 };
 
-use super::recovery;
 use super::take_placement::Facts;
+use super::{Punch, recovery};
 use crate::SessionError;
 use crate::state::file_hash;
 
@@ -303,6 +304,54 @@ struct Writer {
     is_unwanted: Arc<AtomicBool>,
 }
 
+/// The raw frames to append, and where each new part begins in the file.
+/// A read can start in the middle of a part and end before the last known segment.
+fn parts(
+    segments: &[Segment],
+    raw: Range<u64>,
+    mut file: u64,
+    punch: Punch,
+    facts: &Facts,
+) -> Vec<(Range<u64>, Option<Segment>)> {
+    // Twice the seam between takes.
+    let padding = 0.020 * facts.rate;
+    let mut parts = Vec::new();
+    let first = segments.partition_point(|s| s.frame <= raw.start);
+    for (i, segment) in segments.iter().enumerate().skip(first.saturating_sub(1)) {
+        if segment.frame >= raw.end {
+            break;
+        }
+        if segment.pass < facts.first_pass {
+            continue;
+        }
+        let left = if segment.pass == facts.first_pass {
+            facts.from
+        } else {
+            punch.left
+        };
+        let (Some(left), Some(right)) = (
+            segment.frame_at(left as f64),
+            segment.frame_at(punch.right as f64),
+        ) else {
+            continue;
+        };
+        let start = segment.frame.max((left - padding).ceil() as u64);
+        let next = segments.get(i + 1).map_or(raw.end, |s| s.frame);
+        let end = next.min(raw.end).min((right + padding).ceil() as u64);
+        let kept = start.max(raw.start)..end;
+        if !kept.is_empty() {
+            let beginning = (start >= raw.start).then(|| Segment {
+                frame: file,
+                tick: segment.tick_at(start),
+                ..*segment
+            });
+            file += kept.end - kept.start;
+            parts.push((kept, beginning));
+        }
+    }
+    parts
+}
+
 impl Writer {
     fn run(mut self) {
         let copied = self.copy();
@@ -341,32 +390,61 @@ impl Writer {
         let handle = self.take.handle();
         // Room for a second.
         let mut samples = vec![0.0; self.take.sample_rate() as usize * channels];
-        let mut frames = 0;
+        let mut raw = 0;
         let mut shown = (0, Instant::now());
         loop {
             // Before reading: what comes after that is not read any more.
             let is_over =
                 self.is_unwanted.load(Acquire) || handle.status() != TakeStatus::Recording;
             let count = self.take.read(&mut samples);
-            self.follow_transport()?;
+            if self.facts.punch.is_none() {
+                self.follow_transport()?;
+            }
             if count > 0 {
                 let samples = &mut samples[..count];
                 for sample in samples.iter_mut().filter(|sample| !sample.is_finite()) {
                     // A broken driver. The file would end here otherwise.
                     *sample = 0.0;
                 }
-                self.recorder.append(samples)?;
-                frames += (count / channels) as u64;
+                let end = raw + (count / channels) as u64;
+                match self.facts.punch {
+                    Some(punch) => self.append_punch(punch, raw..end, samples)?,
+                    None => self.recorder.append(samples)?,
+                }
+                raw = end;
             } else if is_over {
-                return Ok(frames);
+                return Ok(self.recorder.peaks().frames() as u64);
             } else {
                 std::thread::sleep(PAUSE);
             }
+            let frames = self.recorder.peaks().frames();
             let (shown_frames, at) = shown;
             if frames > shown_frames && at.elapsed() >= PREVIEW && self.show() {
                 shown = (frames, Instant::now());
             }
         }
+    }
+
+    fn append_punch(
+        &mut self,
+        punch: Punch,
+        raw: Range<u64>,
+        samples: &[f32],
+    ) -> Result<(), MediaError> {
+        let channels = usize::from(self.take.channels());
+        let offset = raw.start;
+        let at = |frame: u64| (frame - offset) as usize * channels;
+        let frames = self.recorder.peaks().frames() as u64;
+        let segments = self.take.segments();
+        for (kept, beginning) in parts(segments, raw, frames, punch, &self.facts) {
+            if let Some(segment) = beginning {
+                self.facts.segments.push(segment);
+                write_note(&self.path, &self.facts)?;
+            }
+            self.recorder
+                .append(&samples[at(kept.start)..at(kept.end)])?;
+        }
+        Ok(())
     }
 
     /// Makes a new preview if somebody has taken the last one.
@@ -474,7 +552,10 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());
-        editor.record_takes_over(track, &new, &name, &facts.tempo, facts.overlapping)
+        let fixed = facts
+            .punch_end()
+            .is_some_and(|end| stretches.iter().any(|s| s.end == end));
+        editor.place_recording(track, &new, &name, &facts.tempo, facts.overlapping, fixed)
     })
 }
 

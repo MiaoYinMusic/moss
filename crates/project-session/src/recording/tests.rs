@@ -483,6 +483,50 @@ fn sing(rig: &mut Rig, microphone: &mut OfflineInput, time: Duration) {
 }
 
 #[test]
+fn recording_after_the_punch_waits_for_the_next_pass() {
+    let (mut rig, track, mut microphone) = singer();
+    rig.set_cycle(Some((0, BAR)), true);
+    let range = (BEAT, 2 * BEAT);
+    rig.set_punch(Some(range), true).unwrap();
+    rig.play();
+    sing(&mut rig, &mut microphone, BAR_TIME * 7 / 4);
+    rig.record().unwrap();
+    let facts = &rig.recording.running.audio[0].facts;
+    assert_eq!((facts.first_pass, facts.from), (2, BEAT));
+    sing(&mut rig, &mut microphone, BAR_TIME / 8);
+    rig.tick();
+    let heard = rig.core.engine.heard_at(rig.host_time());
+    let preview = preview_of_audio(&rig.recording.running.audio[0], heard);
+    assert_eq!((preview.start, preview.end), (BEAT, BEAT));
+    assert!(rig.recording().is_empty());
+    sing(&mut rig, &mut microphone, BAR_TIME * 7 / 8);
+    rig.tick();
+    let preview = &rig.recording()[0];
+    assert_eq!(preview.pass, 0);
+    assert_eq!((preview.start, preview.end), range);
+    rig.stop();
+    sing(&mut rig, &mut microphone, Duration::from_millis(50));
+    rig.until("the first punch lands", |s| !s.has_pending_recording());
+    let clip = rig.project().clips_on(track).next().unwrap();
+    assert_eq!((clip.start, clip.end()), range);
+    assert!(clip.chosen.is_none());
+}
+
+#[test]
+fn an_input_problem_during_the_wait_has_its_own_notice() {
+    let (mut rig, _, mut microphone) = singer();
+    rig.set_punch(Some((BAR, 2 * BAR)), true).unwrap();
+    rig.record().unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    microphone.disconnect();
+    rig.until("the microphone is gone", |s| !s.has_pending_recording());
+    let notices = rig.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("disconnected"));
+    assert_eq!(rig.project().clips().count(), 0);
+}
+
+#[test]
 fn the_microphone_is_closed_after_the_last_recording() {
     let (mut rig, _, mut microphone) = singer();
     rig.record().unwrap();

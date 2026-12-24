@@ -98,6 +98,93 @@ fn stopping_a_little_late_does_not_cut_the_next_region() {
 }
 
 #[test]
+fn the_punch_end_is_deliberate_even_just_inside_the_next_region() {
+    use moss_project_model::OverlappingAudio;
+
+    for mode in OverlappingAudio::ALL {
+        let (mut editor, track) = editor();
+        let old = add_old(&mut editor, track, BAR, 2);
+        let end = BAR + BAR / 4;
+        let mut take = written(track, 0, 2 * BAR_FRAMES);
+        take.facts.punch = Some(Punch {
+            left: 0,
+            right: end,
+        });
+        take.facts.overlapping = mode;
+        land(&mut editor, &take).unwrap();
+        let region = clip(&editor, old);
+        let expected = [(0, end, true), (end, 3 * BAR, false)];
+        assert_eq!(heard(&editor, track), expected);
+        match mode {
+            OverlappingAudio::TakeFolder => {
+                assert_eq!(editor.project().takes_of(&region).unwrap().takes.len(), 2);
+                assert_eq!(editor.project().clips_on(track).count(), 1);
+            }
+            OverlappingAudio::NewRegion => {
+                assert!(region.chosen.is_none());
+                assert_eq!(region.start, BAR);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_punch_and_its_crossfades_go_into_the_file() {
+    let punch = Punch {
+        left: 30,
+        right: 40,
+    };
+    let segment = |frame, tick, pass| Segment {
+        frame,
+        tick,
+        ticks_per_frame: 1.0,
+        pass,
+    };
+    let first = segment(0, 0.25, 0);
+    let mut facts = Facts::of_lost_file(100.0, Bpm::default());
+    facts.from = punch.left;
+    let still = Segment {
+        ticks_per_frame: 0.0,
+        ..segment(45, 35.0, 0)
+    };
+    // At 100 Hz there are two frames on each side.
+    for (segments, raw, expected) in [
+        (vec![], 0..50, vec![]),
+        (vec![first], 0..28, vec![]),
+        (
+            vec![first],
+            0..50,
+            vec![(28..42, Some(segment(7, 28.25, 0)))],
+        ),
+        (vec![first], 35..50, vec![(35..42, None)]),
+        (vec![first], 42..50, vec![]),
+        (vec![segment(12, 35.0, 0)], 0..10, vec![]),
+        (
+            vec![segment(12, 35.0, 0)],
+            0..16,
+            vec![(12..16, Some(segment(7, 35.0, 0)))],
+        ),
+        (
+            vec![
+                first,
+                segment(32, 31.5, 0),
+                still,
+                segment(50, 50.0, 1),
+                segment(70, 20.0, 2),
+            ],
+            20..90,
+            vec![
+                (28..32, Some(segment(7, 28.25, 0))),
+                (32..43, Some(segment(11, 31.5, 0))),
+                (78..90, Some(segment(22, 28.0, 2))),
+            ],
+        ),
+    ] {
+        assert_eq!(parts(&segments, raw, 7, punch, &facts), expected);
+    }
+}
+
+#[test]
 fn a_region_that_ends_where_the_recording_does_is_not_split() {
     let (mut editor, track) = editor();
     let old = add_old(&mut editor, track, BAR, 1);

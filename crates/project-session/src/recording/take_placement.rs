@@ -8,6 +8,8 @@ use moss_project_model::{
     Bars, Bpm, OverlappingAudio, SAMPLE_RATE, TICKS_PER_SHOWN_TICK, TempoMap, Ticks, TrackId,
 };
 
+use super::Punch;
+
 /// Jumps that are shorter than this many seconds do not make a new region.
 const INAUDIBLE: f64 = 0.001;
 
@@ -23,6 +25,7 @@ pub(super) struct Facts {
     /// The tempo at which it was recorded.
     pub tempo: TempoMap,
     pub cycle: Option<(Ticks, Ticks)>,
+    pub punch: Option<Punch>,
     /// What was chosen when it began.
     pub overlapping: OverlappingAudio,
     /// How the engine counts the pass in which it began.
@@ -49,6 +52,13 @@ pub(super) struct Stretch {
 }
 
 impl Facts {
+    /// Starting beyond the cycle plays straight on.
+    pub fn punch_end(&self) -> Option<Ticks> {
+        let punch = self.punch?;
+        let turn = self.cycle.filter(|&(_, end)| self.from < end);
+        Some(turn.map_or(punch.right, |(_, end)| end.min(punch.right)))
+    }
+
     /// One for each pass of the cycle, and more if there were dropouts. `frames` is
     /// the length of the file. Empty if nothing but the count-in was recorded.
     pub fn stretches(&self, frames: u64) -> Vec<Stretch> {
@@ -71,6 +81,7 @@ impl Facts {
                 _ => end,
             };
             let end = self.snapped(end, segment);
+            let end = self.punch_end().map_or(end, |right| end.min(right));
 
             let pass = segment.pass.saturating_sub(self.first_pass);
             if let Some(last) = found.last_mut()
@@ -92,6 +103,11 @@ impl Facts {
                 false => segment.tick,
             };
             let start = self.snapped(start, segment);
+            let start = match self.punch {
+                Some(_) if pass == 0 => start.max(self.from),
+                Some(punch) => start.max(punch.left),
+                None => start,
+            };
             if let Some(frame) = segment.frame_at(start as f64)
                 // A region cannot be shorter.
                 && start + TICKS_PER_SHOWN_TICK <= end
@@ -140,7 +156,7 @@ impl Facts {
     /// if it is so short that somebody has only changed their mind.
     pub fn without_place(&self, frames: u64) -> Option<Self> {
         let has_moved = self.segments.iter().any(|s| s.ticks_per_frame > 0.0);
-        if has_moved || (frames as f64) < self.rate {
+        if self.punch.is_some() || has_moved || (frames as f64) < self.rate {
             return None;
         }
         let beginning = Segment {
@@ -166,7 +182,8 @@ impl Facts {
     fn snapped(&self, tick: f64, segment: &Segment) -> Ticks {
         let is_near = |edge: &Ticks| (tick - *edge as f64).abs() < 1.5 * segment.ticks_per_frame;
         let cycle = self.cycle.map(|(start, end)| [start, end]);
-        let edge = cycle.into_iter().flatten().find(is_near);
+        let punch = self.punch.map(|p| [p.left, p.right]);
+        let edge = cycle.into_iter().chain(punch).flatten().find(is_near);
         edge.unwrap_or(tick.round() as Ticks)
     }
 
@@ -177,7 +194,8 @@ impl Facts {
             return stretches;
         };
         let pass = last.pass;
-        let is_complete = self.cycle.is_some_and(|(_, end)| last.end >= end);
+        let is_complete = self.cycle.is_some_and(|(_, end)| last.end >= end)
+            || self.punch.is_some_and(|punch| last.end >= punch.right);
         if pass == first.pass || is_complete {
             return stretches;
         }
@@ -212,6 +230,9 @@ impl Facts {
         let _ = writeln!(text, "name = {name}");
         if let Some((start, end)) = self.cycle {
             let _ = writeln!(text, "cycle = {start} {end}");
+        }
+        if let Some(Punch { left, right }) = self.punch {
+            let _ = writeln!(text, "punch = {left} {right}");
         }
         let _ = writeln!(text, "overlapping = {}", self.overlapping.name());
         for (tick, bpm) in self.tempo.changes() {
@@ -256,6 +277,12 @@ impl Facts {
                     let mut next = || numbers.next()?.parse().ok();
                     facts.cycle = Some((next()?, next()?));
                 }
+                "punch" => {
+                    facts.punch = Some(Punch {
+                        left: numbers.next()?.parse().ok()?,
+                        right: numbers.next()?.parse().ok()?,
+                    });
+                }
                 "overlapping" => {
                     facts.overlapping = OverlappingAudio::named(value).unwrap_or_default();
                 }
@@ -296,6 +323,7 @@ impl Facts {
             from: 0,
             tempo: TempoMap::default(),
             cycle: None,
+            punch: None,
             overlapping: OverlappingAudio::default(),
             first_pass: 0,
             rate: SAMPLE_RATE,
@@ -468,6 +496,53 @@ mod tests {
     }
 
     #[test]
+    fn seeking_into_the_punch_stops_before_the_destination() {
+        let left = 2 * BAR;
+        let mut facts = facts(&[
+            segment(0, left as f64 - 960.0 * PER_FRAME, 0),
+            segment(480, 2.5 * BAR as f64, 0),
+            segment(960, left as f64, 1),
+        ]);
+        facts.punch = Some(Punch {
+            left,
+            right: 3 * BAR,
+        });
+        assert!(!facts.stretches(1_440).is_empty());
+        // The last buffer can include the destination in this pass or the next.
+        facts.until = Some((left as f64 - 480.0 * PER_FRAME, 0));
+        assert!(facts.stretches(1_440).is_empty());
+    }
+
+    #[test]
+    fn a_punch_keeps_whole_passes_even_when_the_cycle_cuts_it_short() {
+        let left = 2 * BAR;
+        let right = left + BAR / 2;
+        let mut facts = facts(&[
+            segment(0, left as f64 - 0.3 * PER_FRAME, 3),
+            segment(24_000, left as f64 + 0.3 * PER_FRAME, 4),
+        ]);
+        facts.first_pass = 3;
+        facts.cycle = Some((left, left + BAR / 4));
+        facts.punch = Some(Punch { left: BAR, right });
+        let end = left + BAR / 4;
+        let kept = |facts: &Facts, frames| {
+            let stretches = facts.stretches(frames);
+            facts.without_remains(stretches, &Bars::default()).len()
+        };
+        assert_eq!(kept(&facts, 36_000), 1);
+        assert_eq!(kept(&facts, 48_000), 2);
+        let both = [(left, end, 0, 0), (left, end, 24_000, 1)];
+        assert_eq!(places(&facts, 48_000), both);
+        // This time it is the punch end that falls between two frames.
+        facts.cycle = Some((BAR, 3 * BAR));
+        facts.punch = Some(Punch { left, right: end });
+        assert_eq!(places(&facts, 48_000), both);
+        assert_eq!(kept(&facts, 48_000), 2);
+        facts.segments.clear();
+        assert_eq!(facts.without_place(BAR_FRAMES), None);
+    }
+
+    #[test]
     fn a_note_is_read_as_it_was_written() {
         let mut facts = facts(&[segment(12, -1.25e-7, 0), segment(99, 1.0 / 3.0, 1)]);
         facts.cycle = Some((BAR, 2 * BAR));
@@ -475,7 +550,12 @@ mod tests {
         facts.overlapping = OverlappingAudio::NewRegion;
         facts.tempo = TempoMap::new(Bpm::new(123.456).unwrap(), [(BAR, Bpm::default(), None)]);
         let text = facts.encode();
-        assert_eq!(Facts::parse(&text), Some(facts));
+        assert_eq!(Facts::parse(&text), Some(facts.clone()));
+        facts.punch = Some(Punch {
+            left: BAR,
+            right: 3 * BAR,
+        });
+        assert_eq!(Facts::parse(&facts.encode()), Some(facts));
         // An older Moss has no such line, and a later one may know more.
         for line in ["", "overlapping = tracks\n"] {
             let other = Facts::parse(&text.replace("overlapping = new_region\n", line));

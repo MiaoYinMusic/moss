@@ -1,6 +1,6 @@
 use moss_project_model::{MAX_TIME, Ticks};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Punch {
     pub left: Ticks,
     pub right: Ticks,

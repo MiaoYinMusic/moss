@@ -206,6 +206,19 @@ impl Editor {
         tempo: &crate::TempoMap,
         overlapping: OverlappingAudio,
     ) -> Result<Vec<ClipId>, EditError> {
+        self.place_recording(track, new, name, tempo, overlapping, false)
+    }
+
+    /// With a fixed end the last overlap was intended, however short it is.
+    pub fn place_recording(
+        &mut self,
+        track: TrackId,
+        new: &NewTakes,
+        name: &str,
+        tempo: &crate::TempoMap,
+        overlapping: OverlappingAudio,
+        fixed_end: bool,
+    ) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
             check_kind(editor.find_track(track)?, TrackKind::Audio)?;
             let (Some(start), Some(end)) = (
@@ -236,7 +249,7 @@ impl Editor {
                 }
                 return Ok(clips);
             }
-            let places = editor.places(track, start, end)?;
+            let places = editor.places(track, start, end, fixed_end)?;
             if places.is_empty() {
                 return editor.add_apart(track, new, name, tempo);
             }
@@ -391,6 +404,7 @@ impl Editor {
         track: TrackId,
         start: Ticks,
         end: Ticks,
+        fixed_end: bool,
     ) -> Result<Vec<Place>, EditError> {
         let is_under = |clip: &&Clip| {
             let until = clip.repeats_until.max(clip.end()).min(end);
@@ -415,7 +429,11 @@ impl Editor {
             // Somebody who stops shortly after the next region has begun does not
             // want to lose its beginning. A take would also bring the fades and the
             // sound of that region to all that was recorded before it.
-            if clip.start - start >= least && goes_on && end - clip.start < bar {
+            if (!fixed_end || separate)
+                && clip.start - start >= least
+                && goes_on
+                && end - clip.start < bar
+            {
                 continue;
             }
             if separate && clip.start > start {
