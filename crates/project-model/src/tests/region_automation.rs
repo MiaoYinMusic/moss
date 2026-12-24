@@ -416,6 +416,7 @@ fn one_step_back_and_forth() {
     let fields = live_fields(&e);
     move_with(&mut e, &[to(clip, track, 1500)]);
     let new = e.project().clone();
+    assert_ne!(old.points, new.points);
     let moved = live_fields(&e);
     e.undo(UndoScope::Edits).unwrap();
     assert_eq!(e.project(), &old);
