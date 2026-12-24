@@ -78,7 +78,7 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Moving and copying insert sections between others or at the end | Drop on a section to swap, or Command-drag to replace | Insertion protects existing material |
 | Markers have only a position, name and color and follow the beat | Markers can have lengths, descriptions and absolute time locks | This version uses them to name positions |
 | Instruments offer up to 16 output pairs. Extra outputs feed buses | The limit depends on the instrument. Extra outputs feed aux channel strips | Each bus already has independent mixing controls |
-| Star plug-ins and sort them into your own groups directly in the slot menu, or in Settings → Plug-ins | Custom categories and Top Level in the Plug-in Manager | Favorites stay one click away while mixing. The categories and manufacturers of the plug-ins stay as they are |
+| Star plug-ins and sort them into your own groups directly in the slot menu, or in Settings → Plug-ins | Custom categories in the Plug-in Manager | Favorites stay one click away while mixing. The categories and manufacturers of the plug-ins stay as they are |
 | Choose VST3 and CLAP side chains in the effect slot menu | Choose in the plug-in window | Third-party windows run in separate processes |
 | A bus is a channel strip. There is no separate aux strip | Buses and aux strips are separate | One fewer concept. New Bus adds a strip |
 | Buses cannot form loops. Menus omit routes that would create one | The guide does not specify | Simultaneous routing edits need a definite result |
