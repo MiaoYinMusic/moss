@@ -253,5 +253,5 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `song` | Only A has the instrument. Import MIDI and check pitch bend, pedal and simultaneous instrument and vocal recording | imported.png, bend.png, playing.png, watching.png |
 | `stacks` | Creation, nesting, collapse, expansion, mixer and agent actions | dialog.png, nested.png, closed.png, expanded.png, mixer.png, agent.png |
 | `takes` | Recording, take menu, folder overlap, final pass waveform and punch-in | during.png, menu.png, overlap.png, loop.png, punched.png |
-| `template` | Save a song as a template, replace it, begin projects from the start window, rename it there and ask before the Trash | dialog.png, replace.png, start.png, menu.png, rename.png, begun.png |
+| `templates` | Save a song as a template, replace it, begin projects from the start window, rename it there and ask before the Trash | dialog.png, begun.png, start.png, menu.png, rename.png |
 | `tracks` | Multiple selection, moves, linked faders, routing, record enable and export | selected.png, moved.png, faders.png, routed.png, armed.png, export.png |
