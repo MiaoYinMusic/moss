@@ -44,7 +44,8 @@ use moss_audio_engine::{
 };
 use moss_midi_input::InputId;
 use moss_project_model::{
-    EditError, Editor, InputChannels, Project, Ticks, TrackId, TrackKind, UndoScope,
+    ClipId, EditError, Editor, InputChannels, OverlappingAudio, Project, Ticks, TrackId, TrackKind,
+    UndoScope,
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
@@ -147,14 +148,17 @@ struct Talking {
 }
 
 impl NoteTake {
-    /// Also what the hands have done to plug-ins. Returns what to tell about that.
-    fn land_with_rides(&self, editor: &mut Editor) -> Result<Vec<String>, EditError> {
-        self.land(editor)?;
-        Ok(self
-            .rides
-            .as_ref()
-            .map(|rides| rides.land(editor))
-            .unwrap_or_default())
+    /// Also what the hands have done to plug-ins. Returns the regions with either of it, and
+    /// what to tell about the plug-ins.
+    fn land_with_rides(
+        &self,
+        editor: &mut Editor,
+    ) -> Result<(Vec<ClipId>, Vec<String>), EditError> {
+        let mut clips = self.land(editor)?;
+        let rides = self.rides.as_ref().map(|rides| rides.land(editor));
+        let (with_rides, notices) = rides.unwrap_or_default();
+        clips.extend(with_rides);
+        Ok((clips, notices))
     }
 }
 
@@ -683,7 +687,19 @@ impl Recording {
         let last_change = |core: &Core| core.editor.unsent().last().map(|change| change.id);
         let before = self.is_undone.then(|| last_change(core));
         let had_audio = !takes.audio.is_empty();
-        self.arrive(core, takes);
+        let tracks = takes.notes.iter().map(|take| take.track);
+        let tracks = tracks.chain(takes.audio.iter().map(|take| take.facts.track));
+        let tracks: Vec<_> = tracks.collect();
+        let regions = self.arrive(core, takes);
+        if !self.is_undone && !regions.is_empty() {
+            let recorded = &mut core.changed.recorded;
+            recorded.tracks.extend(tracks);
+            for region in regions {
+                if !recorded.regions.contains(&region) {
+                    recorded.regions.push(region);
+                }
+            }
+        }
         // Keep the input open until the last samples arrived.
         if had_audio {
             self.track_changed(core);
@@ -716,7 +732,8 @@ impl Recording {
 
     /// A failed placement rolls back only its own nested group. A failed log
     /// append rolls back the entire edit, so keep all its inputs for the retry.
-    fn arrive(&mut self, core: &mut Core, mut takes: Takes) {
+    /// Returns the regions that have the recording now.
+    fn arrive(&mut self, core: &mut Core, mut takes: Takes) -> Vec<ClipId> {
         let together = core.editor.group("Record", |editor| {
             let notes = takes
                 .notes
@@ -736,13 +753,18 @@ impl Recording {
         });
         let (notes, audio) = match together {
             Ok(landed) => landed,
-            Err(error) => return self.refused(core, takes, error),
+            Err(error) => {
+                self.refused(core, takes, error);
+                return Vec::new();
+            }
         };
+        let mut clips = Vec::new();
         let mut retried = !takes.notes.is_empty() && self.retry_at.take().is_some();
         for (mut take, result) in takes.notes.into_iter().zip(notes) {
             match result {
                 Err(error) => self.keep_notes(core, &mut take, &error.into()),
-                Ok(notices) => {
+                Ok((with_notes, notices)) => {
+                    clips.extend(with_notes);
                     if std::mem::take(&mut retried) && !self.is_undone {
                         core.notice("The last recording is in the project now.");
                     }
@@ -753,7 +775,9 @@ impl Recording {
                 }
             }
         }
+        clips.extend(audio.iter().flatten().flatten());
         self.finish_audio(core, takes.audio, audio);
+        clips
     }
 
     fn refused(&mut self, core: &mut Core, mut takes: Takes, error: EditError) {
@@ -794,7 +818,7 @@ impl Recording {
         &mut self,
         core: &mut Core,
         takes: Vec<AudioTake>,
-        placements: Vec<Result<bool, EditError>>,
+        placements: Vec<Result<Vec<ClipId>, EditError>>,
     ) {
         let mut unplugged = false;
         let mut lost = 0.0_f64;
@@ -813,7 +837,7 @@ impl Recording {
                     unplugged |= written.was_unplugged;
                     lost = lost.max(written.lost as f64 / written.facts.rate);
                     let place = written.facts.without_place(written.frames);
-                    match place.filter(|_| !placed) {
+                    match place.filter(|_| placed.is_empty()) {
                         Some(facts) => self.keep_without_place(core, &take.path, &facts),
                         None => audio_take::remove(&take.path),
                     }
@@ -1506,6 +1530,7 @@ fn preview_of_notes(core: &mut Core, take: &NoteTake, is_over: bool) -> Recordin
         frames: 0,
         pass: take.pass(),
         makes_takes: take.makes_takes(),
+        new_region: false,
         previous: None,
     }
 }
@@ -1535,6 +1560,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         frames: 0,
         pass,
         makes_takes: true,
+        new_region: facts.overlapping == OverlappingAudio::NewRegion,
         previous: None,
     };
     let frames =

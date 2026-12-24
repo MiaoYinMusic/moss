@@ -2536,6 +2536,7 @@ fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestApp
             frames: 48_000,
             pass: 0,
             makes_takes: false,
+            new_region: false,
             previous: None,
         });
         cx.notify();
@@ -3083,6 +3084,84 @@ fn musical_typing_takes_its_keys_from_the_commands(cx: &mut TestAppContext) {
     r.press("cmd-k", false);
     r.press("s", false);
     assert!(r.state(track).soloed);
+}
+
+#[gpui::test]
+fn musical_typing_follows_the_bottom_middle_until_it_is_dragged(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("cmd-k", false);
+    let panel = |r: &mut Rig| r.cx.debug_bounds("musical-typing").unwrap();
+    let none = Modifiers::default();
+    for (width, height, x, y, w, h) in [
+        (1440., 860., 410., 634., 620., 194.),
+        (410., 328., 8., 70., 394., 226.),
+        (320., 300., 8., 10., 304., 258.),
+        (1001., 700., 190.5, 474., 620., 194.),
+    ] {
+        r.cx.simulate_resize(size(px(width), px(height)));
+        let expected = gpui::Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        assert_eq!(panel(&mut r), expected);
+        let at = expected.origin + point(px(100.), px(20.));
+        r.click(at);
+        r.cx.simulate_mouse_down(at, MouseButton::Left, none);
+        r.cx.simulate_mouse_move(at, MouseButton::Left, none);
+        r.cx.simulate_mouse_up(at, MouseButton::Left, none);
+        assert_eq!(panel(&mut r), expected);
+    }
+    let before = panel(&mut r);
+    let at = before.origin + point(px(100.), px(20.));
+    let by = point(px(1.), px(-1.));
+    r.drag(at, at + by);
+    assert_eq!(panel(&mut r), before + by);
+}
+
+#[gpui::test]
+fn moving_musical_typing_leaves_the_tracks_and_piano_roll_alone(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.press("cmd-a", false);
+    r.press("cmd-k", false);
+    let tracks = r.timeline(|t| t.focus.clone());
+    r.cx.update(|window, cx| tracks.focus(window, cx));
+    let state = |r: &Rig| {
+        r.cx.read(|cx| {
+            let w = r.document.read(cx);
+            let roll = r.shell.read(cx).roll.read(cx);
+            (
+                w.selection().clone(),
+                roll.selection().to_vec(),
+                w.playhead(),
+                w.session().history().len(),
+            )
+        })
+    };
+    let before = state(&r);
+    assert!(!before.1.is_empty());
+    let project = r.project(Clone::clone);
+    let panel = |r: &mut Rig| r.cx.debug_bounds("musical-typing").unwrap();
+    let start = panel(&mut r);
+    let at = start.origin + point(px(100.), px(20.));
+    let by = point(px(80.), px(-410.));
+    r.drag(at, at + by);
+    assert_eq!(panel(&mut r), start + by);
+    assert!(r.cx.update(|window, _| tracks.is_focused(window)));
+    let none = Modifiers::default();
+    r.drag_moves(at + by, point(px(-20.), px(-20.)), none);
+    assert_eq!(panel(&mut r).origin, point(px(0.), px(0.)));
+    let edge = point(px(1500.), px(900.));
+    r.cx.simulate_mouse_move(edge, MouseButton::Left, none);
+    let moved = panel(&mut r);
+    assert_eq!(moved.bottom_right(), point(px(1440.), px(860.)));
+    r.press("cmd-k", false);
+    assert!(r.cx.debug_bounds("musical-typing").is_none());
+    r.press("cmd-k", false);
+    r.cx.simulate_mouse_move(body, MouseButton::Left, none);
+    r.cx.simulate_mouse_up(body, MouseButton::Left, none);
+    assert_eq!(panel(&mut r), moved);
+    assert!(r.project(|p| *p == project));
+    assert!(state(&r) == before);
 }
 
 #[gpui::test]

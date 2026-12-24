@@ -18,7 +18,9 @@ use crate::playback_plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
 use crate::sharing::Sharing;
 use crate::sounds::{Analysis, News, Sounds, Surroundings};
-use crate::state::{Changed, Core, Mix, Output, Preferences, Setup, TrackState, key_of};
+use crate::state::{
+    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, key_of,
+};
 use crate::voice_chat::Call;
 use crate::{SAMPLE_RATE, SessionError, Transport};
 
@@ -550,6 +552,10 @@ impl Session {
             return Ok("Record".into());
         }
         let (label, reasons) = self.core.editor.undo_with_reasons(scope)?;
+        if label == "Record" {
+            // It may have been stopped just now, and nobody was told of it yet.
+            self.core.changed.recorded = FinishedRecording::default();
+        }
         for why in reasons {
             self.core.notice(format!("Undo {label}: {why}"));
         }

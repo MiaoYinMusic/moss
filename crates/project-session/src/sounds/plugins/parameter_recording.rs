@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use moss_audio_engine::{Heard, host_time_from_nanos};
 use moss_plugin_host::ParameterEdit;
-use moss_project_model::{Automated, Editor, MAX_TIME, SlotId, Ticks, TrackId};
+use moss_project_model::{
+    Automated, Clip, ClipId, Editor, MAX_TIME, Project, SlotId, Ticks, TrackId,
+};
 
 use crate::automation::{Pass, RAMP, TOLERANCE};
 use crate::state::Core;
@@ -31,8 +33,9 @@ impl RecordedAutomation {
         }
     }
 
-    pub fn land(&self, editor: &mut Editor) -> Vec<String> {
-        let mut notices = Vec::new();
+    /// Returns the regions that have it now, and what to tell about it.
+    pub fn land(&self, editor: &mut Editor) -> (Vec<ClipId>, Vec<String>) {
+        let (mut clips, mut notices) = (Vec::new(), Vec::new());
         let mut outside = false;
         for ride in &self.finished {
             let project = editor.project();
@@ -41,25 +44,41 @@ impl RecordedAutomation {
                 outside = true;
                 continue;
             }
+            let regions: Vec<_> = project
+                .clips_on(self.track)
+                .filter(|c| !c.muted && c.pinned.is_none() && c.sound_from == self.track)
+                .collect();
             outside |= ride.passes.iter().any(|pass| {
-                pass.points.iter().any(|&(tick, _)| {
-                    !project.clips_on(self.track).any(|c| {
-                        !c.muted
-                            && c.pinned.is_none()
-                            && c.sound_from == self.track
-                            && (c.start..c.repeats_until).contains(&tick)
-                    })
+                pass.points.iter().any(|(tick, _)| {
+                    !(regions.iter()).any(|c| (c.start..c.repeats_until).contains(tick))
                 })
             });
+            // Which of them the ride gets into depends on what lies on top and on who may
+            // change what. See what has changed instead.
+            let reached = regions.into_iter().filter(|c| {
+                let mut passes = ride.passes.iter();
+                passes.any(|pass| c.start <= pass.last() && pass.start < c.repeats_until)
+            });
+            // The parts of a region that was split share a source, but not what they play of it.
+            let played = |project: &Project, clip: &Clip| -> Vec<_> {
+                let range = clip.source_start..clip.source_end;
+                let controls = project.controls(clip.source);
+                let played = controls.iter().filter(|c| range.contains(&c.tick));
+                played.copied().collect()
+            };
+            let reached: Vec<_> = reached.map(|c| (c.clone(), played(project, c))).collect();
             // A removed or locked plug-in must never cost the musician the notes.
-            if let Some(message) = ride.write(editor) {
-                notices.push(message);
+            notices.extend(ride.write(editor));
+            for (clip, before) in reached {
+                if played(editor.project(), &clip) != before {
+                    clips.push(clip.id);
+                }
             }
         }
         if outside {
             notices.push("Some automation was skipped because there was no MIDI region there. Add a MIDI region or choose a time inside one.".to_owned());
         }
-        notices
+        (clips, notices)
     }
 }
 

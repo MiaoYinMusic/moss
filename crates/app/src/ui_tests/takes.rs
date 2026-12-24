@@ -5,6 +5,8 @@ use moss_project_model::{
     OverlappingMidi, TakeId,
 };
 
+use moss_project_session::OfflineInput;
+
 use super::*;
 use crate::commands::{
     OVERLAPPING_AUDIO, OVERLAPPING_MIDI, SetOverlappingAudio, SetOverlappingMidi,
@@ -185,24 +187,73 @@ impl<'a> Folder<'a> {
 }
 
 #[gpui::test]
-fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    let mut interface = r.document.update(r.cx, |w, _| {
-        let session = w.session_mut();
-        session.use_offline_input(1)
+fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
+    use crate::timeline::paint::recording_names;
+    use moss_project_session::{PreviousPass, RecordingPreview};
+
+    let folder = Folder::with_passes(cx, &[8, 8]);
+    let r = folder.rig;
+    r.document.update(r.cx, |w, _| {
+        let drums = w.project().clip(DRUMS).unwrap();
+        let track = drums.track;
+        let file = w.project().recording(drums.source).unwrap().file;
+        let peaks = w.peaks(file).unwrap();
+        for (start, new_region, names, behind) in [
+            (drums.start, false, ["Take 2", "Take 3"], "Take 2"),
+            (folder.start, false, ["Take 3", "Take 4"], "Take 3"),
+            (drums.start, true, ["Recording", "Take 2"], "Take 1"),
+            (folder.start, true, ["Recording", "Take 2"], "Take 1"),
+        ] {
+            for pass in 0..=1 {
+                w.example_recording = Some(RecordingPreview {
+                    track,
+                    start,
+                    end: start + BEAT,
+                    notes: vec![],
+                    peaks: Some(peaks.clone()),
+                    first_frame: u64::from(pass) * 96_000,
+                    frames: 24_000,
+                    pass,
+                    makes_takes: true,
+                    new_region,
+                    previous: (pass == 1).then_some(PreviousPass {
+                        start,
+                        end: start + BAR,
+                        first_frame: 0,
+                        frames: 96_000,
+                    }),
+                });
+                let [name, before] = recording_names(w, &w.recording()[0]);
+                assert_eq!(name, names[pass as usize]);
+                assert!(pass == 0 || before == behind);
+            }
+        }
     });
-    let track = r.clip(DRUMS).0;
-    let start = r.project(|p| p.end()) + BAR;
-    r.document.update(r.cx, |w, cx| {
+}
+
+/// The number of a pass, and where the one before it is shown.
+type Pass = (u32, Option<(Ticks, Ticks)>);
+
+/// Sings on this track round a cycle, after a bar to count in. Returns the microphone, and
+/// the passes that were shown.
+fn sing_round(
+    r: &mut Rig,
+    track: TrackId,
+    cycle: (Ticks, Ticks),
+    overlapping: OverlappingAudio,
+    bars: f64,
+) -> (OfflineInput, Vec<Pass>) {
+    r.cx.dispatch_action(SetOverlappingAudio { overlapping });
+    let mut interface = r.document.update(r.cx, |w, cx| {
+        let interface = w.session_mut().use_offline_input(1);
         w.select_track(track, cx);
-        let cycle = Some((start, start + BAR));
-        w.with_session(cx, |session| session.set_cycle(cycle, true));
-        w.session_mut().seek(start);
+        w.with_session(cx, |session| session.set_cycle(Some(cycle), true));
+        w.session_mut().seek(cycle.0);
+        interface
     });
     r.press("r", false);
     let bar = 4.0 * 60.0 / r.project(Project::bpm).get();
-    // A bar to count in, two passes, and a little too much.
-    let steps = (3.1 * bar * 100.0) as usize;
+    let steps = ((1.0 + bars) * bar * 100.0) as usize;
     let shown = |r: &Rig| {
         r.document.read_with(r.cx, |w, _| {
             let preview = &w.recording()[0];
@@ -219,7 +270,7 @@ fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut Tes
         // The file is far behind, as this test is faster than a song, and a slow
         // computer can keep its thread waiting for long. The song waits for it.
         let until = std::time::Instant::now() + support::LIMIT;
-        let mut now = shown(&r);
+        let mut now = shown(r);
         while now.0 > 0 && now.1.is_none() {
             let pass = now.0;
             assert!(
@@ -228,38 +279,66 @@ fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut Tes
             );
             std::thread::sleep(Duration::from_millis(5));
             r.tick();
-            now = shown(&r);
+            now = shown(r);
         }
         if passes.last() != Some(&now) {
             passes.push(now);
         }
     }
-    // The pass before is still shown.
-    let whole = Some((start, start + BAR));
-    assert_eq!(passes, [(0, None), (1, whole), (2, whole)]);
-    r.press("space", false);
+    (interface, passes)
+}
+
+/// Lets time pass until the files of a recording are written.
+fn sing_until(r: &mut Rig, microphone: &mut OfflineInput, done: impl Fn(&Workspace) -> bool) {
     let until = std::time::Instant::now() + Duration::from_secs(20);
-    while !r.document.read_with(r.cx, |w, _| w.recording().is_empty()) {
+    while !r.document.read_with(r.cx, |w, _| done(w)) {
         assert!(std::time::Instant::now() < until);
         std::thread::sleep(Duration::from_millis(5));
         let host_time = r.document.read_with(r.cx, |w, _| w.session().host_time());
         r.advance(10);
-        interface.feed(&[0.0; 480], host_time);
+        microphone.feed(&[0.0; 480], host_time);
     }
     r.tick();
+}
+
+/// Regions of one take each that lie one after the other.
+fn regions_at(r: &mut Rig, track: TrackId, places: &[(Ticks, Ticks)]) -> Vec<ClipId> {
+    let bpm = r.project(Project::bpm);
+    let new = places.iter().map(|&(start, end)| NewTakes {
+        file: FileHash([77; 32]),
+        frames: 20 * 48_000,
+        bpm,
+        takes: vec![NewTake {
+            start,
+            end,
+            frame: 0.0,
+        }],
+    });
+    r.document.update(r.cx, |w, cx| {
+        let clips = new.map(|new| w.edit(cx, |e| e.record_takes(track, &new, "")).unwrap()[0]);
+        clips.collect()
+    })
+}
+
+#[gpui::test]
+fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let start = r.project(|p| p.end()) + BAR;
+    // Two passes, and a little too much.
+    let cycle = (start, start + BAR);
+    let (mut microphone, passes) =
+        sing_round(&mut r, track, cycle, OverlappingAudio::TakeFolder, 2.1);
+    r.press("space", false);
+    sing_until(&mut r, &mut microphone, |w| w.recording().is_empty());
+    // The pass before is still shown.
+    assert_eq!(passes, [(0, None), (1, Some(cycle)), (2, Some(cycle))]);
     let [clip] = r.selected()[..] else {
         panic!("{:?}", r.selected())
     };
     let takes = r.project(|p| {
         let clip = p.clip(clip).unwrap();
         let folder = p.takes_of(clip).unwrap();
-        eprintln!(
-            "DBG {:?} {:?} {} {}",
-            folder.takes,
-            clip.start,
-            p.recording(clip.source).unwrap().frames,
-            bar
-        );
         assert_eq!((clip.start, clip.end()), (start, start + BAR));
         let last = folder.takes.last().unwrap().id;
         assert_eq!(clip.chosen.unwrap().choice, Choice::Take(last));
@@ -267,6 +346,149 @@ fn recording_round_a_cycle_opens_a_folder_with_a_take_for_each_pass(cx: &mut Tes
     });
     assert_eq!(takes, 2);
     assert!(r.timeline(|t| t.shows_takes(clip)));
+}
+
+/// Somebody who stops early in a later pass has still recorded all of the cycle before.
+#[gpui::test]
+fn all_that_a_recording_made_is_selected_wherever_it_stops(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let mut start = r.project(|p| p.end()) + BAR;
+    use OverlappingAudio::{NewRegion, TakeFolder};
+    // The last pass is left out if it is shorter than a bar.
+    for (overlapping, last_pass, takes) in [
+        (NewRegion, 0.3, 0),
+        (NewRegion, 1.2, 2),
+        (TakeFolder, 0.3, 2),
+    ] {
+        let case = format!("{overlapping:?}, stopped {last_pass} bars into the second pass");
+        let (seam, end) = (start + 2 * BAR, start + 3 * BAR);
+        let old = regions_at(&mut r, track, &[(start, seam), (seam, end)]);
+        let (mut microphone, _) =
+            sing_round(&mut r, track, (start, end), overlapping, 3.0 + last_pass);
+        r.press("space", false);
+        sing_until(&mut r, &mut microphone, |w| w.recording().is_empty());
+        let selected = r.selected();
+        let mut places: Vec<_> = r.project(|p| {
+            let clips = selected.iter().map(|id| p.clip(*id).unwrap());
+            clips.map(|clip| (clip.start, clip.end())).collect()
+        });
+        places.sort_unstable();
+        assert_eq!(places, [(start, seam), (seam, end)], "{case}");
+        for clip in selected {
+            assert_eq!(old.contains(&clip), overlapping == TakeFolder, "{case}");
+            let folder = r.project(|p| {
+                let folder = p.takes_of(p.clip(clip).unwrap());
+                folder.map_or(0, |folder| folder.takes.len())
+            });
+            assert_eq!(folder, takes, "{case}");
+            assert_eq!(r.timeline(|t| t.shows_takes(clip)), takes > 0, "{case}");
+        }
+        start = end + BAR;
+    }
+}
+
+/// Whoever has an instrument selected goes on playing it, although only the voice has got a
+/// region this time.
+#[gpui::test]
+fn a_recording_leaves_the_keyboard_at_its_instrument(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let voice = r.clip(DRUMS).0;
+    let start = r.project(|p| p.end()) + BAR;
+    let keys = r.document.update(r.cx, |w, cx| {
+        let sampler = moss_project_session::Instrument::Sampler;
+        let add = |e: &mut moss_project_model::Editor| {
+            let keys = e.add_track(moss_project_model::TrackKind::Instrument, "Keys", None)?;
+            let device = moss_project_model::Device::Instrument {
+                number: sampler.number(),
+                name: sampler.name().into(),
+            };
+            e.add_slot(keys, device, None, None)?;
+            Ok(keys)
+        };
+        let keys = w.edit(cx, add).unwrap();
+        w.session_mut().arm_track(voice, true);
+        keys
+    });
+    for is_in_closed_stack in [false, true] {
+        if is_in_closed_stack {
+            // The mixer still shows the instrument there.
+            r.document.update(r.cx, |w, cx| {
+                let folder = moss_project_model::StackKind::Folder;
+                let session = w.session_mut();
+                let stack = session.create_track_stack(&[keys], folder, "").unwrap();
+                session.follow_stacks(false);
+                w.toggle_stack(stack, false, false, cx);
+            });
+        }
+        let cycle = (start, start + 4 * BAR);
+        let (mut microphone, _) =
+            sing_round(&mut r, keys, cycle, OverlappingAudio::TakeFolder, 1.5);
+        r.press("space", false);
+        sing_until(&mut r, &mut microphone, |w| w.recording().is_empty());
+        let [clip] = r.selected()[..] else {
+            panic!("{:?}", r.selected())
+        };
+        assert_eq!(r.project(|p| p.clip(clip).unwrap().track), voice);
+        let selected = |w: &Workspace, _: &gpui::App| w.selection().track;
+        assert_eq!(r.document.read_with(r.cx, selected), Some(keys));
+    }
+}
+
+/// A folder that the recording has left as it was stays closed, and is not selected.
+#[gpui::test]
+fn a_recording_neither_selects_nor_opens_what_it_did_not_change(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let mut start = r.project(|p| p.end()) + BAR;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        Stop,
+        Discard,
+        StopAndUndo,
+    }
+    for end in [End::Stop, End::Discard, End::StopAndUndo] {
+        let seam = start + 3 * BAR;
+        let places = [(start, seam), (seam, seam + 2 * BAR)];
+        let old = regions_at(&mut r, track, &places);
+        // Each holds two takes, and nobody has opened them.
+        assert_eq!(regions_at(&mut r, track, &places), old);
+        // Whoever stops less than a bar into a region does not mean it.
+        let cycle = (start, seam + BAR / 2);
+        let folders = OverlappingAudio::TakeFolder;
+        let (mut microphone, _) = sing_round(&mut r, track, cycle, folders, 3.8);
+        r.document
+            .update(r.cx, |w, cx| w.select(Some(track), vec![], cx));
+        match end {
+            End::Stop => r.press("space", false),
+            End::Discard => {
+                let cancel = |w: &mut Workspace| w.session_mut().cancel_recording();
+                r.document.update(r.cx, |w, _| cancel(w));
+            }
+            End::StopAndUndo => {
+                r.press("space", false);
+                r.press("cmd-z", false);
+            }
+        }
+        sing_until(&mut r, &mut microphone, |w| {
+            let is_undone = w
+                .session()
+                .editor()
+                .redo_label(moss_project_model::UndoScope::Edits)
+                .is_some();
+            w.recording().is_empty() && (end != End::StopAndUndo || is_undone)
+        });
+        let changed: &[ClipId] = match end {
+            End::Stop => &old[..1],
+            _ => &[],
+        };
+        assert_eq!(r.selected(), changed, "{end:?}");
+        for clip in &old {
+            let is_open = r.timeline(|t| t.shows_takes(*clip));
+            assert_eq!(is_open, changed.contains(clip), "{end:?}");
+        }
+        start = seam + 3 * BAR;
+    }
 }
 
 #[gpui::test]

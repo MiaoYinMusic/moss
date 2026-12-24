@@ -58,8 +58,8 @@ pub use sounds::{
     SourceAction, SystemPlugins, UnavailableAudio, has_regions, recorded_tempos, slice_tempo,
 };
 pub use state::{
-    Changed, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Output, Preferences, Setup,
-    TrackState, transposed,
+    Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Output,
+    Preferences, Setup, TrackState, transposed,
 };
 pub use transport::{Audition, Transport};
 pub use voice_chat::{CallState, CallStatus, Caller, MOST_VOLUME_DB};

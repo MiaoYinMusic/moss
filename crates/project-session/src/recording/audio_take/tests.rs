@@ -68,8 +68,8 @@ fn the_new_recording_is_heard_where_it_covers_old_ones() {
     let before = add_old(&mut editor, track, 0, 2);
     let inside = add_old(&mut editor, track, 2 * BAR, 1);
     let beyond = add_old(&mut editor, track, 3 * BAR, 4);
-    let is_there = land(&mut editor, &written(track, BAR, 4 * BAR_FRAMES));
-    assert!(is_there.unwrap());
+    let clips = land(&mut editor, &written(track, BAR, 4 * BAR_FRAMES));
+    assert!(!clips.unwrap().is_empty());
     let expected = [
         (0, BAR, false),
         (BAR, 5 * BAR, true),
@@ -154,7 +154,7 @@ fn a_file_without_music_changes_nothing() {
     let mut written = written(track, BAR, BAR_FRAMES / 2);
     // Only half of the count-in.
     written.facts.segments[0].tick = 0.0;
-    assert!(!land(&mut editor, &written).unwrap());
+    assert_eq!(land(&mut editor, &written).unwrap(), []);
     assert_eq!(editor.project().clips_on(track).count(), 0);
 }
 
@@ -348,7 +348,7 @@ fn a_take_shorter_than_one_tick_after_a_tempo_change_is_empty() {
     let (mut editor, track) = editor();
     let take = written(track, 0, 30);
     editor.set_bpm(Bpm::new(60.0).unwrap()).unwrap();
-    assert!(!land(&mut editor, &take).unwrap());
+    assert_eq!(land(&mut editor, &take).unwrap(), []);
     assert!(editor.project().clips().next().is_none());
 }
 
@@ -358,7 +358,7 @@ fn a_count_in_before_bar_one_is_kept_out_of_the_comp() {
     add_old(&mut editor, track, 0, 2);
     let mut take = written(track, 0, 2 * BAR_FRAMES);
     take.facts.segments[0].tick = -BAR as f64;
-    assert!(land(&mut editor, &take).unwrap());
+    assert!(!land(&mut editor, &take).unwrap().is_empty());
     let spans = editor.project().audio_spans(track);
     assert_eq!(
         (spans[0].start, spans[0].end, spans[0].first_frame),

@@ -401,6 +401,34 @@ fn recording_over_a_moved_half_plays_from_the_right_frame() {
     }
 }
 
+/// Somebody begins late in the cycle, and stops early in the next pass.
+#[test]
+fn a_region_between_two_passes_is_left_alone() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let [first, between, last] = [(0., 2.), (2., 4.), (4., 6.)].map(|place| {
+        let clips = e.record(track, &passes(1, &[place]));
+        clips[0]
+    });
+    let clips = e.record(track, &passes(2, &[(4.5, 6.), (0., 1.5)]));
+    assert_eq!(clips, [first, last]);
+    assert_eq!(e.project().clip(between).unwrap().chosen, None);
+    for clip in clips {
+        assert_eq!(e.takes(clip).takes.len(), 2);
+    }
+    let files: Vec<_> = e.heard(track).iter().map(|it| (it.0, it.1, it.2)).collect();
+    assert_eq!(
+        files,
+        [
+            (0., 1.5, 2),
+            (1.5, 2., 1),
+            (2., 4., 1),
+            (4., 4.5, 1),
+            (4.5, 6., 2)
+        ]
+    );
+}
+
 #[test]
 fn a_half_with_another_clock_gets_a_take_of_its_own() {
     let mut e = editor(0);

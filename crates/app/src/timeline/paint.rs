@@ -877,6 +877,26 @@ fn paint_overview(
     }
 }
 
+/// Of this pass and of the one before.
+pub fn recording_names(w: &Workspace, preview: &RecordingPreview) -> [String; 2] {
+    // The passes of the cycle, and what was there before.
+    let under = w.between(preview.track, preview.start, preview.end);
+    let is_empty = |clip: &Clip| {
+        clip.kind == TrackKind::Instrument && w.project().notes(clip.source).is_empty()
+    };
+    let under = under.filter(|clip| !preview.new_region && !clip.muted && !is_empty(clip));
+    let under = under.map(|clip| {
+        let folder = w.project().takes_of(clip);
+        folder.map_or(1, |folder| folder.takes.len())
+    });
+    let take = under.max().unwrap_or(0) + preview.pass as usize + 1;
+    let name = match preview.makes_takes && take > 1 {
+        true => format!("Take {take}"),
+        false => "Recording".into(),
+    };
+    [name, format!("Take {}", take - 1)]
+}
+
 fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &mut Painter) {
     let Some(row) = w
         .session()
@@ -887,17 +907,7 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
         return;
     };
     let lane = t.lane_bounds(row);
-    // The passes of the cycle, and what was there before.
-    let under = w.between(preview.track, preview.start, preview.end);
-    let is_empty = |clip: &Clip| {
-        clip.kind == TrackKind::Instrument && w.project().notes(clip.source).is_empty()
-    };
-    let under = under.filter(|clip| !clip.muted && !is_empty(clip));
-    let under = under.map(|clip| {
-        let folder = w.project().takes_of(clip);
-        folder.map_or(1, |folder| folder.takes.len())
-    });
-    let take = under.max().unwrap_or(0) + preview.pass as usize + 1;
+    let [name, name_before] = recording_names(w, preview);
     // What has just been recorded stays behind it, so one sees that it is kept.
     if let Some((previous, peaks)) = preview.previous.zip(preview.peaks.as_ref()) {
         let (start, end) = (previous.start, previous.end);
@@ -914,7 +924,7 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
                 p.column_ticks(t),
             );
             body.wave(wave, start, end, p);
-            body.title([].into_iter(), format!("Take {}", take - 1), 0., p);
+            body.title([].into_iter(), name_before, 0., p);
         }
     }
     let palette = colors(0, Some(0xf4574c), false);
@@ -932,10 +942,6 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
         );
         body.wave(wave, preview.start, preview.end, p);
     }
-    let name = match preview.makes_takes && take > 1 {
-        true => format!("Take {take}"),
-        false => "Recording".into(),
-    };
     body.title([Icon::Record].into_iter(), name, 0., p);
 }
 

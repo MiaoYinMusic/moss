@@ -1353,6 +1353,7 @@ mod tests {
             frames: 0,
             pass: 0,
             makes_takes: false,
+            new_region: false,
             previous: None,
         };
         assert_eq!(recording_notes(clip, Some(&take))[0].start, 2 * Q);

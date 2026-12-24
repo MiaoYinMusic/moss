@@ -93,8 +93,8 @@ use moss_effects::{Effect, Meters, Parameter};
 use crate::{widgets, widgets::theme};
 use paint::Monitor;
 use spectrum::Spectrum;
-use widgets::Menus;
 use widgets::parameters::{Edit, Parameters, area, centered};
+use widgets::{Menus, inside};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelData {
@@ -388,13 +388,6 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Fx(Effect::Gain) => (366., 254.),
     };
     size(px(w), px(h))
-}
-
-fn inside(at: Pos, panel: Size<Pixels>, window: Size<Pixels>) -> Pos {
-    point(
-        at.x.min(window.width - panel.width).max(px(0.)),
-        at.y.min(window.height - panel.height).max(px(0.)),
-    )
 }
 
 const TITLE: f32 = 34.;

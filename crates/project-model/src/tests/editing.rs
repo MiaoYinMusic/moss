@@ -615,7 +615,7 @@ fn recorded_notes_make_a_region_or_go_into_one() {
             &[note(BAR + BEAT, BEAT, 60), note(2 * BAR, 50, 62)],
             &[pedal],
         )
-        .unwrap();
+        .unwrap()[0];
     assert_eq!(e.span(clip), (BAR, 3 * BAR), "from bar line to bar line");
     assert_eq!(notes(&e, clip), [(BEAT, BEAT, 60), (BAR, 50, 62)]);
     let source = e.project().clip(clip).unwrap().source;
@@ -747,9 +747,13 @@ fn what_is_recorded_before_a_region_keeps_its_time() {
         pedal(3 * BAR, 1.0),
         pedal(4 * BAR + BEAT, 0.0),
     ];
-    let into = e.record_midi(track, Some(clip), 2 * BAR, 6 * BAR, &played, &pedals);
-    assert_eq!(into.unwrap(), clip);
+    let clips = e.record_midi(track, Some(clip), 2 * BAR, 6 * BAR, &played, &pedals);
+    let [before, into] = clips.unwrap()[..] else {
+        panic!("one region has the notes, and one before it");
+    };
+    assert_eq!(into, clip);
     assert_eq!(e.span(clip), (4 * BAR, 6 * BAR));
+    assert_eq!(e.span(before), (2 * BAR, 5 * BAR));
     let performance = e.project().performance(track);
     let heard: Vec<_> = (performance.notes.iter())
         .map(|note| (note.start, note.end, note.key))
@@ -780,10 +784,18 @@ fn what_is_recorded_before_a_region_keeps_its_time() {
     assert_eq!(e.project().clips().len(), 1);
     check(&e);
 
+    // The region has nothing of what was all played before it.
+    let clips = e.record_midi(track, Some(clip), 2 * BAR, 4 * BAR, &played[..1], &[]);
+    let [before] = clips.unwrap()[..] else {
+        panic!("only the new region has it");
+    };
+    assert_ne!(before, clip);
+    e.undo(UndoScope::Edits).unwrap();
+
     // A region whose beginning was cut off gets it back.
     let notes = [note(0, BEAT, 60)];
     let clip = e.record_midi(track, None, 8 * BAR, 10 * BAR, &notes, &[]);
-    let clip = clip.unwrap();
+    let clip = clip.unwrap()[0];
     e.trim_left(&[(clip, 9 * BAR)]).unwrap();
     let notes = [note(8 * BAR + BEAT, BEAT, 70)];
     e.record_midi(track, Some(clip), 8 * BAR, 9 * BAR, &notes, &[])

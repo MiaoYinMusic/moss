@@ -220,7 +220,8 @@ impl Editor {
     /// Adds what was played between `start` and `end`, in time of the project.
     /// The region `into` grows to fit unless it loops. Without one, a new
     /// region from bar line to bar line is made. What was played
-    /// before the source of `into` begins gets a new region, too.
+    /// before the source of `into` begins gets a new region, too. Returns the regions
+    /// that have it.
     pub fn record_midi(
         &mut self,
         track: TrackId,
@@ -229,12 +230,15 @@ impl Editor {
         end: Ticks,
         notes: &[NewNote],
         controls: &[NewControl],
-    ) -> Result<ClipId, EditError> {
+    ) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
             let Some(into) = into else {
                 let clip = editor.new_bars((track, track), start, end)?;
-                return editor.fill_clip(clip, end, notes, controls, SHORTEST);
+                return Ok(vec![
+                    editor.fill_clip(clip, end, notes, controls, SHORTEST)?,
+                ]);
             };
+            let mut clips = Vec::new();
             let clip = editor.find_clip(into)?;
             let zero = clip.to_timeline(0);
             let is_early = |note: &NewNote| zero > 0 && note.start < zero - A_LITTLE;
@@ -244,9 +248,13 @@ impl Editor {
                     .filter(|control| control.tick < zero)
                     .collect();
                 let before = editor.new_bars((clip.track, clip.sound_from), first, zero)?;
-                editor.fill_clip(before, zero, &early, &controls, SHORTEST)?;
+                clips.push(editor.fill_clip(before, zero, &early, &controls, SHORTEST)?);
             }
-            editor.fill_clip(into, end, &notes, controls, SHORTEST)
+            editor.fill_clip(into, end, &notes, controls, SHORTEST)?;
+            if !(notes.is_empty() && controls.is_empty()) {
+                clips.push(into);
+            }
+            Ok(clips)
         })
     }
 

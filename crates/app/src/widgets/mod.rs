@@ -4,8 +4,17 @@ pub(super) mod editor_paint;
 mod menus;
 pub(super) mod text_field;
 
+use gpui::{Pixels, Point, Size, point, px};
 pub use menus::{MenuLine, Menus};
 pub use moss_ui_kit::*;
+
+/// Keep the top left in reach even if the panel no longer fits.
+pub fn inside(at: Point<Pixels>, panel: Size<Pixels>, window: Size<Pixels>) -> Point<Pixels> {
+    point(
+        at.x.min(window.width - panel.width).max(px(0.)),
+        at.y.min(window.height - panel.height).max(px(0.)),
+    )
+}
 
 /// A narrow panel for checking shared controls without opening an audio device.
 #[cfg(feature = "capture")]
