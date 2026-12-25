@@ -1979,6 +1979,27 @@ fn ending_before_the_punch_leaves_nothing_and_says_so_once() {
 }
 
 #[test]
+fn a_punch_waits_even_if_the_music_behind_it_is_still_heard_at_r() {
+    let notice = "Nothing was recorded, because playback did not reach the punch range.";
+    for playing in [false, true] {
+        let (mut rig, _) = pianist();
+        rig.set_punch(Some((BAR, 2 * BAR)), true).unwrap();
+        rig.play_from(3 * BAR);
+        rig.play_for(BEAT_TIME);
+        if !playing {
+            rig.stop();
+        }
+        rig.seek(0);
+        rig.record().unwrap();
+        rig.play_for(BEAT_TIME);
+        assert!(rig.recording().is_empty(), "{playing}");
+        rig.stop();
+        rig.tick();
+        assert_eq!(rig.notices(), [notice], "{playing}");
+    }
+}
+
+#[test]
 fn punching_in_and_out_while_playing() {
     let mut singer = Singer::new();
     singer.rig.play();
