@@ -257,7 +257,7 @@ impl Editor {
                 }
                 return Ok(clips);
             }
-            let places = editor.places(track, start, end, fixed_end)?;
+            let places = editor.places(track, new, (start, end), fixed_end)?;
             if places.is_empty() {
                 return editor.add_apart(track, new, name, tempo);
             }
@@ -418,12 +418,12 @@ impl Editor {
 
     /// Which regions get a recording that goes from `start` to `end`: all that it overlaps,
     /// but for one that has just begun when it stops. Together they cover all of it. A
-    /// region of something else that is in its way is muted.
+    /// region of something else that is in the way of a pass is muted.
     fn places(
         &mut self,
         track: TrackId,
-        start: Ticks,
-        end: Ticks,
+        new: &NewTakes,
+        (start, end): (Ticks, Ticks),
         fixed_end: bool,
     ) -> Result<Vec<Place>, EditError> {
         let is_under = |clip: &&Clip| {
@@ -451,7 +451,11 @@ impl Editor {
                 continue;
             }
             if separate && clip.start > start {
-                self.mute_clips(&[clip.id], true)?;
+                // It can lie between a pass that began late and one that stopped early.
+                let mut passes = new.takes.iter();
+                if passes.any(|p| p.start < clip.repeats_until && clip.start < p.end) {
+                    self.mute_clips(&[clip.id], true)?;
+                }
                 continue;
             }
             if separate {
