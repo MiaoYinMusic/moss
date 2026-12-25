@@ -39,6 +39,37 @@ impl RecordedAutomation {
         }
     }
 
+    /// After the last log entry, both at Stop and after a crash. The hand can have
+    /// stood still across both edges, with no point between them.
+    pub fn cut(&mut self, left: Ticks, right: Ticks) -> bool {
+        self.finished.retain_mut(|ride| {
+            if let Some(first) = ride.passes.first() {
+                ride.fixed.get_or_insert(first.points[0].1);
+            }
+            ride.passes.retain_mut(|pass| {
+                let start = pass.start.max(left);
+                let last = pass.last().min(right - 1);
+                if start > last {
+                    return false;
+                }
+                let first = pass.points.partition_point(|p| p.0 <= start) - 1;
+                pass.points.drain(..first);
+                pass.start = start;
+                pass.points[0].0 = start;
+                let n = pass.points.partition_point(|p| p.0 <= last);
+                pass.points.truncate(n);
+                let held = pass.points.last().unwrap().1;
+                pass.note(last, held);
+                true
+            });
+            // The Touch return must end here too.
+            ride.cycle = Some((left, right));
+            !ride.passes.is_empty()
+        });
+        self.saved = self.finished.len();
+        !self.finished.is_empty()
+    }
+
     /// Returns the regions that have it now, and what to tell about it.
     pub fn land(&self, editor: &mut Editor) -> (Vec<ClipId>, Vec<String>) {
         let (mut clips, mut notices) = (Vec::new(), Vec::new());

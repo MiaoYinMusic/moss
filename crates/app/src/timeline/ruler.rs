@@ -1,39 +1,48 @@
-//! Input in the ruler: the cycle range and the playhead. Also the time signatures
+//! Input in the ruler: cycle, Autopunch and the playhead. Also the time signatures
 //! among the global tracks.
 
 use crate::menus::{OpenMenu, Popup};
 use crate::project_window::control_bar_input::Subject;
 use gpui::{Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Point};
-use moss_project_model::{KeySignature, Project, Ticks, TimeSignature};
+use moss_project_model::{
+    KeySignature, MAX_TIME, Project, TICKS_PER_SHOWN_TICK, Ticks, TimeSignature,
+};
 
 use crate::project_window::workspace::Command;
 use crate::timeline::global_tracks::{GlobalTrack, Selected};
 use crate::timeline::grid::{Grid, Snap};
 use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
 
-/// How close to an end of the cycle range one can grab it.
+/// How close to an end of a range one can grab it.
 const EDGE_WIDTH: f32 = 6.0;
 
-/// The range that repeats. It is kept while the cycle is off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Strip {
+    Cycle,
+    Punch,
+}
+
+/// A range stays in place while switched off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Cycle {
+pub struct Locators {
     pub start: Ticks,
     pub end: Ticks,
     pub is_on: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct CycleDrag {
-    part: CyclePart,
+pub struct RangeDrag {
+    pub strip: Strip,
+    part: RangePart,
     pressed: Point<Pixels>,
     moving: bool,
     /// The range as it would be after a release. If it is empty, the old one
     /// stays.
-    pub shown: Cycle,
+    pub shown: Locators,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum CyclePart {
+enum RangePart {
     /// A new range, which starts or ends here.
     New { fixed: Ticks },
     /// One end. The other one stays.
@@ -95,10 +104,10 @@ impl SignatureDrag {
     }
 }
 
-impl CycleDrag {
+impl RangeDrag {
     pub fn cursor(&self) -> CursorStyle {
         match self.part {
-            CyclePart::Middle { .. } => CursorStyle::ClosedHand,
+            RangePart::Middle { .. } => CursorStyle::ClosedHand,
             _ => CursorStyle::ResizeLeftRight,
         }
     }
@@ -130,7 +139,7 @@ fn a_single_short_bar_leaves_room_for_both_signatures() {
 impl Timeline {
     // ---- cycle -----------------------------------------------------------
 
-    pub fn set_cycle(&mut self, cycle: Cycle, cx: &mut Context<Self>) {
+    pub fn set_cycle(&mut self, cycle: Locators, cx: &mut Context<Self>) {
         if cycle.start >= cycle.end {
             return;
         }
@@ -145,7 +154,7 @@ impl Timeline {
     pub fn toggle_cycle(&mut self, cx: &mut Context<Self>) {
         let is_on = !self.cycle.is_on;
         self.set_cycle(
-            Cycle {
+            Locators {
                 is_on,
                 ..self.cycle
             },
@@ -168,93 +177,162 @@ impl Timeline {
             }
         }
         let is_on = true;
-        self.set_cycle(Cycle { start, end, is_on }, cx);
+        self.set_cycle(Locators { start, end, is_on }, cx);
     }
 
-    fn cycle_part_under(&self, position: Point<Pixels>) -> Option<CyclePart> {
-        let Cycle { start, end, .. } = self.cycle;
-        let x = f32::from(position.x - self.areas.cycle.left());
+    // ---- Autopunch -------------------------------------------------------
+
+    fn set_punch(&self, range: (Ticks, Ticks), on: bool, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            w.change(cx, |s| s.set_punch(Some(range), on));
+        });
+    }
+
+    pub fn toggle_autopunch(&mut self, cx: &mut Context<Self>) {
+        let w = self.document.read(cx);
+        let transport = w.session().transport();
+        let range = transport.punch.unwrap_or_else(|| {
+            let bars = w.project().bars();
+            let here = bars.at(w.playhead() as Ticks);
+            let next = bars.get(here.index + 1);
+            (next.start, next.end)
+        });
+        self.set_punch(range, !transport.punch_is_on, cx);
+    }
+
+    pub fn set_punch_locator(&mut self, punch_in: bool, cx: &mut Context<Self>) {
+        let w = self.document.read(cx);
+        let tick = TICKS_PER_SHOWN_TICK;
+        let at = (w.playhead() / tick as f64).round() as Ticks * tick;
+        let range = w.session().transport().punch;
+        let length = range.map_or_else(
+            || w.project().bars().at(at).signature.bar_length(),
+            |(start, end)| end - start,
+        );
+        let range = match (punch_in, range) {
+            (true, Some((_, end))) if at < end => (at, end),
+            (false, Some((start, _))) if at > start => (start, at),
+            (false, _) if at > 0 => ((at - length).max(0), at),
+            _ => {
+                let start = at.min(MAX_TIME - length);
+                (start, start + length)
+            }
+        };
+        self.set_punch(range, true, cx);
+    }
+
+    // ---- dragging either range -------------------------------------------
+
+    pub fn locators(&self, strip: Strip) -> Locators {
+        match strip {
+            Strip::Cycle => self.cycle,
+            Strip::Punch => self.punch,
+        }
+    }
+
+    fn part_under(&self, strip: Strip, position: Point<Pixels>) -> Option<RangePart> {
+        let Locators { start, end, .. } = self.locators(strip);
+        let x = f32::from(self.lane_position(position).x);
         let [left, right] = [start, end].map(|tick| self.viewport.x_of(tick as f64));
         // A short range keeps a middle.
         let edge = EDGE_WIDTH.min((right - left) / 3.0);
         if x < left || x >= right {
             None
         } else if x < left + edge {
-            Some(CyclePart::End { fixed: end })
+            Some(RangePart::End { fixed: end })
         } else if x >= right - edge {
-            Some(CyclePart::End { fixed: start })
+            Some(RangePart::End { fixed: start })
         } else {
             let grab = self.tick_under(position) - start as f64;
-            Some(CyclePart::Middle { grab })
+            Some(RangePart::Middle { grab })
         }
     }
 
-    pub fn cycle_cursor(&self, position: Point<Pixels>) -> Option<CursorStyle> {
-        self.cycle_part_under(position).map(|part| match part {
-            CyclePart::Middle { .. } => CursorStyle::OpenHand,
+    pub fn range_cursor(&self, strip: Strip, position: Point<Pixels>) -> Option<CursorStyle> {
+        self.part_under(strip, position).map(|part| match part {
+            RangePart::Middle { .. } => CursorStyle::OpenHand,
             _ => CursorStyle::ResizeLeftRight,
         })
     }
 
-    pub fn press_cycle(&mut self, event: &MouseDownEvent, cx: &Context<Self>) {
+    pub fn press_range(&mut self, strip: Strip, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let tick = self.snapped_tick_under(event.position, event.modifiers, cx);
-        let Cycle { start, end, .. } = self.cycle;
+        let Locators { start, end, .. } = self.locators(strip);
         let extends = event.modifiers.shift;
         let part = if extends {
             let is_nearer_to_start = (tick - start).abs() < (tick - end).abs();
-            CyclePart::End {
+            RangePart::End {
                 fixed: if is_nearer_to_start { end } else { start },
             }
         } else {
-            self.cycle_part_under(event.position)
-                .unwrap_or(CyclePart::New { fixed: tick })
+            self.part_under(strip, event.position)
+                .unwrap_or(RangePart::New { fixed: tick })
         };
-        let mut drag = CycleDrag {
+        let mut drag = RangeDrag {
+            strip,
             part,
             pressed: event.position,
             moving: extends,
             shown: match part {
-                CyclePart::New { fixed } => Cycle {
+                RangePart::New { fixed } if strip == Strip::Cycle => Locators {
                     start: fixed,
                     end: fixed,
                     is_on: true,
                 },
-                _ => self.cycle,
+                _ => self.locators(strip),
             },
         };
         if extends {
             drag.resize(tick);
         }
-        self.gesture = Some(Gesture::Cycle(drag));
+        self.preview_range(drag, cx);
     }
 
-    pub fn move_cycle(
-        &self,
-        mut drag: CycleDrag,
+    pub fn move_range(
+        &mut self,
+        mut drag: RangeDrag,
         event: &MouseMoveEvent,
-        cx: &Context<Self>,
-    ) -> CycleDrag {
+        cx: &mut Context<Self>,
+    ) {
         drag.moving |= passed_threshold(drag.pressed, event.position);
         if !drag.moving {
-            return drag;
+            return;
         }
-        if let CyclePart::Middle { grab } = drag.part {
-            let length = self.cycle.end - self.cycle.start;
+        if let RangePart::Middle { grab } = drag.part {
+            let Locators { start, end, .. } = self.locators(drag.strip);
             let tick = self.tick_under(event.position) - grab;
             drag.shown.start = self.snapped(tick, event.modifiers, cx);
-            drag.shown.end = drag.shown.start + length;
+            drag.shown.end = drag.shown.start + (end - start);
         } else {
             drag.resize(self.snapped_tick_under(event.position, event.modifiers, cx));
         }
-        drag
+        self.preview_range(drag, cx);
     }
 
-    pub fn release_cycle(&mut self, drag: CycleDrag, cx: &mut Context<Self>) {
-        match drag.part {
-            CyclePart::New { .. } if !drag.moving => {}
-            _ if !drag.moving => self.toggle_cycle(cx),
-            _ if drag.shown.start < drag.shown.end => self.set_cycle(drag.shown, cx),
-            _ => {}
+    fn preview_range(&mut self, drag: RangeDrag, cx: &mut Context<Self>) {
+        if drag.moving
+            && drag.strip == Strip::Punch
+            && self.document.read(cx).session().transport().recording
+        {
+            // Let the session explain once, then ignore the rest of the drag.
+            self.gesture = None;
+            self.set_punch((drag.shown.start, drag.shown.end), true, cx);
+        } else {
+            self.gesture = Some(Gesture::Range(drag));
+        }
+        cx.notify();
+    }
+
+    pub fn release_range(&mut self, drag: RangeDrag, cx: &mut Context<Self>) {
+        if !drag.moving {
+            if drag.strip == Strip::Cycle && !matches!(drag.part, RangePart::New { .. }) {
+                self.toggle_cycle(cx);
+            }
+        } else if drag.shown.start < drag.shown.end {
+            match drag.strip {
+                Strip::Cycle => self.set_cycle(drag.shown, cx),
+                Strip::Punch => self.set_punch((drag.shown.start, drag.shown.end), true, cx),
+            }
         }
     }
 
@@ -439,10 +517,10 @@ impl Timeline {
     }
 }
 
-impl CycleDrag {
+impl RangeDrag {
     /// Moves the end that is not fixed to `tick`.
     fn resize(&mut self, tick: Ticks) {
-        if let CyclePart::New { fixed } | CyclePart::End { fixed } = self.part {
+        if let RangePart::New { fixed } | RangePart::End { fixed } = self.part {
             self.shown.start = tick.min(fixed);
             self.shown.end = tick.max(fixed);
         }

@@ -3,7 +3,7 @@
 //! When listening together, the room decides when it starts. `sharing` then does
 //! what the engine would be told here.
 
-use moss_project_model::{ClipId, TakeId, Ticks};
+use moss_project_model::{ClipId, MAX_TIME, TICKS_PER_SHOWN_TICK, TakeId, Ticks};
 
 use crate::session::{DISK_FULL, STILL_WRITING};
 use crate::state::Core;
@@ -19,6 +19,9 @@ pub struct Transport {
     /// Stays there while the cycle is off.
     pub cycle: Option<(Ticks, Ticks)>,
     pub cycle_is_on: bool,
+    /// Stays there while Autopunch is off.
+    pub punch: Option<(Ticks, Ticks)>,
+    pub punch_is_on: bool,
     pub metronome: bool,
 }
 
@@ -26,6 +29,11 @@ impl Transport {
     /// The range that repeats now.
     pub fn active_cycle(&self) -> Option<(Ticks, Ticks)> {
         self.cycle.filter(|_| self.cycle_is_on)
+    }
+
+    /// The range in which to record.
+    pub fn active_punch(&self) -> Option<(Ticks, Ticks)> {
+        self.punch.filter(|_| self.punch_is_on)
     }
 }
 
@@ -38,7 +46,7 @@ impl Core {
 
     pub(crate) fn begin_at(&mut self, tick: Ticks) {
         self.starts += 1;
-        self.started_at = tick.clamp(0, moss_project_model::MAX_TIME);
+        self.started_at = tick.clamp(0, MAX_TIME);
     }
 
     /// Keep playing with the room after drifting away.
@@ -90,6 +98,7 @@ pub enum Audition {
     Stop,
     Seek(Ticks),
     Cycle(Option<(Ticks, Ticks)>),
+    Punch((Ticks, Ticks), bool),
     Take(ClipId, TakeId, Option<(Ticks, Ticks)>),
     StopAudition,
 }
@@ -119,7 +128,9 @@ impl Session {
                 "Wait for the person to release the speaker button.",
             ));
         }
-        self.end_audition();
+        if !matches!(command, Audition::Punch(..)) {
+            self.end_audition();
+        }
         match command {
             Audition::Play(at) => self.core.play_from(
                 at.or_else(|| self.transport().active_cycle().map(|c| c.0))
@@ -133,6 +144,7 @@ impl Session {
             Audition::Cycle(range) => self
                 .core
                 .set_cycle(range.or(self.transport().cycle), range.is_some()),
+            Audition::Punch(range, on) => self.set_punch(Some(range), on)?,
             Audition::Take(clip, take, range) => {
                 return self.audition_take(clip, take, range, false);
             }
@@ -195,7 +207,7 @@ impl Session {
     /// that, and is kept.
     pub fn seek(&mut self, tick: Ticks) {
         self.end_audition();
-        let tick = tick.clamp(0, moss_project_model::MAX_TIME);
+        let tick = tick.clamp(0, MAX_TIME);
         self.punch_out();
         if !self.sharing.seek(&mut self.core, tick) {
             self.core.seek(tick);
@@ -206,9 +218,11 @@ impl Session {
     /// it is off.
     pub fn set_cycle(&mut self, cycle: Option<(Ticks, Ticks)>, is_on: bool) {
         self.end_audition();
+        // What was heard until now went by the old one.
+        self.recording.hear(&self.core);
         self.core.set_cycle(cycle, is_on);
+        self.recording.hear(&self.core);
         if self.recording.records_midi_takes() {
-            self.recording.hear(&self.core);
             self.recording.update_overlay();
             self.update_plan();
         }
@@ -220,6 +234,39 @@ impl Session {
             cycle, cycle_is_on, ..
         } = self.core.transport;
         self.set_cycle(cycle, !cycle_is_on);
+    }
+
+    /// Sets Autopunch on this computer only. Switching it off keeps the range.
+    pub fn set_punch(
+        &mut self,
+        range: Option<(Ticks, Ticks)>,
+        on: bool,
+    ) -> Result<(), SessionError> {
+        if self.core.transport.recording {
+            return Err(SessionError::say(
+                "Stop recording first, and then change Autopunch.",
+            ));
+        }
+        if let Some((left, right)) = range {
+            if left < 0 || left >= right || right > MAX_TIME {
+                return Err(SessionError::say(
+                    "Choose a punch range within the project, from left to right.",
+                ));
+            }
+            if right - left < TICKS_PER_SHOWN_TICK {
+                return Err(SessionError::say(
+                    "Make the punch range at least one tick long.",
+                ));
+            }
+            self.core.transport.punch = range;
+        } else if on {
+            return Err(SessionError::say(
+                "Choose a punch range before turning on Autopunch.",
+            ));
+        }
+        self.core.transport.punch_is_on = on;
+        self.core.changed.transport = true;
+        Ok(())
     }
 
     pub fn set_metronome(&mut self, on: bool) {
@@ -278,12 +325,13 @@ impl Session {
         // touch it.
         self.sharing.leave_for_recording(&mut self.core);
         let start = self.core.transport.active_cycle().map(|(start, _)| start);
-        let here = self.core.engine.playhead().max(0.0) as Ticks;
-        let from = match self.core.transport.playing {
-            true => here,
-            false => start.unwrap_or(here),
+        let (here, pass) = self.core.engine.playhead_and_pass();
+        let here = here.max(0.0) as Ticks;
+        let (from, pass) = match self.core.transport.playing {
+            true => (here, pass),
+            false => (start.unwrap_or(here), 0),
         };
-        match self.recording.prepare(&mut self.core, from) {
+        match self.recording.prepare(&mut self.core, from, pass) {
             Err(error) => {
                 self.sharing.come_back(&mut self.core);
                 return Err(error);
@@ -316,14 +364,14 @@ impl Session {
     }
 
     fn end_recording(&mut self, cancel: bool) {
-        let takes = self.recording.records_midi_takes();
+        let needs_plan = self.recording.records_midi_takes() || self.core.mix.punch.is_some();
         self.sounds.end_note_rides(&mut self.core);
         if cancel {
             self.recording.cancel(&mut self.core);
         } else {
             self.recording.stop(&mut self.core);
         }
-        if takes {
+        if needs_plan {
             self.update_plan();
         }
     }

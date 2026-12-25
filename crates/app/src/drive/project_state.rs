@@ -351,6 +351,9 @@ fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
         transport.metronome,
         session.master_volume(),
     )?;
+    if let Some(range) = transport.punch {
+        writeln!(out, "punch {range:?} on {}", transport.punch_is_on)?;
+    }
     if let Some(a) = session.auditioned_take()
         && let Some(clip) = project.clip(a.clip)
         && let Some(take) = project.takes_of(clip).and_then(|f| f.take(a.take))

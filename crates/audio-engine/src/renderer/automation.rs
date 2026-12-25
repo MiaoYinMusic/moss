@@ -14,6 +14,7 @@ pub(crate) struct Timeline {
     frames: Vec<Position>,
     start: usize,
     filled: usize,
+    playing_from: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -28,7 +29,8 @@ impl Timeline {
     pub fn new(tracks: &[PlanTrack]) -> Self {
         let automated = tracks.iter().any(|track| {
             let a = &track.automation;
-            a.volume.is_some()
+            track.punch.is_some()
+                || a.volume.is_some()
                 || track
                     .remotes
                     .iter()
@@ -50,11 +52,21 @@ impl Timeline {
         }
     }
 
-    pub fn push(&mut self, frame: u64, frames: usize, tick: impl Fn(u64) -> f64) {
+    /// Don't look back into a stopped transport. Before the first sound
+    /// hold the starting position, even when Record started elsewhere.
+    pub fn input_tick(&self, delay: usize, i: usize) -> f64 {
+        self.at(delay.min(self.start + i - self.playing_from), i)
+            .tick
+    }
+
+    pub fn push(&mut self, frame: u64, frames: usize, playing: bool, tick: impl Fn(u64) -> f64) {
         if self.frames.capacity() == 0 {
             return;
         }
-        self.start = self.filled % LENGTH;
+        self.start = self.filled;
+        if !playing {
+            self.playing_from = self.start + frames;
+        }
         for i in 0..frames {
             // Anchor parameter updates to playback, not the device buffer.
             let at = frame + i as u64;

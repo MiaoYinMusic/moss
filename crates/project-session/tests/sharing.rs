@@ -1729,7 +1729,13 @@ fn the_room_has_one_cycle() {
             .all(|rig| rig.transport().active_cycle() == Some((BAR, 2 * BAR)))
             && rigs[0].playhead() > (BAR + TICKS_PER_QUARTER) as f64 + 1.0
     });
+    // Autopunch is local even while the cycle is shared.
+    let punch = Some((BAR, BAR + TICKS_PER_QUARTER));
+    a.set_punch(punch, true).unwrap();
     play_together(&mut a, &mut b, BAR, 2 * BAR);
+    assert_eq!(a.transport().active_punch(), punch);
+    assert_eq!(b.transport().punch, None);
+    assert_eq!(b.follow_state().leader, Some(b.editor().me()));
 
     a.follow(false);
     assert_eq!(

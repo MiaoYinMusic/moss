@@ -28,7 +28,7 @@ pub use action_context::Pointing;
 pub use action_runner::{ActionRunner, Outcome, Request, SharedRunnerState, Undo};
 pub use actions::{Action, all, check_tool_arguments, find};
 pub use collaborator_changes::with_sharing;
-pub use musical_input::Position;
+pub use musical_input::{Position, position};
 pub use queries::{StepNumber, plugin_groups};
 
 /// Largest serialized reply that the local MCP helper can receive.

@@ -727,3 +727,39 @@ fn a_new_build_keeps_the_ride_of_the_former_one() {
         s.slot_state(slot).status == moss_project_session::SlotStatus::Ready
     });
 }
+
+#[test]
+fn autopunch_cuts_a_held_or_latched_knob_and_the_touch_return() {
+    for (mode, release) in [
+        (AutomationMode::Touch, 200),
+        (AutomationMode::Touch, 950),
+        (AutomationMode::Touch, 1200),
+        (AutomationMode::Latch, 200),
+    ] {
+        let (mut rig, track, _, source) = song(mode, 4 * BEAT);
+        rig.select_track(Some(track));
+        ramp(&mut rig, source);
+        rig.set_punch(Some((BEAT, 2 * BEAT)), true).unwrap();
+        let steps = rig.history().len();
+        rig.play();
+        rig.play_for(Duration::from_millis(50));
+        rig.record().unwrap();
+        let plugin = rig.plugin();
+        rig.play_for(Duration::from_millis(1300));
+        plugin.gesture(100_000_000, Touched(7));
+        plugin.gesture(100_000_000, Moved(7, 0.25));
+        plugin.gesture(release * 1_000_000, Released(7));
+        rig.tick();
+        rig.stop();
+        let outside = mode == AutomationMode::Touch && release == 200;
+        assert_eq!(rig.history().len(), steps + usize::from(!outside));
+        assert!((at(&rig, source, BEAT - 1) - 0.5).abs() < 0.001);
+        assert_eq!(at(&rig, source, 2 * BEAT), 1.);
+        let middle = if outside { 0.75 } else { 0.25 };
+        assert_eq!(at(&rig, source, BEAT + BEAT / 2), middle);
+        if !outside {
+            assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+            assert_eq!(at(&rig, source, BEAT + BEAT / 2), 0.75);
+        }
+    }
+}
