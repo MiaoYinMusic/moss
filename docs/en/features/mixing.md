@@ -97,7 +97,7 @@ Settings → Automation decides what happens to track automation when you drag, 
 | Choice | What happens |
 | --- | --- |
 | Never | The automation stays |
-| Always | The automation under the regions goes along, on every lane of the track that has points or changes there |
+| Always | The automation under the regions goes along, on every lane of the track that has points or changes there. Loops count with all their passes |
 | Ask | Moss asks each time, if there is automation to take along. This is the default. Select Don’t ask again to keep your answer as Always or Never |
 
 - **At the new place**, the automation replaces what was there. It ends at the edges of the region, and outside them nothing changes. A copy leaves the original automation in place.
