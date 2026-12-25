@@ -1,0 +1,107 @@
+# scripts/ui-tests/run-one-window.sh target/autopunch scripts/ui-tests/autopunch.txt --demo --clips 0
+# A bar is 120 wide and takes two seconds. Bar 1 begins at 474.
+window main
+size 1440,900
+wait-idle
+choose Punch.moss
+key cmd-shift-s
+wait-state "Punch"
+click 303,663
+# Five bars of one tone, after the count-in.
+microphone 330
+key r
+wait 12.3
+key space
+wait-recorded
+wait-idle
+key enter
+shot off.png
+# The first range is the bar after that of the playhead. Pull its end to bar 4.
+key ctrl-alt-cmd-p
+wait-state "punch (61440, 122880) on true"
+drag 713,109 834,109
+wait-state "punch (61440, 184320) on true"
+shot strip.png
+microphone 880
+key r
+wait 3
+state waiting.txt
+shot waiting.png
+wait 3
+shot inside.png
+wait 4.3
+state behind.txt
+shot behind.png
+key space
+wait-recorded
+wait-state " 61440..184320"
+wait-idle
+state punched.txt
+shot punched.png
+# Before and after the range the old tone, inside the new one.
+key cmd-b
+choose punched.wav
+click #bounce-ok
+wait-state "Bounced to “punched.wav”" 60
+wait-idle
+key cmd-z
+wait-idle
+state undone.txt
+# Nothing is kept of what was before the range.
+key enter
+key r
+wait 3
+key space
+wait-state "Nothing was recorded. Playback did not reach the punch range."
+wait-idle
+state nothing.txt
+shot nothing.png
+# Behind the range R is refused.
+click 1074,122
+key r
+wait-state "Autopunch cannot record from here."
+shot refused.png
+# An instrument: a key held over the left end, and one over the right end.
+key alt-cmd-s
+wait-idle
+click #instrument-slot
+type Synth
+key enter
+wait-idle
+click 1148,207
+key cmd-k
+key enter
+key r
+wait 3.5
+keydown a
+wait 1
+keyup a
+wait 2.5
+keydown d
+wait 2
+keyup d
+wait 0.5
+key space
+wait-recorded
+key cmd-k
+wait-state " start 61440 length 122880"
+wait-idle
+state notes.txt
+shot notes.png
+# The switch and the range come back with the song.
+click 900,122 alt-cmd
+wait-state "punch (61440, 184320) on false"
+shot switched-off.png
+key ctrl-alt-cmd-p
+wait-state "punch (61440, 184320) on true"
+key cmd-s
+wait-idle
+key cmd-w
+window start
+choose Punch.moss
+key cmd-o
+window main
+wait-state "punch (61440, 184320) on true" 30
+wait-idle
+shot reopened.png
+quit
