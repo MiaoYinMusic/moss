@@ -188,11 +188,19 @@ This choice stays on this Mac too, and a recording keeps the mode it began with.
 
 ## Audio and Flex
 
+If a recording is too quiet, turn up the region with the Gain tool, Gain in the inspector or ⌃⌥G (the input level is set on the audio interface).
+
+The waveform is as high as the region’s Gain makes it. A red line along its lower edge shows where the gain lifts the sound above full scale (0 dBFS).
+
 | Area | Key or gesture | Result |
 | --- | --- | --- |
 | Audio | ⇧⌘I | Import an audio file at the playhead |
 | Audio | Drag an upper corner or ⌃⇧-drag either edge | Set fade in or fade out length in milliseconds. Drag the line vertically to change curvature. ⌃-click the line for a menu with Remove Fade. For a fade out, the menu also offers Out, X, EqP and X S. The last three center on a join and play as Out without one. Drag either upper corner at a join to resize the whole crossfade. Each side can span up to the shorter region’s length. Split inside a crossfade and both pieces continue along the original curve. Click a line to select the region under the pointer. Dragging the line changes the left region’s fade out |
 | Regions | Drag menu above the tracks | Overlap keeps overlaps. No Overlap trims covered material underneath. X-Fade cuts halfway through each overlap with an adjacent audio region you can hear and adds an equal-power crossfade only at the two ends of the dragged group. This setting affects only mouse drags on your Mac |
+| Audio | Gain tool | Hover over an audio region to see its gain. Drag up or down to change all selected audio regions by the same amount |
+| Audio | ⇧ or ⌃ during a Gain drag | Make fine adjustments |
+| Audio | ⌥-click with Gain | Reset selected audio regions to 0 dB |
+| Audio | Escape | Cancel the Gain drag and return to the Pointer tool |
 | Audio | ⌃⌥G | Normalize Region Gain sets gain by true peak (dBTP) or integrated loudness (LUFS). Measure together, by track or by region. Loudness needs at least 400 ms. If a group has measurable loudness, shorter regions get the same gain. Moss skips silent files and limits gain to ±30 dB |
 | Audio | Inspector → More → Reverse | Play the trimmed passage backward from its end at the left edge. Flex Time suspends reverse. Flex Pitch allows reverse without moving the region. Flatten take folders first so each region has one recording |
 | Regions | ⌥-drag the lower-right corner, or either lower corner for MIDI | Stretch selected regions by the same ratio. MIDI and tempo-following audio use beats. Other audio uses seconds. Audio keeps its pitch. For audio regions, you can also double-click Stretch in the inspector and enter 25 to 400. Use 100 to reset. Moss makes MIDI aliases independent before changing notes and controllers |
@@ -228,6 +236,7 @@ This choice stays on this Mac too, and a recording keeps the mode it began with.
 | Automation | Press ⌃ after starting a drag | Adjust the value in finer steps |
 | Automation | Pencil / ⌥ with Pencil | Draw a curve / draw steps, one per division |
 | Automation | ⌘C / ⌘X / ⌘V | Copy, cut or paste at the playhead, including onto a different curve |
+| Automation | Settings → Automation, or right-click a lane → Move Track Automation with Regions | Choose Never, Always or Ask for [automation under regions you move or copy](../features/mixing.md#move-automation-with-regions) |
 | Automation | ⌃⌘⌫ / ⌃⇧⌘⌫ | Delete the visible curve / all curves on the selected track. The Mix menu can also clear every track, remove redundant points and add points at region boundaries |
 | Automation | In Touch, Latch or Write, drag a fader or knob during playback | Write automation. Touch glides back to the old curve on release. Latch holds until you stop. Write begins writing when playback starts. Plug-in window knobs work the same way |
 
@@ -286,7 +295,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Apply Last Fade | Apply the previous fade to selected regions. You can select several audio regions and enter milliseconds together in Fade In and Fade Out in the inspector |
 | ⌃⌥X / ⌃⇧R / ⌃[ / ⌃] | Crossfade / reverse / trim the region start or end to a transient |
 | F, ⌃⌥⌘P | Drag flex markers directly in the Tracks area, automatic punch recording |
-| Other automation features | Curved lines, Trim and Relative modes, moving track automation with regions, separate automation snap settings, automation event list |
+| Other automation features | Curved lines, Trim and Relative modes, automation trails and ramp time when moving regions, separate automation snap settings, automation event list |
 | Other Flex features | Monophonic, Rhythmic, Speed and Tempophone algorithms, stretching a marquee selection together, ⌥-dragging a marker without moving audio, restoring a marker’s original position, snapping to another track’s transients, manually adding or removing transients |
 | D, O, Y, N, W, L, number keys | Reserved for the List Editors, Project Files, Smart Controls, Score Editor, Audio File Editor, Live Loops and numeric commands |
 | Chords | Moss has no Session Players, chord groups, preset progressions, scales or chord entry from a MIDI keyboard. Repeat chords with ⌥-drag or copy and paste |

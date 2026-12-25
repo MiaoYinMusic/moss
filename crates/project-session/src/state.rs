@@ -127,6 +127,8 @@ pub struct Changed {
     pub transport: bool,
     /// The selected track, solo, arm, the master volume.
     pub tracks: bool,
+    /// The region gains being previewed have changed or the preview has ended.
+    pub region_gains: bool,
     /// The growing region has grown, has begun or is gone.
     pub recording: bool,
     /// What has just got into the project from a recording that was stopped.

@@ -51,6 +51,7 @@
 | --- | --- |
 | `move_regions` | `track` 指最上面一行的目标轨，保留行距。默认 `overlap:"layer"` 叠放。`trim` 裁掉下面被盖住的部分，`crossfade` 还给相接的录音加交叉渐变。别人锁住音符的片段不裁，会报错。返回 `tracks`、`at`，修剪时另列 `trimmed`、`deleted`、`split_off`。只因后面的片段变了而多循环或少循环的不算。`at` 是要求的位置，交叉渐变从重叠的中点开始，变短的片段都在 `trimmed` 里。一起移动的片段保持原来的上下顺序 |
 | `copy_regions` | `track` 和 `overlap` 同移动，另外可给这些片段所在的轨道文件夹，复制回原来各轨。要盖住已有片段，给 `to` 指定落点。一次复制多份时，后一份按 `overlap` 盖住前一份，和分几次复制一样 |
+| `move_regions` 和 `copy_regions` | 加上 `"automation":true`，就会一起移动或复制片段下方的轨道自动化，覆盖新位置上对应的曲线。默认（`false`）让轨道自动化留在原处。乐器参数曲线始终跟着片段走。`left_out` 列出没能跟过去的曲线和原因 |
 
 - 单独发 `{"do":"capture_midi"}`，把最近一次播放时用 MIDI 键盘或演奏键盘弹的内容留下来。停下后也能用。重新播放或在播放中挪动播放头，之前弹的就不再保留。`regions` 列出新建或改过的片段编号，把 `step` 交给 `undo` 就能一起撤销。这一步在历史记录里总是叫 Record。没有新弹的内容就会报错。
 - `set_region` 的 `gain_db` 会存进 MIDI 片段。乐器实时演奏时听不到这项增益，答复的 `gain_not_heard.regions` 列出这些片段。可用 `set_strip` 的 `volume_db` 调整整轨音量，或用 `change_notes` 的 `velocity` 改音符力度。
@@ -62,7 +63,7 @@
 - `join_regions` 不能混合静音和发声的片段。`duplicate_part` 保留拆开的两半之间的联系。截取录音时，普通渐变只保留范围内原有的部分。复制交叉渐变时尽量框住整个渐变。
 - 只框住接缝和两边的一部分，框内的混合比例不变，两条录音都不会伸出复制范围。用 Moss 0.2.3 打开同一个工程时，渐变按留下的长度缩短。只框一侧、不含接缝时，不会带上另一条录音。渐变只用于录音。只改一端的渐变不会改变另一端。
 - `split_regions` 或 `slice_at_hits` 拆分循环片段后，只有最后一段继续循环。结果的 `repeats` 按原编号列出继续循环的片段编号。要把每一遍都拆分，先关循环，用 `copy_regions` 做出各遍，再拆分。
-- 音频片段的 `set_region` 还接受 `transpose`（−24 到 24 半音）、`fine_tune`（−100 到 100 音分）、`fade_in_curve`、`fade_out_curve`（−99 到 99）、`fade_type`（`out`、`crossfade`、`equal_power`、`s_curve`，交叉渐变写在相接的前一段上，长度用 `fade_out_ms`，在渐变里拆开或用 `duplicate_part` 复制接缝两边的声音，保留原来的进度和长度，用 Moss 0.2.3 打开时按留下的长度缩短）、`reverse` 和 `stretch_percent`（25 到 400）。
+- 音频片段的 `set_region` 还接受 `gain_db`（−30 到 30 dB）、`transpose`（−24 到 24 半音）、`fine_tune`（−100 到 100 音分）、`fade_in_curve`、`fade_out_curve`（−99 到 99）、`fade_type`（`out`、`crossfade`、`equal_power`、`s_curve`，交叉渐变写在相接的前一段上，长度用 `fade_out_ms`，在渐变里拆开或用 `duplicate_part` 复制接缝两边的声音，保留原来的进度和长度，用 Moss 0.2.3 打开时按留下的长度缩短）、`reverse` 和 `stretch_percent`（25 到 400）。
 - `read details` 还区分反转开关和实际播放方向 `reversed`。打开切片或复音 Flex 后，倒放的片段会正放，`set_strip` 的 `plays_forward` 列出这些片段。
 - 要倒放，移到没开 Flex 的轨道，或先用 `bounce_in_place` 并轨。
 

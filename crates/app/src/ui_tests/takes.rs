@@ -1176,6 +1176,73 @@ fn regions_are_packed_and_unpacked(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn gain_scales_the_region_comp_and_take_once(cx: &mut TestAppContext) {
+    use crate::widgets::theme;
+
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let ink = r.project(|p| theme::track(p.track(track).unwrap().created).wave);
+    let gain = |r: &mut Rig, id, db| {
+        r.document.update(r.cx, |w, cx| {
+            w.edit(cx, |e| e.set_clip_gain(&[id], db)).unwrap();
+        });
+        r.frames();
+    };
+    // Just inside the first hit, clear of the vertical edge of the take.
+    let column = |r: &mut Rig, take: bool, color| {
+        let lane = r.timeline(|t| t.lane_bounds(1));
+        let x = lane.left() + px(2.5);
+        let rows = if take {
+            lane.bottom()..lane.bottom() + px(2. * TAKE_HEIGHT)
+        } else {
+            lane.top()..lane.bottom()
+        };
+        r.cx.update(|window, _| {
+            window
+                .painted_quads()
+                .iter()
+                .filter(|q| q.background.as_solid() == Some(color))
+                .map(|q| q.bounds.map(|v| px(v.0 / window.scale_factor())))
+                .filter(|b| b.left() <= x && x < b.right() && rows.contains(&b.center().y))
+                .max_by_key(|b| b.size.height)
+                .unwrap()
+        })
+    };
+    let height = |r: &mut Rig, take| column(r, take, ink).size.height;
+    r.frames();
+    let full = height(&mut r, false);
+    gain(&mut r, DRUMS, -6.0206);
+    assert!(
+        (height(&mut r, false) - full / 2.).abs() <= px(1.),
+        "region"
+    );
+
+    gain(&mut r, DRUMS, 0.);
+    r.document.update(r.cx, |w, cx| {
+        w.select(Some(track), vec![DRUMS, ClipId::from_raw(0x1009)], cx);
+    });
+    r.press("ctrl-cmd-f", false);
+    r.frames();
+    let folder = r.selected()[0];
+    let take = height(&mut r, true);
+    let gain = |r: &mut Rig, id, db| {
+        r.document.update(r.cx, |w, _| {
+            w.session_mut().hold_region_gains([(id, db)].into());
+        });
+        r.tick();
+    };
+    gain(&mut r, folder, -6.0206);
+    assert!((height(&mut r, false) - full / 2.).abs() <= px(1.), "comp");
+    assert!((height(&mut r, true) - take / 2.).abs() <= px(1.), "take");
+
+    gain(&mut r, folder, 30.);
+    for take in [false, true] {
+        assert!(column(&mut r, take, ink).size.width > px(1.));
+        assert!(column(&mut r, take, theme::alarm()).size.width > px(1.));
+    }
+}
+
+#[gpui::test]
 fn the_audio_editor_shows_what_a_comp_plays(cx: &mut TestAppContext) {
     let mut f = Folder::open(cx);
     f.swipe(1, 2.0, 5.0);
