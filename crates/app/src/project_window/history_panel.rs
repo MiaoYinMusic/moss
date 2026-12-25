@@ -312,9 +312,59 @@ impl Render for HistoryPanel {
     }
 }
 
+pub(crate) fn local_time(time: SystemTime) -> (String, String) {
+    let Some([_, min, hour, day, month, year, ..]) = local_fields(time) else {
+        return ("Unknown date".into(), "—".into());
+    };
+    let month = &MONTHS[month as usize][..3];
+    (
+        format!("{month} {day}, {}", i64::from(year) + 1900),
+        format!("{hour:02}:{min:02}"),
+    )
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+pub(super) fn file_time(time: SystemTime, full: bool) -> String {
+    let Some([_, min, hour, day, month, year, _, ordinal, _]) = local_fields(time) else {
+        return "Unknown date".into();
+    };
+    let month = MONTHS[month as usize];
+    let year = i64::from(year) + 1900;
+    let today = local_fields(SystemTime::now()).filter(|_| !full);
+    let date = match today {
+        Some([_, _, _, _, _, y, _, n, _]) if i64::from(y) + 1900 == year => match n - ordinal {
+            0 => "Today".into(),
+            1 => "Yesterday".into(),
+            _ => format!("{day} {}", &month[..3]),
+        },
+        Some([_, _, _, _, _, y, _, 0, _])
+            if i64::from(y) + 1900 == year + 1 && month == "December" && day == 31 =>
+        {
+            "Yesterday".into()
+        }
+        Some(_) => format!("{day} {} {year}", &month[..3]),
+        None => format!("{day} {month} {year}"),
+    };
+    format!("{date}, {hour:02}:{min:02}")
+}
+
 /// Darwin's localtime_r accounts for daylight saving at the time of the edit.
 /// The first nine fields of struct tm are ints, followed by the offset and zone.
-pub(crate) fn local_time(time: SystemTime) -> (String, String) {
+fn local_fields(time: SystemTime) -> Option<[i32; 9]> {
     #[repr(C)]
     struct Tm {
         fields: [i32; 9],
@@ -335,17 +385,8 @@ pub(crate) fn local_time(time: SystemTime) -> (String, String) {
     };
     // SAFETY: time_t is i64 on Apple silicon. Both arguments live through
     // the call and the output is exclusively borrowed. We never use zone.
-    if unsafe { localtime_r(&seconds, &mut result) }.is_null() {
-        return ("Unknown date".into(), "—".into());
-    }
-    let [_, min, hour, day, month, year, ..] = result.fields;
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ][month as usize];
-    (
-        format!("{month} {day}, {}", i64::from(year) + 1900),
-        format!("{hour:02}:{min:02}"),
-    )
+    let valid = !unsafe { localtime_r(&seconds, &mut result) }.is_null();
+    valid.then_some(result.fields)
 }
 
 #[cfg(test)]

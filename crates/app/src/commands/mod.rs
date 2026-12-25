@@ -83,6 +83,9 @@ actions!(
         CycleNextMarker,
         ToggleInspector,
         ToggleMixer,
+        ToggleProjectAudio,
+        SearchProjectAudio,
+        PlayProjectAudio,
         TogglePeople,
         ToggleCallMicrophone,
         ToggleMessages,
@@ -300,6 +303,9 @@ pub const COMMANDS: &[Command] = &[
     command::<ToggleEditor>("Show/Hide Editor", "e"),
     command::<ToggleInspector>("Show/Hide Inspector", "i"),
     command::<ToggleMixer>("Show/Hide Mixer", "x"),
+    command::<ToggleProjectAudio>("Show/Hide Project Audio", "f"),
+    command::<SearchProjectAudio>("Search Project Audio", "cmd-f"),
+    command::<PlayProjectAudio>("Play or Stop Selected Audio File", "alt-space"),
     command::<TogglePeople>("People", ""),
     command::<ToggleCallMicrophone>("Microphone On/Off in Call", ""),
     command::<ToggleMessages>("Messages", ""),
@@ -581,7 +587,7 @@ pub fn listen(cx: &mut App) {
 pub fn bind_keys(cx: &mut App) {
     let predicate = |text| Rc::new(KeyBindingContextPredicate::parse(text).expect("valid"));
     let in_window = predicate("Daw && !TextField");
-    let tracks = predicate("Daw && !TextField && !PianoRoll");
+    let tracks = predicate("Daw && !TextField && !PianoRoll && !AudioList");
     // Only tells the menus which key to show: nothing has this context.
     let in_menus = predicate("MenuHint");
     let bindings: Vec<_> = COMMANDS
@@ -590,6 +596,7 @@ pub fn bind_keys(cx: &mut App) {
         .map(|command| {
             let context = match command.key {
                 "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" => None,
+                "enter" => Some(predicate("Daw && !TextField && !AudioList")),
                 _ if command.is_plain() => Some(in_menus.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
                 _ => Some(in_window.clone()),
@@ -600,6 +607,7 @@ pub fn bind_keys(cx: &mut App) {
         .collect();
     cx.bind_keys(bindings);
     cx.bind_keys([
+        KeyBinding::new("cmd-f", SearchProjectAudio, Some("AudioSearch")),
         KeyBinding::new("cmd-。", DiscardRecording, Some("Daw && !TextField")),
         KeyBinding::new("cmd-，", Settings, Some("!TextField")),
         KeyBinding::new(
@@ -847,6 +855,9 @@ pub fn app_menus(
             item::<ToggleInspector>(),
             item::<TogglePianoRoll>(),
             item::<ToggleEditor>(),
+            item::<ToggleProjectAudio>(),
+            item::<SearchProjectAudio>(),
+            item::<PlayProjectAudio>(),
             item::<TogglePeople>(),
             item::<ToggleMessages>(),
             line(),

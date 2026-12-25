@@ -1,0 +1,369 @@
+//! The list shares the song's recordings, but has its own selection.
+use super::audio::drums;
+use super::*;
+
+impl Rig<'_> {
+    fn list_state(&mut self) -> (usize, usize, Option<usize>) {
+        self.tick();
+        self.frames();
+        self.cx.read(|cx| {
+            let panel = self.shell.read(cx).audio_panel.read(cx);
+            panel.counts_and_selection()
+        })
+    }
+
+    fn listening(&self) -> bool {
+        self.cx
+            .read(|cx| self.document.read(cx).session().listening().is_some())
+    }
+}
+
+#[gpui::test]
+fn f_is_a_plain_key_and_find_selects_the_search(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("f", false);
+    r.press("f", true);
+    assert_eq!(r.shell(|s| s.layout.side), Some(Side::Audio));
+    r.press("f", false);
+    assert_eq!(r.shell(|s| s.layout.side), None);
+    r.frames();
+    r.edit_tempo();
+    r.cx.simulate_input("f");
+    assert_eq!(r.typed(), "f");
+    assert_eq!(r.shell(|s| s.layout.side), None);
+    r.press("escape", false);
+    r.frames();
+    r.press("cmd-f", false);
+    r.frames();
+    r.cx.simulate_input("no match");
+    assert_eq!(r.list_state().0, 0);
+    r.press("cmd-f", false);
+    let who = r.cx.read(|cx| {
+        let editor = r.document.read(cx).session().editor();
+        editor.name_of(editor.audio_files()[0].author)
+    });
+    r.cx.simulate_input(&format!("{who} drUMs"));
+    assert_eq!(r.list_state().0, 5, "drums of {who}");
+    r.press("enter", false);
+    r.frames();
+    assert!(r.cx.debug_bounds("file-wave").is_some());
+    r.cx.simulate_resize(size(px(1120.), px(480.)));
+    r.frames();
+    assert!(r.cx.debug_bounds("file-wave").is_none());
+    lie_apart(&mut r, 1120., &["file-0", "file-1", "file-2", "file-add"]);
+    r.document
+        .update(r.cx, |w, _| w.session_mut().set_keyboard_transpose(-24));
+    r.tick();
+    r.frames();
+    lie_apart(
+        &mut r,
+        1120. - Side::Audio.width(),
+        &[
+            Popup::Edit.id(),
+            Popup::View.id(),
+            "catch",
+            "tool-scissors",
+            Popup::Transpose.id(),
+            Popup::Drag.id(),
+            Popup::Snap.id(),
+            "zoom-horizontal",
+        ],
+    );
+}
+
+#[gpui::test]
+fn the_song_marks_a_file_once_and_arrows_stay_in_the_list(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("file-0");
+    r.press("down", false);
+    assert_eq!(r.list_state().2, Some(1));
+    r.press("up", false);
+    assert_eq!(r.list_state().2, Some(0));
+    r.click_widget("files-sort");
+    r.frames();
+    r.press("down", false);
+    r.press("enter", false);
+    r.frames();
+    assert!(r.cx.debug_bounds("files-Length").is_none());
+    assert_eq!(r.project(|p| p.clips().count()), 40);
+    r.press("cmd-f", false);
+    r.frames();
+    r.cx.simulate_input("bass");
+    assert_eq!(r.list_state(), (5, 0, None));
+    let point = r.at(TICKS_PER_QUARTER / 2, 1);
+    r.click(point);
+    assert_eq!(r.list_state(), (5, 0, None));
+    r.click_widget("files-clear");
+    r.list_state();
+    let other = r.at(TICKS_PER_QUARTER / 2, 2);
+    r.click(other);
+    r.list_state();
+    r.click(point);
+    let index = r.cx.read(|cx| {
+        let mut files = r.document.read(cx).session().editor().audio_files();
+        files.sort_by_key(|f| f.name.to_lowercase());
+        files
+            .iter()
+            .position(|f| f.regions.contains(&DRUMS))
+            .unwrap()
+    });
+    assert_eq!(r.list_state(), (35, 0, Some(index)));
+    assert!(r.cx.debug_bounds("file-5").is_some());
+    r.press("cmd-f", false);
+    r.frames();
+    r.cx.simulate_input("drums");
+    r.list_state();
+    r.click_widget("file-0");
+    r.press("down", false);
+    assert_eq!(r.list_state().2, Some(1));
+    assert_eq!(r.selected(), [DRUMS]);
+    r.press("right", false);
+    r.frames();
+    assert!(r.cx.debug_bounds("file-region-1-0").is_some());
+    r.press("left", false);
+    r.frames();
+    assert!(r.cx.debug_bounds("file-region-1-0").is_none());
+    r.press("space", false);
+    assert!(r.is_playing());
+}
+
+#[gpui::test]
+fn copies_share_one_row_and_unused_follows_deletion(cx: &mut TestAppContext) {
+    let (mut r, clip) = drums(cx);
+    r.press("f", false);
+    assert_eq!(r.list_state(), (1, 0, Some(0)));
+    // The keys of regions belong to the song, not to a selected file.
+    r.press("backspace", false);
+    r.press("cmd-r", false);
+    assert_eq!(r.project(|p| p.clips().count()), 1);
+    r.click_widget("file-fold-0");
+    r.frames();
+    r.click_widget("file-region-0-0");
+    r.press("cmd-r", false);
+    assert_eq!(r.list_state().0, 1);
+    assert!(r.cx.debug_bounds("file-0-uses-2").is_some());
+    r.click_widget("file-region-0-0");
+    assert_eq!(r.selected(), [clip]);
+    r.click_widget("files-unused");
+    r.frames();
+    assert!(r.cx.debug_bounds("file-0").is_none());
+    let point = r.at(TICKS_PER_QUARTER, 0);
+    r.click(point);
+    r.cx.simulate_keystrokes("cmd-a backspace");
+    assert_eq!(r.list_state().1, 1);
+    assert!(r.cx.debug_bounds("file-0-uses-0").is_some());
+    // Nothing to unfold now, and later it must not be open by itself.
+    r.click_widget("file-0");
+    r.press("left", false);
+    r.press("right", false);
+    r.press("cmd-z", false);
+    r.click_widget("files-all");
+    assert_eq!(r.list_state().0, 1);
+    assert!(r.cx.debug_bounds("file-0-uses-2").is_some());
+    assert!(r.cx.debug_bounds("file-region-0-0").is_none());
+}
+
+#[gpui::test]
+fn adding_over_a_region_and_undoing_also_removes_the_track(cx: &mut TestAppContext) {
+    let (mut r, clip) = drums(cx);
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("file-0");
+    r.press("enter", false);
+    r.tick();
+    assert_eq!(r.project(|p| p.tracks_in_order().len()), 2);
+    let added = r.selected()[0];
+    assert_ne!(added, clip);
+    assert_eq!(r.clip(added), (r.project(|p| p.tracks_in_order()[1].id), 0));
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(r.project(|p| p.tracks_in_order().len()), 1);
+    assert_eq!(r.project(|p| p.clips().count()), 1);
+}
+
+#[gpui::test]
+fn dragging_reuses_the_file_and_escape_cancels(cx: &mut TestAppContext) {
+    let (mut r, clip) = drums(cx);
+    r.press("f", false);
+    r.list_state();
+    let from = r.center("file-0");
+    let to = r.at(2 * TICKS_PER_WHOLE, 0);
+    r.drag_moves(from, to, Modifiers::default());
+    assert!(r.timeline(|t| t.files.is_some()));
+    r.press("escape", false);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert!(r.timeline(|t| t.files.is_none()));
+    assert_eq!(r.project(|p| p.clips().count()), 1);
+    r.drag_moves(from, to, Modifiers::default());
+    r.cx.simulate_mouse_move(from, MouseButton::Left, Modifiers::default());
+    assert!(r.timeline(|t| t.files.is_none()));
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    assert!(r.timeline(|t| t.files.is_some()));
+    r.cx.simulate_mouse_move(from, MouseButton::Left, Modifiers::default());
+    r.cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::default());
+    r.drag(from, to);
+    assert_eq!(r.list_state().0, 1);
+    let added = r.selected()[0];
+    assert_eq!(r.clip(added), (r.clip(clip).0, 2 * TICKS_PER_WHOLE));
+    assert!(r.cx.debug_bounds("file-0-uses-2").is_some());
+}
+
+#[gpui::test]
+fn the_preview_ends_with_the_panel(cx: &mut TestAppContext) {
+    let (mut r, _) = drums(cx);
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("file-wave");
+    let at =
+        r.cx.read(|cx| r.document.read(cx).session().listening().unwrap().frame);
+    assert!(at.is_some_and(|frame| (46_000..50_000).contains(&frame)));
+    r.press("alt-space", false);
+    assert!(!r.listening());
+    r.press("alt-space", false);
+    assert!(r.listening());
+    r.press("alt-space", false);
+    assert!(!r.listening());
+    r.tick();
+    r.frames();
+    r.click_widget("file-play");
+    assert!(r.listening());
+    r.press("cmd-f", false);
+    r.frames();
+    r.cx.simulate_input("no match");
+    r.press("escape", false);
+    assert_eq!(r.list_state(), (0, 0, None));
+    r.press("alt-space", false);
+    assert!(!r.listening());
+    r.click_widget("files-clear");
+    r.list_state();
+    r.click_widget("file-0");
+    r.press("alt-space", false);
+    assert!(r.listening());
+    r.press("f", false);
+    assert!(!r.listening());
+    r.press("alt-space", false);
+    assert!(!r.listening());
+}
+
+#[gpui::test]
+fn clicking_a_use_opens_its_stack(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.pick(1, Modifiers::default());
+    let track = r.selected_track();
+    r.press("shift-cmd-h", false);
+    let stack = r.selected_track();
+    let arrow = r.header(1, 15., 39.);
+    r.click(arrow);
+    r.tick();
+    let visible = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().visible_parent(track, false))
+    };
+    assert_eq!(visible(&r), stack);
+    r.press("cmd-f", false);
+    r.frames();
+    r.cx.simulate_input("Drums");
+    r.list_state();
+    r.click_widget("file-fold-0");
+    r.frames();
+    r.click_widget("file-region-0-0");
+    assert_eq!(visible(&r), track);
+    assert_eq!(r.selected_track(), track);
+    assert_eq!(r.selected().len(), 1);
+}
+
+#[gpui::test]
+fn a_long_list_only_lays_out_the_rows_in_view(cx: &mut TestAppContext) {
+    let parts = support::Rig::without_project("file-list");
+    let session = Session::with_editor(demo::editor(572, 7), parts.setup()).unwrap();
+    let mut r = Rig::with(session, parts, cx);
+    r.press("f", false);
+    assert_eq!(r.list_state().0, 500);
+    assert!(r.cx.debug_bounds("file-0").is_some());
+    assert!(r.cx.debug_bounds("file-100").is_none());
+    let at = r.center("file-2");
+    r.scroll(at, point(px(0.), px(-52. * 100.)), Modifiers::default());
+    r.frames();
+    assert!(r.cx.debug_bounds("file-100").is_some());
+}
+
+#[gpui::test]
+fn a_file_from_the_finder_on_the_panel_goes_to_the_playhead(cx: &mut TestAppContext) {
+    let mut r = file_drag::project(cx);
+    let path = file_drag::audio(&r);
+    r.press("f", false);
+    r.frames();
+    let position = r.center("files-import");
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(gpui::FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().len() == 1);
+    assert_eq!(r.project(|p| p.clips().next().unwrap().start), 0);
+    assert_eq!(r.list_state().0, 1);
+}
+
+#[gpui::test]
+fn a_file_that_is_not_here_says_so_and_cannot_be_added(cx: &mut TestAppContext) {
+    use crate::project_window::audio_panel::example;
+
+    let parts = support::Rig::without_project("file-states");
+    let (editor, unused) = example::song().unwrap();
+    let session = Session::with_editor(editor, parts.setup()).unwrap();
+    let mut r = Rig::with(session, parts, cx);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.delete_clips(&unused));
+        example::invent_states(w);
+    });
+    r.press("f", false);
+    assert_eq!(r.list_state(), (14, 5, None));
+    let regions = r.project(|p| p.clips().count());
+    let rows = ["file-0", "file-1", "file-2", "file-3", "file-4"];
+    for (name, says) in [
+        ("Guitar Idea", "Wait for the file to arrive"),
+        ("Vocal Idea", "Wait for the file to arrive"),
+        ("Vinyl", "The file is missing"),
+        ("Chorus Low", "The file is damaged"),
+    ] {
+        r.press("cmd-f", false);
+        r.frames();
+        r.cx.simulate_input(name);
+        assert_eq!(r.list_state().0, 1, "{name}");
+        r.press("enter", false);
+        r.frames();
+        let hint = r.cx.read(|cx| {
+            let panel = r.shell.read(cx).audio_panel.read(cx);
+            panel.destination().to_owned()
+        });
+        assert_eq!(hint, says, "{name}");
+        r.press("enter", false);
+        assert_eq!(r.project(|p| p.clips().count()), regions, "{name}");
+        r.press("cmd-f", false);
+        r.frames();
+        r.press("backspace", false);
+        r.press("escape", false);
+        r.list_state();
+        for row in rows {
+            assert_eq!(r.cx.debug_bounds(row).unwrap().size.height, px(52.));
+        }
+    }
+}
+
+#[gpui::test]
+fn the_progress_of_a_transfer_is_drawn(cx: &mut TestAppContext) {
+    let (mut r, _) = drums(cx);
+    r.press("f", false);
+    r.list_state();
+    let panel = r.shell(|s| s.audio_panel.clone());
+    let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = drawn.clone();
+    let watch =
+        r.cx.update(|_, cx| cx.observe(&panel, move |_, _| count.set(count.get() + 1)));
+    let mut changed = moss_project_session::Changed::default();
+    for (jobs, times) in [(false, 0), (true, 1)] {
+        changed.jobs = jobs;
+        panel.update(r.cx, |p, cx| p.sync(Some(&changed), cx));
+        r.cx.run_until_parked();
+        assert_eq!(drawn.get(), times);
+    }
+    drop(watch);
+}

@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::{
     Command, Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleEditor,
-    ToggleInspector, ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, ToggleUndoHistory,
-    hint,
+    ToggleInspector, ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople,
+    ToggleProjectAudio, ToggleUndoHistory, hint,
 };
 use crate::menus::{OpenMenu, Popup};
 use crate::mixer::channel_strip::{db_text, decibels, fraction};
@@ -32,7 +32,7 @@ use crate::{widgets, widgets::theme};
 const PIXELS_PER_STEP: f32 = 5.0;
 
 /// What must always be there, for people who are alone.
-const NEEDED: f32 = 1012.0;
+const NEEDED: f32 = 1009.0;
 /// What each face in the share button needs. It shows three at most, and then how
 /// many more there are.
 const FACE: f32 = 20.0;
@@ -43,6 +43,9 @@ const VOLUME: f32 = 136.0;
 const KEY: f32 = 62.0;
 const LOAD: f32 = 46.0;
 const STATUS: f32 = 150.0;
+/// A button for a side panel, if room is short.
+const NARROW: f32 = 26.0;
+const PANELS: f32 = Side::ALL.len() as f32 * (widgets::BAR_BUTTON - NARROW);
 
 /// What there is room for, beyond what must be there.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -59,6 +62,8 @@ struct Room {
     load: bool,
     /// What must be said in words.
     status: bool,
+    /// Wide buttons for the side panels.
+    panels: bool,
 }
 
 /// How the display makes place for something more important.
@@ -97,6 +102,7 @@ impl Room {
             key: take(KEY),
             // It takes the place of the ring.
             status: take(STATUS - job_progress::RING),
+            panels: take(PANELS),
         }
     }
 }
@@ -280,7 +286,7 @@ impl ProjectWindow {
                             .children(together)
                             .child(share),
                     )
-                    .child(self.render_panels(cx)),
+                    .child(self.render_panels(room.panels, cx)),
             )
     }
 
@@ -325,17 +331,18 @@ impl ProjectWindow {
             )
     }
 
-    /// The people, what they did, and what Moss has to say.
-    fn render_panels(&self, cx: &Context<Self>) -> Div {
+    fn render_panels(&self, wide: bool, cx: &Context<Self>) -> Div {
         let unread = self.document.read(cx).notices.unread() > 0;
         widgets::capsule().children(Side::ALL.map(|side| {
             let (id, shape, tip) = match side {
+                Side::Audio => ("side-audio", Icon::Wave, hint::<ToggleProjectAudio>()),
                 Side::People => ("side-people", Icon::People, hint::<TogglePeople>()),
                 Side::History => ("side-history", Icon::History, hint::<ToggleUndoHistory>()),
                 Side::Messages => ("side-messages", Icon::Messages, hint::<ToggleMessages>()),
             };
             let is_on = self.layout.side == Some(side);
             bar_icon(id, side.label(), shape, is_on.then(theme::lit))
+                .when(!wide, |button| button.w(px(NARROW)))
                 .relative()
                 .when(side == Side::Messages && unread && !is_on, |button| {
                     button.child(
@@ -352,7 +359,9 @@ impl ProjectWindow {
                     )
                 })
                 .tooltip(widgets::tip(tip))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_side(side, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.toggle_side(side, window, cx);
+                }))
         }))
     }
 
@@ -1141,6 +1150,7 @@ mod tests {
             key: true,
             load: true,
             status: true,
+            panels: true,
         };
         assert_eq!(Room::of(1600.0, 0, 0.0), all);
         assert!(Room::of(1440.0, 0, 0.0).key);
@@ -1150,6 +1160,7 @@ mod tests {
             Room {
                 key: false,
                 status: false,
+                panels: false,
                 ..all
             }
         );

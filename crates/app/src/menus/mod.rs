@@ -322,12 +322,13 @@ impl ProjectWindow {
         if self.layout.inspector {
             available -= crate::project_window::layout::INSPECTOR_WIDTH;
         }
-        if self.layout.side.is_some() {
-            available -= crate::project_window::layout::SIDE_WIDTH;
+        if let Some(side) = self.layout.side {
+            available -= side.width();
         }
         let transpose = self.keyboard_transpose(cx);
         // One more button, with a text as long as "−11  C→C♯".
         let compact = available < if transpose == 0 { 810. } else { 920. };
+        let narrow = available < 600.;
         let drag_label = match drag_mode {
             _ if compact => "Drag",
             moss_project_model::DragMode::Overlap => "Drag: Overlap",
@@ -357,6 +358,7 @@ impl ProjectWindow {
         );
         let tool = |id, label, shape, tip, tool| {
             widgets::icon_button(id, label, shape, used == tool)
+                .when(narrow, |d| d.w(px(22.)))
                 .tooltip(widgets::tip(tip))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.timeline.update(cx, |timeline, cx| {
@@ -385,11 +387,11 @@ impl ProjectWindow {
         let zoom = |shape, slider: Div| {
             let sign = icon(shape, 14.0, theme::text_dim());
             div()
-                .min_w(px(17.0 + 24.0))
+                .min_w(px(if narrow { 24. } else { 41. }))
                 .flex()
                 .items_center()
                 .gap(px(3.0))
-                .child(sign)
+                .when(!narrow, |d| d.child(sign))
                 .child(slider.flex_shrink(1.0).min_w(px(24.0)))
         };
         // Nobody should have to guess why the keyboard plays other notes.
@@ -408,6 +410,7 @@ impl ProjectWindow {
         });
         widgets::toolbar()
             .when(compact, |bar| bar.gap(px(3.)).px(px(3.)))
+            .when(narrow, |bar| bar.gap(px(1.)))
             .child(self.popup_bar(
                 [
                     (Popup::Edit, "Edit"),
@@ -420,6 +423,7 @@ impl ProjectWindow {
             .child(
                 widgets::group().child(
                     widgets::icon_button("catch", "Catch", Icon::Catch, catch)
+                        .when(narrow, |d| d.w(px(22.)))
                         .tooltip(widgets::tip(hint::<ToggleCatch>()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.timeline
@@ -440,6 +444,7 @@ impl ProjectWindow {
                 widgets::group()
                     .child(
                         widgets::icon_button("snap", "Snap", Icon::Snap, grid.is_on)
+                            .when(narrow, |d| d.w(px(22.)))
                             .tooltip(widgets::tip(hint::<ToggleSnap>()))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.timeline
@@ -457,7 +462,8 @@ impl ProjectWindow {
                         cx,
                     )),
             )
-            .child(zoom(Icon::ZoomVertical, vertical))
+            // The keys for it are enough in the smallest window with all panels open.
+            .when(!narrow, |bar| bar.child(zoom(Icon::ZoomVertical, vertical)))
             .child(zoom(Icon::ZoomHorizontal, horizontal))
     }
 

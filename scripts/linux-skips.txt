@@ -106,6 +106,7 @@ instruments
 loops
 mixing
 prints
+project-audio
 regions
 server
 stacks
@@ -545,6 +546,12 @@ ui_tests::file_drag::snapped_audio_and_midi_match_the_drop_across_a_tempo_change
 ui_tests::file_drag::the_first_midi_files_meter_and_tempo_also_apply_to_queued_audio
 ui_tests::file_drag::unsnapped_audio_and_bar_aligned_midi_match_the_drop
 ui_tests::menus::the_menus_of_the_audio_editor_keep_the_keys_from_the_region
+ui_tests::project_audio::a_file_from_the_finder_on_the_panel_goes_to_the_playhead
+ui_tests::project_audio::adding_over_a_region_and_undoing_also_removes_the_track
+ui_tests::project_audio::copies_share_one_row_and_unused_follows_deletion
+ui_tests::project_audio::dragging_reuses_the_file_and_escape_cancels
+ui_tests::project_audio::the_preview_ends_with_the_panel
+ui_tests::project_audio::the_progress_of_a_transfer_is_drawn
 unattended_import_finishes_once_and_is_replayable_after_reconnect
 undo_while_recording_a_voice_brings_the_old_one_back
 undo_while_recording_notes_throws_away_the_recording_only

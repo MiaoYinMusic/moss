@@ -33,13 +33,22 @@ pub enum Side {
     People,
     History,
     Messages,
+    Audio,
 }
 
 impl Side {
-    pub const ALL: [Self; 3] = [Self::People, Self::History, Self::Messages];
+    pub const ALL: [Self; 4] = [Self::Audio, Self::People, Self::History, Self::Messages];
+
+    pub fn width(self) -> f32 {
+        match self {
+            Self::Audio => 360.,
+            _ => SIDE_WIDTH,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Audio => "Project Audio",
             Self::People => "People",
             Self::History => "History",
             Self::Messages => "Messages",
@@ -140,7 +149,18 @@ impl SavedWindow {
             self.view.globals = globals;
             if let Ok((stacks, tail)) = postcard::take_from_bytes(rest) {
                 self.stacks = stacks;
-                self.view.globals.chord = postcard::from_bytes(tail).unwrap_or(true);
+                self.view.globals.chord = true;
+                if let Ok((chord, panels)) = postcard::take_from_bytes(tail) {
+                    self.view.globals.chord = chord;
+                    if let Ok((open, last)) = postcard::from_bytes::<(bool, bool)>(panels) {
+                        if open {
+                            self.layout.side = Some(Side::Audio);
+                        }
+                        if last {
+                            self.layout.last_side = Side::Audio;
+                        }
+                    }
+                }
             }
             self.view.shows_automation = automation;
         }
@@ -150,7 +170,15 @@ impl SavedWindow {
     pub fn write(&self) -> Vec<u8> {
         // Postcard is positional. Adding fields inside View would consume
         // the cycle and everything that follows it in a 0.2.1 window.
-        postcard::to_extend(self, vec![VERSION]).expect("plain values in memory")
+        // 0.2.11 knows only three sides. It ignores the tail of the extra settings.
+        let mut saved = self.clone();
+        if saved.layout.side == Some(Side::Audio) {
+            saved.layout.side = None;
+        }
+        if saved.layout.last_side == Side::Audio {
+            saved.layout.last_side = Side::People;
+        }
+        postcard::to_extend(&saved, vec![VERSION]).expect("plain values in memory")
     }
 
     pub fn write_extra(&self) -> Vec<u8> {
@@ -159,6 +187,8 @@ impl SavedWindow {
             self.view.globals,
             &self.stacks,
             self.view.globals.chord,
+            self.layout.side == Some(Side::Audio),
+            self.layout.last_side == Side::Audio,
         ))
         .expect("only visibility flags")
     }
@@ -167,6 +197,67 @@ impl SavedWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_audio_is_only_in_the_tail_of_the_window() {
+        #[derive(Deserialize, Serialize, PartialEq, Debug)]
+        enum OldSide {
+            People,
+            History,
+            Messages,
+        }
+        type OldLayout = (
+            bool,
+            Option<Lower>,
+            Option<OldSide>,
+            OldSide,
+            f32,
+            f32,
+            Display,
+        );
+        type OldWindow = (
+            OldLayout,
+            View,
+            Option<(Ticks, Ticks)>,
+            bool,
+            bool,
+            f64,
+            Option<u128>,
+            Option<[f32; 4]>,
+        );
+        type OldExtra = (bool, [bool; 4], moss_project_session::StackView, bool);
+
+        let mut saved = SavedWindow {
+            track: Some(12),
+            bounds: Some([3., 4., 1200., 600.]),
+            ..SavedWindow::default()
+        };
+        saved.view.globals.chord = false;
+        saved.layout.show_side(Side::Audio);
+        for open in [true, false] {
+            let bytes = saved.write();
+            let extra = saved.write_extra();
+            let old: OldWindow = postcard::from_bytes(&bytes[1..]).unwrap();
+            let flags: OldExtra = postcard::from_bytes(&extra).unwrap();
+            assert_eq!(old.0.2, None);
+            assert_eq!(old.0.3, OldSide::People);
+            assert_eq!((old.6, old.7), (saved.track, saved.bounds));
+            assert!(!flags.3);
+            assert_eq!(SavedWindow::read(&bytes).unwrap().with_extra(&extra), saved);
+            assert_eq!(saved.layout.side.is_some(), open);
+
+            let mut old = old;
+            old.0.2 = Some(OldSide::Messages);
+            old.0.3 = OldSide::Messages;
+            let bytes = postcard::to_extend(&old, vec![VERSION]).unwrap();
+            let extra = postcard::to_stdvec(&flags).unwrap();
+            let reopened = SavedWindow::read(&bytes).unwrap().with_extra(&extra);
+            assert_eq!(reopened.layout.side, Some(Side::Messages));
+            assert_eq!(reopened.layout.last_side, Side::Messages);
+            assert!(!reopened.view.globals.chord);
+            saved.layout.toggle_side();
+        }
+    }
 
     #[test]
     fn a_window_from_0_2_1_keeps_its_cycle_and_monitor_level() {
