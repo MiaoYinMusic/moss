@@ -727,7 +727,7 @@ mod tests {
 
     /// The warning is in the row of the list, and that can be out of sight.
     #[gpui::test]
-    fn return_shows_the_warning_before_it_rejoins(cx: &mut TestAppContext) {
+    fn the_warning_is_in_sight_before_one_rejoins(cx: &mut TestAppContext) {
         let (view, cx) = sessions(cx);
         let mut events = cx.events(&view);
         view.update(cx, |view, cx| {
@@ -740,16 +740,29 @@ mod tests {
             let list = cx.debug_bounds("sessions").unwrap();
             warning.top() >= list.top() && warning.bottom() <= list.bottom()
         };
+        let scroll = |cx: &mut VisualTestContext, by: gpui::Pixels| {
+            let position = cx.debug_bounds("sessions").unwrap().center();
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -by)),
+                ..Default::default()
+            });
+        };
         click(cx, "session-2");
         assert!(is_in_sight(cx));
-        let position = cx.debug_bounds("sessions").unwrap().center();
-        cx.simulate_event(gpui::ScrollEvent {
-            position,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))),
-            ..Default::default()
-        });
+        scroll(cx, px(400.));
         assert!(!is_in_sight(cx));
         cx.simulate_keystrokes("enter");
+        assert!(events.try_recv().is_err());
+        assert!(is_in_sight(cx));
+
+        // Half of the button is left of the row.
+        let button = cx.debug_bounds("choose-project").unwrap();
+        let top = cx.debug_bounds("sessions").unwrap().top();
+        scroll(cx, button.center().y - top);
+        assert!(!is_in_sight(cx));
+        let rest = gpui::point(button.center().x, top + px(5.));
+        cx.simulate_click(rest, Default::default());
         assert!(events.try_recv().is_err());
         assert!(is_in_sight(cx));
         cx.simulate_keystrokes("enter");
@@ -791,6 +804,7 @@ mod tests {
             for (_, copy) in &mut view.data.copies {
                 copy.person = sam.profile.me().id;
             }
+            view.stage = None;
             view.stamps.clear();
             assert!(view.unread().is_some());
             view.page = Page::New;
