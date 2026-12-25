@@ -4464,3 +4464,201 @@ fn sampler_slice_methods_keep_drum_frames_and_replay_the_loop() {
     .unwrap();
     assert_same_sound(&before, &bounce(&mut rig));
 }
+
+const REFUSED: &str = "Another region would sound different. Select it too, or move it away.";
+
+/// The song sounds as before, or the join is refused and nothing has changed.
+#[track_caller]
+fn same_or_refused(
+    rig: &mut Rig,
+    join: impl FnOnce(&mut Rig) -> Result<Joined, moss_project_session::SessionError>,
+) -> bool {
+    let (before, old) = (bounce(rig), regions(rig));
+    assert!(peak(&before) > 0.01);
+    match join(rig) {
+        Ok(Joined::Now(_)) => {}
+        Ok(Joined::Later(id)) => drop(finish_join(rig, id).unwrap()),
+        Err(why) => {
+            assert_eq!(why.to_string(), REFUSED);
+            assert_eq!(regions(rig), old);
+            return false;
+        }
+    }
+    assert_every_sample(&before, &bounce(rig));
+    true
+}
+
+fn file_of(rig: &Rig, clip: ClipId) -> FileHash {
+    let p = rig.project();
+    p.recording(p.clip(clip).unwrap().source).unwrap().file
+}
+
+/// A folder of takes that are parts of the first file, each beginning at another frame.
+fn folder(rig: &mut Rig, track: TrackId, (start, end): (Ticks, Ticks), frames: &[f64]) -> ClipId {
+    use moss_project_model::{NewTake, NewTakes};
+    let p = rig.project();
+    let voice = p.recording(p.clips().next().unwrap().source).unwrap();
+    let takes = NewTakes {
+        file: voice.file,
+        frames: voice.frames,
+        bpm: Default::default(),
+        takes: (frames.iter())
+            .map(|&frame| NewTake { start, end, frame })
+            .collect(),
+    };
+    rig.edit(|e| Ok(e.record_takes(track, &takes, "Verse")?[0]))
+        .unwrap()
+}
+
+/// Chooses the takes with these numbers from one place in the folder to the next, or
+/// silence.
+fn comp(rig: &mut Rig, folder: ClipId, parts: &[(Ticks, Ticks, Option<usize>)]) {
+    let p = rig.project();
+    let clip = p.clip(folder).unwrap();
+    let takes = &p.takes_of(clip).unwrap().takes;
+    let strokes = parts
+        .iter()
+        .map(|&(start, end, take)| moss_project_model::Stroke {
+            start: clip.source_start + start,
+            end: clip.source_start + end,
+            take: take.map(|i| takes[i].id),
+        });
+    let strokes: Vec<_> = strokes.collect();
+    rig.edit(|e| e.comp(folder, &strokes)).unwrap();
+}
+
+/// The crossfade from the first region runs through a seam of the comp into the last one.
+#[test]
+fn a_crossing_through_a_seam_is_not_heard_in_more_than_before() {
+    use moss_project_model::FadeType;
+    let mut rig = Rig::new("A");
+    let (track, a) = sing(&mut rig, 3);
+    let file = file_of(&rig, a);
+    let half = BEAT / 2;
+    let end = BAR + 3 * half;
+    rig.edit(|e| e.trim_right(&[(a, BAR)])).unwrap();
+    let voice = folder(&mut rig, track, (BAR, end), &[48_000., 120_000.]);
+    comp(&mut rig, voice, &[(half, 3 * half, Some(0))]);
+    let pair = rig.edit(|e| {
+        let parts = e.flatten_takes(&[voice])?;
+        assert_eq!(parts.len(), 2);
+        let late = NewRecording {
+            frames: 200_000,
+            beat_zero: 48_000,
+            ..take(file)
+        };
+        let d = e.add_recording(track, late, end, end, "D")?;
+        e.set_fade_length(&[a], false, 1400.)?;
+        e.set_fade_length(&parts[1..], false, 600.)?;
+        e.set_fade_type(&[a, parts[1]], FadeType::X)?;
+        Ok([parts[1], d])
+    });
+    let pair = pair.unwrap();
+    let spans = rig.project().audio_spans(track);
+    assert_eq!((spans[0].fade_out_ms, spans[2].fade_out_ms), (1400., 600.));
+    assert!(spans[2].fade_in_ms > 0. && spans[2].seam_before);
+    same_or_refused(&mut rig, |r| r.join_regions(&pair, None));
+}
+
+/// The fade of the folder goes on in the right half, which stays.
+#[test]
+fn half_of_a_comp_does_not_take_the_fade_from_the_other_half() {
+    let mut rig = Rig::new("A");
+    let left = take_folder(&mut rig);
+    comp(&mut rig, left, &[(0, BAR / 2, Some(0))]);
+    rig.edit(|e| {
+        e.set_fade_length(&[left], true, 1500.)?;
+        e.split_clips(&[left], BAR / 2)
+    })
+    .unwrap();
+    same_or_refused(&mut rig, |r| r.flatten_and_merge(&[left], None));
+}
+
+/// Two imports of one file play as one sound up to the new tempo, where a crossfade is.
+#[test]
+fn a_join_at_once_keeps_the_crossing_at_a_new_tempo() {
+    use moss_project_model::{Bpm, FadeType};
+    let mut rig = Rig::new("A");
+    let (track, first) = sing(&mut rig, 3);
+    let file = file_of(&rig, first);
+    let pair = rig.edit(|e| {
+        e.delete_clips(&[first])?;
+        e.set_bpm(Bpm::new(60.).unwrap())?;
+        e.write_tempo(&[(2 * BEAT, Bpm::new(120.).unwrap(), None)])?;
+        let voice = NewRecording {
+            frames: 288_000,
+            bpm: Some(Bpm::new(120.).unwrap()),
+            follow_tempo: true,
+            ..take(file)
+        };
+        let a = e.add_recording(track, voice.clone(), 0, 0, "A")?;
+        e.trim_right(&[(a, BEAT)])?;
+        let b = e.add_recording(track, voice, 0, BEAT, "B")?;
+        let c = e.split_clips(&[b], 2 * BEAT)?[0];
+        e.set_fade_length(&[b], false, 500.)?;
+        e.set_fade_type(&[b], FadeType::EqP)?;
+        Ok([b, c])
+    });
+    let pair = pair.unwrap();
+    let spans = rig.project().audio_spans(track);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0].cross_out, FadeType::EqP);
+    same_or_refused(&mut rig, |r| r.join_regions(&pair, None));
+}
+
+/// The last region has nothing before its first frame, so the two crossfades never meet.
+#[test]
+fn a_crossing_without_material_does_not_stop_a_join() {
+    use moss_project_model::FadeType;
+    let mut rig = Rig::new("A");
+    let (track, a) = sing(&mut rig, 3);
+    let file = file_of(&rig, a);
+    let pair = rig.edit(|e| {
+        let whole = NewRecording {
+            frames: 288_000,
+            ..take(file)
+        };
+        e.trim_right(&[(a, BAR)])?;
+        let b = e.add_recording(track, whole.clone(), BAR, BAR, "B")?;
+        e.trim_right(&[(b, BAR + BEAT)])?;
+        let c = e.add_recording(track, whole, BAR + BEAT, BAR + BEAT, "C")?;
+        e.set_fade_length(&[a, b], false, 900.)?;
+        e.set_fade_type(&[a, b], FadeType::X)?;
+        Ok([b, c])
+    });
+    let pair = pair.unwrap();
+    assert!(same_or_refused(&mut rig, |r| r.join_regions(&pair, None)));
+}
+
+#[test]
+fn a_silent_folder_in_a_gap_does_not_stop_a_join() {
+    let mut rig = Rig::new("A");
+    let (track, a) = sing(&mut rig, 2);
+    let b = rig.edit(|e| {
+        let b = e.split_clips(&[a], BAR)?[0];
+        e.trim_right(&[(a, BAR / 2), (b, BAR + BAR / 2)])?;
+        Ok(b)
+    });
+    let b = b.unwrap();
+    let gap = (BAR / 2 + BEAT / 2, BAR - BEAT / 2);
+    let silent = folder(&mut rig, track, gap, &[0., 48_000.]);
+    comp(&mut rig, silent, &[(0, BEAT, None)]);
+    assert_eq!(rig.project().clips_on(track).count(), 3);
+    assert_eq!(rig.project().audio_spans(track).len(), 2);
+    assert!(same_or_refused(&mut rig, |r| r.join_regions(&[a, b], None)));
+}
+
+#[test]
+fn a_curve_that_nobody_hears_does_not_stop_a_join() {
+    let mut rig = Rig::new("A");
+    let voice = take_folder(&mut rig);
+    comp(&mut rig, voice, &[(BEAT, 2 * BEAT, Some(0))]);
+    let parts = rig.edit(|e| {
+        let parts = e.flatten_takes(&[voice])?;
+        e.set_fade_curve(&parts[1..2], false, 42)?;
+        Ok(parts)
+    });
+    let parts = parts.unwrap();
+    assert_eq!(parts.len(), 3);
+    assert!(same_or_refused(&mut rig, |r| r.join_regions(&parts[..2], None)));
+}
