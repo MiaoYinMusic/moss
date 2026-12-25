@@ -3,6 +3,7 @@
 use super::*;
 use crate::settings::plugins_tab;
 use crate::ui_tests::stacks::ben_edits;
+use gpui::{ScrollDelta, ScrollEvent};
 use moss_project_model::{SlotId, StackKind};
 use moss_project_session::{PluginFavorites, SessionError};
 
@@ -1016,4 +1017,97 @@ fn a_name_that_is_being_typed_moves_into_the_dialog(cx: &mut TestAppContext) {
     assert_eq!(r.names(&[new]), ["Vocal"]);
     r.press("space", false);
     assert!(r.is_playing());
+}
+
+// ---- small windows ---------------------------------------------------------
+
+const DETAILS: [&str; 8] = [
+    "new-track-name",
+    "new-color-0",
+    "new-color-8",
+    "details-output",
+    "fewer-tracks",
+    "more-tracks",
+    "new-monitoring",
+    "new-record-enable",
+];
+
+impl Rig<'_> {
+    fn bounds(&mut self, selector: &'static str) -> gpui::Bounds<Pixels> {
+        (self.cx.debug_bounds(selector)).unwrap_or_else(|| panic!("missing {selector}"))
+    }
+}
+
+#[gpui::test]
+fn the_dialog_fits_into_the_smallest_window(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_details(Place::Dialog);
+    r.click_widget("new-audio");
+    let high = r.bounds("new-audio").size.height;
+    r.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    r.frames();
+    // Without the drawing.
+    assert_eq!(r.bounds("new-audio").size.height, high - px(70.0));
+    let all = [&DETAILS[..], &["new-track-details", "cancel-track"]].concat();
+    lie_apart(&mut r, 1120.0, &[&all[..], &["create-track"]].concat());
+    for id in all.into_iter().chain(["new-bus", "create-track"]) {
+        let bounds = r.bounds(id);
+        assert!(
+            bounds.top() >= px(0.0) && bounds.bottom() <= px(480.0),
+            "{id} {bounds:?}"
+        );
+    }
+    r.makes_one(|r| r.click_widget("create-track"));
+}
+
+#[gpui::test]
+fn in_a_small_empty_song_one_can_scroll_to_create(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_details(Place::EmptySong);
+    r.click_widget("new-audio");
+    let lanes = r.timeline(|t| t.areas.lanes);
+    let middle = |r: &mut Rig| r.bounds("new-audio").center().x;
+    assert_eq!(middle(&mut r), lanes.center().x);
+
+    r.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    (r.shell.clone()).update(r.cx, |shell, cx| {
+        shell.layout.inspector = true;
+        shell.layout.show_side(Side::People);
+        cx.notify();
+    });
+    r.click_widget("mixer-toggle");
+    r.frames();
+    let (headers, lanes) = r.timeline(|t| (t.areas.headers, t.areas.lanes));
+    assert!(
+        lanes.size.width < px(600.0) && lanes.size.height < px(200.0),
+        "{lanes:?}"
+    );
+    // Over the headers, too.
+    assert_eq!(middle(&mut r), (headers.left() + lanes.right()) / 2.0);
+    for (_, card, _) in CARDS {
+        assert!(r.bounds(card).size.width >= px(180.0), "{card}");
+    }
+    let all = [&DETAILS[..], &["new-instrument", "new-bus", "create-track"]].concat();
+    for id in all {
+        let bounds = r.bounds(id);
+        let is_in = bounds.left() >= headers.left() && bounds.right() <= lanes.right();
+        assert!(is_in, "{id} {bounds:?} {lanes:?}");
+    }
+
+    for id in ["new-record-enable", "create-track"] {
+        let create = r.bounds(id);
+        assert!(!lanes.contains(&create.center()), "{id}");
+        r.cx.simulate_event(ScrollEvent {
+            position: lanes.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), lanes.center().y - create.center().y)),
+            ..Default::default()
+        });
+        r.frames();
+        let create = r.bounds(id);
+        assert!(
+            create.top() >= lanes.top() && create.bottom() <= lanes.bottom(),
+            "{id}"
+        );
+    }
+    r.makes_one(|r| r.click_widget("create-track"));
 }

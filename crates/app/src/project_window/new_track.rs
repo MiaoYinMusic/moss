@@ -24,6 +24,8 @@ use crate::widgets::{self, MenuKey, MenuKeys, theme};
 
 /// At once.
 const MOST_TRACKS: u16 = 64;
+/// All that the cards and the details need, also with the cards in the middle.
+const HEIGHT_FOR_DRAWINGS: f32 = 560.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Card {
@@ -653,9 +655,10 @@ impl NewTrack {
 
     // ---- drawing -----------------------------------------------------------
 
-    pub fn parts(&self, window: &Window, cx: &mut Context<Self>) -> Parts {
+    /// `height` is of the place where all of this is.
+    pub fn parts(&self, height: Pixels, window: &Window, cx: &mut Context<Self>) -> Parts {
         Parts {
-            cards: self.render_cards(cx),
+            cards: self.render_cards(height >= px(HEIGHT_FOR_DRAWINGS), cx),
             disclosure: self.render_disclosure(cx),
             details: (self.shows_details).then(|| self.render_details(window, cx)),
             message: self.render_message(cx),
@@ -663,13 +666,13 @@ impl NewTrack {
         }
     }
 
-    fn render_cards(&self, cx: &Context<Self>) -> Div {
+    fn render_cards(&self, has_drawings: bool, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .gap(px(12.0))
             .px(px(18.0))
             .pb(px(10.0))
-            .children(Card::ALL.map(|card| self.render_card(card, cx)))
+            .children(Card::ALL.map(|card| self.render_card(card, has_drawings, cx)))
     }
 
     fn render_message(&self, cx: &App) -> Option<Div> {
@@ -703,7 +706,7 @@ impl NewTrack {
             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))
     }
 
-    fn render_card(&self, card: Card, cx: &Context<Self>) -> Stateful<Div> {
+    fn render_card(&self, card: Card, has_drawing: bool, cx: &Context<Self>) -> Stateful<Div> {
         let is_chosen = card == self.draft.card;
         let surface = match is_chosen {
             true => [rgb(0x3e4143), rgb(0x36393b)],
@@ -753,7 +756,7 @@ impl NewTrack {
                     this.create(window, cx);
                 }
             }))
-            .child(drawing(card))
+            .children(has_drawing.then(|| drawing(card)))
             .child(
                 div()
                     .mt(px(12.0))

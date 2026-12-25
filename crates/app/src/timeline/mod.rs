@@ -877,12 +877,12 @@ pub fn passed_threshold(pressed: Point<Pixels>, now: Point<Pixels>) -> bool {
 }
 
 impl Render for Timeline {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         gpui::div()
             .relative()
             .size_full()
             .track_focus(&self.focus)
             .child(TimelineElement(cx.entity()))
-            .children(self.render_first_track(window, cx))
+            .children(self.render_first_track(cx))
     }
 }

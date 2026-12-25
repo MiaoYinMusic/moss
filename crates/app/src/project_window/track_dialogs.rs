@@ -8,13 +8,15 @@ use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 use gpui::{
-    BoxShadow, Context, Div, Entity, FontWeight, KeyDownEvent, MouseButton, Window, div,
-    prelude::*, px, rgb, rgba,
+    BoxShadow, Context, Div, Entity, FontWeight, KeyDownEvent, MouseButton, Pixels, Size, Stateful,
+    Window, container_query, div, prelude::*, px, rgb, rgba,
 };
 use moss_project_model::{StackKind, TrackId};
 
 /// Of the cards, with their margins.
 const NEW_TRACK_WIDTH: f32 = 684.0;
+/// With cards of 180.
+const NEW_TRACK_LEAST_WIDTH: f32 = 600.0;
 
 pub enum Dialog {
     New(Entity<NewTrack>),
@@ -251,15 +253,30 @@ impl Timeline {
         }
     }
 
-    pub fn render_first_track(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let form = self.first.as_ref().filter(|_| self.dialog.is_none())?;
+    pub fn render_first_track(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let form = self.first.clone().filter(|_| self.dialog.is_none())?;
+        let timeline = cx.entity();
+        let below_the_ruler = center().top(px(RULER_HEIGHT + self.globals.height()));
+        Some(
+            below_the_ruler.child(container_query(move |room, window, cx| {
+                timeline.update(cx, |_, cx| Self::first_track(&form, room, window, cx))
+            })),
+        )
+    }
+
+    fn first_track(
+        form: &Entity<NewTrack>,
+        room: Size<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let Parts {
             cards,
             disclosure,
             details,
             message,
             create,
-        } = form.update(cx, |form, cx| form.parts(window, cx));
+        } = form.update(cx, |form, cx| form.parts(room.height, window, cx));
         let guarded = |part: Div| {
             // Without `occlude`, or no file could be dropped here.
             part.on_any_mouse_down(cx.listener(|this, _, window, cx| {
@@ -307,26 +324,33 @@ impl Timeline {
                     }
                 }))
         });
-        let lanes = center()
-            .left(px(HEADER_WIDTH))
-            .top(px(RULER_HEIGHT + self.globals.height()))
-            .overflow_hidden();
         // The cards stay in the middle when the details unfold, as long as there is room.
         let half = || {
             div()
-                .flex_1()
+                .flex_grow(1.0)
+                .flex_basis(px(0.0))
                 .w_full()
                 .flex()
                 .justify_center()
                 .items_start()
         };
-        Some(
-            lanes
-                .flex_col()
-                .child(half())
-                .child(content)
-                .child(half().children(details)),
-        )
+        let headers = px(HEADER_WIDTH);
+        let has_wide_lanes = room.width - headers >= px(NEW_TRACK_LEAST_WIDTH);
+        div()
+            .id("first-track")
+            .size_full()
+            .overflow_y_scroll()
+            .when(has_wide_lanes, |place| place.pl(headers))
+            .child(
+                div()
+                    .min_h_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(half())
+                    .child(content)
+                    .child(half().children(details)),
+            )
     }
 
     fn render_new_track(
@@ -341,7 +365,9 @@ impl Timeline {
             details,
             message,
             create,
-        } = form.update(cx, |form, cx| form.parts(window, cx));
+        } = form.update(cx, |form, cx| {
+            form.parts(window.viewport_size().height, window, cx)
+        });
         // It was in the lanes a moment ago.
         if !form.read(cx).has_taken_focus() {
             let (form, tracks) = (form.clone(), self.focus.clone());
