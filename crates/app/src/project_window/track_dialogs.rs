@@ -1,7 +1,9 @@
 //! What is asked about tracks and regions. A rename keeps its original IDs
 //! even if the selection changes before Return.
 
+use crate::settings::MoveAutomation;
 use crate::timeline::Timeline;
+use crate::timeline::region_automation::Placement;
 use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
@@ -12,6 +14,7 @@ pub enum Dialog {
     New,
     Stack,
     Delete(Vec<TrackId>),
+    Automation(Placement, bool),
     Rename(&'static str, widgets::Editor),
 }
 
@@ -36,6 +39,22 @@ fn center() -> Div {
 }
 
 impl Timeline {
+    pub fn answer_automation(
+        &mut self,
+        choice: MoveAutomation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Dialog::Automation(placement, remember)) = self.dialog.take() else {
+            return;
+        };
+        self.focus.focus(window, cx);
+        if self.place_with(placement, choice, cx).is_some() && remember {
+            self.set_move_automation(choice, cx);
+        }
+        cx.notify();
+    }
+
     pub fn stack_dialog(&mut self, cx: &mut Context<Self>) {
         self.dialog = Some(Dialog::Stack);
         cx.notify();
@@ -219,8 +238,12 @@ impl Timeline {
 
     /// Goes over the whole window, as the tracks may not have enough room for it.
     pub fn render_dialog(&self, cx: &Context<Self>) -> Option<Div> {
-        let cancel = widgets::button("cancel-track", "Cancel")
-            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
+        let cancel = widgets::button("cancel-track", "Cancel").on_click(cx.listener(
+            |this, _, window, cx| {
+                this.cancel(cx);
+                this.focus.focus(window, cx);
+            },
+        ));
         let content = match self.dialog.as_ref()? {
             Dialog::Rename(name, editor) => panel()
                 .w(px(268.))
@@ -263,6 +286,41 @@ impl Timeline {
                 .child(title("New Track"))
                 .child(self.choices(cx))
                 .child(div().flex().justify_end().child(cancel)),
+            Dialog::Automation(placement, remember) => {
+                let (verb, count) = placement.question();
+                let what = if count == 1 { "region" } else { "regions" };
+                let question = format!("{verb} track automation with the {what}?");
+                let check = widgets::checkbox("automation-remember", *remember)
+                    .child("Don't ask again")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(Dialog::Automation(_, remember)) = &mut this.dialog {
+                            *remember = !*remember;
+                            cx.notify();
+                        }
+                    }));
+                let no = widgets::button("automation-no", format!("Don't {verb}")).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.answer_automation(MoveAutomation::Never, window, cx);
+                    }),
+                );
+                let yes = widgets::primary("automation-yes", verb).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.answer_automation(MoveAutomation::Always, window, cx);
+                    },
+                ));
+                panel()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(question))
+                    .child(check)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(cancel)
+                            .child(no)
+                            .child(yes),
+                    )
+            }
             Dialog::Delete(ids) => {
                 let ids = ids.clone();
                 let project = self.document.read(cx).project();

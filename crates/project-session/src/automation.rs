@@ -5,11 +5,13 @@
 //! hundred. While something plays, a track in one of the writing modes keeps the
 //! whole ride as points.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use moss_project_model::{
-    Automated, AutomationPass, ClipId, EditError, Editor, Field, MAX_TIME, MIN_VOLUME_DB, Motion,
-    PointId, Project, SlotId, TempoMap, Ticks, TrackId, TrackKind,
+    Automated, AutomationPass, ClipId, ClipTarget, EditError, Editor, Field, MAX_TIME,
+    MIN_VOLUME_DB, Motion, PointId, Project, RegionAutomation, SlotId, TempoMap, Ticks, TrackId,
+    TrackKind,
 };
 
 use moss_plugin_host::ParameterInfo;
@@ -526,6 +528,27 @@ fn decibels(value: f64) -> String {
 }
 
 impl Session {
+    /// Whether track automation would change, and where controls getting their
+    /// first curve stand. Even if nothing changes, the edit needs these values
+    /// to tell a matching value from a missing control.
+    pub fn automation_along(
+        &self,
+        saved: &RegionAutomation,
+        targets: &[ClipTarget],
+        leaves: bool,
+    ) -> (bool, BTreeMap<Automated, f64>) {
+        let values = RefCell::new(BTreeMap::new());
+        let changes = saved.goes_along(self.editor(), targets, leaves, &|of| {
+            let value = match of {
+                Automated::Parameter(slot, id) => self.cached_parameter(slot, id),
+                _ => standing_at(self.project(), of),
+            }?;
+            values.borrow_mut().insert(of, value);
+            Some(value)
+        });
+        (changes, values.into_inner())
+    }
+
     /// Everything on a strip that can have a curve, with names.
     pub fn movables(&self, track: TrackId) -> Vec<Movable> {
         movables(self, track)

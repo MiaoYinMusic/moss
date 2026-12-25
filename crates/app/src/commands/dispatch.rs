@@ -262,8 +262,8 @@ impl ProjectWindow {
                 ))
             })
             .when(can_copy, |root| {
-                root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
-                    .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
+                root.on_action(in_timeline::<Cut>(cx, |t, cx| t.copy(true, cx)))
+                    .on_action(in_timeline::<Copy>(cx, |t, cx| t.copy(false, cx)))
             });
         // The frame of a section, and not what is in it.
         let splits_section = t.can_split_section(cx);
@@ -329,8 +329,8 @@ impl ProjectWindow {
                 t.unpack_takes(true, cx);
             }))
         };
-        root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
-            .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
+        root.on_action(in_timeline::<Cut>(cx, |t, cx| t.copy(true, cx)))
+            .on_action(in_timeline::<Copy>(cx, |t, cx| t.copy(false, cx)))
             .when(can_join, |root| {
                 root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
             })
@@ -384,16 +384,6 @@ impl ProjectWindow {
                 this.timeline
                     .update(cx, |t, cx| t.rename_regions(window, cx));
             }))
-    }
-
-    fn copy_regions(&mut self, cut: bool, cx: &mut Context<Self>) {
-        let t = self.timeline.read(cx);
-        let can_copy = t.automation.has_selection() || t.globals.can_copy();
-        if can_copy || !self.document.read(cx).selection().regions.is_empty() {
-            self.timeline.update(cx, |t, cx| t.copy(cut, cx));
-            self.roll
-                .update(cx, crate::piano_roll::PianoRoll::clear_clipboard);
-        }
     }
 
     /// Makes the instruments mine that keep me from changing the selected regions.

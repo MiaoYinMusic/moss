@@ -1,16 +1,20 @@
 //! Copy captures the sound and window at the time of the command. The
 //! original region may no longer exist when the user pastes.
 
-use crate::project_window::workspace::Workspace;
 use moss_project_model::{
     Clip, ClipId, ClipTarget, CompPart, Control, EditError, Editor, FlexMap, Loop, NewControl,
-    NewNote, NewRecording, Note, NoteCopies, PitchNote, Project, Recording, SavedMidiTake, TakeId,
-    Ticks, TrackId,
+    NewNote, NewRecording, Note, NoteCopies, PitchNote, Project, Recording, RegionAutomation,
+    SavedMidiTake, TakeId, Ticks, TrackId,
 };
 use std::sync::Arc;
 
 #[derive(Default)]
-pub struct Clipboard(Vec<Saved>);
+pub struct Clipboard {
+    saved: Vec<Saved>,
+    pub automation: RegionAutomation,
+    /// Cut has already settled the question for every paste.
+    pub cut: bool,
+}
 
 struct Saved {
     clip: Clip,
@@ -57,19 +61,16 @@ fn played(project: &Project, clip: &Clip) -> Vec<CompPart> {
 
 impl Clipboard {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.saved.is_empty()
     }
 
-    pub fn copy(workspace: &Workspace) -> Self {
-        Self::regions(workspace.project(), workspace.selected_regions())
-    }
-
-    fn regions<'a>(project: &Project, clips: impl Iterator<Item = &'a Clip>) -> Self {
+    pub fn regions<'a>(project: &Project, clips: impl Iterator<Item = &'a Clip>) -> Self {
         // Folding a stack changes its row, never the distance between sources.
         let tracks = project.tracks_in_order();
         // What is pasted later lies on top of what starts together with it.
         let mut clips: Vec<_> = clips.collect();
         clips.sort_by_key(|clip| clip.height());
+        let ids: Vec<_> = clips.iter().map(|c| c.id).collect();
         let saved = clips
             .into_iter()
             .filter_map(|clip| {
@@ -88,23 +89,55 @@ impl Clipboard {
                 })
             })
             .collect();
-        Self(saved)
+        Self {
+            saved,
+            automation: project.region_automation(&ids),
+            cut: false,
+        }
     }
 
-    pub fn paste(
+    pub fn targets(
+        &self,
+        project: &Project,
+        track: TrackId,
+        at: Ticks,
+    ) -> Result<Vec<ClipTarget>, EditError> {
+        let Some(first) = self.saved.iter().map(|s| s.clip.start).min() else {
+            return Ok(vec![]);
+        };
+        let rows: Vec<_> = self.saved.iter().map(|s| (s.clip.track, s.row)).collect();
+        let destinations = moss_project_session::Session::paste_tracks(project, track, &rows)?;
+        let mut targets = Vec::new();
+        for (saved, destination) in self.saved.iter().zip(destinations) {
+            let destination = destination.ok_or(EditError::Impossible(
+                "Select a track with enough tracks below it to paste these regions.",
+            ))?;
+            targets.push(ClipTarget {
+                clip: saved.clip.id,
+                track: destination,
+                start: at + saved.clip.start - first,
+            });
+        }
+        Ok(targets)
+    }
+
+    #[cfg(test)]
+    fn paste(
         &self,
         editor: &mut Editor,
         track: TrackId,
         at: Ticks,
     ) -> Result<Vec<ClipId>, EditError> {
-        let Some(first) = self.0.iter().map(|s| s.clip.start).min() else {
-            return Ok(vec![]);
-        };
-        let rows: Vec<_> = self.0.iter().map(|s| (s.clip.track, s.row)).collect();
-        let destinations =
-            moss_project_session::Session::paste_tracks(editor.project(), track, &rows)?;
-        let mut targets = Vec::new();
-        for (saved, destination) in self.0.iter().zip(destinations) {
+        let targets = self.targets(editor.project(), track, at)?;
+        self.paste_at(editor, &targets)
+    }
+
+    pub fn paste_at(
+        &self,
+        editor: &mut Editor,
+        targets: &[ClipTarget],
+    ) -> Result<Vec<ClipId>, EditError> {
+        for saved in &self.saved {
             // A pasted folder of audio shares its takes. Rewriting one here would
             // also undo edits in every other region using that folder.
             if saved.recording.is_some()
@@ -115,25 +148,21 @@ impl Clipboard {
                     "the takes changed or are missing here. Copy the folder again or flatten it before copying",
                 ));
             }
-            let destination = destination.ok_or(EditError::Impossible(
-                "Select a track with enough tracks below it to paste these regions.",
-            ))?;
-            targets.push(ClipTarget {
-                clip: saved.clip.id,
-                track: destination,
-                start: at + saved.clip.start - first,
-            });
         }
         // The model preserves shared sources and borrowed instruments.
-        if self.0.iter().all(|saved| saved.unchanged(editor.project())) {
-            return editor.copy_clips(&targets, false);
+        if self
+            .saved
+            .iter()
+            .all(|saved| saved.unchanged(editor.project()))
+        {
+            return editor.copy_clips(targets, false);
         }
         editor.group("Paste Regions", |editor| {
             let mut copies = NoteCopies::default();
-            self.0
+            self.saved
                 .iter()
                 .zip(targets)
-                .map(|(saved, target)| saved.restore(editor, target, &mut copies))
+                .map(|(saved, &target)| saved.restore(editor, target, &mut copies))
                 .collect()
         })
     }

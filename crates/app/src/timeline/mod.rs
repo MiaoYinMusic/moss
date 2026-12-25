@@ -7,6 +7,7 @@ pub(super) mod files;
 pub(super) mod global_tracks;
 pub(super) mod grid;
 pub(super) mod paint;
+pub(super) mod region_automation;
 pub(super) mod region_clipboard;
 pub(super) mod regions;
 pub(super) mod ruler;
@@ -16,6 +17,7 @@ pub(super) mod viewport;
 pub(super) mod waveform;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -73,7 +75,7 @@ pub struct Timeline {
     pub levels: HashMap<TrackId, [f32; 2]>,
     pub files: Option<files::FileDrag>,
     pub preview: Vec<Clip>,
-    pub clipboard: Clipboard,
+    pub clipboard: Rc<Clipboard>,
     /// Since the last copy, in this order.
     pub pasted: Vec<Pasted>,
     pub before_drag: Selection,
@@ -143,7 +145,11 @@ impl EventEmitter<crate::project_window::control_bar_input::Subject> for Timelin
 /// The user wants to look into this region.
 pub struct OpenEditor(pub ClipId);
 
+/// The timeline's clipboard now takes precedence over the Piano Roll's.
+pub struct Copied;
+
 impl EventEmitter<OpenEditor> for Timeline {}
+impl EventEmitter<Copied> for Timeline {}
 impl EventEmitter<OpenMenu> for Timeline {}
 
 /// Where the parts of the timeline were last laid out, in window coordinates.
@@ -230,7 +236,7 @@ impl Timeline {
             levels: HashMap::new(),
             files: None,
             preview: Vec::new(),
-            clipboard: Clipboard::default(),
+            clipboard: Rc::default(),
             pasted: Vec::new(),
             before_drag: Selection::default(),
             moving_tracks: Vec::new(),
@@ -285,6 +291,7 @@ impl Timeline {
     fn sync_with_document(&mut self, cx: &mut Context<Self>) {
         let document = self.document.read(cx);
         if document.is_closed() {
+            self.dialog = None;
             self.clear_files(cx);
             return;
         }
@@ -303,6 +310,11 @@ impl Timeline {
         self.playing = transport.playing;
         let project = document.project();
         self.levels.retain(|id, _| project.track(*id).is_some());
+        if let Some(Dialog::Automation(placement, _)) = &self.dialog
+            && !placement.is_in(project)
+        {
+            self.dialog = None;
+        }
         if let Some(Dialog::Delete(ids)) = &mut self.dialog {
             ids.retain(|id| project.track(*id).is_some());
             if ids.is_empty() {

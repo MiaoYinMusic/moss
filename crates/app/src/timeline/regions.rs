@@ -3,18 +3,19 @@
 use std::ops::Range;
 
 use crate::macos::LOOP_POINTER;
-use crate::project_window::workspace::{Overview, Workspace};
+use crate::project_window::workspace::{Overview, Selection, Workspace};
 use crate::timeline::global_tracks::Selected;
 use crate::timeline::paint::clip_title_bottom;
+use crate::timeline::region_automation::Placement;
 use crate::timeline::region_clipboard::Clipboard;
-use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
+use crate::timeline::{Copied, Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use gpui::{
     App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels, Point,
     Window, point,
 };
 use moss_project_model::{
-    Clip, ClipId, ClipTarget, EditError, Editor, Loop, MAX_TIME, Project, TICKS_PER_SHOWN_TICK,
-    Ticks, TrackId, TrackKind,
+    Clip, ClipId, ClipTarget, DragMode, EditError, Editor, Loop, MAX_TIME, Project,
+    TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind,
 };
 
 type Pt = Point<Pixels>;
@@ -405,19 +406,29 @@ impl Timeline {
     }
 
     fn shift(&mut self, delta: Ticks, copy: bool, cx: &mut Context<Self>) {
-        self.document.update(cx, |w, cx| {
-            let targets: Vec<_> = w
-                .selected_regions()
-                .map(|c| ClipTarget {
-                    clip: c.id,
-                    track: c.track,
-                    start: c.start + delta,
-                })
-                .collect();
-            if let Some(first) = targets.first() {
-                place(w, &targets, first.track, copy, false, cx);
-            }
-        });
+        let targets: Vec<_> = self
+            .document
+            .read(cx)
+            .selected_regions()
+            .map(|c| ClipTarget {
+                clip: c.id,
+                track: c.track,
+                start: c.start + delta,
+            })
+            .collect();
+        if let Some(first) = targets.first() {
+            self.place(
+                Placement::Regions {
+                    track: first.track,
+                    targets,
+                    copy,
+                    alias: false,
+                    // Only the mouse obeys the Drag mode.
+                    mode: DragMode::Overlap,
+                },
+                cx,
+            );
+        }
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
@@ -425,16 +436,32 @@ impl Timeline {
             if cut {
                 self.delete_selected(cx);
             }
+            cx.emit(Copied);
             return cx.notify();
         }
         let w = self.document.read(cx);
-        if w.selection().regions.is_empty() {
+        let selection = w.selection().clone();
+        if selection.regions.is_empty() {
             return;
         }
-        self.clipboard = Clipboard::copy(w);
+        if cut {
+            self.place(Placement::Cut(selection), cx);
+        } else {
+            let clipboard = Clipboard::regions(w.project(), w.selected_regions());
+            self.copied(clipboard, selection, cx);
+        }
+    }
+
+    pub(super) fn copied(
+        &mut self,
+        clipboard: Clipboard,
+        selection: Selection,
+        cx: &mut Context<Self>,
+    ) {
+        self.clipboard = clipboard.into();
         // Also after a cut, for when it is undone.
-        let copied = w.selection().track.map(|track| Pasted {
-            ids: w.selection().regions.clone(),
+        let copied = selection.track.map(|track| Pasted {
+            ids: selection.regions,
             track,
             start: 0,
             end: 0,
@@ -443,10 +470,8 @@ impl Timeline {
         self.pasted = copied.into_iter().collect();
         self.automation.copied.clear();
         self.globals.clear_clipboard();
+        cx.emit(Copied);
         cx.notify();
-        if cut {
-            self.delete_selected(cx);
-        }
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
@@ -460,40 +485,58 @@ impl Timeline {
         if !self.automation.copied.is_empty() {
             return self.paste_points(at, cx);
         }
-        let Some(track) = self.document.read(cx).selection().track else {
+        let w = self.document.read(cx);
+        let Some(track) = w.selection().track else {
             return;
         };
         // Never on top of what was copied, or of another copy. While stopped, the
         // playhead already waits behind the last one.
-        let project = self.document.read(cx).project();
+        let project = w.project();
         let taken = self.pasted.iter().filter(|p| p.is_on(track, project));
         let taken: Vec<_> = taken.filter_map(|p| p.range(project)).collect();
         let mut at = at;
         while let Some(range) = taken.iter().find(|range| range.contains(&at)) {
             at = range.end;
         }
-        let pasted = self.document.update(cx, |w, cx| {
-            if !w.session().closed(track, false)
-                && w.project()
-                    .track(track)
-                    .is_some_and(|t| !t.kind.has_clips())
-            {
-                w.complain(NO_REGIONS, cx);
-                return None;
+        if !w.session().closed(track, false)
+            && project.track(track).is_some_and(|t| !t.kind.has_clips())
+        {
+            return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
+        }
+        let targets = match self.clipboard.targets(project, track, at) {
+            Ok(targets) => targets,
+            Err(error) => {
+                let message = moss_project_session::SessionError::from(error).to_string();
+                return self.document.update(cx, |w, cx| w.complain(message, cx));
             }
-            let ids = w.edit(cx, |e| self.clipboard.paste(e, track, at))?;
-            let mut pasted = Pasted {
-                ids,
+        };
+        self.place(
+            Placement::Paste {
+                clipboard: self.clipboard.clone(),
+                targets,
                 track,
-                start: at,
-                end: at,
-                is_there: true,
-            };
-            pasted.end = pasted.range(w.project())?.end;
-            w.select(Some(track), pasted.ids.clone(), cx);
-            Some(pasted)
-        });
-        if let Some(pasted) = pasted {
+                at,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn pasted(
+        &mut self,
+        ids: Vec<ClipId>,
+        track: TrackId,
+        at: Ticks,
+        cx: &mut Context<Self>,
+    ) {
+        let mut pasted = Pasted {
+            ids,
+            track,
+            start: at,
+            end: at,
+            is_there: true,
+        };
+        if let Some(range) = pasted.range(self.document.read(cx).project()) {
+            pasted.end = range.end;
             if !self.playing {
                 self.go_to(pasted.end, cx);
             }
@@ -1127,6 +1170,29 @@ impl Timeline {
         {
             return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
         }
+        if drag.part == Part::Move && !preview.is_empty() {
+            let Some(anchor) = preview.iter().find(|c| c.id == drag.target()) else {
+                return;
+            };
+            let targets = preview
+                .iter()
+                .map(|c| ClipTarget {
+                    clip: c.id,
+                    start: c.start,
+                    track: c.track,
+                })
+                .collect();
+            return self.place(
+                Placement::Regions {
+                    track: anchor.track,
+                    targets,
+                    copy: drag.copy,
+                    alias: drag.alias,
+                    mode: self.drag_mode,
+                },
+                cx,
+            );
+        }
         self.document.update(cx, |w, cx| {
             let Some(c) = w.project().clip(drag.id) else {
                 return;
@@ -1165,26 +1231,7 @@ impl Timeline {
                 return;
             };
             match drag.part {
-                Part::Pitch(_) => (),
-                Part::Move => {
-                    let targets: Vec<_> = preview
-                        .iter()
-                        .map(|c| ClipTarget {
-                            clip: c.id,
-                            start: c.start,
-                            track: c.track,
-                        })
-                        .collect();
-                    if let Some(ids) = w.edit(cx, |e| {
-                        e.drag_regions(&targets, drag.copy, drag.alias, self.drag_mode)
-                    }) {
-                        w.select(
-                            Some(w.session().visible_parent(anchor.track, false)),
-                            ids,
-                            cx,
-                        );
-                    }
-                }
+                Part::Pitch(_) | Part::Move => (),
                 Part::Left | Part::Right => {
                     let left = drag.part == Part::Left;
                     if let Some(ratio) = drag.stretch {
@@ -1240,27 +1287,6 @@ impl Timeline {
                 }
             }
         });
-    }
-}
-
-fn place(
-    w: &mut Workspace,
-    targets: &[ClipTarget],
-    track: TrackId,
-    copy: bool,
-    alias: bool,
-    cx: &mut Context<Workspace>,
-) {
-    let ids = w.edit(cx, |e| {
-        if copy {
-            e.copy_clips(targets, alias)
-        } else {
-            e.move_clips(targets)?;
-            Ok(targets.iter().map(|t| t.clip).collect())
-        }
-    });
-    if let Some(ids) = ids {
-        w.select(Some(w.session().visible_parent(track, false)), ids, cx);
     }
 }
 
