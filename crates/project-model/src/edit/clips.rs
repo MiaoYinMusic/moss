@@ -1060,10 +1060,12 @@ impl Editor {
             return true;
         }
         let ids: BTreeSet<_> = clips.iter().map(|c| c.id).collect();
-        let spans = (self.project).audio_spans_of(last.track, |c| ids.contains(&c.id));
+        let spans = (self.project).heard_spans(last.track, |c| ids.contains(&c.id));
+        // Another region can lie over the end of the first one. The second one begins
+        // with a fade of its own then.
         spans
             .iter()
-            .all(|s| !cuts.contains(&s.start) && !cuts.contains(&s.end))
+            .all(|s| !cuts.contains(&s.end) && (!cuts.contains(&s.start) || s.fade_in_ms == 0.))
     }
 
     pub fn joins_at_once(&self, clips: &[ClipId]) -> Result<bool, EditError> {
@@ -1083,6 +1085,7 @@ impl Editor {
                 let others_of =
                     |p: &Project| p.spans_to_join(first.track, |c| !ids.contains(&c.id));
                 let before = others_of(&editor.project);
+                let places = heard_places(&editor.project, first.track, |c| ids.contains(&c.id));
                 // They were split before.
                 if first.reversed {
                     editor.put(first.id, Field::LEFT, last.source_start);
@@ -1107,7 +1110,9 @@ impl Editor {
                     editor.put(clip.id, Field::DELETED, true);
                 }
                 editor.settle();
-                if !same_sound(&before, &mut others_of(&editor.project)) {
+                if !same_sound(&before, &mut others_of(&editor.project))
+                    || places != heard_places(&editor.project, first.track, |c| c.id == first.id)
+                {
                     return Err(EditError::Impossible(AMONG));
                 }
                 return Ok(first.id);
@@ -1165,6 +1170,9 @@ impl Editor {
             if others.iter().any(|s| s.start < end && s.end > start) {
                 return Err(EditError::Impossible(AMONG));
             }
+            if e.crossings_meet(track, |c| selected.contains(&c.id), (start, end)) {
+                return Err(EditError::Impossible(NEXT));
+            }
             let loops: Vec<_> = e
                 .project
                 .clips_on(track)
@@ -1202,6 +1210,10 @@ impl Editor {
                     "The recording does not fit. Check the region ends.",
                 ));
             }
+            // Something silent can lie over it, such as a folder without a take.
+            if heard_places(&e.project, track, |c| c.id == joined) != [(start, end)] {
+                return Err(EditError::Impossible(AMONG));
+            }
             let after = e.project.audio_spans(track);
             let mut rest = e.project.spans_to_join(track, |c| c.id != joined);
             // Its fades are in the file. One from a neighbour would be heard twice.
@@ -1217,6 +1229,31 @@ impl Editor {
                 return Err(EditError::Impossible(NEXT));
             }
             Ok(joined)
+        })
+    }
+
+    /// The transition to a neighbour is heard over all of the joined region. Another
+    /// crossing inside it may not begin before the transition is over.
+    fn crossings_meet(
+        &self,
+        track: TrackId,
+        selected: impl Fn(&Clip) -> bool,
+        (start, end): (Ticks, Ticks),
+    ) -> bool {
+        let spans = self.project.spans_to_join(track, selected);
+        let ms = |a, b| self.project.tempo().frames_between(a, b) / crate::SAMPLE_RATE * 1000.;
+        let half = |kind, length: f64, elsewhere: f64| {
+            let is_here = kind != FadeType::Out && elsewhere == 0.;
+            if is_here { length / 2. } else { 0. }
+        };
+        let left = |s: &AudioSpan| half(s.cross_in, s.fade_in_ms, s.fade_in_before_ms);
+        let right = |s: &AudioSpan| half(s.cross_out, s.fade_out_ms, s.fade_out_after_ms);
+        let before = spans.iter().find(|s| s.start == start).map_or(0., left);
+        let after = spans.iter().find(|s| s.end == end).map_or(0., right);
+        let meet = |a: f64, b: f64, room: f64| a > 0. && b > 0. && a + b > room + 0.01;
+        spans.iter().any(|s| {
+            (s.end < end && meet(before, right(s), ms(start, s.end)))
+                || (s.start > start && meet(after, left(s), ms(s.start, end)))
         })
     }
 
@@ -1813,6 +1850,17 @@ fn continues(a: &Clip, b: &Clip) -> bool {
             a.source_end == b.source_start
         })
         && a.end() == b.start
+}
+
+/// From where to where something of these regions is heard.
+fn heard_places(
+    project: &Project,
+    track: TrackId,
+    selected: impl Fn(&Clip) -> bool,
+) -> Vec<(Ticks, Ticks)> {
+    let spans = project.heard_spans(track, selected);
+    let parts = spans.chunk_by(|a, b| a.end == b.start);
+    parts.map(|p| (p[0].start, p[p.len() - 1].end)).collect()
 }
 
 fn same_sound(before: &[AudioSpan], after: &mut [AudioSpan]) -> bool {

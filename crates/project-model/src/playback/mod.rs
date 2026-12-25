@@ -897,36 +897,41 @@ impl Project {
         let mut result = self.heard_spans(track, selected);
         let full = self.audio_spans(track);
         let ms = |a, b| self.tempo.frames_between(a, b) / SAMPLE_RATE * 1000.;
-        let reaches = |kind, length: f64| match kind {
-            crate::FadeType::Out => length,
-            _ => length / 2.,
+        // Less than half a frame is not heard.
+        let goes_on = |kind, length: f64, over: f64| match kind {
+            crate::FadeType::Out => length - over > 0.01,
+            _ => length / 2. - over > 0.01,
         };
         for span in &mut result {
-            let i = full.partition_point(|s| s.end <= span.start);
-            let Some(whole) = full.get(i) else { continue };
-            let before = whole.fade_in_before_ms + ms(whole.start, span.start);
-            if before < reaches(whole.cross_in, whole.fade_in_ms) {
-                span.cross_in = whole.cross_in;
-                span.fade_in_curve = whole.fade_in_curve;
-                span.fade_in_ms = whole.fade_in_ms;
+            // What is one sound here can be two there, and the other way round.
+            let first = full.partition_point(|s| s.end <= span.start);
+            let last = full.partition_point(|s| s.end < span.end);
+            let (Some(first), Some(last)) = (full.get(first), full.get(last)) else {
+                continue;
+            };
+            let before = first.fade_in_before_ms + ms(first.start, span.start);
+            if goes_on(first.cross_in, first.fade_in_ms, before) {
+                span.cross_in = first.cross_in;
+                span.fade_in_curve = first.fade_in_curve;
+                span.fade_in_ms = first.fade_in_ms;
                 span.fade_in_before_ms = before;
             } else {
                 span.cross_in = crate::FadeType::Out;
                 span.fade_in_ms = 0.;
                 span.fade_in_before_ms = 0.;
             }
-            let after = whole.fade_out_after_ms + ms(span.end, whole.end);
-            if after < reaches(whole.cross_out, whole.fade_out_ms) {
-                span.cross_out = whole.cross_out;
-                span.fade_out_curve = whole.fade_out_curve;
-                span.fade_out_ms = whole.fade_out_ms;
+            let after = last.fade_out_after_ms + ms(span.end, last.end);
+            if goes_on(last.cross_out, last.fade_out_ms, after) {
+                span.cross_out = last.cross_out;
+                span.fade_out_curve = last.fade_out_curve;
+                span.fade_out_ms = last.fade_out_ms;
                 span.fade_out_after_ms = after;
             } else {
                 span.cross_out = crate::FadeType::Out;
                 span.fade_out_ms = 0.;
                 span.fade_out_after_ms = 0.;
             }
-            span.handles_ms = whole.handles_ms;
+            span.handles_ms = [first.handles_ms[0], last.handles_ms[1]];
         }
         result
     }

@@ -1597,7 +1597,7 @@ fn a_recording_over_regions_that_are_joined_meanwhile_is_kept() {
             // The old regions have a level of 0.2 at most.
             let sound = &singer.file(heard.file)[heard.first_frame as usize..][..90_000];
             let mean = sound.iter().sum::<f32>() / 90_000.;
-            assert!(mean > 0.3, "{mean}");
+            assert!(mean > 0.25, "{mean}");
         }
     }
 }

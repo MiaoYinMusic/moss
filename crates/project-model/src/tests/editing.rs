@@ -448,6 +448,10 @@ fn halves_whose_fade_in_is_heard_do_not_join_at_once() {
 /// it would be under it at the same time.
 #[test]
 fn a_join_refuses_two_crossings_at_the_same_time() {
+    let new = NewRecording {
+        frames: 400_000,
+        ..two_bars(4)
+    };
     for (middle, fits) in [(BAR / 4, false), (BAR, true)] {
         let mut e = editor(0);
         let track = e.audio_track();
@@ -463,7 +467,7 @@ fn a_join_refuses_two_crossings_at_the_same_time() {
         let edges = [(vec![b, c], end), (vec![a, b], BAR + middle)];
         for (ids, end) in edges {
             let before = e.project().clone();
-            let result = e.replace_with_recording(&ids, two_bars(4), end, "Pair");
+            let result = e.replace_with_recording(&ids, new.clone(), end, "Pair");
             if fits {
                 result.unwrap();
                 e.undo(UndoScope::Edits).unwrap();
@@ -474,7 +478,7 @@ fn a_join_refuses_two_crossings_at_the_same_time() {
             }
             assert!(e.project().clips().eq(before.clips()));
         }
-        e.replace_with_recording(&[a, b, c], two_bars(4), end, "All")
+        e.replace_with_recording(&[a, b, c], new.clone(), end, "All")
             .unwrap();
     }
 }
