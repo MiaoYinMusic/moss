@@ -437,6 +437,29 @@ fn a_region_between_two_passes_is_left_alone() {
 }
 
 #[test]
+fn what_cannot_hold_a_take_is_not_muted_between_two_passes() {
+    type Change = fn(&mut Editor, ClipId);
+    let ways: [Change; 2] = [
+        |e, id| e.loop_clips(&[id], Loop::Until(5 * BAR)).unwrap(),
+        |e, id| e.set_region_reverse(&[id], true).unwrap(),
+    ];
+    for record in [Editor::record, Editor::punch] {
+        for change in ways {
+            let mut e = editor(0);
+            let track = e.audio_track();
+            let old = e.add_recording(track, two_bars(1), 4 * BAR, 4 * BAR, "");
+            let old = old.unwrap();
+            change(&mut e, old);
+            let before = e.project().clip(old).cloned();
+            record(&mut e, track, &passes(2, &[(6.0, 7.0), (2.0, 3.5)]));
+            assert_eq!(e.project().clip(old).cloned(), before);
+            let recorded = [(2.0, 3.5, 2, 1.0), (6.0, 7.0, 2, 0.0)];
+            assert_eq!(e.heard_of(track, 2), recorded);
+        }
+    }
+}
+
+#[test]
 fn a_half_with_another_clock_gets_a_take_of_its_own() {
     let mut e = editor(0);
     let track = e.audio_track();
