@@ -7,8 +7,8 @@ use std::time::Duration;
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
     Automated, Bpm, Choice, ClipId, ClipTarget, Field, FileHash, FlexMode, FlexPoint, Loop,
-    NewMidiTake, NewNote, NewTake, NewTakes, PitchNote, SlotId, Stroke, TICKS_PER_QUARTER as Q,
-    TakeId, Ticks, TrackId, TrackKind, UndoScope,
+    NewMidiTake, NewNote, NewTake, NewTakes, OverlappingMidi, PitchNote, SlotId, Stroke,
+    TICKS_PER_QUARTER as Q, TakeId, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     Audition, AutomationMode, BounceRange, FileState, Format, InputMonitoring, LiveEvent,
@@ -1689,7 +1689,7 @@ fn a_take_held_during_playback_changes_no_capture_and_nothing_that_plays_after_i
         AtOnce,
         Later,
     }
-    let performed = |on_the_same: bool, release: Release| {
+    let performed = |overlapping, on_the_same: bool, release: Release| {
         let (mut rig, clip, id) = notes();
         let (pad, slot) = rig.add_instrument("Pad");
         rig.until("the pad is ready", |s| {
@@ -1702,6 +1702,7 @@ fn a_take_held_during_playback_changes_no_capture_and_nothing_that_plays_after_i
             pad
         };
         rig.select_track(Some(track));
+        rig.set_overlapping_midi(overlapping);
         rig.set_cycle(Some((0, BAR)), true);
         rig.play();
         pass(&mut rig, MOMENT);
@@ -1730,15 +1731,16 @@ fn a_take_held_during_playback_changes_no_capture_and_nothing_that_plays_after_i
             pass(&mut rig, 10 * MOMENT),
         )
     };
-    for on_the_same in [false, true] {
-        let alone = performed(on_the_same, Release::Never);
+    let modes = [OverlappingMidi::Merge, OverlappingMidi::TakeFolder];
+    for (mode, on_the_same) in modes.into_iter().flat_map(|m| [(m, false), (m, true)]) {
+        let alone = performed(mode, on_the_same, Release::Never);
         let note = alone.0.notes.iter().find(|n| n.key == 72).unwrap();
         // 100 ms at 120 bpm.
         assert!((note.start - Q / 5).abs() < Q / 50, "{note:?}");
         for release in [Release::AtOnce, Release::Later] {
-            let heard = performed(on_the_same, release);
-            assert_eq!(heard.0, alone.0, "{on_the_same}, {release:?}");
-            assert!(heard.1 == alone.1, "{on_the_same}, {release:?}");
+            let heard = performed(mode, on_the_same, release);
+            assert_eq!(heard.0, alone.0, "{mode:?}, {on_the_same}, {release:?}");
+            assert!(heard.1 == alone.1, "{mode:?}, {on_the_same}, {release:?}");
         }
     }
 }

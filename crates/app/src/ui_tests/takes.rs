@@ -914,8 +914,11 @@ fn the_speaker_works_with_the_gain_tool_and_changes_no_gain(cx: &mut TestAppCont
     let (track, start) = (f.rig.clip(DRUMS).0, f.start);
     f.rig.document.update(f.rig.cx, |w, cx| {
         let clip = DRUMS;
-        w.edit(cx, |e| e.move_clips(&[ClipTarget { clip, track, start }]))
-            .unwrap();
+        w.edit(cx, |e| {
+            e.move_clips(&[ClipTarget { clip, track, start }])?;
+            e.set_clip_gain(&[clip], 3.)
+        })
+        .unwrap();
     });
     f.rig.frames();
     f.rig.click_widget("tool-gain");
