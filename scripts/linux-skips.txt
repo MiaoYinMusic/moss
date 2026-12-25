@@ -101,6 +101,7 @@ process::shared_memory::tests::waiting_ends_on_time
 # Reading an audio file, also one that Moss has recorded or rendered.
 agent
 arrangement
+audition-takes
 chain
 drag-preview
 everything
