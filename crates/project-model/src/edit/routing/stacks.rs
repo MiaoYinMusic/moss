@@ -349,13 +349,14 @@ fn refine(
     };
     last.2 = bend(last.0, end);
     let (start, x, bent) = *last;
+    if end - start <= 1 {
+        return Ok(());
+    }
     let length = (end - start) as f64;
     // On its way, because a bent line can go most of it in a moment.
     for way in [0.5, 0.25, 0.75] {
         let tick = start + (length * bent.time(way)) as Ticks;
-        if tick == start || tick == end {
-            continue;
-        }
+        let tick = tick.clamp(start + 1, end - 1);
         let db = at(tick)?;
         let share = (tick - start) as f64 / length;
         let line = Motion::Fader.between(x, y, bent.way(share));
