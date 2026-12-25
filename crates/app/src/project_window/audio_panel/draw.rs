@@ -84,18 +84,27 @@ fn whole_name(name: Stateful<Div>, text: &str) -> Stateful<Div> {
     })
 }
 
-fn highlighted(name: &str, query: &str, selected: bool) -> StyledText {
+/// Where the words are in a name.
+fn found(name: &str, query: &str) -> Vec<Range<usize>> {
     let lower = name.to_lowercase();
     let mut matches: Vec<_> = query
         .to_lowercase()
         .split_whitespace()
         .flat_map(|word| lower.match_indices(word).map(|(i, word)| i..i + word.len()))
-        .filter(|range| name.get(range.clone()).is_some())
+        // In small letters a name can be longer, and all that follows moves.
+        .filter(|range| {
+            let there = name.get(range.clone()).map(str::to_lowercase);
+            there.as_deref() == Some(&lower[range.clone()])
+        })
         .collect();
     matches.sort_by_key(|r| r.start);
+    matches
+}
+
+fn highlighted(name: &str, query: &str, selected: bool) -> StyledText {
     let mut end = 0;
     let mut highlights = Vec::new();
-    for range in matches {
+    for range in found(name, query) {
         if range.start < end {
             continue;
         }
@@ -763,4 +772,12 @@ impl Render for AudioPanel {
             .child(body)
             .child(self.detail(large, cx))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_name_that_is_longer_in_small_letters_marks_no_wrong_place() {
+    assert_eq!(found("Voice BC", "b vo"), [0..2, 6..7]);
+    // Its first letter becomes three bytes.
+    assert!(found("İABC", "b").is_empty());
 }
