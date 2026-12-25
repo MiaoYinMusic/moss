@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use moss_media_files::Format;
-use moss_project_model::{FreezeKey, TrackId, project_file};
+use moss_project_model::{Editor, FreezeKey, TrackId, project_file};
 
 use crate::sounds::Sounds;
 use crate::sounds::export::{JobId, Piece, Purpose, RenderOptions, Request};
@@ -72,6 +72,33 @@ fn files_in(folder: &Path) -> io::Result<Vec<(TrackId, FreezeKey, PathBuf)>> {
         Some((track, key, path))
     };
     Ok(all_in(folder)?.into_iter().filter_map(named).collect())
+}
+
+/// For a copy of the project.
+pub(crate) fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
+    for (track, key, file) in files_in(from)? {
+        project_file::directory(to)?;
+        project_file::copy(&file, &to.join(name_of(track, key)))?;
+    }
+    Ok(())
+}
+
+/// Deletes what a crash has left, and the files of tracks that are gone. Only for who has the
+/// lock of the project.
+pub(crate) fn tidy_up(project: &Path, editor: &Editor) {
+    // Another alternative can still have the track.
+    let is_only_one = editor.alternatives().len() == 1;
+    for file in all_in(&folder_in(project)).unwrap_or_default() {
+        let name = file.file_name().and_then(|name| name.to_str());
+        let name = name.unwrap_or_default();
+        let is_half =
+            name.starts_with(".moss-") && (name.ends_with(".part") || name.ends_with(".tmp"));
+        let is_gone = is_only_one
+            && read_name(name).is_some_and(|(id, _)| editor.project().track(id).is_none());
+        if is_half || is_gone {
+            let _ = fs::remove_file(file);
+        }
+    }
 }
 
 impl Freeze {

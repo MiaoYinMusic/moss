@@ -17,7 +17,7 @@ use crate::automation::Automation;
 use crate::playback_plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
 use crate::sharing::Sharing;
-use crate::sounds::{Analysis, News, Sounds, Surroundings};
+use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
     Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, key_of,
 };
@@ -242,6 +242,7 @@ impl Session {
         check_media_folder(&path.join("files"))?;
         let opened = Editor::open(path, me)?;
         crate::sounds::remove_old_measurements(path);
+        freeze::tidy_up(path, &opened.0);
         Ok(opened)
     }
 
@@ -411,8 +412,17 @@ impl Session {
             check_media_tree(&folder.files())?;
         }
         self.stop_file();
+        let frozen = self.core.freeze_folder();
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
+        if let Some((from, to)) = frozen.zip(self.core.freeze_folder())
+            && let Err(error) = freeze::copy_all(&from, &to)
+        {
+            self.core.notice(format!(
+                "Some tracks are not frozen in the copy, because their files could not be \
+                 copied: {error}."
+            ));
+        }
         if let Some(temporary) = self.core.temporary.take() {
             // The editor knows only the files of a folder of its own.
             for file in self.core.store.list()? {
