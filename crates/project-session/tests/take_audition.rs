@@ -143,11 +143,15 @@ fn note(start: Ticks, length: Ticks, key: u8) -> NewNote {
 }
 
 fn notes() -> (Rig, ClipId, TakeId) {
+    notes_until(BAR)
+}
+
+fn notes_until(end: Ticks) -> (Rig, ClipId, TakeId) {
     let mut rig = Rig::new("Local");
     let (track, slot) = rig.add_instrument("Keys");
     let pass = |key| NewMidiTake {
         start: 0,
-        end: BAR,
+        end,
         notes: vec![note(0, Q, key), note(2 * Q, Q, key)],
         ..Default::default()
     };
@@ -2203,15 +2207,15 @@ fn asking_for_a_take_during_a_punch_is_refused_as_during_any_recording() {
 }
 
 #[test]
-fn a_capture_after_a_punch_has_nothing_that_was_played_to_a_take() {
+fn a_capture_after_a_punch_is_the_same_with_or_without_an_audition() {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Listen {
         Never,
         Before,
         During,
     }
-    let captured = |mode, listen: Listen| {
-        let (mut rig, clip, id) = notes();
+    let captured = |mode, playing: bool, listen: Listen| {
+        let (mut rig, clip, id) = notes_until(3 * BAR);
         let track = track_of(&rig, clip);
         rig.select_track(Some(track));
         rig.set_preferences(Preferences {
@@ -2230,14 +2234,20 @@ fn a_capture_after_a_punch_has_nothing_that_was_played_to_a_take() {
         }
         key(&mut rig, 75, true);
         pass(&mut rig, MOMENT);
-        rig.stop();
+        match playing {
+            true => rig.record().unwrap(),
+            false => rig.stop(),
+        }
+        assert!(!rig.transport().recording);
         pass(&mut rig, MOMENT);
         let recorded = rig.project().performance(track);
         assert!(recorded.notes.iter().any(|n| n.key == 73));
         if listen != Listen::Never {
             rig.audition_take(clip, id, None, true).unwrap();
+        }
+        // From rest, only the take can be playing now. It goes through the range.
+        if listen != Listen::Never || playing {
             key(&mut rig, 75, false);
-            // It is heard before the range, in it and behind it.
             for note in [76, 77, 78] {
                 tap(&mut rig, note);
                 pass(&mut rig, 5 * MOMENT);
@@ -2257,13 +2267,16 @@ fn a_capture_after_a_punch_has_nothing_that_was_played_to_a_take() {
         nothing_to_capture(&mut rig);
         rig.project().performance(track)
     };
-    for mode in OverlappingMidi::ALL {
-        let alone = captured(mode, Listen::Never);
+    let ways = OverlappingMidi::ALL.map(|mode| [(mode, false), (mode, true)]);
+    for (mode, playing) in ways.into_iter().flatten() {
+        let alone = captured(mode, playing, Listen::Never);
         let mut keys: Vec<_> = alone.notes.iter().map(|n| n.key).collect();
         keys.retain(|key| *key > 70);
-        assert_eq!(keys, [72, 73, 74, 75], "{mode:?}");
+        let last = if playing { 78 } else { 75 };
+        assert!(keys.into_iter().eq(72..=last), "{mode:?}");
         for listen in [Listen::Before, Listen::During] {
-            assert_eq!(captured(mode, listen), alone, "{mode:?}, {listen:?}");
+            let ours = captured(mode, playing, listen);
+            assert_eq!(ours, alone, "{mode:?}, {playing}, {listen:?}");
         }
     }
 }
