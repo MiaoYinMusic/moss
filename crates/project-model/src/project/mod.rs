@@ -572,8 +572,6 @@ pub struct Project {
     pub(crate) controllers: BTreeMap<TrackId, BTreeMap<ControlKind, crate::Curve>>,
     /// All that are not deleted, also those that do not play.
     pub(crate) zones: BTreeMap<crate::ZoneId, (SlotId, crate::Zone)>,
-    /// Keep track of unused samples without searching the whole document.
-    deleted_zones: BTreeSet<crate::ZoneId>,
     pub(crate) slots: BTreeMap<SlotId, Slot>,
     /// The slots that play, in order. Also of deleted tracks, because clips may
     /// still use their instrument.

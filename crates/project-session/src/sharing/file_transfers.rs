@@ -540,17 +540,20 @@ impl Files {
         }
     }
 
-    /// `None` for a file that nobody can send now.
-    pub fn progress(&self, file: FileHash, is_alone: bool) -> Option<FileState> {
+    /// `None` for a file that nobody can send now. `is_missed` if the song has just found out
+    /// that it needs it.
+    pub fn progress(&self, file: FileHash, is_missed: bool, is_alone: bool) -> Option<FileState> {
         if let Some(transfer) = self.receiving.as_ref().filter(|it| it.file == file) {
             return Some(FileState::Downloading(transfer.fraction));
         }
+        let is_wanted = is_missed || self.wanted.contains(&file);
         match self.asked.get(&file) {
             Some(Asked::Arrived) => Some(FileState::Downloading(1.0)),
-            Some(Asked::Absent) if is_alone || !self.wanted.contains(&file) => None,
+            Some(Asked::Absent) if is_alone || !is_wanted => None,
             Some(_) => Some(FileState::Downloading(0.0)),
-            None => (self.requested == Some(file) || self.wanted.contains(&file))
-                .then_some(FileState::Downloading(0.0)),
+            None => {
+                (is_wanted || self.requested == Some(file)).then_some(FileState::Downloading(0.0))
+            }
         }
     }
 

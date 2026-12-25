@@ -166,12 +166,14 @@ impl Editor {
 
     fn add_samples(&self, files: &mut Files) {
         let mut zones = Vec::new();
-        for &id in self.project.zones.keys().chain(&self.project.deleted_zones) {
-            if let Some(record) = self.document.record(id.0)
+        // Also deleted ones.
+        for (id, record) in self.document.objects() {
+            if matches!(record.birth(), Some(Birth::Zone(_)))
                 && let Value::Zone(zone) = record.raw(Field::ZONE)
                 && zone.valid()
-                && let Some((made, author)) = self.making_of(id.0)
+                && let Some((made, author)) = self.making_of(id)
             {
+                let id = ZoneId(id);
                 let name = self
                     .zone_name(id)
                     .unwrap_or_else(|| record.text(Field::NAME));

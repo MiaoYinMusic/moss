@@ -129,11 +129,6 @@ impl Project {
                 }
                 Some(Birth::Zone(slot)) => {
                     let id = crate::ZoneId(id);
-                    if record.is_deleted() {
-                        self.deleted_zones.insert(id);
-                    } else {
-                        self.deleted_zones.remove(&id);
-                    }
                     if let Value::Zone(zone) = record.raw(Field::ZONE)
                         && !record.is_deleted()
                         && zone.valid()

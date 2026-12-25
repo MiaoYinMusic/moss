@@ -123,7 +123,10 @@ impl Session {
 impl Sounds {
     pub(super) fn with_progress(&self, sharing: &Sharing, file: FileHash) -> FileState {
         match self.file_state(file) {
-            FileState::Missing => sharing.progress(file).unwrap_or_default(),
+            FileState::Missing => {
+                let is_missed = self.files.missing().any(|missing| missing == file);
+                sharing.progress(file, is_missed).unwrap_or_default()
+            }
             other => other,
         }
     }
