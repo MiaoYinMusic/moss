@@ -507,7 +507,9 @@ fn an_edit_of_a_bent_line_gets_into_the_region_that_somebody_else_has_joined() {
 fn regions_with_bent_lines(e: &mut Editor, rng: &mut SplitMix64) -> ([Automated; 2], Vec<ClipId>) {
     let [_, knob] = lanes(e);
     let track = e.project().track_of(knob).unwrap();
-    let gate = e.add_slot(track, plugin("Gate", false), None, None).unwrap();
+    let gate = e
+        .add_slot(track, plugin("Gate", false), None, None)
+        .unwrap();
     let knobs = [knob, Automated::Parameter(gate, 7)];
     let first = e.project().clips_on(track).next().unwrap().id;
     e.delete_clips(&[first]).unwrap();
