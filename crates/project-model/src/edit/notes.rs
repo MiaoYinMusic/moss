@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::automation::{check_bend, passed_points};
+use super::automation::{check_bend, left_out, passed_points};
 use super::{Made, title};
 use crate::project::value::Birth;
 use crate::{
@@ -1011,13 +1011,9 @@ impl Editor {
                     Motion::Step => thinned_steps(kind, &points, tolerance),
                     motion => crate::thinned(&points, motion, |v| v, tolerance),
                 };
-                count += points.len() - kept.len();
-                // From the end, because of equal ones the last says how the line goes on.
-                let mut kept = kept.into_iter().rev().peekable();
-                for c in lane.iter().rev() {
-                    if kept.next_if(|p| *p == (c.tick, c.value)).is_none() {
-                        editor.put(c.id, Field::DELETED, true);
-                    }
+                for id in left_out(lane, kept) {
+                    editor.put(id, Field::DELETED, true);
+                    count += 1;
                 }
             }
             Ok(count)

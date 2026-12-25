@@ -527,15 +527,7 @@ impl Editor {
                 // A bent line keeps both of its ends.
                 for points in points.chunk_by(|a, _| a.bend.is_straight()) {
                     let course: Vec<_> = points.iter().map(|p| (p.tick, p.value)).collect();
-                    let kept = of.thinned(&course, tolerance);
-                    let mut kept = kept.into_iter().rev().peekable();
-                    // In order, so each point is either the next one to keep or goes. From
-                    // the end, because of equal ones the last says how the line goes on.
-                    let gone = points.iter().rev().filter(|point| {
-                        let place = (point.tick, point.value);
-                        kept.next_if(|next| *next == place).is_none()
-                    });
-                    goes.extend(gone.map(|point| point.id));
+                    goes.extend(left_out(points, of.thinned(&course, tolerance)));
                 }
                 if *of == Automated::Tempo {
                     for end in editor.project.ends_of_tempo_ramps() {
@@ -706,6 +698,23 @@ fn check_tick(tick: Ticks) -> Result<(), EditError> {
             "a point must lie between the start of the project and its longest time",
         )),
     }
+}
+
+/// The points that go when only the places `kept` of a row of straight lines stay. Of equal
+/// points the first stays, but at the end of the row the one that begins a bent line.
+pub(super) fn left_out(row: &[Point], mut kept: Vec<(Ticks, f64)>) -> Vec<PointId> {
+    let place = |point: &Point| (point.tick, point.value);
+    let is_kept = |end: &Point| !end.bend.is_straight() && kept.last() == Some(&place(end));
+    let mut points = row;
+    if let Some((_, others)) = row.split_last().filter(|(end, _)| is_kept(end)) {
+        points = others;
+        kept.pop();
+    }
+    let mut kept = kept.into_iter().peekable();
+    let gone = points
+        .iter()
+        .filter(|point| kept.next_if(|next| *next == place(point)).is_none());
+    gone.map(|point| point.id).collect()
 }
 
 pub(super) fn passed_points(list: &[Point], moved: &[Point]) -> BTreeSet<PointId> {

@@ -503,6 +503,35 @@ fn of_two_equal_points_the_one_that_bends_the_line_stays() {
     }
 }
 
+/// Another edit can have changed it at the same time, and a synth has to get the choice
+/// of a parameter before its value.
+#[test]
+fn of_equal_points_without_a_bend_the_first_stays() {
+    let mut e = editor(0);
+    for of in lanes(&mut e) {
+        e.delete_automation(&[of]).unwrap();
+        let places = [(0, 0.2), (BAR, 0.8), (BAR, 0.8), (2 * BAR, 0.2)];
+        let places = places.map(|(tick, height)| (tick, of.value_at(height)));
+        e.add_points(of, &places).unwrap();
+        let mut points = e.project().points(of).to_vec();
+        assert_eq!(e.thin_automation(&[of], 0.0), Ok(1));
+        points.remove(2);
+        assert_eq!(e.project().points(of), points);
+    }
+
+    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    let clip = e.add_midi_clip(track, 0, BAR, "Pitch range").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    let events = [(101, 0.0), (100, 0.0), (6, 0.1), (101, 0.0)];
+    let events = events.map(|(it, amount)| NewControl::new(0, ControlKind::Controller(it), amount));
+    e.add_controls(source, &events).unwrap();
+    let choice = ControlKind::Controller(101);
+    assert_eq!(e.thin_controls(source, choice, 0.0), Ok(1));
+    let kinds = e.project().controls(source).iter().map(|c| c.kind);
+    let expected = [101, 100, 6].map(ControlKind::Controller);
+    assert_eq!(kinds.collect::<Vec<_>>(), expected);
+}
+
 /// What the files of the three plug-ins were made from.
 fn recipes(e: &Editor) -> [String; 3] {
     let p = e.project();

@@ -97,7 +97,7 @@ Drag the dot in the middle of a line to bend it, for a swell or a filter that op
 - The bend belongs to the line between two points. Move either point and it stays.
 - A new point on a bent line, or a new part of the curve, leaves the rest as it was.
 - Copied points take a bend along if both ends of the line are selected.
-- Short lines have no dot, but ⌃⇧ bends them. Mutes and lines that are level, or nearly so, cannot be bent. Make the track taller to bend a flat line. In region automation, both ends must be in the same region.
+- Short lines have no dot, but ⌃⇧ bends them. Mutes and lines that are level, or nearly so, cannot be bent. Over the regions, a nearly level line can be bent once the track is taller. In region automation, both ends must be in the same region.
 - Moss 0.2.10 and 0.2.11 keep the bend and pass it on, but play and show a straight line.
 
 ### Move automation with regions

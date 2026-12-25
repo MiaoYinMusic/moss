@@ -197,15 +197,12 @@ enum Kind {
 }
 
 impl CurveDrag {
-    /// Whether somebody has taken away what is dragged.
+    /// Whether somebody has taken away what is dragged, or has changed the line that is bent.
     pub fn is_gone(&self, project: &Project) -> bool {
-        let is_cut = |line: [CurvePoint; 2]| {
-            let points = project.points(self.lane.of);
-            let ids = line.map(|point| point.id);
-            !points.windows(2).any(|it| [it[0].id, it[1].id] == ids)
-        };
+        let points = project.points(self.lane.of);
+        let is_other = |line: [CurvePoint; 2]| !points.windows(2).any(|it| *it == line);
         project.track_of(self.lane.of) != Some(self.lane.track)
-            || matches!(self.kind, Kind::Bend { line, .. } if is_cut(line))
+            || matches!(self.kind, Kind::Bend { line, .. } if is_other(line))
     }
 
     pub fn cursor(&self) -> CursorStyle {
@@ -670,6 +667,18 @@ impl Timeline {
         self.automation.selected = Some((of, ids));
     }
 
+    /// Keeps the selection only if it is on this curve.
+    fn turn_to(&mut self, of: Automated) {
+        if self
+            .automation
+            .selected
+            .as_ref()
+            .is_none_or(|(old, _)| *old != of)
+        {
+            self.select_points(of, []);
+        }
+    }
+
     /// Returns false if there is no curve at this place.
     pub fn press_curve(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let (p, m) = (event.position, event.modifiers);
@@ -685,7 +694,7 @@ impl Timeline {
         let made = self.automation.made.take();
         if let Some(line) = self.line_to_bend(&lane, event, cx) {
             let [from, to] = line;
-            self.select_points(of, []);
+            self.turn_to(of);
             // A double-click that has made a point beside the dot does no more.
             if event.click_count == 2 && made.is_none() {
                 self.bend_line(of, from.id, Bend::STRAIGHT, cx);
@@ -1281,14 +1290,7 @@ impl Timeline {
     /// The menu of a lane.
     pub fn curve_popup(&mut self, p: Pt, cx: &mut Context<Self>) -> Option<Popup> {
         let lane = self.curve_lane_under(p, cx)?;
-        if self
-            .automation
-            .selected
-            .as_ref()
-            .is_none_or(|(of, _)| *of != lane.of)
-        {
-            self.select_points(lane.of, []);
-        }
+        self.turn_to(lane.of);
         if let Under::Point(id) = self.what_is_under(&lane, p, cx)
             && !self.automation.is_selected(lane.of, id)
         {
@@ -1309,13 +1311,16 @@ fn is_bendable(lane: &Lane, curve: &Curve, line: [CurvePoint; 2]) -> bool {
     lane.of.motion() != Motion::Step && !is_level && is_one_line(curve, line)
 }
 
-/// Whether nothing is between two neighbours. In regions the curve that is heard also has
-/// ends at their edges.
+/// Whether two neighbours are also neighbours in the curve that is heard. In regions that
+/// one has ends at their edges, and no points that another region covers.
 fn is_one_line(curve: &Curve, [from, to]: [CurvePoint; 2]) -> bool {
     let points = curve.points();
     let next = points.partition_point(|point| point.0 <= from.tick);
-    let is_next = |point: &(Ticks, f64, Bend)| (point.0, point.1) == (to.tick, to.value);
-    points.get(next).is_some_and(is_next)
+    let is_at = |index: Option<usize>, it: CurvePoint| {
+        let point = index.and_then(|index| points.get(index));
+        point.is_some_and(|point| (point.0, point.1) == (it.tick, it.value))
+    };
+    is_at(next.checked_sub(1), from) && is_at(Some(next), to)
 }
 
 /// The value at a height. A hand comes to rest where most curves want to be.

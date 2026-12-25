@@ -1893,6 +1893,17 @@ fn the_dot_bends_a_line_and_a_double_click_makes_it_straight(cx: &mut TestAppCon
     r.lift(further);
     r.press("cmd-z", false);
     assert_eq!(r.bends(PAN), held);
+    // Or they move its end.
+    let mut end = r.points(PAN)[1];
+    r.drag_moves(up, further, Modifiers::default());
+    end.tick = 0;
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.change_points(PAN, &[end], "Move"))
+            .unwrap();
+    });
+    r.lift(further);
+    assert_eq!(r.bends(PAN), held);
+    r.press("cmd-z", false);
 
     // As far as it goes, and back near the middle, where it is straight again.
     let far = middle - point(px(0.), px(500.));
@@ -1924,6 +1935,7 @@ fn the_dot_bends_a_line_and_a_double_click_makes_it_straight(cx: &mut TestAppCon
     assert_eq!(r.ticks(PAN), [0, BAR, 2 * BAR]);
     assert!((r.dots(lane)[0] - at).magnitude() < 6.);
     assert!(r.bends(PAN)[0] > 0.);
+    assert_eq!(r.selected_ticks(PAN), [BAR]);
 }
 
 #[gpui::test]
@@ -1951,17 +1963,21 @@ fn control_and_shift_bend_a_line_anywhere_as_in_logic(cx: &mut TestAppContext) {
         r.press("cmd-z", false);
         assert_eq!(r.bends(PAN), [0., 0.]);
     }
-    // Without a drag the right button opens the menu as ever.
-    r.cx.simulate_mouse_down(from, MouseButton::Right, Modifiers::shift());
-    r.cx.simulate_mouse_up(from, MouseButton::Right, Modifiers::shift());
-    r.frames();
-    assert!(r.shell(|s| s.open_popup).is_some());
-    r.press("escape", false);
     // Pressed later, the keys still mean the finest grid for a new point.
     r.drag_moves(from, to, BENDS);
     r.lift(to);
     assert_eq!(r.ticks(PAN).len(), 3);
     assert_eq!(r.bends(PAN), [0., 0., 0.]);
+    r.press("cmd-z", false);
+    // Without a drag the right button opens the menu as ever, for the selected points.
+    let ends = [0, 8 * BEAT].map(|tick| r.on_line(lane, tick));
+    r.click(ends[0]);
+    r.cx.simulate_click(ends[1], Modifiers::shift());
+    r.cx.simulate_mouse_down(from, MouseButton::Right, Modifiers::shift());
+    r.cx.simulate_mouse_up(from, MouseButton::Right, Modifiers::shift());
+    r.frames();
+    assert!(r.shell(|s| s.open_popup).is_some());
+    assert_eq!(r.selected_ticks(PAN), [0, 8 * BEAT]);
 }
 
 #[gpui::test]
@@ -2075,7 +2091,8 @@ fn in_regions_a_dot_is_between_two_points_of_one_region(cx: &mut TestAppContext)
     for (dot, x) in dots.iter().zip(middles) {
         assert!((dot.x - x).abs() < px(0.5));
     }
-    // Now the second one takes over between the points of the first.
+    // Now the second one takes over between the points of the first, and the last of them
+    // is between its own. Nobody hears a line from there.
     r.document.update(r.cx, |w, cx| {
         let target = ClipTarget {
             clip: second,
@@ -2084,8 +2101,7 @@ fn in_regions_a_dot_is_between_two_points_of_one_region(cx: &mut TestAppContext)
         };
         w.edit(cx, |e| e.move_clips(&[target])).unwrap();
     });
-    let start = r.at(2 * BEAT, 0).x;
-    assert!(r.dots(lane).iter().all(|dot| dot.x > start));
+    assert_eq!(r.dots(lane), []);
 }
 
 #[test]
