@@ -79,6 +79,7 @@ impl Mixing {
             || !changed.slots.is_empty();
         let regions = self.selection != selected
             || project
+            || changed.region_gains
             || !changed.files.is_empty()
             || !changed.slots.is_empty();
         if !tracks && !regions {
@@ -829,7 +830,7 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
         transpose: Some(clip.transpose),
         fine_tune: audio.then_some(clip.fine_tune),
         velocity: (!audio).then_some(0),
-        gain_db: Some(clip.gain_db as f32),
+        gain_db: Some(session.region_gain(clip) as f32),
         colour: clip.colour,
         reverse: clip.reverse,
         reverse_reason: if clip.chosen.is_some() {
@@ -1500,6 +1501,33 @@ mod tests {
                 cx,
             );
             assert!(!p.session.project().track(TrackId::OUTPUT).unwrap().muted);
+        });
+    }
+
+    #[gpui::test]
+    fn the_inspector_follows_a_held_region_gain(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("A");
+        let recording = NewRecording {
+            file: FileHash([1; 32]),
+            frames: 48000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        let id = rig
+            .edit(|e| {
+                let track = e.add_track(TrackKind::Audio, "Vox", None)?;
+                e.add_recording(track, recording, 0, 0, "")
+            })
+            .unwrap();
+        let (panel, cx) = cx.add_window_view(|_, cx| Panel::new(rig, vec![id], true, cx));
+        panel.update(cx, |p, cx| {
+            p.session.hold_region_gains([(id, 6.)].into());
+            p.refresh(cx);
+            assert_eq!(p.mixing.regions[0].gain_db, Some(6.));
+            p.session.hold_region_gains(Default::default());
+            p.refresh(cx);
+            assert_eq!(p.mixing.regions[0].gain_db, Some(0.));
         });
     }
 

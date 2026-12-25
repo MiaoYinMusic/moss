@@ -213,6 +213,22 @@ fn a_split_recording_plays_without_a_seam() {
 }
 
 #[test]
+fn gains_for_playback_have_the_same_limits_as_an_edit() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let left = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let right = e.split_clips(&[left], BAR).unwrap()[0];
+    let gains = [(left, -40.), (right, 40.)].into();
+    let heard = e.project().with_clip_gains(&gains);
+    assert_eq!(e.project().audio_spans(track).len(), 1);
+    e.set_clip_gain(&[left], -40.).unwrap();
+    e.set_clip_gain(&[right], 40.).unwrap();
+    assert_eq!(heard.audio_spans(track), e.project().audio_spans(track));
+    e.delete_clips(&[right]).unwrap();
+    assert_eq!(&e.project().with_clip_gains(&gains), e.project());
+}
+
+#[test]
 fn a_cut_at_a_tempo_step_leaves_one_continuous_stretch() {
     let mut e = editor(0);
     let track = e.audio_track();

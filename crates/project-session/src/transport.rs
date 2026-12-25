@@ -193,6 +193,7 @@ impl Session {
             return Ok(());
         }
         // The plan stands still during a recording, so it must be up to date.
+        self.hold_region_gains(Default::default());
         self.core.changed = self.tick();
         self.recording.forget_undone();
         if self.recording.is_refused() {
