@@ -362,19 +362,18 @@ impl NoteTake {
         let tick = heard.tick.round() as Ticks;
         let (pass, mut tick) = match self.punch {
             Some(punch) => {
-                if self.engine_cycle.is_none() {
-                    if pass < self.skipped {
+                // A cycle behind the range never comes back to it.
+                let cycle = (self.engine_cycle).filter(|&(start, _)| start < punch.right);
+                if cycle.is_none() {
+                    let Place { pass: last, tick } = self.now;
+                    if pass < self.skipped && tick < punch.right {
                         return BEFORE;
                     }
-                    if self.now.tick <= self.left(self.now.pass) {
-                        let skipped = pass.saturating_sub(self.now.pass as u32);
-                        self.skipped = self.skipped.max(skipped);
+                    if tick <= self.left(last) || punch.right <= tick {
+                        self.skipped = self.skipped.max(pass.saturating_sub(last as u32));
                     }
                 }
-                let (pass, tick) = punch.place(self.engine_cycle, self.skipped, pass, tick);
-                // A cycle that has moved away from the range adds no pass.
-                let is_away = (self.engine_cycle).is_some_and(|(start, _)| start >= punch.right);
-                (if is_away { self.visible_pass() } else { pass }, tick)
+                punch.place(cycle, self.skipped, pass, tick)
             }
             None => (pass as usize, tick),
         };

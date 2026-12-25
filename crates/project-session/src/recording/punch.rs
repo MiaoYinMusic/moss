@@ -24,9 +24,6 @@ impl Punch {
         let Some((start, end)) = cycle else {
             return (pass.saturating_sub(first) as usize, tick.min(self.right));
         };
-        if start >= self.right {
-            return (0, tick.min(self.right));
-        }
         let before = tick - (end - start);
         if pass < first {
             return (0, before);
@@ -116,7 +113,6 @@ fn the_gap_belongs_to_the_next_pass_at_its_true_distance() {
         (Some((100, 250)), 0, 2, 200, (3, 50)),
         (Some((50, 200)), 0, 2, 200, (3, 50)),
         (Some((100, 200)), 0, 1, 200, (2, 100)),
-        (Some((200, 300)), 0, 1, 250, (0, 200)),
         (Some((0, 150)), 0, 1, 175, (1, 175)),
         (Some((0, 150)), 0, 1, 225, (1, 200)),
     ] {

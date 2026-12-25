@@ -587,9 +587,9 @@ impl Recording {
             core.begin_at(from);
             core.engine.record(from, core.preferences.count_in_bars);
         }
-        let records_notes = !self.running.notes.is_empty();
-        let punch = core.mix.punch.filter(|_| records_notes);
-        self.capture.punch = punch.map(|range| (range, Heard::default()));
+        let punch = self.running.notes.first().and_then(|take| take.punch);
+        self.capture.punch = (punch.zip(self.punch_in))
+            .map(|(punch, (tick, pass))| (punch, (pass, tick), Heard::default()));
         core.transport.playing = true;
         core.transport.recording = true;
         core.changed.transport = true;

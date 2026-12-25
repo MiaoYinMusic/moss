@@ -3235,6 +3235,32 @@ fn a_key_held_out_of_the_last_pass_stays_when_the_cycle_moves_away() {
 }
 
 #[test]
+fn a_cycle_moved_away_before_the_punch_in_still_leaves_this_pass_its_punch() {
+    for mode in OverlappingMidi::ALL {
+        let mut p = punching(mode, 2 * BEAT, 3 * BEAT);
+        p.cycle = Some((0, BAR));
+        p.tap(60, 0, 2 * BEAT);
+        p.take.look(heard(1, BEAT / 2), 0., p.cycle);
+        p.cycle = Some((7 * BEAT / 2, 5 * BEAT));
+        p.tap(61, 1, 9 * BEAT / 4);
+        p.play(ON, 62, heard(1, 11 * BEAT / 4));
+        for (pass, tick) in [(1, 9 * BEAT / 2), (2, BAR), (3, BAR)] {
+            p.take.look(heard(pass, tick), 0., p.cycle);
+        }
+        p.cycle = None;
+        p.take.look(heard(3, 6 * BEAT), 0., p.cycle);
+        let notes = p.take.notes().into_iter();
+        let notes: Vec<_> = notes.map(|n| (n.start, n.length, n.key)).collect();
+        let expected = [
+            (2 * BEAT, BEAT / 2, 60),
+            (9 * BEAT / 4, BEAT / 2, 61),
+            (11 * BEAT / 4, BEAT / 4, 62),
+        ];
+        assert_eq!(notes, expected, "{mode:?}");
+    }
+}
+
+#[test]
 fn a_punch_recovers_only_the_part_already_played() {
     let (left, right) = (BEAT, 3 * BEAT);
     for mode in OverlappingMidi::ALL {

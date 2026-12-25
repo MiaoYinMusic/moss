@@ -540,6 +540,55 @@ fn what_is_played_in_the_range_after_the_room_has_stepped_back_is_captured() {
 }
 
 #[test]
+fn a_step_back_of_the_room_does_not_bring_the_punch_into_a_capture() {
+    for plays in [false, true] {
+        let (mut rig, track) = punched((BEAT, 2 * BEAT), OverlappingMidi::Merge);
+        rig.core.preferences.input_quantize = Some(BEAT);
+        rig.play_live(LiveEvent::Sustain(true));
+        rig.record().unwrap();
+        wait(&mut rig, 640);
+        tap(&mut rig, 60);
+        wait(&mut rig, 400);
+        rig.record().unwrap();
+        let punch = music(&rig, track);
+        rig.core.correct_playback(0);
+        wait(&mut rig, 160);
+        if plays {
+            tap(&mut rig, 61);
+            rig.capture_midi().unwrap();
+            let all = music(&rig, track);
+            assert_eq!((all[0].0, all[0].2), (0, 61));
+            assert_eq!(all[1..], punch);
+            assert_eq!(value_at(&rig, track, PEDAL, 0), 1.);
+        } else {
+            nothing(&mut rig);
+            assert_eq!(music(&rig, track), punch);
+        }
+    }
+}
+
+#[test]
+fn a_capture_has_what_came_before_the_entry_that_was_planned_at_r() {
+    let (mut rig, track) = punched((BEAT, 3 * BEAT), OverlappingMidi::Merge);
+    rig.set_cycle(Some((2 * BEAT, 6 * BEAT)), true);
+    rig.play();
+    wait(&mut rig, 1_600);
+    assert!((5 * BEAT..6 * BEAT).contains(&here(&rig)));
+    rig.record().unwrap();
+    // It was to begin with the cycle, and now playback gets there earlier.
+    rig.set_cycle(Some((0, 6 * BEAT)), true);
+    wait(&mut rig, 400 + 640);
+    tap(&mut rig, 60);
+    wait(&mut rig, 340);
+    tap(&mut rig, 61);
+    wait(&mut rig, 500);
+    rig.record().unwrap();
+    assert_eq!(heard(&rig, track), [61]);
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [60, 61]);
+}
+
+#[test]
 fn the_next_punch_forgets_what_the_last_one_has_left() {
     let (mut rig, track) = punched((BEAT, 2 * BEAT), OverlappingMidi::Merge);
     rig.play();
