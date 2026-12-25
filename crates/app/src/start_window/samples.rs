@@ -1,10 +1,13 @@
 //! Songs and servers that nobody has, for the pictures of `--show start` and `--show join`.
 
+use super::waves::wave_of;
 use super::*;
+use crate::timeline::waveform::synthetic;
 use moss_project_model::{
     Bpm, Editor, FileHash, KeySignature, NewNote, NewRecording, Person, PersonId, Project,
     SAMPLE_RATE, TICKS_PER_QUARTER, TICKS_PER_WHOLE, TrackKind,
 };
+use std::sync::Arc;
 
 struct Song {
     name: &'static str,
@@ -274,7 +277,7 @@ fn add_track(editor: &mut Editor, colour: usize, kind: TrackKind, regions: &[(f3
         if kind == SOUND {
             let samples = editor.project().bpm().samples_per_tick(SAMPLE_RATE);
             let sound = NewRecording {
-                file: FileHash([0; 32]),
+                file: FileHash([colour as u8; 32]),
                 frames: (length as f64 * samples) as u64,
                 beat_zero: 0,
                 bpm: None,
@@ -315,6 +318,18 @@ fn picture(project: &Project, people: &[&str]) -> Picture {
     }
 }
 
+fn waves(song: &Path, project: &Project) -> Waves {
+    let sound = |file| Some(Arc::new(synthetic(file, 64 * TICKS_PER_WHOLE)));
+    Waves {
+        song: song.into(),
+        lanes: (0..)
+            .map_while(|lane| wave_of(project, lane, sound))
+            .collect(),
+        _alive: Arc::new(()),
+        _task: gpui::Task::ready(()),
+    }
+}
+
 /// `start`, or with the name of what is unusual about the song on the stage.
 pub(super) fn window(
     name: &str,
@@ -335,6 +350,7 @@ pub(super) fn window(
     };
     let path = |folder: &str, name: &str| Path::new(folder).join(format!("{name}.moss"));
     let mut pictures = HashMap::new();
+    let mut stage_waves = None;
     let mut recents = Vec::new();
     for song in &SONGS {
         let mut editor = editor(song.bpm);
@@ -344,7 +360,11 @@ pub(super) fn window(
             add_track(&mut editor, *colour, *kind, regions);
         }
         let path = path(song.folder, song.name);
-        let picture = picture(editor.project(), song.people);
+        let picture = Picture {
+            playhead: 37 * TICKS_PER_WHOLE / 4,
+            ..picture(editor.project(), song.people)
+        };
+        stage_waves.get_or_insert_with(|| waves(&path, editor.project()));
         pictures.insert(path.clone(), Ok(Rc::new(picture)));
         recents.push(recent(path, song.when));
     }
@@ -367,6 +387,7 @@ pub(super) fn window(
         let path = path(folder, title);
         let people = ["Anna", "Ben", "Mei", "Jonas", "Maximilian Reyes de la Cruz"];
         let picture = picture(editor.project(), &people);
+        stage_waves = Some(waves(&path, editor.project()));
         pictures.insert(path.clone(), Ok(Rc::new(picture)));
         recents.insert(0, recent(path, "Dec 24, 2026 · 10:30"));
     }
@@ -425,6 +446,7 @@ pub(super) fn window(
     };
     let mut view = StartWindow::new(data, name.starts_with("join"), window, cx);
     view.pictures = pictures;
+    view.waves = stage_waves;
     view.reading = Some(cx.spawn(async |_, _| std::future::pending().await));
     if name.contains("missing") {
         view.stage = view.data.recents.last().map(|it| it.path.clone());

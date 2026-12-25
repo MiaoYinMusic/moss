@@ -15,12 +15,13 @@ use moss_project_model::{
 };
 use moss_project_session::SessionError;
 
+use crate::project_window::layout::SavedWindow;
 use crate::project_window::people_panel::PersonData;
 use crate::project_window::workspace::person_colour;
 use crate::timeline::paint::colors;
 use crate::widgets::theme::TrackColors;
 
-const MOST_LANES: usize = 32;
+pub(super) const MOST_LANES: usize = 32;
 /// Regions behind these notes stay plain.
 const MOST_NOTES: usize = 8_000;
 /// The width is that of the song, but never of fewer bars.
@@ -41,6 +42,8 @@ pub(super) struct Picture {
     pub tracks: usize,
     /// All but the one who uses this Mac.
     pub people: Vec<PersonData>,
+    /// Where it opens.
+    pub playhead: Ticks,
     pub is_damaged: bool,
 }
 
@@ -65,17 +68,21 @@ impl Picture {
     pub fn read(path: &Path) -> Result<Self, SharedString> {
         let glance = ProjectFolder::glance(path);
         let glance = glance.map_err(|error| SessionError::from(error).to_string())?;
-        let me = glance.local.map(|local| local.person);
+        let me = glance.local.as_ref().map(|local| local.person);
+        let window = glance.local.and_then(|local| {
+            let window = SavedWindow::read(&local.window)?;
+            Some(window.with_extra(&local.window_extra))
+        });
         Ok(Self {
+            playhead: window.map_or(0, |it| it.playhead_in(&glance.project)),
             is_damaged: glance.is_damaged,
             ..Self::of(&glance.project, me)
         })
     }
 
     pub fn of(project: &Project, me: Option<PersonId>) -> Self {
-        let width = project.end().max(project.bars().get(LEAST_BARS).start);
-        let mut tracks = project.tracks_in_order();
-        tracks.retain(|track| track.kind.has_clips());
+        let width = width_of(project);
+        let tracks = lane_tracks(project);
         let tempo = project.tempo();
         let changes = tempo.changes().take_while(|(tick, _)| *tick < width);
         let mut heard = vec![tempo.bpm_at(0.)];
@@ -101,6 +108,7 @@ impl Picture {
             lanes: lanes(project, &tracks[..tracks.len().min(MOST_LANES)], width),
             tracks: tracks.len(),
             people: people.collect(),
+            playhead: 0,
             is_damaged: false,
         }
     }
@@ -138,6 +146,17 @@ impl Picture {
         };
         canvas(|_, _, _| (), paint).size_full()
     }
+}
+
+pub(super) fn width_of(project: &Project) -> Ticks {
+    project.end().max(project.bars().get(LEAST_BARS).start)
+}
+
+/// The first ones have a lane each.
+pub(super) fn lane_tracks(project: &Project) -> Vec<&Track> {
+    let mut tracks = project.tracks_in_order();
+    tracks.retain(|track| track.kind.has_clips());
+    tracks
 }
 
 fn lanes(project: &Project, tracks: &[&Track], width: Ticks) -> Vec<Lane> {
@@ -366,12 +385,20 @@ mod tests {
         let seconds = quarters * 60. / 90. + quarters * 60. / 180.;
         assert!((picture.seconds - seconds).abs() < 1e-3);
         assert!(picture.people.is_empty() && !picture.is_damaged);
+        assert_eq!(picture.playhead, 0);
 
         rig.open();
+        let window = SavedWindow {
+            playhead: BAR,
+            ..SavedWindow::default()
+        };
+        rig.set_window_state_with_extra(window.write(), window.write_extra())
+            .unwrap();
         let key = KeySignature::new(-3, true);
         rig.edit(|e| e.set_key(0, key, false)).unwrap();
         rig.close();
-        assert_eq!(Picture::read(&rig.song()).unwrap().key, key);
+        let picture = Picture::read(&rig.song()).unwrap();
+        assert_eq!((picture.key, picture.playhead), (key, BAR));
 
         // As if somebody else had sent this folder, and lost its end.
         std::fs::remove_file(rig.song().join("local")).unwrap();

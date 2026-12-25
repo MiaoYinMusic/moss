@@ -1,6 +1,7 @@
 //! Region selection and gestures. Only the preview moves until mouse-up.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::macos::LOOP_POINTER;
 use crate::project_window::workspace::{Overview, Workspace};
@@ -12,9 +13,10 @@ use gpui::{
     App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels, Point,
     Window, point,
 };
+use moss_media_files::Peaks;
 use moss_project_model::{
-    Clip, ClipId, ClipTarget, EditError, Editor, Loop, MAX_TIME, Project, TICKS_PER_SHOWN_TICK,
-    Ticks, TrackId, TrackKind,
+    Clip, ClipId, ClipTarget, EditError, Editor, FileHash, Loop, MAX_TIME, Project,
+    TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind,
 };
 
 type Pt = Point<Pixels>;
@@ -893,7 +895,7 @@ impl Timeline {
         view.seconds = Some(
             project.tempo().frames_between(c.start, c.end()) / moss_project_model::SAMPLE_RATE,
         );
-        view.columns = sample_columns(project, c, |file| w.peaks(file))?.into();
+        view.columns = sample_columns(project, c, 878, |file| w.peaks(file))?.into();
         Some(view)
     }
 
@@ -1317,12 +1319,15 @@ fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
     };
 }
 
-fn sample_columns(
+/// The lowest and the highest sample in each of `count` parts of a region. `None` if one of
+/// its files has no peaks.
+pub fn sample_columns(
     project: &Project,
     clip: &Clip,
-    peaks: impl Fn(moss_project_model::FileHash) -> Option<std::sync::Arc<moss_media_files::Peaks>>,
+    count: usize,
+    mut peaks: impl FnMut(FileHash) -> Option<Arc<Peaks>>,
 ) -> Option<Vec<(f32, f32)>> {
-    let mut columns = vec![None::<(f32, f32)>; 878];
+    let mut columns = vec![None::<(f32, f32)>; count];
     let width = clip.length as f64 / columns.len() as f64;
     let flex = project.track(clip.track)?.flex;
     for section in project.sections(clip) {
@@ -1350,7 +1355,7 @@ fn sample_columns(
 
 #[test]
 fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
-    use moss_project_model::{Bpm, FileHash, NewTake, NewTakes, Stroke, demo};
+    use moss_project_model::{Bpm, NewTake, NewTakes, Stroke, demo};
     let mut editor = demo::editor(0, 7);
     let length = moss_project_model::TICKS_PER_QUARTER;
     let takes = NewTakes {
@@ -1393,8 +1398,10 @@ fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
     }
     let peaks = std::sync::Arc::new(peaks);
     let project = editor.project();
-    let columns =
-        sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
+    let columns = sample_columns(project, project.clip(id).unwrap(), 878, |_| {
+        Some(peaks.clone())
+    })
+    .unwrap();
     assert_eq!(columns[175], (columns[200].0, columns[100].1));
     assert_eq!(columns[200], peaks.range(0, 1000..2000));
     assert_eq!(columns[351], columns[200]);
@@ -1420,8 +1427,10 @@ fn reversed_sampler_preview_draws_the_last_frames_first() {
     let peaks = std::sync::Arc::new(peaks);
     editor.set_region_reverse(&[id], true).unwrap();
     let project = editor.project();
-    let columns =
-        sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
+    let columns = sample_columns(project, project.clip(id).unwrap(), 878, |_| {
+        Some(peaks.clone())
+    })
+    .unwrap();
     assert_eq!(columns[100], peaks.range(0, frames - 2000..frames - 1000));
     assert_eq!(columns[800], peaks.range(0, 1000..2000));
 }

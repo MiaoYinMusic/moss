@@ -19,6 +19,7 @@ use moss_sharing::{Invite, ListedSession, ServerLink};
 use picture::Picture;
 use std::rc::Rc;
 use std::time::{Duration, UNIX_EPOCH};
+use waves::Waves;
 
 pub use frame::BUTTONS;
 
@@ -29,6 +30,7 @@ mod recents;
 #[cfg(feature = "capture")]
 mod samples;
 mod stage;
+mod waves;
 
 pub struct Recent {
     pub path: PathBuf,
@@ -187,6 +189,8 @@ pub struct StartWindow {
     pictures: HashMap<PathBuf, Result<Rc<Picture>, SharedString>>,
     /// Fills `pictures`.
     reading: Option<gpui::Task<()>>,
+    /// Of the song on the stage.
+    waves: Option<Waves>,
     scroll: ScrollHandle,
     template_scroll: ScrollHandle,
     /// The menu of a template, and where the pointer was.
@@ -250,6 +254,7 @@ impl StartWindow {
             work: None,
             pictures: HashMap::new(),
             reading: None,
+            waves: None,
             scroll: ScrollHandle::new(),
             template_scroll: ScrollHandle::new(),
             menu: None,
@@ -383,6 +388,7 @@ impl StartWindow {
                 let picture = picture.await.map(Rc::new);
                 let _ = this.update(cx, |this, cx| {
                     this.pictures.insert(path, picture);
+                    this.read_waves(cx);
                     cx.notify();
                 });
             }
@@ -465,6 +471,7 @@ impl StartWindow {
 
     fn give_keys(&mut self, to_list: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
+        self.read_waves(cx);
         if to_list {
             match &self.page {
                 Page::Join(Step::Session(key)) => self.scroll_to_session(key),

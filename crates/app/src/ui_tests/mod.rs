@@ -2901,6 +2901,36 @@ fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_song_opens_at_its_playhead_and_a_new_one_at_the_first_bar(cx: &mut TestAppContext) {
+    use crate::project_window::layout::SavedWindow;
+    // A template takes over the window of its song, but what begins from it has no regions yet.
+    for (regions, bar) in [(1, 9), (0, 1)] {
+        let parts = support::Rig::without_project("window");
+        let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+        let keys = |e: &mut moss_project_model::Editor| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            (0..regions).try_for_each(|_| e.add_midi_clip(track, 0, BAR, "").map(|_| ()))
+        };
+        session.edit(keys).unwrap();
+        let r = Rig::with(session, parts, cx);
+        r.document
+            .update(r.cx, |w, _| w.session_mut().seek(8 * BAR));
+        let (shell, document) = (r.shell.clone(), r.document.clone());
+        r.cx.update(|window, cx| shell.update(cx, |shell, cx| shell.put_away(window, cx)));
+        document.update(r.cx, |w, _| w.close()).unwrap();
+        let Rig { parts, .. } = r;
+
+        let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
+        let saved = SavedWindow::read(session.window_state()).unwrap();
+        let saved = saved.with_extra(session.window_extra());
+        assert_eq!(saved.playhead, 8 * BAR);
+        let r = Rig::with_window(session, parts, Some(saved), cx);
+        let playhead = r.cx.read(|cx| r.document.read(cx).playhead());
+        assert_eq!(playhead, ((bar - 1) * BAR) as f64);
+    }
+}
+
+#[gpui::test]
 fn a_plugin_window_opens_with_v_and_passes_on_the_transport_keys(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.press("alt-cmd-s", false);

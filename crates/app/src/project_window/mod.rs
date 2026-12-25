@@ -32,7 +32,7 @@ use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
 };
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
@@ -552,6 +552,7 @@ impl ProjectWindow {
         let Bounds { origin, size } = window.window_bounds().get_bounds();
         let state = SavedWindow {
             stacks: w.session().stack_view.clone(),
+            playhead: w.playhead() as Ticks,
             layout: self.layout.clone(),
             view: self.timeline.read(cx).view(),
             cycle: transport.cycle,
@@ -1620,6 +1621,9 @@ fn restore(w: &mut Workspace, saved: &SavedWindow, cx: &mut Context<Workspace>) 
     }
     session.set_metronome(saved.metronome);
     session.set_master_volume(saved.master_db);
+    // Unlike `Session::seek`, it does not move the others.
+    let playhead = saved.playhead_in(session.project());
+    let _ = session.local_transport(Audition::Seek(playhead));
     if let Some(track) = saved.track {
         w.select(Some(TrackId::from_raw(track)), Vec::new(), cx);
     }

@@ -8,10 +8,12 @@ use moss_project_model::{Bars, Ticks};
 
 use super::frame::{FOOTER, TOOLBAR};
 use super::picture::{Lane, Picture};
+use super::waves::{self, Wave};
 use super::{Recent, StartEvent, StartWindow, dim, soft};
 use crate::musical_time::bpm_text;
 use crate::project_window::people_panel::PersonData;
 use crate::timeline::grid::bars_between;
+use crate::timeline::paint::paint_playhead_handle;
 use crate::timeline::track_header::icon_of;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
@@ -64,9 +66,14 @@ impl StartWindow {
         } else {
             let picture = picture.cloned();
             let is_damaged = picture.as_ref().is_some_and(|it| it.is_damaged);
+            let waves = self
+                .waves
+                .as_ref()
+                .filter(|it| Some(&it.song) == self.stage.as_ref());
+            let waves = waves.map(|it| it.lanes.clone()).unwrap_or_default();
             let lanes = canvas(
                 |_, _, _| (),
-                move |place, (), window, cx| paint(picture.as_deref(), place, window, cx),
+                move |place, (), window, cx| paint(picture.as_deref(), &waves, place, window, cx),
             );
             let damaged = "The end of this song is damaged. Opening it keeps the damaged part in a separate file.";
             let damaged = widgets::text("stage-problem", damaged);
@@ -296,7 +303,13 @@ fn bar_lines(bars: &Bars, end: Ticks, ticks_per_px: f64) -> Vec<(Ticks, Option<i
 }
 
 /// Without a picture there are only empty lanes.
-fn paint(picture: Option<&Picture>, place: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+fn paint(
+    picture: Option<&Picture>,
+    waves: &[Wave],
+    place: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let origin = place.origin + point(px(SIGNS), px(RULER));
     let area = Bounds::from_corners(origin, place.bottom_right());
     let tracks = picture.map_or(0, |it| it.tracks);
@@ -326,7 +339,7 @@ fn paint(picture: Option<&Picture>, place: Bounds<Pixels>, window: &mut Window, 
     for (i, lane) in picture.lanes.iter().take(count).enumerate() {
         let left = point(place.left(), top(i));
         let lane_area = Bounds::from_corners(left, point(area.right(), top(i + 1)));
-        paint_lane(lane, lane_area, window, cx);
+        paint_lane(lane, waves.get(i), lane_area, window, cx);
     }
     if tracks > count {
         let more = format!("and {} more tracks", tracks - count);
@@ -338,10 +351,29 @@ fn paint(picture: Option<&Picture>, place: Bounds<Pixels>, window: &mut Window, 
             cx,
         );
     }
+    if picture.playhead <= picture.width {
+        let x = area.left() + px((picture.playhead as f64 / ticks_per_px) as f32);
+        paint_playhead(x, place, window);
+    }
 }
 
-/// Its sign, and its regions with their notes.
-fn paint_lane(lane: &Lane, area: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+fn paint_playhead(x: Pixels, place: Bounds<Pixels>, window: &mut Window) {
+    let line = Bounds::from_corners(
+        point(x - px(0.75), place.top() + px(1.)),
+        point(x + px(0.75), place.bottom()),
+    );
+    window.paint_quad(fill(line, theme::playhead()));
+    paint_playhead_handle(point(x, place.top() + px(RULER)), window);
+}
+
+/// Its sign, and its regions with their notes and waves.
+fn paint_lane(
+    lane: &Lane,
+    wave: Option<&Wave>,
+    area: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let height = f32::from(area.size.height) - GAP;
     let side = height.min(20.);
     let sign = Bounds::new(
@@ -388,6 +420,39 @@ fn paint_lane(lane: &Lane, area: Bounds<Pixels>, window: &mut Window, cx: &mut A
             );
             window.paint_quad(fill(note, region.colors.wave).corner_radii(px(0.45)));
         }
+        if let Some(wave) = wave {
+            let lanes = (left, width);
+            let place = Bounds::from_corners(
+                point(from, area.top() + px(strip + 0.5)),
+                point(to, area.top() + px(height - 0.5)),
+            );
+            paint_wave(wave, lanes, place, region.colors.wave, window);
+        }
+    }
+}
+
+/// The part of `wave` in `place`. All of it is as wide as the `lanes`.
+fn paint_wave(
+    wave: &Wave,
+    (left, width): (Pixels, Pixels),
+    place: Bounds<Pixels>,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let pixel = px(1. / window.scale_factor());
+    let column = |x: Pixels| ((x - left) / width * waves::COLUMNS as f32).max(0.) as usize;
+    let (middle, half) = (place.center().y, place.size.height / 2.);
+    let mut x = window.pixel_snap(place.left());
+    while x < place.right() {
+        let last = column(x + pixel).clamp(1, wave.len());
+        let columns = &wave[column(x).min(last - 1)..last];
+        if let Some((low, high)) = waves::extremes(columns.iter().flatten().copied()) {
+            let (top, bottom) = (middle - half * high, middle - half * low);
+            let height = (bottom - top).max(pixel);
+            let bar = Bounds::new(point(x, top), size(pixel, height));
+            window.paint_quad(fill(bar, color));
+        }
+        x += pixel;
     }
 }
 
