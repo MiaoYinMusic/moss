@@ -1559,3 +1559,323 @@ fn a_key_held_to_the_end_of_an_audition_is_not_recorded_afterwards() {
             .any(|clip| clip.start >= 8 * BAR && played(clip))
     );
 }
+
+/// Exactly as long each time. [`Rig::play_for`] also makes up for what a wait before it left.
+fn pass(rig: &mut Rig, time: Duration) -> Vec<f32> {
+    let mut heard = Vec::new();
+    for _ in 0..time.as_millis() / support::TICK.as_millis() {
+        rig.tick();
+        heard.extend(rig.advance(support::TICK));
+    }
+    rig.tick();
+    heard
+}
+
+fn key(rig: &mut Rig, key: u8, is_down: bool) {
+    rig.play_live(match is_down {
+        true => LiveEvent::NoteOn { key, velocity: 90 },
+        false => LiveEvent::NoteOff { key },
+    });
+}
+
+fn tap(rig: &mut Rig, note: u8) {
+    key(rig, note, true);
+    pass(rig, MOMENT);
+    key(rig, note, false);
+}
+
+fn nothing_to_capture(rig: &mut Rig) {
+    let before = rig.editor().document().clone();
+    let error = rig.capture_midi().unwrap_err().to_string();
+    assert!(error.starts_with("Nothing to capture."), "{error}");
+    assert_eq!(rig.editor().document(), &before);
+}
+
+fn track_of(rig: &Rig, clip: ClipId) -> TrackId {
+    rig.project().clip(clip).unwrap().track
+}
+
+fn hears_the_take(rig: &mut Rig) {
+    assert!(rig.auditioned_take().unwrap().is_playing);
+    let heard = crossings(&pass(rig, MOMENT));
+    assert!((21..=23).contains(&heard), "{heard}");
+}
+
+#[test]
+fn a_performance_is_captured_unchanged_after_or_while_listening_from_rest() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Listen {
+        Never,
+        Before,
+        During,
+    }
+    let captured = |listen: Listen| {
+        let (mut rig, clip, id) = notes();
+        let track = track_of(&rig, clip);
+        rig.select_track(Some(track));
+        rig.play_from(2 * BAR);
+        pass(&mut rig, MOMENT);
+        rig.play_live(LiveEvent::Sustain(true));
+        tap(&mut rig, 72);
+        // The last chord is still down at Stop.
+        key(&mut rig, 74, true);
+        pass(&mut rig, MOMENT);
+        rig.stop();
+        let rest = rig.playhead();
+        pass(&mut rig, MOMENT);
+        if listen != Listen::Never {
+            rig.audition_take(clip, id, None, true).unwrap();
+            key(&mut rig, 74, false);
+            tap(&mut rig, 76);
+            rig.play_live(LiveEvent::Sustain(false));
+            hears_the_take(&mut rig);
+        }
+        if listen == Listen::Before {
+            rig.end_audition();
+            pass(&mut rig, MOMENT);
+        }
+        rig.capture_midi().unwrap();
+        if listen == Listen::During {
+            hears_the_take(&mut rig);
+            nothing_to_capture(&mut rig);
+            rig.end_audition();
+        }
+        pass(&mut rig, MOMENT);
+        assert_eq!(rig.playhead().round(), rest.round());
+        let played = rig.project().performance(track);
+        rig.play_from(2 * BAR);
+        (played, pass(&mut rig, 6 * MOMENT))
+    };
+    let alone = captured(Listen::Never);
+    let keys: Vec<_> = alone.0.notes.iter().map(|n| n.key).collect();
+    assert_eq!(keys, [57, 57, 72, 74]);
+    for listen in [Listen::Before, Listen::During] {
+        assert_eq!(captured(listen), alone, "{listen:?}");
+    }
+}
+
+#[test]
+fn what_is_played_to_a_take_from_rest_is_not_captured() {
+    use moss_midi_input::{Message, MidiEvent};
+    let (mut rig, clip, id) = notes();
+    let track = track_of(&rig, clip);
+    rig.select_track(Some(track));
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_live(LiveEvent::Sustain(true));
+    tap(&mut rig, 72);
+    let velocity = 90;
+    let message = Message::NoteOn { key: 74, velocity };
+    rig.keyboards.inject(MidiEvent {
+        source: 1,
+        host_time: rig.host_time(),
+        channel: 0,
+        message,
+    });
+    nothing_to_capture(&mut rig);
+    pass(&mut rig, MOMENT);
+    assert!(rig.auditioned_take().unwrap().is_playing);
+    nothing_to_capture(&mut rig);
+    rig.end_audition();
+    nothing_to_capture(&mut rig);
+    pass(&mut rig, MOMENT);
+    nothing_to_capture(&mut rig);
+}
+
+#[test]
+fn a_take_held_during_playback_changes_no_capture_and_nothing_that_plays_after_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Release {
+        Never,
+        AtOnce,
+        Later,
+    }
+    let performed = |on_the_same: bool, release: Release| {
+        let (mut rig, clip, id) = notes();
+        let (pad, slot) = rig.add_instrument("Pad");
+        rig.until("the pad is ready", |s| {
+            s.slot_state(slot).status == SlotStatus::Ready
+                && s.project().slot(slot).unwrap().state.is_some()
+        });
+        let track = if on_the_same {
+            track_of(&rig, clip)
+        } else {
+            pad
+        };
+        rig.select_track(Some(track));
+        rig.set_cycle(Some((0, BAR)), true);
+        rig.play();
+        pass(&mut rig, MOMENT);
+        if release != Release::Never {
+            rig.audition_take(clip, id, None, true).unwrap();
+        }
+        tap(&mut rig, 72);
+        pass(&mut rig, MOMENT);
+        let regions = rig.capture_midi_for(None).unwrap();
+        if release == Release::AtOnce {
+            rig.end_audition();
+        }
+        if release == Release::Later {
+            hears_the_take(&mut rig);
+            rig.end_audition();
+        } else {
+            pass(&mut rig, MOMENT);
+        }
+        assert!(rig.auditioned_take().is_none());
+        let captured = rig.project().clip(regions[0]).unwrap();
+        assert_eq!((regions.len(), captured.track), (1, track));
+        // The next pass strikes each note again.
+        pass(&mut rig, 17 * MOMENT);
+        (
+            rig.project().performance(track),
+            pass(&mut rig, 10 * MOMENT),
+        )
+    };
+    for on_the_same in [false, true] {
+        let alone = performed(on_the_same, Release::Never);
+        let note = alone.0.notes.iter().find(|n| n.key == 72).unwrap();
+        // 100 ms at 120 bpm.
+        assert!((note.start - Q / 5).abs() < Q / 50, "{note:?}");
+        for release in [Release::AtOnce, Release::Later] {
+            let heard = performed(on_the_same, release);
+            assert_eq!(heard.0, alone.0, "{on_the_same}, {release:?}");
+            assert!(heard.1 == alone.1, "{on_the_same}, {release:?}");
+        }
+    }
+}
+
+#[test]
+fn keys_and_pedals_held_over_an_audition_count_as_over_play_and_stop() {
+    let captured = |listens: bool, before: bool, pauses: bool| {
+        let (mut rig, clip, id) = notes();
+        let track = track_of(&rig, clip);
+        rig.select_track(Some(track));
+        let press = |rig: &mut Rig| {
+            rig.play_live(LiveEvent::Sustain(true));
+            key(rig, 72, true);
+        };
+        if before {
+            press(&mut rig);
+        }
+        pass(&mut rig, MOMENT);
+        match listens {
+            true => rig.audition_take(clip, id, None, true).unwrap(),
+            false => rig.play_from(0),
+        }
+        pass(&mut rig, MOMENT);
+        if !before {
+            press(&mut rig);
+        }
+        pass(&mut rig, MOMENT);
+        if !listens {
+            rig.stop();
+        } else if pauses {
+            rig.end_audition();
+        }
+        if pauses || !listens {
+            pass(&mut rig, MOMENT);
+        }
+        // This ends an audition, too.
+        rig.play_from(2 * BAR);
+        pass(&mut rig, MOMENT);
+        key(&mut rig, 72, false);
+        rig.play_live(LiveEvent::Sustain(false));
+        nothing_to_capture(&mut rig);
+        tap(&mut rig, 76);
+        pass(&mut rig, MOMENT);
+        rig.capture_midi().unwrap();
+        rig.project().performance(track)
+    };
+    for before in [false, true] {
+        for pauses in [false, true] {
+            let played = captured(false, before, pauses);
+            let keys: Vec<_> = played.notes.iter().map(|n| n.key).collect();
+            assert_eq!(keys, [57, 57, 76]);
+            assert_eq!(captured(true, before, pauses), played, "{before}, {pauses}");
+        }
+    }
+}
+
+#[test]
+fn a_region_gain_in_the_hand_is_heard_in_the_auditioned_take() {
+    let (mut rig, clip, first) = audio();
+    let twice = 20. * 2_f64.log10();
+    let hold = |rig: &mut Rig| rig.hold_region_gains([(clip, twice)].into());
+    for playing in [false, true] {
+        if playing {
+            rig.play_from(2 * Q);
+        }
+        rig.audition_take(clip, first, None, true).unwrap();
+        levels(&rig.play_for(MOMENT), 0.125);
+        hold(&mut rig);
+        levels(&rig.play_for(MOMENT), 0.25);
+        // As with Escape.
+        rig.hold_region_gains(Default::default());
+        levels(&rig.play_for(MOMENT), 0.125);
+        hold(&mut rig);
+        rig.end_audition();
+        if playing {
+            levels(&rig.play_for(MOMENT), 0.75);
+        }
+        rig.audition_take(clip, first, None, true).unwrap();
+        levels(&rig.play_for(MOMENT), 0.25);
+        // As at the end of the drag.
+        rig.edit(|e| e.set_clip_gain(&[clip], twice)).unwrap();
+        rig.hold_region_gains(Default::default());
+        levels(&rig.play_for(MOMENT), 0.25);
+        rig.end_audition();
+        rig.stop();
+        rig.play_from(2 * Q);
+        levels(&rig.play_for(MOMENT), 0.75);
+        rig.undo(UndoScope::Edits).unwrap();
+        levels(&rig.play_for(MOMENT), 0.375);
+        rig.stop();
+    }
+}
+
+#[test]
+fn play_by_somebody_else_during_an_audition_leaves_the_performance_before_it_alone() {
+    let (mut local, clip, id) = notes();
+    let track = track_of(&local, clip);
+    local.select_track(Some(track));
+    local.play_from(4 * BAR);
+    local.play_for(MOMENT);
+    key(&mut local, 72, true);
+    local.play_for(2 * MOMENT);
+    // The key is still down at Stop.
+    local.stop();
+    let end = local.playhead().round() as Ticks;
+    key(&mut local, 72, false);
+    let mut remote = share(&mut local);
+    local.follow(true);
+    remote.follow(true);
+    local.audition_take(clip, id, None, true).unwrap();
+    tap(&mut local, 76);
+    key(&mut local, 77, true);
+    remote.play_from(8 * BAR);
+    support::wait_for_message([&mut local, &mut remote], "the room begins", |[a, _]| {
+        a.transport().playing
+    });
+    assert!(local.auditioned_take().is_none());
+    // The room starts a little later, so that everybody hears it together.
+    assert!(local.playhead() < (8 * BAR) as f64);
+    local.capture_midi().unwrap();
+    let notes = |rig: &Rig| {
+        let notes = rig.project().performance(track).notes;
+        let notes = notes.iter().filter(|n| n.start >= BAR);
+        notes.map(|n| (n.key, n.start, n.end)).collect::<Vec<_>>()
+    };
+    let first = notes(&local);
+    assert_eq!((first.len(), first[0].0), (1, 72));
+    assert!((first[0].2 - end).abs() <= 1, "{first:?} ends at {end}");
+    until([&mut local, &mut remote], "the room plays", |[a, _]| {
+        a.playhead() > (8 * BAR) as f64
+    });
+    key(&mut local, 77, false);
+    nothing_to_capture(&mut local);
+    let at = local.playhead().round() as Ticks;
+    tap(&mut local, 79);
+    local.capture_midi().unwrap();
+    let both = notes(&local);
+    assert_eq!(both.len(), 2);
+    assert_eq!((both[1].0, both[1].1), (79, at));
+}
