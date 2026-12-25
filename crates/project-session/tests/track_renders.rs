@@ -1594,6 +1594,7 @@ fn a_large_join_of_notes_is_not_refused() {
                 kind: ControlKind::PitchBend,
                 amount: 0.25 + (i % 2) as f32 / 4.,
                 hold: Default::default(),
+                bend: Default::default(),
             })
             .collect();
         let source = e.project().clip(a).unwrap().source;
