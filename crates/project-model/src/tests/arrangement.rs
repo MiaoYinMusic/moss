@@ -131,6 +131,19 @@ fn automation_in_a_removed_section_stays_gone_when_the_track_returns() {
 }
 
 #[test]
+fn the_first_point_of_a_removed_section_goes_with_it() {
+    let mut e = editor(0);
+    let [_, verse, _] = sections(&mut e);
+    let lane = Automated::Pan(e.audio_track());
+    e.add_points(lane, &[(0, 0.), (BAR, 0.)]).unwrap();
+    e.remove_song_sections(&[verse]).unwrap();
+    let points = e.project().points(lane);
+    assert_eq!(points.len(), 1, "{points:?}");
+    assert_eq!(points[0].tick, 0);
+    check(&e);
+}
+
+#[test]
 fn a_jump_at_a_join_stays_a_jump() {
     let mut e = editor(0);
     let [_, verse, _] = sections(&mut e);

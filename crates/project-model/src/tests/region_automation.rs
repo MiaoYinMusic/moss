@@ -831,3 +831,38 @@ fn ten_thousand_points_go_along_in_one_small_step() {
         assert_eq!(moved.tick, point.tick + 100 * BAR);
     }
 }
+
+#[test]
+fn a_ride_that_comes_back_has_the_points_it_had() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.add_midi_clip(track, 1000, 1000, "").unwrap();
+    let pan = Automated::Pan(track);
+    let points = [(0, -1.), (1000, 0.), (1500, 1.), (2000, 0.)];
+    e.add_points(pan, &points).unwrap();
+    for start in [3000, 5000, 1000] {
+        move_with(&mut e, &[to(clip, track, start)]);
+    }
+    let now: Vec<_> = (e.project().points(pan).iter())
+        .map(|p| (p.tick, p.value))
+        .collect();
+    assert_eq!(now, points);
+}
+
+#[test]
+fn an_emptied_place_leaves_no_slope_behind() {
+    let mut e = editor(0);
+    let [from, other] = ["Keys", "Bass"].map(|name| e.synth_track(name));
+    let clip = e.add_midi_clip(from, 1000, 1000, "").unwrap();
+    e.add_points(Automated::Pan(from), &[(1500, 1.)]).unwrap();
+    let copy = [to(clip, other, 1000)];
+    e.drag_regions_with_automation(&copy, true, false, DragMode::Overlap, &|_, _| None)
+        .unwrap();
+    let pan = Automated::Pan(other);
+    assert_eq!(e.project().curve(pan).unwrap().at(1500.), 1.);
+    e.delete_automation_range(pan, 1000..2000, 0.).unwrap();
+    let curve = e.project().curve(pan).unwrap();
+    for tick in [0., 1000., 1500., 1999.5, 2000., 3000.] {
+        close(curve.at(tick), 0., tick);
+    }
+}

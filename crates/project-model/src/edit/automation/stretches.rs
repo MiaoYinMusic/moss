@@ -23,20 +23,23 @@ struct Sample {
     value: f64,
     point: Option<Point>,
     copy: bool,
+    /// Goes if its neighbours say the same: a sample that was added, and a
+    /// point that is only the end of what comes before a join.
+    spare: bool,
 }
 
 impl Stretch {
     fn samples(&self, out: &mut Vec<Sample>, only_arrives: bool) {
         let list = &self.lane.list;
         let curve = &self.lane.curve;
-        let mut push = |tick, value, point| {
-            out.push(Sample {
-                tick: tick + self.by,
-                value,
-                point,
-                copy: self.copy,
-            });
+        let sample = |tick, value, point: Option<Point>| Sample {
+            tick: tick + self.by,
+            value,
+            point,
+            copy: self.copy,
+            spare: point.is_none(),
         };
+        let mut push = |tick, value, point| out.push(sample(tick, value, point));
         let start = list.partition_point(|p| p.tick <= self.from);
         let end = list.partition_point(|p| p.tick < self.to);
         if let Some(p) = list[..start].last().filter(|p| p.tick == self.from) {
@@ -57,22 +60,22 @@ impl Stretch {
             return;
         }
         let pair = list.get(end + 1).is_some_and(|p| p.tick == self.to);
-        if let Some(p) = list.get(end)
-            && p.tick == self.to
-            && (pair || only_arrives && curve.motion() != Motion::Step)
-        {
-            push(self.to, p.value, Some(*p));
-        } else {
-            push(self.to, curve.before(self.to), None);
-        }
+        let point = list.get(end).filter(|p| {
+            p.tick == self.to && (pair || only_arrives && curve.motion() != Motion::Step)
+        });
+        let value = point.map_or_else(|| curve.before(self.to), |p| p.value);
+        out.push(Sample {
+            spare: true,
+            ..sample(self.to, value, point.copied())
+        });
     }
 }
 
-/// Remove only added samples that the two neighbours already give us.
+/// Remove only spare samples that the two neighbours already give us.
 fn needed(samples: Vec<Sample>, motion: Motion) -> Vec<Sample> {
     let mut kept: Vec<Sample> = Vec::new();
     for next in samples {
-        while let Some(mid) = kept.last().filter(|m| m.point.is_none()) {
+        while let Some(mid) = kept.last().filter(|m| m.spare) {
             let expected = match kept.as_slice() {
                 [.., prev, _] if prev.tick == mid.tick || motion == Motion::Step => prev.value,
                 [.., prev, _] if mid.tick < next.tick => {
@@ -89,7 +92,7 @@ fn needed(samples: Vec<Sample>, motion: Motion) -> Vec<Sample> {
         kept.push(next);
     }
     while let [.., prev, last] = kept.as_slice()
-        && last.point.is_none()
+        && last.spare
         && !differs(prev.value, last.value)
     {
         kept.pop();
@@ -110,8 +113,19 @@ impl Editor {
             .map(|s| s.from)
             .collect();
         let mut samples = Vec::new();
+        let mut is_emptied = false;
         for s in stretches {
+            let first = samples.len();
             s.samples(&mut samples, !s.copy && !starts.contains(&s.to));
+            // A ride that goes takes the corner along that it made behind itself.
+            if is_emptied
+                && !s.copy
+                && let Some(p) = samples[first].point
+            {
+                samples[first].spare =
+                    self.came_with_ride(&p, |span| (span.start..=span.end).contains(&p.tick));
+            }
+            is_emptied = s.copy && s.lane.list.is_empty();
         }
         // A line through a vacated span may already be right. Its points
         // stay there, even if another stretch needs them elsewhere as well.

@@ -411,11 +411,13 @@ impl Editor {
             } else {
                 // Even one tick of interpolation can let several samples through
                 // before a silent range ends. Put both sides of a fader jump at
-                // the boundary. Only the outgoing side belongs to the next range.
-                let fader = matches!(end, End::Return) && of.motion() == crate::Motion::Fader;
+                // the boundary. Of a jump that is already there, only the outgoing
+                // side belongs to the next range.
+                let returns = matches!(end, End::Return);
+                let fader = returns && of.motion() == crate::Motion::Fader;
                 let jump = fader && new.last().is_some_and(|p| p.0 == after - 1) && last != right;
                 let boundary = list.iter().filter(|p| p.tick == after);
-                if jump || fader && boundary.clone().count() > 1 {
+                if jump || returns && boundary.clone().count() > 1 {
                     for point in boundary {
                         editor.put(point.id, Field::DELETED, true);
                     }
