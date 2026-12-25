@@ -85,7 +85,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 
 ### Start window
 
-- **At the top** is the project that you opened last, with its regions and its playhead. Click another one in the list to see that one there. A double-click opens it. Every project opens where its playhead stopped.
+- **At the top** is the project that you opened last, with its regions and its playhead. Click another one in the list to see that one there. A double-click opens it. A project opens where its playhead stopped, or at the first bar if it has no regions.
 - **A green dot** on a badge says that this person is in the project now. While the start window is in front, Moss asks the servers of these projects every ten seconds. It does not ask for projects that you left or for which you chose **Stay Offline**. Dots need a project in the session list of a server in **Settings → Sharing**. A project that you only joined by invitation has none.
 - **Join** takes an invitation, which opens one project, or a server link, which shows all listed projects of a server. At the top you see who is in the chosen session, or the regions of your copy if you have one. A copy gets the name of its session if that is in the list. If you left a project, the first click on **Rejoin** says what will be sent, and the second one rejoins.
 - **Reopen Last Project** skips the start window the next time that you open Moss.
