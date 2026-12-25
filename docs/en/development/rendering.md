@@ -255,6 +255,16 @@ A worker measures the in-memory render in blocks without writing a temporary fil
 
 `take_levels` retrieves the results. Normalization rechecks the windows and gain, uses the highest true peak or loudness in each group as its reference and updates gain for the group in a single edit.
 
+### Frozen tracks
+
+`Session::freeze_track` puts a job into the same queue. It renders one track in front of its fader, from the start of the song until its last sound has died away, into `freeze/<track>-<key>.wav` in the project folder. Nothing plays that file yet.
+
+- **The folder is the only list of frozen tracks.** The name says for which track the file is and [how the track sounded](project-model.md#frozen-tracks). There is at most one file for each track. It gets its name when it is complete, so what a cancelled job, a full disk or a crash leaves behind never counts. Opening the project deletes such rests. It also deletes the files of tracks that are gone, unless the project has [alternatives](project-model.md#project-alternatives), which can still have them. Older versions of Moss leave the folder alone.
+- **The file has the settings that the project has.** Before the render, the plug-ins of this track save their settings, and only those: another plug-in may be waiting for its user. If that fails, or takes longer than 60 seconds, the track is not frozen. After the render they save once more, and the key is compared. If the track or the tempo has changed, the file is thrown away. A freeze waits while somebody records.
+- **A file never lacks anything.** Where a bounce adds a remark, a freeze fails: a plug-in or a recording that is missing, a sound of somebody else that has not arrived, or a gap from a plug-in.
+- **Not every track can be frozen.** Refused are tracks without regions or longer than an hour, those with Record Enable, Input Monitoring or an auditioned take, those with a side chain or with more than one output of their instrument, and those that need a newer Moss.
+- **Save As** copies the files. A freeze that is under way starts again in the copy.
+
 ## Risks
 
 - **Rendering by source can differ from continuous track playback.** Compressors, reverbs and portamento depend on preceding material that a render lacks. The same applies to effects on recordings. Running plug-ins live can sound slightly different from the rendered file a collaborator plays.
