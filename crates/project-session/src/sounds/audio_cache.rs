@@ -342,9 +342,8 @@ impl Files {
             return;
         }
         let now = Instant::now();
-        let is_gone = |file: &&FileHash| self.state(**file) == FileState::Missing;
-        let rows = self.shown.iter().filter(is_gone).copied();
-        let missing: BTreeSet<_> = self.missing().chain(rows).collect();
+        let rows = self.shown.iter().filter(|file| !self.here.contains(file));
+        let missing: BTreeSet<_> = self.missing().chain(rows.copied()).collect();
         if missing.is_empty() {
             self.search_at = None;
         } else if *self.search_at.get_or_insert(now + LOOK_AGAIN) <= now {
