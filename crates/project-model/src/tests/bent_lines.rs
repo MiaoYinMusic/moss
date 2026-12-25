@@ -156,7 +156,7 @@ fn a_number_that_is_no_bend_counts_as_straight_and_stays() {
     ];
     let odd = [fader, knob].map(|of| odd.clone().map(|value| (of, value)));
     let odd = (odd.into_iter().flatten()).chain([(mute, Value::Number(0.5))]);
-    for (of, value) in odd {
+    for (i, (of, value)) in odd.enumerate() {
         let id = e.project().points(of)[0].id;
         e.edit(ChangeKind::Edit, "From a newer Moss", |e| {
             e.put(id, Field::LINE_BEND, value.clone());
@@ -165,11 +165,12 @@ fn a_number_that_is_no_bend_counts_as_straight_and_stays() {
         .unwrap();
         let point = e.project().points(of)[0];
         assert!(point.bend.is_straight(), "{of:?} {value:?}");
-        let louder = Point {
-            value: 1.0,
+        let moved = Point {
+            value: of.value_at([0.9, 0.1][i % 2]),
             ..point
         };
-        e.change_points(of, &[louder], "Change").unwrap();
+        e.change_points(of, &[moved], "Change").unwrap();
+        assert_ne!(e.project().points(of)[0].value, point.value);
         // Compared as text, because nothing equals what is not a number.
         let kept = e.document().value(id.0, Field::LINE_BEND);
         assert_eq!(format!("{kept:?}"), format!("{value:?}"));
@@ -219,13 +220,15 @@ fn the_ramps_of_the_tempo_stay_when_its_points_are_changed() {
     let points = e.project().points(Automated::Tempo);
     let half = |e: &Editor| e.project().tempo().bpm_at(3.0 * BAR as f64).get();
     let before = half(&e);
-    assert!((before - 115.0).abs() > 1.0, "it is bent: {before}");
+    // A straight one would be at 115.
+    assert!((before - 121.25).abs() < 1.0, "{before}");
     let later = Point {
         tick: 6 * BAR,
         ..points[1]
     };
     e.change_points(Automated::Tempo, &[points[0], later], "Change")
         .unwrap();
+    assert!(half(&e) < before);
     e.change_points(Automated::Tempo, &points, "Change")
         .unwrap();
     assert_eq!(half(&e), before);
@@ -382,9 +385,10 @@ fn rendered_song(e: &mut Editor) -> [Automated; 3] {
     ];
     for of in lanes {
         let height = |tick, height| (tick, of.value_at(height));
-        // With a jump, and a line that goes on after the end of the music.
+        // With a jump, and on the tracks a line that goes on after the end of the music.
+        let last = [2 * BAR - 1, 3 * BAR][usize::from(of != lanes[0])];
         let mut points = vec![height(0, 0.25), height(BAR, 0.75), height(BAR, 0.5)];
-        points.push(height(2 * BAR - 1, 1.0));
+        points.push(height(last, 1.0));
         e.add_points(of, &points).unwrap();
     }
     lanes
@@ -410,8 +414,8 @@ fn a_bend_changes_what_a_file_is_made_from_and_straight_lines_keep_it() {
     // Made by 0.2.11.
     let straight = [
         "a20935458901dfd62f4e3669d7b6ee9743aca14e25653251f0ec58c1be9f4c2a",
-        "3f9569329263bb50cb68b7572bd8c4700e561d1d325371cc71ff60000be07832",
-        "c7db02b9ed4f51ffd5a924d9ca8ee813deb110dcfc6c28deed49d69634d4c7d5",
+        "bc9c8da2b5a64691f03852601196c375c95b2d0ee402aa184508b3a0dfbd6d76",
+        "6a94e6004cc1e0a2f01e1f201b18668caed22eed6e3813e357f5c3e78285cd5e",
     ];
     assert_eq!(recipes(&e), straight);
     for (i, of) in lanes.into_iter().enumerate() {
