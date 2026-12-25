@@ -116,7 +116,7 @@ impl SharedPlayback {
             it.playing && (others || now.saturating_sub(it.server_time_us) < 1_000_000)
         };
         if self.command.is_some_and(plays) {
-            self.obey(core, now);
+            self.obey(core, now, None);
         } else if core.transport.playing {
             self.go_on(core, client);
         }
@@ -268,7 +268,7 @@ impl SharedPlayback {
             return;
         }
         let is_mine = PersonId::from_bytes(command.controller) == core.editor.me();
-        self.command = Some(command);
+        let old = self.command.replace(command).filter(|_| self.is_in_step);
         core.changed.sharing = true;
         if is_mine
             && self
@@ -281,11 +281,12 @@ impl SharedPlayback {
         }
         self.pending = None;
         if self.is_following && !core.transport.recording {
-            self.obey(core, client.server_time_us());
+            self.obey(core, client.server_time_us(), old);
         }
     }
 
-    fn obey(&mut self, core: &mut Core, now: i64) {
+    /// `old` is the command that was followed until now.
+    fn obey(&mut self, core: &mut Core, now: i64, old: Option<Command>) {
         let Some(command) = self.command else { return };
         self.needs_anchor = false;
         self.playing_tempo = Some(core.editor.project().tempo().clone());
@@ -307,18 +308,15 @@ impl SharedPlayback {
         }
         let start = self.start.take();
         let plays = core.transport.playing && start.is_none_or(|start| start.is_correction);
-        let error = plays.then(|| {
-            let tempo = core.editor.project().tempo();
-            ahead(&command, core.engine.playhead(), now, tempo).abs()
-        });
-        if error.is_some_and(|error| error <= LIMIT) {
+        let here = core.engine.playhead();
+        let tempo = core.editor.project().tempo();
+        if plays && ahead(&command, here, now, tempo).abs() <= LIMIT {
             return;
         }
         self.start = Some(Start {
             tick: ticks(command.beat),
             at: command.server_time_us,
-            // Somebody has only set another tempo or cycle, and this playback goes on.
-            is_correction: error.is_some_and(|error| error <= FAR),
+            is_correction: plays && old.is_some_and(|old| goes_on(&old, &command, here, now)),
         });
         core.transport.playing = true;
         core.changed.transport = true;
@@ -506,6 +504,22 @@ fn ahead(command: &Command, tick: f64, at: i64, tempo: &TempoMap) -> f64 {
     difference * 1e6 / SAMPLE_RATE
 }
 
+/// Whether only the tempo or the cycle is new, and somebody who hears `tick` plays on. The
+/// new tempo may not have reached the project yet, and the command is for a moment ahead.
+fn goes_on(old: &Command, new: &Command, tick: f64, now: i64) -> bool {
+    if !old.playing || (old.bpm, old.cycle) == (new.bpm, new.cycle) {
+        return false;
+    }
+    let micros = |beats: f64| beats * 60e6 / new.bpm;
+    let beats = tick / TICKS_PER_QUARTER as f64 - new.beat;
+    let mut ahead = micros(beats) + (new.server_time_us - now) as f64;
+    if let Some((start, end)) = new.cycle {
+        let length = micros(end - start);
+        ahead -= length * (ahead / length).round();
+    }
+    ahead.abs() <= FAR
+}
+
 /// The next place where a correction is heard least: where the cycle jumps anyway, or
 /// else a bar line.
 fn next_seam(command: &Command, project: &Project, now: i64) -> Start {
@@ -684,7 +698,7 @@ mod tests {
         room.tick_at(&mut rig.core, now, None);
         assert_eq!(rig.playhead(), 64. * BEAT);
         assert!(room.needs_anchor);
-        room.obey(&mut rig.core, command.server_time_us);
+        room.obey(&mut rig.core, command.server_time_us, None);
         assert!(!room.needs_anchor);
         for elapsed in [-AHEAD, SECOND] {
             room.others_have_set(
@@ -706,7 +720,7 @@ mod tests {
             ..SharedPlayback::default()
         };
         let now = command.server_time_us;
-        room.obey(core, now);
+        room.obey(core, now, None);
         room.tick_at(core, now, None);
         assert_eq!(core.starts, 1);
         let jumps = core.jumps;
@@ -724,28 +738,40 @@ mod tests {
         assert_eq!(core.starts, 2);
     }
 
-    /// Somebody else sets another tempo or cycle, and the room moves on from there.
+    /// Each command is for 300 ms ahead. The tempo of the song arrives after it.
     #[test]
-    fn a_small_step_of_the_room_is_no_new_playback() {
-        for (late, is_new) in [(20_000, false), (100_000, false), (2 * SECOND, true)] {
+    fn another_tempo_or_cycle_is_no_new_playback_but_a_seek_is() {
+        let cycle = Some((0., 4.));
+        for (from, bpm, cycle, beat, is_new) in [
+            (4., 200., None, 5., false),
+            (4., 60., None, 4.3, false),
+            (3.44, 125., cycle, 0.065, false),
+            (4., 120., None, 4.4, true),
+            (4., 120., None, 12., true),
+            (4., 200., None, 12., true),
+        ] {
             for corrects in [false, true] {
                 let mut rig = crate::support::Rig::new("Keys");
-                let core = &mut rig.core;
-                let command = playing(None);
-                let now = command.server_time_us;
-                core.play_from(ticks(command.beat));
+                let old = playing(None);
+                let now = old.server_time_us;
+                rig.core.play_from(ticks(from));
                 let mut room = SharedPlayback {
                     command: Some(Command {
-                        server_time_us: now - late,
-                        ..command
+                        beat,
+                        bpm,
+                        cycle,
+                        server_time_us: now + AHEAD,
+                        ..old
                     }),
-                    start: corrects.then(|| next_seam(&command, core.editor.project(), now)),
+                    start: corrects.then(|| next_seam(&old, rig.project(), now)),
                     ..SharedPlayback::default()
                 };
-                let starts = core.starts;
-                room.obey(core, now);
-                room.tick_at(core, now, None);
-                assert_eq!(core.starts > starts, is_new, "{late} us, {corrects}");
+                let starts = rig.core.starts;
+                room.obey(&mut rig.core, now, Some(old));
+                let bpm = moss_project_model::Bpm::new(bpm).unwrap();
+                rig.edit(|e| e.set_bpm(bpm)).unwrap();
+                room.tick_at(&mut rig.core, now + AHEAD, None);
+                assert_eq!(rig.core.starts > starts, is_new, "{from} {bpm:?} {beat}");
                 assert_eq!(room.start, None);
             }
         }
