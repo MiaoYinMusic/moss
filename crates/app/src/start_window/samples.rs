@@ -249,8 +249,8 @@ const SONGS: [Song; 5] = [
     },
 ];
 
-/// The colours of Anna, Ben and Mei, and of those after them.
-const PEOPLE: [usize; 5] = [3, 0, 1, 2, 4];
+/// Each has a colour of the same number.
+const PEOPLE: [&str; 5] = ["Ben", "Mei", "Jonas", "Anna", "Maximilian Reyes de la Cruz"];
 
 fn editor(bpm: f64) -> Editor {
     let mut editor = Editor::in_memory(Person {
@@ -300,12 +300,12 @@ fn add_track(editor: &mut Editor, colour: usize, kind: TrackKind, regions: &[(f3
 }
 
 fn picture(project: &Project, people: &[&str]) -> Picture {
-    let people = people.iter().zip(PEOPLE).zip(0..);
-    let people = people.map(|((name, colour), i)| {
+    let people = people.iter().map(|name| {
+        let place = PEOPLE.iter().position(|it| it == name).unwrap_or_default();
         online_person(&moss_sharing::Person {
-            id: [i; 16],
+            id: [place as u8; 16],
             name: (*name).into(),
-            colour: theme::person(colour),
+            colour: theme::person(place),
             status: vec![],
         })
     });
@@ -428,6 +428,18 @@ pub(super) fn window(
     view.reading = Some(cx.spawn(async |_, _| std::future::pending().await));
     if name.contains("missing") {
         view.stage = view.data.recents.last().map(|it| it.path.clone());
+    }
+    if name.contains("list") {
+        view.give_keys(true, window, cx);
+    }
+    if name.contains("problem") {
+        let template = view.data.templates[0].clone();
+        view.rename(template, window, cx);
+        view.set_error("There is already a template named “Podcast”.", cx);
+        view.set_note(
+            "Moss keeps what was typed until another name is chosen for it.",
+            cx,
+        );
     }
     if name.starts_with("join") {
         view.show_join(window, cx);

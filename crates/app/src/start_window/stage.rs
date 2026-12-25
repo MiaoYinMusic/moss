@@ -2,10 +2,11 @@
 
 use gpui::{
     App, Bounds, Context, Div, FontWeight, Hsla, Pixels, Point, SharedString, Stateful, TextAlign,
-    TransformationMatrix, Window, canvas, div, fill, point, prelude::*, px, relative, rgb, size,
+    TransformationMatrix, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use moss_project_model::{Bars, Ticks};
 
+use super::frame::{FOOTER, TOOLBAR};
 use super::picture::{Lane, Picture};
 use super::{Recent, StartEvent, StartWindow, dim, soft};
 use crate::musical_time::bpm_text;
@@ -35,8 +36,13 @@ fn background() -> Hsla {
     rgb(0x191b1c).into()
 }
 
-pub(super) fn height(window: &Window) -> f32 {
+fn height(window: &Window) -> f32 {
     (f32::from(window.viewport_size().height) - REST).clamp(120., 230.)
+}
+
+/// How much height there is below it, above the footer.
+pub(super) fn room_below(window: &Window) -> f32 {
+    f32::from(window.viewport_size().height) - TOOLBAR - height(window) - FOOTER
 }
 
 impl StartWindow {
@@ -77,7 +83,6 @@ impl StartWindow {
             .h(px(height))
             .flex()
             .items_center()
-            .line_height(relative(1.3))
             .bg(background())
             .border_b_1()
             .border_color(theme::border())
@@ -183,7 +188,7 @@ impl StartWindow {
     }
 
     /// Whoever has been in this song, except the one who uses this Mac.
-    fn people(&self, recent: &Recent, size: f32) -> Option<Div> {
+    pub(super) fn people(&self, recent: &Recent, size: f32) -> Option<Div> {
         let picture = self.pictures.get(&recent.path);
         let names: Vec<_> = match picture.and_then(|it| it.as_ref().ok()) {
             Some(picture) => picture.people.iter().map(|it| &*it.name).collect(),
@@ -198,7 +203,7 @@ impl StartWindow {
         Some(row.when(names.len() <= MOST_PEOPLE, |row| {
             row.child(
                 div()
-                    .id("stage-people")
+                    .id("names")
                     .min_w_0()
                     .truncate()
                     .text_color(soft())
@@ -209,7 +214,7 @@ impl StartWindow {
     }
 
     /// `None` until the song is read, because only then their colours are known.
-    fn badges(&self, recent: &Recent, size: f32) -> Option<Stateful<Div>> {
+    pub(super) fn badges(&self, recent: &Recent, size: f32) -> Option<Stateful<Div>> {
         let picture = self.pictures.get(&recent.path)?.as_ref().ok()?;
         let people = &picture.people;
         let names: Vec<_> = people.iter().map(|it| &*it.name).collect();

@@ -2,16 +2,15 @@
 //! the system panel on OpenPanel and supplies fresh recents after Forget.
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
     KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*, px, relative,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::presenters::projects::ProjectStore;
 use crate::project_window::people_panel::PersonData;
-use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::{Editor, Floating, MenuKeys, MenuLine, Menus};
 use crate::{widgets, widgets::theme};
@@ -24,7 +23,9 @@ use std::time::{Duration, UNIX_EPOCH};
 pub use frame::BUTTONS;
 
 mod frame;
+mod new_project;
 mod picture;
+mod recents;
 #[cfg(feature = "capture")]
 mod samples;
 mod stage;
@@ -212,7 +213,11 @@ impl StartWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| TextField::with_value(data.suggested_name.clone(), cx));
+        let name = cx.new(|cx| {
+            let mut field = TextField::with_value(data.suggested_name.clone(), cx);
+            field.set_tall(true);
+            field
+        });
         let invite = cx.new(|cx| {
             let mut field = TextField::new("Paste an invitation or server link", cx);
             field.set_sensitive(true);
@@ -658,94 +663,10 @@ impl StartWindow {
         place.map_or(0, |i| i + 1)
     }
 
-    fn recent(&self, i: usize, recent: &Recent, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let selected = self.stage.as_ref() == Some(&recent.path);
-        let (path, chosen) = (recent.path.clone(), recent.path.clone());
-        let folder = path.parent().map(shown).unwrap_or_default();
-        let shared = if recent.shared_with.is_empty() {
-            String::new()
-        } else {
-            format!("Shared with {}", recent.shared_with.join(", "))
-        };
-        let row = div()
-            .id((gpui::SharedString::from(path.display().to_string()), i))
-            .debug_selector(move || format!("recent-{i}"))
-            .relative();
-        widgets::findable(row, "recent", recent.name.clone())
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .h(px(54.))
-            .rounded_md()
-            .when(selected, |row| row.bg(theme::accent_soft()))
-            .when(recent.missing, |row| row.text_color(theme::text_dim()))
-            .child(self.picture(recent))
-            .when(!recent.missing, |row| {
-                row.cursor_pointer()
-                    .when(!selected, |row| row.hover(|s| s.bg(theme::control())))
-                    .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                        this.stage = Some(chosen.clone());
-                        this.give_keys(true, window, cx);
-                        if click.click_count() == 2 {
-                            this.open_stage(cx);
-                        }
-                    }))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().child(recent.name.clone()))
-                    .child(dim(folder)),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(px(170.))
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .when(!recent.missing, |col| col.child(dim(recent.when.clone())))
-                    .when(!shared.is_empty() && !recent.missing, |col| {
-                        col.child(dim(shared).max_w_full())
-                    }),
-            )
-            .when(recent.missing, |row| {
-                row.child(
-                    widgets::button(format!("forget-{i}"), "Remove from List")
-                        .text_xs()
-                        .text_color(theme::text())
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(StartEvent::Forget { path: path.clone() })
-                        })),
-                )
-            })
-    }
-
-    fn picture(&self, recent: &Recent) -> Div {
-        let picture = self.pictures.get(&recent.path);
-        let picture = picture.and_then(|it| it.as_ref().ok());
-        let place = div()
-            .flex_none()
-            .w(px(68.))
-            .h(px(31.))
-            .mr_1()
-            .rounded(px(picture::CORNER))
-            .bg(theme::lcd())
-            .overflow_hidden();
-        if recent.missing {
-            let sign = icon(Icon::MissingFile, 18., theme::text_dim());
-            return place.flex().items_center().justify_center().child(sign);
-        }
-        place.children(picture.map(Picture::small))
-    }
-
     fn form(&self, cx: &Context<Self>) -> Div {
         let (title, asking) = match self.page {
-            Page::New => ("Name", false),
             Page::Join(Step::Copy { .. }) => ("Folder Name", false),
-            Page::Join(_) => ("Link", true),
+            _ => ("Link", true),
         };
         let hint = if self.is_checking() {
             "Checking the server…".into()
@@ -788,109 +709,20 @@ impl StartWindow {
                     .child(dim(hint).min_w_0().flex_1())
                     .when(!asking, |row| row.child(choose)),
             )
-            .children(self.error.clone().map(|error| {
-                let error = widgets::text("start-error", error);
-                error.text_xs().text_color(theme::alarm())
-            }))
-            .children(self.note.clone().map(|note| {
-                let note = widgets::text("start-note", note);
-                note.text_xs().text_color(theme::text_dim())
-            }))
-    }
-}
-
-const TEMPLATE_HEIGHT: f32 = 26.;
-
-/// How high the list is at most: about a fifth of the window. Half a row at its end shows that
-/// it goes on.
-fn templates_height(window: &Window) -> Pixels {
-    let rows = window.viewport_size().height / px(5. * TEMPLATE_HEIGHT);
-    px((rows.floor() + 0.5) * TEMPLATE_HEIGHT)
-}
-
-impl StartWindow {
-    /// Nothing without a template.
-    fn template_list(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
-        let templates = &self.data.templates;
-        if templates.is_empty() {
-            return None;
-        }
-        let rows = std::iter::once(None).chain(templates.iter().map(Some));
-        let list = div()
-            .id("templates")
-            .debug_selector(|| "templates".into())
-            .track_scroll(&self.template_scroll)
-            .max_h(templates_height(window))
-            .min_h_0()
-            .overflow_y_scroll()
-            .children(rows.map(|template| self.template_row(template, cx)));
-        let section = div()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(div().pb_1().text_xs().child("Templates"))
-            .child(list);
-        Some(section)
+            .children(self.messages())
     }
 
-    /// `None` is the empty project.
-    fn template_row(
-        &self,
-        template: Option<&Template>,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let selected = self.template.as_ref() == template;
-        let place = self
-            .data
-            .templates
-            .iter()
-            .position(|it| Some(it) == template);
-        let selector = place.map_or("template-empty".into(), |i| format!("template-{i}"));
-        let (id, name) = match template {
-            Some(template) => ("template", template.name.clone()),
-            None => ("template-empty", "Empty".into()),
-        };
-        let row = div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(|| selector)
-            .relative();
-        let row = widgets::findable(row, id, name.clone())
-            .flex()
-            .items_center()
-            .px_2()
-            .h(px(TEMPLATE_HEIGHT))
-            .rounded_md();
-        if let Some((renamed, editor)) = &self.renaming
-            && template == Some(renamed)
-        {
-            return row.child(div().flex_1().child(editor.field.clone()));
-        }
-        let clicked = template.cloned();
-        let open_menu = |row: Stateful<Div>, template: Template| {
-            row.on_any_mouse_down(
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if widgets::wants_menu(event) {
-                        // The focus stays where the next lines put it.
-                        window.prevent_default();
-                        this.template = Some(template.clone());
-                        this.give_keys(false, window, cx);
-                        this.menu = Some((template.clone(), event.position));
-                    }
-                }),
-            )
-        };
-        row.cursor_pointer()
-            .when(selected, |row| row.bg(theme::accent_soft()))
-            .when(!selected, |row| row.hover(|s| s.bg(theme::control())))
-            .when_some(template.cloned(), open_menu)
-            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                this.template = clicked.clone();
-                this.give_keys(false, window, cx);
-                if click.click_count() == 2 {
-                    this.create(cx);
-                }
-            }))
-            .child(div().truncate().child(name))
+    /// What went wrong, and what Moss does or has done.
+    fn messages(&self) -> impl Iterator<Item = Div> + use<> {
+        let error = self.error.clone().map(|error| {
+            let error = widgets::text("start-error", error);
+            error.text_xs().text_color(theme::alarm())
+        });
+        let note = self.note.clone().map(|note| {
+            let note = widgets::text("start-note", note);
+            note.text_xs().text_color(theme::text_dim())
+        });
+        error.into_iter().chain(note)
     }
 
     fn template_menu(&self, cx: &Context<Self>) -> Option<Div> {
@@ -917,6 +749,8 @@ impl StartWindow {
                 Ok(new) => this.renamed = Some([renamed.clone(), new]),
                 Err(problem) => {
                     this.set_error(problem.to_string(), cx);
+                    // The message takes room from the list.
+                    this.template_scroll.scroll_to_item(this.template_place());
                     return false;
                 }
             }
@@ -1369,6 +1203,15 @@ fn session_detail(_id: &'static str, text: String) -> Div {
     dim(text)
 }
 
+/// Above a list or a form.
+fn heading(text: &'static str) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(17.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+}
+
 /// The color of text that is not the first one to be read.
 fn soft() -> Hsla {
     gpui::rgb(0xc9cdcf).into()
@@ -1392,67 +1235,55 @@ fn shown(folder: &Path) -> String {
     }
 }
 
+/// Without enough room it loses the middle, and the whole of it is in a tip.
+fn folder(path: &Path) -> Stateful<Div> {
+    let whole = shown(path);
+    let (way, name) = whole.split_at(whole.rfind('/').unwrap_or(0));
+    div()
+        .id("folder")
+        .min_w_0()
+        .flex()
+        .tooltip(widgets::tip(whole.clone()))
+        .child(div().min_w_0().truncate().child(way.to_owned()))
+        .child(
+            div()
+                .flex_none()
+                .max_w_full()
+                .truncate()
+                .child(name.to_owned()),
+        )
+}
+
+/// One of the smaller ones beside a text.
+fn small_button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
+    widgets::button(id, label)
+        .h(px(25.))
+        .px(px(9.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(gpui::white().opacity(0.05))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+}
+
 pub(crate) fn check_invite(text: &str) -> Result<(), &'static str> {
     text.trim().parse::<moss_sharing::Invite>().map(|_| ())
 }
 
 impl StartWindow {
-    /// What Return does.
-    fn go_on(&self, label: &'static str, cx: &Context<Self>) -> Stateful<Div> {
-        widgets::primary("choose-project", label)
-            .min_w(px(80.))
-            .on_click(cx.listener(|this, _, window, cx| match this.page {
-                Page::New => this.create(cx),
-                Page::Join(_) => this.confirm(window, cx),
-            }))
-    }
-
     fn new_page(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let recents = &self.data.recents;
-        let list = div()
-            .id("recents")
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .when(recents.is_empty(), |list| {
-                list.child(dim("No recent projects.".into()))
-            })
-            .children(
-                recents
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| self.recent(i, r, cx)),
-            );
-        let column = || div().min_h_0().p_4().flex().flex_col().gap_3();
+        let below = div().flex_1().min_h_0().flex();
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
+            .line_height(relative(1.3))
             .child(self.stage(window, cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .child("Recent Projects")
-                            .child(list),
-                    )
-                    .child(
-                        column()
-                            .flex_none()
-                            .w(px(356.))
-                            .border_l_1()
-                            .border_color(theme::border())
-                            .children(self.template_list(window, cx))
-                            .child(self.form(cx))
-                            .child(div().flex().justify_end().child(self.go_on("Create", cx))),
-                    ),
+                below
+                    .child(self.recents(window, cx))
+                    .child(self.new_project(window, cx)),
             )
     }
 
@@ -1467,6 +1298,12 @@ impl StartWindow {
             Page::Join(Step::Copy { .. }) => Some("Join"),
             _ => None,
         };
+        let go_on = label.map(|label| {
+            let button = widgets::primary("choose-project", label).min_w(px(80.));
+            let button =
+                button.on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)));
+            div().flex().justify_end().child(button)
+        });
         let warning = widgets::text(
             "rejoin-warning",
             "Rejoining will send changes made since you left to everyone.",
@@ -1489,7 +1326,7 @@ impl StartWindow {
             )
             .child(self.session_list(cx))
             .when(rejoin, |page| page.child(warning.flex_none().text_xs()))
-            .children(label.map(|label| div().flex().justify_end().child(self.go_on(label, cx))))
+            .children(go_on)
     }
 }
 
@@ -1959,11 +1796,14 @@ mod tests {
         });
     }
 
-    fn with_templates() -> StartData {
-        let template = |name: &str| Template {
+    fn template(name: &str) -> Template {
+        Template {
             name: name.into(),
             path: Path::new("Templates").join(name),
-        };
+        }
+    }
+
+    fn with_templates() -> StartData {
         StartData {
             templates: ["Band", "Rock"].map(template).into(),
             ..data()
@@ -2261,6 +2101,10 @@ mod tests {
             cx.simulate_keystrokes("enter");
             let told = cx.read(|cx| view.read(cx).error().unwrap_or_default().to_owned());
             assert!(told.contains(problem), "{told}");
+            cx.run_until_parked();
+            let [list, tile] = ["templates", "template-1"].map(|id| cx.debug_bounds(id).unwrap());
+            assert!(tile.bottom() <= list.bottom(), "{tile:?} in {list:?}");
+            assert!(cx.debug_bounds("return-creates").is_none());
             assert!(events.try_recv().is_err());
         }
         cx.simulate_keystrokes("cmd-a");
@@ -2301,25 +2145,44 @@ mod tests {
     }
 
     #[gpui::test]
-    fn half_a_row_shows_that_there_are_more_templates(cx: &mut TestAppContext) {
-        let many = (0..20).map(|number| Template {
-            name: number.to_string(),
-            path: Path::new("Templates").join(number.to_string()),
-        });
+    fn a_third_of_a_row_shows_that_a_list_goes_on(cx: &mut TestAppContext) {
         let many = StartData {
-            templates: many.collect(),
-            ..data()
+            templates: (0..40).map(|i| template(&i.to_string())).collect(),
+            ..with_songs(&["Verse"; 40])
         };
         let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(many, true, window, cx));
-        let mut last = 0.;
-        for height in [470., 800., 1200.] {
+        for height in [470., 640., 1200.] {
             cx.simulate_resize(size(px(800.), px(height)));
-            let list = cx.debug_bounds("templates").unwrap().size.height;
-            let rows = list / px(TEMPLATE_HEIGHT);
-            assert_eq!(rows.fract(), 0.5, "at {height}");
-            assert!(rows > last && rows < 20., "{rows} at {height}");
-            last = rows;
+            // The templates have two columns.
+            for (list, first, below) in [
+                ("recents", "recent-0", "recent-1"),
+                ("templates", "template-empty", "template-1"),
+            ] {
+                let [list, first, below] =
+                    [list, first, below].map(|id| cx.debug_bounds(id).unwrap());
+                let distance = below.top() - first.top();
+                let rows = (list.bottom() - first.top()) / distance;
+                let part = rows.fract() * (distance / first.size.height);
+                assert!((0.3..0.4).contains(&part), "{rows} at {height}");
+                assert!(rows > height / 640., "{rows} at {height}");
+            }
         }
+    }
+
+    #[gpui::test]
+    fn return_stands_on_the_button_that_it_presses(cx: &mut TestAppContext) {
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
+        cx.simulate_resize(size(px(800.), px(470.)));
+        let is_on_create = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.debug_bounds("return-creates").is_some()
+        };
+        assert!(is_on_create(cx));
+        click(cx, "recent-0");
+        assert!(!is_on_create(cx));
+        click(cx, "template-1");
+        assert!(is_on_create(cx));
     }
 
     #[gpui::test]
@@ -2327,7 +2190,7 @@ mod tests {
         let songs: Vec<_> = (0..20).map(|i| format!("Song {i}")).collect();
         let songs: Vec<_> = songs.iter().map(|it| it.as_str()).collect();
         let data = StartData {
-            templates: (0..8).flat_map(|_| with_templates().templates).collect(),
+            templates: (0..8).map(|i| template(&i.to_string())).collect(),
             ..with_songs(&songs)
         };
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, true, window, cx));
@@ -2345,6 +2208,7 @@ mod tests {
                 "open-stage",
                 "recent-0",
                 "template-empty",
+                "template-0",
                 "text-field",
                 "project-folder",
                 "start-error",

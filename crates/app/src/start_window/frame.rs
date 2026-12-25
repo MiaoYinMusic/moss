@@ -11,8 +11,8 @@ use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 
 /// Also where macOS has its three buttons, whose place is [`BUTTONS`].
-const TOOLBAR: f32 = 46.;
-const FOOTER: f32 = 40.;
+pub(super) const TOOLBAR: f32 = 46.;
+pub(super) const FOOTER: f32 = 40.;
 /// With buttons of 14 points, they are in the middle of the toolbar.
 pub const BUTTONS: (f32, f32) = (15., 16.);
 

@@ -4,7 +4,7 @@
 use std::{ops::Range, time::Duration};
 
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
+    App, Bounds, BoxShadow, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global, KeyBinding, KeyDownEvent,
     Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Render, ShapedLine, SharedString, Task,
     TextAlign, TextStyle, UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*,
@@ -148,6 +148,7 @@ pub struct TextField {
     masked: bool,
     /// Keep readable text, such as an invitation, out of diagnostic dumps.
     sensitive: bool,
+    is_tall: bool,
 }
 
 #[derive(Clone)]
@@ -184,6 +185,7 @@ impl TextField {
             is_wrong: false,
             masked: false,
             sensitive: false,
+            is_tall: false,
         }
     }
 
@@ -201,6 +203,11 @@ impl TextField {
 
     pub fn set_sensitive(&mut self, sensitive: bool) {
         self.sensitive = sensitive;
+    }
+
+    /// For a field that a window is about, and not one among many settings.
+    pub fn set_tall(&mut self, is_tall: bool) {
+        self.is_tall = is_tall;
     }
 
     pub fn is_sensitive(&self) -> bool {
@@ -732,6 +739,14 @@ impl Render for TextField {
             .bg(theme::window())
             .border_1()
             .border_color(border)
+            .when(self.is_tall, |div| {
+                let glow = BoxShadow::new(px(0.), px(0.), border.opacity(0.15));
+                div.h(px(31.))
+                    .px(px(10.))
+                    .rounded(px(7.))
+                    .bg(theme::lcd())
+                    .when(focused, |div| div.shadow(vec![glow.spread_radius(px(2.))]))
+            })
             .on_action(|_: &ConsumeKey, _, _| {})
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.history(false, window, cx)))
             .on_action(cx.listener(|this, _: &Redo, window, cx| this.history(true, window, cx)))
