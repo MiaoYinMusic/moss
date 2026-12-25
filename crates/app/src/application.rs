@@ -2814,6 +2814,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_song_that_left_the_list_does_not_come_back(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let names = ["A", "B", "C", "D", "E", "F"];
+        for name in names {
+            new_project(&rig, name, cx);
+            cx.update(close_project);
+            cx.run_until_parked();
+        }
+        let store = cx.update(|cx| cx.global::<Application>().store.clone());
+        let window = start_window(cx).unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let view = window.root(cx).unwrap();
+        // Moss reads the list when the window comes to the front. Each time the song goes a
+        // little later, and at last when the old list is read but not shown yet.
+        for (steps, name) in names.into_iter().enumerate() {
+            cx.deactivate_window();
+            cx.update(|window, _| window.activate_window());
+            for _ in 0..steps {
+                cx.executor().tick();
+            }
+            let songs = store.start_data(None).unwrap().recents;
+            let song = songs.iter().find(|it| it.name == name).unwrap();
+            store.forget(&song.path).unwrap();
+            let new = store.start_data(None).unwrap();
+            view.update_in(cx, |view, window, cx| view.set_data(new, window, cx));
+            cx.run_until_parked();
+            let there = cx.read(|cx| view.read(cx).data().recents.len());
+            assert_eq!(there, names.len() - steps - 1, "after {steps} steps");
+        }
+    }
+
+    #[gpui::test]
     fn a_replaced_session_copy_is_never_opened_or_repaired(cx: &mut TestAppContext) {
         use std::fs;
         use std::io::Write;

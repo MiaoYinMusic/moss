@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(paths(&data), [song.as_path()]);
         assert!(!data.copies[0].1.left);
         let entry = Entry {
-            path: song,
+            path: song.clone(),
             opened: 0,
             shared_with: Vec::new(),
         };
@@ -713,6 +713,11 @@ mod tests {
         let data = store.start_data(None).unwrap();
         assert_eq!(data.recents.len(), 1);
         assert!(data.copies.is_empty());
+
+        // Nobody can open what is left of it, so it must not stand in the way of a new copy.
+        store.forget(&song).unwrap();
+        fs::remove_file(song.join("changes.log")).unwrap();
+        assert!(store.start_data(None).unwrap().copies.is_empty());
     }
 
     #[gpui::test]

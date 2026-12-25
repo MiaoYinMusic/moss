@@ -532,7 +532,7 @@ fn person_region(person: &PersonData, height: f32) -> Div {
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use crate::presenters::support::TempFolder;
+    use crate::presenters::support::{Rig, TempFolder};
     use gpui::{TestAppContext, VisualTestContext};
 
     fn session(id: u8, people: &[&str]) -> ListedSession {
@@ -724,6 +724,75 @@ mod tests {
         ));
     }
 
+    /// The warning is in the row of the list, and that can be out of sight.
+    #[gpui::test]
+    fn return_shows_the_warning_before_it_rejoins(cx: &mut TestAppContext) {
+        let (view, cx) = sessions(cx);
+        let mut events = cx.events(&view);
+        view.update(cx, |view, cx| {
+            view.groups[0].sessions = (1..=20).map(|id| session(id, &[])).collect();
+            cx.notify();
+        });
+        let is_in_sight = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let warning = cx.debug_bounds("rejoin-warning").unwrap();
+            let list = cx.debug_bounds("sessions").unwrap();
+            warning.top() >= list.top() && warning.bottom() <= list.bottom()
+        };
+        click(cx, "session-2");
+        assert!(is_in_sight(cx));
+        let position = cx.debug_bounds("sessions").unwrap().center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        assert!(!is_in_sight(cx));
+        cx.simulate_keystrokes("enter");
+        assert!(events.try_recv().is_err());
+        assert!(is_in_sight(cx));
+        cx.simulate_keystrokes("enter");
+        assert!(matches!(
+            events.try_recv(),
+            Ok(StartEvent::OpenSession { left: true, .. })
+        ));
+    }
+
+    /// Two profiles on one Mac put their projects into the same folder.
+    #[gpui::test]
+    fn the_copy_of_another_profile_is_not_opened(cx: &mut TestAppContext) {
+        let mut jo = Rig::new("Jo");
+        jo.share().unwrap();
+        jo.close();
+        let sam = Rig::without_project("Sam");
+        let copy = moss_project_session::Session::shared_project(&jo.song()).unwrap();
+        let key = (copy.server.clone(), copy.project);
+        let mut data = StartData::without_recents("Music".into());
+        data.copies = vec![(jo.song(), copy)];
+        let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, false, window, cx));
+        view.update(cx, |view, _| {
+            view.profile = Some(jo.profile.clone());
+            assert!(view.local_copy(&key).is_some());
+            view.profile = Some(sam.profile.clone());
+            assert!(view.local_copy(&key).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn copies_that_are_not_shown_are_not_read(cx: &mut TestAppContext) {
+        let (view, cx) = sessions(cx);
+        view.update(cx, |view, _| {
+            view.data.copies = std::mem::take(&mut view.data.recents)
+                .into_iter()
+                .map(|it| (it.path, it.shared.unwrap()))
+                .collect();
+            view.stamps.clear();
+            assert!(view.unread().is_some());
+            view.page = Page::New;
+            assert_eq!(view.unread(), None);
+        });
+    }
+
     #[gpui::test]
     fn the_stage_has_a_lane_for_each_person_and_one_for_you(cx: &mut TestAppContext) {
         let (view, cx) = sessions(cx);
@@ -843,8 +912,14 @@ mod tests {
             group.error = Some("It did not answer.".into());
             group.sessions.clear();
         }));
+        // Then Moss asks it again.
         assert!(is_kept(&|group| {
             group.error = None;
+            group.request = Some(gpui::Task::ready(()));
+        }));
+        // And it answers.
+        assert!(is_kept(&|group| {
+            group.request = None;
             group.sessions = vec![session(2, &[])];
         }));
         assert!(!is_kept(&|group| group.sessions.clear()));
