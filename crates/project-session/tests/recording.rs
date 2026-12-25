@@ -1710,6 +1710,66 @@ fn a_recording_over_regions_that_are_joined_meanwhile_is_kept() {
     }
 }
 
+/// The regions are joined while the punch waits, while it records, or behind it.
+#[test]
+fn a_punch_into_regions_that_are_joined_meanwhile_is_kept() {
+    let range = (BAR + BEAT, BAR + 2 * BEAT);
+    for overlapping in OverlappingAudio::ALL {
+        for joined_in in 0..3 {
+            let why = format!("{overlapping:?}, beat {joined_in}");
+            let (mut singer, first) = sung(overlapping);
+            let pair = singer.rig.edit(|e| {
+                let second = e.split_clips(&[first.id], BAR)?[0];
+                e.set_clip_gain(&[second], -6.)?;
+                Ok([first.id, second])
+            });
+            let pair = pair.unwrap();
+            singer.rig.set_punch(Some(range), true).unwrap();
+            singer.rig.seek(BAR);
+            singer.rig.record().unwrap();
+            let mut done = None;
+            for beat in 0..4 {
+                singer.sing(BEAT_TIME / 2, 0.3);
+                if beat == joined_in {
+                    let job = match singer.rig.join_regions(&pair, None) {
+                        Ok(moss_project_session::Joined::Later(id)) => id,
+                        other => panic!("{why}: {other:?}"),
+                    };
+                    // The clocks stand still, or the microphone would miss something.
+                    support::wait_for_message([&mut singer.rig], "the join", |[s]| {
+                        done = s.take_finished_job(job);
+                        done.is_some()
+                    });
+                }
+                singer.sing(BEAT_TIME / 2, 0.3);
+            }
+            singer.rig.stop();
+            singer.wait();
+            assert!(matches!(done, Some(Ok(_))), "{why}: {done:?}");
+
+            // One join and one punch, each with its own undo.
+            let project = singer.rig.project();
+            let spans = project.audio_spans(singer.track);
+            let level = |at: Ticks| {
+                let span = spans.iter().find(|s| s.start <= at && at < s.end);
+                let span = span.unwrap_or_else(|| panic!("{why}: nothing at {at}"));
+                let from = span.first_frame as usize + frames(at - span.start);
+                let sound = &singer.file(span.file)[from..][..4_800];
+                sound.iter().sum::<f32>() / 4_800.
+            };
+            for at in [BEAT, BAR + BEAT / 2, range.1 + BEAT / 2] {
+                assert!((0.05..0.21).contains(&level(at)), "{why}: {}", level(at));
+            }
+            let sung = level(range.0 + BEAT / 2);
+            assert!((0.29..0.31).contains(&sung), "{why}: {sung}");
+            singer.rig.undo(UndoScope::Edits).unwrap();
+            singer.rig.undo(UndoScope::Edits).unwrap();
+            let back: Vec<_> = singer.clips().iter().map(|c| c.id).collect();
+            assert_eq!(back, pair, "{why}");
+        }
+    }
+}
+
 /// The plan waits for the end of a recording, and so does the joined region.
 #[test]
 fn regions_can_be_joined_while_another_track_records() {
