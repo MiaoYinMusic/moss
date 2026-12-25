@@ -16,8 +16,11 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Transport | / | Enter a position. Return confirms and Esc cancels. Focus returns to the previous editing area |
 | Transport | C / K / ⇧K | Toggle cycle / metronome / count-in. In Settings, Count-in offers Off, 1 Bar (default) or 2 Bars. It sounds only before recording |
 | Cycle | U / ⌘U | Set the locators from the selection and turn on cycle. U rounds both ends to bar lines. ⌘U keeps exact positions. Selected sections, markers or chords set the range too. With no selection the range stays put |
-| Ruler | Click or drag in the lower half, or ⇧-click empty track space | Move the playhead |
-| Ruler | Drag a range in the upper half | Turn on cycle. Drag an end to resize or the middle to move. Click to toggle. ⇧-click to adjust the nearer end. Turning cycle off keeps the range. With cycle on, playback starts at the left locator |
+| Transport | ⌃⌥⌘P or ⌥⌘-click in the ruler | Toggle [Autopunch Mode](#autopunch). The button follows Cycle. Switching off keeps the range |
+| Transport | ⌃⌥⌘I | Set Punch In Locator by Playhead. Set the left end and turn on Autopunch |
+| Transport | ⌃⌥⌘O | Set Punch Out Locator by Playhead. Set the right end and turn on Autopunch |
+| Ruler | Click or drag on the bar numbers, or ⇧-click empty track space | Move the playhead |
+| Ruler | Drag a range at the top | Turn on cycle. Drag an end to resize or the middle to move. Click to toggle. ⇧-click to adjust the nearer end. Turning cycle off keeps the range. With cycle on, playback starts at the left locator |
 | LCD | Drag a number vertically / double-click it | Increase or decrease / type a value. Show bars, beats, divisions and ticks, elapsed time or both. The tempo display shows and edits the tempo at the playhead. Click Key to edit the current key signature. Narrow windows hide Key |
 
 ## Global tracks
@@ -141,7 +144,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Area | Key or gesture | Result |
 | --- | --- | --- |
 | Recording | Input at the top of the channel strip | Choose one input channel or a pair for this audio track in the inspector or mixer |
-| Input monitoring | ⌃I | Toggle I on selected audio tracks, just like clicking I in a header or strip. Hear only the input through track effects, fader, pan, sends and output. The file records dry audio. Settings → Audio → Software Monitoring starts on, so record-enabled tracks also monitor. Record → Auto Input Monitoring starts on too. When monitoring through R alone, you hear regions during normal playback and input while stopped or recording. Both settings stay local. Monitoring uses only local effects. If you monitor directly through your interface, turn off Software Monitoring to avoid hearing two copies |
+| Input monitoring | ⌃I | Toggle I on selected audio tracks, just like clicking I in a header or strip. Hear only the input through track effects, fader, pan, sends and output. The file records dry audio. Settings → Audio → Software Monitoring starts on, so record-enabled tracks also monitor. Record → Auto Input Monitoring starts on too. When monitoring through R alone, you hear regions during normal playback and input while stopped or recording. [Autopunch](#autopunch) switches at the locators. Both settings stay local. Monitoring uses only local effects. If you monitor directly through your interface, turn off Software Monitoring to avoid hearing two copies |
 | Recording | ⌃R | Toggle record enable for one or more selected tracks. ⌥-click R to turn off R on the others. All armed audio tracks and the instrument tracks the keyboard plays record together. Each gets its own region and one undo covers all tracks. When recording tracks share a MIDI source, Moss first makes an independent copy of each alias that will receive overdubs. Only the last track armed for a given audio input records it. Changes to R or selection during recording apply next time |
 | Recording | R / Space / ⌘. | Start recording. Press R again to end recording and keep playing. Space stops and keeps the recording. ⌘. discards it and returns to the previous position. ⌘。 also discards it |
 | Recording | Record audio with cycle on | Each pass becomes a take in the same folder. The folder opens when you stop, with the newest take on top and playing. During recording you can still see the previous pass behind the current one. From the second pass on, Moss skips the final pass only if it is incomplete and shorter than one bar |
@@ -158,10 +161,20 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Take folder | Arrow right of title or right-click a take | Choose a take or comp, create a comp, rename, delete, flatten or unpack |
 | Take folder | ⌃⌘F / ⌃⌘U / ⌃⇧⌘U | Pack selected audio regions into a take folder / unpack with unused takes muted / unpack to new tracks |
 
+### Autopunch
+
+To replace bars 3 and 4, turn on Autopunch with ⌃⌥⌘P. Drag from bar 3 to bar 5 in the red strip between Cycle and the bar numbers. The ruler stays the same height. Drag the middle to move the range or either end to resize it. It snaps like Cycle. The range and switch come back when you reopen the song on this Mac. They stay yours in a shared song.
+
+With Cycle off, put the playhead a bar earlier and press R. After the usual count-in, you hear the track’s old audio, your input for bars 3 and 4, then the old audio again. This assumes the default monitoring settings. With **I** on or Auto Input Monitoring off, you hear the input throughout. Record stays lit past bar 5. Press Space or Stop to finish, or R to finish and keep playing.
+
+- Moss keeps only the part you record inside the range. Start inside to record from there. If playback can’t reach the range, Moss refuses R. Stop before reaching it and nothing is added. Finish recording before changing Autopunch.
+- With Cycle on, each pass records only the part of the range it reaches. Each complete audio pass becomes a take, even if the range is shorter than a bar. MIDI follows your choice of Merge or Take Folder.
+- A held key starts at the left end. A note struck up to a sixteenth early moves there too. Notes stop at the right end. Input Quantize keeps attacks inside the range.
+
 ### What becomes a take
 
 - **Take Folder.** Every audio region on the track that the recording overlaps gets it as a take, however short the overlap. This includes a recording that begins just before the region ends. The folder grows to hold a longer recording. Without an overlap, the recording becomes a new region, even if it touches another one.
-- One exception covers stopping late. If you stop less than a bar into the next region and that region goes on, it stays exactly as it is, plays its own beginning and gets no take. If no other region holds the recording, it becomes a new region.
+- One exception covers stopping late. If you stop less than a bar into the next region and that region goes on, it stays exactly as it is, plays its own beginning and gets no take. If no other region holds the recording, it becomes a new region. Reaching the end of a punch range is not stopping late.
 - All takes in a folder play with the gain, Transpose and fades of the region. When the folder grows, the fades move to its new ends.
 - Muted regions are ignored. Where regions lie on top of each other, the upper one gets the take. If they begin together and the recording begins before them, all of them get it and grow, so that the upper one stays on top. Looped, reversed and stretched regions cannot hold takes. If one is already playing where the recording begins and nothing else can hold the take, the recording becomes a region on top of it. Moss mutes one that begins later, unless you stop less than a bar into it.
 - **New Region.** The recording becomes a region of its own on top. Older regions stay unchanged. With cycle on, the passes of this recording share a new take folder. Of overlapping regions you always hear the one that begins last, so Moss cuts the new region wherever an older one begins under it. That way you hear all of the recording. Over three regions that begin during the recording, it arrives in four parts. All parts are selected, and one undo removes them. With cycle on, each part chooses its take separately.
@@ -172,8 +185,8 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 Choose **Take Folder** under Overlapping MIDI Recordings to keep each performance apart, notes, pedals and controllers included.
 
 - **With cycle on**, each pass in which you play something becomes a take. A pass spent listening or just letting go of a pedal or pitch wheel adds nothing. **With cycle off**, one recording is one take. An existing region becomes Take 1, even an empty one. A pass in which you only move a pedal or a wheel is kept as a take too, but does not play if another pass has notes.
-- **An early first beat.** Without Input Quantize, a note that you strike up to a 32nd before the cycle jumps back moves to the first beat of the next pass, if you hold it longer after the jump than before it and play in that pass. Otherwise it stays at the end of its own pass and stops at the jump. At the edge between two regions, the same comparison counts, see below.
-- While you record, you hear only what you play now on that track. The region and the passes before it are silent until you stop.
+- **An early first beat.** With Autopunch and Input Quantize both off, a note that you strike up to a 32nd before the cycle jumps back moves to the first beat of the next pass, if you hold it longer after the jump than before it and play in that pass. Otherwise it stays at the end of its own pass and stops at the jump. At the edge between two regions, the same comparison counts, see below.
+- While you record, you hear only what you play now on that track. The region and the passes before it are silent until you stop. With Autopunch this applies only inside the range.
 - The newest take plays. If you stop less than a bar into a later pass, Moss keeps that take but plays the one before it. A region that you only reached in that short pass goes on playing what it had.
 - A take holds all of the region. Outside the part you record, the first pass keeps what the region played, and each later pass keeps the pass before it. So you still hear a lead-in from before the cycle and, if you stop early, the end of the previous pass. Plug-in knob movements go into the take that plays.
 - When you record across regions, a key or pedal held into the next region gives it a take, too. Letting go of a key up to a sixteenth late does not. The end of such a note only sounds if you play something there, too, and never on its own if you choose another take in the first region. In the Piano Roll it has velocity 0. A hit just before the bar line belongs to both regions, so it is still heard if you repeat only the second one. If you play nothing else in the first one, a note up to a 32nd early counts as the downbeat of the second, provided more of it lies behind the bar line than before it. A region where you play nothing stays as it is. Fixed-length loops keep repeating under the new recording.
@@ -284,7 +297,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | ⌃⇧-drag adjacent region edges | Create a crossfade in one drag. You can resize an existing one |
 | Apply Last Fade | Apply the previous fade to selected regions. You can select several audio regions and enter milliseconds together in Fade In and Fade Out in the inspector |
 | ⌃⌥X / ⌃⇧R / ⌃[ / ⌃] | Crossfade / reverse / trim the region start or end to a transient |
-| F, ⌃⌥⌘P | Drag flex markers directly in the Tracks area, automatic punch recording |
+| F | Drag flex markers directly in the Tracks area |
 | Other automation features | Curved lines, Trim and Relative modes, moving track automation with regions, separate automation snap settings, automation event list |
 | Other Flex features | Monophonic, Rhythmic, Speed and Tempophone algorithms, stretching a marquee selection together, ⌥-dragging a marker without moving audio, restoring a marker’s original position, snapping to another track’s transients, manually adding or removing transients |
 | D, O, Y, N, W, L, number keys | Reserved for the List Editors, Project Files, Smart Controls, Score Editor, Audio File Editor, Live Loops and numeric commands |

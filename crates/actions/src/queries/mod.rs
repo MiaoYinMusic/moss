@@ -166,7 +166,7 @@ impl ActionRunner {
             .collect();
         let compact = compact_tracks(&mut tracks);
         let signatures = page(skip, signatures(bars));
-        let cycle = pointing.cycle.map(|(from, to)| [place(from), place(to)]);
+        let range = |(from, to)| [place(from), place(to)];
         let mut selected = Vec::new();
         let mut selected_notes: Vec<usize> = Vec::new();
         let mut region_id = None;
@@ -252,7 +252,9 @@ impl ActionRunner {
                 "playing":session.transport().playing,
                 "cycle_is_on":pointing.cycle_is_on,
                 "playhead": place(pointing.playhead),
-                "cycle": cycle,
+                "cycle": pointing.cycle.map(range),
+                "punch_range": pointing.punch_range.map(range),
+                "punch_is_on": pointing.punch_is_on,
             },
         });
         if let Some(fields) = answer["pointing"].as_object_mut() {

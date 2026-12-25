@@ -19,14 +19,14 @@ This comparison is for Logic Pro users and people designing the Moss interface. 
 │ Microphone │ Play together │ Share │ People  History  Messages                               │
 ├───────────────┬─────────────────────────────────────────────────────────────────┬────────────┤
 │ Inspector     │ Edit Functions View Catch Pointer Pencil Scissors Drag Snap Zoom│ People,    │
-│ Region        │ Track headers │ Ruler (cycle above, position below)             │ History or │
+│ Region        │ Track headers │ Ruler (cycle, optional punch strip, bars)       │ History or │
 │ Track         │ M S R         │ Regions                                         │ Messages   │
 │ Channel strip ├───────────────┴─────────────────────────────────────────────────┤            │
 │               │ Piano Roll, Audio Editor or mixer                               │            │
 └───────────────┴─────────────────────────────────────────────────────────────────┴────────────┘
 ```
 
-- **The control bar** groups controls by purpose on rounded backgrounds of equal height. Groups cover panel switches, transport, LCD, count-in and metronome, collaboration and right-hand panels. The 1234 button controls the count-in. Like the metronome, it turns purple when active. The transport includes Rewind, Forward, Stop, Play, Record and Cycle.
+- **The control bar** groups controls by purpose on rounded backgrounds of equal height. Groups cover panel switches, transport, LCD, count-in and metronome, collaboration and right-hand panels. The 1234 button controls the count-in. Like the metronome, it turns purple when active. The transport includes Rewind, Forward, Stop, Play, Record, Cycle and Autopunch.
 - Hover over an icon button to see its name and key command. As the window narrows, Key goes first, then CPU, master volume, Rewind and Forward, then the Share label and LCD division. A small ring to the left of master volume shows progress for loading, rendering and file transfers. Hover to see individual jobs. Bounces retain a text display because you start them yourself and can cancel them.
 - Moss green marks playback, keyboard focus, the chosen tool, and switches, checkboxes and list rows that are on or selected. Open panel buttons and selected tracks are gray. Cycle, Solo, input monitoring and a [Keyboard Transpose](instruments-and-routing.md#play-in-another-key) other than 0 are yellow, Mute is blue, and the count-in and metronome are purple. Red marks recording and errors.
 - **Menus** include Moss, File, Edit, Track, Navigate, Record, Mix, Functions, View and Window. The Tracks area also has Edit, Functions and View. With notes selected, transposing from the menu changes only those notes. Unavailable commands such as Cut appear gray.
@@ -93,11 +93,16 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 
 ### Recording and takes
 
+As in Logic, ⌃⌥⌘P or ⌥⌘-click in the ruler toggles [Autopunch](../guide/key-commands.md#autopunch). The red strip sits between Cycle and the bar numbers. With the default Auto Input Monitoring settings you hear the old audio before and after the range. Each cycle pass records only the part inside it.
+
 | Moss | Logic | Why |
 | --- | --- | --- |
+| Draw the punch range in its own strip | You can also drag the cycle range into the punch strip | Moss keeps the two ranges separate |
+| Moss refuses R if playback can’t reach the punch range, even on the next pass | The guide starts playback before punch-in and leaves this case open | You can move the playhead or change the range before playing |
+| A key struck up to a sixteenth early moves to the left locator. A held key starts there too | The audio guide leaves MIDI open | A slightly early attack still makes it into the take |
 | Each Mac keeps its own track input choices | The project stores them | Each person has a different audio interface |
 | Right-click the Record button to choose Take Folder or New Region for overlapping audio. The button shows the mode. One choice covers cycle on and off and stays on each Mac | Overlapping Track Recordings in the project settings, with separate menus for cycle on and off | You see what the next recording will do. Each person can choose |
-| In Take Folder mode, every audio region the recording overlaps gets the take. If recording starts earlier, the region grows to the left. If it ends less than a bar into the next region, that region stays as it is. [Looped, reversed and stretched regions](../guide/key-commands.md#what-becomes-a-take) stay out | The guide does not specify | Takes of a phrase stay together. Stopping late changes nothing in the next region |
+| In Take Folder mode, every audio region the recording overlaps gets the take. If recording starts earlier, the region grows to the left. Stopping less than a bar into the next region leaves it alone unless the recording reached punch-out. [Looped, reversed and stretched regions](../guide/key-commands.md#what-becomes-a-take) stay out | The guide does not specify | Takes of a phrase stay together. Stopping late changes nothing in the next region |
 | Comp joins use a fixed 10 ms transition | Uses the project crossfade setting | The transition stays the same after flattening |
 | Select a take or flatten to regular regions before using Flex on a comp | Flex works on comps | Markers belong to recordings |
 | Only the person who recorded a take can delete it | No other member | Someone else may still need it |

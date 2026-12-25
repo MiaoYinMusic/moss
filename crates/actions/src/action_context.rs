@@ -32,6 +32,8 @@ pub struct Pointing {
     pub cycle_is_on: bool,
     pub playhead: Ticks,
     pub cycle: Option<(Ticks, Ticks)>,
+    pub punch_range: Option<(Ticks, Ticks)>,
+    pub punch_is_on: bool,
 }
 
 pub(crate) struct ActionContext<'a> {

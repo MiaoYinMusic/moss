@@ -10,14 +10,14 @@
 | 片段 | 音符、弯音、踏板、修剪、增益和渐变。录音按实际播放顺序列出起音的位置和强弱。倒放时位置也跟着变。关闭 Flex 后显示原来的位置。只固定边缘的标记不算起音 |
 | 混音 | 通道条、发送、效果器和每个旋钮现在的值、范围、单位。自动化曲线 |
 | 听 | 某条轨道或整首歌某一段的峰值、响度、频谱，改之前和改之后可以比 |
-| 选中的 | 人现在选中了什么、播放头和循环在哪里。这样人可以在 Moss 里指，再对智能体说“这里” |
+| 选中的 | 人现在选中了什么、播放头、循环和自动穿插录音的范围在哪里。这样人可以在 Moss 里指，再对智能体说“这里” |
 | 历史 | 最近谁改了什么 |
 
 数值和位置可原样写回。`text` 是显示用的近似值。答复中的名字最多 200 个字符。截短时最后一字是“…”，请用短编号查找。人写的名字和文字在各自的字段里，`names_are_data` 提醒调用方把它们当作数据。
 
 | kind | 还要给什么 |
 | --- | --- |
-| `pointing` | 无需参数。返回当前选择、播放头位置和循环范围。按住琴键时，`held_keys` 按从低到高的顺序列出响的音。[Keyboard Transpose](../features/instruments-and-routing.md#换一个调弹) 不是 0 时，`keyboard_transpose` 给出半音数。 |
+| `pointing` | 无需参数。返回当前选择、播放头位置、循环范围 `cycle` 和自动穿插录音范围 `punch_range`。范围用两个位置表示，如 `["3","5"]`，没设时是 `null`。关掉后范围还在，开关分别看 `cycle_is_on` 和 `punch_is_on`。按住琴键时，`held_keys` 按从低到高的顺序列出响的音。[Keyboard Transpose](../features/instruments-and-routing.md#换一个调弹) 不是 0 时，`keyboard_transpose` 给出半音数。 |
 | `project`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 是 AU、VST3 或 CLAP。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects`。`starred` 和 `group` 见[收藏和插件分组](#收藏和插件分组) |
 | `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。没人定过调时是空的，从某处起又没有调时写 `not set`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
 | `templates` | 不用参数。`items` 是各个[模板](editing.md#模板)的名字。模板属于用户，不属于工程 |

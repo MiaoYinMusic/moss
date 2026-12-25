@@ -81,6 +81,7 @@ pub enum Audition {
     Stop,
     Seek(Ticks),
     Cycle(Option<(Ticks, Ticks)>),
+    Punch((Ticks, Ticks), bool),
 }
 
 impl Session {
@@ -111,6 +112,7 @@ impl Session {
             Audition::Cycle(range) => self
                 .core
                 .set_cycle(range.or(self.transport().cycle), range.is_some()),
+            Audition::Punch(range, on) => self.set_punch(Some(range), on)?,
         }
         Ok(())
     }

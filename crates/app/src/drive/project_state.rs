@@ -345,6 +345,9 @@ fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
         transport.metronome,
         session.master_volume(),
     )?;
+    if let Some(range) = transport.punch {
+        writeln!(out, "punch {range:?} on {}", transport.punch_is_on)?;
+    }
     let name = |id| project.track(id).map(|track: &Track| track.name.as_str());
     for track in project.strips_in_order() {
         let local = session.track_state(track.id);

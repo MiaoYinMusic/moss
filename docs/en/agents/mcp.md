@@ -14,7 +14,7 @@ While a client is connected, **AI** replaces Share on the right of the control b
 
 ### Inspect the project
 
-`look` takes no arguments. Send `{}`. The `pointing` field identifies the selected tracks and regions, the short IDs and combined range of selected sections, markers and chords, and the region IDs and numbers of selected notes in the Piano Roll. It also gives the automation target, selected point numbers and positions, playhead position, cycle range and whether cycle is on. When you hold keys, `pointing.held_keys` lists the notes that sound, from lowest to highest.
+`look` takes no arguments. Send `{}`. The `pointing` field identifies the selected tracks and regions, the short IDs and combined range of selected sections, markers and chords, and the region IDs and numbers of selected notes in the Piano Roll. It also gives the automation target, selected point numbers and positions, playhead position, the cycle and punch ranges and whether each is on. When you hold keys, `pointing.held_keys` lists the notes that sound, from lowest to highest.
 
 ### Read details
 
@@ -60,7 +60,9 @@ Moss tools return only text and numbers. The agent can’t hear the audio. Call 
 
 ### Local transport
 
-Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires `at`), `cycle` (requires `from` and `to`) or `cycle_off`. This controls only this Mac. Moss refuses during recording or shared playback.
+Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires `at`), `cycle` (requires `from` and `to`) or `cycle_off`. This controls only this Mac. Moss refuses during recording or while following shared playback.
+
+`{"action":"set_punch_range","from":"3","to":"5","on":true}` sets [Autopunch](../guide/key-commands.md#autopunch) from bar 3 up to bar 5 for the next recording. Set `to` at least one tick after `from`. `on` defaults to `true`. With a range already set, give just `on` to switch it off or back on. Like `cycle`, this works locally unless you’re recording or following shared playback. It starts no playback and adds no undo step.
 
 `{"action":"overlapping_audio"}` tells what the person’s next recording does where audio regions already are. Add `mode` to change it. With `take_folder` the recording becomes [a take of every region it overlaps](../guide/key-commands.md#what-becomes-a-take). With `new_region` it becomes a region of its own. The setting stays on this Mac, outside the project, and can’t be undone. It also works during recording but leaves the current recording alone.
 
@@ -68,7 +70,7 @@ Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires 
 
 The action `keyboard_transpose` sets [Keyboard Transpose](../features/instruments-and-routing.md#play-in-another-key). Give `semitones` from −24 to 24, as in `{"action":"keyboard_transpose","semitones":2}`. It applies to keys that the person presses from then on, even during recording. It is no edit of the project and has no undo step. To shift existing notes, use `do`.
 
-Every reply gives `playing`, `cycle_is_on`, `overlapping_audio`, `overlapping_midi` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
+Every reply gives `playing`, `cycle_is_on`, `punch_range`, `punch_is_on`, `overlapping_audio`, `overlapping_midi` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
 
 ### Voice chat
 
@@ -126,7 +128,7 @@ Jobs continue after an ordinary connection loss. An authorized agent with the sa
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
 - Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone, send invitations or export audio to arbitrary directories.
 - Agents work only in the open project. They cannot open another, or begin one from a template. `save_template` writes only into the folder for templates, under a name and not a path.
-- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `set_track_inputs` and `overlapping_audio` and `overlapping_midi` in `transport` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
+- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `set_track_inputs` and the `transport` actions `set_punch_range`, `overlapping_audio` and `overlapping_midi` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 

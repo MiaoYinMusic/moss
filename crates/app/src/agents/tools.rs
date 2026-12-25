@@ -3,7 +3,7 @@
 
 use super::Client;
 use crate::project_window::people_panel::QUIETEST_DB;
-use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo};
+use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo, position};
 use moss_project_model::{OverlappingAudio, OverlappingMidi};
 use moss_project_session::{
     Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, PluginFavorites, Session, catalog_key,
@@ -116,19 +116,37 @@ impl Client {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Transport {
-    Play { at: Option<String> },
+    Play {
+        at: Option<String>,
+    },
     Stop {},
-    Seek { at: String },
-    Cycle { from: String, to: String },
+    Seek {
+        at: String,
+    },
+    Cycle {
+        from: String,
+        to: String,
+    },
     CycleOff {},
-    OverlappingAudio { mode: Option<String> },
-    OverlappingMidi { mode: Option<String> },
-    KeyboardTranspose { semitones: i8 },
+    SetPunchRange {
+        from: Option<String>,
+        to: Option<String>,
+        on: Option<bool>,
+    },
+    OverlappingAudio {
+        mode: Option<String>,
+    },
+    OverlappingMidi {
+        mode: Option<String>,
+    },
+    KeyboardTranspose {
+        semitones: i8,
+    },
 }
 fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
     let command = serde_json::from_value(args.clone()).map_err(|e| {
-        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle, mode for overlapping_audio and overlapping_midi, and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
+        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle or set_punch_range, mode for overlapping_audio and overlapping_midi, and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
     })?;
     let command = match command {
         Transport::OverlappingAudio { mode } => {
@@ -158,6 +176,15 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
             Audition::Cycle(Some(range))
         }
         Transport::CycleOff {} => Audition::Cycle(None),
+        Transport::SetPunchRange { from, to, on } => {
+            let range = match (from, to) {
+                (Some(from), Some(to)) => Some((pos(from)?, pos(to)?)),
+                (None, None) => s.transport().punch,
+                _ => None,
+            }
+            .ok_or_else(|| Problem::new("Give both from and to for the punch range."))?;
+            Audition::Punch(range, on.unwrap_or(true))
+        }
         Transport::KeyboardTranspose { semitones } => {
             if !KEYBOARD_TRANSPOSE.contains(&semitones) {
                 return Err(Problem::new("Give semitones from -24 to 24."));
@@ -173,9 +200,15 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
 
 fn local_state(s: &Session) -> Value {
     let transport = s.transport();
+    let bars = s.project().bars();
+    let punch = transport
+        .punch
+        .map(|(from, to)| [position(from, bars), position(to, bars)]);
     json!({
         "playing": transport.playing,
         "cycle_is_on": transport.cycle_is_on,
+        "punch_range": punch,
+        "punch_is_on": transport.punch_is_on,
         "overlapping_audio": s.preferences().overlapping_audio.name(),
         "overlapping_midi": s.preferences().overlapping_midi.name(),
         "keyboard_transpose": s.preferences().keyboard_transpose,
@@ -533,6 +566,80 @@ mod tests {
         assert!(!rig.transport().playing && !rig.transport().recording);
         assert!(!rig.transport().cycle_is_on);
         assert_eq!(rig.editor().document(), &before);
+    }
+
+    #[test]
+    fn an_agent_sets_and_switches_autopunch_without_playing_or_editing() {
+        let mut rig = Rig::new("Keys");
+        let before = (rig.editor().document().clone(), rig.history().len());
+        let mut ask = |args: Value| {
+            super::super::mcp::check_arguments("transport", &args)?;
+            transport(&mut rig, &args)
+        };
+        let empty = ask(json!({"action":"overlapping_audio"})).unwrap();
+        assert_eq!(empty.get("punch_range"), Some(&Value::Null));
+        assert_eq!(empty["punch_is_on"], false);
+        let switch = |on: bool| json!({"action":"set_punch_range","on":on});
+        for on in [true, false] {
+            assert!(ask(switch(on)).unwrap_err().text.contains("from and to"));
+        }
+        let set = json!({"action":"set_punch_range","from":"3","to":"5"});
+        let range = json!(["3", "5"]);
+        let reply = ask(set).unwrap();
+        assert_eq!(reply["punch_range"], range);
+        assert_eq!(reply["punch_is_on"], true);
+        for on in [false, true] {
+            let reply = ask(switch(on)).unwrap();
+            assert_eq!(reply["punch_is_on"], on);
+            assert_eq!(reply["punch_range"], range);
+        }
+        let reply = ask(json!({"action":"cycle","from":"2","to":"6"})).unwrap();
+        assert_eq!(reply["punch_range"], range);
+        assert_eq!(reply["punch_is_on"], true);
+        assert!(!rig.transport().playing && !rig.transport().recording);
+        assert_eq!(rig.editor().document(), &before.0);
+        assert_eq!(rig.history().len(), before.1);
+    }
+
+    #[test]
+    fn autopunch_follows_the_same_local_transport_rules_as_cycle() {
+        let mut rig = Rig::new("Keys");
+        let set = json!({"action":"set_punch_range","from":"3","to":"5","on":false});
+        rig.follow(true);
+        let error = transport(&mut rig, &set).unwrap_err();
+        assert!(error.text.contains("shared playback"));
+        assert_eq!(rig.transport().punch, None);
+        rig.follow(false);
+        let reply = transport(&mut rig, &set).unwrap();
+        assert_eq!(reply["punch_range"], json!(["3", "5"]));
+        assert_eq!(reply["punch_is_on"], false);
+    }
+
+    #[test]
+    fn bad_ranges_and_changes_during_recording_leave_autopunch_alone() {
+        let mut rig = Rig::new("Keys");
+        let (track, _) = rig.add_instrument("Keys");
+        rig.select_track(Some(track));
+        rig.tick();
+        let set = json!({"action":"set_punch_range","from":"1","to":"2","on":true});
+        transport(&mut rig, &set).unwrap();
+        let range = rig.transport().active_punch();
+        for bad in [
+            json!({"action":"set_punch_range","from":"3"}),
+            json!({"action":"set_punch_range","to":"3"}),
+            json!({"action":"set_punch_range","from":"3","to":"2"}),
+            json!({"action":"set_punch_range","from":"1","to":"1.1.1.1.5"}),
+        ] {
+            assert!(transport(&mut rig, &bad).is_err());
+            assert_eq!(rig.transport().active_punch(), range);
+        }
+        rig.record().unwrap();
+        let off = json!({"action":"set_punch_range","on":false});
+        let error = transport(&mut rig, &off).unwrap_err();
+        assert!(error.text.contains("recording"));
+        assert!(rig.transport().recording);
+        assert_eq!(rig.transport().active_punch(), range);
+        rig.cancel_recording();
     }
 
     #[test]
