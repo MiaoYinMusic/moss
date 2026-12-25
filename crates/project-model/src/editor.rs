@@ -59,6 +59,8 @@ pub struct Editor {
     pub(crate) looked: Looked,
     /// Copies of plug-ins whose settings were not known yet, with their originals.
     pub(crate) unset_copies: Vec<(crate::SlotId, crate::SlotId)>,
+    /// See [`Self::set_frozen`].
+    frozen: BTreeSet<TrackId>,
 }
 
 struct Draft {
@@ -81,6 +83,8 @@ struct Draft {
     undone_actions: Vec<(ChangeId, Vec<usize>)>,
     /// How many bytes more are stored and sent, see [`Alternatives::packing`].
     packing: usize,
+    /// The frozen tracks that it has written to, with their key before that.
+    frozen: BTreeMap<TrackId, Option<[u8; 32]>>,
 }
 
 type Written = Vec<(Write, Option<Entry>)>;
@@ -450,6 +454,7 @@ impl Editor {
             ahead: BTreeSet::new(),
             looked: Looked::default(),
             unset_copies: Vec::new(),
+            frozen: BTreeSet::new(),
         }
     }
 
@@ -625,6 +630,7 @@ impl Editor {
         let me = self.project.person(self.me).cloned();
         other.next_number = self.next_number;
         other.combined_undo_limit = self.combined_undo_limit;
+        other.frozen = std::mem::take(&mut self.frozen);
         let agent = self.agent.take();
         other.folder = self.folder.take();
         other.outgoing = std::mem::take(&mut self.outgoing);
@@ -1172,11 +1178,16 @@ impl Editor {
                 actions: Vec::new(),
                 undone_actions: Vec::new(),
                 packing: self.alternatives.packing(),
+                frozen: BTreeMap::new(),
             });
         }
         let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
         let marked = self.draft.as_ref().map_or(0, |d| d.change.rest.len());
-        let result = edit(self);
+        let mut result = edit(self);
+        if is_whole && result.is_ok() {
+            self.settle();
+            result = self.check_frozen().and(result);
+        }
         if result.is_err() {
             if let Some(draft) = &mut self.draft {
                 draft.change.rest.truncate(marked);
@@ -1350,6 +1361,7 @@ impl Editor {
 
     /// Lets the project show what has been written so far.
     pub(crate) fn settle(&mut self) {
+        self.note_frozen();
         let Some(draft) = &mut self.draft else { return };
         if !draft.stale.is_empty() {
             let stale = std::mem::take(&mut draft.stale);
@@ -1359,6 +1371,7 @@ impl Editor {
 
     /// Takes back what was written after the first `start` writes.
     fn withdraw(&mut self, start: usize) {
+        self.note_frozen();
         let Some(draft) = &mut self.draft else { return };
         if draft.before.len() == start {
             return;

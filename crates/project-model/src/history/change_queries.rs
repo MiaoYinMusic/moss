@@ -57,7 +57,7 @@ impl Editor {
     }
 
     /// Objects by the track or the region that they are in, or else by themselves.
-    pub(super) fn things(
+    pub(crate) fn things(
         &self,
         written: impl IntoIterator<Item = (ObjectId, Field)>,
     ) -> BTreeSet<HistoryObject> {

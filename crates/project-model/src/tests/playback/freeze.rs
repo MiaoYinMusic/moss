@@ -824,14 +824,16 @@ fn what_nobody_decided_passes_the_gate() {
     assert_eq!(Changes::between(before, s.key(s.keys)), Own);
 
     // A take that has been played already. After it, the gate is there again.
-    let notes = [note(0, BEAT, 70)];
-    let land = |e: &mut Editor| e.record_midi(s.keys, None, 8 * BAR, 9 * BAR, &notes, &[]);
-    s.e.land(land).unwrap();
-    let error = s.e.group("Record", land).unwrap_err();
+    let record = |e: &mut Editor, bar| {
+        let notes = [note(0, BEAT, 70)];
+        e.record_midi(s.keys, None, bar * BAR, (bar + 1) * BAR, &notes, &[])
+    };
+    s.e.land(|e| record(e, 8)).unwrap();
+    let error = s.e.group("Record", |e| record(e, 9)).unwrap_err();
     s.refused(&[s.keys], error);
     let failed = s.e.land(|_| Err::<(), _>(EditError::NeedsRecording));
     assert!(matches!(failed, Err(EditError::NeedsRecording)));
-    assert!(s.e.group("Record", land).is_err());
+    assert!(s.e.group("Record", |e| record(e, 9)).is_err());
 
     // The history.
     assert_eq!(s.e.undo(UndoScope::Edits).unwrap(), "Record");
