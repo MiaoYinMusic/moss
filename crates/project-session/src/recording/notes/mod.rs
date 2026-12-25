@@ -11,6 +11,7 @@ use moss_project_model::{
 };
 
 use super::Punch;
+use super::capture::Spot;
 use super::keyboards::Played;
 use recovery_log::{KindText, MidiRecoveryLog};
 
@@ -41,6 +42,11 @@ struct Place {
 const BEFORE: Place = Place {
     pass: 0,
     tick: Ticks::MIN / 4,
+};
+
+const NEVER: Place = Place {
+    pass: usize::MAX,
+    tick: Ticks::MAX,
 };
 
 /// What is down on the live track now, whether something records or not.
@@ -216,6 +222,9 @@ pub(super) struct NoteTake {
     now: Place,
     /// A capture can leave out bars at the end in which nobody played.
     ended_at: Option<(Place, bool)>,
+    /// The grid keeps the notes of a capture out of what a punch has recorded before and
+    /// after them.
+    room: (Place, Place),
     strokes: Vec<Stroke>,
     /// Where the keys that are down are in `strokes`.
     down: BTreeMap<u8, usize>,
@@ -272,6 +281,7 @@ impl NoteTake {
             is_cycling: false,
             jumps: Vec::new(),
             ended_at: None,
+            room: (BEFORE, NEVER),
             now: match punch {
                 Some(_) => BEFORE,
                 None => Place {
@@ -589,6 +599,17 @@ impl NoteTake {
         self.ended_at = Some((place, cycling));
     }
 
+    /// See `room`. Both count the passes as the engine does.
+    pub fn stay_between(&mut self, edges: [Option<Spot>; 2]) {
+        let place = |(pass, tick): Spot| {
+            let pass = pass.checked_sub(self.first_pass)? as usize;
+            let tick = tick.round() as Ticks;
+            Some(Place { pass, tick })
+        };
+        let [first, last] = edges.map(|edge| edge.and_then(place));
+        self.room = (first.unwrap_or(BEFORE), last.unwrap_or(NEVER));
+    }
+
     /// The region that takes the notes, if there is one.
     pub fn region(&self, editor: &Editor) -> Option<ClipId> {
         region_at(editor, self.track, self.range().0)
@@ -792,16 +813,10 @@ impl NoteTake {
         let into_bar = (start.tick - bar.start + grid / 2).div_euclid(grid) * grid;
         let tick = (bar.start + into_bar).min(bar.end);
         let length = end - start.tick;
-        if self.punch.is_some() {
-            if tick < self.left(start.pass) || tick + SHORTEST > right {
-                return (start, end);
-            }
-            return (Place { tick, ..start }, (tick + length).min(right));
-        }
         let jump = self.jumps.get(start.pass).copied();
         let cycle = self.cycle.filter(|_| self.is_cycling);
         let jump = jump.or(cycle.map(|(start, end)| (end, start)));
-        match jump {
+        let (place, to) = match jump {
             // Played a little before the first beat of the next pass.
             Some((last, next)) if start.tick < last && tick >= last => {
                 let pass = start.pass + 1;
@@ -814,7 +829,24 @@ impl NoteTake {
             }
             Some((last, _)) if end <= last => (Place { tick, ..start }, (tick + length).min(last)),
             _ => (Place { tick, ..start }, tick + length),
+        };
+        // It takes nothing out of a punch and nothing into one.
+        let (first, last) = match self.punch {
+            Some(_) => {
+                let place = |tick| Place { tick, ..start };
+                (place(self.left(start.pass)), place(right))
+            }
+            None => self.room,
+        };
+        let shortest = Place {
+            tick: place.tick + SHORTEST,
+            ..place
+        };
+        if place < first || shortest > last {
+            return (start, end);
         }
+        let is_last = place.pass == last.pass;
+        (place, if is_last { to.min(last.tick) } else { to })
     }
 
     /// Until `now`. At the end of a recording, pedals go up and wheels go back.
@@ -871,7 +903,10 @@ impl NoteTake {
             }
         }
         if has_begun && is_over {
-            controls.let_go(now);
+            // The pedal can go down again right there, in what a punch has recorded.
+            let is_edge = Ticks::from(now == self.room.1);
+            let tick = now.tick - is_edge;
+            controls.let_go(Place { tick, ..now });
         }
         controls.list
     }
@@ -949,7 +984,12 @@ impl NoteTake {
                 let track = self.usable_track(editor)?;
                 let regions = self.regions(editor, track).into_iter();
                 regions
-                    .map(|region| region.write(editor, &self.shared, track))
+                    .map(|region| {
+                        let new = region.into.is_none().then_some((region.start, region.end));
+                        let id = region.write(editor, &self.shared, track)?;
+                        self.trim_new(editor, id, new)?;
+                        Ok(id)
+                    })
                     .collect()
             });
         }
@@ -976,7 +1016,11 @@ impl NoteTake {
             // It began in the middle of the cycle, in another region than the one
             // at the cycle's start.
             let mut clips = lay(editor, self, track, (self.from, end), notes, controls)?;
-            let range = (start, self.from);
+            // A key can still be held where the recording began.
+            let ends = notes_before
+                .iter()
+                .map(|n| n.snapped.start + n.snapped.length);
+            let range = (start, ends.fold(self.from, Ticks::max));
             clips.extend(lay(
                 editor,
                 self,
@@ -987,6 +1031,29 @@ impl NoteTake {
             )?);
             Ok(clips)
         })
+    }
+
+    /// A new region with something in this range fills whole bars, but stays out of what a punch
+    /// has recorded.
+    fn trim_new(
+        &self,
+        editor: &mut Editor,
+        id: ClipId,
+        filled: Option<(Ticks, Ticks)>,
+    ) -> Result<(), EditError> {
+        let Some((from, to)) = filled else {
+            return Ok(());
+        };
+        let clip = editor.project().clip(id).cloned();
+        let Some(clip) = clip else { return Ok(()) };
+        let (left, right) = (self.room.0.tick, self.room.1.tick);
+        if clip.start < left && left <= from {
+            editor.trim_left(&[(id, left)])?;
+        }
+        if to <= right && right < clip.end() {
+            editor.trim_right(&[(id, right)])?;
+        }
+        Ok(())
     }
 
     /// Somebody can have deleted the track meanwhile, or taken over its instrument.
@@ -1124,7 +1191,16 @@ fn lay(
         (notes.into_iter()).partition(|n| seam.is_some_and(|at| n.snapped.start >= at));
     let here = inside(editor, into, end, &here);
     let Some(seam) = seam else {
-        return editor.record_midi(track, into, start, last, &here, &controls);
+        let clips = editor.record_midi(track, into, start, last, &here, &controls)?;
+        if let (None, &[new]) = (into, clips.as_slice()) {
+            let moves = controls.iter().map(|c| (c.tick, c.tick));
+            let parts = here.iter().map(|n| (n.start, n.start + n.length));
+            let filled = parts
+                .chain(moves)
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            take.trim_new(editor, new, filled)?;
+        }
+        return Ok(clips);
     };
     let (controls, later_controls): (Vec<_>, _) = controls.into_iter().partition(|c| c.tick < seam);
     let mut clips = Vec::new();

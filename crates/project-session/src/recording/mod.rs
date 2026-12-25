@@ -226,8 +226,7 @@ impl Recording {
         if !self.waits_for_punch(core, heard) {
             self.punch_in = None;
         }
-        self.capture
-            .look(core, &self.hands, &self.live_tracks, self.auditioned);
+        self.look_for_capture(core);
         if !self.running.notes.is_empty() {
             let playhead = core.engine.playhead();
             let cycle = core.transport.active_cycle();
@@ -311,7 +310,7 @@ impl Recording {
         );
         // What the mouse plays is no performance, but a keyboard can play meanwhile.
         let is_clicked = self.auditioned.is_some() && played.from.is_none();
-        if !core.transport.recording && core.transport.playing && (release || !is_clicked) {
+        if capture::Capture::runs(core) && (release || !is_clicked) {
             let tracks = (!release).then_some(self.live_tracks.as_slice());
             self.capture.play(core, played, tracks);
         }
@@ -579,9 +578,12 @@ impl Recording {
     /// Records from `from` on, with a count-in if nothing plays yet. Sets
     /// `core.transport` and tells the engine.
     pub fn start(&mut self, core: &mut Core, from: Ticks) {
+        let counts_in = !core.transport.playing || self.capture.after_count_in;
         self.capture = capture::Capture::default();
-        if !core.transport.playing {
-            self.capture.after_count_in = true;
+        self.capture.after_count_in = counts_in;
+        if core.transport.playing {
+            self.capture.reset(core, &self.hands);
+        } else {
             core.begin_at(from);
             core.engine.record(from, core.preferences.count_in_bars);
         }
@@ -590,6 +592,10 @@ impl Recording {
         core.changed.transport = true;
         core.update_metronome();
         self.update_previews(core);
+    }
+
+    fn look_for_capture(&mut self, core: &Core) {
+        (self.capture).look(core, &self.hands, &self.live_tracks, self.auditioned);
     }
 
     fn start_audio(
@@ -671,7 +677,10 @@ impl Recording {
 
     /// Nothing records any more.
     fn after_end(&mut self, core: &mut Core) {
-        if core.transport.recording {
+        if core.transport.recording && core.mix.punch.is_some() {
+            self.look_for_capture(core);
+            self.capture.punch_out();
+        } else if core.transport.recording {
             self.capture.reset(core, &self.hands);
         }
         self.punch_in = None;
@@ -1745,5 +1754,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
 mod capture_random_tests;
 #[cfg(test)]
 mod capture_tests;
+#[cfg(test)]
+mod punch_capture_tests;
 #[cfg(test)]
 mod tests;

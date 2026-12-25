@@ -1,10 +1,14 @@
 //! The last playback, kept only here. At capture it goes through the same takes as Record.
+//!
+//! It begins anew at R, and with Autopunch it goes on during the recording. A capture afterwards
+//! makes one take of each stretch that the punch has left out.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use moss_audio_engine::{Heard, NoteKind};
 use moss_project_model::{ClipId, EditError, Editor, Ticks, TrackId};
 
+use super::notes::EARLY;
 use super::{Beginning, HeldMidiInput, NoteTake, Played, Recording, notes};
 use crate::session::job_edit;
 use crate::state::Core;
@@ -16,6 +20,14 @@ pub(super) const LIMIT: usize = 100_000;
 
 type Cycle = Option<(Ticks, Ticks)>;
 
+/// A pass and a tick.
+pub(super) type Spot = (u32, f64);
+
+fn spot(heard: Heard) -> Spot {
+    (heard.pass, heard.tick)
+}
+
+#[derive(Clone)]
 enum Entry {
     Played {
         played: Played,
@@ -29,12 +41,24 @@ enum Entry {
 }
 
 impl Entry {
-    fn pass(&self) -> u32 {
+    fn spot(&self) -> Spot {
         match self {
-            Self::Played { played, .. } => played.heard.map_or(0, |heard| heard.pass),
-            Self::Looked { heard, .. } => heard.pass,
+            Self::Played { played, .. } => played.heard.map_or((0, 0.), spot),
+            Self::Looked { heard, .. } => spot(*heard),
         }
     }
+
+    fn is_attack(&self) -> bool {
+        matches!(self, Self::Played { played, .. } if matches!(played.kind, NoteKind::On { .. }))
+    }
+}
+
+/// What a punch has recorded in one pass.
+struct Taken {
+    /// Attacks a little before the range belong to it as well.
+    early: Spot,
+    from: Spot,
+    to: Spot,
 }
 
 #[derive(Default)]
@@ -52,6 +76,10 @@ pub(super) struct Capture {
     extra: u32,
     last_jump: u64,
     is_cut: bool,
+    /// The range of Autopunch since R, and where the recording ended.
+    punch: Option<((Ticks, Ticks), Spot)>,
+    /// The edges of what the punch has recorded before and after this stretch.
+    room: [Option<Spot>; 2],
     /// Whether a recording has begun this playback, so that it can still count in.
     pub(super) after_count_in: bool,
     #[cfg(test)]
@@ -73,6 +101,18 @@ impl Capture {
         self.extra = 0;
         self.last_jump = 0;
         self.is_cut = false;
+        self.punch = core.mix.punch.map(|range| (range, (u32::MAX, 0.)));
+    }
+
+    /// Whether what is played now gets into the log.
+    pub(super) fn runs(core: &Core) -> bool {
+        core.transport.playing && (!core.transport.recording || core.mix.punch.is_some())
+    }
+
+    pub(super) fn punch_out(&mut self) {
+        if let Some((_, end)) = &mut self.punch {
+            *end = spot(self.ends_at);
+        }
     }
 
     /// The next capture inherits controllers, but no key that was recorded already.
@@ -97,11 +137,11 @@ impl Capture {
         live_tracks: &[TrackId],
         auditioned: Option<TrackId>,
     ) {
-        if core.transport.recording {
+        if core.transport.recording && core.mix.punch.is_none() {
             return;
         }
         if self.starts != core.starts {
-            self.after_count_in = false;
+            self.after_count_in &= core.transport.recording;
             self.begin(core, hands);
             for (&track, held) in &mut self.before {
                 if auditioned == Some(track) || !live_tracks.contains(&track) {
@@ -196,7 +236,7 @@ impl Capture {
             }
         }
         if old || self.names.is_empty() {
-            self.fold(&played, &heard_by);
+            fold(&mut self.before, &played, &heard_by);
             if self.log.is_empty() && self.before.values().any(HeldMidiInput::has_keys) {
                 self.starts_at.tick = core.started_at as f64;
             }
@@ -222,18 +262,6 @@ impl Capture {
         });
     }
 
-    fn fold(&mut self, played: &Played, tracks: &[TrackId]) {
-        if tracks.is_empty() {
-            for held in self.before.values_mut() {
-                held.play(played);
-            }
-        } else {
-            for &track in tracks {
-                self.before.entry(track).or_default().play(played);
-            }
-        }
-    }
-
     fn push(&mut self, entry: Entry) {
         let limit = LIMIT;
         #[cfg(test)]
@@ -245,7 +273,7 @@ impl Capture {
         self.is_cut = true;
         match self.log.pop_front().unwrap() {
             Entry::Played { played, tracks } => {
-                self.fold(&played, &tracks);
+                fold(&mut self.before, &played, &tracks);
                 if let Some(heard) = played.heard.filter(|h| h.playing) {
                     self.starts_at = heard;
                 }
@@ -261,10 +289,117 @@ impl Capture {
         if !self.ends_at.playing {
             return Vec::new();
         }
-        self.names
-            .iter()
-            .filter_map(|(&track, name)| self.take(core, track, name))
-            .collect()
+        let stretches = self.stretches();
+        let all = match stretches.is_empty() {
+            true => std::slice::from_ref(self),
+            false => &stretches,
+        };
+        let takes = all.iter().flat_map(|part| {
+            let tracks = part.names.iter();
+            tracks.filter_map(|(&track, name)| part.take(core, track, name))
+        });
+        takes.collect()
+    }
+
+    /// What the punch has recorded, pass by pass.
+    fn taken(&self) -> Vec<Taken> {
+        let Some(((left, right), stopped)) = self.punch else {
+            return Vec::new();
+        };
+        let mut passes = vec![(self.starts_at.tick, self.ends_at.tick)];
+        let first = self.starts_at.pass;
+        let mut last = self.first_cycle;
+        for entry in &self.log {
+            let Entry::Looked { heard, cycle } = entry else {
+                continue;
+            };
+            last = cycle.or(last);
+            let Some((start, end)) = last else { continue };
+            while first + (passes.len() as u32) <= heard.pass {
+                passes.last_mut().unwrap().1 = end as f64;
+                passes.push((start as f64, self.ends_at.tick));
+            }
+        }
+        let mut taken = Vec::new();
+        for (i, &(start, end)) in passes.iter().enumerate() {
+            let pass = first + i as u32;
+            let from = start.max(left as f64);
+            let to = (pass, end.min(right as f64));
+            let to = if stopped < to { stopped } else { to };
+            // So much before the range, also across the jump.
+            let before = |by: f64| match i.checked_sub(1).filter(|_| from - start <= by) {
+                Some(last) => (pass - 1, passes[last].1 - (by - (from - start))),
+                None => (pass, from - by),
+            };
+            let (early, from) = (before(EARLY as f64), before(0.));
+            if from < to {
+                taken.push(Taken { early, from, to });
+            }
+        }
+        taken
+    }
+
+    /// One performance for each stretch that the punch has left out. Empty without a punch.
+    fn stretches(&self) -> Vec<Self> {
+        let taken = self.taken();
+        if taken.is_empty() {
+            return Vec::new();
+        }
+        let mut entries = Vec::new();
+        entries.resize_with(taken.len() + 1, Vec::new);
+        for entry in &self.log {
+            let at = entry.spot();
+            let i = taken.partition_point(|t| t.to <= at);
+            let is_taken = taken.get(i).is_some_and(|t| match entry.is_attack() {
+                true => t.early <= at,
+                false => t.from <= at,
+            });
+            entries[i].push((entry, is_taken));
+        }
+        let place = |(pass, tick)| Heard {
+            pass,
+            tick,
+            ..self.ends_at
+        };
+        let mut before = self.before.clone();
+        let mut cycle = self.first_cycle;
+        let mut stretches = Vec::new();
+        for (i, entries) in entries.into_iter().enumerate() {
+            let last = i.checked_sub(1).map(|i| taken[i].to);
+            let next = taken.get(i).map(|t| t.from);
+            let mut part = Self {
+                before: before.clone(),
+                names: self.names.clone(),
+                starts_at: last.map_or(self.starts_at, place),
+                ends_at: next.map_or(self.ends_at, place),
+                first_cycle: cycle,
+                cycle,
+                room: [last, next],
+                ..Self::default()
+            };
+            let mut pass = part.starts_at.pass;
+            for (entry, is_taken) in entries {
+                match entry {
+                    Entry::Played { played, tracks } => fold(&mut before, played, tracks),
+                    Entry::Looked { heard, cycle: now } => {
+                        cycle = *now;
+                        // The jump into the range ends this stretch.
+                        if !is_taken || heard.pass > pass {
+                            part.cycle = cycle;
+                        }
+                        pass = heard.pass;
+                    }
+                }
+                if !is_taken {
+                    part.log.push_back(entry.clone());
+                }
+            }
+            before.values_mut().for_each(HeldMidiInput::clear_keys);
+            if spot(part.starts_at) < spot(part.ends_at) {
+                stretches.push(part);
+            }
+        }
+        stretches
     }
 
     fn take(&self, core: &Core, track: TrackId, name: &str) -> Option<NoteTake> {
@@ -282,7 +417,9 @@ impl Capture {
                 grid: core.preferences.input_quantize,
                 overlapping: core.preferences.overlapping_midi,
             };
-            NoteTake::new(beginning, project.bars().clone(), &hands)
+            let mut take = NoteTake::new(beginning, project.bars().clone(), &hands);
+            take.stay_between(self.room);
+            take
         };
         let mut all = new(self.starts_at);
         let through = self.replay(&mut all, self.starts_at.pass, self.log.len());
@@ -295,14 +432,15 @@ impl Capture {
         });
         self.replay(&mut take, pass, through);
         // The cycle at the end of this pass decides where the grid puts the last note.
-        let last = through.checked_sub(1).map(|i| self.log[i].pass());
+        let last = through.checked_sub(1).map(|i| self.log[i].spot().0);
         let rest = self.log.iter().skip(through);
-        for entry in rest.take_while(|entry| Some(entry.pass()) == last) {
+        for entry in rest.take_while(|entry| Some(entry.spot().0) == last) {
             if let Entry::Looked { cycle, .. } = entry {
                 take.look(None, 0., *cycle);
             }
         }
-        take.ended_at(self.ends_at, self.cycle.is_some());
+        // A pass that a punch ends was not cut off by Stop.
+        take.ended_at(self.ends_at, self.cycle.is_some() && self.room[1].is_none());
         (!take.is_empty()).then_some(take)
     }
 
@@ -332,6 +470,18 @@ impl Capture {
             self.log.len()
         } else {
             last
+        }
+    }
+}
+
+fn fold(before: &mut BTreeMap<TrackId, HeldMidiInput>, played: &Played, tracks: &[TrackId]) {
+    if tracks.is_empty() {
+        for held in before.values_mut() {
+            held.play(played);
+        }
+    } else {
+        for &track in tracks {
+            before.entry(track).or_default().play(played);
         }
     }
 }
