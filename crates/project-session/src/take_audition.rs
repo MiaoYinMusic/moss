@@ -124,12 +124,12 @@ impl Session {
         let range = self.audition_range(&project, region, range);
         let at = if rest.is_some() { range.0 as f64 } else { here };
         self.check_mix(region, at)?;
+        self.check_takes(&project, &dirty, region, take)?;
         if range.0 >= range.1 {
             return Err(SessionError::say(
                 "The take is not in this range. Choose a range inside the take.",
             ));
         }
-        self.check_takes(&project, &dirty, (region, take), range)?;
         if !(range.0 as f64..range.1 as f64).contains(&at) {
             return Err(SessionError::say(
                 "Playback is outside this take. Stop it, or move the playhead into the take.",
@@ -186,16 +186,16 @@ impl Session {
         &self,
         project: &Project,
         dirty: &Dirty,
-        (clip, take): (&Clip, TakeId),
-        range: (Ticks, Ticks),
+        clip: &Clip,
+        take: TakeId,
     ) -> Result<(), SessionError> {
-        self.sounds.check_take(project, clip, take, range)?;
+        self.sounds.check_take(project, clip, take)?;
         for other in dirty.tracks.iter().flat_map(|id| project.clips_on(*id)) {
             let before = self.project().clip(other.id).and_then(|c| c.chosen);
             if let Some(Choice::Take(take)) = other.chosen.map(|c| c.choice)
                 && before != other.chosen
             {
-                self.sounds.check_take(project, other, take, range)?;
+                self.sounds.check_take(project, other, take)?;
             }
         }
         Ok(())
@@ -327,7 +327,7 @@ impl Session {
                 "The region moved. Listen to it in its new place.",
             ));
         }
-        self.check_takes(&project, &dirty, (clip, run.info.take), run.info.range)?;
+        self.check_takes(&project, &dirty, clip, run.info.take)?;
         self.planner.try_take(&project, &dirty, &self.sounds);
         Ok(())
     }
