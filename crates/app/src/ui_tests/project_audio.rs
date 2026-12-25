@@ -1,7 +1,7 @@
 //! The list shares the song's recordings, but has its own selection.
 use super::audio::drums;
 use super::*;
-use gpui::Focusable;
+use gpui::{Focusable, InputEvent};
 
 impl Rig<'_> {
     fn list_state(&mut self) -> (usize, usize, Option<usize>) {
@@ -16,6 +16,20 @@ impl Rig<'_> {
     fn listening(&self) -> bool {
         self.cx
             .read(|cx| self.document.read(cx).session().listening().is_some())
+    }
+
+    /// The menu bar of the Mac gets the keys that the window does not take.
+    fn takes(&mut self, key: &'static str) -> bool {
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        (self.cx).update(|window, cx| {
+            !window
+                .dispatch_event(event.to_platform_input(), cx)
+                .propagate
+        })
     }
 }
 
@@ -81,6 +95,11 @@ fn the_song_marks_a_file_once_and_arrows_stay_in_the_list(cx: &mut TestAppContex
     r.press("down", false);
     assert_eq!(r.list_state().2, Some(1));
     r.press("up", false);
+    assert_eq!(r.list_state().2, Some(0));
+    // The menu bar would select more tracks.
+    assert!(r.takes("shift-down"));
+    assert_eq!(r.list_state().2, Some(1));
+    assert!(r.takes("shift-up"));
     assert_eq!(r.list_state().2, Some(0));
     r.click_widget("files-sort");
     r.frames();
@@ -244,10 +263,11 @@ fn other_keys_with_delete_and_return_do_not_change_the_song(cx: &mut TestAppCont
         "cmd-backspace",
         "ctrl-shift-cmd-backspace",
         "alt-backspace",
+        "ctrl-cmd-backspace",
         "cmd-delete",
         "enter",
     ] {
-        r.press(key, false);
+        assert!(r.takes(key), "{key}");
         r.frames();
         assert!(r.timeline(|t| t.dialog.is_none()), "{key}");
         assert!(r.project(|p| *p == before), "{key}");
@@ -368,6 +388,36 @@ fn the_preview_ends_with_the_panel(cx: &mut TestAppContext) {
     assert!(!r.listening());
     r.press("alt-space", false);
     assert!(!r.listening());
+}
+
+#[gpui::test]
+fn stop_ends_only_the_file_and_leaves_the_view(cx: &mut TestAppContext) {
+    let (mut r, _) = drums(cx);
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("file-0");
+    // Somebody looks at another place of the song.
+    let lanes = r.at(0, 1);
+    r.scroll(lanes, point(px(-300.), px(0.)), Modifiers::default());
+    r.timeline.update(r.cx, |t, _| t.catch = false);
+    r.press("alt-space", false);
+    r.advance(10);
+    r.frames();
+    let before = r.timeline(|t| t.viewport.clone());
+    assert!(r.listening() && before.tick_at(0.) > 0.);
+    let stop = |r: &mut Rig| {
+        r.shell.update(r.cx, |s, cx| s.press_stop(cx));
+        r.tick();
+        r.frames();
+    };
+    stop(&mut r);
+    assert!(!r.listening());
+    assert!(!r.timeline(|t| t.catch));
+    assert_eq!(r.timeline(|t| t.viewport.clone()), before);
+    // The next one goes back to the beginning, as without a file.
+    stop(&mut r);
+    assert!(r.timeline(|t| t.catch));
+    assert_eq!(r.timeline(|t| t.viewport.tick_at(0.)), 0.);
 }
 
 #[gpui::test]
@@ -810,10 +860,15 @@ fn the_toolbar_fits_beside_the_list_in_the_smallest_window(cx: &mut TestAppConte
             _ => Popup::Transpose.id(),
         };
         let all = [&words.concat()[..], &icons, &[more, Popup::Snap.id()]].concat();
-        for width in (1120..1480).step_by(24) {
+        // From 1200 on there is as much room as beside People in the smallest window.
+        for width in (1120..1480).step_by(4) {
             r.cx.simulate_resize(size(px(width as f32), px(480.)));
             r.frames();
-            lie_apart(&mut r, width as f32 - Side::Audio.width(), &all);
+            let end = width as f32 - Side::Audio.width();
+            lie_apart(&mut r, end, &all);
+            if width >= 1200 {
+                lie_apart(&mut r, end, &["snap", "zoom-vertical", "zoom-horizontal"]);
+            }
             let first = r.cx.debug_bounds(Popup::Edit.id()).unwrap();
             assert!(first.left() > px(INSPECTOR_WIDTH), "{width}");
         }
