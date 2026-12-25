@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 const Q: Ticks = TICKS_PER_QUARTER;
 
-fn audio(r: &Rig) -> PathBuf {
+pub(super) fn audio(r: &Rig) -> PathBuf {
     let path = r.parts.folder().join("Loop.wav");
     write_wav(&path, &vec![0.25; 96001], SAMPLE_RATE, 1, Format::Float32).unwrap();
     path
@@ -64,7 +64,7 @@ pub(super) fn project(cx: &mut TestAppContext) -> Rig<'_> {
 }
 
 impl Rig<'_> {
-    fn enter_files(&mut self, position: Point<Pixels>, paths: Vec<PathBuf>) {
+    pub(super) fn enter_files(&mut self, position: Point<Pixels>, paths: Vec<PathBuf>) {
         let paths = ExternalPaths(paths.into_iter().collect());
         self.cx
             .simulate_event(FileDropEvent::Entered { position, paths });
@@ -72,13 +72,13 @@ impl Rig<'_> {
         self.cx.run_until_parked();
     }
 
-    fn file_plan<R>(&mut self, read: impl FnOnce(Preview) -> R) -> R {
+    pub(super) fn file_plan<R>(&mut self, read: impl FnOnce(Preview) -> R) -> R {
         self.timeline.update(self.cx, |t, cx| {
             read(t.file_preview(Modifiers::default(), cx).unwrap())
         })
     }
 
-    fn wait_import(&mut self, ready: impl Fn(&Project) -> bool) {
+    pub(super) fn wait_import(&mut self, ready: impl Fn(&Project) -> bool) {
         let start = std::time::Instant::now();
         while !self.project(&ready) {
             assert!(start.elapsed() < support::LIMIT);
@@ -491,6 +491,15 @@ fn a_file_lands_after_the_last_input_was_a_key(cx: &mut TestAppContext) {
     r.enter_files(position, vec![path]);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     r.wait_import(|p| p.zones(slot).count() == 1);
+
+    // A file of the project does not have to be imported again.
+    r.press("f", false);
+    r.tick();
+    r.frames();
+    let from = r.center("file-0");
+    r.drag_moves(from, position, Modifiers::default());
+    r.cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    assert_eq!(r.project(|p| p.zones(slot).count()), 2);
 }
 
 #[gpui::test]

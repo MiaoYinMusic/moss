@@ -821,12 +821,17 @@ impl Project {
         track: TrackId,
         is_there: impl Fn(&Clip) -> bool,
     ) -> Vec<AudioSpan> {
-        self.solve(track, |c| !c.muted && is_there(c), |_| true, |_| {})
+        self.solve(
+            self.clips_on(track),
+            |c| !c.muted && is_there(c),
+            |_| true,
+            |_| {},
+        )
     }
 
     /// Only the parts of the selected regions that can be heard in the song.
     pub fn heard_spans(&self, track: TrackId, selected: impl Fn(&Clip) -> bool) -> Vec<AudioSpan> {
-        self.solve(track, |c| !c.muted, selected, |_| {})
+        self.solve(self.clips_on(track), |c| !c.muted, selected, |_| {})
     }
 
     /// Render just the selected contributions, retaining their share of each
@@ -892,16 +897,16 @@ impl Project {
         result
     }
 
-    /// Works out the whole track. `window` gets each part of a region that is heard,
-    /// before those that play on without a seam become one.
-    fn solve(
+    /// Works out one track, whose regions the caller may already have. `window` gets each
+    /// part of a region that is heard, before those that play on without a seam become one.
+    pub(crate) fn solve<'a>(
         &self,
-        track: TrackId,
+        clips: impl Iterator<Item = &'a Clip>,
         is_there: impl Fn(&Clip) -> bool,
         selected: impl Fn(&Clip) -> bool,
         mut window: impl FnMut(&AudioSpan),
     ) -> Vec<AudioSpan> {
-        let clips: Vec<_> = (self.clips_on(track))
+        let clips: Vec<_> = clips
             .filter(|clip| clip.kind == TrackKind::Audio && is_there(clip))
             .map(|clip| (clip, self.sections(clip)))
             .collect();

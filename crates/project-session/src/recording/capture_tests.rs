@@ -582,6 +582,86 @@ fn stopping_local_playback_keeps_the_last_keys_in_the_queue() {
     assert!(played.notes[0].end - played.notes[0].start > BEAT / 4);
 }
 
+/// Four seconds, on a track of its own.
+fn add_file(rig: &mut Rig) -> moss_project_model::FileHash {
+    use moss_media_files::{Format, write_wav};
+
+    let path = rig.folder().join("Take.wav");
+    write_wav(&path, &[0.25; 192_000], SAMPLE_RATE, 1, Format::Float32).unwrap();
+    rig.import_audio(&path, None, 0).unwrap();
+    rig.until("the import", |s| s.project().clips().len() == 1);
+    let source = rig.project().clips().next().unwrap().source;
+    rig.project().recording(source).unwrap().file
+}
+
+#[test]
+fn a_file_that_ends_the_song_keeps_the_last_keys_like_stop() {
+    let kept = [false, true].map(|with_file| {
+        let (mut rig, track) = keys();
+        let file = add_file(&mut rig);
+        rig.play();
+        wait(&mut rig, 160);
+        let down = |key| Message::NoteOn { key, velocity: 80 };
+        send(&rig, 1, rig.host_time(), down(60));
+        wait(&mut rig, 160);
+        // The rest is still in the queue.
+        send(&rig, 1, rig.host_time(), down(64));
+        rig.let_pass(Duration::from_millis(160));
+        if with_file {
+            rig.play_file(file, 0).unwrap();
+        } else {
+            rig.stop();
+        }
+        wait(&mut rig, 160);
+        tap(&mut rig, 72, 160);
+        rig.capture_midi().unwrap();
+        rig.tick();
+        assert_eq!(rig.listening().is_some(), with_file);
+        let notes = rig.project().performance(track).notes;
+        let notes = notes.iter().map(|note| (note.key, note.start, note.end));
+        notes.collect::<Vec<_>>()
+    });
+    assert_eq!(kept[0].len(), 2);
+    assert_eq!(kept[0], kept[1]);
+}
+
+#[test]
+fn what_is_played_to_a_file_from_rest_is_not_captured() {
+    let (mut rig, track) = keys();
+    let file = add_file(&mut rig);
+    let along = |rig: &mut Rig, key| {
+        rig.play_file(file, 0).unwrap();
+        wait(rig, 160);
+        tap(rig, key, 160);
+        assert!(rig.listening().unwrap().frame > Some(0));
+    };
+    along(&mut rig, 72);
+    nothing(&mut rig);
+    assert!(rig.listening().is_some());
+    rig.stop();
+
+    // The last performance to the song is still there, as after Stop.
+    rig.play();
+    wait(&mut rig, 160);
+    tap(&mut rig, 60, 160);
+    wait(&mut rig, 160);
+    rig.stop();
+    along(&mut rig, 73);
+    // A key that is down when the song begins counts, but not when it was struck.
+    on(&mut rig, 74);
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [60]);
+    assert!(rig.listening().is_some());
+    rig.play();
+    assert!(rig.listening().is_none());
+    wait(&mut rig, 160);
+    off(&mut rig, 74);
+    wait(&mut rig, 160);
+    rig.stop();
+    rig.capture_midi().unwrap();
+    assert!(heard(&rig, track).contains(&74));
+}
+
 #[test]
 fn with_no_position_only_a_release_counts_at_the_last_place_heard() {
     let (mut rig, track) = keys();

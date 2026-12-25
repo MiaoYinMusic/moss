@@ -1,0 +1,92 @@
+# scripts/ui-tests/run-one-window.sh target/project-audio scripts/ui-tests/project-audio.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+key f
+wait-for #files-empty
+shot empty.png
+key f
+wait-gone #files-empty
+
+# Record several passes on Drums. Only these waits set the length of the input.
+click 303,240
+drag 953,100 715,100
+wait-idle
+key c
+microphone 330
+key r
+wait-state "recording true"
+wait 6.9
+microphone 440
+wait 4
+microphone 220
+wait 3.5
+key space
+wait-recorded
+microphone off
+wait-state 3 "    take "
+key c
+key f
+wait-for #file-0 "Drums"
+wait-for #file-uses "1 use"
+click #file-0
+wait-for #file-facts "kHz"
+shot files.png
+click #file-fold-0
+wait-for #file-region-0-0
+shot takes.png
+click #file-region-0-0
+key cmd-r
+wait-state 2 "  region "
+wait-for #file-uses "2 uses"
+shot copies.png
+key cmd-a
+key backspace
+wait-for #file-uses "Unused"
+click #files-unused
+wait-for #file-0
+shot unused.png
+click #file-0
+key alt-space
+wait-for #file-play "Stop"
+shot playing.png
+key alt-space
+wait-for #file-play "Play"
+click #files-all
+click #file-add
+wait-for #file-uses "1 use"
+wait-state "  region "
+shot added.png
+key cmd-z
+wait-for #file-uses "Unused"
+shot undone.png
+click #file-0
+key cmd-enter
+wait-for #file-uses "1 use"
+key cmd-z
+wait-for #file-uses "Unused"
+key cmd-z
+wait-for #file-uses "2 uses"
+key cmd-f
+type drums
+wait-for #files-clear
+wait-for #file-0 "Drums"
+shot search.png
+key enter
+wait-idle
+key left
+wait-gone #file-region-0-0
+key right
+wait-for #file-region-0-1
+shot open.png
+click #files-clear
+drag #file-0 700,425
+wait-state 3 "  region "
+wait-for #file-uses "3 uses"
+wait-gone #file-1
+shot dragged.png
+state dragged.txt
+size 1120,480
+wait-idle
+shot small.png
+quit

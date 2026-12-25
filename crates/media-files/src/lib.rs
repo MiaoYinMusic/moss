@@ -8,7 +8,7 @@ pub mod midi_file;
 mod peaks;
 mod record_and_export;
 
-pub use decode_audio::{Sound, preview_frames, preview_peaks, read_chunks};
+pub use decode_audio::{Sound, file_facts, preview_frames, preview_peaks, read_chunks};
 pub use file_store::{Hash, Store};
 pub use peaks::Peaks;
 pub use record_and_export::{Format, Recorder, write_wav};
@@ -18,6 +18,16 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The file before conversion to the project's sample rate and channels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FileFacts {
+    pub kind: &'static str,
+    pub sample_rate: f64,
+    pub bits: Option<u32>,
+    pub channels: u32,
+    pub bytes: u64,
+}
 
 #[derive(Debug)]
 pub enum MediaError {

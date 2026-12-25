@@ -14,7 +14,7 @@
 | [Sampler](editing.md#sampler) | `add_zone`、`set_zone`、`slice_zone`、`map_zones`、`remove_zone`、`slice_region` |
 | [Flex Pitch](editing.md#flex-pitch) | `correct_pitch`、`set_pitch`、`move_pitch_notes`、`split_pitch_note`、`join_pitch_notes`、`reset_pitch`、`notes_from_audio` |
 | [自动化](editing.md#自动化) | `write_automation`、`delete_automation`、`thin_automation` |
-| [写入片段](editing.md#写入片段) | `add_region`、`add_notes` |
+| [写入片段](editing.md#写入片段) | `add_audio`、`add_region`、`add_notes` |
 | [音符与控制器](editing.md#音符与控制器) | `split_notes`、`join_notes`、`remove_overlaps`、`change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`write_controller`、`delete_controller` |
 | [片段](editing.md#片段) | `capture_midi`、`move_regions`、`copy_regions`、`delete_regions`、`split_regions`、`join_regions`、`trim_region`、`set_region`、`make_independent`、`duplicate_part`、`stretch_midi`、`pack_takes`、`unpack_takes`、`edit_take`、`choose_take`、`comp`、`flatten_takes`、`slice_at_hits`、`reset_flex` |
 | [时间](editing.md#量化摇摆和对齐) | `flex_marker`、`quantize`、`swing`、`align`、`apply_groove`、`humanize` |

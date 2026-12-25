@@ -16,8 +16,33 @@ const CLIPS: i64 = 2_000;
 fn main() {
     measure(50, true);
     measure(90, false);
+    measure_audio_files();
     measure_long_log(0);
     measure_long_log(10);
+}
+
+fn measure_audio_files() {
+    // Every eighth region, starting with the first, has notes. The other 500 have audio.
+    let mut editor = moss_project_model::demo::editor(572, 1);
+    let project = editor.project();
+    let copies: Vec<_> = (1..)
+        .flat_map(|pass| {
+            project.clips().map(move |clip| ClipTarget {
+                clip: clip.id,
+                track: clip.track,
+                start: clip.start + pass * project.end(),
+            })
+        })
+        .take(5_000 - project.clips().len())
+        .collect();
+    editor.copy_clips(&copies, false).expect("room for copies");
+    assert_eq!(editor.project().clips().len(), 5_000);
+    let (files, time) = timed(|| editor.audio_files());
+    assert_eq!(files.len(), 500);
+    println!(
+        "{:40} {time:>10.1?}",
+        "list 500 audio files in 5,000 regions"
+    );
 }
 
 /// A shared song with 100 000 changes, half of them in Main and the others spread over so many
@@ -140,6 +165,11 @@ fn measure(notes_per_clip: i64, with_edits: bool) {
     println!("{:40} {time:>10.1?}", "open the folder");
     let (_, time) = timed(|| Project::of(editor.document()));
     println!("{:40} {time:>10.1?}", "compute the whole view");
+    let (_, time) = timed(|| editor.audio_files());
+    println!(
+        "{:40} {time:>10.1?}",
+        "list the audio files among the notes"
+    );
     let changes: Vec<_> = (1..).zip(editor.unsent().cloned()).collect();
     let mut other = Editor::with_session(person, 5, Clock::system());
     let ((), time) = timed(|| other.receive(changes).expect("nothing to write"));

@@ -963,6 +963,62 @@ fn what_cannot_be_imported_says_why() {
     assert_eq!(rig.project().track_count(), 1);
 }
 
+fn stopped_take() -> Rig {
+    let mut rig = Rig::new("Test");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let mut input = rig.use_offline_input(1);
+    rig.arm_track(track, true);
+    rig.play();
+    rig.record().unwrap();
+    for _ in 0..50 {
+        rig.tick();
+        let at = rig.host_time();
+        let heard = rig.let_pass(support::TICK);
+        input.feed(&vec![0.2; heard.len() / 2], at);
+    }
+    rig.stop();
+    input.feed(&[0.2; 480], rig.host_time());
+    rig
+}
+
+#[test]
+fn a_recording_without_a_region_loads_again_after_undo() {
+    let mut rig = stopped_take();
+    rig.until("the region is there", |s| s.project().clips().len() == 1);
+    let clip = rig.project().clips().next().unwrap();
+    let file = rig.project().recording(clip.source).unwrap().file;
+    let id = clip.id;
+    rig.edit(|e| e.delete_clips(&[id])).unwrap();
+    rig.open();
+    rig.tick();
+    assert_eq!(rig.file_state(file), FileState::OnDisk);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(rig.region_sound(id), Some(RegionSound::Loading));
+    assert!(rig.unavailable_for_sample(id).unwrap().is_empty());
+    rig.until("it is loading", |s| {
+        matches!(s.file_state(file), FileState::Loading(_))
+    });
+    rig.until("it is ready", |s| s.file_state(file) == FileState::Ready);
+}
+
+#[test]
+fn a_recording_undone_at_once_is_still_here() {
+    let mut rig = stopped_take();
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+    rig.until("it was undone", |s| {
+        s.editor().redo_label(UndoScope::Edits) == Some("Record")
+    });
+    assert_eq!(rig.project().clips().len(), 0);
+    let store = moss_media_files::Store::open(rig.song().join("files")).unwrap();
+    let file = FileHash(store.list().unwrap()[0].0);
+    assert!(matches!(
+        rig.file_state(file),
+        FileState::OnDisk | FileState::Ready
+    ));
+}
+
 #[test]
 fn files_are_there_again_after_opening() {
     let mut rig = Rig::new("Anna");

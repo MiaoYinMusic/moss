@@ -25,6 +25,11 @@ const STRETCH: (f64, f64) = (25., 400.);
 const TRANSPOSE: (f64, f64) = (-24., 24.);
 const TUNE: (f64, f64) = (-100., 100.);
 pub(super) const ACTIONS: &[Action] = &[
+    action::<AddAudio>(
+        "add_audio",
+        GROUP,
+        r#"{"recording":"0123456789ab","at":"5"}"#,
+    ),
     action::<Move>("move_regions", GROUP, r#"{"regions":"r1","by":"1 beat"}"#),
     action::<Copy>(
         "copy_regions",
@@ -65,6 +70,59 @@ pub(super) const ACTIONS: &[Action] = &[
     action::<Slice>("slice_at_hits", GROUP, r#"{"regions":"r3"}"#),
     action::<Reset>("reset_flex", GROUP, r#"{"regions":"r3"}"#),
 ];
+
+/// Add a whole project audio file from read audio. This also fetches an unused
+/// recording from others. Send edits that need its sound in a later request.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AddAudio {
+    /// Recording ID from read audio, details or zones.
+    recording: String,
+    at: Position,
+    /// Use this audio track if there is room, else a new one below it. Omit for a new track.
+    track: Option<TrackRef>,
+}
+
+impl Act for AddAudio {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let start = self.at.read(s.bars())?;
+        let track = self.track.as_ref().map(|t| s.track(t)).transpose()?;
+        let file = s
+            .editor
+            .audio_files()
+            .into_iter()
+            .find(|row| super::sampler::recording_id(row.file) == self.recording)
+            .ok_or_else(|| Problem::new("Choose a recording from read audio."))?
+            .file;
+        use moss_project_session::FileState;
+        let state = (s.hits)(file).err();
+        if state == Some(FileState::Damaged) {
+            return Err(Problem::new("Replace the damaged audio file."));
+        }
+        if s.lost_files.contains(&file) {
+            return Err(Problem::new("Nobody here has this file. Import it again."));
+        }
+        let frames = (s.frames)(file).or_else(|| s.project().recording_frames(file));
+        let Some(frames) = frames else {
+            *s.request_overview = Some(file);
+            return Err(match state {
+                Some(FileState::Missing | FileState::Downloading(_)) => Problem::new(
+                    "The file is not here yet. Check read audio and try again when it arrives.",
+                ),
+                _ => Problem::early("Moss is reading the length of the audio file."),
+            });
+        };
+        let place = s.editor.free_place(frames, track.map(|t| t.id), start);
+        let id = s.editor.add_audio_file(file, frames, place)?;
+        let clip = s.project().clip(id).ok_or(EditError::NoSuchClip(id))?;
+        let (track, end) = (clip.track, clip.end());
+        Ok(json!({
+            "region":s.name_of(Thing::Region(id)), "track":s.name_of(Thing::Track(track)),
+            "new_track":place.track.is_none(),
+            "start":position(start, s.bars()), "end":position(end, s.bars())
+        }))
+    }
+}
 
 /// Keep all settings of one region together even when only that region fails.
 pub(super) fn each(

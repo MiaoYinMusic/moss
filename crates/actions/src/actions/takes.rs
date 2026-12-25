@@ -177,6 +177,8 @@ impl ActionRunner {
                 work: &mut None,
                 pointing: &Default::default(),
                 request_pitch: &mut None,
+                request_overview: &mut None,
+                lost_files: &Default::default(),
                 aliases: &Default::default(),
                 new: &mut Default::default(),
                 ambiguous: &mut Vec::new(),

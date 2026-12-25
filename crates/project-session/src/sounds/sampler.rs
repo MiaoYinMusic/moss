@@ -1,6 +1,6 @@
 //! A drop or conversion only edits the document after the audio is in the store.
 use super::{
-    BounceResult, JobId, RenderOptions,
+    BounceResult, JobId, Preview, RenderOptions,
     controls::Import,
     export::{Piece, Purpose, Request},
 };
@@ -24,51 +24,39 @@ pub enum SliceAt {
     Flex,
 }
 
-pub(super) struct Preview {
-    pub id: ZoneId,
-    slot: SlotId,
-    held: bool,
-    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl Preview {
-    pub fn playing(&self) -> bool {
-        self.active.load(std::sync::atomic::Ordering::Acquire)
-    }
-}
-
 impl Session {
     pub fn stop_sample(&mut self, slot: Option<SlotId>) {
-        if self
-            .sounds
-            .preview
-            .as_ref()
-            .is_some_and(|p| slot.is_none_or(|s| s == p.slot))
+        if let Preview::Zone { slot: playing, .. } = self.core.preview
+            && slot.is_none_or(|s| s == playing)
         {
-            self.core.engine.preview(None);
-            self.sounds.preview = None;
+            self.core.end_preview();
         }
     }
 
     pub fn preview_zone(&mut self, id: ZoneId, down: bool) {
-        let current = self
-            .sounds
-            .preview
-            .as_ref()
-            .filter(|p| p.id == id && p.playing());
+        let held = match &self.core.preview {
+            Preview::Zone {
+                id: playing,
+                active,
+                held,
+                ..
+            } if *playing == id && active.load(std::sync::atomic::Ordering::Acquire) => Some(*held),
+            _ => None,
+        };
         if !down {
-            if current.is_some_and(|p| p.held) {
+            if held == Some(true) {
                 self.stop_sample(None);
             }
             return;
         }
-        if current.is_some_and(|p| !p.held) || !self.recording.can_audition() {
+        if held == Some(false) || !self.recording.can_audition() {
             self.stop_sample(None);
             return;
         }
         let Some((slot, &zone)) = self.project().zone(id) else {
             return;
         };
+        self.stop_file();
         let Some(data) = self.frames(zone.file) else {
             self.stop_sample(None);
             return;
@@ -79,12 +67,12 @@ impl Session {
             .filter_map(|p| Some((p.id, self.knob(slot, p.id)?)))
             .collect();
         let (player, active) = moss_instruments::preview((zone, data), &values);
-        self.sounds.preview = Some(Preview {
+        self.core.preview = Preview::Zone {
             id,
             slot,
             held: self.knob(slot, 2040).unwrap_or_default() == 0.,
             active,
-        });
+        };
         self.core.engine.preview(Some(player));
     }
 
@@ -144,7 +132,7 @@ impl Session {
     }
     pub fn remove_zone(&mut self, id: ZoneId) -> Result<(), SessionError> {
         self.core.editor.remove_zone(id)?;
-        if self.sounds.preview.as_ref().is_some_and(|p| p.id == id) {
+        if matches!(self.core.preview, Preview::Zone { id: playing, .. } if playing == id) {
             self.stop_sample(None);
         }
         Ok(())
@@ -230,6 +218,22 @@ impl Session {
             self.play_live(LiveEvent::NoteOff { key });
             self.audition(None);
         }
+        Ok(())
+    }
+    /// A whole file of the project, which is not copied.
+    pub fn add_zone_from_project(
+        &mut self,
+        target: SampleTarget,
+        file: moss_project_model::FileHash,
+        frames: u64,
+    ) -> Result<(), SessionError> {
+        let files = self.core.editor.audio_files();
+        let audio = files
+            .iter()
+            .find(|audio| audio.file == file)
+            .ok_or_else(|| SessionError::say("Choose an audio file of this project."))?;
+        let zone = Zone::new(file, frames);
+        put(&mut self.core, target, audio.label(), &audio.name, zone)?;
         Ok(())
     }
     pub fn add_zone_from_region(

@@ -1130,6 +1130,29 @@ fn the_play_button_plays_the_song_after_an_audition_from_rest(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn ending_an_audition_from_rest_leaves_the_view(cx: &mut TestAppContext) {
+    type End = fn(&mut Rig);
+    let ends: [End; 2] = [
+        |r| r.press("space", false),
+        |r| r.shell.update(r.cx, |s, cx| s.press_stop(cx)),
+    ];
+    let mut f = Folder::with_synth(cx);
+    for end in ends {
+        f.listen_from_rest(40 * BAR);
+        f.rig.timeline.update(f.rig.cx, |t, _| t.catch = false);
+        f.rig.frames();
+        let before = f.rig.timeline(|t| t.viewport);
+        end(&mut f.rig);
+        f.rig.tick();
+        f.rig.frames();
+        assert!(f.audition().is_none());
+        assert_eq!(f.rig.playhead(), (40 * BAR) as f64);
+        assert!(!f.rig.timeline(|t| t.catch));
+        assert_eq!(f.rig.timeline(|t| t.viewport), before);
+    }
+}
+
+#[gpui::test]
 fn a_song_closed_while_a_take_plays_from_rest_keeps_the_playhead(cx: &mut TestAppContext) {
     use crate::project_window::layout::SavedWindow;
     let parts = support::Rig::without_project("window");

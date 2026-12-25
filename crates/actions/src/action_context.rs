@@ -45,7 +45,10 @@ pub(crate) struct ActionContext<'a> {
     pub pitches:
         &'a dyn Fn(&Project, moss_project_model::SourceId) -> Option<moss_project_session::Pitches>,
     pub request_pitch: &'a mut Option<FileHash>,
+    pub request_overview: &'a mut Option<FileHash>,
     pub frames: &'a dyn Fn(FileHash) -> Option<u64>,
+    /// Neither here nor with anybody else. Only for requests that add audio.
+    pub lost_files: &'a BTreeSet<FileHash>,
     pub hits: &'a Hits<'a>,
     /// The action that sets each “as” name of the request, counted from 1.
     pub aliases: &'a BTreeMap<String, usize>,
@@ -411,7 +414,7 @@ pub(crate) fn analysis(hits: &Hits, file: FileHash) -> Result<Arc<Analysis>, Pro
             "The recording has not arrived on this Mac. Wait for the file or choose another region.",
         ),
         FileState::Damaged => Problem::new("The recording is damaged. Replace its audio file."),
-        FileState::Ready | FileState::Loading(_) => {
+        FileState::Ready | FileState::OnDisk | FileState::Loading(_) => {
             Problem::early("Moss is still looking for hits in the recording.")
         }
     })

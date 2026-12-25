@@ -752,6 +752,50 @@ fn closing_during_an_audition_saves_the_same_hand_move() {
 }
 
 #[test]
+fn a_file_and_a_take_end_each_other() {
+    let (mut rig, clip, id) = audio();
+    let file = recording(&rig, "other.wav", [0., 0.25]);
+    let hear_file = |rig: &mut Rig| {
+        rig.play_file(file, 0).unwrap();
+        assert!(rig.auditioned_take().is_none() && !rig.transport().playing);
+        rig.until("the file is heard", |s| {
+            s.listening().is_some_and(|it| it.frame.is_some())
+        });
+    };
+    let last = |rig: &mut Rig| rig.advance(MOMENT).last_chunk::<2>().copied().unwrap();
+    rig.seek(2 * Q);
+    hear_file(&mut rig);
+    assert_eq!(last(&mut rig), [0., 0.25]);
+
+    // What is refused ends nothing.
+    rig.edit(|e| e.mute_clips(&[clip], true)).unwrap();
+    assert!(rig.audition_take(clip, id, None, true).is_err());
+    assert!(rig.listening().is_some());
+    rig.edit(|e| e.mute_clips(&[clip], false)).unwrap();
+    rig.tick();
+
+    // The other track plays with the take. With the file, it would be twice as loud.
+    rig.audition_take(clip, id, None, true).unwrap();
+    assert!(rig.listening().is_none());
+    rig.until("the take is heard", |s| {
+        s.auditioned_take().is_some_and(|it| it.is_playing)
+    });
+    assert_eq!(last(&mut rig), [0.125, 0.25]);
+
+    hear_file(&mut rig);
+    assert_eq!(rig.playhead(), (2 * Q) as f64);
+    assert_eq!(last(&mut rig), [0., 0.25]);
+    // Stop ends it and does not go to the beginning.
+    rig.stop();
+    assert!(rig.listening().is_none());
+    assert_eq!(rig.playhead(), (2 * Q) as f64);
+
+    rig.play_from(2 * Q);
+    rig.audition_take(clip, id, None, true).unwrap();
+    hear_file(&mut rig);
+}
+
+#[test]
 fn a_private_run_plays_the_cycle_once_then_returns() {
     let (mut rig, clip, id) = audio();
     rig.seek(8 * Q);

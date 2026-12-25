@@ -2,6 +2,7 @@
 //! the commands, and brings the views and the session together: every view gets
 //! its news here, and what a view wants goes from here to the session.
 
+pub(crate) mod audio_panel;
 pub(super) mod bounce_dialog;
 pub(super) mod control_bar;
 pub(super) mod control_bar_input;
@@ -107,6 +108,7 @@ pub struct ProjectWindow {
     typing: Option<Entity<MusicalTyping>>,
     pub people_panel: Entity<PeoplePanel>,
     pub history: Entity<HistoryPanel>,
+    pub audio_panel: Entity<audio_panel::AudioPanel>,
     pub share_dialog: Option<Entity<ShareDialog>>,
     pub bounce_dialog: Option<gpui::AnyView>,
 
@@ -183,6 +185,17 @@ impl ProjectWindow {
         let audio = cx.new(AudioEditor::new);
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
+        let audio_panel = cx.new(|cx| audio_panel::AudioPanel::new(document.clone(), window, cx));
+        cx.subscribe_in(&audio_panel, window, |this, _, request, window, cx| {
+            this.audio_request(request, cx);
+            if matches!(request, audio_panel::Request::Reveal(..)) {
+                this.focus.focus(window, cx);
+            }
+        })
+        .detach();
+        if saved.layout.side == Some(Side::Audio) {
+            audio_panel.update(cx, |panel, cx| panel.sync(None, cx));
+        }
 
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -330,6 +343,7 @@ impl ProjectWindow {
             typing: None,
             people_panel,
             history,
+            audio_panel,
             share_dialog: None,
             bounce_dialog: None,
             meters: Meters::default(),
@@ -452,6 +466,10 @@ impl ProjectWindow {
 
     fn tell_views(&mut self, changed: &Changed, cx: &mut Context<Self>) {
         let side = self.layout.side;
+        if side == Some(Side::Audio) {
+            self.audio_panel
+                .update(cx, |panel, cx| panel.sync(Some(changed), cx));
+        }
         let editor_is_open = self.layout.lower == Some(Lower::Editor);
         let selected = self.document.read(cx).selection().regions.clone();
         let (problem, redraw) = self.document.update(cx, |w, cx| {
@@ -549,6 +567,10 @@ impl ProjectWindow {
                 true => self.sounds.frame(w.session(), &self.audio, cx),
                 false => self.notes.frame(w.session(), &self.roll, cx),
             });
+        }
+        if self.layout.side == Some(Side::Audio) {
+            self.audio_panel
+                .update(cx, audio_panel::AudioPanel::update_hint);
         }
         self.status.playhead = self.document.read(cx).playhead();
         cx.notify();
@@ -729,6 +751,7 @@ impl ProjectWindow {
                     self.dropped(files, window, cx);
                 }
             }
+            PanelEvent::DropFile(ref file) => self.drop_audio(file, window, cx),
             PanelEvent::SideChain { slot, at } => {
                 self.open_menu(
                     &OpenMenu {
@@ -844,11 +867,12 @@ impl ProjectWindow {
 
     /// With the cycle on, playback starts at its beginning.
     pub fn play_or_stop(&mut self, cx: &mut Context<Self>) {
-        let was_playing = self.is_playing(cx);
+        let session = self.document.read(cx).session();
+        let ends = session.transport().playing || session.auditioned_take().is_some();
         self.document.update(cx, |w, cx| {
             w.with_session(cx, |session| session.play_or_stop());
         });
-        if !was_playing {
+        if !ends {
             self.timeline.update(cx, Timeline::show_playhead);
         }
     }
@@ -864,10 +888,16 @@ impl ProjectWindow {
 
     /// The first press stops. The next one goes back to the beginning.
     pub fn press_stop(&mut self, cx: &mut Context<Self>) {
+        let session = self.document.read(cx).session();
+        let is_alone = !session.transport().playing
+            && (session.listening().is_some() || session.auditioned_take().is_some());
         self.document.update(cx, |w, cx| {
             w.with_session(cx, |session| session.stop());
         });
-        self.timeline.update(cx, Timeline::show_playhead);
+        // That has nothing to do with the playhead. Somebody may look at another place.
+        if !is_alone {
+            self.timeline.update(cx, Timeline::show_playhead);
+        }
     }
 
     pub fn play_from_selection(&mut self, cx: &mut Context<Self>) {
@@ -1361,10 +1391,23 @@ impl ProjectWindow {
     }
 
     /// Opens this panel on the right, or closes it if it is open.
-    pub fn toggle_side(&mut self, side: Side, cx: &mut Context<Self>) {
+    pub fn toggle_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let was_audio = self.layout.side == Some(Side::Audio);
+        if was_audio {
+            self.document.update(cx, |w, cx| {
+                self.audio_panel
+                    .update(cx, |panel, _| panel.close(w.session_mut()));
+            });
+        } else if side == Side::Audio {
+            self.audio_panel
+                .update(cx, |panel, cx| panel.sync(None, cx));
+        }
         match self.layout.side == Some(side) {
             true => self.layout.toggle_side(),
             false => self.layout.show_side(side),
+        }
+        if was_audio || side == Side::Audio {
+            self.focus_audio(window, cx);
         }
         cx.notify();
     }
@@ -1464,16 +1507,21 @@ impl ProjectWindow {
             return cx.stop_propagation();
         }
         let plays_notes = (self.typing.as_ref()).is_some_and(|t| t.read(cx).is_visible());
+        let files_have_focus = self.audio_panel.focus_handle(cx).is_focused(window);
         let first_track = self.timeline.read(cx).new_track_form().cloned();
-        if first_track.is_some_and(|form| {
-            form.update(cx, |form, cx| form.key(event, !plays_notes, window, cx))
-        }) {
+        if !files_have_focus
+            && first_track.is_some_and(|form| {
+                form.update(cx, |form, cx| form.key(event, !plays_notes, window, cx))
+            })
+        {
             return cx.stop_propagation();
         }
         let Some(command) = plain_command(&event.keystroke) else {
             return;
         };
-        if self.roll.focus_handle(cx).is_focused(window) && command.regions_only() {
+        let regions_have_focus =
+            !self.roll.focus_handle(cx).is_focused(window) && !files_have_focus;
+        if command.regions_only() && !regions_have_focus {
             return;
         }
         if !event.is_held {
@@ -1545,6 +1593,7 @@ impl ProjectWindow {
     /// A command that comes while a menu is open is from the menu bar. As everywhere
     /// on the Mac, the menu closes. It would keep the keys from a dialog, too.
     pub fn close_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.audio_panel.update(cx, |p, cx| p.close_menu(cx));
         if !self.has_menu(cx) {
             return;
         }
@@ -1620,6 +1669,7 @@ impl ProjectWindow {
                             // A double click may already have focused a text field.
                             if this.timeline.read(cx).focus.is_focused(window)
                                 || this.focus.is_focused(window)
+                                || this.audio_panel.focus_handle(cx).is_focused(window)
                             {
                                 this.mixer_focus.focus(window, cx);
                                 cx.notify();
@@ -1805,6 +1855,8 @@ impl Render for ProjectWindow {
         if self.is_playing(cx) || self.timeline.read(cx).bench.is_some() {
             cx.on_next_frame(window, Self::next_frame);
         }
+        self.audio_panel
+            .update(cx, |panel, cx| panel.remember_focus(window, cx));
         let room = window.viewport_size().height - px(CONTROL_BAR_HEIGHT);
         let full = StyleRefinement::default().size_full();
         let tracks = div()
@@ -1829,6 +1881,20 @@ impl Render for ProjectWindow {
                         .update(cx, |t, cx| t.drag_files(&paths, event.event.position, cx));
                 },
             ))
+            .on_drag_move(cx.listener(
+                |this, event: &gpui::DragMoveEvent<files::MovingFile>, _, cx| {
+                    let file = event.drag(cx).clone();
+                    let position = event.event.position;
+                    this.timeline.update(cx, |t, cx| {
+                        let is_target = t.sample_target(position, cx).is_some();
+                        match is_target || t.accepts_file(position, cx) {
+                            true => t.drag_audio(&file, position, cx),
+                            false => t.clear_files(cx),
+                        }
+                    });
+                },
+            ))
+            .on_drop(cx.listener(Self::drop_audio))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.dropped(files, window, cx);
             }))

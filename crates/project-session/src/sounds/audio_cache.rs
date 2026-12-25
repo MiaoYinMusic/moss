@@ -182,9 +182,15 @@ pub(super) struct Files {
     /// What was in the store when the project was opened, and has arrived since. To
     /// ask the store about one file takes as long as reading its whole folder.
     here: BTreeSet<FileHash>,
+    /// Of those, the ones that an overview could not be made of.
+    unreadable: BTreeSet<FileHash>,
+    /// The rows in view and the selected file, in the order in which they are wanted.
+    pub shown: Vec<FileHash>,
     /// What the plan wants, the next to be heard first.
     wanted: Vec<FileHash>,
-    /// Counts the changes of `wanted`.
+    /// What somebody listens to, if the song does not need it. Nothing waits for it.
+    listened: Option<FileHash>,
+    /// Counts the changes of these two.
     generation: u64,
     /// Looks for the missing ones.
     search: Option<Task<Vec<FileHash>>>,
@@ -200,6 +206,8 @@ pub(super) struct Files {
 
 struct File {
     content: Content,
+    /// The song has not needed it since it was read.
+    is_unanalysed: bool,
     /// Once it has been made.
     analysis: Option<Arc<Analysis>>,
     detected: Option<Arc<Detected>>,
@@ -220,6 +228,7 @@ impl Files {
     pub fn look_into(&mut self, store: &Store) {
         let files = store.list().unwrap_or_default();
         self.here = files.into_iter().map(file_hash).collect();
+        self.unreadable.clear();
     }
 
     /// Loads what is wanted. Returns what is there now.
@@ -248,15 +257,17 @@ impl Files {
                 wanted.push(file);
             }
         }
-        if wanted != self.wanted {
+        let listened = core.preview.file().filter(|file| !wanted.contains(file));
+        if wanted != self.wanted || listened != self.listened {
+            self.listened = listened;
             self.wanted = wanted;
             self.generation += 1;
             self.forget_unwanted();
         }
-        self.here.extend(arrived);
         self.look_for(arrived.iter().copied());
-        self.search(&core.store);
+        self.search(core);
         let mut come = self.collect(core);
+        self.analyse_wanted();
         self.collect_analyses(core);
         self.load(core);
         self.stretch(core, &speeds, Instant::now(), &mut come);
@@ -267,12 +278,17 @@ impl Files {
     pub fn store_changed(&mut self, store: &Store) {
         self.look_into(store);
         self.search = None;
-        (self.files).retain(|_, file| !matches!(file.content, Content::Loading(..)));
+        let here = &self.here;
+        (self.files).retain(|file, found| match found.content {
+            Content::Loading(..) => false,
+            Content::Missing => !here.contains(file),
+            _ => true,
+        });
     }
 
     fn forget_unwanted(&mut self) {
         let generation = self.generation;
-        for file in &self.wanted {
+        for file in self.wanted.iter().chain(&self.listened) {
             if let Some(file) = self.files.get_mut(file) {
                 file.wanted_in = generation;
             }
@@ -300,9 +316,11 @@ impl Files {
         }
     }
 
-    /// Reads these again if they were missing.
+    /// Remember files found on disk even if nothing needs them by the next read.
     fn look_for(&mut self, files: impl Iterator<Item = FileHash>) {
         for file in files {
+            self.here.insert(file);
+            self.unreadable.remove(&file);
             // A pending read may have looked before the file was there.
             if let Some(found) = self.files.get(&file)
                 && !matches!(found.content, Content::Ready(_))
@@ -312,21 +330,25 @@ impl Files {
         }
     }
 
-    fn search(&mut self, store: &Store) {
+    /// Finds what was put into the folder by hand: what the song misses and the rows in view.
+    fn search(&mut self, core: &mut Core) {
         if let Some(search) = &self.search {
             if let Some(found) = search.poll() {
                 self.search = None;
-                self.look_for(found.unwrap_or_default().into_iter());
+                let found = found.unwrap_or_default();
+                core.changed.files.extend(&found);
+                self.look_for(found.into_iter());
             }
             return;
         }
         let now = Instant::now();
-        if self.missing().next().is_none() {
+        let rows = self.shown.iter().filter(|file| !self.here.contains(file));
+        let missing: BTreeSet<_> = self.missing().chain(rows.copied()).collect();
+        if missing.is_empty() {
             self.search_at = None;
         } else if *self.search_at.get_or_insert(now + LOOK_AGAIN) <= now {
             self.search_at = None;
-            let missing: BTreeSet<_> = self.missing().collect();
-            let store = store.clone();
+            let store = core.store.clone();
             self.search = Some(Task::start(move |_| {
                 let there = store.list()?.into_iter().map(file_hash);
                 Ok(there.filter(|file| missing.contains(file)).collect())
@@ -348,8 +370,7 @@ impl Files {
                 Ok(Some(sound)) => {
                     come.push(*hash);
                     self.here.insert(*hash);
-                    self.analyses
-                        .push((*hash, analyse(&sound, None, self.requests.contains(hash))));
+                    file.is_unanalysed = true;
                     Content::Ready(sound)
                 }
                 Ok(None) => {
@@ -367,10 +388,31 @@ impl Files {
         come
     }
 
-    fn load(&mut self, core: &mut Core) {
+    /// An analysis holds the samples. Those of a file that somebody only listens to should
+    /// go again, however long it takes.
+    fn analyse_wanted(&mut self) {
+        for hash in &self.wanted {
+            if let Some(file) = self.files.get_mut(hash)
+                && file.is_unanalysed
+                && let Content::Ready(sound) = &file.content
+            {
+                file.is_unanalysed = false;
+                self.analyses
+                    .push((*hash, analyse(sound, None, self.requests.contains(hash))));
+            }
+        }
+    }
+
+    /// How many files are being read.
+    pub fn readers(&self) -> usize {
         let is_loading = |file: &&File| matches!(file.content, Content::Loading(..));
-        let busy = self.files.values().filter(is_loading).count();
-        let next: Vec<_> = (self.wanted.iter())
+        self.files.values().filter(is_loading).count()
+    }
+
+    fn load(&mut self, core: &mut Core) {
+        let busy = self.readers();
+        // Somebody waits for the one to listen to.
+        let next: Vec<_> = (self.listened.iter().chain(&self.wanted))
             .filter(|file| !self.files.contains_key(file))
             .take(READERS.saturating_sub(busy))
             .copied()
@@ -395,6 +437,7 @@ impl Files {
             core.changed.files.insert(hash);
             let file = File {
                 content: Content::Loading(task, name),
+                is_unanalysed: false,
                 analysis: None,
                 detected: None,
                 wanted_in: self.generation,
@@ -410,6 +453,7 @@ impl Files {
             .push((hash, analyse(&sound, None, self.requests.contains(&hash))));
         let file = File {
             content: Content::Ready(sound),
+            is_unanalysed: false,
             analysis: None,
             detected: None,
             wanted_in: self.generation,
@@ -627,9 +671,21 @@ impl Files {
         self.here.contains(&hash)
     }
 
+    /// Whether it is worth the try to look at it.
+    pub fn is_readable(&self, file: FileHash) -> bool {
+        self.here.contains(&file) && !self.unreadable.contains(&file)
+    }
+
+    /// Looking at it has shown that it is not there any more, or that it is damaged.
+    pub fn is_bad(&mut self, file: FileHash, is_there: bool) {
+        match is_there {
+            true => self.unreadable.insert(file),
+            false => self.here.remove(&file),
+        };
+    }
+
     /// Something has been written into the store.
     pub fn add_to_store(&mut self, file: FileHash) {
-        self.here.insert(file);
         self.look_for([file].into_iter());
     }
 
@@ -804,7 +860,7 @@ impl Files {
             .collect()
     }
 
-    fn sound(&self, hash: FileHash) -> Option<&Sound> {
+    pub fn sound(&self, hash: FileHash) -> Option<&Sound> {
         match &self.files.get(&hash)?.content {
             Content::Ready(sound) => Some(sound),
             _ => None,
@@ -818,7 +874,11 @@ impl Files {
             Some(Content::Damaged) => FileState::Damaged,
             Some(Content::Missing) => FileState::Missing,
             // It waits for its turn.
-            None if self.wanted.contains(&hash) => FileState::Loading(0.0),
+            None if self.wanted.contains(&hash) || self.listened == Some(hash) => {
+                FileState::Loading(0.0)
+            }
+            None if self.unreadable.contains(&hash) => FileState::Damaged,
+            None if self.is_here(hash) => FileState::OnDisk,
             None => FileState::Missing,
         }
     }
@@ -1215,6 +1275,7 @@ mod tests {
             file,
             File {
                 content: Content::Loading(Task::start(|_| Ok(None)), "Verse".into()),
+                is_unanalysed: false,
                 analysis: None,
                 detected: None,
                 wanted_in: 0,
@@ -1261,6 +1322,7 @@ mod tests {
             file,
             File {
                 content: Content::Loading(task, "Verse".into()),
+                is_unanalysed: false,
                 analysis: None,
                 detected: None,
                 wanted_in: 0,
@@ -1284,6 +1346,92 @@ mod tests {
     }
 
     #[test]
+    fn listening_to_a_mono_file_does_not_analyse_it_until_the_song_uses_it() {
+        use moss_media_files::{Format, write_wav};
+        use moss_project_model::{NewRecording, TrackKind};
+
+        let mut rig = Rig::new("Test");
+        let path = rig.folder().join("Hit.wav");
+        let mut mono = vec![0.; 4410];
+        mono[1470..].fill(0.5);
+        write_wav(&path, &mono, 44_100., 1, Format::Float32).unwrap();
+        let file = file_hash(rig.core.store.put_file(path).unwrap());
+        rig.open();
+        rig.tick();
+        let before = rig.editor().document().clone();
+        rig.changes.clear();
+        rig.play_file(file, 1200).unwrap();
+        assert!(rig.core.editor.take_outgoing().is_empty());
+        rig.tick();
+        assert_eq!(rig.listening().unwrap().frame, None);
+        assert!(rig.sounds.files.wanted.is_empty());
+        crate::support::wait_for_message([&mut rig], "the file", |[r]| {
+            r.listening().unwrap().frame.is_some()
+        });
+        let heard = rig.advance(Duration::from_millis(100));
+        let frames = heard.as_chunks::<2>().0;
+        assert!(frames.iter().all(|[l, r]| l == r));
+        assert!(frames[200][0].abs() < 0.001);
+        assert!((frames[500][0] - 0.5).abs() < 0.001);
+        assert!((frames[3450][0] - 0.5).abs() < 0.001);
+        let end = rig.frames(file).unwrap().len() / 2 - 1200;
+        assert!(frames[end..].iter().all(|frame| *frame == [0., 0.]));
+        assert!(rig.listening().is_none());
+        rig.tick();
+        assert!(rig.sounds.files.listened.is_none());
+        assert!(rig.sounds.files.analyses.is_empty() && rig.analysis(file).is_none());
+        assert_eq!(*rig.editor().document(), before);
+        assert!(rig.changes.iter().all(|c| !c.sharing && !c.transport));
+
+        let recording = NewRecording {
+            file,
+            frames: 4800,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        rig.edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Hits", None)?;
+            e.add_recording(track, recording, 0, 0, "Hit")
+        })
+        .unwrap();
+        rig.until("the analysis", |s| s.analysis(file).is_some());
+    }
+
+    #[test]
+    fn stop_while_loading_forgets_the_file_even_if_the_song_loads_it() {
+        use moss_media_files::{Format, write_wav};
+
+        let mut rig = Rig::new("Test");
+        let path = rig.folder().join("Take.wav");
+        write_wav(&path, &[0.25; 4800], SAMPLE_RATE, 1, Format::Float32).unwrap();
+        rig.import_audio(&path, None, 0).unwrap();
+        rig.until("the import", |s| s.project().clips().len() == 1);
+        let clip = rig.project().clips().next().unwrap();
+        let file = rig.project().recording(clip.source).unwrap().file;
+        rig.open();
+        rig.tick();
+        rig.seek(960);
+        rig.play_file(file, 0).unwrap();
+        rig.tick();
+        assert!(matches!(rig.file_state(file), FileState::Loading(_)));
+        rig.stop();
+        assert_eq!(rig.playhead(), 960.);
+        rig.until("the song loads it", |s| {
+            s.file_state(file) == FileState::Ready
+        });
+        assert_eq!(crate::support::peak(&rig.advance(crate::support::TICK)), 0.);
+        assert!(rig.listening().is_none());
+        rig.play_file(file, 0).unwrap();
+        assert!(crate::support::peak(&rig.advance(crate::support::TICK)) > 0.2);
+        rig.stop();
+        assert_eq!(rig.playhead(), 960.);
+        assert!(rig.listening().is_none());
+        rig.stop();
+        assert_eq!(rig.playhead(), 0.);
+    }
+
+    #[test]
     fn a_missing_mono_take_is_analysed_and_warped_when_it_arrives() {
         use moss_media_files::{Format, write_wav};
         let mut rig = Rig::new("Anna");
@@ -1296,6 +1444,9 @@ mod tests {
         let file = file_hash(hash);
         let stored = rig.core.store.path(&hash).unwrap();
         let hidden = rig.folder().join("Pending.wav");
+        files.look_into(&rig.core.store);
+        assert_eq!(files.state(file), FileState::OnDisk);
+        assert_eq!(files.missing().next(), None);
         std::fs::rename(&stored, &hidden).unwrap();
         let point = FlexPoint::new;
         let map = FlexMap::default()
@@ -1322,6 +1473,8 @@ mod tests {
         while files.missing().next().is_none() {
             tick(&mut files, &[]);
         }
+        assert_eq!(files.state(file), FileState::Missing);
+        assert!(!files.is_here(file));
         assert!(files.samples(file, &needs[0].shape).is_none());
         std::fs::rename(hidden, stored).unwrap();
         tick(&mut files, &[file]);

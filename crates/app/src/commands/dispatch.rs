@@ -162,14 +162,19 @@ impl ProjectWindow {
             .on_action(in_window::<ToggleEditor>(cx, |this, window, cx| {
                 this.toggle_lower(Lower::Editor, window, cx);
             }))
-            .on_action(in_shell::<ToggleUndoHistory>(cx, |this, cx| {
-                this.toggle_side(Side::History, cx);
+            .on_action(in_window::<ToggleUndoHistory>(cx, |this, window, cx| {
+                this.toggle_side(Side::History, window, cx);
             }))
-            .on_action(in_shell::<TogglePeople>(cx, |this, cx| {
-                this.toggle_side(Side::People, cx);
+            .on_action(in_window::<ToggleProjectAudio>(cx, |this, window, cx| {
+                this.toggle_side(Side::Audio, window, cx);
             }))
-            .on_action(in_shell::<ToggleMessages>(cx, |this, cx| {
-                this.toggle_side(Side::Messages, cx);
+            .on_action(in_window::<SearchProjectAudio>(cx, Self::search_audio))
+            .on_action(in_shell::<PlayProjectAudio>(cx, Self::play_audio))
+            .on_action(in_window::<TogglePeople>(cx, |this, window, cx| {
+                this.toggle_side(Side::People, window, cx);
+            }))
+            .on_action(in_window::<ToggleMessages>(cx, |this, window, cx| {
+                this.toggle_side(Side::Messages, window, cx);
             }))
             .on_action(in_window::<ToggleMusicalTyping>(cx, Self::toggle_typing))
             .on_action(in_shell::<TogglePluginWindows>(

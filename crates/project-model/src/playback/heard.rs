@@ -138,7 +138,7 @@ impl Project {
     ) -> Vec<Heard> {
         let mut windows = Vec::new();
         let keep = |window: &AudioSpan| windows.push(window.clone());
-        let mut whole = self.solve(track, is_there, |_| true, keep);
+        let mut whole = self.solve(self.clips_on(track), is_there, |_| true, keep);
         // What was set at cuts that nobody hears says nothing about the sound.
         whole.iter_mut().for_each(|span| span.joined.clear());
         let mut pieces: Vec<(usize, bool, AudioSpan)> = Vec::new();

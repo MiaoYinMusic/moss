@@ -2325,6 +2325,17 @@ impl Editor {
         }
     }
 
+    /// The change that made something, and who did. Of what comes from a template, only who
+    /// began the project is known, and when.
+    pub(crate) fn making_of(&self, id: ObjectId) -> Option<(ChangeId, PersonId)> {
+        let birth = self.document.record(id)?.entry(Field::BIRTH)?;
+        let step = self.history.step(birth.origin);
+        let step = step.or_else(|| self.history.step(birth.stamp));
+        Some(step.map_or((birth.stamp, self.me), |step| {
+            (step.change.id, step.change.author.person)
+        }))
+    }
+
     /// "You", a name, or "Claude, for Anna".
     pub fn author_name(&self, author: &Author) -> String {
         let person = match self.agent.is_none() && author.person == self.me {

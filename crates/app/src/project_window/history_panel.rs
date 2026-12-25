@@ -312,9 +312,59 @@ impl Render for HistoryPanel {
     }
 }
 
+pub(crate) fn local_time(time: SystemTime) -> (String, String) {
+    let Some([_, min, hour, day, month, year, ..]) = local_fields(time) else {
+        return ("Unknown date".into(), "—".into());
+    };
+    let month = &MONTHS[month as usize][..3];
+    (
+        format!("{month} {day}, {}", i64::from(year) + 1900),
+        format!("{hour:02}:{min:02}"),
+    )
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// In few words if it is read `now`.
+pub(super) fn file_time(time: SystemTime, now: Option<SystemTime>) -> String {
+    let Some([_, min, hour, day, month, year, _, ordinal, _]) = local_fields(time) else {
+        return "Unknown date".into();
+    };
+    let month = MONTHS[month as usize];
+    let year = i64::from(year) + 1900;
+    let date = match now.and_then(local_fields) {
+        Some([_, _, _, _, _, y, _, n, _]) if i64::from(y) + 1900 == year => match n - ordinal {
+            0 => "Today".into(),
+            1 => "Yesterday".into(),
+            _ => format!("{day} {}", &month[..3]),
+        },
+        Some([_, _, _, _, _, y, _, 0, _])
+            if i64::from(y) + 1900 == year + 1 && month == "December" && day == 31 =>
+        {
+            "Yesterday".into()
+        }
+        Some(_) => format!("{day} {} {year}", &month[..3]),
+        None => format!("{day} {month} {year}"),
+    };
+    format!("{date}, {hour:02}:{min:02}")
+}
+
 /// Darwin's localtime_r accounts for daylight saving at the time of the edit.
 /// The first nine fields of struct tm are ints, followed by the offset and zone.
-pub(crate) fn local_time(time: SystemTime) -> (String, String) {
+fn local_fields(time: SystemTime) -> Option<[i32; 9]> {
     #[repr(C)]
     struct Tm {
         fields: [i32; 9],
@@ -335,17 +385,8 @@ pub(crate) fn local_time(time: SystemTime) -> (String, String) {
     };
     // SAFETY: time_t is i64 on Apple silicon. Both arguments live through
     // the call and the output is exclusively borrowed. We never use zone.
-    if unsafe { localtime_r(&seconds, &mut result) }.is_null() {
-        return ("Unknown date".into(), "—".into());
-    }
-    let [_, min, hour, day, month, year, ..] = result.fields;
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ][month as usize];
-    (
-        format!("{month} {day}, {}", i64::from(year) + 1900),
-        format!("{hour:02}:{min:02}"),
-    )
+    let valid = !unsafe { localtime_r(&seconds, &mut result) }.is_null();
+    valid.then_some(result.fields)
 }
 
 #[cfg(test)]
@@ -365,6 +406,30 @@ mod tests {
             saved: false,
             conflict: false,
             can_undo: index.is_multiple_of(2),
+        }
+    }
+
+    #[test]
+    fn yesterday_is_the_day_before_also_at_new_year() {
+        let hour = Duration::from_secs(3600);
+        // Noon on 1 January 2027, wherever this computer is.
+        let noon = (0..48)
+            .map(|h| UNIX_EPOCH + Duration::from_secs(1_798_675_200) + h * hour)
+            .find(|&t| matches!(local_fields(t), Some([_, _, 12, 1, 0, 127, ..])))
+            .unwrap();
+        let day = |january: u32| noon + 24 * hour * january - 24 * hour;
+        let before = noon - 24 * hour;
+        for (made, now, date) in [
+            (day(1), day(1), "Today, 12:"),
+            (before, day(1), "Yesterday, 12:"),
+            (before - 24 * hour, day(1), "30 Dec 2026, 12:"),
+            (day(1), day(2), "Yesterday, 12:"),
+            // Two days ago.
+            (before, day(2), "31 Dec 2026, 12:"),
+            (day(1), day(3), "1 Jan, 12:"),
+        ] {
+            let text = file_time(made, Some(now));
+            assert!(text.starts_with(date), "{text}");
         }
     }
 
