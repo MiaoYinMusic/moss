@@ -1081,7 +1081,7 @@ impl Editor {
                 let last = &clips[clips.len() - 1];
                 let ids: BTreeSet<_> = clips.iter().map(|c| c.id).collect();
                 let others_of =
-                    |p: &Project| p.render_spans(first.track, |c| !ids.contains(&c.id), true);
+                    |p: &Project| p.spans_to_join(first.track, |c| !ids.contains(&c.id), true);
                 let before = others_of(&editor.project);
                 // They were split before.
                 if first.reversed {
@@ -1161,7 +1161,7 @@ impl Editor {
             check_range(start, end.saturating_sub(start))?;
             let others = e
                 .project
-                .render_spans(track, |c| !selected.contains(&c.id), true);
+                .spans_to_join(track, |c| !selected.contains(&c.id), true);
             if others.iter().any(|s| s.start < end && s.end > start) {
                 return Err(EditError::Impossible(AMONG));
             }
@@ -1203,7 +1203,7 @@ impl Editor {
                 ));
             }
             let after = e.project.audio_spans(track);
-            let mut rest = e.project.render_spans(track, |c| c.id != joined, true);
+            let mut rest = e.project.spans_to_join(track, |c| c.id != joined, true);
             // Its fades are in the file. One from a neighbour would be heard twice.
             let fades = |s: &AudioSpan| {
                 (s.cross_in == FadeType::Out && s.fade_in_ms > 0.)

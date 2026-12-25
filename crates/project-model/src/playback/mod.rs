@@ -886,6 +886,47 @@ impl Project {
         result
     }
 
+    /// Like [`Self::render_spans`]. A fade can lie on one half of a split region and be
+    /// heard in both. The other half has its part of it here.
+    pub fn spans_to_join(
+        &self,
+        track: TrackId,
+        selected: impl Fn(&Clip) -> bool,
+        in_place: bool,
+    ) -> Vec<AudioSpan> {
+        let mut result = self.render_spans(track, selected, in_place);
+        let full = self.audio_spans(track);
+        let ms = |a, b| self.tempo.frames_between(a, b) / SAMPLE_RATE * 1000.;
+        for span in &mut result {
+            let i = full.partition_point(|s| s.end <= span.start);
+            let Some(whole) = full
+                .get(i)
+                .filter(|s| s.file == span.file && s.start <= span.start && s.end >= span.end)
+            else {
+                continue;
+            };
+            let before = whole.fade_in_before_ms + ms(whole.start, span.start);
+            if whole.start < span.start
+                && whole.cross_in == crate::FadeType::Out
+                && before < whole.fade_in_ms
+            {
+                span.fade_in_ms = whole.fade_in_ms;
+                span.fade_in_before_ms = before;
+                span.fade_in_curve = whole.fade_in_curve;
+            }
+            let after = whole.fade_out_after_ms + ms(span.end, whole.end);
+            if whole.end > span.end
+                && whole.cross_out == crate::FadeType::Out
+                && after < whole.fade_out_ms
+            {
+                span.fade_out_ms = whole.fade_out_ms;
+                span.fade_out_after_ms = after;
+                span.fade_out_curve = whole.fade_out_curve;
+            }
+        }
+        result
+    }
+
     fn spans(
         &self,
         track: TrackId,

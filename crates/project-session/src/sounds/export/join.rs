@@ -242,7 +242,7 @@ impl Group {
     }
 
     fn render_spans(&self, p: &Project) -> Vec<AudioSpan> {
-        p.render_spans(self.track, |c| self.ids.binary_search(&c.id).is_ok(), false)
+        p.spans_to_join(self.track, |c| self.ids.binary_search(&c.id).is_ok(), false)
     }
 
     fn minimum(&self, tempo: &TempoMap) -> i64 {
