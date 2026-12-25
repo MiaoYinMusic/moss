@@ -1489,17 +1489,20 @@ impl ProjectWindow {
             return cx.stop_propagation();
         }
         let plays_notes = (self.typing.as_ref()).is_some_and(|t| t.read(cx).is_visible());
+        let files_have_focus = self.audio_panel.focus_handle(cx).is_focused(window);
         let first_track = self.timeline.read(cx).new_track_form().cloned();
-        if first_track.is_some_and(|form| {
-            form.update(cx, |form, cx| form.key(event, !plays_notes, window, cx))
-        }) {
+        if !files_have_focus
+            && first_track.is_some_and(|form| {
+                form.update(cx, |form, cx| form.key(event, !plays_notes, window, cx))
+            })
+        {
             return cx.stop_propagation();
         }
         let Some(command) = plain_command(&event.keystroke) else {
             return;
         };
-        let regions_have_focus = !self.roll.focus_handle(cx).is_focused(window)
-            && !self.audio_panel.focus_handle(cx).is_focused(window);
+        let regions_have_focus =
+            !self.roll.focus_handle(cx).is_focused(window) && !files_have_focus;
         if command.regions_only() && !regions_have_focus {
             return;
         }
