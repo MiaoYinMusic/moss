@@ -727,6 +727,29 @@ mod tests {
         assert_eq!(core.starts, 2);
     }
 
+    /// Somebody else sets another tempo or cycle, and the room moves on from there.
+    #[test]
+    fn a_small_step_of_the_room_is_no_new_playback() {
+        for (late, is_new) in [(20_000, false), (100_000, false), (2 * SECOND, true)] {
+            let mut rig = crate::support::Rig::new("Keys");
+            let core = &mut rig.core;
+            let command = playing(None);
+            let now = command.server_time_us;
+            core.play_from(ticks(command.beat));
+            let mut room = SharedPlayback {
+                command: Some(Command {
+                    server_time_us: now - late,
+                    ..command
+                }),
+                ..SharedPlayback::default()
+            };
+            let starts = core.starts;
+            room.obey(core, now);
+            room.tick_at(core, now, None);
+            assert_eq!(core.starts > starts, is_new, "{late} us");
+        }
+    }
+
     #[test]
     fn a_late_correction_does_not_leave_a_permanent_gap() {
         let mut rig = crate::support::Rig::new("Ben");
