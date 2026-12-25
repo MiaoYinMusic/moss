@@ -72,7 +72,7 @@ Parameter names include their group in the plug-in, such as “Filter Cutoff” 
 | Action or position | How the curve behaves |
 | --- | --- |
 | Points | Each point has its own time and value. Simultaneous edits to different points both survive |
-| Between points | Volume follows a straight line along the fader’s travel, so it looks straight on screen. Pan and parameters change linearly. Mute changes in steps |
+| Between points | Volume follows a straight line along the fader’s travel, so it looks straight on screen. Pan and parameters change linearly. You can [bend these lines](#bend-a-line). Mute changes in steps |
 | Before the first or after the last point | The nearest end value holds |
 | Fader with points | The fader follows the curve. In Read, dragging leaves the curve intact and the fader springs back on release. Without points the fader sets a fixed value |
 | Vertical step | Two points at the same time or one tick apart |
@@ -89,6 +89,16 @@ Touching ranges count because each pass adds a neighboring point to restore the 
 See [Collaboration](collaboration.md#when-two-people-edit-at-once) for rollbacks, exceptions and notices.
 
 During MIDI recording, Moss remembers plug-in knob movements until the notes enter a region. It writes both together for one undo. Cycle passes merge into the same region. A later pass replaces the parts you rewrite. Moss skips movements outside the region and tells you. Discarding the recording discards the movements too.
+
+### Bend a line
+
+Drag the dot in the middle of a line to bend it, for a swell or a filter that opens late. With ⌃⇧ you can drag the line anywhere. A label shows how far it is bent, up to 100 %. Double-click the dot to make the line straight again.
+
+- The bend belongs to the line between two points. Move either point and it stays.
+- A new point on a bent line, or a new part of the curve, leaves the rest as it was.
+- Copied points take a bend along if both ends of the line are selected.
+- Short lines have no dot, but ⌃⇧ bends them. Mutes and lines that are level, or nearly so, cannot be bent. Make the track taller to bend a flat line. In region automation, both ends must be in the same region.
+- Moss 0.2.10 and 0.2.11 keep the bend and pass it on, but play and show a straight line.
 
 ### Move automation with regions
 

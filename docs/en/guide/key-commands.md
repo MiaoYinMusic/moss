@@ -219,9 +219,10 @@ This choice stays on this Mac too, and a recording keeps the mode it began with.
 | Automation | Parameter name in the track header / Read | Choose which parameter the lane shows. A ● marks parameters that already have a curve / choose Read, Touch, Latch or Write, or turn automation off |
 | Automation | Parameter menu | Browse by effect. Open an effect with more than 30 parameters to see Search Parameters. Last Touched identifies the last plug-in parameter you adjusted if it belongs to this track |
 | Automation | Triangle on the left of the header, + / × | Expand additional lanes below the track, add a lane / close one |
-| Automation | Click an empty track / click a curve / double-click empty space | Create a curve without changing the sound / add a point on the line / add a point at the pointer |
+| Automation | Click an empty track / click a curve beside its dots / double-click empty space | Create a curve without changing the sound / add a point on the line / add a point at the pointer |
 | Automation | Double-click a point or select it and press ⌫ | Delete it |
 | Automation | Drag a point / drag the line between points / drag empty space | Move and overwrite points you cross / add and move a point / select points in a time range |
+| Automation | Drag the dot in the middle of a line / ⌃⇧-drag the line anywhere / double-click the dot | [Bend the line](../features/mixing.md#bend-a-line) / the same / make it straight again |
 | Automation | ⇧-click / ⌥-click / ⌥-drag | Toggle selection / select this point and all later points / copy selected points |
 | Automation | Press ⌃ after starting a drag | Adjust the value in finer steps |
 | Automation | Pencil / ⌥ with Pencil | Draw a curve / draw steps, one per division |
@@ -286,7 +287,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Apply Last Fade | Apply the previous fade to selected regions. You can select several audio regions and enter milliseconds together in Fade In and Fade Out in the inspector |
 | ⌃⌥X / ⌃⇧R / ⌃[ / ⌃] | Crossfade / reverse / trim the region start or end to a transient |
 | F, ⌃⌥⌘P | Drag flex markers directly in the Tracks area, automatic punch recording |
-| Other automation features | Curved lines, Trim and Relative modes, automation trails and ramp time when moving regions, separate automation snap settings, automation event list |
+| Other automation features | Curves in the form of an S, Trim and Relative modes, automation trails and ramp time when moving regions, separate automation snap settings, automation event list |
 | Other Flex features | Monophonic, Rhythmic, Speed and Tempophone algorithms, stretching a marquee selection together, ⌥-dragging a marker without moving audio, restoring a marker’s original position, snapping to another track’s transients, manually adding or removing transients |
 | D, O, Y, N, W, L, number keys | Reserved for the List Editors, Project Files, Smart Controls, Score Editor, Audio File Editor, Live Loops and numeric commands |
 | Chords | Moss has no Session Players, chord groups, preset progressions, scales or chord entry from a MIDI keyboard. Repeat chords with ⌥-drag or copy and paste |

@@ -1,0 +1,33 @@
+# scripts/ui-tests/run-one-window.sh target/automation-bend scripts/ui-tests/automation-bend.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+click #tool-pencil
+drag 595,150 1075,150
+wait-idle
+click #tool-pointer
+key a
+wait-idle
+# Over a region: in for two bars, out for one, a short line and a level one.
+double 595,200
+double 1075,150
+double 1315,200
+double 1345,170
+double 1420,170
+wait-idle
+shot dots.png
+
+# The dot goes along with the pointer, and the project waits for the release.
+down 835,175
+move 835,170
+move 835,185
+shot bending.png
+up 835,185
+wait-idle
+state one.txt
+drag 1135,163 1135,152 ctrl-shift
+wait-idle
+move 1200,300
+shot bent.png
+state two.txt
+quit
