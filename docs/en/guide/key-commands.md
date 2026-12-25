@@ -15,7 +15,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Transport | , / . | Go to the previous or next bar line. During playback, press comma on the first beat to go back a bar |
 | Transport | / | Enter a position. Return confirms and Esc cancels. Focus returns to the previous editing area |
 | Transport | C / K / ⇧K | Toggle cycle / metronome / count-in. In Settings, Count-in offers Off, 1 Bar (default) or 2 Bars. It sounds only before recording |
-| Transport | R / ⇧R | [Start recording / Capture as Recording](#recording-and-take-folders). If you played along without pressing R, press ⇧R during playback or after stopping. Starting playback again clears the previous performance |
+| Transport | R / ⇧R | [Start recording / Capture as Recording](#recording-and-take-folders). If you played along without pressing R, press ⇧R during playback or after stopping. Starting playback or moving the playhead during playback clears the previous performance |
 | Cycle | U / ⌘U | Set the locators from the selection and turn on cycle. U rounds both ends to bar lines. ⌘U keeps exact positions. Selected sections, markers or chords set the range too. With no selection the range stays put |
 | Ruler | Click or drag in the lower half, or ⇧-click empty track space | Move the playhead |
 | Ruler | Drag a range in the upper half | Turn on cycle. Drag an end to resize or the middle to move. Click to toggle. ⇧-click to adjust the nearer end. Turning cycle off keeps the range. With cycle on, playback starts at the left locator |

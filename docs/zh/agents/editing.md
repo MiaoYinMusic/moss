@@ -52,6 +52,7 @@
 | `move_regions` | `track` 指最上面一行的目标轨，保留行距。默认 `overlap:"layer"` 叠放。`trim` 裁掉下面被盖住的部分，`crossfade` 还给相接的录音加交叉渐变。别人锁住音符的片段不裁，会报错。返回 `tracks`、`at`，修剪时另列 `trimmed`、`deleted`、`split_off`。只因后面的片段变了而多循环或少循环的不算。`at` 是要求的位置，交叉渐变从重叠的中点开始，变短的片段都在 `trimmed` 里。一起移动的片段保持原来的上下顺序 |
 | `copy_regions` | `track` 和 `overlap` 同移动，另外可给这些片段所在的轨道文件夹，复制回原来各轨。要盖住已有片段，给 `to` 指定落点。一次复制多份时，后一份按 `overlap` 盖住前一份，和分几次复制一样 |
 
+- 单独发 `{"do":"capture_midi"}`，把最近一次播放时用 MIDI 键盘或演奏键盘弹的内容留下来。停下后也能用。重新播放或在播放中挪动播放头，之前弹的就不再保留。`regions` 列出新建或改过的片段编号，把 `step` 交给 `undo` 就能一起撤销。没有新弹的内容就会报错。
 - `set_region` 的 `gain_db` 会存进 MIDI 片段。乐器实时演奏时听不到这项增益，答复的 `gain_not_heard.regions` 列出这些片段。可用 `set_strip` 的 `volume_db` 调整整轨音量，或用 `change_notes` 的 `velocity` 改音符力度。
 - `set_region` 的 `loop_until` 可以给位置、`"next"` 或 `"off"`。给位置时只在执行当时检查同轨的下一个起点。只有 `"next"` 会跟随以后的改动。
 - 给定位置超过下一个起点时，结果的 `loop_until` 按片段编号列出提前停下的位置。没有空间时，点名的报错，批量的列在 `left_out`。若要改变时长，先用一次 `set_region` 设置 `stretch_percent` 或 `follow_tempo`，再用一次设置循环。
@@ -121,7 +122,6 @@
 - `set_track_inputs` 和 `arm_tracks` 分别单独发，只改这台 Mac 的设置，没有共享历史或撤销编号。两者都给 `tracks`。`set_track_inputs` 的 `first` 从 1 起，按轨道顺序连续分配，`stereo:true` 时每轨两个声道。
 - `arm_tracks` 给 `on`，同样可以关闭联动。抢同一输入时，按给出的顺序，每个输入都优先给先点名的轨道。保存输入失败时，输入和启用状态都不变。
 - macOS 已拒绝麦克风权限时，若会启用实机音频输入，整次请求都不做，包括编组和轨道文件夹带上的轨道。结果和 `read strip` 可查实际录音启用状态和音频输入，`moved_with` 也说明哪条轨道被取消启用。这两项操作只准备录音。
-- 单独发 `{"do":"capture_midi"}`，把最近一次播放时用 MIDI 键盘或演奏键盘弹的内容留下来。停下后也能用，直到下次播放。`regions` 列出新建或改过的片段编号，把 `step` 交给 `undo` 就能一起撤销。这次播放没弹，或上次留下来以后没再弹，都会报错。
 - `solo_tracks` 也单独发，只改本机。给 `tracks` 和 `on`，默认跟组联动，`alone:true` 单改。只给 `on:false` 清除全部独奏。`tracks` 和 `moved_with` 分别列出点名和联动中实际改变的轨道及其 `soloed` 状态。
 
 ## 混音组

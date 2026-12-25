@@ -137,9 +137,9 @@ pub(crate) enum Work {
 }
 
 /// Capture as Recording. Keep what the person played on a MIDI keyboard or with
-/// Musical Typing during the latest playback, even after stopping. Returns the
-/// region IDs in regions. Finds nothing if the person hasn't played since playback
-/// started or since the last capture. Send alone.
+/// Musical Typing during the latest playback, even after stopping. Starting playback
+/// or moving the playhead during playback clears the previous performance. Returns
+/// the region IDs in regions. Fails if nothing new was played. Send alone.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Capture {}
