@@ -65,7 +65,7 @@ use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
 use crate::project_window::template_dialog::TemplateDialog;
 use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
-use crate::timeline::{OpenEditor, Timeline};
+use crate::timeline::{Copied, OpenEditor, Timeline};
 use crate::widgets::{Floating, Menus};
 use crate::{application, file_dialogs, widgets, widgets::theme};
 
@@ -230,6 +230,11 @@ impl ProjectWindow {
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, _: &OpenEditor, window, cx| {
             this.open_lower(Lower::Editor, window, cx);
+        })
+        .detach();
+        cx.subscribe(&timeline, |this, _, _: &Copied, cx| {
+            this.roll
+                .update(cx, crate::piano_roll::PianoRoll::clear_clipboard);
         })
         .detach();
         cx.subscribe_in(&audio, window, |this, _, menu: &OpenMenu, window, cx| {
@@ -1447,9 +1452,24 @@ impl ProjectWindow {
             || self.layout.inspector && self.mixing.inspector.read(cx).has_menu(cx)
     }
 
-    /// Such a menu gets the keys before whatever has the focus. The focus stays
-    /// where it is, because it decides what the commands in the menu are about.
-    fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// A question or menu gets the keys before whatever has the focus. The
+    /// focus decides what the commands in a menu are about.
+    fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.timeline.read(cx).dialog,
+            Some(track_dialogs::Dialog::Automation(..))
+        ) {
+            match event.keystroke.key.as_str() {
+                "enter" if !event.is_held && !event.keystroke.modifiers.modified() => {
+                    self.timeline.update(cx, |t, cx| {
+                        t.answer_automation(crate::settings::MoveAutomation::Always, cx);
+                    })
+                }
+                "escape" => self.timeline.update(cx, Timeline::cancel),
+                _ => {}
+            }
+            return cx.stop_propagation();
+        }
         let is_taken = self.popup_key(event, window, cx)
             || (self.effects.panels).update(cx, |p, cx| p.menu_key(event, window, cx))
             || self.layout.inspector
@@ -1781,7 +1801,7 @@ impl Render for ProjectWindow {
                     this.timeline.update(cx, |_, cx| cx.notify());
                 }
             }))
-            .capture_key_down(cx.listener(Self::menu_key))
+            .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 this.typing_key(event, cx);

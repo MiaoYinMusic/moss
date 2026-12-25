@@ -290,6 +290,23 @@ fn a_moving_knob_belongs_to_its_place_in_the_song() {
     assert_eq!(exact(ben, track), [0], "it begins to fall after the region");
 }
 
+/// Automation that goes along with a region jumps where the region ends.
+#[test]
+fn a_print_knows_the_value_before_a_jump_at_its_end() {
+    let (mut band, track, clip, slot) = duet();
+    let ben = &mut band.editors[1];
+    let end = ben.span(clip).1;
+    let drive = Automated::Parameter(slot, 7);
+    ben.add_points(drive, &[(BAR, 0.2), (end, 0.8), (end, 0.1)])
+        .unwrap();
+    print(ben, 100);
+    assert_eq!(exact(ben, track), [100]);
+    let mut rise = ben.project().points(drive)[1];
+    rise.value = 0.5;
+    ben.change_points(drive, &[rise], "Change Point").unwrap();
+    assert_eq!(exact(ben, track), [0]);
+}
+
 #[test]
 fn a_comp_is_printed_in_one_go() {
     let (mut band, track, ..) = duet();

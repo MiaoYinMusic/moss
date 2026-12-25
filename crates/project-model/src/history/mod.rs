@@ -1130,6 +1130,11 @@ impl Editor {
                 let Some(edit) = self.history.step(*id) else {
                     return Err(EditError::NothingToUndo);
                 };
+                // The redo only brought back what the edit had made.
+                let mut made = edit.born();
+                made.retain(|id| keep.contains(&(*id, Field::DELETED)));
+                let writes = edit.change.writes.iter().map(|w| (w.object, w.field));
+                skip.extend(writes.filter(|(id, _)| made.contains(id)));
                 if matches!(edit.change.kind, ChangeKind::Redo(_) | ChangeKind::Undo(_)) {
                     return Err(EditError::NothingToUndo);
                 }

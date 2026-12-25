@@ -88,6 +88,7 @@ See [Key commands and mouse gestures](../guide/key-commands.md#current-limitatio
 | Modes such as Touch are personal and start in Read when a project opens | The project stores the mode | One person choosing Touch should never make another’s fader write |
 | Everyone shares Off, labeled Off for Everybody | No other member | Ignoring curves on just one Mac would change the mix there |
 | Instrument track plug-in automation lives only in regions. You cannot draw in the gaps | Both track and region automation | The render for others includes automation and travels with the region |
+| Automation moved with regions returns to its old value right at the edge of the region. A curve with no matching control on the new track stays where it was, or on the clipboard after Cut, and a notice names it | Ramp Time sets how long the return takes. Logic asks what to do with orphaned automation | The music after the region sounds as before, and no curve gets lost |
 | Control bar master volume stays local and out of bounces | Controls project master volume | People use different speakers. The Stereo Out fader belongs to the project |
 | Reverb and Delay start at Dry 0%, Wet 100% on a bus fed only by sends | Set manually | The original sound already comes through the tracks |
 | Each plug-in instance can restart separately. Take Over requires the same format | Audio Units | Different formats with the same name cannot read each other’s settings |
