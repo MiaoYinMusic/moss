@@ -417,6 +417,14 @@ impl NoteTake {
                 }
             }
         };
+        self.play_at(played, place);
+    }
+
+    pub fn play_before(&mut self, played: &Played) {
+        self.play_at(played, BEFORE);
+    }
+
+    fn play_at(&mut self, played: &Played, place: Place) {
         self.now = self.now.max(place);
         match played.kind {
             NoteKind::On { velocity } => self.press(played.key, velocity_of(velocity), place),

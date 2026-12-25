@@ -327,8 +327,14 @@ impl Recording {
                 self.hands.entry(*track).or_default().play(played);
             }
         }
+        // It can have waited in the queue since before R, when something else was heard.
+        let is_old = (played.heard).is_some_and(|h| h.seeks < core.engine.seeks());
         for take in &mut self.running.notes {
-            take.play(played);
+            if is_old {
+                take.play_before(played);
+            } else {
+                take.play(played);
+            }
         }
     }
 
