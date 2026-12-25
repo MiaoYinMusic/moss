@@ -555,11 +555,11 @@ impl Editor {
         let mut told_at = 0;
         // As long as a parent had the same song, what I was told there I was told here, too. Not
         // after that: what was taken back or made again there can be missing here.
-        let mut alike = editor.alternatives.line();
+        let mut line = editor.alternatives.line();
         for logged in log {
             match logged {
                 Logged::Here(session) => here = Some(session),
-                Logged::Told(alternative, id) if alike.contains(&alternative) => {
+                Logged::Told(alternative, id) if line.contains(&(alternative, true)) => {
                     let all = &editor.alternatives;
                     let here = editor.history.place(id).map(|place| all.behind(place));
                     if let Some(told) = here.or_else(|| all.behind_closed(id)) {
@@ -569,7 +569,7 @@ impl Editor {
                 }
                 Logged::Change(change) => {
                     newest = Some(change.id);
-                    alike.retain(|id| editor.alternatives.keeps_alike(*id, &change));
+                    editor.alternatives.compare(&mut line, &change);
                     editor.load(change);
                 }
                 Logged::Number(id, number) => {

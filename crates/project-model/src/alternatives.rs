@@ -1,7 +1,7 @@
 //! Several versions of a song beside each other, like the branches of git.
 //!
 //! All of them are in one log and one sequence of numbers. An editor has one of them open.
-//! Main is what every Moss up to 0.2.10 sees, and is stored as it always was.
+//! Main is what every Moss up to 0.2.11 sees, and is stored as it always was.
 //!
 //! **Which change belongs to which alternative.** This decides what people hear, and every
 //! computer has to come to the same answer, so it can never change again.
@@ -16,13 +16,14 @@
 //!    had it: `Known` covers it, and it belongs to the parent. See [`Alternatives::belongs`].
 //! 4. `Known` covers a change if it names it by itself, or if it names one of the same writing
 //!    session that is not older. A session sends its changes in the order of their dates, so
-//!    who has one of them has all before it. That is so on every way: each change waits until
-//!    the server has the one before, the server keeps them all in one sequence, and everybody
-//!    reads that sequence from its beginning, without a gap. After a break, or on another
-//!    server, it begins again with the first one that is missing. It is wrong for two kinds,
-//!    and `Known` names each of these by itself. What takes something back borrows an older
-//!    date and a session number that nobody writes with, see [`ChangeId::behind`]. And what is
-//!    larger than [`LARGEST`] as it is stored is never sent, but later ones of its session are.
+//!    who has one of them has all before it. That is so on every way: each change goes out
+//!    behind the one before, the server takes none that follows one it has refused and keeps
+//!    them all in one sequence, and everybody reads that from its beginning, without a gap.
+//!    After a break, or on another server, it begins again with the first one that is missing.
+//!    It is wrong for two kinds, and `Known` names each of these by itself. What takes
+//!    something back borrows an older date and a session number that nobody writes with, see
+//!    [`ChangeId::behind`]. And what is larger than [`LARGEST`] as it is stored is never sent,
+//!    but later ones of its session are.
 //!
 //! So whatever somebody does later belongs to no other alternative, and neither does what
 //! was done before but had not reached the maker. Nothing here looks at the contents of a
@@ -52,7 +53,7 @@ const PACKED: [u8; 2] = [0, 5];
 const LIST: [u8; 2] = [0, 6];
 
 /// More than packing adds to a change.
-pub(crate) const PACKED_BYTES: usize = 100;
+const PACKED_BYTES: usize = 100;
 
 /// No server takes a change with more bytes. This is a part of the rule: if a later version
 /// can send more, it still has to name each of these by itself.
@@ -157,7 +158,7 @@ impl Known {
 
 impl Change {
     /// As a change that was made in this alternative is stored and sent: whole, behind
-    /// a harmless one that versions up to 0.2.10 keep and pass on without showing it. For them it
+    /// a harmless one that versions up to 0.2.11 keep and pass on without showing it. For them it
     /// is one of those that [`Editor::set_first_state`] makes, but it writes nothing.
     pub(crate) fn pack(&self, made_in: ChangeId) -> Self {
         let author = Author {
@@ -203,14 +204,16 @@ impl Change {
         }
     }
 
-    /// Whether it is about the list of alternatives and not about the song.
+    /// Whether it is about the list of alternatives and not about the song. As with a packed one,
+    /// it is not if it does something in Main.
     pub(crate) fn is_of_list(&self) -> bool {
-        self.rest.starts_with(&LIST)
+        self.rest.starts_with(&LIST) && self.does_nothing()
     }
 
     /// A change of the list with its author, as the history shows it.
     fn with_author(&self) -> Option<Self> {
-        let rest = self.rest.strip_prefix(&LIST)?;
+        let rest = self.rest.strip_prefix(&LIST);
+        let rest = rest.filter(|_| self.is_of_list())?;
         let (person, _) = postcard::take_from_bytes(rest).ok()?;
         let mut change = self.clone();
         change.author.person = person;
@@ -311,20 +314,28 @@ impl Alternatives {
         id == ChangeId::MAIN
     }
 
-    /// The open one with its parents.
-    pub fn line(&self) -> Vec<ChangeId> {
+    /// The open one with its parents, and whether each has the same song: an empty one so far.
+    pub fn line(&self) -> Vec<(ChangeId, bool)> {
         let parent = |id: &ChangeId| Some(self.begins.get(id)?.parent);
-        std::iter::successors(Some(self.open), parent).collect()
+        let line = std::iter::successors(Some(self.open), parent);
+        line.map(|id| (id, true)).collect()
     }
 
-    /// Whether this change leaves the open one and this one with the same song, if they had that
-    /// before.
-    pub fn keeps_alike(&self, id: ChangeId, change: &Change) -> bool {
-        if id == self.open || change.is_of_list() {
-            return true;
+    /// Notes in [`Self::line`] who has another song than the open one after this change. What is
+    /// too large for the others does not count: all that I did and was told before an alternative
+    /// of theirs began is about that one, too, also if this is missing there.
+    pub fn compare(&self, line: &mut [(ChangeId, bool)], change: &Change) {
+        if line.len() == 1 || change.is_of_list() || change.is_too_large() {
+            return;
         }
-        let belongs = |to| self.belongs(change, change.made_in(), to);
-        belongs(id) == belongs(self.open)
+        let made_in = change.made_in();
+        let is_here = self.belongs(change, made_in, self.open);
+        let mut is_there = false;
+        // From Main on, because each has it if its parent has it and its maker knew it.
+        for (id, is_alike) in line.iter_mut().rev() {
+            is_there = *id == made_in || is_there && self.begins[id].known.covers(change);
+            *is_alike &= is_there == is_here;
+        }
     }
 
     fn read_list(&mut self, change: &Change) {
@@ -390,6 +401,11 @@ impl Alternatives {
 
     pub fn count(&self) -> usize {
         self.closed.len()
+    }
+
+    /// Whether nobody has ever made one.
+    pub fn is_empty(&self) -> bool {
+        self.begins.is_empty()
     }
 
     /// Forgets the last ones of those that [`Self::sort_in`] has kept, until only so many are
@@ -671,7 +687,7 @@ impl Editor {
 
     fn name_to_edit(&self, id: ChangeId) -> Result<String, EditError> {
         if id == ChangeId::MAIN {
-            return Err(EditError::Impossible("Main can only stay as it is"));
+            return Err(EditError::Impossible("Main cannot be renamed or deleted"));
         }
         match self.alternatives.is_there(id) {
             true => Ok(self.alternatives.name(id)),
@@ -700,7 +716,7 @@ fn a_name(name: &str) -> Result<String, EditError> {
     match name.trim() {
         "" => Err(EditError::Impossible("an alternative needs a name")),
         name if name != one_line(name) => Err(EditError::Impossible(
-            "this name is too long for an alternative, or has more than one line",
+            "this name is too long for an alternative, or has a line break or hidden characters",
         )),
         name => Ok(name.to_owned()),
     }

@@ -83,8 +83,8 @@ pub(crate) struct Looked {
     pub has_news: bool,
     /// Those whose edits have crossed a step before this one have been told.
     pub told: usize,
-    /// How many changes of other alternatives the log has before that place. In 0.2.10, these
-    /// are steps of Main, too, and the log can name one of them.
+    /// How many changes of other alternatives the log has before that place. Up to 0.2.11,
+    /// these are steps of Main, too, and the log can name one of them.
     pub told_elsewhere: usize,
     /// My steps before this one have been compared with all that the server got earlier.
     pub judged: usize,
@@ -1385,13 +1385,17 @@ impl Editor {
     /// the server would drop the second change. None if there are no more.
     fn id_behind(&self, id: ChangeId) -> Option<ChangeId> {
         let nth = match self.history.taken_back.contains_key(&id) {
-            // Up to 0.2.10, Moss takes the first one in Main without looking whether it is free.
+            // Up to 0.2.11, Moss takes the first one in Main without looking whether it is free.
             false if self.alternatives.open == ChangeId::MAIN => 0,
             _ => {
                 let all = self.alternatives.with(&self.history.steps);
                 let there = all.filter_map(|it| it.change.id.nth_behind(id));
-                // An older one than the last would not count. The first one is left to Main.
-                there.max().unwrap_or(0) + 1
+                match self.alternatives.is_empty() {
+                    // As up to 0.2.11. Two can have the same number, see [`ChangeId::behind`].
+                    true => there.count() as u64,
+                    // An older one than the last would not count. The first one is left to Main.
+                    false => there.max().unwrap_or(0) + 1,
+                }
             }
         };
         id.behind(nth, self.session())
