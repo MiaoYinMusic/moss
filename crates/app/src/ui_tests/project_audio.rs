@@ -950,14 +950,17 @@ fn the_list_shows_a_joined_file_and_what_nothing_uses_any_more(cx: &mut TestAppC
     r.press("f", false);
     assert_eq!(r.list_state().0, 2);
     r.press("alt-space", false);
-    assert!(r.listening());
+    let file =
+        |r: &Rig| (r.cx).read(|cx| r.document.read(cx).session().listening().map(|it| it.file));
+    let heard = file(&r);
+    assert!(heard.is_some());
     // The keys go back to the song, and both regions stay selected.
     let region = r.at(TICKS_PER_QUARTER, 0);
     r.click(region);
     r.press("cmd-a", false);
     r.press("cmd-j", false);
     finish_join(&mut r);
-    assert!(r.listening());
+    assert_eq!(file(&r), heard);
     let [joined] = r.selected()[..] else {
         panic!("{:?}", r.selected())
     };

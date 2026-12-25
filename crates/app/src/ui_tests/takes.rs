@@ -1498,13 +1498,11 @@ fn joining_two_recordings_selects_the_new_region(cx: &mut TestAppContext) {
     assert!(r.project(|p| old.iter().all(|&id| p.clip(id).is_none())));
 }
 
-/// One track needs no file and keeps its first region, the other one gets a new region.
-#[gpui::test]
-fn joining_on_two_tracks_selects_both_results(cx: &mut TestAppContext) {
-    let (mut r, drums) = record_after_drums(cx, 0.75);
+/// Selects two recordings and, on a track below, two halves that need no file.
+fn select_on_two_tracks(r: &mut Rig, drums: ClipId) -> [ClipId; 2] {
     let track = r.clip(drums).0;
     r.press("cmd-a", false);
-    let other = r.document.update(r.cx, |w, cx| {
+    r.document.update(r.cx, |w, cx| {
         let mut ids = w.selection().regions.clone();
         assert_eq!(ids.len(), 2);
         let length = w.project().clip(drums).unwrap().length;
@@ -1521,8 +1519,16 @@ fn joining_on_two_tracks_selects_both_results(cx: &mut TestAppContext) {
         let halves = halves.unwrap();
         ids.extend(halves);
         w.select(Some(track), ids, cx);
-        halves[0]
-    });
+        halves
+    })
+}
+
+/// One track needs no file and keeps its first region, the other one gets a new region.
+#[gpui::test]
+fn joining_on_two_tracks_selects_both_results(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let track = r.clip(drums).0;
+    let [other, _] = select_on_two_tracks(&mut r, drums);
     r.press("cmd-j", false);
     finish_join(&mut r);
     let selected = r.selected();
@@ -1625,6 +1631,41 @@ fn a_gain_in_the_hand_ends_with_its_region_when_the_join_arrives(cx: &mut TestAp
     r.press("cmd-z", false);
     r.tick();
     assert_eq!(state(&r, drums).0, 0.);
+}
+
+/// This track needs no file, so its first region stays. As if the join had been done at once,
+/// the gain is that of the whole region.
+#[gpui::test]
+fn a_gain_in_the_hand_goes_on_with_the_region_that_a_join_lengthens(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let [left, right] = select_on_two_tracks(&mut r, drums);
+    r.press("cmd-j", false);
+    r.document.update(r.cx, |w, cx| {
+        w.select(w.selection().track, vec![left], cx);
+    });
+    r.frames();
+    r.click_widget("tool-gain");
+    let from = r.at(BEAT / 2, 1);
+    let to = from - point(px(0.), px(9.2));
+    r.drag_moves(from, to, Modifiers::default());
+    let gain = |r: &Rig| {
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            let clip = session.project().clip(left).unwrap();
+            (session.region_gain(clip), clip.gain_db)
+        })
+    };
+    assert_eq!(gain(&r), (6., 0.));
+    finish_join(&mut r);
+    assert!(r.project(|p| p.clip(right).is_none()));
+    assert_eq!(gain(&r), (6., 0.));
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    r.tick();
+    assert_eq!(gain(&r), (6., 6.));
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(gain(&r), (0., 0.));
+    assert!(r.project(|p| p.clip(right).is_none()));
 }
 
 /// The speaker of a take is still held down when the merged region takes the place of the

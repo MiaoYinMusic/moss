@@ -1981,7 +1981,9 @@ fn a_comp_is_merged_as_it_plays_while_somebody_listens_to_a_take_of_it() {
             if who != Listener::Nobody {
                 rig.audition_take(clip, id, None, who == Listener::Speaker)
                     .unwrap();
-                levels(&rig.play_for(MOMENT), 0.125);
+                // A job that is waiting begins in this tick, and only a later one can end it.
+                rig.tick();
+                levels(&rig.let_pass(MOMENT), 0.125);
             }
         };
         if is_first {
@@ -2160,10 +2162,10 @@ fn a_performance_is_captured_unchanged_while_a_comp_is_merged() {
         let keys = rig.add_instrument("Keys").0;
         rig.tick();
         rig.select_track(Some(keys));
-        let mut job = (arrives != Arrives::Never).then(|| merge(&mut rig, clip));
-        let mut arrive = |rig: &mut Rig, now: Arrives| {
+        let arrive = |rig: &mut Rig, now: Arrives| {
             if arrives == now {
-                joined(rig, job.take().unwrap());
+                let job = merge(rig, clip);
+                joined(rig, job);
                 assert!(rig.auditioned_take().is_none());
             }
         };
@@ -2183,8 +2185,12 @@ fn a_performance_is_captured_unchanged_while_a_comp_is_merged() {
         tap(&mut rig, 76);
         rig.play_live(LiveEvent::Sustain(false));
         arrive(&mut rig, Arrives::BeforeCapture);
+        let job = (arrives == Arrives::AfterCapture).then(|| merge(&mut rig, clip));
         rig.capture_midi().unwrap();
-        arrive(&mut rig, Arrives::AfterCapture);
+        if let Some(job) = job {
+            joined(&mut rig, job);
+            assert!(rig.auditioned_take().is_none());
+        }
         let played = rig.project().performance(keys);
         // Each of them is a step of its own, in the order in which they came.
         let mut steps = vec!["Record"];
