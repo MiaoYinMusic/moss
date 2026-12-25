@@ -352,8 +352,9 @@ impl SharedPlayback {
     }
 
     fn tick_at(&mut self, core: &mut Core, now: i64, connected: Option<&Client>) {
-        // Until Stop comes back, correcting against the old Play would start us again.
-        if self.pending.as_ref().is_some_and(|p| p.play.is_none()) {
+        // After Stop, correcting against the old Play would start us again. Wait for the
+        // answer, also if I have pressed Play since.
+        if self.pending.is_some() && !core.transport.playing {
             return;
         }
         let Some(command) = self.command.filter(|it| self.is_in_step && it.playing) else {
