@@ -202,17 +202,19 @@ impl StartWindow {
             .child(dim(recent.when.clone()))
             .child(name.mt(space(6., 1.)).child(recent.name.clone()))
             .child(
-                // One line. The facts that do not fit are in the next one, which nobody sees.
+                // One line, up to the lanes. The facts that do not fit are in the next one, which
+                // nobody sees.
                 div()
                     .id("facts")
                     .debug_selector(|| "facts".into())
                     .mt(space(7., 2.))
+                    .mr(px(-8.))
                     .h(px(15.6))
                     .overflow_hidden()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_x(px(8.))
+                    .gap_x(px(7.))
                     .text_size(px(12.))
                     .text_color(soft())
                     .whitespace_nowrap()
