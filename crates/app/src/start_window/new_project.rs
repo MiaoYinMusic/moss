@@ -2,12 +2,12 @@
 
 use gpui::{
     ClickEvent, Context, Div, FontWeight, Hsla, MouseDownEvent, SharedString, Window, div,
-    linear_color_stop, linear_gradient, prelude::*, px, rgb,
+    prelude::*, px, rgb,
 };
 use moss_project_session::Template;
 
 use super::picture::Picture;
-use super::{StartEvent, StartWindow, folder, heading, small_button, soft, stage};
+use super::{StartEvent, StartWindow, folder, green_button, heading, small_button, soft, stage};
 use crate::timeline::track_header::icon_of;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
@@ -49,17 +49,12 @@ impl StartWindow {
         let is_low = room < 320.;
         let space = |full: f32, low: f32| px(if is_low { low } else { full });
         let room = room - if is_low { 187. } else { 222. };
-        let choose = small_button("project-folder", "Choose…")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::ChooseFolder)));
-        let place = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(icon(Icon::Folder, 17., rgb(0xacb0b2).into()))
-            .child(folder(&self.data.default_folder).flex_1())
-            .child(choose);
+        let is_first = self.is_first();
+        let create = self.create_button(window, cx);
+        let templates = label("Templates")
+            .mt(space(12., 6.))
+            .mb(px(6.))
+            .text_size(px(12.));
         let row = |name| {
             let name = label(name).w(px(69.));
             div().flex_none().flex().items_center().child(name)
@@ -68,7 +63,12 @@ impl StartWindow {
             .flex_none()
             .w(px(356.))
             .px(px(23.))
-            .pt(space(16., 14.))
+            .pt(
+                match is_first && self.error.is_none() && self.note.is_none() {
+                    true => px(40.),
+                    false => space(16., 14.),
+                },
+            )
             .pb(space(21., 10.))
             .flex()
             .flex_col()
@@ -77,45 +77,48 @@ impl StartWindow {
             .border_color(theme::border())
             .bg(rgb(0x202223))
             .child(heading("New Project"))
-            .child(
-                label("Templates")
-                    .mt(space(12., 6.))
-                    .mb(px(6.))
-                    .text_size(px(12.)),
-            )
-            .child(self.tiles(room, cx))
+            .when(!is_first, |it| {
+                it.child(templates).child(self.tiles(room, cx))
+            })
             .child(
                 row("Name")
-                    .mt(space(21., 11.))
+                    .mt(if is_first { px(16.) } else { space(21., 11.) })
                     .child(div().flex_1().min_w_0().child(self.name.clone())),
             )
-            .child(row("Location").mt(space(11., 5.)).h(px(28.)).child(place))
-            .child(div().flex_1())
+            .child(
+                row("Location")
+                    .mt(space(11., 5.))
+                    .h(px(28.))
+                    .child(self.location(cx)),
+            )
+            .when(!is_first, |it| it.child(div().flex_1()))
             .children(self.messages().map(|it| it.flex_none().pb(px(5.))))
-            .child(self.create_button(window, cx))
+            .child(create.when(is_first, |it| it.mt(px(20.))))
+    }
+
+    /// The folder for something new, and the button for another one.
+    pub(super) fn location(&self, cx: &Context<Self>) -> Div {
+        let choose = small_button("project-folder", "Choose…")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::ChooseFolder)));
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(icon(Icon::Folder, 17., rgb(0xacb0b2).into()))
+            .child(folder(&self.data.default_folder).flex_1())
+            .child(choose)
     }
 
     fn create_button(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let green = |above, below| {
-            linear_gradient(
-                180.,
-                linear_color_stop(rgb(above), 0.),
-                linear_color_stop(rgb(below), 1.),
-            )
-        };
         let sign = || div().debug_selector(|| "return-creates".into()).child("↩");
         // Otherwise it opens a song, or accepts the new name of a template.
         let return_creates = !self.is_in_list(window) && self.renaming.is_none();
-        let button = widgets::frame("choose-project", "Create")
+        let button = green_button("choose-project", "Create")
             .h(px(32.))
             .min_w(px(116.))
             .gap(px(14.))
-            .rounded(px(7.))
-            .bg(green(0x98d46b, 0x8cc860))
-            .hover(move |style| style.bg(green(0xa6df7e, 0x98d66a)))
-            .text_color(theme::on(theme::accent()))
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
             .when(return_creates, |it| it.child(sign()))
             .on_click(cx.listener(|this, _, _, cx| this.create(cx)));
         div().flex_none().flex().justify_end().child(button)

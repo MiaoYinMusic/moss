@@ -1,10 +1,13 @@
 //! The song that ⌘↩ opens: what there is to know about it, and its arrangement.
 
+use std::path::Path;
+
 use gpui::{
-    App, Bounds, Context, Div, FontWeight, Hsla, Pixels, Point, SharedString, Stateful, TextAlign,
-    TransformationMatrix, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    App, Bounds, Canvas, Context, Div, FontWeight, Hsla, Pixels, Point, SharedString, Stateful,
+    TextAlign, TransformationMatrix, Window, canvas, div, fill, outline, point, prelude::*, px,
+    rgb, size,
 };
-use moss_project_model::{Bars, Ticks};
+use moss_project_model::{Bars, Ticks, TrackKind};
 
 use super::frame::{FOOTER, TOOLBAR};
 use super::picture::{Lane, Picture};
@@ -21,13 +24,13 @@ use crate::{widgets, widgets::theme};
 /// What the rest of the window needs.
 const REST: f32 = 410.;
 /// Left of the lanes, for the signs of the tracks.
-const SIGNS: f32 = 28.;
+pub(super) const SIGNS: f32 = 28.;
 /// Above the lanes, for the numbers of the bars.
-const RULER: f32 = 20.;
-const LANE: f32 = 24.;
+pub(super) const RULER: f32 = 20.;
+pub(super) const LANE: f32 = 24.;
 const LEAST_LANE: f32 = 6.;
 /// Below and behind each region.
-const GAP: f32 = 1.5;
+pub(super) const GAP: f32 = 1.5;
 /// The least distances of bar lines, and of those with a number.
 const LINES: f64 = 8.;
 const NUMBERS: f64 = 60.;
@@ -49,52 +52,28 @@ pub(super) fn room_below(window: &Window) -> f32 {
     f32::from(window.viewport_size().height) - TOOLBAR - height(window) - FOOTER
 }
 
+/// The dark part below the toolbar.
+pub(super) fn strip(height: f32) -> Div {
+    div()
+        .flex_none()
+        .h(px(height))
+        .flex()
+        .items_center()
+        .bg(background())
+        .border_b_1()
+        .border_color(theme::border())
+}
+
 impl StartWindow {
     pub(super) fn stage(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let height = height(window);
         let recent = self.place_on_stage().map(|i| &self.data.recents[i]);
-        let picture = recent.and_then(|it| self.pictures.get(&it.path));
-        let (picture, problem) = match picture {
-            Some(Ok(picture)) => (Some(picture), None),
-            Some(Err(problem)) => (None, Some(problem.clone())),
-            None => (None, None),
+        let arrangement = match recent {
+            Some(recent) => self.arrangement_or_problem(recent),
+            None => self.blank_lanes(height - 18., cx),
         };
-        let is_missing = recent.is_some_and(|it| it.missing);
-        let arrangement = div().flex_1().min_w_0().h_full().flex().flex_col();
-        let arrangement = if let Some(problem) = problem.filter(|_| !is_missing) {
-            let problem = widgets::text("stage-problem", problem);
-            let problem = problem.max_w(px(420.)).text_center().text_color(soft());
-            arrangement.items_center().justify_center().child(problem)
-        } else {
-            let picture = picture.cloned();
-            let is_damaged = picture.as_ref().is_some_and(|it| it.is_damaged);
-            let waves = self
-                .waves
-                .as_ref()
-                .filter(|it| Some(&it.song) == self.stage.as_ref());
-            let waves = waves.map(|it| it.lanes.clone()).unwrap_or_default();
-            let lanes = canvas(
-                |_, _, _| (),
-                move |place, (), window, cx| paint(picture.as_deref(), &waves, place, window, cx),
-            );
-            let damaged = "The end of this song is damaged. Opening it keeps the damaged part in a separate file.";
-            let damaged = widgets::text("stage-problem", damaged);
-            let damaged = damaged.flex_none().pl(px(SIGNS)).pt(px(9.));
-            arrangement
-                .child(lanes.flex_1().min_h_0().w_full())
-                .when(is_damaged, |it| {
-                    it.child(damaged.text_size(px(12.)).text_color(theme::cycle()))
-                })
-        };
-        div()
+        strip(height)
             .debug_selector(|| "stage".into())
-            .flex_none()
-            .h(px(height))
-            .flex()
-            .items_center()
-            .bg(background())
-            .border_b_1()
-            .border_color(theme::border())
             .child(
                 div()
                     .flex_none()
@@ -104,6 +83,37 @@ impl StartWindow {
                     .children(recent.map(|it| self.about(it, height < 190., window, cx))),
             )
             .child(arrangement.h(px(height - 18.)).mr(px(23.)))
+    }
+
+    fn arrangement_or_problem(&self, recent: &Recent) -> Div {
+        let place = div().flex_1().min_w_0().flex().flex_col();
+        let picture = self.pictures.get(&recent.path);
+        if let Some(Err(problem)) = picture.filter(|_| !recent.missing) {
+            let problem = widgets::text("stage-problem", problem.clone());
+            let problem = problem.max_w(px(420.)).text_center().text_color(soft());
+            return place.items_center().justify_center().child(problem);
+        }
+        let is_damaged = picture.is_some_and(|it| it.as_ref().is_ok_and(|it| it.is_damaged));
+        let damaged = "The end of this song is damaged. Opening it keeps the damaged part in a separate file.";
+        let damaged = widgets::text("stage-problem", damaged);
+        let damaged = damaged.flex_none().pl(px(SIGNS)).pt(px(9.));
+        let lanes = self.arrangement(&recent.path);
+        place
+            .child(lanes.flex_1().min_h_0().w_full())
+            .when(is_damaged, |it| {
+                it.child(damaged.text_size(px(12.)).text_color(theme::cycle()))
+            })
+    }
+
+    /// The lanes of this song. They are empty until it is read.
+    pub(super) fn arrangement(&self, song: &Path) -> Canvas<()> {
+        let picture = self.pictures.get(song).and_then(|it| it.clone().ok());
+        let waves = self.waves.as_ref().filter(|it| it.song == song);
+        let waves = waves.map(|it| it.lanes.clone()).unwrap_or_default();
+        canvas(
+            |_, _, _| (),
+            move |place, (), window, cx| paint(picture.as_deref(), &waves, place, window, cx),
+        )
     }
 
     /// Without much room the people are beside the button.
@@ -261,7 +271,7 @@ fn online_dot(size: f32, behind: Hsla) -> Div {
         .child(dot)
 }
 
-fn more_people(count: usize) -> Div {
+pub(super) fn more_people(count: usize) -> Div {
     let nobody = PersonData {
         id: [0; 16],
         name: String::new(),
@@ -327,6 +337,60 @@ fn bar_lines(bars: &Bars, end: Ticks, ticks_per_px: f64) -> Vec<(Ticks, Option<i
     lines
 }
 
+/// The empty lanes, so many and so high.
+pub(super) fn paint_lanes(
+    area: Bounds<Pixels>,
+    (count, height): (usize, f32),
+    window: &mut Window,
+) {
+    for i in 0..count {
+        let origin = area.origin + point(px(0.), px(height * i as f32));
+        let lane = Bounds::new(origin, size(area.size.width, px(height - 1.)));
+        let color = [rgb(0x101213), rgb(0x141617)][i % 2];
+        window.paint_quad(fill(lane, color));
+    }
+}
+
+/// Between two bars.
+pub(super) fn paint_line(
+    x: Pixels,
+    (top, bottom): (Pixels, Pixels),
+    is_strong: bool,
+    window: &mut Window,
+) {
+    let x = window.pixel_snap(x);
+    let strength = if is_strong { 0x23 } else { 0x0f };
+    let line = Bounds::from_corners(point(x, top), point(x + px(1.), bottom));
+    window.paint_quad(fill(line, gpui::white().opacity(strength as f32 / 255.)));
+}
+
+/// The lanes, below the numbers of the bars if they are known. Returns where the lanes are.
+pub(super) fn paint_grid(
+    bars: Option<(&Bars, Ticks)>,
+    (count, height): (usize, f32),
+    place: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Bounds<Pixels> {
+    let origin = place.origin + point(px(SIGNS), px(RULER));
+    let area = Bounds::from_corners(origin, place.bottom_right());
+    paint_lanes(area, (count, height), window);
+    let Some((bars, width)) = bars else {
+        return area;
+    };
+    let ticks_per_px = width as f64 / f64::from(area.size.width);
+    let ends = (area.top() - px(5.), area.top() + px(height * count as f32));
+    for (tick, number) in bar_lines(bars, width, ticks_per_px) {
+        let x = area.left() + px((tick as f64 / ticks_per_px) as f32);
+        paint_line(x, ends, number.is_some(), window);
+        if let Some(number) = number {
+            let at = point(window.pixel_snap(x) + px(5.), place.top());
+            text(number.to_string(), at, area.right(), window, cx);
+        }
+    }
+    area
+}
+
 /// Without a picture there are only empty lanes.
 fn paint(
     picture: Option<&Picture>,
@@ -335,32 +399,12 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let origin = place.origin + point(px(SIGNS), px(RULER));
-    let area = Bounds::from_corners(origin, place.bottom_right());
     let tracks = picture.map_or(0, |it| it.tracks);
-    let (count, height) = lanes(tracks, area.size.height.into());
-    let top = |i: usize| area.top() + px(height) * i as f32;
-    for i in 0..count {
-        let lane = Bounds::new(
-            point(area.left(), top(i)),
-            size(area.size.width, px(height - 1.)),
-        );
-        let color = [rgb(0x101213), rgb(0x141617)][i % 2];
-        window.paint_quad(fill(lane, color));
-    }
+    let (count, height) = lanes(tracks, f32::from(place.size.height) - RULER);
+    let bars = picture.map(|it| (&it.bars, it.width));
+    let area = paint_grid(bars, (count, height), place, window, cx);
     let Some(picture) = picture else { return };
-    let ticks_per_px = picture.width as f64 / f64::from(area.size.width);
-    for (tick, number) in bar_lines(&picture.bars, picture.width, ticks_per_px) {
-        let x = window.pixel_snap(area.left() + px((tick as f64 / ticks_per_px) as f32));
-        let strength = if number.is_some() { 0x23 } else { 0x0f };
-        let line =
-            Bounds::from_corners(point(x, area.top() - px(5.)), point(x + px(1.), top(count)));
-        window.paint_quad(fill(line, gpui::white().opacity(strength as f32 / 255.)));
-        if let Some(number) = number {
-            let at = point(x + px(5.), place.top());
-            text(number.to_string(), at, area.right(), window, cx);
-        }
-    }
+    let top = |i: usize| area.top() + px(height) * i as f32;
     for (i, lane) in picture.lanes.iter().take(count).enumerate() {
         let left = point(place.left(), top(i));
         let lane_area = Bounds::from_corners(left, point(area.right(), top(i + 1)));
@@ -377,18 +421,54 @@ fn paint(
         );
     }
     if picture.playhead <= picture.width {
-        let x = area.left() + px((picture.playhead as f64 / ticks_per_px) as f32);
+        let x =
+            area.left() + area.size.width * (picture.playhead as f64 / picture.width as f64) as f32;
         paint_playhead(x, place, window);
     }
 }
 
-fn paint_playhead(x: Pixels, place: Bounds<Pixels>, window: &mut Window) {
+pub(super) fn paint_playhead(x: Pixels, place: Bounds<Pixels>, window: &mut Window) {
     let line = Bounds::from_corners(
         point(x - px(0.75), place.top() + px(1.)),
         point(x + px(0.75), place.bottom()),
     );
     window.paint_quad(fill(line, theme::playhead()));
     paint_playhead_handle(point(x, place.top() + px(RULER)), window);
+}
+
+/// Left of a lane of this height. Without a color, it is only the outline of a track.
+pub(super) fn paint_sign(
+    kind: TrackKind,
+    color: Option<Hsla>,
+    lane: Point<Pixels>,
+    height: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let side = height.min(20.);
+    let sign = Bounds::new(
+        lane + point(px(20. - side), px((height - side) / 2.)),
+        size(px(side), px(side)),
+    );
+    let quad = match color {
+        Some(color) => fill(sign, color),
+        None => outline(sign, rgb(0x5d6163), Default::default()),
+    };
+    window.paint_quad(quad.corner_radii(px(side / 5.)));
+    if height >= 14. - GAP {
+        let shape = icon_of(kind);
+        let (data, still) = (shape.svg().as_bytes(), TransformationMatrix::unit());
+        let color = color.map_or(rgb(0x85898a).into(), theme::on);
+        // Fails only if the icon is not valid, which a test makes sure of.
+        let _ = window.paint_svg(
+            sign.dilate(px(-2.)),
+            shape.path().into(),
+            Some(data),
+            still,
+            color,
+            cx,
+        );
+    }
 }
 
 /// Its sign, and its regions with their notes and waves.
@@ -400,26 +480,7 @@ fn paint_lane(
     cx: &mut App,
 ) {
     let height = f32::from(area.size.height) - GAP;
-    let side = height.min(20.);
-    let sign = Bounds::new(
-        area.origin + point(px(20. - side), px((height - side) / 2.)),
-        size(px(side), px(side)),
-    );
-    window.paint_quad(fill(sign, lane.color).corner_radii(px(side / 5.)));
-    if height >= 14. - GAP {
-        let shape = icon_of(lane.kind);
-        let (data, still) = (shape.svg().as_bytes(), TransformationMatrix::unit());
-        let color = theme::on(lane.color);
-        // Fails only if the icon is not valid, which a test makes sure of.
-        let _ = window.paint_svg(
-            sign.dilate(px(-2.)),
-            shape.path().into(),
-            Some(data),
-            still,
-            color,
-            cx,
-        );
-    }
+    paint_sign(lane.kind, Some(lane.color), area.origin, height, window, cx);
     let left = area.left() + px(SIGNS);
     let width = area.right() - left;
     let strip = (height / 4.).min(3.);
@@ -497,7 +558,7 @@ fn text(text: String, at: Point<Pixels>, right: Pixels, window: &mut Window, cx:
 mod tests {
     use super::*;
     use crate::presenters::support::Rig;
-    use moss_project_model::{Bpm, KeySignature, TICKS_PER_WHOLE as BAR, TimeSignature, TrackKind};
+    use moss_project_model::{Bpm, KeySignature, TICKS_PER_WHOLE as BAR, TimeSignature};
 
     #[test]
     fn what_there_is_to_know_about_a_song() {

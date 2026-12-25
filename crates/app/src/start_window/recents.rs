@@ -23,6 +23,18 @@ fn row_height(rows: usize, room: f32) -> f32 {
     room / ((room / ROW - 1. / 3.).round().max(1.) + 1. / 3.)
 }
 
+/// At the left edge of the row that is on the stage.
+pub(super) fn mark() -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top(px(7.))
+        .bottom(px(7.))
+        .w(px(3.))
+        .rounded(px(2.))
+        .bg(theme::text())
+}
+
 impl StartWindow {
     pub(super) fn recents(&self, window: &Window, cx: &Context<Self>) -> Div {
         let recents = &self.data.recents;
@@ -95,14 +107,6 @@ impl StartWindow {
             .tooltip(widgets::tip(recent.name.clone()))
             .child(recent.name.clone());
         let names = div().flex_1().min_w_0().child(name).child(folder);
-        let mark = div()
-            .absolute()
-            .left_0()
-            .top(px(7.))
-            .bottom(px(7.))
-            .w(px(3.))
-            .rounded(px(2.))
-            .bg(theme::text());
         let row = div()
             .id("row")
             .debug_selector(move || format!("recent-{i}"))
@@ -117,7 +121,7 @@ impl StartWindow {
             .rounded(px(7.))
             .text_size(px(12.))
             .when(is_lit, |row| row.bg(theme::card()))
-            .when(is_on_stage, |row| row.child(mark))
+            .when(is_on_stage, |row| row.child(mark()))
             .when(recent.missing, |row| row.text_color(color))
             .child(self.small_picture(recent))
             .child(

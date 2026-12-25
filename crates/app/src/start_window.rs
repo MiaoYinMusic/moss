@@ -2,9 +2,9 @@
 //! the system panel on OpenPanel and supplies fresh recents after Forget.
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
     KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful,
-    Window, div, prelude::*, px, relative,
+    Window, div, linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,12 +18,13 @@ use moss_project_session::{Profile, SavedServer, SharedCopy, Template};
 use moss_sharing::{Invite, ListedSession, ServerLink};
 use picture::Picture;
 use std::rc::Rc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 use waves::Waves;
 
 pub use frame::BUTTONS;
 
 mod frame;
+mod join;
 mod new_project;
 mod online;
 mod picture;
@@ -32,6 +33,7 @@ mod recents;
 mod samples;
 mod stage;
 mod waves;
+mod welcome;
 
 pub struct Recent {
     pub path: PathBuf,
@@ -48,6 +50,8 @@ pub struct StartData {
     pub reopen_last: bool,
     pub default_folder: PathBuf,
     pub suggested_name: String,
+    /// Nothing was ever opened with this profile.
+    pub is_first: bool,
 }
 
 impl StartData {
@@ -65,6 +69,7 @@ impl StartData {
             reopen_last: false,
             default_folder,
             suggested_name: "Untitled".into(),
+            is_first: false,
         }
     }
 
@@ -83,6 +88,7 @@ impl StartData {
             reopen_last: false,
             default_folder,
             suggested_name,
+            is_first: false,
         })
     }
 }
@@ -224,8 +230,9 @@ impl StartWindow {
             field
         });
         let invite = cx.new(|cx| {
-            let mut field = TextField::new("Paste an invitation or server link", cx);
+            let mut field = TextField::new("Paste a link", cx);
             field.set_sensitive(true);
+            field.set_tall(true);
             field
         });
         for field in [&name, &invite] {
@@ -579,7 +586,11 @@ impl StartWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = cx.new(|cx| TextField::with_value(name, cx));
+        let name = cx.new(|cx| {
+            let mut field = TextField::with_value(name, cx);
+            field.set_tall(true);
+            field
+        });
         Self::listen(&name, window, cx);
         self.turn_to(Page::Join(Step::Copy { invite, name }), window, cx);
     }
@@ -669,55 +680,6 @@ impl StartWindow {
         let mut templates = self.data.templates.iter();
         let place = templates.position(|it| Some(it) == self.template.as_ref());
         place.map_or(0, |i| i + 1)
-    }
-
-    fn form(&self, cx: &Context<Self>) -> Div {
-        let (title, asking) = match self.page {
-            Page::Join(Step::Copy { .. }) => ("Folder Name", false),
-            _ => ("Link", true),
-        };
-        let hint = if self.is_checking() {
-            "Checking the server…".into()
-        } else if asking {
-            "Use an invitation from Share Project or a link from the server owner.".into()
-        } else {
-            format!("Location  {}", shown(&self.data.default_folder))
-        };
-        let leave_session = cx.listener(|this, _: &MouseDownEvent, _, cx| {
-            if this.chosen_session().is_some() {
-                this.page = Page::Join(Step::Link);
-                this.work = None;
-                cx.notify();
-            }
-        });
-        let field = div()
-            .min_w_0()
-            .flex_1()
-            .on_mouse_down(MouseButton::Left, leave_session)
-            .child(self.field().clone());
-        let follow = widgets::button("continue-link", "Continue")
-            .on_click(cx.listener(|this, _, window, cx| this.follow_link(window, cx)));
-        let choose = widgets::button("project-folder", "Choose…")
-            .text_xs()
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::ChooseFolder)));
-        let row = || div().flex().gap_2().items_center();
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                row()
-                    .child(div().flex_none().child(title))
-                    .child(field)
-                    .when(asking, |row| row.child(follow)),
-            )
-            .child(
-                row()
-                    .child(dim(hint).min_w_0().flex_1())
-                    .when(!asking, |row| row.child(choose)),
-            )
-            .children(self.messages())
     }
 
     /// What went wrong, and what Moss does or has done.
@@ -1056,143 +1018,12 @@ impl StartWindow {
             });
         }));
     }
-
-    fn session_list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let mut list = div()
-            .id("sessions")
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
-        if self.groups.is_empty() {
-            return list.child(dim("Paste a server link to see its sessions.".into()));
-        }
-        let mut row = 0;
-        for (i, group) in self.groups.iter().enumerate() {
-            if self.groups.len() > 1 {
-                list = list.child(dim(group.server.address().to_string()).mt_2().mb_1());
-            }
-            if let Some(reason) = &group.error {
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .py_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_xs()
-                                .text_color(theme::cycle())
-                                .child(reason.clone()),
-                        )
-                        .child(
-                            widgets::button(format!("retry-sessions-{i}"), "Try Again")
-                                .on_click(cx.listener(move |this, _, _, cx| this.fetch(i, cx))),
-                        ),
-                );
-            } else if group.sessions.is_empty() {
-                let message = if group.server.link().is_none() {
-                    "Add this server with a key to see its sessions."
-                } else if group.request.is_some() {
-                    "Loading sessions…"
-                } else {
-                    "No sessions on this server yet. Projects that are shared through it appear here."
-                };
-                list = list.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::text_dim())
-                        .py_2()
-                        .child(message),
-                );
-            }
-            for song in &group.sessions {
-                list = list.child(self.session_row(row, group.key(song), song, cx));
-                row += 1;
-            }
-        }
-        list
-    }
-
-    fn session_row(
-        &self,
-        i: usize,
-        key: SessionKey,
-        song: &ListedSession,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let selected = self.chosen_session() == Some(&key);
-        let local = self.local_copy(&key).map(|(_, left)| {
-            if left {
-                "On this Mac · Left"
-            } else {
-                "On this Mac"
-            }
-        });
-        let mut detail = div().flex().items_center().gap_1().min_w_0();
-        if song.people.is_empty() {
-            if let Some(time) = UNIX_EPOCH.checked_add(Duration::from_secs(song.changed)) {
-                let (day, clock) = crate::project_window::history_panel::local_time(time);
-                detail = detail.child(dim(format!("{day} · {clock}")));
-            }
-        } else {
-            for person in song.people.iter().take(3) {
-                let badge = online_person(person).badge();
-                detail = detail.child(badge);
-            }
-            let names = song
-                .people
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            detail = detail.child(session_detail("session-people", names).min_w_0());
-        }
-        let row = div()
-            .id(SharedString::from(format!(
-                "{}-{:032x}",
-                key.0,
-                u128::from_be_bytes(key.1)
-            )))
-            .debug_selector(move || format!("session-{i}"))
-            .relative();
-        widgets::findable(row, "session", song.name.clone())
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .h(px(58.))
-            .rounded_md()
-            .cursor_pointer()
-            .when(selected, |row| row.bg(theme::accent_soft()))
-            .when(!selected, |row| row.hover(|s| s.bg(theme::control())))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().child(song.name.clone()))
-                    .child(detail),
-            )
-            .children(local.map(|text| session_detail("session-local", text.into()).flex_none()))
-            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                this.turn_to(Page::Join(Step::Session(key.clone())), window, cx);
-                if click.click_count() == 2 {
-                    this.open_session(&key, window, cx);
-                }
-            }))
-    }
 }
 
 fn online_person(person: &moss_sharing::Person) -> PersonData {
-    let colour = if person.colour == 0 {
-        theme::track(
-            moss_project_model::PersonId::from_bytes(person.id).raw() as usize
-                % theme::TRACK_COLOURS,
-        )
-        .wave
-    } else {
-        gpui::rgb(person.colour).into()
+    let colour = match person.colour {
+        0 => join::person_colors(person).wave,
+        colour => gpui::rgb(colour).into(),
     };
     PersonData {
         id: person.id,
@@ -1204,13 +1035,6 @@ fn online_person(person: &moss_sharing::Person) -> PersonData {
         voice: None,
         status: String::new(),
     }
-}
-
-fn session_detail(_id: &'static str, text: String) -> Div {
-    #[cfg(feature = "drive")]
-    return widgets::findable(dim(text.clone()).relative(), _id, text);
-    #[cfg(not(feature = "drive"))]
-    dim(text)
 }
 
 /// Above a list or a form.
@@ -1264,6 +1088,24 @@ fn folder(path: &Path) -> Stateful<Div> {
         )
 }
 
+/// The one that goes on with what the window is about.
+fn green_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+    let green = |above, below| {
+        linear_gradient(
+            180.,
+            linear_color_stop(gpui::rgb(above), 0.),
+            linear_color_stop(gpui::rgb(below), 1.),
+        )
+    };
+    widgets::frame(id, label)
+        .rounded(px(7.))
+        .bg(green(0x98d46b, 0x8cc860))
+        .hover(move |style| style.bg(green(0xa6df7e, 0x98d66a)))
+        .text_color(theme::on(theme::accent()))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+}
+
 /// One of the smaller ones beside a text.
 fn small_button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
     widgets::button(id, label)
@@ -1296,53 +1138,12 @@ impl StartWindow {
                     .child(self.new_project(window, cx)),
             )
     }
-
-    fn join_page(&self, cx: &Context<Self>) -> Div {
-        let session = self.chosen_session();
-        let rejoin = session
-            .and_then(|key| self.local_copy(key))
-            .is_some_and(|(_, left)| left);
-        let label = match &self.page {
-            Page::Join(Step::Session(_)) if rejoin => Some("Rejoin"),
-            Page::Join(Step::Session(_)) => Some("Open"),
-            Page::Join(Step::Copy { .. }) => Some("Join"),
-            _ => None,
-        };
-        let go_on = label.map(|label| {
-            let button = widgets::primary("choose-project", label).min_w(px(80.));
-            let button =
-                button.on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)));
-            div().flex().justify_end().child(button)
-        });
-        let warning = widgets::text(
-            "rejoin-warning",
-            "Rejoining will send changes made since you left to everyone.",
-        );
-        div()
-            .flex_1()
-            .min_h_0()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.form(cx))
-            .child(
-                div()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme::border())
-                    .text_xs()
-                    .child("Sessions"),
-            )
-            .child(self.session_list(cx))
-            .when(rejoin, |page| page.child(warning.flex_none().text_xs()))
-            .children(go_on)
-    }
 }
 
 impl Render for StartWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match self.page {
+            Page::New if self.is_first() => self.welcome(window, cx),
             Page::New => self.new_page(window, cx),
             Page::Join(_) => self.join_page(cx),
         };
@@ -1358,7 +1159,7 @@ impl Render for StartWindow {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(self.toolbar(cx))
             .child(page)
-            .child(self.footer(cx));
+            .when(self.has_footer(cx), |it| it.child(self.footer(cx)));
         div()
             .size_full()
             .text_size(px(13.0))
@@ -1741,6 +1542,7 @@ mod tests {
             reopen_last: false,
             default_folder: "Music".into(),
             suggested_name: "Untitled 3".into(),
+            is_first: false,
         }
     }
 

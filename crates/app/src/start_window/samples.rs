@@ -425,7 +425,7 @@ pub(super) fn window(
             "Dec 12, 2026 · 11:04",
         )
     });
-    if name.contains("empty") {
+    if name.contains("empty") || name.contains("first") {
         recents.clear();
         templates.clear();
     }
@@ -448,6 +448,7 @@ pub(super) fn window(
         reopen_last: false,
         suggested_name: "Untitled 2".into(),
         default_folder: folder.into(),
+        is_first: name.contains("first"),
     };
     let mut view = StartWindow::new(data, name.starts_with("join"), window, cx);
     view.pictures = pictures;
@@ -475,47 +476,98 @@ pub(super) fn window(
                 field.set_value("moss://127.0.0.1".into(), false, cx)
             });
         }
-        if matches!(name, "join" | "join-failed") {
-            add_sessions(&mut view, name == "join-failed");
+        if !matches!(name, "join-empty" | "join-error") {
+            add_sessions(&mut view, name);
+            let step = match name.contains("copy") {
+                true => {
+                    let name = cx.new(|cx| {
+                        let mut field = TextField::with_value("First Snow".into(), cx);
+                        field.set_tall(true);
+                        field
+                    });
+                    let group = &view.groups[0];
+                    let (server, song) = (&group.server, &group.sessions[0]);
+                    let invite = Invite {
+                        address: server.address().clone(),
+                        project: song.project,
+                        secret: song.secret,
+                    };
+                    Step::Copy { invite, name }
+                }
+                false => {
+                    let place = usize::from(name.contains("local"))
+                        + 2 * usize::from(name.contains("left"));
+                    let group = &view.groups[0];
+                    Step::Session(group.key(&group.sessions[place]))
+                }
+            };
+            view.turn_to(Page::Join(step), window, cx);
+        }
+        if name.contains("copy-error") {
+            view.set_error(
+                "There is already a folder “First Snow.moss”. Choose another name.",
+                cx,
+            );
         }
     }
     view
 }
 
-fn add_sessions(view: &mut StartWindow, one_fails: bool) {
+/// One is only on the server, one also on this Mac, and one was left.
+fn add_sessions(view: &mut StartWindow, name: &str) {
     let group = |address: &str, key: &str| {
         let server = SavedServer::parse(address, &key.repeat(32));
         Group::new(server.expect("sample address"))
     };
-    let mut studio = group("studio.moss.test:8443", "ab");
-    let mut band = group("band.moss.test:443", "cd");
-    let song = |id, title: &str, names: &[&str]| ListedSession {
+    let song = |id, title: &str, changed, people: &[&str]| ListedSession {
         project: [id; 16],
         name: title.into(),
         secret: [0; 32],
-        changed: 1797160800 - u64::from(id) * 3600,
-        people: names
+        changed,
+        people: people
             .iter()
-            .enumerate()
-            .map(|(i, name)| moss_sharing::Person {
-                id: [i as u8; 16],
-                name: (*name).into(),
-                colour: theme::person(i + id as usize),
-                status: vec![],
+            .map(|name| {
+                let place = PEOPLE.iter().position(|it| it == name).unwrap_or_default();
+                moss_sharing::Person {
+                    id: [place as u8; 16],
+                    name: (*name).into(),
+                    colour: theme::person(place),
+                    status: vec![],
+                }
             })
             .collect(),
     };
-    let there = song(1, "Pacific Avenue", &["Jamie Rivera", "Sam Lee"]);
-    studio.sessions = vec![there, song(2, "Summer Demo", &[])];
-    view.data.recents[0].shared = Some(SharedCopy {
-        server: "studio.moss.test:8443".into(),
-        project: [1; 16],
-        left: false,
-    });
-    if one_fails {
+    let there: &[&str] = match name.contains("many") {
+        true => &[
+            "Anna",
+            "Ben",
+            "Mei",
+            "Jonas",
+            "Maximilian Reyes de la Cruz",
+            "Anna",
+            "Ben",
+        ],
+        false => &["Anna", "Ben"],
+    };
+    let mut studio = group("studio.moss.test:8443", "ab");
+    studio.sessions = vec![
+        song(1, "First Snow", 1_797_801_600, there),
+        song(2, "Glass Garden", 1_797_886_080, &[]),
+        song(3, "Blue Hour", 1_797_607_500, &[]),
+    ];
+    let copy = |id, left| {
+        Some(SharedCopy {
+            server: "studio.moss.test:8443".into(),
+            project: [id; 16],
+            left,
+        })
+    };
+    view.data.recents[2].shared = copy(2, false);
+    view.data.recents[4].shared = copy(3, true);
+    view.groups = vec![studio];
+    if name.contains("failed") {
+        let mut band = group("band.moss.test:443", "cd");
         band.error = Some("Couldn’t reach the sharing server. Check your connection.".into());
-    } else {
-        band.sessions.push(song(3, "Ferry Song", &["Max Reyes"]));
+        view.groups.insert(1, band);
     }
-    view.groups = vec![studio, band];
 }

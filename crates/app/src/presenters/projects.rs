@@ -160,6 +160,7 @@ impl ProjectStore {
             None => StartData::in_folder(recents, self.projects.clone()),
         }
         .map_err(|e| format!("Choose another project folder. {e}"))?;
+        data.is_first = !self.profile.join("recent-v1").exists();
         data.reopen_last = list.reopen_last;
         data.templates = Template::all(&self.profile);
         Ok(data)
@@ -548,7 +549,11 @@ mod tests {
     async fn choose_a_folder_create_reopen_and_refuse_a_second_window(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Jo");
         let store = store(&rig);
+        assert!(store.start_data(None).unwrap().is_first);
+        // From now on there is something to reopen.
+        store.set_reopen_last(false).unwrap();
         let data = store.start_data(Some(rig.folder().to_owned())).unwrap();
+        assert!(!data.is_first);
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, false, window, cx));
         let mut events = cx.events(&view);
         cx.simulate_resize(size(px(610.), px(510.)));

@@ -1,7 +1,7 @@
 //! The upper and the lower edge of the start window.
 
 use gpui::{
-    Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseMoveEvent,
+    App, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseMoveEvent,
     SharedString, Stateful, canvas, div, fill, linear_color_stop, linear_gradient, point,
     prelude::*, px, rgb, size,
 };
@@ -57,8 +57,10 @@ impl StartWindow {
             .border_b_1()
             .border_color(theme::border())
             .child(title)
-            .child(open)
-            .child(back);
+            // The welcome has larger ones.
+            .when(!self.is_first() || !matches!(self.page, Page::New), |bar| {
+                bar.child(open).child(back)
+            });
         // Linux has a bar of its own above this one.
         bar.when(cfg!(target_os = "macos"), |bar| self.moves_window(bar, cx))
     }
@@ -82,6 +84,11 @@ impl StartWindow {
                 window.titlebar_double_click();
             }
         })
+    }
+
+    /// At the first start there is nothing to reopen.
+    pub(super) fn has_footer(&self, cx: &App) -> bool {
+        !self.is_first() || self.project_open || crate::updates::ready(cx).is_some()
     }
 
     pub(super) fn footer(&self, cx: &Context<Self>) -> Div {
@@ -135,7 +142,7 @@ impl StartWindow {
             .border_color(theme::border())
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
-            .child(reopen)
+            .when(!self.is_first(), |footer| footer.child(reopen))
             .child(div().flex_1())
             .children(update)
             .when(self.project_open, |footer| footer.child(cancel))

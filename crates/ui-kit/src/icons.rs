@@ -104,6 +104,7 @@ icons! {
     Check = r##"<path stroke-width="2.4" d="M5.5 12.5l4.3 4.3L18.5 8"/>"##;
     Power = r##"<path stroke-width="2.2" d="M12 4v7.5M7.3 7a7 7 0 1 0 9.4 0"/>"##;
     Alias = r##"<path stroke-width="2.4" d="M7 17L17 7M9.5 7H17v7.5"/>"##;
+    Mac = r##"<path d="M3 4h18v13H3zM8 21h8M12 17v4"/>"##;
     MissingFile = r##"<path d="M13 20H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l6 6v3M13 3v6h6M16 16l5 5M21 16l-5 5"/>"##;
     Help = r##"<circle cx="12" cy="12" r="8.8"/><path d="M9.4 9.5a2.7 2.7 0 1 1 3.9 2.4c-.9.5-1.3 1-1.3 2"/><path stroke-width="2.4" d="M12 17v.01"/>"##;
     Star = r##"<path d="M12 3.6l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/>"##;
