@@ -105,26 +105,24 @@ fn stack(r: &mut Rig, first: usize, last: usize) -> TrackId {
 
 pub(super) fn ben_edits(r: &mut Rig, edit: impl FnOnce(&mut moss_project_model::Editor)) {
     use moss_project_model::{Clock, Editor, Person, PersonId};
-    let here: Vec<_> = r.cx.read(|cx| {
-        r.document
-            .read(cx)
-            .session()
-            .editor()
-            .unsent()
-            .cloned()
-            .collect()
+    let (here, count) = r.document.read_with(r.cx, |w, _| {
+        let editor = w.session().editor();
+        let here: Vec<_> = editor.unsent().cloned().collect();
+        (here, editor.changes_since(0).count() as u64)
     });
     let ben = Person {
         id: PersonId::from_raw(77),
         name: "Ben".into(),
         colour: None,
     };
-    let mut ben = Editor::with_session(ben, 77, Clock::system());
+    // Each time another one, or his next change would count as known.
+    let mut ben = Editor::with_session(ben, 77 + count, Clock::system());
     ben.receive((1..).zip(here)).unwrap();
     edit(&mut ben);
     let new = ben.take_outgoing();
     r.document.update(r.cx, |w, cx| {
-        w.edit(cx, |e| e.receive((100_000..).zip(new))).unwrap();
+        let numbers = 100_000 * (1 + count)..;
+        w.edit(cx, |e| e.receive(numbers.zip(new))).unwrap();
     });
     r.tick();
     r.frames();
