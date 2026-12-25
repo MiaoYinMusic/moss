@@ -226,6 +226,7 @@ This choice stays on this Mac too, and a recording keeps the mode it began with.
 | Automation | Press ⌃ after starting a drag | Adjust the value in finer steps |
 | Automation | Pencil / ⌥ with Pencil | Draw a curve / draw steps, one per division |
 | Automation | ⌘C / ⌘X / ⌘V | Copy, cut or paste at the playhead, including onto a different curve |
+| Automation | Settings → Automation, or right-click a lane → Move Track Automation with Regions | Choose Never, Always or Ask for [automation under regions you move or copy](../features/mixing.md#move-automation-with-regions) |
 | Automation | ⌃⌘⌫ / ⌃⇧⌘⌫ | Delete the visible curve / all curves on the selected track. The Mix menu can also clear every track, remove redundant points and add points at region boundaries |
 | Automation | In Touch, Latch or Write, drag a fader or knob during playback | Write automation. Touch glides back to the old curve on release. Latch holds until you stop. Write begins writing when playback starts. Plug-in window knobs work the same way |
 
@@ -285,7 +286,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Apply Last Fade | Apply the previous fade to selected regions. You can select several audio regions and enter milliseconds together in Fade In and Fade Out in the inspector |
 | ⌃⌥X / ⌃⇧R / ⌃[ / ⌃] | Crossfade / reverse / trim the region start or end to a transient |
 | F, ⌃⌥⌘P | Drag flex markers directly in the Tracks area, automatic punch recording |
-| Other automation features | Curved lines, Trim and Relative modes, moving track automation with regions, separate automation snap settings, automation event list |
+| Other automation features | Curved lines, Trim and Relative modes, automation trails and ramp time when moving regions, separate automation snap settings, automation event list |
 | Other Flex features | Monophonic, Rhythmic, Speed and Tempophone algorithms, stretching a marquee selection together, ⌥-dragging a marker without moving audio, restoring a marker’s original position, snapping to another track’s transients, manually adding or removing transients |
 | D, O, Y, N, W, L, number keys | Reserved for the List Editors, Project Files, Smart Controls, Score Editor, Audio File Editor, Live Loops and numeric commands |
 | Chords | Moss has no Session Players, chord groups, preset progressions, scales or chord entry from a MIDI keyboard. Repeat chords with ⌥-drag or copy and paste |

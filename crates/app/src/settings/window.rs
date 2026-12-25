@@ -308,7 +308,8 @@ enum Tab {
 impl Tab {
     fn height(self) -> f32 {
         match self {
-            Self::General | Self::Automation => 344.0,
+            Self::General => 344.0,
+            Self::Automation => 130.0,
             Self::Audio => 600.0,
             Self::Midi => 416.0,
             Self::Plugins => 504.0,

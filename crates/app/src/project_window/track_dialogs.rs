@@ -291,14 +291,14 @@ impl Timeline {
                 let what = if count == 1 { "region" } else { "regions" };
                 let question = format!("{verb} track automation with the {what}?");
                 let check = widgets::checkbox("automation-remember", *remember)
-                    .child("Don't ask again")
+                    .child("Don’t ask again")
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(Dialog::Automation(_, remember)) = &mut this.dialog {
                             *remember = !*remember;
                             cx.notify();
                         }
                     }));
-                let no = widgets::button("automation-no", format!("Don't {verb}")).on_click(
+                let no = widgets::button("automation-no", format!("Don’t {verb}")).on_click(
                     cx.listener(|this, _, window, cx| {
                         this.answer_automation(MoveAutomation::Never, window, cx);
                     }),

@@ -62,7 +62,7 @@ Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and D
 
 As in Logic, there are two kinds of automation.
 
-- **Track automation** follows time and stays in place when you move a region. Use it for volume, pan, mute, send levels, built-in effect knobs and third-party plug-in parameters on audio tracks, buses and the main output.
+- **Track automation** follows time. When you move or copy regions, it stays or goes along, as you choose. Use it for volume, pan, mute, send levels, built-in effect knobs and third-party plug-in parameters on audio tracks, buses and the main output.
 - **Region automation** belongs to the contents of a region and moves with it like notes. It controls third-party plug-in parameters on instrument tracks. For parameters with no events in the region, the render uses the instrument track’s values at the region start. If the same source inherits different values at different positions, each needs its own file. Logic allows both kinds for these parameters. Moss uses region automation alone.
 
 Both kinds use the same drawing tools. When you draw plug-in parameters on an instrument track, Moss puts each point in the region under the pointer. Pasting starts at the playhead. You cannot draw outside a region. The first click on an empty curve places a point at the region start. Loops and aliases share points. Only the first pass displays them.
@@ -75,7 +75,7 @@ Parameter names include their group in the plug-in, such as “Filter Cutoff” 
 | Between points | Volume follows a straight line along the fader’s travel, so it looks straight on screen. Pan and parameters change linearly. Mute changes in steps |
 | Before the first or after the last point | The nearest end value holds |
 | Fader with points | The fader follows the curve. In Read, dragging leaves the curve intact and the fader springs back on release. Without points the fader sets a fixed value |
-| Vertical step | Two points one tick apart |
+| Vertical step | Two points at the same time or one tick apart |
 | Written curves | Moss removes redundant points whose deviation from a straight line is too small to hear |
 | Mode | Read, Touch, Latch or Write. Every track starts in Read. **Each person chooses independently** so A choosing Touch cannot make B’s fader write |
 | Turn automation off | The track ignores its curves. Everyone shares this setting to hear the same result |
@@ -84,11 +84,28 @@ With playback stopped, Touch, Latch and Write place one point at the playhead on
 
 If two people write the same control over separate ranges, both passes survive. If ranges overlap or touch, the first pass to reach the server wins. Moss rolls back the entire later step and names the control and bar in a notice. For example, if one person writes bars 2–4 and the other writes bars 3–6, Moss won’t splice the second half onto the first curve.
 
-Touching ranges count because each pass adds a neighboring point to restore the original value. A pass that holds its final value extends to the next point. Deleting a range, clearing a lane and pasting a series of points all count as writes. The same applies to tempo, including both endpoints. Dragging separate points individually still edits them independently.
+Touching ranges count because each pass adds a neighboring point to restore the original value. A pass that holds its final value extends to the next point. Deleting a range, clearing a lane, pasting a series of points and moving automation with regions all count as writes. The same applies to tempo, including both endpoints. Dragging separate points individually still edits them independently.
 
 See [Collaboration](collaboration.md#when-two-people-edit-at-once) for rollbacks, exceptions and notices.
 
 During MIDI recording, Moss remembers plug-in knob movements until the notes enter a region. It writes both together for one undo. Cycle passes merge into the same region. A later pass replaces the parts you rewrite. Moss skips movements outside the region and tells you. Discarding the recording discards the movements too.
+
+### Move automation with regions
+
+Settings → Automation decides what happens to track automation when you drag, nudge, repeat, cut or paste regions. The shortcut menu of an automation lane has the same three choices under Move Track Automation with Regions.
+
+| Choice | What happens |
+| --- | --- |
+| Never | The automation stays |
+| Always | The automation under the regions goes along, on every lane of the track that has points or changes there |
+| Ask | Moss asks each time, if there is automation to take along. This is the default. Select Don’t ask again to keep your answer as Always or Never |
+
+- **At the new place**, the automation replaces what was there. It ends at the edges of the region, and outside them nothing changes. A copy leaves the original automation in place.
+- **At the old place**, a line joins the values on either side. Switches such as mute keep the value from before.
+- **On another track**, volume, pan and mute go to the same control. A send goes to the send to the same bus, an effect knob to the same effect. If the track has no such control, the curve stays on its track and a notice names it.
+- **Cut** asks at once, and Paste puts down what you cut. After Copy, Paste asks. Delete leaves the automation in place.
+
+One undo takes back the regions and their automation together.
 
 ## How collaborators hear third-party effects
 
