@@ -14,7 +14,7 @@ use gpui::{
 };
 use moss_project_model::{
     Clip, ClipId, ClipTarget, EditError, Editor, Loop, MAX_TIME, Project, TICKS_PER_SHOWN_TICK,
-    Ticks, TrackId, TrackKind,
+    Ticks, TrackId, TrackKind, gain_of,
 };
 
 type Pt = Point<Pixels>;
@@ -1345,7 +1345,13 @@ fn sample_columns(
             });
         }
     }
-    Some(columns.into_iter().map(Option::unwrap_or_default).collect())
+    let gain = gain_of(clip.gain_db);
+    let scale = |sample: f32| (sample * gain).clamp(-1., 1.);
+    let columns = columns.into_iter().map(|column| {
+        let (low, high) = column.unwrap_or_default();
+        (scale(low), scale(high))
+    });
+    Some(columns.collect())
 }
 
 #[test]
@@ -1401,6 +1407,14 @@ fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
     assert_eq!(columns[440], (0., 0.));
     assert_eq!(columns[526], columns[800]);
     assert_eq!(columns[800], peaks.range(0, 40000..41000));
+
+    editor.set_clip_gain(&[id], 6.0206).unwrap();
+    let project = editor.project();
+    let louder =
+        sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
+    assert_eq!(louder[200].1, columns[200].1 * 2.);
+    assert_eq!(louder[440], (0., 0.));
+    assert_eq!(louder[800], (1., 1.));
 }
 
 #[test]

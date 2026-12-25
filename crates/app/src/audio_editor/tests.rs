@@ -365,6 +365,34 @@ fn a_close_look_reads_the_file_itself(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn adjacent_peaks_over_full_scale_share_one_red_line_even_when_zoomed(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let mut peaks = Peaks::new();
+    for level in [0.75, 0.375, -0.75] {
+        peaks.append(&[level; 512]).unwrap();
+    }
+    rig.editor.update(rig.cx, |editor, cx| {
+        let region = &mut editor.content.as_mut().unwrap().regions[0];
+        region.peaks = Some(Arc::new(peaks));
+        region.clip.gain_db = 6.0206;
+        editor.wave_zoom = 4.;
+        cx.notify();
+    });
+    rig.cx.run_until_parked();
+    let bottom = rig.read(|e| e.waves().bottom());
+    rig.cx.update(|window, _| {
+        let marks = window
+            .painted_quads()
+            .iter()
+            .filter(|q| q.background.as_solid() == Some(crate::widgets::theme::alarm()))
+            .map(|q| q.bounds.map(|v| px(v.0 / window.scale_factor())))
+            .filter(|b| b.bottom() == bottom && b.size.width > px(1.))
+            .count();
+        assert_eq!(marks, 2);
+    });
+}
+
+#[gpui::test]
 fn a_piece_of_a_region_shows_only_what_is_in_it(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let held = |frame: i64| FlexPoint::new(frame, frame);

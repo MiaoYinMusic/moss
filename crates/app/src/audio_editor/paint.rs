@@ -8,6 +8,7 @@ use crate::commands::{
 };
 use crate::musical_time::Position;
 use crate::piano_roll::key_name;
+use crate::timeline::paint::{mark_peak, wave_span};
 use crate::widgets::editor_paint::{label, paint_lines, paint_tag, rect, vertical};
 use crate::widgets::icons::Icon;
 use crate::widgets::{MenuLine, theme};
@@ -15,8 +16,7 @@ use gpui::{
     Action, ContentMask, CursorStyle, Div, FontWeight, HitboxBehavior, Hsla, MouseUpEvent,
     PinchEvent, Render, canvas, div, fill,
 };
-use moss_project_model::SAMPLE_RATE;
-use moss_project_model::{PitchNote, PitchScale};
+use moss_project_model::{PitchNote, PitchScale, SAMPLE_RATE, gain_of};
 
 /// One press of a zoom key, as in the tracks area.
 const ZOOM_STEP: f64 = 1.25;
@@ -623,7 +623,9 @@ impl AudioEditor {
     ) {
         let pixel = px(1.0 / window.scale_factor());
         let middle = body.center().y;
-        let scale = body.size.height * 0.5 * self.wave_zoom;
+        let gain = gain_of(region.clip.gain_db);
+        let span = wave_span(body, body, gain, self.wave_zoom, px(0.));
+        let mut marks = Vec::new();
         // The middle line shows where there is silence.
         let line = Rect::new(point(body.left(), middle), size(body.size.width, pixel));
         rect(window, line, ink);
@@ -632,15 +634,21 @@ impl AudioEditor {
         let mut from = frame(x);
         while x < body.right() {
             let to = frame(x + pixel);
-            let (low, high) = region.range(from, to);
-            let top = (middle - scale * high).max(body.top());
-            let bottom = (middle - scale * low).min(body.bottom());
+            let (top, bottom, over) = span(region.range(from, to));
+            if over {
+                let left = x.max(body.left());
+                let right = (x + pixel).min(body.right());
+                mark_peak(&mut marks, body, left, right);
+            }
             if bottom - top > pixel {
                 let column = Rect::new(point(x, top), size(pixel, bottom - top));
                 window.paint_quad(fill(column, ink));
             }
             x += pixel;
             from = to;
+        }
+        for mark in marks {
+            rect(window, mark, theme::alarm());
         }
     }
 

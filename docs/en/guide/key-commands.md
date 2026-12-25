@@ -186,6 +186,8 @@ This choice stays on this Mac too, and a recording keeps the mode it began with.
 
 ## Audio and Flex
 
+The waveform is as high as the region’s Gain makes it. A red line along its lower edge shows where the gain lifts the sound above full scale (0 dBFS).
+
 | Area | Key or gesture | Result |
 | --- | --- | --- |
 | Audio | ⇧⌘I | Import an audio file at the playhead |
