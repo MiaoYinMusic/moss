@@ -23,12 +23,12 @@ use crate::macos::{self, MicrophoneAccess};
 use crate::musical_typing;
 use crate::piano_roll::key_name;
 use crate::settings::plugins_tab::PluginsTab;
-use crate::settings::{AudioSettings, BUFFER_SIZES, COLORS, DELAYS, Settings};
+use crate::settings::{AudioSettings, BUFFER_SIZES, COLORS, DELAYS, MoveAutomation, Settings};
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{widgets, widgets::theme};
 
-const WIDTH: f32 = 640.0;
+const WIDTH: f32 = 720.0;
 /// Two rows. More inputs than that are reached by scrolling.
 const INPUT_METERS: f32 = 72.0;
 
@@ -168,6 +168,12 @@ pub fn install(folder: PathBuf, devices: Rc<dyn Devices>, cx: &mut App) -> Entit
     current
 }
 
+pub(crate) fn move_automation(cx: &App) -> MoveAutomation {
+    cx.try_global::<Preferences>()
+        .map(|prefs| prefs.current.read(cx).move_automation)
+        .unwrap_or_default()
+}
+
 /// Applies a change at once and keeps it. Also for commands outside of this window.
 pub fn change_settings(cx: &mut App, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
     let prefs = cx.global::<Preferences>();
@@ -293,6 +299,7 @@ enum Tab {
     General,
     Audio,
     Midi,
+    Automation,
     Plugins,
     Agents,
     Sharing,
@@ -302,6 +309,7 @@ impl Tab {
     fn height(self) -> f32 {
         match self {
             Self::General => 344.0,
+            Self::Automation => 130.0,
             Self::Audio => 600.0,
             Self::Midi => 416.0,
             Self::Plugins => 504.0,
@@ -360,6 +368,7 @@ impl SettingsWindow {
         .detach();
         let prefs = cx.global::<Preferences>();
         let current = prefs.current.clone();
+        cx.observe(&current, |_, _, cx| cx.notify()).detach();
         let name = current.read(cx).name.clone();
         let delay = current.read(cx).recording_delay.to_string();
         let name = cx.new(|cx| TextField::with_value(name, cx));
@@ -556,7 +565,7 @@ impl SettingsWindow {
 
     fn refresh(&mut self, slow: bool, cx: &mut Context<Self>) {
         match self.tab {
-            Tab::General | Tab::Plugins | Tab::Sharing => {}
+            Tab::General | Tab::Automation | Tab::Plugins | Tab::Sharing => {}
             Tab::Agents => {
                 if slow {
                     cx.notify();
@@ -1063,6 +1072,31 @@ impl SettingsWindow {
             )
     }
 
+    fn automation(&self, cx: &Context<Self>) -> Div {
+        let selected = self.current.read(cx).move_automation;
+        let choices = MoveAutomation::ALL.map(|it| (it, it.label().to_owned()));
+        let menu = self.menu(
+            "move-automation",
+            choices.into(),
+            &selected,
+            cx,
+            |this, it, cx| this.change(cx, |s| s.move_automation = it),
+        );
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child("Move track automation with regions")
+            .child(
+                div()
+                    .id("automation-choice")
+                    .debug_selector(|| format!("move-automation-{}", selected.label()))
+                    .w(px(150.))
+                    .child(menu),
+            )
+    }
+
     fn midi(&self, cx: &Context<Self>) -> Div {
         let disabled = &self.current.read(cx).disabled_midi;
         let mut list = div()
@@ -1145,6 +1179,7 @@ impl Render for SettingsWindow {
                 (Tab::General, "General"),
                 (Tab::Audio, "Audio"),
                 (Tab::Midi, "MIDI"),
+                (Tab::Automation, "Automation"),
                 (Tab::Plugins, "Plug-ins"),
                 (Tab::Agents, "Agents"),
                 (Tab::Sharing, "Sharing"),
@@ -1156,6 +1191,7 @@ impl Render for SettingsWindow {
             Tab::General => self.general(cx),
             Tab::Audio => self.audio(cx),
             Tab::Midi => self.midi(cx),
+            Tab::Automation => self.automation(cx),
             Tab::Plugins => div().child(self.plugins.clone()),
             Tab::Agents => self.agents(cx),
             Tab::Sharing => self.sharing(cx),
@@ -1366,6 +1402,7 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
         "agents" => Tab::Agents,
         _ if tab.starts_with("sharing") => Tab::Sharing,
         "midi" => Tab::Midi,
+        "automation" => Tab::Automation,
         _ => Tab::Audio,
     };
     let mut cx = gpui::HeadlessAppContext::with_platform(
@@ -2433,6 +2470,10 @@ mod tests {
             assert!(view.delay.read(cx).is_wrong);
             assert_eq!(*view.current.read(cx), saved);
         });
+        rig.click("Automation");
+        rig.click("move-automation");
+        rig.click("move-automation-1");
+        assert_eq!(rig.saved().move_automation, MoveAutomation::Always);
         rig.cx.simulate_keystrokes("escape");
         assert!(rig.cx.windows().is_empty());
     }

@@ -1260,7 +1260,15 @@ fn course(curve: &Curve, start: Ticks, end: Ticks) -> Vec<(Ticks, f64)> {
     let between = points[first..last.max(first)].iter();
     let between = between.map(|(tick, value)| (tick - start, *value));
     let ends = ((0, curve.at(from)), (end - start, curve.at(to)));
-    let course = std::iter::once(ends.0).chain(between);
+    // Nothing is added where there is no jump, so that older prints still fit.
+    let at_end = points.partition_point(|(tick, _)| *tick <= end);
+    let arrives = match &points[last..at_end] {
+        [first, .., last] if curve.motion() != Motion::Step && first.1 != last.1 => {
+            Some((end - start, first.1))
+        }
+        _ => None,
+    };
+    let course = std::iter::once(ends.0).chain(between).chain(arrives);
     course.chain([ends.1]).collect()
 }
 
@@ -1482,6 +1490,21 @@ mod tempo_tests {
             (trimmed[0].file, trimmed[0].first_frame),
             (FileHash([9; 32]), 288_000)
         );
+    }
+
+    #[test]
+    fn only_a_jump_at_the_end_adds_to_a_course() {
+        for (motion, points, len) in [
+            // A fader reads 0 dB between two points a rounding error away from it.
+            (Motion::Fader, vec![(0, -12.), (100, 0.), (200, -12.)], 2),
+            (Motion::Straight, vec![(0, 0.2), (200, 0.4)], 2),
+            (Motion::Step, vec![(0, 0.), (100, 1.), (100, 0.)], 2),
+            (Motion::Straight, vec![(0, 0.2), (100, 0.8), (100, 0.1)], 3),
+        ] {
+            let curve = Curve::new(motion, points).unwrap();
+            let course = course(&curve, 0, 100);
+            assert_eq!(course.len(), len, "{course:?}");
+        }
     }
 
     #[test]

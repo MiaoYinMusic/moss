@@ -23,6 +23,7 @@
 //! The engine knows them for a moment in the past, whatever the latencies are.
 
 mod audio_take;
+mod capture;
 mod controls;
 mod input_monitoring;
 mod keyboards;
@@ -90,6 +91,7 @@ pub(crate) struct Recording {
     /// The track of notes that somebody clicks in an editor, as long as they sound.
     auditioned: Option<TrackId>,
     hands: BTreeMap<TrackId, HeldMidiInput>,
+    capture: capture::Capture,
     /// The keys that are down, with the keyboard of each. Fingers stay down when the
     /// transport lets the `hands` go.
     down: BTreeSet<(u8, Option<(InputId, u8)>)>,
@@ -224,6 +226,8 @@ impl Recording {
         if !self.waits_for_punch(core, heard) {
             self.punch_in = None;
         }
+        self.capture
+            .look(core, &self.hands, &self.live_tracks, self.auditioned);
         if !self.running.notes.is_empty() {
             let playhead = core.engine.playhead();
             let cycle = core.transport.active_cycle();
@@ -232,7 +236,7 @@ impl Recording {
             }
         }
         while let Some(played) = self.played.as_ref().and_then(|p| p.try_recv().ok()) {
-            self.play(&played);
+            self.play(core, &played);
         }
     }
 
@@ -260,7 +264,7 @@ impl Recording {
         std::mem::replace(&mut self.last_held, held) != held
     }
 
-    fn play(&mut self, played: &Played) {
+    fn play(&mut self, core: &Core, played: &Played) {
         match played.kind {
             NoteKind::On { .. } => {
                 self.down.insert((played.key, played.from));
@@ -280,11 +284,12 @@ impl Recording {
                     // Another keyboard may hold the same key.
                     if self.down.iter().all(|(other, _)| *other != key) {
                         let kind = NoteKind::Off;
-                        self.play(&Played {
+                        let up = Played {
                             kind,
                             key,
                             ..*played
-                        });
+                        };
+                        self.play(core, &up);
                     }
                 }
                 return;
@@ -296,14 +301,21 @@ impl Recording {
             .auditioned
             .as_ref()
             .map_or(self.live_tracks.as_slice(), std::slice::from_ref);
-        if matches!(
+        let release = matches!(
             played.kind,
             NoteKind::Off
                 | NoteKind::Control {
                     controller: 64,
                     value: 0.
                 }
-        ) {
+        );
+        // What the mouse plays is no performance, but a keyboard can play meanwhile.
+        let is_clicked = self.auditioned.is_some() && played.from.is_none();
+        if !core.transport.recording && core.transport.playing && (release || !is_clicked) {
+            let tracks = (!release).then_some(self.live_tracks.as_slice());
+            self.capture.play(core, played, tracks);
+        }
+        if release {
             // As in the renderer, the old tracks still get their releases.
             self.hands.retain(|track, hands| {
                 hands.play(played);
@@ -339,7 +351,7 @@ impl Recording {
         self.hear(core);
         if let Some(live) = &self.live {
             let played = Played::now(live, core.engine.host_time(), kind, key);
-            self.play(&played);
+            self.play(core, &played);
         }
     }
 
@@ -567,7 +579,10 @@ impl Recording {
     /// Records from `from` on, with a count-in if nothing plays yet. Sets
     /// `core.transport` and tells the engine.
     pub fn start(&mut self, core: &mut Core, from: Ticks) {
+        self.capture = capture::Capture::default();
         if !core.transport.playing {
+            self.capture.after_count_in = true;
+            core.begin_at(from);
             core.engine.record(from, core.preferences.count_in_bars);
         }
         core.transport.playing = true;
@@ -656,6 +671,9 @@ impl Recording {
 
     /// Nothing records any more.
     fn after_end(&mut self, core: &mut Core) {
+        if core.transport.recording {
+            self.capture.reset(core, &self.hands);
+        }
         self.punch_in = None;
         core.transport.recording = false;
         core.changed.transport = true;
@@ -779,14 +797,8 @@ impl Recording {
         let tracks = tracks.chain(takes.audio.iter().map(|take| take.facts.track));
         let tracks: Vec<_> = tracks.collect();
         let regions = self.arrive(core, takes);
-        if !self.is_undone && !regions.is_empty() {
-            let recorded = &mut core.changed.recorded;
-            recorded.tracks.extend(tracks);
-            for region in regions {
-                if !recorded.regions.contains(&region) {
-                    recorded.regions.push(region);
-                }
-            }
+        if !self.is_undone {
+            Self::recorded(core, tracks, &regions);
         }
         // Keep the input open until the last samples arrived.
         if had_audio {
@@ -800,6 +812,19 @@ impl Recording {
             && let Err(error) = core.editor.undo(UndoScope::Edits)
         {
             core.notice(SessionError::from(error).to_string());
+        }
+    }
+
+    fn recorded(core: &mut Core, tracks: Vec<TrackId>, regions: &[ClipId]) {
+        if regions.is_empty() {
+            return;
+        }
+        let recorded = &mut core.changed.recorded;
+        recorded.tracks.extend(tracks);
+        for &region in regions {
+            if !recorded.regions.contains(&region) {
+                recorded.regions.push(region);
+            }
         }
     }
 
@@ -1716,5 +1741,9 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
     preview
 }
 
+#[cfg(test)]
+mod capture_random_tests;
+#[cfg(test)]
+mod capture_tests;
 #[cfg(test)]
 mod tests;

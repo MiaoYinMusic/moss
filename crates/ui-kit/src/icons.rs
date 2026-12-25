@@ -72,6 +72,7 @@ icons! {
     Pencil = r##"<path d="M5 19l1-4.2L16.2 4.6a1.7 1.7 0 0 1 2.4 0l.8.8a1.7 1.7 0 0 1 0 2.4L9.2 18z"/><path d="M14 6.8l3.2 3.2"/>"##;
     Globals = r##"<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18M3 14.5h18M9 5v14"/>"##;
     Automation = r##"<path d="M6.2 15.6l4-5.6M13.4 9.8l3.6 4.6"/><circle fill="#000" cx="5" cy="17.2" r="1.9"/><circle fill="#000" cx="11.8" cy="7.8" r="1.9"/><circle fill="#000" cx="18.6" cy="16.2" r="1.9"/>"##;
+    Gain = r##"<path d="M3 12h18M8 10V3m-3 3 3-3 3 3M16 14v7m-3-3 3 3 3-3"/>"##;
     Scissors = r##"<circle cx="6.8" cy="7" r="2.7"/><circle cx="6.8" cy="17" r="2.7"/><path d="M9.1 8.5L20 17.2M9.1 15.5L20 6.8"/>"##;
     Plus = r##"<path d="M12 5.5v13M5.5 12h13"/>"##;
     Duplicate = r##"<rect x="8.5" y="8.5" width="12" height="12" rx="3"/><path d="M15.5 5.5a2 2 0 0 0-2-2H6.5a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2M14.5 11.8v5.4M11.8 14.5h5.4"/>"##;

@@ -103,7 +103,7 @@ fn stack(r: &mut Rig, first: usize, last: usize) -> TrackId {
     r.selected_track()
 }
 
-fn ben_edits(r: &mut Rig, edit: impl FnOnce(&mut moss_project_model::Editor)) {
+pub(super) fn ben_edits(r: &mut Rig, edit: impl FnOnce(&mut moss_project_model::Editor)) {
     use moss_project_model::{Clock, Editor, Person, PersonId};
     let here: Vec<_> = r.cx.read(|cx| {
         r.document

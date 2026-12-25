@@ -402,6 +402,11 @@ impl Engine {
         self.send(Message::Seek(self.sought));
     }
 
+    /// The number of seeks requested so far. See [`Heard::seeks`].
+    pub fn seeks(&self) -> u64 {
+        self.seeks
+    }
+
     /// Plays from `from`, after `count_in` bars in which only the metronome is
     /// heard. The playhead starts that many bars earlier, below zero if needed.
     ///

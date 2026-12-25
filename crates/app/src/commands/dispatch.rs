@@ -41,6 +41,7 @@ impl ProjectWindow {
         root.on_action(in_shell::<PlayOrStop>(cx, Self::play_or_stop))
             .on_action(in_shell::<PlayFromSelection>(cx, Self::play_from_selection))
             .on_action(in_shell::<Record>(cx, Self::record))
+            .on_action(in_shell::<CaptureRecording>(cx, Self::capture_recording))
             .when(
                 self.document.read(cx).session().transport().recording,
                 |root| root.on_action(in_shell::<DiscardRecording>(cx, Self::discard_recording)),
@@ -260,8 +261,8 @@ impl ProjectWindow {
                 || !t.globals.copied.is_empty()
                 || !(t.clipboard.is_empty() && t.automation.copied.is_empty())
                     && w.selection().track.is_some());
-        let can_copy = t.automation.has_selection() || t.globals.can_copy();
-        let can_delete = !ids.is_empty() || can_copy || t.globals.has_selection();
+        let can_copy = !ids.is_empty() || t.automation.has_selection() || t.globals.can_copy();
+        let can_delete = can_copy || t.globals.has_selection();
         let root = root
             .when(can_paste, |root| {
                 root.on_action(in_timeline::<Paste>(cx, |t, cx| t.paste(cx)))
@@ -273,8 +274,8 @@ impl ProjectWindow {
                 ))
             })
             .when(can_copy, |root| {
-                root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
-                    .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
+                root.on_action(in_timeline::<Cut>(cx, |t, cx| t.copy(true, cx)))
+                    .on_action(in_timeline::<Copy>(cx, |t, cx| t.copy(false, cx)))
             });
         // The frame of a section, and not what is in it.
         let splits_section = t.can_split_section(cx);
@@ -340,12 +341,10 @@ impl ProjectWindow {
                 t.unpack_takes(true, cx);
             }))
         };
-        root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
-            .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
-            .when(can_join, |root| {
-                root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
-            })
-            .on_action(in_timeline::<Repeat>(cx, |t, cx| t.repeat(cx)))
+        let root = root.when(can_join, |root| {
+            root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
+        });
+        root.on_action(in_timeline::<Repeat>(cx, |t, cx| t.repeat(cx)))
             .on_action(in_timeline::<MuteRegions>(cx, |t, cx| t.mute_regions(cx)))
             .on_action(in_timeline::<LoopRegions>(cx, |t, cx| t.loop_regions(cx)))
             .when(ids.iter().any(|id| w.is_alias(*id)), |root| {
@@ -395,16 +394,6 @@ impl ProjectWindow {
                 this.timeline
                     .update(cx, |t, cx| t.rename_regions(window, cx));
             }))
-    }
-
-    fn copy_regions(&mut self, cut: bool, cx: &mut Context<Self>) {
-        let t = self.timeline.read(cx);
-        let can_copy = t.automation.has_selection() || t.globals.can_copy();
-        if can_copy || !self.document.read(cx).selection().regions.is_empty() {
-            self.timeline.update(cx, |t, cx| t.copy(cut, cx));
-            self.roll
-                .update(cx, crate::piano_roll::PianoRoll::clear_clipboard);
-        }
     }
 
     /// Makes the instruments mine that keep me from changing the selected regions.

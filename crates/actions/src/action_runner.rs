@@ -335,7 +335,7 @@ impl ActionRunner {
                         | "delete_automation"
                         | "thin_automation"
                 )
-            )
+            ) || a["automation"] == true
         }) {
             actions::effects::Catalog::read(session)
         } else {

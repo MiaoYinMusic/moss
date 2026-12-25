@@ -7,6 +7,7 @@ mod calls;
 mod favorites;
 mod fields;
 mod file_drag;
+mod gain;
 mod global_tracks;
 mod loops;
 mod menus;
@@ -3001,6 +3002,7 @@ fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
         Popup::View.id(),
         "catch",
         "tool-scissors",
+        "tool-gain",
         Popup::Drag.id(),
         Popup::Snap.id(),
         "zoom-vertical",

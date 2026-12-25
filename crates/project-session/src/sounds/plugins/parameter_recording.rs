@@ -153,6 +153,7 @@ fn position(core: &Core, time: u64) -> Heard {
     core.engine.heard_at(time).unwrap_or_else(|| Heard {
         tick: core.engine.playhead(),
         pass: 0,
+        seeks: core.engine.seeks(),
         playing: core.transport.playing,
     })
 }

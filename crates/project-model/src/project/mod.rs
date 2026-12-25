@@ -812,6 +812,17 @@ impl Project {
         self.clips.get(&id)
     }
 
+    /// A copy for playback while region gains are being dragged, before the edit.
+    pub fn with_clip_gains(&self, gains: &BTreeMap<ClipId, f64>) -> Project {
+        let mut project = self.clone();
+        for (&id, &gain) in gains {
+            if let Some(clip) = project.clips.get_mut(&id) {
+                clip.gain_db = gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB);
+            }
+        }
+        project
+    }
+
     /// All clips, in id order.
     pub fn clips(&self) -> impl ExactSizeIterator<Item = &Clip> {
         let clips = self.clips.values();

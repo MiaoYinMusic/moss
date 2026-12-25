@@ -550,7 +550,7 @@ impl Timeline {
     }
 
     pub fn take_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
-        if self.tool == Tool::Scissors {
+        if matches!(self.tool, Tool::Scissors | Tool::Gain) {
             return None;
         }
         if self.take_button(p, cx).is_some() {
@@ -575,7 +575,7 @@ impl Timeline {
     /// Whether this press was about takes.
     pub fn press_takes(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let p = event.position;
-        if self.tool == Tool::Scissors {
+        if matches!(self.tool, Tool::Scissors | Tool::Gain) {
             return self.take_under(p, cx).is_some();
         }
         if let Some((clip, button)) = self.take_button(p, cx) {
