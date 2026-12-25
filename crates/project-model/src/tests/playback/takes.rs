@@ -2184,13 +2184,11 @@ fn a_join_does_not_hide_a_region_under_a_silent_folder() {
     assert_eq!(e.heard(track), [(0., 0.5, 1, 0.), (1., 2., 1, 1.)]);
     let before = e.project().clone();
     let at_once = e.join_clips(&[a, b]);
+    assert!(matches!(at_once, Err(crate::EditError::NeedsRecording)));
     let recorded = e.replace_with_recording(&[a, b], two_bars(3), 2 * BAR, "Pair");
-    for result in [at_once, recorded] {
-        let Err(crate::EditError::Impossible(why)) = result else {
-            panic!("{:?}", e.heard(track))
-        };
-        assert!(why.starts_with("Another region lies among these."));
-    }
+    assert!(
+        matches!(recorded, Err(crate::EditError::Impossible(why)) if why.starts_with("Another region"))
+    );
     assert_eq!(*e.project(), before);
 }
 
@@ -2219,7 +2217,10 @@ fn joining_two_of_three_flattened_takes_keeps_the_next_seam() {
     let parts = e.flatten_takes(&[folder]).unwrap();
     assert_eq!(parts.len(), 3);
     let before = e.project().audio_spans(track);
-    e.replace_with_recording(&parts[..2], two_bars(2), 2 * BAR, "Voice")
+    // The seam needs some sound behind the end.
+    let mut new = two_bars(2);
+    new.frames += 480;
+    e.replace_with_recording(&parts[..2], new, 2 * BAR, "Voice")
         .unwrap();
     let after = e.project().audio_spans(track);
     assert!(after[0].seam_after && after[1].seam_before);

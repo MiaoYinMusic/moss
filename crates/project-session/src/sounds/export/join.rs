@@ -2,16 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use moss_audio_engine::{FRAME_EPSILON, Fade, PlanClip};
+use moss_audio_engine::{FRAME_EPSILON, PlanClip};
 use moss_media_files::{Format, MediaError, Peaks, Sound, Store, write_wav};
 use moss_project_model::{
-    AudioSpan, Bpm, Clip, ClipId, EditError, Editor, FadeType, FileHash, NewRecording, Project,
-    SAMPLE_RATE, TempoMap, Ticks, TrackId, TrackKind,
+    AudioSpan, Bpm, Clip, ClipId, EditError, Editor, FileHash, NewRecording, Project, SAMPLE_RATE,
+    Ticks, TrackId, TrackKind,
 };
 
 use super::bounce_in_place::same_region;
 use super::{BounceResult, JobId};
-use crate::playback_plan::{Need, audio_clip, need_of};
+use crate::playback_plan::{Need, audio_clip, clip_of, need_of};
 use crate::session::job_edit;
 use crate::sharing::Sharing;
 use crate::sounds::Sounds;
@@ -52,8 +52,13 @@ struct Group {
     start: Ticks,
     end: Ticks,
     how: How,
+    /// What is heard of the regions, and the frames that the file needs before their start
+    /// and behind their end.
     spans: Vec<AudioSpan>,
+    room: [i64; 2],
     needs: Vec<Need>,
+    /// Where playback will play the new region. Its level there is not in the file.
+    played: Vec<AudioSpan>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +74,7 @@ impl Session {
         ids: &[ClipId],
         by: Option<AgentEdit>,
     ) -> Result<Joined, SessionError> {
-        let p = self.project();
+        let p = self.core.editor.project();
         let mut tracks = BTreeMap::<_, Vec<_>>::new();
         for &id in ids {
             let c = p.clip(id).ok_or(EditError::NoSuchClip(id))?;
@@ -80,17 +85,17 @@ impl Session {
         }
         let mut groups = Vec::new();
         for track in p.track_order() {
-            let Some(clips) = tracks.remove(&track.id) else {
-                continue;
-            };
-            let mut group = Group::new(&clips, &track.name, How::Join);
+            if let Some(clips) = tracks.remove(&track.id) {
+                groups.push(Group::new(&clips, &track.name, How::Join));
+            }
+        }
+        for group in &mut groups {
             if group.ids.len() < 2 {
                 return Err(SessionError::say(SELECT));
             }
-            if !self.editor().joins_at_once(&group.ids)? {
+            if !self.core.editor.joins_at_once(&group.ids)? {
                 group.how = How::Record;
             }
-            groups.push(group);
         }
         self.start_join(groups, "Join Regions", by)
     }
@@ -100,26 +105,20 @@ impl Session {
         ids: &[ClipId],
         by: Option<AgentEdit>,
     ) -> Result<Joined, SessionError> {
-        let p = self.project();
         let mut groups = Vec::new();
         let mut seen = BTreeSet::new();
         for &id in ids {
-            let c = p.clip(id).ok_or(EditError::NoSuchClip(id))?;
+            let c = (self.project().clip(id)).ok_or(EditError::NoSuchClip(id))?;
             if c.chosen.is_none() || !seen.insert(id) {
                 continue;
             }
-            let whole = matches!(p.sections(c).as_slice(), [s]
-                if s.start == c.source_start && s.end == c.source_end);
-            let how = if c.kind == TrackKind::Instrument || whole {
-                How::Flatten
-            } else if c.muted {
-                return Err(SessionError::say(
-                    "Unmute the muted regions or leave them out before joining.",
-                ));
-            } else {
-                How::Record
-            };
-            groups.push(Group::new(&[c], &c.name, how));
+            let mut group = Group::new(&[c], &c.name, How::Flatten);
+            match self.core.editor.preview(|e| e.merge_takes(id).map(drop)) {
+                Ok(_) => {}
+                Err(EditError::NeedsRecording) => group.how = How::Record,
+                Err(error) => return Err(error.into()),
+            }
+            groups.push(group);
         }
         if groups.is_empty() {
             return Err(SessionError::say("Select a take folder."));
@@ -159,21 +158,24 @@ impl Session {
                 "This makes a new recording. Join the MIDI regions separately.",
             ));
         }
-        for g in &mut groups {
-            g.spans = g.render_spans(self.project());
+        for g in groups.iter_mut().filter(|g| g.how == How::Record) {
+            let p = self.core.editor.project();
+            (g.spans, g.room) = g.sound(p);
             g.check_files(&self.core, &self.sounds, &self.sharing)?;
-            if g.how == How::Record {
-                g.needs = g.spans.iter().map(|s| need_of(self.project(), s)).collect();
-            }
+            g.needs = g.spans.iter().map(|s| need_of(p, s)).collect();
         }
-        self.core.editor.preview(|e| {
-            let tempo = e.project().tempo().clone();
-            let files = groups
-                .iter()
-                .filter(|g| g.how == How::Record)
-                .map(|g| recording(g.minimum(&tempo), 0));
-            place(e, &groups, files).map(drop)
+        let mut placed = Vec::new();
+        let after = self.core.editor.preview(|e| {
+            let p = e.project();
+            let files = groups.iter().filter(|g| g.how == How::Record);
+            let files: Vec<_> = files.map(|g| g.recording(p)).collect();
+            placed = place(e, &groups, files.into_iter())?.regions;
+            Ok(())
         })?;
+        for (g, id) in groups.iter_mut().zip(placed) {
+            g.played = after.audio_spans(g.track);
+            g.played.retain(|s| s.clip == id);
+        }
         self.sounds.next_job += 1;
         let id = JobId(self.sounds.next_job);
         let before = self.project().clone();
@@ -204,11 +206,7 @@ fn place(
         result.tracks.push(g.track);
         match g.how {
             How::Join => result.regions.push(editor.join_clips(&g.ids)?),
-            How::Flatten => {
-                let parts = editor.flatten_takes(&g.ids)?;
-                editor.rename_clips(&parts, &g.name)?;
-                result.regions.extend(parts);
-            }
+            How::Flatten => result.regions.push(editor.merge_takes(g.ids[0])?),
             How::Record => {
                 let new = files.next().ok_or(EditError::Impossible(CHANGED))?;
                 result.recordings.push(new.file);
@@ -237,16 +235,35 @@ impl Group {
                 .unwrap_or_default(),
             how,
             spans: Vec::new(),
+            room: [0; 2],
             needs: Vec::new(),
+            played: Vec::new(),
         }
     }
 
-    fn render_spans(&self, p: &Project) -> Vec<AudioSpan> {
-        p.spans_to_join(self.track, |c| self.ids.binary_search(&c.id).is_ok())
+    fn sound(&self, p: &Project) -> (Vec<AudioSpan>, [i64; 2]) {
+        let selected = |c: &Clip| self.ids.binary_search(&c.id).is_ok();
+        p.sound_to_join(self.track, (self.start, self.end), selected)
     }
 
-    fn minimum(&self, tempo: &TempoMap) -> i64 {
-        tempo.frames_between(self.start, self.end).ceil() as i64 + 1
+    /// On which frame of the file something lies, in a song played from its beginning.
+    fn frame(&self, p: &Project, tick: Ticks) -> i64 {
+        let frame = |tick| (p.tempo().frames_between(0, tick) + FRAME_EPSILON).floor() as i64;
+        self.room[0] + frame(tick) - frame(self.start)
+    }
+
+    /// Without its file.
+    fn recording(&self, p: &Project) -> NewRecording {
+        let [head, tail] = self.room;
+        let length = p.tempo().frames_between(self.start, self.end).ceil() as i64;
+        let end = self.frame(p, self.end) + tail;
+        NewRecording {
+            file: FileHash([0; 32]),
+            frames: end.max(head + length + 1) as u64,
+            beat_zero: head,
+            bpm: None,
+            follow_tempo: false,
+        }
     }
 
     fn check_files(
@@ -255,9 +272,6 @@ impl Group {
         sounds: &Sounds,
         sharing: &Sharing,
     ) -> Result<(), SessionError> {
-        if self.how != How::Record {
-            return Ok(());
-        }
         let mut checked = BTreeSet::new();
         for s in &self.spans {
             if !checked.insert(s.file) {
@@ -352,9 +366,8 @@ impl Request {
             return Err(SessionError::say(CHANGED));
         }
         for g in &self.groups {
-            if !g.ids.iter().all(|&id| same_region(&self.before, now, id))
-                || g.spans != g.render_spans(now)
-            {
+            let is_same = g.how != How::Record || g.spans == g.sound(now).0;
+            if !is_same || !g.ids.iter().all(|&id| same_region(&self.before, now, id)) {
                 return Err(SessionError::say(CHANGED));
             }
             g.check_files(core, sounds, sharing)?;
@@ -400,9 +413,9 @@ impl Request {
 
 struct Part {
     clips: Vec<PlanClip>,
-    head: i64,
-    end: i64,
-    frames: i64,
+    /// The new region, still without samples.
+    played: Vec<PlanClip>,
+    new: NewRecording,
 }
 
 impl Group {
@@ -413,117 +426,28 @@ impl Group {
         sharing: &Sharing,
     ) -> Result<Part, SessionError> {
         let p = core.editor.project();
-        let tempo = p.tempo();
-        let frame = |tick| (tempo.frames_between(0, tick) + FRAME_EPSILON).floor() as i64;
-        let origin = frame(self.start);
-        let body = frame(self.end) - origin;
-        let mut spans = self.spans.clone();
-        let (before, after) = take_edges(&mut spans, self.start, self.end);
+        let at_its_frame = |mut clip: PlanClip| {
+            (clip.start, clip.end) = (self.frame(p, clip.start), self.frame(p, clip.end));
+            clip
+        };
         let mut clips = Vec::new();
-        for (span, need) in spans.iter().zip(&self.needs) {
-            let Some(mut clip) = audio_clip(p, sounds, span, need) else {
+        for (span, need) in self.spans.iter().zip(&self.needs) {
+            let Some(clip) = audio_clip(p, sounds, span, need) else {
                 let c = p
                     .clip(span.clip)
                     .ok_or_else(|| SessionError::say(CHANGED))?;
                 let missing = sounds.describe(sharing, &core.editor, c, span.file, None);
                 return Err(SessionError::say(missing.message()));
             };
-            clip.start = frame(clip.start) - origin;
-            clip.end = frame(clip.end) - origin;
-            clips.push(clip);
+            clips.push(at_its_frame(clip));
         }
-        let (head, tail) = extend(&mut clips, body, before, after);
+        let played = self.played.iter();
+        let played = played.map(|s| at_its_frame(clip_of(s, [].into(), s.start_frame())));
         Ok(Part {
             clips,
-            head,
-            end: head + body + tail,
-            frames: head + (body + tail).max(self.minimum(tempo)),
+            played: played.collect(),
+            new: self.recording(p),
         })
-    }
-}
-
-// A crossing can run through several takes. Keep their seams inside the file.
-fn take_edges(spans: &mut [AudioSpan], start: Ticks, end: Ticks) -> (i64, i64) {
-    let (mut before, mut after) = (0, 0);
-    if let Some(first) = spans.first()
-        && first.start == start
-        && first.cross_in != FadeType::Out
-    {
-        before = i64::from(first.fade_in_frames() / 2);
-        for s in spans.iter_mut() {
-            if s.cross_in == FadeType::Out || (s.start != start && s.fade_in_before_ms == 0.) {
-                break;
-            }
-            s.cross_in = FadeType::Out;
-            s.fade_in_ms = 0.;
-            s.fade_in_before_ms = 0.;
-        }
-    }
-    if let Some(last) = spans.last()
-        && last.end == end
-        && last.cross_out != FadeType::Out
-    {
-        after = i64::from(last.fade_out_frames().div_ceil(2));
-        for s in spans.iter_mut().rev() {
-            if s.cross_out == FadeType::Out || (s.end != end && s.fade_out_after_ms == 0.) {
-                break;
-            }
-            s.cross_out = FadeType::Out;
-            s.fade_out_ms = 0.;
-            s.fade_out_after_ms = 0.;
-        }
-    }
-    (before, after)
-}
-
-fn extend(clips: &mut [PlanClip], body: i64, before: i64, after: i64) -> (i64, i64) {
-    // Leave room for a ten ms seam and a frame of rounding. A fade that was cut
-    // in the middle goes on there.
-    let (mut head, mut tail) = (0, 0);
-    let room = |fade: Fade| match fade.frames {
-        0 => i64::MAX,
-        _ => i64::from(fade.beyond),
-    };
-    if let Some(c) = clips.first_mut()
-        && c.start == 0
-    {
-        let length = (c.samples.len() / 2) as u64;
-        let first = c.first_frame.min(length);
-        let available = if c.reversed { length - first } else { first };
-        head = (before + 481).min(available as i64).min(room(c.fade_in));
-        c.first_frame = if c.reversed {
-            first + head as u64
-        } else {
-            first - head as u64
-        };
-        c.start -= head;
-        c.fade_in.beyond = c.fade_in.beyond.saturating_sub(head as u32);
-    }
-    if let Some(c) = clips.last_mut()
-        && c.end == body
-    {
-        let length = (c.samples.len() / 2) as u64;
-        let first = c.first_frame.min(length);
-        let available = if c.reversed { first } else { length - first };
-        let available = (available as i64 - (c.end - c.start)).max(0);
-        tail = (after + 481).min(available).min(room(c.fade_out));
-        c.end += tail;
-        c.fade_out.beyond = c.fade_out.beyond.saturating_sub(tail as u32);
-    }
-    for c in clips {
-        c.start += head;
-        c.end += head;
-    }
-    (head, tail)
-}
-
-fn recording(frames: i64, head: i64) -> NewRecording {
-    NewRecording {
-        file: FileHash([0; 32]),
-        frames: frames as u64,
-        beat_zero: head,
-        bpm: None,
-        follow_tempo: false,
     }
 }
 
@@ -557,7 +481,7 @@ fn render(
             sample_rate: SAMPLE_RATE,
             peaks: peaks.into(),
         };
-        written.push((file, recording(part.frames, part.head), sound));
+        written.push((file, part.new.clone(), sound));
     }
     let mut done = Vec::new();
     for (file, mut new, sound) in written {
@@ -571,28 +495,42 @@ fn render(
 }
 
 impl Part {
+    /// What is heard of the old regions, divided by the level at which the new one will
+    /// be played. So it sounds like them, whatever fades and crossings playback gives it.
     fn samples(&self, progress: impl Fn(f32) -> bool) -> Result<Vec<f32>, SessionError> {
         // Two channels of four bytes, and a header.
-        if self.frames > i64::from(u32::MAX) / 8 - 16 {
+        if self.new.frames > u64::from(u32::MAX) / 8 - 16 {
             return Err(SessionError::say(
                 "The file would be too large. Join fewer regions.",
             ));
         }
-        let length = self.frames as usize * 2;
+        let length = self.new.frames as usize * 2;
         let mut samples = Vec::new();
         samples
             .try_reserve_exact(length)
             .map_err(|_| SessionError::say("There is not enough memory. Join fewer regions."))?;
         // One tick per frame, including across tempo changes in the song.
         let tempo = Bpm::new(187.5).expect("constant tempo").into();
-        PlanClip::visit_region(&self.clips, &tempo, 0..self.end, |l, r| {
+        let whole = 0..self.new.frames as Ticks;
+        PlanClip::visit_region(&self.clips, &tempo, whole.clone(), |l, r| {
             samples.extend(l.iter().zip(r).flat_map(|(&a, &b)| [a, b]));
             progress(samples.len() as f32 / length as f32)
         });
-        if samples.len() != self.end as usize * 2 {
+        if samples.len() != length {
             return Err(SessionError::say(CANCELLED));
         }
-        samples.resize(length, 0.);
+        let full: std::sync::Arc<[f32]> = vec![1.; length].into();
+        let mut played = self.played.clone();
+        for clip in &mut played {
+            clip.samples = full.clone();
+        }
+        let mut rest = samples.as_chunks_mut::<2>().0.iter_mut();
+        PlanClip::visit_region(&played, &tempo, whole, |level, _| {
+            for (&level, pair) in level.iter().zip(rest.by_ref()) {
+                *pair = pair.map(|s| if level > 0. { s / level } else { 0. });
+            }
+            true
+        });
         silence_nonsense(&mut samples);
         Ok(samples)
     }

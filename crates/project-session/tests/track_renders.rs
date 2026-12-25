@@ -958,8 +958,17 @@ fn assert_every_sample(before: &[f32], after: &[f32]) {
         sound.resize(length, 0.);
         sound
     };
-    let delta = difference(&filled(before), &filled(after));
-    assert!(delta < 1e-6, "largest difference {delta}");
+    let (before, after) = (filled(before), filled(after));
+    let delta = difference(&before, &after);
+    let frames = before.iter().zip(&after).enumerate();
+    let first = frames
+        .into_iter()
+        .find(|(_, (a, b))| (*a - *b).abs() >= 1e-6);
+    let first = first.map(|(i, _)| i / 2);
+    assert!(
+        delta < 1e-6,
+        "largest difference {delta}, first in frame {first:?}"
+    );
 }
 
 /// The source of a recording stays when its region is undone.
@@ -1384,37 +1393,24 @@ fn a_join_keeps_the_rest_of_a_fade_that_was_cut() {
     compare_join(&mut rig, &pair);
 }
 
-/// The fade of the first part goes on in the others. Joined without it, they would get
-/// it twice.
+/// The fade of the first part goes on in the others. Playback gives it to the new region,
+/// so it must not be in the file, too.
 #[test]
-fn a_join_refuses_to_take_half_of_a_fade() {
+fn a_join_does_not_take_half_of_a_fade_twice() {
     for (parts, fades_in) in [(1..3, true), (0..2, false)] {
         let mut rig = Rig::new("A");
         let folder = take_folder(&mut rig);
-        let p = rig.project();
-        let first = p.takes_of(p.clip(folder).unwrap()).unwrap().takes[0].id;
-        let stroke = moss_project_model::Stroke {
-            start: BEAT,
-            end: 2 * BEAT,
-            take: Some(first),
-        };
-        let all = rig.edit(|e| {
-            e.set_fade_length(&[folder], fades_in, 1800.)?;
-            e.comp(folder, &[stroke])?;
-            e.flatten_takes(&[folder])
-        });
-        let all = all.unwrap();
-        let why = rig.join_regions(&all[parts], None).unwrap_err();
-        assert_eq!(
-            why.to_string(),
-            "Another region would sound different. Select it too, or move it away."
-        );
+        let stroke = (BEAT, 2 * BEAT, Some(0));
+        rig.edit(|e| e.set_fade_length(&[folder], fades_in, 1800.))
+            .unwrap();
+        comp(&mut rig, folder, &[stroke]);
+        let all = rig.edit(|e| e.flatten_takes(&[folder])).unwrap();
+        compare_join(&mut rig, &all[parts]);
+        rig.undo(moss_project_model::UndoScope::Edits).unwrap();
         compare_join(&mut rig, &all);
     }
 }
 
-/// A recording cut in the middle of a long fade. The fade lies on one half and is heard
-/// in both, so the other half takes its part of it along.
 #[test]
 fn a_join_keeps_its_part_of_a_fade_on_the_other_half() {
     for fades_in in [true, false] {
@@ -4543,7 +4539,7 @@ fn a_crossing_through_a_seam_is_not_heard_in_more_than_before() {
         let parts = e.flatten_takes(&[voice])?;
         assert_eq!(parts.len(), 2);
         let late = NewRecording {
-            frames: 200_000,
+            frames: 288_000,
             beat_zero: 48_000,
             ..take(file)
         };

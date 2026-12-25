@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::midi_takes::NoteCopies;
 use super::{Made, check_kind, check_range, finite, title};
 use crate::conflicts::SPLIT;
+use crate::playback::heard::{can_replace, same_sound};
 use crate::project::takes::SEAM_MS;
 use crate::project::value::{Birth, RecordingBirth};
 use crate::{
     AudioSpan, Automated, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, FadeType, Field,
     FileHash, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId,
-    Placement, Project, SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK,
-    Ticks, TrackId, TrackKind, Value, VersionId,
+    Placement, SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks,
+    TrackId, TrackKind, Value, VersionId,
 };
 
 /// Where a clip should go.
@@ -1065,7 +1066,8 @@ impl Editor {
         right
     }
 
-    fn clips_to_join(&self, ids: &[ClipId]) -> Result<(Vec<Clip>, bool), EditError> {
+    /// At least two on one track, in the order of time.
+    fn clips_to_join(&self, ids: &[ClipId]) -> Result<Vec<Clip>, EditError> {
         let mut clips = self.find_clips(ids)?;
         clips.sort_by_key(|c| (c.start, c.id));
         clips.dedup_by_key(|c| c.id);
@@ -1077,91 +1079,58 @@ impl Editor {
                 "only regions on the same track can be joined",
             ));
         }
-        let continuous = clips.windows(2).all(|pair| continues(&pair[0], &pair[1]))
-            && self.crossings_are_silent(&clips);
-        if clips.iter().any(|c| c.muted != first.muted)
-            || (first.muted && first.kind == TrackKind::Audio && !continuous)
-        {
-            return Err(EditError::Impossible(
-                "Unmute the muted regions or leave them out before joining.",
-            ));
+        if clips.iter().any(|c| c.muted != first.muted) {
+            return Err(EditError::Impossible(UNMUTE));
         }
-        Ok((clips, continuous))
+        Ok(clips)
     }
 
-    /// Whether the sound goes on at each cut with a crossing, so that nobody hears it.
-    fn crossings_are_silent(&self, clips: &[Clip]) -> bool {
-        let [cuts @ .., last] = clips else {
-            return true;
+    /// Whether [`Self::join_clips`] can do it, or a new recording is needed. Nothing is
+    /// changed.
+    pub fn joins_at_once(&mut self, clips: &[ClipId]) -> Result<bool, EditError> {
+        if self.clips_to_join(clips)?[0].kind == TrackKind::Instrument {
+            return Ok(true);
+        }
+        match self.preview(|e| e.join_clips(clips).map(drop)) {
+            Ok(_) => Ok(true),
+            Err(EditError::NeedsRecording) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Makes an edit of these regions, which are on one track, if nobody hears it.
+    fn unheard<R>(
+        &mut self,
+        clips: &[Clip],
+        edit: impl FnOnce(&mut Self) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        let (track, muted) = (clips[0].track, clips[0].muted);
+        // Muted ones are compared as they would be heard.
+        let is_there = |c: &Clip| match muted {
+            true => clips.iter().any(|it| it.id == c.id),
+            false => !c.muted,
         };
-        let cuts: BTreeSet<_> = (cuts.iter().filter(|c| crosses(c)))
-            .map(Clip::end)
-            .collect();
-        if cuts.is_empty() || last.kind != TrackKind::Audio {
-            return true;
+        let before = self.project.heard(track, is_there, |_| true);
+        let result = edit(self)?;
+        self.settle();
+        if same_sound(&before, &self.project.heard(track, is_there, |_| true)) {
+            return Ok(result);
         }
-        let ids: BTreeSet<_> = clips.iter().map(|c| c.id).collect();
-        let spans = (self.project).heard_spans(last.track, |c| ids.contains(&c.id));
-        // Another region can lie over the end of the first one. The second one begins
-        // with a fade of its own then.
-        spans
-            .iter()
-            .all(|s| !cuts.contains(&s.end) && (!cuts.contains(&s.start) || s.fade_in_ms == 0.))
-    }
-
-    pub fn joins_at_once(&self, clips: &[ClipId]) -> Result<bool, EditError> {
-        let (clips, continuous) = self.clips_to_join(clips)?;
-        Ok(continuous || clips[0].kind == TrackKind::Instrument)
+        Err(needs_recording(muted))
     }
 
     /// Makes one region of several on the same track. Notes that were cut off at
-    /// an edge stay cut off, and loops become real notes.
+    /// an edge stay cut off, and loops become real notes. Audio needs a new recording if
+    /// one could hear the difference.
     pub fn join_clips(&mut self, clips: &[ClipId]) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Join Regions", |editor| {
-            let (clips, continuous) = editor.clips_to_join(clips)?;
+            let clips = editor.clips_to_join(clips)?;
             let (first, others) = (&clips[0], &clips[1..]);
-            if continuous {
-                let last = &clips[clips.len() - 1];
-                let ids: BTreeSet<_> = clips.iter().map(|c| c.id).collect();
-                let others_of =
-                    |p: &Project| p.spans_to_join(first.track, |c| !ids.contains(&c.id));
-                let before = others_of(&editor.project);
-                let places = heard_places(&editor.project, first.track, |c| ids.contains(&c.id));
-                // They were split before.
-                if first.reversed {
-                    editor.put(first.id, Field::LEFT, last.source_start);
-                } else {
-                    editor.put(
-                        first.id,
-                        Field::RIGHT,
-                        written_value(editor, last.id, Field::RIGHT),
-                    );
-                }
-                for field in [
-                    Field::FADE_OUT,
-                    Field::FADE_OUT_CURVE,
-                    Field::FADE_TYPE,
-                    Field::COMP_SEAM,
-                    Field::CROSS_LENGTH,
-                    Field::FADE_OUT_AFTER,
-                ] {
-                    editor.put(first.id, field, written_value(editor, last.id, field));
-                }
-                for clip in others {
-                    editor.put(clip.id, Field::DELETED, true);
-                }
-                editor.settle();
-                if !same_sound(&before, &mut others_of(&editor.project))
-                    || places != heard_places(&editor.project, first.track, |c| c.id == first.id)
-                {
-                    return Err(EditError::Impossible(AMONG));
-                }
-                return Ok(first.id);
+            if clips.windows(2).all(|pair| continues(&pair[0], &pair[1])) {
+                return editor.unheard(&clips, |e| Ok(e.reunite(&clips)));
             }
             if first.kind == TrackKind::Audio {
-                return Err(EditError::Impossible(
-                    "Joining these regions needs a new recording.",
-                ));
+                return Err(needs_recording(first.muted));
             }
             if clips.iter().any(|clip| clip.chosen.is_some()) {
                 return Err(EditError::Impossible(
@@ -1181,6 +1150,60 @@ impl Editor {
         })
     }
 
+    /// Puts what was split before together again.
+    fn reunite(&mut self, clips: &[Clip]) -> ClipId {
+        let (first, last) = (&clips[0], &clips[clips.len() - 1]);
+        if first.reversed {
+            self.put(first.id, Field::LEFT, last.source_start);
+        } else {
+            self.put(
+                first.id,
+                Field::RIGHT,
+                written_value(self, last.id, Field::RIGHT),
+            );
+        }
+        for field in [
+            Field::FADE_OUT,
+            Field::FADE_OUT_CURVE,
+            Field::FADE_TYPE,
+            Field::COMP_SEAM,
+            Field::CROSS_LENGTH,
+            Field::FADE_OUT_AFTER,
+        ] {
+            self.put(first.id, field, written_value(self, last.id, field));
+        }
+        for clip in &clips[1..] {
+            self.put(clip.id, Field::DELETED, true);
+        }
+        first.id
+    }
+
+    /// Makes one region of a take folder that plays one take from its beginning to its
+    /// end. A comp needs a new recording.
+    pub fn merge_takes(&mut self, clip: ClipId) -> Result<ClipId, EditError> {
+        self.edit(ChangeKind::Edit, "Flatten and Merge", |editor| {
+            let old = editor.find_clip(clip)?;
+            editor.unheard(std::slice::from_ref(&old), |e| {
+                let parts = e.flatten_takes(&[clip]);
+                parts.map_err(|error| match error {
+                    EditError::Impossible(_) if old.kind == TrackKind::Audio => {
+                        needs_recording(old.muted)
+                    }
+                    error => error,
+                })?;
+                e.rename_clips(&[clip], &old.name)
+            })?;
+            let new = editor.find_clip(clip)?;
+            // Of several parts, this is the first one.
+            if (new.start, new.length) != (old.start, old.length) {
+                return Err(needs_recording(old.muted));
+            }
+            Ok(clip)
+        })
+    }
+
+    /// Puts one region in the place of these. `recording` has what
+    /// [`sound_to_join`](crate::Project::sound_to_join) gives for them. It fails if one could hear a difference.
     pub fn replace_with_recording(
         &mut self,
         clips: &[ClipId],
@@ -1189,11 +1212,9 @@ impl Editor {
         name: &str,
     ) -> Result<ClipId, EditError> {
         self.group("Join Regions", |e| {
-            let selected: BTreeSet<_> = clips.iter().copied().collect();
-            let old = selected
-                .iter()
-                .map(|&id| e.find_clip(id))
-                .collect::<Result<Vec<_>, _>>()?;
+            let ids: BTreeSet<_> = clips.iter().copied().collect();
+            let old = ids.iter().map(|&id| e.find_clip(id));
+            let old = old.collect::<Result<Vec<_>, _>>()?;
             let Some(first) = old.iter().min_by_key(|c| (c.start, c.id)) else {
                 return Err(EditError::Impossible("Select audio regions to join."));
             };
@@ -1205,30 +1226,19 @@ impl Editor {
                 return Err(EditError::OutOfRange("the recording is empty"));
             }
             check_range(start, end.saturating_sub(start))?;
-            let others = e
-                .project
-                .spans_to_join(track, |c| !selected.contains(&c.id));
-            if others.iter().any(|s| s.start < end && s.end > start) {
+            let before = (e.project).heard(track, |c| !c.muted, |c| ids.contains(&c.id));
+            // It would hide a part of the new region, and the file has nothing there.
+            if (before.iter()).any(|h| !h.is_selected && h.span.start < end && h.span.end > start) {
                 return Err(EditError::Impossible(AMONG));
             }
-            if e.crossings_meet(track, |c| selected.contains(&c.id), (start, end)) {
-                return Err(EditError::Impossible(NEXT));
-            }
-            let loops: Vec<_> = e
-                .project
-                .clips_on(track)
-                .filter(|c| c.looped == Loop::UntilNext && !selected.contains(&c.id))
-                .map(|c| (c.id, c.repeats_until))
-                .collect();
-            let before = e.project.audio_spans(track);
             let joined = e.joined_recording(first, &recording, end, name);
             e.put(
                 joined,
                 Field::FOLLOW_TEMPO,
                 old.iter().any(|c| c.follow_tempo),
             );
-            if let Some(s) = before.iter().find(|s| s.end == end) {
-                e.keep_join_edge(joined, s);
+            if let Some(last) = before.iter().find(|h| h.is_selected && h.span.end == end) {
+                e.keep_join_edge(joined, &last.span);
             }
             for clip in &old {
                 e.note_bounce_source(clip.id);
@@ -1240,61 +1250,19 @@ impl Editor {
             }
             e.drop_copied_comps(&old);
             e.settle();
-            for (id, until) in loops {
-                if e.find_clip(id)?.repeats_until != until {
-                    e.loop_clips(&[id], Loop::Until(until))?;
-                }
-            }
             let shown = e.find_clip(joined)?;
             if (shown.start, shown.end()) != (start, end) {
                 return Err(EditError::Impossible(
                     "The recording does not fit. Check the region ends.",
                 ));
             }
-            // Something silent can lie over it, such as a folder without a take.
-            if heard_places(&e.project, track, |c| c.id == joined) != [(start, end)] {
-                return Err(EditError::Impossible(AMONG));
-            }
-            let after = e.project.audio_spans(track);
-            let mut rest = e.project.spans_to_join(track, |c| c.id != joined);
-            // Its fades are in the file. One from a neighbour would be heard twice.
-            let fades = |s: &AudioSpan| {
-                (s.cross_in == FadeType::Out && s.fade_in_ms > 0.)
-                    || (s.cross_out == FadeType::Out && s.fade_out_ms > 0.)
-            };
-            if after.iter().any(|s| s.clip == joined && fades(s))
-                || !same_sound(&others, &mut rest)
-                || !same_edge(&before, &after, start, true)
-                || !same_edge(&before, &after, end, false)
-            {
+            let after = e.project.heard(track, |c| !c.muted, |c| c.id == joined);
+            let [(gone, rest), (new, others)] =
+                [&before, &after].map(|all| all.iter().partition::<Vec<_>, _>(|h| h.is_selected));
+            if !same_sound(rest, others) || !can_replace(&new, &gone) {
                 return Err(EditError::Impossible(NEXT));
             }
             Ok(joined)
-        })
-    }
-
-    /// The transition to a neighbour is heard over all of the joined region. Another
-    /// crossing inside it may not begin before the transition is over.
-    fn crossings_meet(
-        &self,
-        track: TrackId,
-        selected: impl Fn(&Clip) -> bool,
-        (start, end): (Ticks, Ticks),
-    ) -> bool {
-        let spans = self.project.spans_to_join(track, selected);
-        let ms = |a, b| self.project.tempo().frames_between(a, b) / crate::SAMPLE_RATE * 1000.;
-        let half = |kind, length: f64, elsewhere: f64| {
-            let is_here = kind != FadeType::Out && elsewhere == 0.;
-            if is_here { length / 2. } else { 0. }
-        };
-        let left = |s: &AudioSpan| half(s.cross_in, s.fade_in_ms, s.fade_in_before_ms);
-        let right = |s: &AudioSpan| half(s.cross_out, s.fade_out_ms, s.fade_out_after_ms);
-        let before = spans.iter().find(|s| s.start == start).map_or(0., left);
-        let after = spans.iter().find(|s| s.end == end).map_or(0., right);
-        let meet = |a: f64, b: f64, room: f64| a > 0. && b > 0. && a + b > room + 0.01;
-        spans.iter().any(|s| {
-            (s.end < end && meet(before, right(s), ms(start, s.end)))
-                || (s.start > start && meet(after, left(s), ms(s.start, end)))
         })
     }
 
@@ -1868,17 +1836,18 @@ fn written_value(editor: &Editor, clip: ClipId, field: Field) -> Value {
 const AMONG: &str = "Another region lies among these. Select it too, or move it away.";
 const NEXT: &str = "Another region would sound different. Select it too, or move it away.";
 
-fn crosses(clip: &Clip) -> bool {
-    clip.fade_type != FadeType::Out && clip.fade_out_ms > 0.
+const UNMUTE: &str = "Unmute the muted regions or leave them out before joining.";
+
+/// Nobody could hear what is in it if the regions are muted.
+fn needs_recording(muted: bool) -> EditError {
+    match muted {
+        true => EditError::Impossible(UNMUTE),
+        false => EditError::NeedsRecording,
+    }
 }
 
+/// Whether they were one region before somebody split it.
 fn continues(a: &Clip, b: &Clip) -> bool {
-    if a.kind == TrackKind::Audio
-        && ((a.transpose, a.fine_tune) != (b.transpose, b.fine_tune)
-            || (!crosses(a) && (a.fade_out_ms, b.fade_in_ms) != (0., 0.)))
-    {
-        return false;
-    }
     (a.source, a.chosen) == (b.source, b.chosen)
         && a.sound_from == b.sound_from
         && a.looped == Loop::Off
@@ -1887,55 +1856,11 @@ fn continues(a: &Clip, b: &Clip) -> bool {
         && a.reverse == b.reverse
         && a.stretch == b.stretch
         && a.gain_db == b.gain_db
+        && (a.kind != TrackKind::Audio || (a.transpose, a.fine_tune) == (b.transpose, b.fine_tune))
         && (if a.reversed {
             a.source_start == b.source_end
         } else {
             a.source_end == b.source_start
         })
         && a.end() == b.start
-}
-
-/// From where to where something of these regions is heard.
-fn heard_places(
-    project: &Project,
-    track: TrackId,
-    selected: impl Fn(&Clip) -> bool,
-) -> Vec<(Ticks, Ticks)> {
-    let spans = project.heard_spans(track, selected);
-    let parts = spans.chunk_by(|a, b| a.end == b.start);
-    parts.map(|p| (p[0].start, p[p.len() - 1].end)).collect()
-}
-
-fn same_sound(before: &[AudioSpan], after: &mut [AudioSpan]) -> bool {
-    for (a, b) in before.iter().zip(after.iter_mut()) {
-        if (a.fade_in_ms - b.fade_in_ms).abs() <= 0.01 {
-            b.fade_in_ms = a.fade_in_ms;
-        }
-        if (a.fade_out_ms - b.fade_out_ms).abs() <= 0.01 {
-            b.fade_out_ms = a.fade_out_ms;
-        }
-        // Where something underneath was cut.
-        b.joined.clone_from(&a.joined);
-    }
-    before.iter().eq(after.iter())
-}
-
-fn same_edge(before: &[AudioSpan], after: &[AudioSpan], at: Ticks, incoming: bool) -> bool {
-    // Ordinary fades are in the file. Only the transition to a neighbour stays live.
-    let edge = |spans: &[AudioSpan]| {
-        spans.iter().find_map(|s| {
-            if incoming && s.start == at && (s.cross_in != FadeType::Out || s.seam_before) {
-                Some(((s.cross_in, s.fade_in_curve, s.seam_before), s.fade_in_ms))
-            } else if !incoming && s.end == at && (s.cross_out != FadeType::Out || s.seam_after) {
-                Some(((s.cross_out, s.fade_out_curve, s.seam_after), s.fade_out_ms))
-            } else {
-                None
-            }
-        })
-    };
-    match (edge(before), edge(after)) {
-        (Some((a, x)), Some((b, y))) => a == b && (x - y).abs() <= 0.01,
-        (None, None) => true,
-        _ => false,
-    }
 }

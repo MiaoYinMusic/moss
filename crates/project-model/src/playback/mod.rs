@@ -1,6 +1,7 @@
 //! What is heard when: the notes and the audio of a track, with regions, loops
 //! and overlaps worked out.
 
+pub(crate) mod heard;
 pub(super) mod instrument_renders;
 pub(super) mod track_renders;
 
@@ -755,23 +756,8 @@ impl Project {
         if !incoming && !outgoing {
             return range;
         }
-        let Some(recording) = self.recording(s.source) else {
+        let Some((head, tail)) = self.material(s) else {
             return range;
-        };
-        let output = |frame: u64| {
-            let frame = frame as f64;
-            (s.flex
-                .as_ref()
-                .map_or(frame, |(_, m)| m.output_frame(frame))
-                / s.speed)
-                .round()
-        };
-        let first = output(s.start_frame());
-        let length = output(recording.frames);
-        let (head, tail) = if s.reversed {
-            (length - first, first)
-        } else {
-            (first, length - first)
         };
         if incoming {
             let frames = (s.fade_in_frames() / 2).min(s.handle_frames(true));
@@ -785,6 +771,26 @@ impl Project {
             range.1 += self.tempo.after_frames(s.end, frames).ceil() as Ticks;
         }
         range
+    }
+
+    /// How many frames of its file it could play before its left edge, and from there on.
+    fn material(&self, s: &AudioSpan) -> Option<(f64, f64)> {
+        let recording = self.recording(s.source)?;
+        let output = |frame: u64| {
+            let frame = frame as f64;
+            (s.flex
+                .as_ref()
+                .map_or(frame, |(_, m)| m.output_frame(frame))
+                / s.speed)
+                .round()
+        };
+        let first = output(s.start_frame());
+        let length = output(recording.frames);
+        Some(if s.reversed {
+            (length - first, first)
+        } else {
+            (first, length - first)
+        })
     }
 
     /// Raw material for metering, independent of mute, overlap and neighbours.
@@ -815,12 +821,12 @@ impl Project {
         track: TrackId,
         is_there: impl Fn(&Clip) -> bool,
     ) -> Vec<AudioSpan> {
-        self.spans(track, is_there, |_| true)
+        self.solve(track, |c| !c.muted && is_there(c), |_| true, |_| {})
     }
 
     /// Only the parts of the selected regions that can be heard in the song.
     pub fn heard_spans(&self, track: TrackId, selected: impl Fn(&Clip) -> bool) -> Vec<AudioSpan> {
-        self.spans(track, |_| true, selected)
+        self.solve(track, |c| !c.muted, selected, |_| {})
     }
 
     /// Render just the selected contributions, retaining their share of each
@@ -886,64 +892,17 @@ impl Project {
         result
     }
 
-    /// What the selected regions sound like in the song. A fade, or half of a crossing,
-    /// can lie on one half of a split region and be heard in both. Each has its part of it
-    /// here, so that a join neither loses it nor takes it away from the other half.
-    pub fn spans_to_join(
-        &self,
-        track: TrackId,
-        selected: impl Fn(&Clip) -> bool,
-    ) -> Vec<AudioSpan> {
-        let mut result = self.heard_spans(track, selected);
-        let full = self.audio_spans(track);
-        let ms = |a, b| self.tempo.frames_between(a, b) / SAMPLE_RATE * 1000.;
-        // Less than half a frame is not heard.
-        let goes_on = |kind, length: f64, over: f64| match kind {
-            crate::FadeType::Out => length - over > 0.01,
-            _ => length / 2. - over > 0.01,
-        };
-        for span in &mut result {
-            // What is one sound here can be two there, and the other way round.
-            let first = full.partition_point(|s| s.end <= span.start);
-            let last = full.partition_point(|s| s.end < span.end);
-            let (Some(first), Some(last)) = (full.get(first), full.get(last)) else {
-                continue;
-            };
-            let before = first.fade_in_before_ms + ms(first.start, span.start);
-            if goes_on(first.cross_in, first.fade_in_ms, before) {
-                span.cross_in = first.cross_in;
-                span.fade_in_curve = first.fade_in_curve;
-                span.fade_in_ms = first.fade_in_ms;
-                span.fade_in_before_ms = before;
-            } else {
-                span.cross_in = crate::FadeType::Out;
-                span.fade_in_ms = 0.;
-                span.fade_in_before_ms = 0.;
-            }
-            let after = last.fade_out_after_ms + ms(span.end, last.end);
-            if goes_on(last.cross_out, last.fade_out_ms, after) {
-                span.cross_out = last.cross_out;
-                span.fade_out_curve = last.fade_out_curve;
-                span.fade_out_ms = last.fade_out_ms;
-                span.fade_out_after_ms = after;
-            } else {
-                span.cross_out = crate::FadeType::Out;
-                span.fade_out_ms = 0.;
-                span.fade_out_after_ms = 0.;
-            }
-            span.handles_ms = [first.handles_ms[0], last.handles_ms[1]];
-        }
-        result
-    }
-
-    fn spans(
+    /// Works out the whole track. `window` gets each part of a region that is heard,
+    /// before those that play on without a seam become one.
+    fn solve(
         &self,
         track: TrackId,
         is_there: impl Fn(&Clip) -> bool,
         selected: impl Fn(&Clip) -> bool,
+        mut window: impl FnMut(&AudioSpan),
     ) -> Vec<AudioSpan> {
         let clips: Vec<_> = (self.clips_on(track))
-            .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio && is_there(clip))
+            .filter(|clip| clip.kind == TrackKind::Audio && is_there(clip))
             .map(|clip| (clip, self.sections(clip)))
             .collect();
         let mut passes: Vec<_> = clips
@@ -996,6 +955,7 @@ impl Project {
             if until > now && selected(clip) {
                 let parts = sections.iter();
                 for span in parts.filter_map(|s| self.audio_span(clip, s, from, (now, until))) {
+                    window(&span);
                     if let (Some(last), Some(id)) = (spans.last_mut(), lasts.last_mut())
                         && last.adjoins(&span, self.crosses(last, &span))
                     {

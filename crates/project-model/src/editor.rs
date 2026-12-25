@@ -307,6 +307,8 @@ pub enum EditError {
     OutOfRange(&'static str),
     /// It cannot be done, with the reason and what to do instead.
     Impossible(&'static str),
+    /// Regions that cannot become one without a new recording of what they sound like.
+    NeedsRecording,
     PitchRoom(i64, i64),
     SliceLimit(usize),
     LowerFader(String),
@@ -351,6 +353,7 @@ impl fmt::Display for EditError {
             Self::WrongKind(text) | Self::OutOfRange(text) | Self::Impossible(text) => {
                 f.write_str(text)
             }
+            Self::NeedsRecording => f.write_str("Joining these regions needs a new recording."),
             Self::PitchRoom(lo, hi) => write!(
                 f,
                 "Move the notes by {lo} to {hi} recording frames ({:.2} to {:.2} ms) so adjacent markers stay in order.",
@@ -741,9 +744,6 @@ impl Editor {
         &mut self,
         edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
     ) -> Result<Project, EditError> {
-        if self.draft.is_some() {
-            return Err(EditError::Impossible("a part of an edit cannot be tried"));
-        }
         let before = (self.clock.last, self.next_number);
         let mut after = None;
         let result = self.group("", |editor| {
