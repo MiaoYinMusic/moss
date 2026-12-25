@@ -41,7 +41,9 @@ fn flatten_merges_fader_travel_and_steps_or_changes_nothing() {
     let mut e = editor(0);
     let a = e.audio_track();
     let f = e.create_track_stack(&[a], Folder, "").unwrap();
-    e.add_points(Volume(a), &[(0, -40.), (1200, 3.)]).unwrap();
+    let bent = crate::Bend::new(0.6).unwrap();
+    e.add_course(Volume(a), &[(0, -40., bent), (1200, 3., bent)])
+        .unwrap();
     e.add_points(Volume(f), &[(0, 0.), (1000, 6.)]).unwrap();
     let old = e.project().clone();
     assert!(e.flatten_track_stack(f).is_err());

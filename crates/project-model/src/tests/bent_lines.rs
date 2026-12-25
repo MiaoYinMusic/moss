@@ -351,6 +351,29 @@ fn copies_are_bent_and_a_cut_region_keeps_its_course() {
 
 /// Automation that Moss has written goes with what it was written for. A line that
 /// somebody has bent since is his.
+/// Ben rides in the line while Anna does. Hers leaves out his ride, but not the point where
+/// the line begins, which his has bent.
+#[test]
+fn a_ride_during_a_ride_of_somebody_else_is_still_on_the_line() {
+    let mut band = Band::new(2);
+    let [of, _] = lanes(&mut band.editors[0]);
+    bend(&mut band.editors[0], of, 0, 0.5);
+    band.sync_all();
+    let pass = band.editors[0].begin_automation();
+    band.editors[1]
+        .write_automation(of, BAR..2 * BAR, &[(BAR, 6.0)], 0.0)
+        .unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let range = BAR + BEAT..2 * BAR + BEAT;
+    anna.write_automation_since(pass, of, range.clone(), &[(range.start, 6.0)], 0.0)
+        .unwrap();
+    let curve = anna.project().curve(of).unwrap();
+    let height = |tick: Ticks| of.height(curve.at(tick as f64));
+    assert_eq!(curve.at(0.0), -60.0);
+    assert!(height(range.end) < height(4 * BAR) - 0.1);
+}
+
 /// Its last guard can have a bend from the start, because the line that the ride cuts goes on
 /// from there.
 #[test]

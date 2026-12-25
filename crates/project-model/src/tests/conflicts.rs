@@ -7,9 +7,9 @@ use super::project_folder::Scratch;
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
-    Agent, Automated, Bpm, Chord, ClipTarget, ControlKind, EditConflict, EditError, HistoryEntry,
-    KeySignature, Loop, NewControl, NewTake, NewTakes, NoteId, Outcome, SongSectionId, Stroke,
-    TimeSignature, UndoScope,
+    Agent, Automated, Bend, Bpm, Chord, ClipTarget, ControlKind, EditConflict, EditError,
+    HistoryEntry, KeySignature, Loop, NewControl, NewTake, NewTakes, NoteId, Outcome,
+    SongSectionId, Stroke, TimeSignature, UndoScope,
 };
 
 /// Runs a test with the changes of the first or of the last person winning, and with the
@@ -3491,13 +3491,20 @@ fn a_later_split_by_an_older_moss_is_reported_to_the_joiner() {
 #[test]
 fn overlapping_rides_stand_or_go_as_one_write() {
     // Anna writes bars 2 to 4. The point behind her ride is where one at 4 begins.
-    for start in [2, 3, 4, 6] {
+    for (start, is_bent) in [2, 3, 4, 6].map(|bar| [(bar, false), (bar, true)]).concat() {
         every_way(2, |band, way| {
             let e = &mut band.editors[0];
             let track = e.audio_track();
             let bus = e.add_track(TrackKind::Bus, "Room", None).unwrap();
             let send = e.add_send(track, bus).unwrap();
             let lanes = [Automated::Volume(track), Automated::Level(send)];
+            // Both rides cut one line then, and both bend what is left of it.
+            let line = [(0, -40., 0.75), (10 * BAR, 0., 0.)];
+            let line = line.map(|(tick, db, bend)| (tick, db, Bend::new(bend).unwrap()));
+            for of in lanes.into_iter().filter(|_| is_bent) {
+                e.add_course(of, &line).unwrap();
+            }
+            let before = lanes.map(|of| e.project().points(of));
             way.part(band);
             for (i, e) in band.editors.iter_mut().enumerate() {
                 let a = [2, start][i] * BAR;
@@ -3543,7 +3550,8 @@ fn overlapping_rides_stand_or_go_as_one_write() {
                 }
             }
             band.editors[winner].undo(UndoScope::Edits).unwrap();
-            assert!(band.editors[winner].project().points(lanes[0]).is_empty());
+            let project = band.editors[winner].project();
+            assert_eq!(lanes.map(|of| project.points(of)), before);
         });
     }
 }
@@ -3673,7 +3681,7 @@ fn what_is_held_cut_cleared_or_pasted_crosses_a_ride_like_another_one() {
     let writes: [(Ticks, Write); 4] = [
         // It is heard up to the next point, which is at bar 7.
         (6, |e, of| {
-            let point = (3 * BAR, -12., crate::Bend::STRAIGHT);
+            let point = (3 * BAR, -12., Bend::STRAIGHT);
             e.write_lines(of, 3 * BAR..5 * BAR, &[point], -7., true)
         }),
         (3, |e, of| {

@@ -672,6 +672,81 @@ fn region_parameters_can_jump_and_hold_until_a_later_point() {
 }
 
 #[test]
+fn a_bent_line_can_be_read_and_written_back() {
+    let (mut d, mut s) = keys();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_region","track":"Keys","at":"1","length":"5 bars"},
+            {"do":"add_track","kind":"audio","name":"Voice"},
+            {"do":"add_effect","track":"Voice","effect":"Gain"}
+        ]),
+    )
+    .unwrap();
+    for (track, target, [a, b, c]) in [
+        (
+            "Stereo Out",
+            json!({"track":"Stereo Out","control":"volume"}),
+            [-60., 0., -6.],
+        ),
+        ("Voice", json!({"slot":"s2","knob":"Gain"}), [-12., 6., 1.3]),
+        ("Keys", json!({"slot":"s1","parameter":7}), [0., 1., 0.3]),
+    ] {
+        let write = |target: &Value, points: Value| json!([{"do":"write_automation","target":target,"from":"1","to":"5","points":points}]);
+        let points = json!([["1", a, 0.5], ["2", b, -1], ["3", a], ["4", c, 0]]);
+        run(&mut d, &mut s, write(&target, points)).unwrap();
+        let curve = |s: &Rig| {
+            let project = s.project();
+            let mut lanes = (project.strips_in_order().into_iter())
+                .filter(|strip| strip.name == track)
+                .flat_map(|strip| project.automated(strip.id));
+            let curve = project.curve(lanes.next().unwrap()).unwrap();
+            assert!(lanes.next().is_none());
+            curve.points().to_vec()
+        };
+        let before = curve(&s);
+        let bends: Vec<_> = before.iter().map(|p| p.2.get()).collect();
+        assert!(bends.starts_with(&[0.5, -1., 0., 0.]), "{track}: {bends:?}");
+
+        let answer = read(&mut d, &mut s, json!({"kind":"automation","track":track}));
+        let items = answer["items"].as_array().unwrap();
+        assert!(items[2].get("bend").is_none(), "{items:?}");
+        let points = items.iter().map(|item| {
+            let value = item.get("exact").unwrap_or(&item["value"]);
+            match item.get("bend") {
+                Some(bend) => json!([item["at"], value, bend]),
+                None => json!([item["at"], value]),
+            }
+        });
+        let points: Value = points.collect();
+        let target = &items[0]["target"];
+        run(
+            &mut d,
+            &mut s,
+            json!([{"do":"delete_automation","target":target}]),
+        )
+        .unwrap();
+        run(&mut d, &mut s, write(target, points)).unwrap();
+        assert_eq!(curve(&s), before, "{track}");
+    }
+
+    let mut why = |control: &str, value: Value, bend: f64| {
+        let target = json!({"track":"Voice","control":control});
+        let points = json!([["1", value, bend], ["2", value]]);
+        refused(
+            &mut d,
+            &mut s,
+            json!([{"do":"write_automation","target":target,"from":"1","to":"5","points":points}]),
+        )
+    };
+    let too_much = why("volume", json!(-6), 1.5);
+    assert!(too_much.contains("bend between -1 and 1"), "{too_much}");
+    let mute = why("mute", json!("on"), 0.5);
+    assert!(mute.contains("Leave out the bend"), "{mute}");
+}
+
+#[test]
 fn moving_a_plugin_keeps_its_instance_and_refuses_a_change_of_storage() {
     let (mut d, mut s) = setup();
     let a = s

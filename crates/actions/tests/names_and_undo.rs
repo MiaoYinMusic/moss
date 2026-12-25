@@ -787,7 +787,7 @@ fn step_details_follow_the_original_writes() {
             {"do":"set_strip","track":"Keys","pan":25},
             {"do":"change_notes","regions":"r1","velocity":70},
             {"do":"add_notes","region":"r1","notes":[["1.3","1/8",64,90]]},
-            {"do":"write_automation","target":{"track":"Keys","control":"pan"},"from":"1","to":"2","hold":50},
+            {"do":"write_automation","target":{"track":"Keys","control":"pan"},"from":"1","to":"2","points":[["1",0,0.5],["2",50]]},
             {"do":"add_effect","track":"Keys","effect":"EQ"},
             {"do":"set_tempo","at":"1","bpm":92},
             {"do":"set_signature","at":"3","signature":"3/4"},
@@ -807,6 +807,7 @@ fn step_details_follow_the_original_writes() {
     assert_eq!(v["curves"][0]["from"], "1");
     assert_eq!(v["curves"][0]["to"], "2");
     assert_eq!(v["curves"][0]["target"]["track"], "t1");
+    assert_eq!(v["curves"][0]["fields"], json!(["added", "bend"]));
     for k in ["effects", "markers", "sections"] {
         assert!(v[k][0]["id"].is_string(), "{v}");
     }
