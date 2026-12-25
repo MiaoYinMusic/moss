@@ -313,6 +313,67 @@ mod tests {
     }
 
     #[test]
+    fn the_punch_range_stands_behind_the_playhead_and_needs_nothing_after_it() {
+        use moss_project_model::TrackId;
+        let closed = (vec![TrackId::OUTPUT], Vec::<TrackId>::new(), true);
+        let flags = postcard::to_stdvec(&(true, [true; 4], closed, false)).unwrap();
+        let mut saved = SavedWindow::default().with_extra(&flags);
+        saved.cycle = Some((0, 100));
+        assert!(!saved.view.globals.chord);
+        let extra = |saved: &SavedWindow| {
+            let v = &saved.view;
+            // What 0.2.11 writes, and what was added since.
+            let released = (
+                v.shows_automation,
+                v.globals,
+                &saved.stacks,
+                v.globals.chord,
+            );
+            let released = postcard::to_stdvec(&released).unwrap();
+            let playhead = postcard::to_stdvec(&saved.playhead).unwrap();
+            (released.clone(), [released, playhead].concat())
+        };
+        let read = |saved: &SavedWindow, extra: &[u8]| {
+            let window = SavedWindow::read(&saved.write()).unwrap();
+            window.with_extra(extra)
+        };
+        assert_eq!(read(&saved, &extra(&saved).0), saved);
+
+        saved.playhead = 123_456;
+        let (_, with_playhead) = extra(&saved);
+        assert_eq!(read(&saved, &with_playhead), saved);
+        // No range.
+        assert_eq!(saved.write_extra(), [&with_playhead[..], &[0, 0]].concat());
+
+        let without = saved.clone();
+        saved.punch = Some((1, 300));
+        saved.punch_is_on = true;
+        assert_eq!(saved.write(), without.write());
+        let new = saved.write_extra();
+        // There is a range, its ends as zigzag varints, and it is on.
+        let punch = [1, 2, 0xd8, 0x04, 1];
+        assert_eq!(new, [&with_playhead[..], &punch].concat());
+        assert_eq!(read(&saved, &new), saved);
+        assert_eq!(read(&saved, &[&new[..], &[1, 9, 255]].concat()), saved);
+        for cut in with_playhead.len()..new.len() {
+            assert_eq!(read(&saved, &new[..cut]), without, "{cut}");
+        }
+
+        // This is how the window is read that knows the playhead, but no punch range.
+        type Known = (bool, crate::timeline::global_tracks::Visible);
+        let ((automation, mut globals), rest) = postcard::take_from_bytes::<Known>(&new).unwrap();
+        let (stacks, tail) = postcard::take_from_bytes(rest).unwrap();
+        let (chord, tail) = postcard::take_from_bytes(tail).unwrap();
+        globals.chord = chord;
+        let mut older = SavedWindow::read(&saved.write()).unwrap();
+        older.view.shows_automation = automation;
+        older.view.globals = globals;
+        older.stacks = stacks;
+        older.playhead = postcard::from_bytes(tail).unwrap();
+        assert_eq!(older, without);
+    }
+
+    #[test]
     fn the_lower_part_never_covers_the_tracks() {
         let mut layout = Layout::default();
         layout.set_lower_height(Lower::Editor, px(5_000.0), px(700.0));
