@@ -626,6 +626,11 @@ fn punch_locators_use_the_playhead_and_carry_the_other_end_past_it(cx: &mut Test
     assert_eq!(r.transport().active_punch(), Some((at - BAR, 4 * BAR)));
     r.press("ctrl-alt-cmd-i", false);
     assert_eq!(r.transport().active_punch(), Some((4 * BAR, 9 * BAR - at)));
+    // The song has no room for the whole length on the left of the playhead.
+    let end = r.in_seek_strip(BAR / 2);
+    r.click(end);
+    r.press("ctrl-alt-cmd-o", false);
+    assert_eq!(r.transport().active_punch(), Some((0, BAR / 2)));
 }
 
 #[gpui::test]
