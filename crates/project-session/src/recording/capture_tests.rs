@@ -1066,6 +1066,11 @@ fn a_wheel_turned_before_comes_with_the_first_note_on_the_grid() {
         let played = rig.project().performance(track);
         assert_eq!(played.notes[0].start, 2 * BEAT);
         assert_eq!(played.controls[0].tick, 2 * BEAT);
+        if mode == OverlappingMidi::TakeFolder {
+            // Behind the take the wheel is back at zero.
+            let said = played.controls.iter().filter(|c| c.amount != 0.);
+            assert_eq!(said.count(), 1);
+        }
     }
 }
 

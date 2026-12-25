@@ -713,8 +713,8 @@ impl NoteTake {
                 // What was down before counts from the beginning on.
                 has_begun = true;
                 controls.set_all(beginning);
-                if beginning < first {
-                    // The region can have old movements in between.
+                if beginning < first && !controls.starts_anew {
+                    // Merge can have old movements in between.
                     controls.set_all(first);
                 }
             }
