@@ -403,7 +403,7 @@ fn stop_ends_only_the_file_and_leaves_the_view(cx: &mut TestAppContext) {
     r.press("alt-space", false);
     r.advance(10);
     r.frames();
-    let before = r.timeline(|t| t.viewport.clone());
+    let before = r.timeline(|t| t.viewport);
     assert!(r.listening() && before.tick_at(0.) > 0.);
     let stop = |r: &mut Rig| {
         r.shell.update(r.cx, |s, cx| s.press_stop(cx));
@@ -413,7 +413,7 @@ fn stop_ends_only_the_file_and_leaves_the_view(cx: &mut TestAppContext) {
     stop(&mut r);
     assert!(!r.listening());
     assert!(!r.timeline(|t| t.catch));
-    assert_eq!(r.timeline(|t| t.viewport.clone()), before);
+    assert_eq!(r.timeline(|t| t.viewport), before);
     // The next one goes back to the beginning, as without a file.
     stop(&mut r);
     assert!(r.timeline(|t| t.catch));

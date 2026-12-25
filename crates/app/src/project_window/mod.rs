@@ -876,10 +876,14 @@ impl ProjectWindow {
 
     /// The first press stops. The next one goes back to the beginning.
     pub fn press_stop(&mut self, cx: &mut Context<Self>) {
+        let ends_file = self.document.read(cx).session().listening().is_some();
         self.document.update(cx, |w, cx| {
             w.with_session(cx, |session| session.stop());
         });
-        self.timeline.update(cx, Timeline::show_playhead);
+        // That has nothing to do with the playhead. Somebody may look at another place.
+        if !ends_file {
+            self.timeline.update(cx, Timeline::show_playhead);
+        }
     }
 
     pub fn play_from_selection(&mut self, cx: &mut Context<Self>) {
