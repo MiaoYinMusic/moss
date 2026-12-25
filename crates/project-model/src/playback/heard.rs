@@ -18,6 +18,8 @@ const UNHEARD: f32 = 0.001;
 pub(crate) struct Heard {
     pub is_selected: bool,
     pub span: AudioSpan,
+    /// What playback makes one sound of. `span` is a part of it.
+    whole: AudioSpan,
     /// Its sound began before it, so that it needs a short fade there.
     is_cut: bool,
     /// With both handles, and with the short fade behind a cut.
@@ -74,8 +76,7 @@ impl Heard {
         let (a, b) = (&self.span, &other.span);
         (a.file, a.start, a.end, a.reversed) == (b.file, b.start, b.end, b.reversed)
             && (a.gain_db, a.speed, &a.flex, &a.pitch) == (b.gain_db, b.speed, &b.flex, &b.pitch)
-            // A cut between two frames moves the half behind it, as every edit of a half does.
-            && a.start_frame().abs_diff(b.start_frame()) <= 2
+            && a.start_frame() == b.start_frame()
             && (self.fades == other.fades && self.range == other.range
                 || moments([self, other].into_iter())
                     .all(|frame| (self.level(frame) - other.level(frame)).abs() < UNHEARD))
@@ -153,21 +154,30 @@ impl Project {
             self.cut_out(&whole[*i], piece);
         }
         let span = |at: usize| pieces.get(at).map(|(.., span)| span);
-        let heard = pieces.iter().enumerate().map(|(at, (_, is_selected, it))| {
+        let heard = pieces.iter().enumerate().map(|(at, (i, is_selected, it))| {
             let before = at.checked_sub(1).and_then(span);
-            self.listen(it.clone(), *is_selected, before, span(at + 1))
+            let (range, fades, is_cut) = self.listen(it, before, span(at + 1));
+            Heard {
+                is_selected: *is_selected,
+                span: it.clone(),
+                whole: whole[*i].clone(),
+                is_cut,
+                range,
+                fades,
+            }
         });
         heard.collect()
     }
 
     /// What the selected regions sound like in the song, for a file that begins with the
     /// first of them, and how many frames it needs before the first and behind the last.
+    /// Each part comes with the whole sound that playback cuts it from.
     pub fn sound_to_join(
         &self,
         track: TrackId,
         (start, end): (Ticks, Ticks),
         selected: impl Fn(&Clip) -> bool,
-    ) -> (Vec<AudioSpan>, [i64; 2]) {
+    ) -> (Vec<(AudioSpan, AudioSpan)>, [i64; 2]) {
         let mut heard = self.heard(track, |c| !c.muted, selected);
         heard.retain(|h| h.is_selected);
         let [start_at, end_at] = [start, end].map(|tick| self.tempo.frames_at(tick as f64));
@@ -179,8 +189,12 @@ impl Project {
             _ => 0,
         };
         let last = heard.iter().map(|h| h.range.end).fold(end_at, f64::max);
-        let tail = (last - end_at).ceil() as i64 + 1;
-        (heard.into_iter().map(|h| h.span).collect(), [head, tail])
+        let tail = match last > end_at {
+            true => (last - end_at).ceil() as i64 + 1,
+            false => 0,
+        };
+        let parts = heard.into_iter().map(|h| (h.span, h.whole));
+        (parts.collect(), [head, tail])
     }
 
     /// Gives a piece of a whole span its part of the fades.
@@ -192,15 +206,6 @@ impl Project {
         };
         (piece.speed, piece.flex) = (whole.speed, whole.flex.clone());
         piece.handles_ms = whole.handles_ms;
-        if whole.speed == 1. {
-            // Where the whole is on that frame. A cut can lie between two of them.
-            let frame = |tick| (self.tempo.frames_at(tick as f64) + 0.001).floor() as u64;
-            let over = frame(piece.start) - frame(whole.start);
-            piece.first_frame = match whole.reversed {
-                true => whole.start_frame().saturating_sub(over + piece.frames),
-                false => whole.first_frame + over,
-            };
-        }
 
         let before = whole.fade_in_before_ms + ms(whole.start, piece.start);
         piece.seam_before = whole.seam_before && piece.start == whole.start;
@@ -231,17 +236,17 @@ impl Project {
         }
     }
 
-    /// The level as `Placed` of the engine makes it, without a sample of the file.
+    /// The level as `Placed` of the engine makes it, without a sample of the file: from
+    /// where to where, all that moves it, and whether it begins with a cut.
     fn listen(
         &self,
-        span: AudioSpan,
-        is_selected: bool,
+        span: &AudioSpan,
         before: Option<&AudioSpan>,
         next: Option<&AudioSpan>,
-    ) -> Heard {
+    ) -> (Range<f64>, Vec<Ramp>, bool) {
         let frames = |ms: f64| ms / 1000. * SAMPLE_RATE;
         let [start, end] = [span.start, span.end].map(|tick| self.tempo.frames_at(tick as f64));
-        let (head, tail) = self.material(&span).unwrap_or_default();
+        let (head, tail) = self.material(span).unwrap_or_default();
         let tail = (tail - (end - start)).max(0.);
         let mut range = start..end;
         let mut fades = Vec::new();
@@ -263,7 +268,7 @@ impl Project {
                 fades.push(Ramp::short(start - handle, frames(CUT_MS), true));
             }
         } else if span.seam_before {
-            let seam = before.map(|b| self.seam(b, Some(&span)));
+            let seam = before.map(|b| self.seam(b, Some(span)));
             fades.push(Ramp::short(start, seam.unwrap_or(frames(SEAM_MS)), true));
         } else if is_cut {
             fades.push(Ramp::short(start, frames(CUT_MS), true));
@@ -293,7 +298,7 @@ impl Project {
             }
         } else if span.seam_after || span.fade_out_ms == 0. || span.fade_out_after_ms > 0. {
             let length = match span.seam_after {
-                true => self.seam(&span, next),
+                true => self.seam(span, next),
                 false => frames(CUT_MS),
             };
             range.end += length.min(tail);
@@ -308,13 +313,7 @@ impl Project {
                 is_incoming: false,
             });
         }
-        Heard {
-            is_selected,
-            span,
-            is_cut,
-            range,
-            fades,
-        }
+        (range, fades, is_cut)
     }
 
     /// In frames. The old take can run out, or the next part can end before the seam does.

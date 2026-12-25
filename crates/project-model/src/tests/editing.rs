@@ -509,7 +509,8 @@ fn a_join_keeps_the_fade_behind_a_tempo_change() {
     let ends = |spans: Vec<crate::AudioSpan>| -> Vec<_> { spans.iter().map(|s| s.end).collect() };
     let end = e.project().clip(c).unwrap().end();
     assert_eq!(ends(e.project().audio_spans(track)), [2 * BEAT, end]);
-    let (spans, _) = e.project().sound_to_join(track, (BEAT, end), |c| c.id != a);
+    let (parts, _) = e.project().sound_to_join(track, (BEAT, end), |c| c.id != a);
+    let spans: Vec<_> = parts.into_iter().map(|(span, _)| span).collect();
     let last = spans.last().unwrap();
     assert_eq!((last.end, last.fade_out_ms), (end, 900.));
     assert_eq!(last.fade_out_after_ms, 0.);

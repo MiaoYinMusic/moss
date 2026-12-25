@@ -52,9 +52,9 @@ struct Group {
     start: Ticks,
     end: Ticks,
     how: How,
-    /// What is heard of the regions, and the frames that the file needs before their start
-    /// and behind their end.
-    spans: Vec<AudioSpan>,
+    /// What is heard of the regions, each part with the whole sound that it is cut from,
+    /// and the frames that the file needs before their start and behind their end.
+    parts: Vec<(AudioSpan, AudioSpan)>,
     room: [i64; 2],
     needs: Vec<Need>,
     /// Where playback will play the new region. Its level there is not in the file.
@@ -160,9 +160,9 @@ impl Session {
         }
         for g in groups.iter_mut().filter(|g| g.how == How::Record) {
             let p = self.core.editor.project();
-            (g.spans, g.room) = g.sound(p);
+            (g.parts, g.room) = g.sound(p);
             g.check_files(&self.core, &self.sounds, &self.sharing)?;
-            g.needs = g.spans.iter().map(|s| need_of(p, s)).collect();
+            g.needs = g.parts.iter().map(|(_, whole)| need_of(p, whole)).collect();
         }
         let mut placed = Vec::new();
         let after = self.core.editor.preview(|e| {
@@ -172,7 +172,8 @@ impl Session {
             placed = place(e, &groups, files.into_iter())?.regions;
             Ok(())
         })?;
-        for (g, id) in groups.iter_mut().zip(placed) {
+        let recorded = groups.iter_mut().zip(placed);
+        for (g, id) in recorded.filter(|(g, _)| g.how == How::Record) {
             g.played = after.audio_spans(g.track);
             g.played.retain(|s| s.clip == id);
         }
@@ -234,14 +235,14 @@ impl Group {
                 .max()
                 .unwrap_or_default(),
             how,
-            spans: Vec::new(),
+            parts: Vec::new(),
             room: [0; 2],
             needs: Vec::new(),
             played: Vec::new(),
         }
     }
 
-    fn sound(&self, p: &Project) -> (Vec<AudioSpan>, [i64; 2]) {
+    fn sound(&self, p: &Project) -> (Vec<(AudioSpan, AudioSpan)>, [i64; 2]) {
         let selected = |c: &Clip| self.ids.binary_search(&c.id).is_ok();
         p.sound_to_join(self.track, (self.start, self.end), selected)
     }
@@ -259,7 +260,7 @@ impl Group {
         let end = self.frame(p, self.end) + tail;
         NewRecording {
             file: FileHash([0; 32]),
-            frames: end.max(head + length + 1) as u64,
+            frames: end.max(head + length) as u64,
             beat_zero: head,
             bpm: None,
             follow_tempo: false,
@@ -273,7 +274,7 @@ impl Group {
         sharing: &Sharing,
     ) -> Result<(), SessionError> {
         let mut checked = BTreeSet::new();
-        for s in &self.spans {
+        for (s, _) in &self.parts {
             if !checked.insert(s.file) {
                 continue;
             }
@@ -366,7 +367,7 @@ impl Request {
             return Err(SessionError::say(CHANGED));
         }
         for g in &self.groups {
-            let is_same = g.how != How::Record || g.spans == g.sound(now).0;
+            let is_same = g.how != How::Record || g.parts == g.sound(now).0;
             if !is_same || !g.ids.iter().all(|&id| same_region(&self.before, now, id)) {
                 return Err(SessionError::say(CHANGED));
             }
@@ -431,15 +432,21 @@ impl Group {
             clip
         };
         let mut clips = Vec::new();
-        for (span, need) in self.spans.iter().zip(&self.needs) {
-            let Some(clip) = audio_clip(p, sounds, span, need) else {
+        for ((span, whole), need) in self.parts.iter().zip(&self.needs) {
+            let Some(clip) = audio_clip(p, sounds, whole, need) else {
                 let c = p
                     .clip(span.clip)
                     .ok_or_else(|| SessionError::say(CHANGED))?;
                 let missing = sounds.describe(sharing, &core.editor, c, span.file, None);
                 return Err(SessionError::say(missing.message()));
             };
-            clips.push(at_its_frame(clip));
+            // As many frames into it as in the song, also where it is stretched.
+            let over = (self.frame(p, span.start) - self.frame(p, whole.start)) as u64;
+            let first_frame = match span.reversed {
+                true => clip.first_frame.saturating_sub(over),
+                false => clip.first_frame + over,
+            };
+            clips.push(at_its_frame(clip_of(span, clip.samples, first_frame)));
         }
         let played = self.played.iter();
         let played = played.map(|s| at_its_frame(clip_of(s, [].into(), s.start_frame())));
