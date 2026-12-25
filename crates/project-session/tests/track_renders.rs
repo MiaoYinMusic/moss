@@ -1599,6 +1599,182 @@ fn a_join_that_cannot_be_written_changes_nothing() {
     finish_join(&mut rig, id).unwrap();
 }
 
+/// Moss keeps every sound at 48 kHz, so a file from a CD must not change its length or pitch.
+#[test]
+fn a_join_of_files_from_a_cd_sounds_the_same() {
+    let mut rig = Rig::new("A");
+    let samples: Vec<_> = (0..88_200)
+        .map(|i| 0.4 * (f64::from(i) * 0.03).sin() as f32)
+        .collect();
+    let path = rig.folder().join("Riff.wav");
+    write_wav(&path, &samples, 44_100., 1, Format::Pcm24).unwrap();
+    rig.import_audio(&path, None, 0).unwrap();
+    rig.until("the file is there", is_complete);
+    let a = rig.project().clips().next().unwrap().id;
+    let b = rig.edit(|e| e.split_clips(&[a], BAR / 2 + 7)).unwrap()[0];
+    rig.edit(|e| e.set_clip_gain(&[b], -6.)).unwrap();
+    compare_join(&mut rig, &[a, b]);
+}
+
+#[test]
+fn a_join_of_a_file_that_is_still_on_its_way_says_so() {
+    let mut anna = Rig::new("Anna");
+    let ids = pair_to_join(&mut anna);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    ben.until("the voice is there", |s| {
+        s.region_sound(ids[0]) == Some(RegionSound::UpToDate)
+    });
+    // Nobody who is online has this one.
+    let track = anna.project().clip(ids[0]).unwrap().track;
+    let late = anna
+        .edit(|e| e.add_recording(track, take(FileHash([7; 32])), BAR, BAR, "Solo"))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    ben.until("he knows that it is not here", |s| {
+        s.file_state(FileHash([7; 32])) == FileState::Downloading(0.)
+    });
+    let before = ben.project().clone();
+    let why = ben.join_regions(&[ids[1], late], None).unwrap_err();
+    let why = why.to_string();
+    assert!(
+        why.starts_with("Recording “Solo” is downloading (0%). Wait and try again."),
+        "{why}"
+    );
+    assert_eq!(ben.project(), &before);
+    // The others do not wait for it.
+    let id = start_join(&mut ben, &ids);
+    finish_join(&mut ben, id).unwrap();
+}
+
+#[test]
+fn a_partner_who_edits_a_region_during_the_join_stops_it() {
+    let mut anna = Rig::new("Anna");
+    let ids = pair_to_join(&mut anna);
+    let mut ben = share(&mut anna);
+    hear_the_same(&mut anna, &mut ben);
+    let id = start_join(&mut anna, &ids);
+    ben.edit(|e| e.set_clip_gain(&ids[..1], 3.)).unwrap();
+    ben.until("the server has it", |s| s.sharing().unsent == 0);
+    let why = finish_join(&mut anna, id).unwrap_err();
+    assert_eq!(
+        why,
+        "The regions were not joined. The regions changed. Join them again."
+    );
+    agree(&mut anna, &mut ben);
+    assert_eq!(anna.project().clip(ids[0]).unwrap().gain_db, 3.);
+    let id = start_join(&mut anna, &ids);
+    finish_join(&mut anna, id).unwrap();
+    hear_the_same(&mut anna, &mut ben);
+}
+
+/// Ben has edited a region before he hears that Anna has joined it. Both have the same
+/// song then, and his edit is back when she undoes the join.
+#[test]
+fn an_edit_that_crosses_a_join_is_there_again_after_undo() {
+    let mut anna = Rig::new("Anna");
+    let ids = pair_to_join(&mut anna);
+    let mut ben = share(&mut anna);
+    hear_the_same(&mut anna, &mut ben);
+    ben.edit(|e| e.set_clip_gain(&ids[..1], 3.)).unwrap();
+    let id = start_join(&mut anna, &ids);
+    let done = finish_join(&mut anna, id).unwrap();
+    hear_the_same(&mut anna, &mut ben);
+    let clips: Vec<_> = ben.project().clips().map(|c| c.id).collect();
+    assert_eq!(clips, done.regions);
+    anna.undo(moss_project_model::UndoScope::Edits).unwrap();
+    hear_the_same(&mut anna, &mut ben);
+    assert_eq!(regions(&ben).len(), 2);
+    assert_eq!(ben.project().clip(ids[0]).unwrap().gain_db, 3.);
+}
+
+/// Two microphones of one take, cut at the same places. They must stay in phase.
+#[test]
+fn a_join_keeps_two_microphones_in_phase() {
+    let mut rig = Rig::new("A");
+    let (near, a) = sing(&mut rig, 2);
+    let far = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Room", None))
+        .unwrap();
+    let b = rig.edit(|e| e.copy_clips(&[to(a, far, 0)], false)).unwrap()[0];
+    let ids = rig.edit(|e| {
+        e.add_group("Guitar", 1, &[near, far])?;
+        let right = e.split_clips(&[a, b], BAR + 11)?;
+        e.set_clip_gain(&right, -4.)?;
+        Ok([vec![a, b], right].concat())
+    });
+    let ids = ids.unwrap();
+    let id = start_join(&mut rig, &ids);
+    let done = finish_join(&mut rig, id).unwrap();
+    assert_eq!(done.tracks, [near, far]);
+    assert_eq!(done.recordings[0], done.recordings[1]);
+    let p = rig.project();
+    let [a, b] = [0, 1].map(|i| p.clip(done.regions[i]).unwrap());
+    assert_eq!(
+        (a.start, a.length, a.source_start),
+        (b.start, b.length, b.source_start)
+    );
+    let recording = |c: &Clip| p.recording(c.source).unwrap().beat_zero;
+    assert_eq!(recording(a), recording(b));
+}
+
+#[test]
+fn a_joined_region_is_there_after_redo_and_in_the_reopened_song() {
+    let mut rig = Rig::new("A");
+    let ids = pair_to_join(&mut rig);
+    let before = bounce(&mut rig);
+    let id = start_join(&mut rig, &ids);
+    finish_join(&mut rig, id).unwrap();
+    let joined = regions(&rig);
+    rig.undo(moss_project_model::UndoScope::Edits).unwrap();
+    assert_every_sample(&before, &bounce(&mut rig));
+    rig.redo(moss_project_model::UndoScope::Edits).unwrap();
+    assert_eq!(regions(&rig), joined);
+    assert_every_sample(&before, &bounce(&mut rig));
+    rig.close();
+    rig.open();
+    assert_eq!(regions(&rig), joined);
+    rig.until("the joined region is loaded", is_complete);
+    assert_every_sample(&before, &bounce(&mut rig));
+}
+
+#[test]
+fn a_song_that_is_closed_during_a_join_keeps_its_regions() {
+    let mut rig = Rig::new("A");
+    let ids = pair_to_join(&mut rig);
+    let before = regions(&rig);
+    start_join(&mut rig, &ids);
+    rig.tick();
+    rig.tick();
+    let project = rig.project().clone();
+    rig.close();
+    rig.open();
+    assert_eq!(rig.project(), &project);
+    assert_eq!(regions(&rig), before);
+    let id = start_join(&mut rig, &ids);
+    finish_join(&mut rig, id).unwrap();
+}
+
+#[test]
+fn a_silent_comp_merges_into_a_silent_region() {
+    let mut rig = Rig::new("A");
+    let folder = take_folder(&mut rig);
+    let stroke = moss_project_model::Stroke {
+        start: 0,
+        end: BAR,
+        take: None,
+    };
+    rig.edit(|e| e.comp(folder, &[stroke])).unwrap();
+    let old = rig.project().clip(folder).unwrap().clone();
+    let Joined::Later(id) = rig.flatten_and_merge(&[folder], None).unwrap() else {
+        panic!("silence needs a recording")
+    };
+    let done = finish_join(&mut rig, id).unwrap();
+    let new = rig.project().clip(done.regions[0]).unwrap();
+    assert_eq!((new.start, new.length), (old.start, old.length));
+    assert_eq!(peak(&bounce(&mut rig)), 0.);
+}
+
 // ---- export and bounce in place --------------------------------------------
 
 fn done(rig: &mut Rig) {

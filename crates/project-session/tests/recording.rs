@@ -15,7 +15,7 @@ use moss_project_model::{
     TrackKind, UndoScope,
 };
 use moss_project_session::{
-    LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, SessionError,
+    LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, Session, SessionError,
 };
 use support::{Rig, TICK, instrument, peak};
 
@@ -1544,6 +1544,60 @@ fn takes_of_a_cycle_become_one_recording() {
     }
     assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Join Regions");
     assert_eq!(singer.clips(), regions);
+}
+
+/// The join can end before the recording or after it. Both stay in the song.
+#[test]
+fn a_recording_over_regions_that_are_joined_meanwhile_is_kept() {
+    let is_joined = |s: &Session| !s.jobs().iter().any(|j| j.name == "Joined Regions");
+    for overlapping in OverlappingAudio::ALL {
+        for joined_first in [true, false] {
+            let (mut singer, first) = sung(overlapping);
+            let pair = singer.rig.edit(|e| {
+                let second = e.split_clips(&[first.id], BAR)?[0];
+                e.set_clip_gain(&[second], -6.)?;
+                Ok([first.id, second])
+            });
+            let pair = pair.unwrap();
+            let join = |singer: &mut Singer| match singer.rig.join_regions(&pair, None) {
+                Ok(moss_project_session::Joined::Later(id)) => id,
+                other => panic!("{other:?}"),
+            };
+            singer.rig.seek(BAR + BAR / 2);
+            singer.rig.record().unwrap();
+            singer.sing(3 * BEAT_TIME, 0.3);
+            let id = join(&mut singer);
+            if joined_first {
+                singer.rig.until("the regions are joined", is_joined);
+            }
+            singer.sing(BEAT_TIME, 0.3);
+            singer.rig.stop();
+            singer.wait();
+            singer.rig.until("the regions are joined", is_joined);
+            let result = singer.rig.take_finished_job(id).unwrap();
+            assert!(result.is_ok() || !joined_first, "{result:?}");
+
+            let clips = singer.clips();
+            let last = clips.last().unwrap();
+            let project = singer.rig.project();
+            match overlapping {
+                OverlappingAudio::TakeFolder => {
+                    // The recording made a folder of a region, so its join stops.
+                    assert_eq!(clips.len(), if result.is_ok() { 1 } else { 2 });
+                    assert_eq!(project.takes_of(last).unwrap().takes.len(), 2);
+                }
+                OverlappingAudio::NewRegion => {
+                    assert_eq!(clips.len(), 2);
+                    assert_eq!(result.unwrap().regions, [clips[0].id]);
+                }
+            }
+            // What was sung last is heard.
+            let spans = project.audio_spans(singer.track);
+            let heard = spans.last().unwrap();
+            assert_eq!((heard.start, heard.clip), (BAR + BAR / 2, last.id));
+            assert_eq!(spans[0].start, 0);
+        }
+    }
 }
 
 /// The plan waits for the end of a recording, and so does the joined region.
