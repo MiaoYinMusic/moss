@@ -385,8 +385,10 @@ impl Core {
 
     /// For the files of frozen tracks.
     pub fn freeze_folder(&self) -> Option<PathBuf> {
-        let folder = self.editor.folder().map(|folder| folder.path().to_owned());
-        Some(folder.or(self.temporary.clone())?.join("freeze"))
+        let folder = self.editor.folder().map(|folder| folder.path());
+        folder
+            .or(self.temporary.as_deref())
+            .map(crate::sounds::freeze::folder_in)
     }
 
     /// What an audio track records from.

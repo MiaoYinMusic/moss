@@ -1630,6 +1630,7 @@ impl Session {
             is_shared: self.sharing.is_shared(),
             sharing: &self.sharing,
             online: &online,
+            is_recording: core.transport.recording || self.recording.is_being_written(),
         };
         let news = self.sounds.tick(core, &around);
         self.recording.write_down(core, &mut self.sounds);

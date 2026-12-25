@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 use moss_media_files::{Format, Sound, Store, write_wav};
 use moss_plugin_host::Timing;
 use moss_project_model::{
-    Bpm, ClipTarget, Editor, FileHash, NewNote, NewRecording, SlotId, TICKS_PER_QUARTER as BEAT,
-    Ticks, TrackId, TrackKind, UndoScope, Zone,
+    Bpm, ChangeId, ClipTarget, Editor, FileHash, NewNote, NewRecording, SlotId,
+    TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope, Zone,
 };
 use moss_project_session::{
     BounceResult, FileState, Instrument, JobId, SAMPLE_RATE, Session, SlotStatus,
 };
-use support::{LIMIT, Rig, Saving, TICK, TempFolder, difference, effect, instrument, peak};
+use support::{LIMIT, Rig, Saving, TICK, TempFolder, difference, effect, peak};
 
 const BAR: Ticks = 4 * BEAT;
 /// At the tempo of a new project.
@@ -241,8 +241,8 @@ fn a_track_that_changes_while_it_renders_is_not_frozen() {
         ("the tempo", false, |rig, _| {
             rig.edit(|e| e.set_bpm(Bpm::new(90.).unwrap())).unwrap()
         }),
-        ("the instrument", false, |rig, track| {
-            rig.insert_plugin(track, instrument(), None).unwrap();
+        ("an effect", false, |rig, track| {
+            rig.insert_plugin(track, effect(), None).unwrap();
         }),
         ("the fader", true, |rig, track| {
             rig.edit(|e| e.set_volume(track, -3.)).unwrap()
@@ -354,14 +354,17 @@ fn a_freeze_waits_until_a_recording_is_in_the_song() {
         assert!(rig.bounce_jobs().any(|(id, _)| id == job), "{is_overtaken}");
         let is_complete = |name: &String| name.ends_with(".wav");
         assert!(!names(&rig.song()).iter().any(is_complete));
-        rig.stop();
         let takes = rig.project().clips_on(voice).count();
+        rig.stop();
+        // What was still on its way.
+        sing(&mut rig);
         finish(&mut rig, job).unwrap();
         assert!(rig.project().clips_on(voice).count() > takes);
         file_of(&rig, track);
         // The next one gets another key.
         fs::remove_dir_all(rig.song().join("freeze")).unwrap();
-        rig.seek(0);
+        // Another region, and not another take.
+        rig.seek(8 * BAR);
     }
 }
 
@@ -375,7 +378,7 @@ fn a_track_whose_settings_cannot_be_saved_is_not_frozen() {
         let mode = if is_allowed { mode } else { mode & 0o555 };
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
-    let ways: [(&str, Lock); 3] = [
+    let ways: [(&str, Lock); 2] = [
         ("the plug-in", |rig, works| {
             rig.plugin().saving.set(match works {
                 true => Saving::Works,
@@ -384,9 +387,6 @@ fn a_track_whose_settings_cannot_be_saved_is_not_frozen() {
         }),
         ("the store", |rig, works| {
             allow(rig.song().join("files"), 0o755, works)
-        }),
-        ("the project", |rig, works| {
-            allow(rig.song().join("changes.log"), 0o644, works)
         }),
     ];
     for (what, set) in ways {
@@ -519,13 +519,16 @@ fn some_tracks_are_refused_at_once() {
 
     for track in [bass, voice] {
         rig.arm_track(track, true);
-        refused(&mut rig, track, "Switch off R");
+        refused(&mut rig, track, "Turn off Record Enable");
         rig.arm_track(track, false);
         accepted(&mut rig, track);
     }
+    let _input = rig.use_offline_input(1);
     rig.set_monitoring(voice, true).unwrap();
-    refused(&mut rig, voice, "Switch off I");
+    rig.tick();
+    refused(&mut rig, voice, "Turn off Input Monitoring");
     rig.set_monitoring(voice, false).unwrap();
+    rig.tick();
 
     let gain = rig.insert_plugin(bass, effect(), None).unwrap();
     rig.edit(|e| e.set_side_chain(&[gain], Some(voice)))
@@ -577,7 +580,7 @@ fn a_track_that_is_armed_meanwhile_is_not_frozen() {
     let (track, _) = bass(&mut rig);
     let arm = |rig: &mut Rig| rig.arm_track(track, true);
     let why = while_it_renders(&mut rig, track, arm).unwrap_err();
-    assert!(why.contains("Switch off R"), "{why}");
+    assert!(why.contains("Turn off Record Enable"), "{why}");
     assert_eq!(names(&rig.song()), [""; 0]);
 }
 
@@ -781,6 +784,22 @@ fn freezing_child() {
     play_notes(&mut rig, track, 0, 30 * BAR);
     let slot = rig.project().instrument(track).unwrap().id;
     wait_for(&mut rig, slot);
+    if what == "log" {
+        // Until the project cannot grow any more, while there is room for the settings.
+        for size in [100_000, 1_000, 10] {
+            for letter in ["a", "b"].into_iter().cycle() {
+                let name = letter.repeat(size);
+                if rig.edit(|e| e.rename_track(track, &name)).is_err() {
+                    break;
+                }
+            }
+        }
+        rig.plugin().turn_knob(200);
+        let why = freeze(&mut rig, track).unwrap_err();
+        assert!(why.contains("settings of “Fake Organ”"), "{why}");
+        assert_eq!(names(&rig.song()), [""; 0]);
+        return;
+    }
     if what == "full" {
         let why = freeze(&mut rig, track).unwrap_err();
         assert!(why.starts_with("“Bass” was not frozen."), "{why}");
@@ -850,10 +869,13 @@ fn a_crash_leaves_no_file_that_counts() {
 
 #[test]
 fn a_full_disk_leaves_no_file_that_counts() {
-    let temp = TempFolder::new("freeze-full");
-    // No file can have more than some megabytes, and a write that goes on fails.
-    let mut child = start_child("full", temp.path(), "trap '' XFSZ; ulimit -f 4000;");
-    assert!(wait(&mut child).success());
+    // The file itself has no room, or the project has none for the settings.
+    for what in ["full", "log"] {
+        let temp = TempFolder::new("freeze-full");
+        // No file can have more than some megabytes, and a write that goes on fails.
+        let mut child = start_child(what, temp.path(), "trap '' XFSZ; ulimit -f 4000;");
+        assert!(wait(&mut child).success(), "{what}");
+    }
 }
 
 // ---- copies of the song ---------------------------------------------------------------
@@ -958,7 +980,8 @@ fn a_track_that_another_alternative_has_keeps_its_file() {
     let files = names(&rig.song());
     rig.close();
     let (mut editor, _) = Editor::open(&rig.song(), rig.profile.me().clone()).unwrap();
-    editor.new_alternative("Without a bass").unwrap();
+    editor.new_alternative("With a bass").unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
     editor.delete_tracks(&[track]).unwrap();
     drop(editor);
     rig.open();

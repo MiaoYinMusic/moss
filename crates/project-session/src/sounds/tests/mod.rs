@@ -49,6 +49,7 @@ impl Stage {
             is_shared: self.is_shared,
             sharing: &session.sharing,
             online: &self.online,
+            is_recording: false,
         };
         let news = session.sounds.tick(&mut session.core, &around);
         drop(session.core.engine.poll());

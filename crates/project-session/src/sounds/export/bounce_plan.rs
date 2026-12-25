@@ -299,6 +299,16 @@ impl Snapshot {
         });
     }
 
+    /// Why a file of this track would not be all of it. A plug-in says more than the remarks.
+    pub fn lacks(&self, track: TrackId, remarks: &[String]) -> Option<String> {
+        let remark = remarks.first()?;
+        let slots = self.project.slots(track).iter();
+        let mut silent = slots
+            .filter(|slot| !slot.bypassed)
+            .filter_map(|slot| self.silent.get(&slot.id));
+        Some(silent.next().unwrap_or(remark).clone())
+    }
+
     pub fn same_slots(&self, now: &Project, track: TrackId) -> bool {
         let old = self.project.slots(track);
         let current = now.slots(track);
@@ -737,7 +747,8 @@ impl Material for Input<'_> {
 }
 
 pub(in crate::sounds) struct Report<'a> {
-    pub sample: bool,
+    /// One that is missing is an error.
+    pub needs_files: bool,
     pub measured: Option<&'a mut Vec<(TrackId, String)>>,
     pub editor: &'a moss_project_model::Editor,
     pub sharing: &'a crate::sharing::Sharing,
@@ -867,9 +878,11 @@ fn remarks<'a>(
                     .sounds
                     .describe(report.sharing, report.editor, clip, file, zone)
             };
-            if report.sample && sounds.role == Role::File && !files.is_empty() {
-                let played = sounds.files_in(clip.track);
-                files.retain(|file, _| played.contains(file));
+            if report.needs_files && sounds.role == Role::File && !files.is_empty() {
+                if clip.kind == TrackKind::Audio {
+                    let played = sounds.files_in(clip.track);
+                    files.retain(|file, _| played.contains(file));
+                }
                 if let Some((&file, &zone)) = files.first_key_value() {
                     let audio = describe(file, zone);
                     return Err(SessionError::Say(audio.message_with_total(files.len())));

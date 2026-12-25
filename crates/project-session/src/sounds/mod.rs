@@ -24,7 +24,7 @@ pub(crate) use export::bounce::remove_old_measurements;
 mod audio_cache;
 mod export;
 mod file_overviews;
-mod freeze;
+pub(crate) mod freeze;
 mod import;
 mod plugins;
 mod preview;
@@ -78,6 +78,8 @@ pub(crate) struct Surroundings<'a> {
     pub sharing: &'a crate::sharing::Sharing,
     /// Who is there now, without me.
     pub online: &'a BTreeSet<PersonId>,
+    /// A recording runs, or is not in the project yet.
+    pub is_recording: bool,
 }
 
 /// What the plan has to take into account now.
@@ -175,6 +177,8 @@ impl Sounds {
             self.slots.finish_rides(core);
             self.renders.build_changed(Instant::now());
         }
+        let mut asked = self.renders.wait_for_first.clone();
+        asked.extend(self.freezing());
         let tracks = self.slots.tick(
             core,
             changed || has_edits || !files.is_empty(),
@@ -182,8 +186,8 @@ impl Sounds {
             around.arrived,
             &self.files,
             &plugins::slots::NeedFirst {
-                tracks: &self.renders.wait_for_first,
-                bounce: !self.bouncing.is_empty(),
+                tracks: &asked,
+                bounce: self.bouncing.iter().any(|job| job.freezes().is_none()),
             },
         );
         self.tick_parameters(core, false);
@@ -204,6 +208,9 @@ impl Sounds {
             }
         }
         if let Some(mut bouncing) = self.bouncing.pop_front() {
+            if let Some(track) = bouncing.asks_for_settings(around.is_recording) {
+                self.slots.hurry_on(track);
+            }
             if let Some(result) = bouncing.tick(core, self, around.sharing) {
                 if let Ok(result) = &result {
                     for &hash in &result.recordings {
@@ -347,16 +354,25 @@ impl Sounds {
                 "Moss is already writing that file. Choose another name.",
             ));
         }
-        self.slots.hurry();
+        // It asks only the plug-ins of its track, and never goes on without a sound.
+        let is_freeze = matches!(request.purpose, Purpose::Freeze(_));
+        if !is_freeze {
+            self.slots.hurry();
+        }
         self.next_job += 1;
         let id = JobId(self.next_job);
         let mut bouncing = Bouncing::new(id, core, self, request);
         // The owner can be there without the plug-in, so asking again has to work.
-        if std::mem::take(&mut self.was_refused) {
+        if !is_freeze && std::mem::take(&mut self.was_refused) {
             *bouncing.late() = Late::GoOn;
         }
         self.bouncing.push_back(bouncing);
         Ok(id)
+    }
+
+    /// The tracks that are on their way into a file.
+    fn freezing(&self) -> impl Iterator<Item = TrackId> {
+        self.bouncing.iter().filter_map(Bouncing::freezes)
     }
 
     fn cancel(&mut self, core: &mut Core, id: JobId) -> bool {

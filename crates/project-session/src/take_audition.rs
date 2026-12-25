@@ -75,6 +75,11 @@ impl Core {
         self.audition.filter(|run| run.jumps == self.jumps)?.rest
     }
 
+    /// A take on this track is played instead of the chosen one.
+    pub fn auditions_on(&self, track: TrackId) -> bool {
+        self.audition.is_some_and(|run| run.place.0 == track)
+    }
+
     /// Something is auditioned from rest.
     pub fn is_heard_alone(&self) -> bool {
         self.audition.is_some_and(|run| run.rest.is_some())

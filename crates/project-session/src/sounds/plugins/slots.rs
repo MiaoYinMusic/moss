@@ -513,6 +513,13 @@ impl Slots {
         self.live.iter_mut().for_each(|live| live.hurry(now));
     }
 
+    /// Like [`Self::hurry`], for the plugins of one track.
+    pub fn hurry_on(&mut self, track: TrackId) {
+        let now = Instant::now();
+        let live = self.live.iter_mut().filter(|live| live.track == track);
+        live.for_each(|live| live.hurry(now));
+    }
+
     pub fn store_changed(&mut self) {
         self.live.iter_mut().for_each(Live::store_changed);
     }
@@ -536,6 +543,32 @@ impl Slots {
     /// Whether every plugin plays with the settings of the project, or never will.
     pub fn is_settled(&self) -> bool {
         self.knows_all() && self.live.iter().all(Live::is_settled)
+    }
+
+    /// Like [`Self::is_settled`], for the plugins of one track.
+    pub fn is_settled_on(&self, track: TrackId) -> bool {
+        let mut live = self.live.iter().filter(|live| live.track == track);
+        live.all(|live| {
+            live.is_settled()
+                && !live.waits_for_first()
+                && live.keeper().is_none_or(PluginStateSaver::is_settled)
+                && !live.running().is_some_and(|r| r.parameters.is_setting())
+        })
+    }
+
+    /// A plugin on this track that runs here with settings that the project does not have.
+    pub fn unknown_on(&self, track: TrackId) -> Option<&str> {
+        let mut live = self.live.iter().filter(|live| live.track == track);
+        let unknown = live.find(|live| {
+            let is_running = live.place.is_some() && !matches!(live.phase, Phase::Failed(_));
+            let is_known = live.settings.is_some()
+                && live.is_settled()
+                && live
+                    .keeper()
+                    .is_none_or(|keeper| keeper.is_settled() && !keeper.has_failed());
+            is_running && live.device.plugin().is_some() && !is_known
+        });
+        unknown.map(|live| live.device.name())
     }
 
     /// Report a new snapshot or a save failure. Some plug-ins signal a

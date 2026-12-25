@@ -9,18 +9,33 @@
 //! `export/bounce.rs` renders the file like any other bounce.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use moss_media_files::Format;
-use moss_project_model::{FreezeKey, Project, TrackId, project_file};
+use moss_project_model::{FreezeKey, TrackId, project_file};
 
+use crate::sounds::Sounds;
 use crate::sounds::export::{JobId, Piece, Purpose, RenderOptions, Request};
-use crate::{Session, SessionError};
+use crate::state::Core;
+use crate::{SAMPLE_RATE, Session, SessionError};
+
+/// How long its plug-ins may take to tell their settings.
+const PATIENCE: Duration = Duration::from_secs(60);
+const LONGEST_SECONDS: f64 = 3600.;
 
 /// A track on the way into its file.
 pub(super) struct Freeze {
     pub track: TrackId,
-    pub key: FreezeKey,
+    /// How it sounds in the file, as soon as that is known.
+    key: Option<FreezeKey>,
+    /// When its plug-ins were asked for their settings. That happens before the render, and
+    /// once more before the file gets its name.
+    pub asked: Option<Instant>,
+}
+
+pub(crate) fn folder_in(project: &Path) -> PathBuf {
+    project.join("freeze")
 }
 
 fn name_of(track: TrackId, key: FreezeKey) -> String {
@@ -35,29 +50,97 @@ fn read_name(name: &str) -> Option<(TrackId, FreezeKey)> {
     (name_of(track, key) == name).then_some((track, key))
 }
 
-/// The files that count.
-fn files_in(folder: &Path) -> io::Result<Vec<(TrackId, FreezeKey, PathBuf)>> {
+/// Follows no link.
+fn all_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    if folder.symlink_metadata().is_err() {
-        return Ok(files);
-    }
-    project_file::check_directory(folder)?;
-    for file in fs::read_dir(folder)? {
-        let file = file?;
-        if file.file_type()?.is_file()
-            && let Some((track, key)) = file.file_name().to_str().and_then(read_name)
-        {
-            files.push((track, key, file.path()));
+    if folder.symlink_metadata().is_ok() {
+        project_file::check_directory(folder)?;
+        for file in fs::read_dir(folder)? {
+            let file = file?;
+            if file.file_type()?.is_file() {
+                files.push(file.path());
+            }
         }
     }
     Ok(files)
 }
 
+/// The files that count.
+fn files_in(folder: &Path) -> io::Result<Vec<(TrackId, FreezeKey, PathBuf)>> {
+    let named = |path: PathBuf| {
+        let (track, key) = read_name(path.file_name()?.to_str()?)?;
+        Some((track, key, path))
+    };
+    Ok(all_in(folder)?.into_iter().filter_map(named).collect())
+}
+
 impl Freeze {
+    fn new(track: TrackId) -> Self {
+        Self {
+            track,
+            key: None,
+            asked: None,
+        }
+    }
+
+    /// From here on, the project has to know again how the track sounds.
+    pub fn start_again(&mut self) {
+        *self = Self::new(self.track);
+    }
+
+    /// Whether its plug-ins have to be asked for their settings now.
+    pub fn asks(&mut self, is_recording: bool) -> bool {
+        if is_recording {
+            // They can go on changing until it ends.
+            self.asked = None;
+            return false;
+        }
+        let is_new = self.asked.is_none();
+        self.asked.get_or_insert_with(Instant::now);
+        is_new
+    }
+
+    /// Whether the project knows how the track sounds.
+    pub fn is_settled(&self, sounds: &Sounds) -> Result<bool, SessionError> {
+        let Some(asked) = self.asked else {
+            return Ok(false);
+        };
+        if !sounds.slots.is_settled_on(self.track) && asked.elapsed() < PATIENCE {
+            return Ok(false);
+        }
+        match sounds.slots.unknown_on(self.track) {
+            None => Ok(true),
+            Some(plugin) => Err(SessionError::Say(format!(
+                "The settings of “{plugin}” could not be saved. Check that it works and that \
+                 there is free space on the disk, then freeze the track again."
+            ))),
+        }
+    }
+
+    /// What to render now.
+    pub fn begin(&mut self, core: &Core) -> Result<Piece, SessionError> {
+        let (piece, key) = look_at(core, self.track)?;
+        self.key = Some(key);
+        self.asked = None;
+        Ok(piece)
+    }
+
+    /// Whether the file still sounds like the track.
+    pub fn check(&self, core: &Core) -> Result<(), SessionError> {
+        let (_, key) = look_at(core, self.track)?;
+        match self.key == Some(key) {
+            true => Ok(()),
+            false => Err(SessionError::say(
+                "The track or the tempo changed meanwhile. Freeze the track again.",
+            )),
+        }
+    }
+
     /// Gives a complete file its name. The last one of the track goes before that, so there
     /// is never more than one.
     pub fn publish(&self, folder: &Path, complete: &Path) -> io::Result<PathBuf> {
-        let path = folder.join(name_of(self.track, self.key));
+        let key = self.key.ok_or(io::ErrorKind::InvalidInput)?;
+        let path = folder.join(name_of(self.track, key));
         for (track, _, old) in files_in(folder)? {
             if track == self.track && old != path {
                 fs::remove_file(old)?;
@@ -68,27 +151,79 @@ impl Freeze {
     }
 }
 
-/// All of a track, from the start of the song.
-fn piece_of(project: &Project, track: TrackId) -> Option<Piece> {
-    let clips = || project.clips_on(track);
-    Some(Piece {
-        name: project.track(track)?.name.clone(),
-        range: (0, clips().map(|clip| clip.repeats_until).max()?),
+/// All of a track from the start of the song, and how it sounds now. Or why it cannot be
+/// frozen.
+fn look_at(core: &Core, id: TrackId) -> Result<(Piece, FreezeKey), SessionError> {
+    let project = core.editor.project();
+    let error = |text: String| Err(SessionError::Say(text));
+    let Some(track) = project.track(id) else {
+        return error("The track has been deleted.".into());
+    };
+    let name = &track.name;
+    let clips = || project.clips_on(id);
+    let Some(end) = clips().map(|clip| clip.repeats_until).max() else {
+        return error(format!("“{name}” has no regions to freeze."));
+    };
+    if project.tempo().frames_between(0, end) > LONGEST_SECONDS * SAMPLE_RATE {
+        return error(format!(
+            "“{name}” is longer than an hour. Moss cannot freeze that."
+        ));
+    }
+    if core.mix.armed.contains(&id) || core.mix.armed_instruments.contains(&id) {
+        return error(format!("Turn off Record Enable on “{name}” to freeze it."));
+    }
+    if core.mix.listening.contains(&id) {
+        return error(format!(
+            "Turn off Input Monitoring on “{name}” to freeze it."
+        ));
+    }
+    if core.auditions_on(id) {
+        return error(format!(
+            "Stop listening to the take on “{name}” to freeze the track."
+        ));
+    }
+    if project.output_mask(id) != 0 {
+        return error(format!(
+            "The instrument on “{name}” plays into more than one output. Moss cannot freeze that."
+        ));
+    }
+    for slot in project.slots(id).iter().filter(|slot| !slot.bypassed) {
+        let plugin = slot.device.name();
+        if slot.device.needs_update() {
+            return error(format!("“{plugin}” needs a newer Moss."));
+        }
+        if slot.side_chain.is_some() {
+            return error(format!(
+                "“{plugin}” listens to another track. Turn off its side chain or bypass it to \
+                 freeze “{name}”."
+            ));
+        }
+    }
+    let Some(key) = project.freeze_key(id) else {
+        return error(format!("Moss cannot freeze “{name}”."));
+    };
+    let piece = Piece {
+        name: name.clone(),
+        range: (0, end),
         lead: Default::default(),
-        tracks: vec![track],
+        tracks: vec![id],
         clips: clips().map(|clip| clip.id).collect(),
         path: None,
-    })
+    };
+    Ok((piece, key))
 }
 
 impl Session {
     /// Renders a track in front of its fader into the folder of the project. The result has
     /// the file.
     pub fn freeze_track(&mut self, track: TrackId) -> Result<JobId, SessionError> {
-        let project = self.project();
-        let nothing = || SessionError::say("There is nothing to freeze on this track.");
-        let piece = piece_of(project, track).ok_or_else(nothing)?;
-        let key = project.freeze_key(track).ok_or_else(nothing)?;
+        let (piece, _) = look_at(&self.core, track)?;
+        if self.sounds.freezing().any(|other| other == track) {
+            return Err(SessionError::Say(format!(
+                "“{}” is being frozen already.",
+                piece.name
+            )));
+        }
         self.sounds.enqueue(
             &self.core,
             Request {
@@ -99,7 +234,7 @@ impl Session {
                     ..Default::default()
                 },
                 format: Format::Float32,
-                purpose: Purpose::Freeze(Freeze { track, key }),
+                purpose: Purpose::Freeze(Freeze::new(track)),
             },
         )
     }
