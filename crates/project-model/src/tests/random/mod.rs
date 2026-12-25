@@ -2,13 +2,14 @@
 //! long time, and get the changes of the others in any order and more than once.
 //! The seeds are fixed. To look for more, set `MOSS_SEEDS` and optionally `MOSS_SEEDS_FROM`.
 
+mod alternatives;
 mod concurrent_edits;
 mod partial_undo;
 mod single_actions;
 mod song_sharing;
 mod templates;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 
 use super::*;
