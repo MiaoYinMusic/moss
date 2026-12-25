@@ -770,7 +770,7 @@ impl Recording {
     /// append rolls back the entire edit, so keep all its inputs for the retry.
     /// Returns the regions that have the recording now.
     fn arrive(&mut self, core: &mut Core, mut takes: Takes) -> Vec<ClipId> {
-        let together = core.editor.group("Record", |editor| {
+        let together = core.editor.land(|editor| {
             let notes = takes
                 .notes
                 .iter()
@@ -1402,9 +1402,7 @@ impl Recording {
             {
                 return Err(SessionError::say(NO_PLUGIN));
             }
-            let (clips, notices) = core
-                .editor
-                .group("Record", |editor| take.land_with_rides(editor))?;
+            let (clips, notices) = core.editor.land(|editor| take.land_with_rides(editor))?;
             if only_rides && clips.is_empty() {
                 return Err(SessionError::Say(notices.join(" ") + KEPT));
             }
