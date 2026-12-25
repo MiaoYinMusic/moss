@@ -171,6 +171,29 @@ fn the_files_of_a_merged_comp_keep_the_names_of_their_takes() {
     assert_eq!(rows(&e), undone);
 }
 
+/// After Flatten or Unpack, a region can get a name of its own before somebody deletes it.
+#[test]
+fn a_renamed_region_of_a_former_folder_names_its_file_after_it_is_deleted() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record_takes(track, &passes(1, 1), "Verse").unwrap()[0];
+    e.record_takes(track, &passes(2, 1), "Punch").unwrap();
+    let regions = e.unpack_takes(clip, false).unwrap();
+    for (region, name) in regions.iter().zip(["High", "Low"]) {
+        e.rename_clips(&[*region], name).unwrap();
+    }
+    let rows = |e: &Editor| {
+        let files = e.audio_files().into_iter();
+        let rows = files.map(|row| format!("{}: {}", row.name, row.uses()));
+        rows.collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&e), ["High: 1", "Low: 1"]);
+    e.delete_clips(&regions[..1]).unwrap();
+    assert_eq!(rows(&e), ["High: 0", "Low: 1"]);
+    e.delete_clips(&regions[1..]).unwrap();
+    assert_eq!(rows(&e), ["High: 0", "Low: 0"]);
+}
+
 #[test]
 fn an_unnamed_region_uses_the_track_name_even_on_a_deleted_track() {
     let mut e = editor(0);
