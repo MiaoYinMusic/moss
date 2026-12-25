@@ -111,6 +111,7 @@ impl Session {
         }
         self.look_for_file(file)?;
         if self.transport().playing {
+            self.recording.hear(&self.core);
             self.core.stop_playing();
         }
         self.core.end_preview();
