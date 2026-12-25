@@ -289,6 +289,7 @@ pub(super) enum Purpose {
         ClipId,
         Option<crate::AgentEdit>,
     ),
+    Freeze(super::freeze::Freeze),
 }
 
 pub(super) struct Placement {

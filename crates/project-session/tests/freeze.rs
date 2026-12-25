@@ -4,12 +4,13 @@
 
 mod support;
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use moss_media_files::Sound;
-use moss_project_model::{NewNote, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind};
-use moss_project_session::{BounceResult, JobId, SAMPLE_RATE, SlotStatus};
+use moss_project_model::{ClipTarget, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId};
+use moss_project_session::{BounceResult, JobId, SAMPLE_RATE, Session, SlotStatus};
 use support::{Rig, difference, effect, peak};
 
 const BAR: Ticks = 4 * BEAT;
@@ -46,6 +47,14 @@ fn wait_for(rig: &mut Rig, slot: SlotId) {
     });
 }
 
+/// Turns the knob of the newest plug-in, which is the one in this slot.
+fn turn(rig: &mut Rig, slot: SlotId, knob: u8) {
+    let state = |rig: &Session| rig.project().slot(slot).unwrap().state;
+    let before = state(rig);
+    rig.plugin().turn_knob(knob);
+    rig.until("the settings are saved", |rig| state(rig) != before);
+}
+
 /// One bar of notes on a track of its own.
 fn bass(rig: &mut Rig) -> (TrackId, SlotId) {
     let (track, slot) = rig.add_instrument("Bass");
@@ -68,7 +77,7 @@ fn freeze(rig: &mut Rig, track: TrackId) -> Result<BounceResult, String> {
 
 /// All names in the folder with the files of frozen tracks.
 fn names(song: &Path) -> Vec<String> {
-    let files = std::fs::read_dir(song.join("freeze")).into_iter().flatten();
+    let files = fs::read_dir(song.join("freeze")).into_iter().flatten();
     let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
     let mut names: Vec<_> = names.collect();
     names.sort();
@@ -108,7 +117,7 @@ fn a_frozen_track_has_one_file_with_its_sound_in_front_of_the_fader() {
     let (track, _) = bass(&mut rig);
     let gain = rig.insert_plugin(track, effect(), None).unwrap();
     wait_for(&mut rig, gain);
-    rig.plugin().turn_knob(100);
+    turn(&mut rig, gain, 100);
     let heard = listen(&mut rig, 1);
     assert!(peak(&heard) > 0.02);
     // Nothing of this is in the file.
@@ -118,7 +127,10 @@ fn a_frozen_track_has_one_file_with_its_sound_in_front_of_the_fader() {
         editor.mute_tracks(&[track], true)
     })
     .unwrap();
+    let document = rig.editor().document().clone();
     let result = freeze(&mut rig, track).unwrap();
+    // Nobody else has to know about it.
+    assert_eq!(rig.editor().document(), &document);
     let path = file_of(&rig, track);
     assert_eq!(result.files, [path.as_path()]);
     let frozen = read(&path);
@@ -131,7 +143,7 @@ fn the_file_begins_with_the_song_and_ends_with_the_last_sound() {
     let (track, _) = bass(&mut rig);
     rig.edit(|editor| {
         let clip = editor.project().clips_on(track).next().unwrap().id;
-        editor.move_clips(&[moss_project_model::ClipTarget {
+        editor.move_clips(&[ClipTarget {
             clip,
             track,
             start: 2 * BAR,

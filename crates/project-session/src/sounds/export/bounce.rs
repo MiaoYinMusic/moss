@@ -85,6 +85,16 @@ pub(in crate::sounds) struct Written {
     _folder: Option<Arc<PrivateFolder>>,
 }
 
+/// Made if it is not there.
+fn freeze_folder(core: &Core) -> Result<PathBuf, SessionError> {
+    let folder = core
+        .freeze_folder()
+        .ok_or_else(|| SessionError::say("Save the project first."))?;
+    project_file::directory(&folder)
+        .map_err(|e| SessionError::Io("Moss cannot write into the folder of the project", e))?;
+    Ok(folder)
+}
+
 const REMINDER: &str = "MOSSBOUNCE1\n";
 
 // Keep only a display name. A project from another computer must never
@@ -319,8 +329,11 @@ impl Bouncing {
                     Purpose::Place(..) => {
                         format!("Bounced in place. {}", self.result.remarks.join(" "))
                     }
+                    Purpose::Freeze(_) => self.result.remarks.join(" "),
                 };
-                core.notice(text.trim_end());
+                if !text.is_empty() {
+                    core.notice(text.trim_end());
+                }
                 Some(Ok(std::mem::take(&mut self.result)))
             }
             Err(error) => {
@@ -346,6 +359,10 @@ impl Bouncing {
         if matches!(self.request.purpose, Purpose::Sample(..)) {
             let name = &self.request.pieces[0].name;
             return format!("“{name}” was not converted. {error}");
+        }
+        if matches!(self.request.purpose, Purpose::Freeze(_)) {
+            let name = &self.request.pieces[0].name;
+            return format!("“{name}” was not frozen. {error}");
         }
         let export = matches!(self.request.purpose, Purpose::Export);
         let mut text = match self.request.pieces.get(self.done) {
@@ -507,7 +524,11 @@ impl Bouncing {
                 if matches!(self.request.purpose, Purpose::Measure(_)) {
                     return self.advance(core, sounds);
                 }
-                let path = piece.path.clone();
+                let mut path = piece.path.clone();
+                if matches!(self.request.purpose, Purpose::Freeze(_)) {
+                    let folder = freeze_folder(core)?;
+                    path = Some(folder.join("unnamed"));
+                }
                 let format = self.request.format;
                 let store = core.store.clone();
                 let bpm = self.snapshot.project.tempo().bpm_at(piece.range.0 as f64);
@@ -645,6 +666,14 @@ impl Bouncing {
                 &w.hits,
                 &mut self.result,
             );
+        }
+        if let Purpose::Freeze(freeze) = &self.request.purpose {
+            let complete = self.written[0].file.path();
+            let path = freeze
+                .publish(&freeze_folder(core)?, complete)
+                .map_err(|e| SessionError::Io("The file could not be saved", e))?;
+            self.result.files.push(path);
+            return Ok(());
         }
         if let Purpose::Place(placement) = &self.request.purpose {
             return bounce_in_place::place(

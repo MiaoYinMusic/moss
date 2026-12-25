@@ -58,8 +58,6 @@ pub struct Session {
     unseen: Dirty,
     /// What the plan does not contain yet. Grows during a recording.
     unplanned: (Dirty, News),
-    /// Where the files of a project are that is not on disk.
-    pub(crate) temporary: Option<PathBuf>,
     last_agent_task: u64,
     agent_seen: Option<u64>,
     /// What agents have not been told yet. See [`Session::take_crossings`].
@@ -294,6 +292,7 @@ impl Session {
                 preview: Default::default(),
                 is_offline,
                 store,
+                temporary,
                 profile: setup.profile,
                 plugins: setup.plugins,
                 keyboards: setup.keyboards,
@@ -323,7 +322,6 @@ impl Session {
             held_gains: BTreeMap::new(),
             unseen: everything,
             unplanned: Default::default(),
-            temporary,
             last_agent_task: 0,
             agent_seen: None,
             crossings: Vec::new(),
@@ -415,7 +413,7 @@ impl Session {
         self.stop_file();
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
-        if let Some(temporary) = self.temporary.take() {
+        if let Some(temporary) = self.core.temporary.take() {
             // The editor knows only the files of a folder of its own.
             for file in self.core.store.list()? {
                 if let Some(path) = self.core.store.path(&file) {
@@ -469,7 +467,7 @@ impl Session {
         let changes = self.core.editor.take_outgoing();
         self.sharing.send(&mut self.core, changes, &[]);
         self.sharing.close(Some(&mut self.core));
-        if let Some(temporary) = self.temporary.take() {
+        if let Some(temporary) = self.core.temporary.take() {
             remove_temporary(&temporary);
         }
         if let Some(folder) = self.core.editor.folder_mut() {

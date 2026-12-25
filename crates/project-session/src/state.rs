@@ -230,6 +230,8 @@ pub(crate) struct Core {
     pub is_offline: bool,
     /// The files of the project. Clone it for a thread.
     pub store: Store,
+    /// Where they are if the project is not on disk.
+    pub temporary: Option<PathBuf>,
     pub profile: Rc<Profile>,
     pub plugins: Rc<dyn PluginHost>,
     pub keyboards: Rc<Keyboards>,
@@ -379,6 +381,12 @@ impl Core {
     pub fn unfinished_folder(&self) -> Option<PathBuf> {
         let folder = self.editor.folder()?;
         Some(folder.path().join("unfinished"))
+    }
+
+    /// For the files of frozen tracks.
+    pub fn freeze_folder(&self) -> Option<PathBuf> {
+        let folder = self.editor.folder().map(|folder| folder.path().to_owned());
+        Some(folder.or(self.temporary.clone())?.join("freeze"))
     }
 
     /// What an audio track records from.
