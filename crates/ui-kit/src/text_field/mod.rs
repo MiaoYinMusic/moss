@@ -210,11 +210,6 @@ impl TextField {
         self.placeholder = text.into();
     }
 
-    /// Whether an input method still has the keys.
-    pub fn is_composing(&self) -> bool {
-        self.marked.is_some()
-    }
-
     pub fn set_masked(&mut self, masked: bool) {
         self.masked = masked;
     }
