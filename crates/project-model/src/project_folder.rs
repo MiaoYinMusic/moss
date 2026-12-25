@@ -60,6 +60,12 @@ impl InputChannels {
         1 + u16::from(self.stereo)
     }
 
+    /// How many tracks a device with so many channels can serve side by side, from this
+    /// input on.
+    pub fn room(self, channels: u16) -> u16 {
+        channels.saturating_sub(self.first) / self.count()
+    }
+
     /// Everything that a device with so many channels offers: first each channel by
     /// itself, then the pairs.
     pub fn choices(channels: u16) -> (Vec<Self>, Vec<Self>) {

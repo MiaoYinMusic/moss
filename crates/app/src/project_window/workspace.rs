@@ -8,8 +8,8 @@ use std::sync::Arc;
 use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, PersonId, PointId, Project, Slot,
-    SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
+    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, InputChannels, PersonId, PointId,
+    Project, Slot, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     Changed, FinishedRecording, RecordingPreview, RegionSound, Session, SessionError,
@@ -31,6 +31,18 @@ pub struct TrackState {
     pub soloed: bool,
     pub armed: bool,
     pub silenced: bool,
+}
+
+/// What new tracks get on this computer only.
+pub struct RecordingSetup {
+    /// Of the first track. The next ones follow it.
+    pub input: InputChannels,
+    /// So many tracks get an input of their own. The others follow the one in Settings.
+    pub with_input: usize,
+    /// Of the input device.
+    pub channels: u16,
+    pub monitoring: bool,
+    pub armed: bool,
 }
 
 /// Something in the project is different.
@@ -750,6 +762,51 @@ impl Workspace {
         match on && audio {
             true => self.with_microphone(cx, arm),
             false => arm(self, cx),
+        }
+    }
+
+    /// The new tracks stay if something of this fails.
+    pub fn set_up_tracks(
+        &mut self,
+        tracks: Vec<TrackId>,
+        setup: RecordingSetup,
+        cx: &mut Context<Self>,
+    ) {
+        let RecordingSetup {
+            input,
+            with_input,
+            channels,
+            monitoring,
+            armed,
+        } = setup;
+        if with_input > 0 {
+            let own = &tracks[..with_input];
+            let result = self.with_session(cx, |s| s.set_track_inputs_of(channels, own, input));
+            if let Err(error) = result {
+                self.complain(error.to_string(), cx);
+            }
+        }
+        if !monitoring && !armed {
+            return;
+        }
+        let needs_microphone = !self.session().audio_tracks(&tracks).is_empty();
+        let listen = move |this: &mut Self, cx: &mut Context<Self>| {
+            let result = this.with_session(cx, |s| {
+                if monitoring {
+                    s.monitor_tracks(&tracks, true)?;
+                }
+                if armed {
+                    s.arm_for_recording(&tracks, tracks[0], true, false)?;
+                }
+                Ok::<_, SessionError>(())
+            });
+            if let Err(error) = result {
+                this.complain(error.to_string(), cx);
+            }
+        };
+        match needs_microphone {
+            true => self.with_microphone(cx, listen),
+            false => listen(self, cx),
         }
     }
 

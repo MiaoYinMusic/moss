@@ -204,6 +204,15 @@ impl TextField {
         self
     }
 
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
+        self.placeholder = text.into();
+    }
+
+    /// Whether an input method still has the keys.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     pub fn set_masked(&mut self, masked: bool) {
         self.masked = masked;
     }
@@ -605,7 +614,7 @@ impl TextField {
         }
         let text = if self.text().is_empty() {
             style.color = match self.is_bare {
-                true => style.color.opacity(0.66),
+                true => gpui::rgb(0xafb3b5).into(),
                 false => theme::text_dim(),
             };
             self.placeholder.clone()

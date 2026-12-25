@@ -1046,6 +1046,16 @@ impl Session {
         tracks: &[TrackId],
         input: InputChannels,
     ) -> Result<(), SessionError> {
+        self.set_track_inputs_of(self.input_channels(), tracks, input)
+    }
+
+    /// The same for who knows already how many `channels` the device has.
+    pub fn set_track_inputs_of(
+        &mut self,
+        channels: u16,
+        tracks: &[TrackId],
+        input: InputChannels,
+    ) -> Result<(), SessionError> {
         let ids = self.audio_tracks(tracks);
         if ids.is_empty() {
             return Err(SessionError::say(
@@ -1055,7 +1065,7 @@ impl Session {
         if ids.iter().any(|t| self.core.mix.recorded.contains(t)) {
             return Err(SessionError::say("Stop recording before changing inputs."));
         }
-        let room = self.input_channels().saturating_sub(input.first) / input.count();
+        let room = input.room(channels);
         if ids.len() > usize::from(room) {
             return Err(SessionError::say(
                 "There are too few inputs. Choose a lower input or select fewer audio tracks.",
@@ -1069,8 +1079,9 @@ impl Session {
             let channels = InputChannels { first, ..input };
             if self.track_input(id) != channels {
                 changed.push(id);
-                self.core.mix.inputs.insert(id, channels);
             }
+            // Also if it is the same as in Settings, which can change.
+            self.core.mix.inputs.insert(id, channels);
             if self.core.mix.armed.contains(&id) {
                 assigned.push(channels);
             }

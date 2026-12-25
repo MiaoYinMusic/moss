@@ -33,9 +33,12 @@ impl Rig<'_> {
 
     fn delete_all_tracks(&mut self) {
         let all = self.all_tracks();
-        self.document
-            .update(self.cx, |w, cx| w.edit(cx, |e| e.delete_tracks(&all)))
-            .unwrap();
+        if !all.is_empty() {
+            let delete = |e: &mut moss_project_model::Editor| e.delete_tracks(&all);
+            (self.document)
+                .update(self.cx, |w, cx| w.edit(cx, delete))
+                .unwrap();
+        }
         // The panel of an instrument goes, too.
         self.tick();
         self.frames();
@@ -62,18 +65,24 @@ impl Rig<'_> {
         self.project(|p| p.track(track).unwrap().kind)
     }
 
-    /// Runs `act`, which must make just one track, and gives that track.
-    fn makes_one(&mut self, act: impl FnOnce(&mut Self)) -> TrackId {
+    /// Runs `act`, which must make this many tracks, and gives them.
+    fn makes(&mut self, count: usize, act: impl FnOnce(&mut Self)) -> Vec<TrackId> {
         let before = self.all_tracks();
         act(self);
         self.frames();
         let mut new = self.all_tracks();
         new.retain(|id| !before.contains(id));
-        assert_eq!(new.len(), 1);
+        assert_eq!(new.len(), count);
         assert_eq!(self.selected_track(), new[0]);
+        let selected = (self.document).read_with(self.cx, |w, _| w.session().selected_tracks());
+        assert_eq!(selected, new);
         assert_eq!(self.chosen_card(), None, "the cards are gone");
         assert!(!self.has_dialog());
-        new[0]
+        new
+    }
+
+    fn makes_one(&mut self, act: impl FnOnce(&mut Self)) -> TrackId {
+        self.makes(1, act)[0]
     }
 
     fn makes_none(&mut self, act: impl FnOnce(&mut Self)) {
@@ -672,6 +681,339 @@ fn the_open_browser_moves_into_the_dialog(cx: &mut TestAppContext) {
     // The dialog has the keys now, and gives them back.
     let new = r.makes_one(|r| r.press("s", false));
     assert_eq!(r.instrument(new).unwrap().1, "Sampler");
+    r.press("space", false);
+    assert!(r.is_playing());
+}
+
+// ---- Details ---------------------------------------------------------------
+
+impl Rig<'_> {
+    /// They stay unfolded for the next time.
+    fn open_details(&mut self, place: Place) {
+        self.open_cards(place);
+        if !self.is_shown("new-track-name") {
+            self.click_widget("new-track-details");
+            self.frames();
+        }
+        assert!(self.is_shown("new-track-name"), "{place:?}");
+    }
+
+    fn close_cards(&mut self) {
+        self.makes_none(|r| r.press("escape", false));
+    }
+
+    fn use_inputs(&mut self, channels: u16) -> moss_project_session::OfflineInput {
+        (self.document).update(self.cx, |w, _| w.session_mut().use_offline_input(channels))
+    }
+
+    fn set_default_input(&mut self, first: u16) {
+        self.cx
+            .update(|_, cx| settings_window::change_settings(cx, |s| s.audio.input_channel = first))
+            .unwrap();
+    }
+
+    fn choose_input(&mut self, line: &'static str) {
+        self.click_widget("new-input");
+        self.frames();
+        self.click_widget(line);
+        self.frames();
+    }
+
+    fn inputs(&mut self, tracks: &[TrackId]) -> Vec<String> {
+        self.document.read_with(self.cx, |w, _| {
+            let inputs = tracks.iter().map(|&id| w.session().track_input(id));
+            inputs.map(|input| input.to_string()).collect()
+        })
+    }
+
+    fn armed(&self, tracks: &[TrackId]) -> Vec<bool> {
+        tracks.iter().map(|&id| self.state(id).armed).collect()
+    }
+
+    fn monitored(&self, tracks: &[TrackId]) -> Vec<bool> {
+        self.document.read_with(self.cx, |w, _| {
+            let states = tracks.iter().map(|&id| w.session().track_state(id));
+            states.map(|state| state.monitoring).collect()
+        })
+    }
+
+    fn names(&mut self, tracks: &[TrackId]) -> Vec<String> {
+        let name = |p: &Project, id: &TrackId| p.track(*id).unwrap().name.clone();
+        self.project(|p| tracks.iter().map(|id| name(p, id)).collect())
+    }
+
+    fn has_notice(&mut self) -> bool {
+        (self.document).read_with(self.cx, |w, _| w.notices.banner().is_some())
+    }
+}
+
+#[gpui::test]
+fn details_are_for_every_new_track(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let _interface = r.use_inputs(8);
+    for place in PLACES {
+        for (_, card, kind) in CARDS {
+            r.open_details(place);
+            r.click_widget(card);
+            r.click_widget("new-color-6");
+            for step in ["fewer-tracks", "more-tracks", "more-tracks", "more-tracks"] {
+                r.click_widget(step);
+            }
+            r.click_widget("fewer-tracks");
+            r.click_widget("new-track-name");
+            r.cx.simulate_input("Vocal");
+            let new = r.makes(3, |r| r.press("enter", false));
+            assert_eq!(r.names(&new), ["Vocal 1", "Vocal 2", "Vocal 3"]);
+            for &id in &new {
+                assert_eq!(r.kind(id), kind);
+                let colour = r.project(|p| p.track(id).unwrap().colour);
+                assert_eq!(colour, Some(crate::widgets::theme::person(5)));
+                assert_eq!(
+                    (r.armed(&[id]), r.monitored(&[id])),
+                    (vec![false], vec![false])
+                );
+            }
+            // The keys are back, and it was one step.
+            r.press("cmd-z", false);
+            r.frames();
+            let all = r.all_tracks();
+            assert!(new.iter().all(|id| !all.contains(id)), "{place:?} {card}");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_first_of_many_new_tracks_is_in_view(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_details(Place::Dialog);
+    r.click_widget("new-track-number");
+    r.cx.simulate_keystrokes("cmd-a");
+    // There are never more than 64.
+    r.cx.simulate_input("99");
+    let new = r.makes(64, |r| r.press("enter", false));
+    let row = r.all_tracks().iter().position(|id| *id == new[0]).unwrap();
+    let first = r.header(row, 4., 4.);
+    let lanes = r.timeline(|t| t.areas.lanes);
+    assert!((lanes.top()..lanes.bottom()).contains(&first.y));
+
+    for typed in ["0", "x", "-"] {
+        r.open_details(Place::Dialog);
+        r.click_widget("new-track-number");
+        r.cx.simulate_keystrokes("cmd-a");
+        r.cx.simulate_input(typed);
+        r.makes_one(|r| r.press("enter", false));
+    }
+}
+
+#[gpui::test]
+fn the_fields_in_the_details_have_their_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for place in PLACES {
+        r.open_details(place);
+        r.click_widget("new-audio");
+        r.click_widget("new-track-name");
+        r.makes_none(|r| r.cx.simulate_input("sab"));
+        for key in ["left", "left", "cmd-s", "right", "left"] {
+            r.makes_none(|r| r.press(key, false));
+        }
+        r.cx.simulate_input("x");
+        assert_eq!(r.chosen_card(), Some(1), "{place:?}");
+        r.makes_none(|r| r.press("enter", true));
+        let new = r.makes_one(|r| r.press("enter", false));
+        assert_eq!(r.names(&[new]), ["sxab"]);
+        r.press("space", false);
+        assert!(r.is_playing(), "{place:?}");
+        r.press("space", false);
+
+        // A press beside the fields takes the keys from them.
+        r.open_details(place);
+        r.click_widget("new-track-name");
+        r.cx.simulate_input("x");
+        r.click_widget("new-color-2");
+        let new = r.makes_one(|r| r.press("b", false));
+        assert_eq!(r.names(&[new]), ["x"], "{place:?}");
+
+        for field in ["new-track-name", "new-track-number"] {
+            r.open_details(place);
+            r.click_widget(field);
+            r.cx.simulate_input("2");
+            r.makes_none(|r| r.press("escape", false));
+            assert!(!r.has_dialog());
+            if place == Place::EmptySong {
+                // Only the field gives the keys away.
+                assert_eq!(r.chosen_card(), Some(0));
+                r.makes(if field == "new-track-name" { 1 } else { 2 }, |r| {
+                    r.press("b", false)
+                });
+            }
+            r.press("space", false);
+            assert!(r.is_playing(), "{place:?} {field}");
+            r.press("space", false);
+        }
+    }
+}
+
+#[gpui::test]
+fn all_cards_share_one_output(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let reverb = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_track(TrackKind::Bus, "Reverb", None))
+            .unwrap()
+    });
+    for (key, _, _) in CARDS {
+        for field in ["details-output", "new-output"] {
+            r.open_details(Place::Dialog);
+            r.click_widget(field);
+            r.frames();
+            // The first line is Stereo Out.
+            let bus = r.project(|p| p.buses().iter().position(|b| b.id == reverb).unwrap());
+            let line = format!("{field}-{}", bus + 1).leak();
+            assert!(r.is_shown(line));
+            // The list has the keys.
+            r.makes_none(|r| r.press("b", false));
+            r.click_widget(line);
+            r.frames();
+            assert_eq!(
+                r.chosen_card(),
+                Some(if field == "new-output" { 2 } else { 0 })
+            );
+            let new = r.makes_one(|r| r.press(key, false));
+            assert_eq!(r.project(|p| p.track(new).unwrap().output), Some(reverb));
+        }
+    }
+}
+
+#[gpui::test]
+fn several_audio_tracks_get_inputs_side_by_side(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.set_default_input(1);
+    let small = r.use_inputs(2);
+    // An input that nobody has chosen is not written.
+    r.open_details(Place::Dialog);
+    r.click_widget("new-audio");
+    let alone = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(r.inputs(&[alone]), ["Input 2"]);
+
+    r.open_details(Place::Dialog);
+    r.choose_input("new-input-0");
+    assert!(!r.is_shown("new-track-hint"));
+    r.click_widget("more-tracks");
+    assert!(!r.is_shown("new-track-hint"), "there are two inputs");
+    r.click_widget("more-tracks");
+    r.click_widget("new-monitoring");
+    r.click_widget("new-record-enable");
+    r.frames();
+    assert!(r.is_shown("new-track-hint"));
+    let new = r.makes(3, |r| r.press("enter", false));
+    assert_eq!(r.inputs(&new), ["Input 1", "Input 2", "Input 2"]);
+    assert_eq!(r.armed(&new), [true, true, false]);
+    assert_eq!(r.monitored(&new), [true; 3]);
+    assert!(!r.has_notice());
+
+    // The last one still follows Settings.
+    r.set_default_input(0);
+    assert_eq!(r.inputs(&[alone]), ["Input 1"]);
+    assert_eq!(r.inputs(&new), ["Input 1", "Input 2", "Input 1"]);
+
+    // Without a choice they begin at the one in Settings.
+    r.open_details(Place::Dialog);
+    r.click_widget("more-tracks");
+    let new = r.makes(2, |r| r.press("a", false));
+    assert_eq!(r.inputs(&new), ["Input 1", "Input 2"]);
+
+    drop(small);
+    let large = r.use_inputs(4);
+    r.open_details(Place::Dialog);
+    r.choose_input("new-input-2");
+    r.click_widget("more-tracks");
+    drop(large);
+    let _tiny = r.use_inputs(1);
+    r.makes_none(|r| r.press("enter", false));
+    assert!(r.has_dialog() && r.is_shown("new-track-problem"));
+}
+
+#[gpui::test]
+fn without_an_input_device_nothing_is_armed(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_details(Place::Dialog);
+    assert!(r.is_shown("new-record-enable") && !r.is_shown("new-monitoring"));
+    r.click_widget("new-record-enable");
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(r.armed(&[new]), [true], "an instrument has no need of one");
+
+    r.open_details(Place::Dialog);
+    r.click_widget("new-audio");
+    r.click_widget("new-monitoring");
+    r.click_widget("new-record-enable");
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(
+        (r.armed(&[new]), r.monitored(&[new])),
+        (vec![false], vec![false])
+    );
+    assert!(!r.has_notice());
+
+    r.open_details(Place::Dialog);
+    r.click_widget("new-bus");
+    r.frames();
+    assert!(!r.is_shown("new-record-enable") && !r.is_shown("new-monitoring"));
+}
+
+#[gpui::test]
+fn a_change_calls_off_what_waits_for_the_device(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let _interface = r.use_inputs(4);
+    r.open_details(Place::Dialog);
+    r.choose_input("new-input-1");
+    r.click_widget("new-track-name");
+    r.makes_none(|r| {
+        let keys = ["enter", "backspace"].map(|key| Keystroke::parse(key).unwrap());
+        r.cx.update(|window, cx| {
+            window.dispatch_keystroke(Keystroke::parse("x->x").unwrap(), cx);
+            for key in keys {
+                window.dispatch_keystroke(key, cx);
+            }
+        });
+    });
+    assert!(r.has_dialog());
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(r.inputs(&[new]), ["Input 2"]);
+}
+
+#[gpui::test]
+fn moss_remembers_whether_the_details_are_unfolded(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let folder = r.parts.folder().to_path_buf();
+    let kept = || {
+        crate::settings::Settings::load(&folder)
+            .unwrap()
+            .0
+            .new_track_details
+    };
+    r.open_cards(Place::Dialog);
+    assert!(!r.is_shown("new-track-name") && !kept());
+    r.click_widget("new-track-details");
+    r.frames();
+    assert!(r.is_shown("new-track-name") && kept());
+    r.close_cards();
+    r.open_cards(Place::EmptySong);
+    assert!(r.is_shown("new-track-name"));
+    r.click_widget("new-track-details");
+    r.frames();
+    assert!(!r.is_shown("new-track-name") && !kept());
+}
+
+#[gpui::test]
+fn a_name_that_is_being_typed_moves_into_the_dialog(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_details(Place::EmptySong);
+    r.click_widget("new-track-name");
+    r.cx.simulate_input("Vo");
+    add_a_track_as_ben(&mut r);
+    r.frames();
+    assert!(r.has_dialog());
+    r.cx.simulate_input("cal");
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(r.names(&[new]), ["Vocal"]);
     r.press("space", false);
     assert!(r.is_playing());
 }

@@ -184,6 +184,12 @@ pub fn change_settings(cx: &mut App, change: impl FnOnce(&mut Settings)) -> Resu
     save_settings(cx)
 }
 
+/// Whether the New Track window shows its Details.
+pub fn shows_new_track_details(cx: &App) -> bool {
+    let prefs = cx.try_global::<Preferences>();
+    prefs.is_some_and(|prefs| prefs.current.read(cx).new_track_details)
+}
+
 pub fn save_settings(cx: &App) -> Result<(), String> {
     let prefs = cx.global::<Preferences>();
     let Some(folder) = &prefs.folder else {

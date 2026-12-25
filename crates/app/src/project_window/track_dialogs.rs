@@ -2,7 +2,7 @@
 //! even if the selection changes before Return.
 
 use crate::mixer::channel_strip::StripEvent;
-use crate::project_window::new_track::{Created, NewTrack, upper_light};
+use crate::project_window::new_track::{Created, NewTrack, Parts, upper_light};
 use crate::timeline::{HEADER_WIDTH, RULER_HEIGHT, Timeline};
 use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
@@ -188,7 +188,7 @@ impl Timeline {
 
     pub fn new_tracks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = self.new_form(cx);
-        form.update(cx, |form, cx| form.take_focus(window, cx));
+        form.update(cx, |form, cx| form.take_focus(&self.focus, window, cx));
         self.dialog = Some(Dialog::New(form));
         cx.notify();
     }
@@ -243,7 +243,7 @@ impl Timeline {
         let is_own_track = (editor.changes_since(0).next_back())
             .is_some_and(|change| editor.is_from_here(change) && change.author.agent.is_none());
         // Somebody else was faster. Who is choosing something can go on.
-        if !is_own_track && self.dialog.is_none() && form.read(cx).is_in_use() {
+        if !is_own_track && self.dialog.is_none() && form.read(cx).is_in_use(cx) {
             self.dialog = Some(Dialog::New(form));
         } else {
             // It may still have to say which tracks it has made.
@@ -251,40 +251,82 @@ impl Timeline {
         }
     }
 
-    pub fn render_first_track(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn render_first_track(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let form = self.first.as_ref().filter(|_| self.dialog.is_none())?;
-        let (cards, problem, create) = form.update(cx, |form, cx| {
-            let cards = form.render_cards(cx);
-            (cards, form.render_problem(), form.render_create(cx))
-        });
-        let content = div()
-            .w(px(NEW_TRACK_WIDTH))
-            .max_w_full()
-            .flex()
-            .flex_col()
+        let Parts {
+            cards,
+            disclosure,
+            details,
+            message,
+            create,
+        } = form.update(cx, |form, cx| form.parts(window, cx));
+        let guarded = |part: Div| {
             // Without `occlude`, or no file could be dropped here.
-            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+            part.on_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.focus.focus(window, cx);
                 cx.stop_propagation();
             }))
+        };
+        let content = guarded(div())
+            .w(px(NEW_TRACK_WIDTH))
+            .max_w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
             .child(new_track_title().justify_center())
             .child(cards)
             .child(
                 div()
                     .h(px(37.0))
-                    .px(px(18.0))
+                    .pr(px(18.0))
                     .flex()
                     .items_center()
-                    .justify_end()
                     .gap_2()
-                    .children(problem)
+                    .child(disclosure)
+                    .child(message.unwrap_or(div().flex_1()))
                     .child(create),
             );
+        let keys = form.clone();
+        let details = details.map(|details| {
+            guarded(details)
+                .w(px(NEW_TRACK_WIDTH))
+                .max_w_full()
+                .mb(px(10.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .border_t_1()
+                .border_color(rgba(0xffffff19))
+                .bg(theme::panel())
+                .capture_key_down(cx.listener(move |this, event, window, cx| {
+                    if keys.read(cx).ends_typing(event, window, cx) {
+                        cx.stop_propagation();
+                        let is_used = keys.update(cx, |form, cx| form.key(event, true, window, cx));
+                        if !is_used {
+                            this.focus.focus(window, cx);
+                        }
+                    }
+                }))
+        });
         let lanes = center()
             .left(px(HEADER_WIDTH))
             .top(px(RULER_HEIGHT + self.globals.height()))
             .overflow_hidden();
-        Some(lanes.child(content))
+        // The cards stay in the middle when the details unfold, as long as there is room.
+        let half = || {
+            div()
+                .flex_1()
+                .w_full()
+                .flex()
+                .justify_center()
+                .items_start()
+        };
+        Some(
+            lanes
+                .flex_col()
+                .child(half())
+                .child(content)
+                .child(half().children(details)),
+        )
     }
 
     fn render_new_track(
@@ -293,15 +335,18 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (cards, problem, create) = form.update(cx, |form, cx| {
-            let cards = form.render_cards(cx);
-            (cards, form.render_problem(), form.render_create(cx))
-        });
+        let Parts {
+            cards,
+            disclosure,
+            details,
+            message,
+            create,
+        } = form.update(cx, |form, cx| form.parts(window, cx));
         // It was in the lanes a moment ago.
         if !form.read(cx).has_taken_focus() {
-            let form = form.clone();
+            let (form, tracks) = (form.clone(), self.focus.clone());
             window.defer(cx, move |window, cx| {
-                form.update(cx, |form, cx| form.take_focus(window, cx));
+                form.update(cx, |form, cx| form.take_focus(&tracks, window, cx));
             });
         }
         let cancel = widgets::button("cancel-track", "Cancel")
@@ -313,7 +358,16 @@ impl Timeline {
             .bg(rgb(0x393d3f))
             .font_weight(FontWeight::MEDIUM)
             .on_click(cx.listener(|this, _, window, cx| this.close_new_track(window, cx)));
-        let keys = form.clone();
+        let details = details.map(|details| {
+            details
+                .px(px(18.0))
+                .pt(px(16.0))
+                .pb(px(18.0))
+                .border_t_1()
+                .border_color(rgba(0xffffff19))
+        });
+        let typed = form.clone();
+        let focus = form.read(cx).focus.clone();
         // Where it stays when it gets higher.
         let top = (window.viewport_size().height / 2.0 - px(231.0)).max(px(6.0));
         div()
@@ -334,34 +388,53 @@ impl Timeline {
                 BoxShadow::new(px(0.0), px(5.0), rgba(0x00000044).into()).blur_radius(px(12.0)),
                 upper_light(),
             ])
-            .track_focus(&form.read(cx).focus)
+            .track_focus(&focus)
             .key_context("TextField")
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                let is_used = keys.update(cx, |form, cx| form.key(event, true, window, cx));
-                if !is_used && event.keystroke.key == "escape" && !event.is_held {
-                    this.close_new_track(window, cx);
+            .capture_key_down(cx.listener(move |this, event, window, cx| {
+                if typed.read(cx).ends_typing(event, window, cx) {
+                    this.new_track_key(event, window, cx);
                 }
-                cx.stop_propagation();
             }))
-            .child(new_track_title())
-            .child(cards)
-            .child(div().h(px(37.0)))
+            .on_key_down(cx.listener(Self::new_track_key))
             .child(
                 div()
-                    .h(px(56.0))
-                    .px(px(18.0))
                     .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(9.0))
-                    .rounded_b(px(15.0))
-                    .border_t_1()
-                    .border_color(rgba(0xffffff19))
-                    .bg(theme::panel())
-                    .children(problem)
-                    .child(cancel)
-                    .child(create),
+                    .flex_col()
+                    // A press beside a text field takes the keys from it.
+                    .on_any_mouse_down(move |_, window, cx| focus.focus(window, cx))
+                    .child(new_track_title())
+                    .child(cards)
+                    .child(div().flex().child(disclosure))
+                    .children(details)
+                    .child(
+                        div()
+                            .h(px(56.0))
+                            .px(px(18.0))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(9.0))
+                            .rounded_b(px(15.0))
+                            .border_t_1()
+                            .border_color(rgba(0xffffff19))
+                            .bg(theme::panel())
+                            .children(message)
+                            .child(cancel)
+                            .child(create),
+                    ),
             )
+    }
+
+    /// Every key ends in the dialog.
+    fn new_track_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let Some(Dialog::New(form)) = &self.dialog else {
+            return;
+        };
+        let is_used = (form.clone()).update(cx, |form, cx| form.key(event, true, window, cx));
+        if !is_used && event.keystroke.key == "escape" && !event.is_held {
+            self.close_new_track(window, cx);
+        }
     }
 
     /// As if it had never been there.
