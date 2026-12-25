@@ -753,11 +753,25 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         let (p, m) = (event.position, event.modifiers);
+        let under = self.take_under(p, cx);
+        if let Some(button) = under.filter(|it| it.speaker) {
+            self.gesture = self.document.update(cx, |w, cx| {
+                let session = w.session_mut();
+                match session.audition_take(button.clip, button.take, None, true) {
+                    Ok(()) => Some(Gesture::Listen(button.clip)),
+                    Err(error) => {
+                        w.complain(error.to_string(), cx);
+                        None
+                    }
+                }
+            });
+            return;
+        }
         let w = self.document.read(cx);
         self.before_drag = w.selection().clone();
         let track = self.track_under(p, cx).or(w.selection().track);
         self.globals.selected = Selected::Nothing;
-        if self.press_curve(event, cx) || self.press_takes(event, cx) {
+        if self.press_curve(event, cx) || self.press_takes(event, under, cx) {
             return;
         }
         let w = self.document.read(cx);

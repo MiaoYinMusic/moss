@@ -234,6 +234,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | --- | --- | --- |
 | `agent` | MCP 消息长度和错误、默认关闭、拒绝、允许、取消、同名连接撤销、编曲、测量、两份并轨和断开 | anna/agents.png、question.png、connected.png、working.png、clients.png |
 | `arrangement` | 甲录音、选分段，乙画速度渐变、设标记和移动段落，比较导出 | ramp.png、moved.png |
+| `audition-takes` | 按住分段的扬声器试听，停着和播放时各一次。对比 before.txt 和 after.txt。再试静音的轨道和 MIDI 分段 | from-rest.png、released.png、while-playing.png、comp-again.png、muted.png、notes.png |
 | `au` | DLSMusicDevice 的搜索、隐藏编辑器和播放，以及重新打开工程 | search.png、playing.png、reopened.png |
 | `automation-regions` | 拖动、粘贴、重复一个下面有音量曲线的片段。回答提问，记住回答，再移到没有这个发送的轨道。带走的点和片段的位置由脚本自己核对 | question.png、moved.png、pasted.png、remember.png、repeated.png、menu.png、left-behind.png、settings.png |
 | `chain` | 导入合成底鼓和贝斯，比较 No Output、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |

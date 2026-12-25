@@ -76,6 +76,7 @@
 | `edit_take` | 给 `region` 和 `read takes` 里的 `take` 或 `comp` 序号。用 `name` 改名，空串恢复原名。`delete:true` 删除一遍时，`changed_comps` 列出用过这一遍的合成编号。删除后要重读序号。共用的文件夹一起改。只有录音的人能删那一遍 |
 
 - MIDI 片段也可以有分段，`read takes` 用 `notes` 给出每遍的音符数。`choose_take`、`edit_take`、`flatten_takes` 和不带 `new_tracks` 的 `unpack_takes` 用法相同，`comp` 和 `pack_takes` 只用于音频。`read region` 加 `take` 可以看另一遍的音符，不切换播放。要改那一遍的音符，先选它。
+- 想让用户听一个分段，又不改文件夹的选择，用 [`transport` 的 `audition_take`](mcp.md#本机走带)。
 - `read takes` 只列片段露出的部分，可以原样写回 `comp`。完全没露出的遍标 `hidden:true`，序号不变。
 - `choose_take` 和 `comp` 对 Quantize Locked 的同一遍录音一起生效，跟着换的片段列在 `moved_with`。有一支麦克风没有一起录的那一遍时，都不改并报错。
 - `comp` 选的遍必须覆盖指定的整段。`new:true` 先把当前听到的内容另存为新合成，再按 `parts` 改。省略 `parts` 就只另存。返回片段号和合成序号。循环的合成有空白或分成几段时，先关掉循环再用 `flatten_takes`。

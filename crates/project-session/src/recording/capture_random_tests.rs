@@ -274,7 +274,7 @@ fn downbeat(s: &mut crate::Session, first: Option<(u32, Ticks)>) -> Option<Proje
     if pass != 0 || bar % BAR != 0 || bar <= takes[0].from {
         return None;
     }
-    let project = s.core.editor.preview(|editor| {
+    let preview = s.core.editor.preview(|editor| {
         for take in takes {
             let from = std::mem::replace(&mut take.from, bar);
             take.land(editor)?;
@@ -282,7 +282,7 @@ fn downbeat(s: &mut crate::Session, first: Option<(u32, Ticks)>) -> Option<Proje
         }
         Ok(())
     });
-    Some(project.unwrap())
+    Some(preview.unwrap().0)
 }
 
 // Bound the replacement independently of the ranges written by Capture.
