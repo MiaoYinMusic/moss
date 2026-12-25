@@ -52,14 +52,14 @@ key enter
 key r
 wait 3
 key space
-wait-state "Nothing was recorded. Playback did not reach the punch range."
+wait-state "playback did not reach the punch range."
 wait-idle
 state nothing.txt
 shot nothing.png
 # Behind the range R is refused.
 click 1074,122
 key r
-wait-state "Autopunch cannot record from here."
+wait-state "reach the punch range from here."
 shot refused.png
 # An instrument: a key held over the left end, and one over the right end.
 key alt-cmd-s
