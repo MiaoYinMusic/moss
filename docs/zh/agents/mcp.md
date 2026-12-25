@@ -60,9 +60,9 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 ### 本机走带
 
-`transport` 的 `action` 可以是 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。只在本机操作，录音或跟随一起播放时拒绝。
+`transport` 的 `action` 可以是 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。这些操作只在本机生效。正在录音或跟随他人播放时，Moss 会拒绝这些请求。
 
-`{"action":"set_punch_range","from":"3","to":"5","on":true}` 把下次[自动穿插录音](../guide/key-commands.md#自动穿插录音)的范围设为第 3 小节开头到第 5 小节开头。两个位置要一起给，`to` 至少比 `from` 晚一个 tick。`on` 默认是 `true`。已有范围时，只给 `on` 就能关掉或重新打开。和 `cycle` 一样，只在本机生效，录音或跟随一起播放时不能改。这个操作不开始播放，也不占撤销步骤。
+`{"action":"set_punch_range","from":"3","to":"5","on":true}` 把[自动穿插录音](../guide/key-commands.md#自动穿插录音)的范围设为第 3 小节开头到第 5 小节开头。再次更改前，设置一直有效。两个位置要一起给，`to` 至少比 `from` 晚一个 tick。`on` 默认是 `true`。已有范围时，`{"action":"set_punch_range"}` 就能打开自动穿插录音，加上 `"on":false` 则会关掉。只想查看范围和开关状态，用 `look` 即可。`set_punch_range` 和 `cycle` 受同样的限制。设置范围不会开始播放，也不占撤销步骤。
 
 `{"action":"overlapping_audio"}` 返回本人下一次录音碰到已有音频片段时怎么办，加上 `mode` 就改它。`take_folder` 让录音成为[每个重叠片段的分段](../guide/key-commands.md#什么时候算分段)，`new_region` 让它单独成为一个片段。这项设置只在本机，不进工程，不能撤销。录音时也能改，但不影响正在录的这一次。
 

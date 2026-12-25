@@ -163,18 +163,20 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 
 ### Autopunch
 
-To replace bars 3 and 4, turn on Autopunch with ⌃⌥⌘P. Drag from bar 3 to bar 5 in the red strip between Cycle and the bar numbers. The ruler stays the same height. Drag the middle to move the range or either end to resize it. It snaps like Cycle. The range and switch come back when you reopen the song on this Mac. They stay yours in a shared song.
+To replace bars 3 and 4, put the playhead at the start of bar 3 and press ⌃⌥⌘I. Move it to the start of bar 5 and press ⌃⌥⌘O. Both commands turn on Autopunch.
 
-With Cycle off, put the playhead a bar earlier and press R. After the usual count-in, you hear the track’s old audio, your input for bars 3 and 4, then the old audio again. This assumes the default monitoring settings. With **I** on or Auto Input Monitoring off, you hear the input throughout. Record stays lit past bar 5. Press Space or Stop to finish, or R to finish and keep playing.
+In the red strip between Cycle and the bar numbers, drag in an empty spot to draw a new range. Drag the middle to move the range or either end to resize it. ⇧-click to move the nearer end to the pointer. It snaps like Cycle. The range and switch come back when you reopen the song on this Mac. They stay yours in a shared song.
 
-- Moss keeps only the part you record inside the range. Start inside to record from there. If playback can’t reach the range, Moss refuses R. Stop before reaching it and nothing is added. Finish recording before changing Autopunch.
+With Cycle off, put the playhead at bar 2 and press R. If the count-in is on, it plays first. With the default monitoring settings, you hear the track’s old audio, your input for bars 3 and 4, then the old audio again. You hear the input throughout with **I** on, or with Software Monitoring on and Auto Input Monitoring off. Record stays lit past bar 5. Press Space or Stop to finish, or R to finish and keep playing.
+
+- Moss keeps only the part you record inside the range. Start inside to record from there. If you press R while playing past the range and Cycle brings you back to it, recording waits for the next pass. If playback can’t reach the range, Moss refuses R. Stop before reaching it and nothing is added. Finish recording before changing Autopunch.
 - With Cycle on, each pass records only the part of the range it reaches. Each complete audio pass becomes a take, even if the range is shorter than a bar. MIDI follows your choice of Merge or Take Folder.
 - A held key starts at the left end. A note struck up to a sixteenth early moves there too. Notes stop at the right end. Input Quantize keeps attacks inside the range.
 
 ### What becomes a take
 
 - **Take Folder.** Every audio region on the track that the recording overlaps gets it as a take, however short the overlap. This includes a recording that begins just before the region ends. The folder grows to hold a longer recording. Without an overlap, the recording becomes a new region, even if it touches another one.
-- One exception covers stopping late. If you stop less than a bar into the next region and that region goes on, it stays exactly as it is, plays its own beginning and gets no take. If no other region holds the recording, it becomes a new region. Reaching the end of a punch range is not stopping late.
+- One exception covers stopping late. If you stop less than a bar into the next region and that region goes on, it stays exactly as it is, plays its own beginning and gets no take. If no other region holds the recording, it becomes a new region. With Autopunch, the pass is complete at punch-out or the end of the cycle, whichever comes first. That doesn’t count as stopping late.
 - All takes in a folder play with the gain, Transpose and fades of the region. When the folder grows, the fades move to its new ends.
 - Muted regions are ignored. Where regions lie on top of each other, the upper one gets the take. If they begin together and the recording begins before them, all of them get it and grow, so that the upper one stays on top. Looped, reversed and stretched regions cannot hold takes. If one is already playing where the recording begins and nothing else can hold the take, the recording becomes a region on top of it. Moss mutes one that begins later, unless you stop less than a bar into it.
 - **New Region.** The recording becomes a region of its own on top. Older regions stay unchanged. With cycle on, the passes of this recording share a new take folder. Of overlapping regions you always hear the one that begins last, so Moss cuts the new region wherever an older one begins under it. That way you hear all of the recording. Over three regions that begin during the recording, it arrives in four parts. All parts are selected, and one undo removes them. With cycle on, each part chooses its take separately.

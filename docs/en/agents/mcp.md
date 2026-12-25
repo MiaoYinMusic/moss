@@ -62,7 +62,7 @@ Moss tools return only text and numbers. The agent can’t hear the audio. Call 
 
 Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires `at`), `cycle` (requires `from` and `to`) or `cycle_off`. This controls only this Mac. Moss refuses during recording or while following shared playback.
 
-`{"action":"set_punch_range","from":"3","to":"5","on":true}` sets [Autopunch](../guide/key-commands.md#autopunch) from bar 3 up to bar 5 for the next recording. Set `to` at least one tick after `from`. `on` defaults to `true`. With a range already set, give just `on` to switch it off or back on. Like `cycle`, this works locally unless you’re recording or following shared playback. It starts no playback and adds no undo step.
+`{"action":"set_punch_range","from":"3","to":"5","on":true}` sets [Autopunch](../guide/key-commands.md#autopunch) from bar 3 up to bar 5. The setting stays in effect until you change it. Give both positions together, with `to` at least one tick after `from`. `on` defaults to `true`. If a range is set, `{"action":"set_punch_range"}` turns it on. Add `"on":false` to turn it off. Use `look` to check the range and switch without changing them. The same limits apply as for `cycle`. It starts no playback and adds no undo step.
 
 `{"action":"overlapping_audio"}` tells what the person’s next recording does where audio regions already are. Add `mode` to change it. With `take_folder` the recording becomes [a take of every region it overlaps](../guide/key-commands.md#what-becomes-a-take). With `new_region` it becomes a region of its own. The setting stays on this Mac, outside the project, and can’t be undone. It also works during recording but leaves the current recording alone.
 
