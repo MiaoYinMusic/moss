@@ -958,7 +958,6 @@ impl Planned {
 fn choices_on(project: &Project, track: TrackId) -> Arc<[PlanTake]> {
     let choices = project.clips_on(track).filter_map(|clip| {
         Some(PlanTake {
-            clip: clip.id,
             choice: clip.chosen?.choice,
             start: clip.start,
             end: clip.repeats_until,

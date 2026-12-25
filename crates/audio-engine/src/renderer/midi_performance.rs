@@ -15,16 +15,16 @@ pub(crate) fn same_score(a: &PlanTrack, b: &PlanTrack) -> bool {
     }
 }
 
-/// Whether a region that plays at `from` has another choice than before. A new
-/// region, for example after a split, goes on with what it had.
-fn is_another_take(old: &[PlanTake], new: &[PlanTake], from: f64) -> bool {
-    let mut old = old.iter().peekable();
-    new.iter().any(|take| {
-        while old.next_if(|it| it.clip < take.clip).is_some() {}
-        old.next_if(|it| it.clip == take.clip)
-            .is_some_and(|it| it.choice != take.choice)
-            && (take.start as f64..take.end as f64).contains(&from)
-    })
+/// Whether a take plays at `from` in `a` and not in `b`. After a split, it goes on in a new
+/// region, and it can play in two copies of a region that overlap.
+fn has_more_takes(a: &[PlanTake], b: &[PlanTake], from: f64) -> bool {
+    let plays = |take: &&PlanTake| (take.start as f64..take.end as f64).contains(&from);
+    let count = |takes: &[PlanTake], choice| {
+        let takes = takes.iter().filter(plays);
+        takes.filter(|take| take.choice == choice).count()
+    };
+    let mut takes = a.iter().filter(plays);
+    takes.any(|take| count(a, take.choice) > count(b, take.choice))
 }
 
 use crate::engine::playback_plan::{
@@ -385,12 +385,15 @@ impl Performance {
         self.chase = true;
     }
 
-    /// Pick up the notes and controllers of another take that is chosen here.
+    /// Pick up the notes and controllers of another take that is chosen here, and leave
+    /// nothing of one that is gone.
     pub fn follow_takes(&mut self, old: &PlanTrack, new: &PlanTrack, from: f64) {
         let has_arp = (new.midi_fx.as_ref()).is_some_and(|score| score.has_arp());
-        if !has_arp && is_another_take(&old.performance, &new.performance, from) {
+        let (was, now) = (&old.performance, &new.performance);
+        let is_gone = !Arc::ptr_eq(was, now) && has_more_takes(was, now, from);
+        if !has_arp && is_gone && has_more_takes(now, was, from) {
             self.chase_take = true;
-        } else if new.midi_fx.is_some() && !Arc::ptr_eq(&new.controls, &old.controls) {
+        } else if is_gone || new.midi_fx.is_some() && !Arc::ptr_eq(&new.controls, &old.controls) {
             self.chase = true;
         }
     }
