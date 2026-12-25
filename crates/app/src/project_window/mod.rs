@@ -1460,9 +1460,11 @@ impl ProjectWindow {
             Some(track_dialogs::Dialog::Automation(..))
         ) {
             match event.keystroke.key.as_str() {
-                "enter" if !event.is_held => self.timeline.update(cx, |t, cx| {
-                    t.answer_automation(crate::settings::MoveAutomation::Always, cx);
-                }),
+                "enter" if !event.is_held && !event.keystroke.modifiers.modified() => {
+                    self.timeline.update(cx, |t, cx| {
+                        t.answer_automation(crate::settings::MoveAutomation::Always, cx);
+                    })
+                }
                 "escape" => self.timeline.update(cx, Timeline::cancel),
                 _ => {}
             }

@@ -112,10 +112,10 @@ impl Timeline {
             self.complain(error, cx);
             return None;
         }
-        if let Placement::Paste { track, at, .. } = &placement
-            && self.paste_start(w.project(), *track, *at) != *at
+        if let Placement::Paste { track, at, .. } = placement
+            && self.paste_start(w.project(), track, at) != at
         {
-            self.paste(cx);
+            self.paste_regions(track, at, cx);
             return None;
         }
         let automation = match choice {

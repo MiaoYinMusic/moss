@@ -315,6 +315,8 @@ fn paste_asks_again_if_the_original_moves_into_its_place(cx: &mut TestAppContext
         w.edit(cx, |e| e.move_clips(&[target])).unwrap();
     });
     r.add_points(PAN, &[(at, 0.), (at + BEAT, -1.), (at + 2 * BEAT, 0.)]);
+    // The song may play on until somebody answers.
+    r.timeline.update(r.cx, |t, cx| t.go_to(at + 20 * BAR, cx));
     let before = r.history_len();
     r.click_widget("automation-remember");
     r.click_widget("automation-yes");
@@ -398,13 +400,19 @@ fn answering_repeat_keeps_focus_in_the_audio_editor(cx: &mut TestAppContext) {
     let audio = r.cx.read(|cx| r.shell.read(cx).audio.focus_handle(cx));
     assert!(r.cx.update(|window, _| audio.is_focused(window)));
     let before = r.project(|p| p.clips().len());
-    for answer in ["cancel-track", "escape", "automation-yes", "automation-no"] {
+    for answer in [
+        "cancel-track",
+        "escape",
+        "outside",
+        "automation-yes",
+        "automation-no",
+    ] {
         r.press("cmd-r", false);
         assert!(r.asks());
-        if answer == "escape" {
-            r.press("escape", false);
-        } else {
-            r.click_widget(answer);
+        match answer {
+            "escape" => r.press("escape", false),
+            "outside" => r.click(region),
+            _ => r.click_widget(answer),
         }
         assert!(!r.asks());
         assert!(
@@ -438,6 +446,7 @@ fn repeat_nudge_and_move_to_playhead_wait_even_if_a_key_is_held(cx: &mut TestApp
         r.click_widget("automation-remember");
         r.press("alt-right", true);
         r.press("backspace", false);
+        r.press("alt-enter", false);
         assert_eq!(r.clip(MIDI).1, 0);
         r.press("enter", false);
         assert!(!r.asks());

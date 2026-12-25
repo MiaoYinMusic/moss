@@ -495,10 +495,13 @@ impl Timeline {
         if !self.automation.copied.is_empty() {
             return self.paste_points(at, cx);
         }
+        if let Some(track) = self.document.read(cx).selection().track {
+            self.paste_regions(track, at, cx);
+        }
+    }
+
+    pub(super) fn paste_regions(&mut self, track: TrackId, at: Ticks, cx: &mut Context<Self>) {
         let w = self.document.read(cx);
-        let Some(track) = w.selection().track else {
-            return;
-        };
         let project = w.project();
         let at = self.paste_start(project, track, at);
         if !w.session().closed(track, false)

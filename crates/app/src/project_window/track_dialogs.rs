@@ -351,8 +351,12 @@ impl Timeline {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
+                        // This question never had the focus.
+                        let asks = matches!(this.dialog, Some(Dialog::Automation(..)));
                         this.cancel(cx);
-                        this.focus.focus(window, cx);
+                        if !asks {
+                            this.focus.focus(window, cx);
+                        }
                     }),
                 )
                 .child(content.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())),
