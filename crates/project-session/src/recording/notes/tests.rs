@@ -3235,6 +3235,29 @@ fn a_key_held_out_of_the_last_pass_stays_when_the_cycle_moves_away() {
 }
 
 #[test]
+fn a_release_that_waited_across_a_jump_behind_the_range_ends_the_right_stroke() {
+    let mut p = punching(OverlappingMidi::Merge, BEAT, 2 * BEAT);
+    p.cycle = Some((0, BAR));
+    p.tap(60, 0, BEAT);
+    p.play(ON, 61, heard(1, 5 * BEAT / 4));
+    p.cycle = Some((3 * BEAT, BAR));
+    p.take.look(heard(1, 5 * BEAT / 2), 0., p.cycle);
+    p.take.look(heard(3, 7 * BEAT / 2), 0., p.cycle);
+    p.take.play(&Played {
+        kind: NoteKind::Off,
+        key: 61,
+        from: None,
+        heard: heard(1, BAR - 1),
+    });
+    let notes = p.take.notes();
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        (notes[1].start, notes[1].length),
+        (5 * BEAT / 4, 3 * BEAT / 4)
+    );
+}
+
+#[test]
 fn a_cycle_moved_away_before_the_punch_in_still_leaves_this_pass_its_punch() {
     for mode in OverlappingMidi::ALL {
         let mut p = punching(mode, 2 * BEAT, 3 * BEAT);

@@ -341,6 +341,9 @@ impl Capture {
             let Entry::Looked { heard, cycle } = looked else {
                 continue;
             };
+            if spot(stopped) < spot(*heard) {
+                break;
+            }
             last = cycle.or(last);
             let Some((start, end)) = last else { continue };
             while first + (passes.len() as u32) <= heard.pass {

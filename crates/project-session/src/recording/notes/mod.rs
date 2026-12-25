@@ -365,11 +365,18 @@ impl NoteTake {
                 // A cycle behind the range never comes back to it.
                 let cycle = (self.engine_cycle).filter(|&(start, _)| start < punch.right);
                 if cycle.is_none() {
-                    let Place { pass: last, tick } = self.now;
-                    if pass < self.skipped && tick < punch.right {
-                        return BEFORE;
+                    let last = self.now.pass;
+                    let is_over = punch.right <= self.now.tick;
+                    if pass < self.skipped {
+                        // After the range it can have waited in the queue across a jump.
+                        let tick = tick.min(punch.right);
+                        return if is_over {
+                            Place { pass: last, tick }
+                        } else {
+                            BEFORE
+                        };
                     }
-                    if tick <= self.left(last) || punch.right <= tick {
+                    if is_over || self.now.tick <= self.left(last) {
                         self.skipped = self.skipped.max(pass.saturating_sub(last as u32));
                     }
                 }

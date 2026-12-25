@@ -568,6 +568,25 @@ fn a_step_back_of_the_room_does_not_bring_the_punch_into_a_capture() {
 }
 
 #[test]
+fn another_cycle_after_the_recording_does_not_change_what_the_punch_has_taken() {
+    let (mut rig, track) = punched((BEAT, 4 * BEAT), OverlappingMidi::Merge);
+    rig.set_cycle(Some((0, 8 * BEAT)), true);
+    rig.record().unwrap();
+    wait(&mut rig, 1_500);
+    tap(&mut rig, 60);
+    wait(&mut rig, 600);
+    rig.record().unwrap();
+    let punch = music(&rig, track);
+    assert_eq!(punch.len(), 1);
+    rig.set_cycle(Some((0, 2 * BEAT)), true);
+    wait(&mut rig, 160);
+    rig.core.correct_playback(BEAT / 2);
+    wait(&mut rig, 160);
+    nothing(&mut rig);
+    assert_eq!(music(&rig, track), punch);
+}
+
+#[test]
 fn a_capture_has_what_came_before_the_entry_that_was_planned_at_r() {
     let (mut rig, track) = punched((BEAT, 3 * BEAT), OverlappingMidi::Merge);
     rig.set_cycle(Some((2 * BEAT, 6 * BEAT)), true);
