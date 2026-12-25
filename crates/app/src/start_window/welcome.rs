@@ -76,7 +76,11 @@ impl StartWindow {
                 stage::strip(height)
                     .debug_selector(|| "welcome".into())
                     .child(welcome)
-                    .child(self.blank_lanes(height - 32., cx).mr(px(23.))),
+                    .child(
+                        self.blank_lanes(height - 32., cx)
+                            .children(self.why_not_opened())
+                            .mr(px(23.)),
+                    ),
             )
             .child(below.child(buttons).child(self.new_project(window, cx)))
     }

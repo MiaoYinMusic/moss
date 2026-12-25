@@ -471,6 +471,9 @@ fn close_start(cx: &mut App) {
 /// Carries out what was chosen in the start window, in the File menu or in the
 /// Finder.
 pub fn perform(event: StartEvent, cx: &mut App) {
+    if let Some((_, view)) = cx.global::<Application>().start.clone() {
+        view.update(cx, |view, cx| view.begin(&event, cx));
+    }
     match event {
         StartEvent::Close => {
             let program = cx.global::<Application>();
@@ -565,10 +568,12 @@ fn check(event: &StartEvent) -> Result<(), String> {
             template.check().map_err(|error| error.to_string())?;
             ProjectStore::destination(folder, name).map(drop)
         }
-        StartEvent::Open { path } if !path.join("changes.log").is_file() => Err(format!(
-            "{} is not a Moss project. Choose a folder that ends in .moss.",
-            path.display()
-        )),
+        StartEvent::Open { path } if !path.join("changes.log").is_file() => {
+            let name = path.file_name().unwrap_or(path.as_os_str()).display();
+            Err(format!(
+                "“{name}” is not a Moss project. Choose a folder that ends in .moss."
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -628,6 +633,24 @@ pub fn refresh_recent(cx: &mut App) {
             cx.set_menus(menus);
             if let Some(start) = start {
                 start.update(cx, |start, cx| start.set_templates(templates, cx));
+            }
+        });
+    })
+    .detach();
+}
+
+/// Somebody may have renamed or removed a project, or no longer shares it.
+pub fn look_for_songs(cx: &mut App) {
+    let Some(program) = cx.try_global::<Application>() else {
+        return;
+    };
+    let store = program.store.clone();
+    let data = cx.background_spawn(async move { store.start_data(None) });
+    cx.spawn(async move |cx| {
+        let Ok(data) = data.await else { return };
+        cx.update(|cx| {
+            if let Some((_, view)) = cx.global::<Application>().start.clone() {
+                view.update(cx, |view, cx| view.set_songs(data, cx));
             }
         });
     })

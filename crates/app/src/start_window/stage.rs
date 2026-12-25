@@ -5,19 +5,20 @@ use std::path::Path;
 use gpui::{
     App, Bounds, Canvas, Context, Div, FontWeight, Hsla, Pixels, Point, SharedString, Stateful,
     TextAlign, TransformationMatrix, Window, canvas, div, fill, outline, point, prelude::*, px,
-    rgb, size,
+    relative, rgb, size,
 };
 use moss_project_model::{Bars, Ticks, TrackKind};
 
 use super::frame::{FOOTER, TOOLBAR};
 use super::picture::{Lane, Picture};
 use super::waves::{self, Wave};
-use super::{Recent, StartEvent, StartWindow, dim, soft};
+use super::{Recent, StartEvent, StartWindow, dim, message, soft};
 use crate::musical_time::bpm_text;
 use crate::project_window::people_panel::PersonData;
 use crate::timeline::grid::bars_between;
 use crate::timeline::paint::paint_playhead_handle;
 use crate::timeline::track_header::icon_of;
+use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 
@@ -36,11 +37,27 @@ const LINES: f64 = 8.;
 const NUMBERS: f64 = 60.;
 /// A row that lights up under the pointer.
 pub(super) const ROW: &str = "row";
-/// With more people there are only their badges.
-pub(super) const MOST_PEOPLE: usize = 3;
+/// How many badges there are beside each other.
+pub(super) const MOST_SIGNS: usize = 4;
 
 fn background() -> Hsla {
     rgb(0x191b1c).into()
+}
+
+/// More of a long name fits in a large window.
+fn about_width(window: &Window) -> f32 {
+    (f32::from(window.viewport_size().width) * 0.3).clamp(292., 440.)
+}
+
+/// So large that the name has room in one line, between `least` and `most`.
+fn name_size(name: &str, room: f32, (least, most): (f32, f32), window: &Window) -> f32 {
+    let mut style = window.text_style();
+    style.font_weight = FontWeight::BOLD;
+    let run = style.to_run(name.len());
+    let line = window
+        .text_system()
+        .shape_line(name.to_owned().into(), px(most), &[run], None);
+    (most * room / f32::from(line.width).max(1.)).clamp(least, most)
 }
 
 fn height(window: &Window) -> f32 {
@@ -72,12 +89,14 @@ impl StartWindow {
             Some(recent) => self.arrangement_or_problem(recent),
             None => self.blank_lanes(height - 18., cx),
         };
+        let arrangement = arrangement.relative().children(self.why_not_opened());
         strip(height)
             .debug_selector(|| "stage".into())
             .child(
                 div()
+                    .debug_selector(|| "about".into())
                     .flex_none()
-                    .w(px(292.))
+                    .w(px(about_width(window)))
                     .pl(px(24.))
                     .pr(px(12.))
                     .children(recent.map(|it| self.about(it, height < 190., window, cx))),
@@ -85,13 +104,31 @@ impl StartWindow {
             .child(arrangement.h(px(height - 18.)).mr(px(23.)))
     }
 
+    /// Over the lanes, so that nothing moves.
+    pub(super) fn why_not_opened(&self) -> Option<Div> {
+        let error = self.error.as_ref().filter(|_| self.is_about_song())?;
+        let error = message("start-error", error).text_color(theme::alarm());
+        let card = div().max_w(px(440.)).px(px(12.)).py(px(8.)).floating();
+        let place = div().absolute().left(px(SIGNS)).right_0().bottom(px(10.));
+        Some(
+            place
+                .px(px(12.))
+                .flex()
+                .justify_center()
+                .child(card.child(error)),
+        )
+    }
+
     fn arrangement_or_problem(&self, recent: &Recent) -> Div {
         let place = div().flex_1().min_w_0().flex().flex_col();
         let picture = self.pictures.get(&recent.path);
+        // Whoever tried to open the song reads more about it below, and only there.
+        let is_told = self.error.is_some() && self.is_about_song();
         if let Some(Err(problem)) = picture.filter(|_| !recent.missing) {
             let problem = widgets::text("stage-problem", problem.clone());
             let problem = problem.max_w(px(420.)).text_center().text_color(soft());
-            return place.items_center().justify_center().child(problem);
+            let place = place.items_center().justify_center();
+            return place.when(!is_told, |place| place.child(problem));
         }
         let is_damaged = picture.is_some_and(|it| it.as_ref().is_ok_and(|it| it.is_damaged));
         let damaged = "The end of this song is damaged. Opening it keeps the damaged part in a separate file.";
@@ -101,7 +138,8 @@ impl StartWindow {
         place
             .child(lanes.flex_1().min_h_0().w_full())
             .when(is_damaged, |it| {
-                it.child(damaged.text_size(px(12.)).text_color(theme::cycle()))
+                let damaged = damaged.text_size(px(12.)).text_color(theme::cycle());
+                it.child(damaged.when(is_told, |it| it.invisible()))
             })
     }
 
@@ -125,20 +163,32 @@ impl StartWindow {
             Some(picture) => picture.facts(),
             None => Vec::new(),
         };
-        let facts = facts.into_iter().map(|(sign, text)| {
+        let all: Vec<_> = facts.iter().map(|it| it.1.as_ref()).collect();
+        let all = all.join(" · ");
+        let facts = facts.into_iter().enumerate().map(|(i, (sign, text))| {
             div()
                 .flex()
                 .items_center()
                 .gap_1()
+                // The sign has a margin of its own.
+                .when(i == 0 && sign.is_some(), |it| it.ml(px(-3.)))
                 .children(sign.map(|sign| icon(sign, 14.5, soft())))
                 .child(text)
         });
+        let sizes = if is_low { (18., 24.) } else { (21., 30.) };
+        let room = about_width(window) - 36.;
         let name = div()
             .id("stage-name")
+            .debug_selector(|| "stage-name".into())
             .relative()
             .w_full()
-            .truncate()
-            .text_size(px(if is_low { 24. } else { 30. }))
+            .text_ellipsis()
+            .map(|it| match is_low {
+                true => it.truncate(),
+                false => it.line_clamp(2),
+            })
+            .text_size(px(name_size(&recent.name, room, sizes, window)))
+            .line_height(relative(1.25))
             .font_weight(FontWeight::BOLD)
             .tooltip(widgets::tip(recent.name.clone()));
         let name = widgets::findable(name, "stage-name", recent.name.clone());
@@ -152,16 +202,21 @@ impl StartWindow {
             .child(dim(recent.when.clone()))
             .child(name.mt(space(6., 1.)).child(recent.name.clone()))
             .child(
+                // One line. The facts that do not fit are in the next one, which nobody sees.
                 div()
+                    .id("facts")
+                    .debug_selector(|| "facts".into())
                     .mt(space(7., 2.))
-                    .min_h(px(15.6))
+                    .h(px(15.6))
+                    .overflow_hidden()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_x(px(9.))
+                    .gap_x(px(8.))
                     .text_size(px(12.))
                     .text_color(soft())
                     .whitespace_nowrap()
+                    .when(!all.is_empty(), |it| it.tooltip(widgets::tip(all)))
                     .children(facts),
             )
             .when(!is_low, |it| it.children(people().map(|it| it.mt(px(17.)))))
@@ -172,7 +227,9 @@ impl StartWindow {
                     .items_center()
                     .gap(px(12.))
                     .child(self.stage_button(recent, window, cx))
-                    .when(is_low, |it| it.children(self.badges(recent, 26., behind))),
+                    .when(is_low, |it| {
+                        it.children(self.badges(recent, 26., MOST_SIGNS, behind))
+                    }),
             )
     }
 
@@ -216,28 +273,42 @@ impl StartWindow {
         if names.is_empty() {
             return None;
         }
-        let with = format!("Shared with {}", names.join(", "));
+        let all = names.join(", ");
+        let with = format!("Shared with {all}");
+        // Many names need the room for themselves.
+        let shown = if names.len() > 2 { all } else { with.clone() };
         let row = div().w_full().flex().items_center().gap(px(9.));
-        let row = row.children(self.badges(recent, size, behind));
-        Some(row.when(names.len() <= MOST_PEOPLE, |row| {
+        let row = row.children(self.badges(recent, size, MOST_SIGNS, behind));
+        Some(
             row.child(
                 div()
                     .id("names")
                     .min_w_0()
                     .truncate()
                     .text_color(soft())
-                    .tooltip(widgets::tip(with.clone()))
-                    .child(with),
-            )
-        }))
+                    .tooltip(widgets::tip(with))
+                    .child(shown),
+            ),
+        )
     }
 
-    pub(super) fn badges(&self, recent: &Recent, size: f32, behind: Hsla) -> Option<Stateful<Div>> {
+    /// At most so many signs. If there are more people, the last sign has their number.
+    pub(super) fn badges(
+        &self,
+        recent: &Recent,
+        size: f32,
+        most: usize,
+        behind: Hsla,
+    ) -> Option<Stateful<Div>> {
         let people = self.people_in(recent)?;
         let names: Vec<_> = people.iter().map(|it| &*it.name).collect();
-        let more = people.len().saturating_sub(MOST_PEOPLE);
+        let shown = match people.len() > most {
+            true => most - 1,
+            false => people.len(),
+        };
+        let more = people.len() - shown;
         let badge = |badge: Div| badge.size(px(size)).text_size(px(size * 0.2 + 6.8));
-        let badges = people.iter().take(MOST_PEOPLE).map(|it| {
+        let badges = people.iter().take(shown).map(|it| {
             let badge = badge(it.badge());
             badge.when(it.online, |badge| {
                 badge.relative().child(online_dot(size, behind))
@@ -414,15 +485,15 @@ fn paint(
         let more = format!("and {} more tracks", tracks - count);
         text(
             more,
-            point(area.left(), top(count)),
+            // As the numbers of the bars, beside a playhead at the beginning.
+            point(area.left() + px(5.), top(count)),
             area.right(),
             window,
             cx,
         );
     }
-    if picture.playhead <= picture.width {
-        let x =
-            area.left() + area.size.width * (picture.playhead as f64 / picture.width as f64) as f32;
+    if let Some(playhead) = picture.playhead {
+        let x = area.left() + area.size.width * (playhead as f64 / picture.width as f64) as f32;
         paint_playhead(x, place, window);
     }
 }

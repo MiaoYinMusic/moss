@@ -19,12 +19,23 @@ pub const BUTTONS: (f32, f32) = (15., 16.);
 impl StartWindow {
     pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let back = match &self.page {
+            // The way back is in the same place. The second click of a double-click is not for it.
             Page::New => round_button("join-invite", Icon::People, "Join")
-                .on_click(cx.listener(|this, _, window, cx| this.show_join(window, cx))),
+                .tooltip(widgets::tip("Join   ⌘J"))
+                .on_click(cx.listener(|this, click: &ClickEvent, window, cx| {
+                    if click.click_count() == 1 {
+                        this.show_join(window, cx);
+                    }
+                })),
             Page::Join(Step::Copy { .. }) => round_button("back-to-invite", Icon::Back, "Back")
-                .on_click(cx.listener(|this, _, window, cx| this.show_join(window, cx))),
-            Page::Join(_) => round_button("new-project", Icon::Back, "Back")
-                .on_click(cx.listener(|this, _, window, cx| this.show_new(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
+            Page::Join(_) => round_button("new-project", Icon::Back, "Back").on_click(cx.listener(
+                |this, click: &ClickEvent, window, cx| {
+                    if click.click_count() == 1 {
+                        this.go_back(window, cx);
+                    }
+                },
+            )),
         };
         let open = round_button("open-panel", Icon::Folder, "Open…")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenPanel)));

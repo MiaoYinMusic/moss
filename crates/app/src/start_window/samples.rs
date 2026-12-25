@@ -366,7 +366,7 @@ pub(super) fn window(
         }
         let path = path(song.folder, song.name);
         let picture = Picture {
-            playhead: 37 * TICKS_PER_WHOLE / 4,
+            playhead: Some(37 * TICKS_PER_WHOLE / 4),
             ..picture(editor.project(), song.people)
         };
         stage_waves.get_or_insert_with(|| waves(&path, editor.project()));
@@ -492,7 +492,12 @@ pub(super) fn window(
                         project: song.project,
                         secret: song.secret,
                     };
-                    Step::Copy { invite, name }
+                    Step::Copy {
+                        invite,
+                        title: Some(song.name.clone()),
+                        name,
+                        suggested: song.name.clone(),
+                    }
                 }
                 false => {
                     let place = usize::from(name.contains("local"))

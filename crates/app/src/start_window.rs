@@ -11,12 +11,14 @@ use std::path::{Path, PathBuf};
 
 use crate::presenters::projects::ProjectStore;
 use crate::project_window::people_panel::PersonData;
+use crate::project_window::workspace::free_colour;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::{Editor, Floating, MenuKeys, MenuLine, Menus};
 use crate::{widgets, widgets::theme};
+use moss_project_model::PersonId;
 use moss_project_session::{Profile, SavedServer, SharedCopy, Template};
 use moss_sharing::{Invite, ListedSession, ServerLink};
-use picture::Picture;
+use picture::{Picture, Stamp};
 use std::rc::Rc;
 use std::time::Duration;
 use waves::Waves;
@@ -46,6 +48,8 @@ pub struct Recent {
 
 pub struct StartData {
     pub recents: Vec<Recent>,
+    /// The shared projects of the usual folder that are not among the recent ones any more.
+    pub copies: Vec<(PathBuf, SharedCopy)>,
     pub templates: Vec<Template>,
     pub reopen_last: bool,
     pub default_folder: PathBuf,
@@ -55,16 +59,20 @@ pub struct StartData {
 }
 
 impl StartData {
-    /// The newest project that is still there, without those before `place`.
-    fn first_from(&self, place: usize) -> Option<PathBuf> {
-        let mut recents = self.recents.iter().skip(place);
-        recents.find(|it| !it.missing).map(|it| it.path.clone())
+    /// The first project from `place` on that is still there, else the newest one. If all are
+    /// gone, one of them still says so.
+    fn next_from(&self, place: usize) -> Option<PathBuf> {
+        let mut there = self.recents.iter().filter(|it| !it.missing);
+        let next = self.recents.iter().skip(place).find(|it| !it.missing);
+        let next = next.or_else(|| there.next()).or(self.recents.first());
+        next.map(|it| it.path.clone())
     }
 
     /// When even the list of recent projects cannot be read.
     pub fn without_recents(default_folder: PathBuf) -> Self {
         Self {
             recents: Vec::new(),
+            copies: Vec::new(),
             templates: Vec::new(),
             reopen_last: false,
             default_folder,
@@ -84,6 +92,7 @@ impl StartData {
         };
         Ok(Self {
             recents,
+            copies: Vec::new(),
             templates: Vec::new(),
             reopen_last: false,
             default_folder,
@@ -133,6 +142,20 @@ pub enum StartEvent {
     Close,
 }
 
+impl StartEvent {
+    /// Whether it is about the new project or a template, and not about a song.
+    fn is_about_new(&self) -> bool {
+        matches!(
+            self,
+            Self::New { .. }
+                | Self::FromTemplate { .. }
+                | Self::RenameTemplate { .. }
+                | Self::TrashTemplate(_)
+                | Self::ChooseFolder
+        )
+    }
+}
+
 type SessionKey = (String, moss_sharing::Id);
 
 struct Group {
@@ -152,11 +175,12 @@ impl Group {
         }
     }
 
+    fn address(&self) -> String {
+        self.server.address().to_string().to_ascii_lowercase()
+    }
+
     fn key(&self, song: &ListedSession) -> SessionKey {
-        (
-            self.server.address().to_string().to_ascii_lowercase(),
-            song.project,
-        )
+        (self.address(), song.project)
     }
 }
 
@@ -173,7 +197,11 @@ enum Step {
     /// The copy that the invitation makes gets its name.
     Copy {
         invite: Invite,
+        /// Of the session, if the list has it.
+        title: Option<String>,
         name: Entity<TextField>,
+        /// What the field had at first.
+        suggested: String,
     },
 }
 
@@ -194,8 +222,12 @@ pub struct StartWindow {
     work: Option<gpui::Task<()>>,
     /// Of songs and templates, or why there is none. What is not in it is not read yet.
     pictures: HashMap<PathBuf, Result<Rc<Picture>, SharedString>>,
+    /// When each of them was changed last, as far as nobody has changed it since.
+    stamps: HashMap<PathBuf, Stamp>,
     /// Fills `pictures`.
     reading: Option<gpui::Task<()>>,
+    /// Looks whether a song or a template has changed.
+    looking: Option<gpui::Task<()>>,
     /// Of the song on the stage.
     waves: Option<Waves>,
     scroll: ScrollHandle,
@@ -208,7 +240,10 @@ pub struct StartWindow {
     renamed: Option<[Template; 2]>,
     name: Entity<TextField>,
     invite: Entity<TextField>,
+    /// Why the last wish could not be fulfilled, and what to do.
     error: Option<SharedString>,
+    /// Whether that wish was about the new project, and so where the reason is read.
+    is_about_new: bool,
     /// What Moss does or has done, until there is something else to say.
     note: Option<SharedString>,
     /// The toolbar is pressed, and moves the window with the pointer.
@@ -243,7 +278,18 @@ impl StartWindow {
                 return;
             }
             this.refresh_sessions(cx);
+            this.look_for_changes(cx);
             crate::application::look_for_templates(cx);
+            crate::application::look_for_songs(cx);
+        })
+        .detach();
+        let mut size = window.viewport_size();
+        cx.observe_window_bounds(window, move |this, window, cx| {
+            let before = std::mem::replace(&mut size, window.viewport_size());
+            if before != size && this.is_in_list(window) {
+                this.scroll_to_chosen();
+                cx.notify();
+            }
         })
         .detach();
         name.focus_handle(cx).focus(window, cx);
@@ -251,7 +297,7 @@ impl StartWindow {
             profile: None,
             groups: Vec::new(),
             _refresh: None,
-            stage: data.first_from(0),
+            stage: data.next_from(0),
             data,
             project_open,
             focus: cx.focus_handle(),
@@ -259,7 +305,9 @@ impl StartWindow {
             template: None,
             work: None,
             pictures: HashMap::new(),
+            stamps: HashMap::new(),
             reading: None,
+            looking: None,
             waves: None,
             scroll: ScrollHandle::new(),
             template_scroll: ScrollHandle::new(),
@@ -270,6 +318,7 @@ impl StartWindow {
             name,
             invite,
             error: None,
+            is_about_new: false,
             note: None,
             is_grabbed: false,
         };
@@ -278,16 +327,21 @@ impl StartWindow {
     }
 
     fn listen(field: &Entity<TextField>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
-            TextFieldEvent::Confirmed => this.confirm(window, cx),
-            TextFieldEvent::Cancelled if this.project_open => cx.emit(StartEvent::Close),
-            TextFieldEvent::Changed => {
-                this.work = None;
-                this.error = None;
-                cx.notify();
-            }
-            _ => {}
-        })
+        cx.subscribe_in(
+            field,
+            window,
+            |this, field, event, window, cx| match event {
+                TextFieldEvent::Confirmed => this.confirm(window, cx),
+                TextFieldEvent::Cancelled => this.go_back(window, cx),
+                // The name of a new project can also change while another field is here.
+                TextFieldEvent::Changed if this.field() == field => {
+                    this.work = None;
+                    this.error = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )
         .detach();
     }
 
@@ -322,7 +376,6 @@ impl StartWindow {
         &self.data.default_folder
     }
 
-    /// Why the last wish could not be fulfilled, and what to do.
     #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -349,6 +402,19 @@ impl StartWindow {
         cx.notify();
     }
 
+    /// Moss begins with this now. The next error is about it.
+    pub fn begin(&mut self, wish: &StartEvent, cx: &mut Context<Self>) {
+        self.is_about_new = wish.is_about_new();
+        self.error = None;
+        cx.notify();
+    }
+
+    /// The new project cannot be made as it is.
+    fn refuse(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.is_about_new = true;
+        self.set_error(why, cx);
+    }
+
     /// Without one, there is nothing to go back to.
     pub fn set_project_open(&mut self, is_open: bool, cx: &mut Context<Self>) {
         self.project_open = is_open;
@@ -361,29 +427,57 @@ impl StartWindow {
     }
 
     pub fn set_data(&mut self, data: StartData, window: &mut Window, cx: &mut Context<Self>) {
-        let mut names = vec![&self.name];
-        if let Page::Join(Step::Copy { name, .. }) = &self.page {
-            names.push(name);
+        if self.name.read(cx).text() == self.data.suggested_name {
+            let suggested = data.suggested_name.clone();
+            (self.name).update(cx, |field, cx| field.set_value(suggested, true, cx));
         }
-        for name in names {
-            if name.read(cx).text() == self.data.suggested_name {
-                let suggested = data.suggested_name.clone();
-                name.update(cx, |field, cx| field.set_value(suggested, true, cx));
-            }
-        }
+        let is_moved = data.default_folder != self.data.default_folder;
         self.template = self.kept(&data.templates);
         let place = self.place_on_stage();
         self.data = data;
-        if self.place_on_stage().is_none() {
-            // The next one has moved up to the place of the one that is gone.
-            let next = self.data.first_from(place.unwrap_or(0));
-            self.stage = next.or_else(|| self.data.first_from(0));
+        self.keep_stage(place);
+        if is_moved {
+            self.suggest_again(window, cx);
         }
         self.read_pictures(cx);
         self.give_keys(self.is_in_list(window), window, cx);
     }
 
-    /// When they have changed meanwhile. All else stays as it is.
+    /// Another folder can have other names that are free, or that are taken.
+    fn suggest_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Join(Step::Copy {
+            invite,
+            title,
+            name,
+            suggested,
+        }) = &self.page
+        else {
+            return;
+        };
+        if name.read(cx).text() == suggested {
+            self.suggest_copy(invite.clone(), title.clone(), window, cx);
+        }
+    }
+
+    /// When somebody has changed them meanwhile. All else stays as it is.
+    pub fn set_songs(&mut self, data: StartData, cx: &mut Context<Self>) {
+        let place = self.place_on_stage();
+        self.data.recents = data.recents;
+        self.data.copies = data.copies;
+        self.keep_stage(place);
+        self.read_pictures(cx);
+        self.read_waves(cx);
+        cx.notify();
+    }
+
+    /// The next one has moved up to the `place` of a song that is gone.
+    fn keep_stage(&mut self, place: Option<usize>) {
+        if self.place_on_stage().is_none() {
+            self.stage = self.data.next_from(place.unwrap_or(0));
+        }
+    }
+
+    /// See [`Self::set_songs`].
     pub fn set_templates(&mut self, templates: Vec<Template>, cx: &mut Context<Self>) {
         self.template = self.kept(&templates);
         self.data.templates = templates;
@@ -402,7 +496,7 @@ impl StartWindow {
         there.cloned()
     }
 
-    /// One after the other, so that there is never more than one song in memory.
+    /// One after the other. A large song needs a lot of memory while it is read.
     fn read_pictures(&mut self, cx: &mut Context<Self>) {
         if self.reading.as_ref().is_some_and(|it| !it.is_ready()) {
             return;
@@ -412,10 +506,16 @@ impl StartWindow {
                 this.read_with(cx, |this, _| this.unread().map(Path::to_owned))
             {
                 let song = path.clone();
-                let picture = cx.background_spawn(async move { Picture::read(&song) });
-                let picture = picture.await.map(Rc::new);
+                let picture = cx
+                    .background_spawn(async move { (picture::stamp(&song), Picture::read(&song)) });
+                let (stamp, picture) = picture.await;
                 let _ = this.update(cx, |this, cx| {
-                    this.pictures.insert(path, picture);
+                    if this.waves.as_ref().is_some_and(|it| it.song == path) {
+                        // Those of what it was before.
+                        this.waves = None;
+                    }
+                    this.stamps.insert(path.clone(), stamp);
+                    this.pictures.insert(path, picture.map(Rc::new));
                     this.read_waves(cx);
                     cx.notify();
                 });
@@ -423,14 +523,47 @@ impl StartWindow {
         }));
     }
 
-    /// The song on the stage first, then the list, then the templates.
+    /// The song on the stage first, then the lists, then the templates.
     fn unread(&self) -> Option<&Path> {
+        let stage = self.song_on_stage().into_iter();
         let recents = self.data.recents.iter().filter(|it| !it.missing);
-        let recents = recents.map(|it| &it.path);
-        let templates = self.data.templates.iter().map(|it| &it.path);
-        let mut all = self.stage.iter().chain(recents).chain(templates);
-        let next = all.find(|path| !self.pictures.contains_key(*path));
-        next.map(PathBuf::as_path)
+        let recents = recents.map(|it| it.path.as_path());
+        let sessions = self.sessions();
+        let copies = sessions.filter_map(|(group, song)| self.local_copy(&group.key(song)));
+        let copies = copies.map(|it| it.0);
+        let templates = self.data.templates.iter().map(|it| it.path.as_path());
+        let mut all = stage.chain(recents).chain(copies).chain(templates);
+        all.find(|path| !self.stamps.contains_key(*path))
+    }
+
+    /// Reads those again that somebody has changed, perhaps in another program. Until then the
+    /// old pictures stay.
+    fn look_for_changes(&mut self, cx: &mut Context<Self>) {
+        let known = self.stamps.clone();
+        let changed = cx.background_spawn(async move {
+            let changed = known
+                .into_iter()
+                .filter(|(path, stamp)| picture::stamp(path) != *stamp);
+            changed.map(|(path, _)| path).collect::<Vec<_>>()
+        });
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            let changed = changed.await;
+            let _ = this.update(cx, |this, cx| {
+                for path in changed {
+                    this.stamps.remove(&path);
+                }
+                this.read_pictures(cx);
+            });
+        }));
+    }
+
+    /// The one whose arrangement is shown, if it is on this Mac.
+    fn song_on_stage(&self) -> Option<&Path> {
+        if matches!(self.page, Page::New) {
+            return self.stage.as_deref();
+        }
+        let (group, song) = self.session_on_stage()?;
+        Some(self.local_copy(&group.key(song))?.0)
     }
 
     fn place_on_stage(&self) -> Option<usize> {
@@ -456,7 +589,18 @@ impl StartWindow {
         let in_list = matches!(page, Page::Join(Step::Session(_)));
         self.page = page;
         self.work = None;
+        self.read_pictures(cx);
         self.give_keys(in_list, window, cx);
+    }
+
+    /// One step back, and out of the window if there is something behind it.
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.page {
+            Page::Join(Step::Copy { .. }) => self.show_join(window, cx),
+            Page::Join(_) => self.show_new(window, cx),
+            Page::New if self.project_open => cx.emit(StartEvent::Close),
+            Page::New => {}
+        }
     }
 
     /// The one that can be typed in now.
@@ -481,20 +625,21 @@ impl StartWindow {
         self.error = None;
         self.read_waves(cx);
         if to_list {
-            match &self.page {
-                Page::Join(Step::Session(key)) => self.scroll_to_session(key),
-                _ => {
-                    if let Some(i) = self.place_on_stage() {
-                        self.scroll.scroll_to_item(i);
-                    }
-                }
-            }
+            self.scroll_to_chosen();
             self.focus.focus(window, cx);
         } else {
             self.field().focus_handle(cx).focus(window, cx);
             self.template_scroll.scroll_to_item(self.template_place());
         }
         cx.notify();
+    }
+
+    fn scroll_to_chosen(&self) {
+        if let Some(key) = self.chosen_session() {
+            self.scroll_to_session(key);
+        } else if let Some(i) = self.place_on_stage() {
+            self.scroll.scroll_to_item(i);
+        }
     }
 
     /// What Return does now.
@@ -504,7 +649,7 @@ impl StartWindow {
             Page::New => self.create(cx),
             Page::Join(Step::Link) => self.follow_link(window, cx),
             Page::Join(Step::Session(key)) => self.open_session(&key.clone(), window, cx),
-            Page::Join(Step::Copy { invite, name }) => {
+            Page::Join(Step::Copy { invite, name, .. }) => {
                 let (invite, name) = (invite.to_string(), name.clone());
                 if let Some(name) = self.folder_name(&name, cx) {
                     let folder = self.data.default_folder.clone();
@@ -544,15 +689,18 @@ impl StartWindow {
     /// What is in the field, if a folder can have that name.
     fn folder_name(&mut self, field: &Entity<TextField>, cx: &mut Context<Self>) -> Option<String> {
         let name = field.read(cx).text().trim().to_owned();
-        if matches!(name.as_str(), "" | "." | "..")
+        let why = if name.is_empty() {
+            "Enter a name."
+        } else if matches!(name.as_str(), "." | "..")
             || name.contains(['/', ':'])
             || name.chars().any(char::is_control)
         {
-            self.error = Some("Enter a folder name without a slash or colon.".into());
-            cx.notify();
-            return None;
-        }
-        Some(name)
+            "Enter a name without a slash or colon."
+        } else {
+            return Some(name);
+        };
+        self.refuse(why, cx);
+        None
     }
 
     fn follow_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -562,10 +710,7 @@ impl StartWindow {
         self.turn_to(Page::Join(Step::Link), window, cx);
         let text = self.invite.read(cx).text().trim().to_owned();
         let why = match text.parse() {
-            Ok(invite) => {
-                let name = self.data.suggested_name.clone();
-                return self.name_copy(invite, name, window, cx);
-            }
+            Ok(invite) => return self.follow_invite(invite, window, cx),
             Err(why) => why,
         };
         // The next paste replaces it.
@@ -573,26 +718,80 @@ impl StartWindow {
         self.invite
             .focus_handle(cx)
             .dispatch_action(all, window, cx);
-        match text.starts_with("moss+server://") {
-            true => self.add_link(text.parse(), cx),
-            false => self.set_error(why, cx),
+        if text.starts_with("moss+server://") {
+            self.add_link(text.parse(), cx);
+        } else if text.starts_with("moss") {
+            self.set_error(why, cx);
+        } else {
+            self.set_error("Paste an invitation or a server link.", cx);
         }
+    }
+
+    /// One to a session of the list does what the button of that session does.
+    fn follow_invite(&mut self, invite: Invite, window: &mut Window, cx: &mut Context<Self>) {
+        let server = invite.address.to_string().to_ascii_lowercase();
+        let key = (server, invite.project);
+        if !self.sessions().any(|(group, song)| group.key(song) == key) {
+            return self.suggest_copy(invite, None, window, cx);
+        }
+        self.turn_to(Page::Join(Step::Session(key.clone())), window, cx);
+        // Who has left it reads first what the button does.
+        if !self.local_copy(&key).is_some_and(|(_, left)| left) {
+            self.open_session(&key, window, cx);
+        }
+    }
+
+    /// Asks for the name of the copy, with one that is free. It is that of the session, if
+    /// that is known.
+    fn suggest_copy(
+        &mut self,
+        invite: Invite,
+        title: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = title else {
+            let name = self.data.suggested_name.clone();
+            return self.name_copy(invite, None, name, window, cx);
+        };
+        let folder = self.data.default_folder.clone();
+        self.work = Some(cx.spawn_in(window, async move |this, cx| {
+            let name = cx.background_spawn({
+                let title = title.clone();
+                async move { ProjectStore::copy_name(&folder, &title) }
+            });
+            let name = name.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.work = None;
+                match name {
+                    Ok(name) => this.name_copy(invite, Some(title), name, window, cx),
+                    Err(reason) => this.set_error(reason, cx),
+                }
+            });
+        }));
     }
 
     fn name_copy(
         &mut self,
         invite: Invite,
-        name: String,
+        title: Option<String>,
+        suggested: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let name = cx.new(|cx| {
-            let mut field = TextField::with_value(name, cx);
+            let mut field = TextField::with_value(suggested.clone(), cx);
             field.set_tall(31.);
             field
         });
         Self::listen(&name, window, cx);
-        self.turn_to(Page::Join(Step::Copy { invite, name }), window, cx);
+        let step = Step::Copy {
+            invite,
+            title,
+            name,
+            suggested,
+        };
+        self.turn_to(Page::Join(step), window, cx);
     }
 
     fn is_checking(&self) -> bool {
@@ -620,29 +819,77 @@ impl StartWindow {
                         self.open_stage(cx);
                     }
                 }
+                "j" if matches!(self.page, Page::New) => self.show_join(window, cx),
                 _ => return,
             }
             return cx.stop_propagation();
         }
-        // Only up and down leave the field, and not that of a copy. Editing and confirmation
-        // belong to it, including the input method's candidate list.
+        // Only these leave the field, and not that of a copy. Editing and confirmation belong
+        // to it, including the input method's candidate list.
         let leaves = modifiers == Default::default()
-            && matches!(key, "down" | "up")
+            && matches!(key, "down" | "up" | "tab")
             && !matches!(self.page, Page::Join(Step::Copy { .. }));
         if modifiers.platform || (self.field().focus_handle(cx).is_focused(window) && !leaves) {
             return;
         }
         match key {
-            "escape" if self.project_open && !event.is_held => cx.emit(StartEvent::Close),
+            "escape" if !event.is_held => self.go_back(window, cx),
             "enter" if !event.is_held => self.confirm(window, cx),
             "escape" | "enter" => {}
             "down" | "up" => match &self.page {
                 Page::New => self.browse(key == "down", window, cx),
                 Page::Join(_) => self.browse_sessions(key == "down", window, cx),
             },
+            "tab" => self.change_side(window, cx),
+            "home" | "end" | "pageup" | "pagedown" => self.leap(key, window, cx),
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    /// From the field to the list, and back.
+    fn change_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let to_list = !self.is_in_list(window);
+        if matches!(self.page, Page::New) {
+            return self.give_keys(to_list && self.stage.is_some(), window, cx);
+        }
+        let first = self.sessions().next().map(|(group, song)| group.key(song));
+        let step = first.filter(|_| to_list).map(Step::Session);
+        self.turn_to(Page::Join(step.unwrap_or(Step::Link)), window, cx);
+    }
+
+    /// To an end of the list that has the keys, or by as many rows as it shows.
+    fn leap(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_in_list(window) {
+            return;
+        }
+        let row = match self.page {
+            Page::New => recents::ROW,
+            Page::Join(_) => join::ROW,
+        };
+        let page = (f32::from(self.scroll.bounds().size.height) / row).max(1.) as isize;
+        let by = match key {
+            "home" => isize::MIN,
+            "end" => isize::MAX,
+            "pageup" => -page,
+            _ => page,
+        };
+        let from = |place: Option<usize>, count: usize| {
+            let place = place.unwrap_or_default().saturating_add_signed(by);
+            place.min(count.saturating_sub(1))
+        };
+        if matches!(self.page, Page::New) {
+            let place = from(self.place_on_stage(), self.data.recents.len());
+            self.stage = self.data.recents.get(place).map(|it| it.path.clone());
+            return self.give_keys(true, window, cx);
+        }
+        let keys: Vec<_> = self.sessions().map(|(g, s)| g.key(s)).collect();
+        let place = keys
+            .iter()
+            .position(|key| Some(key) == self.chosen_session());
+        if let Some(key) = keys.get(from(place, keys.len())) {
+            self.turn_to(Page::Join(Step::Session(key.clone())), window, cx);
+        }
     }
 
     /// From the empty project through the templates to the song on the stage, and on from there.
@@ -682,17 +929,18 @@ impl StartWindow {
         place.map_or(0, |i| i + 1)
     }
 
-    /// What went wrong, and what Moss does or has done.
-    fn messages(&self) -> impl Iterator<Item = Div> + use<> {
-        let error = self.error.clone().map(|error| {
-            let error = widgets::text("start-error", error);
-            error.text_xs().text_color(theme::alarm())
-        });
-        let note = self.note.clone().map(|note| {
-            let note = widgets::text("start-note", note);
-            note.text_xs().text_color(theme::text_dim())
-        });
-        error.into_iter().chain(note)
+    /// What went wrong with the form, or what Moss does or has done.
+    fn message(&self) -> Option<Stateful<Div>> {
+        if let Some(error) = self.error.as_ref().filter(|_| !self.is_about_song()) {
+            return Some(message("start-error", error).text_color(theme::alarm()));
+        }
+        let note = self.note.as_ref()?;
+        Some(message("start-note", note).text_color(theme::text_dim()))
+    }
+
+    /// Whether the error is read on the stage.
+    fn is_about_song(&self) -> bool {
+        !self.is_about_new && matches!(self.page, Page::New)
     }
 
     fn template_menu(&self, cx: &Context<Self>) -> Option<Div> {
@@ -718,9 +966,7 @@ impl StartWindow {
             match renamed.renamed(name) {
                 Ok(new) => this.renamed = Some([renamed.clone(), new]),
                 Err(problem) => {
-                    this.set_error(problem.to_string(), cx);
-                    // The message takes room from the list.
-                    this.template_scroll.scroll_to_item(this.template_place());
+                    this.refuse(problem.to_string(), cx);
                     return false;
                 }
             }
@@ -824,10 +1070,8 @@ impl StartWindow {
         self.work = Some(cx.spawn(async move |this, cx| {
             let checked = cx
                 .background_spawn(async move {
-                    server
-                        .check(&tls)
-                        .map(|()| server)
-                        .map_err(|e| e.to_string())
+                    let checked = server.check(&tls);
+                    checked.map(|()| server).map_err(|e| said_by_server(&e))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -863,7 +1107,7 @@ impl StartWindow {
                 self.fetch(i, cx);
             }
         }
-        self.keep_session();
+        self.keep_session(cx);
         cx.notify();
     }
 
@@ -882,7 +1126,8 @@ impl StartWindow {
         let worker = std::thread::Builder::new()
             .name("Moss sessions".into())
             .spawn(move || {
-                let result = moss_sharing::list_sessions(&link, &tls).map_err(|e| e.to_string());
+                let result = moss_sharing::list_sessions(&link, &tls);
+                let result = result.map_err(|e| said_by_server(&e));
                 let _ = send.send(result);
             });
         if let Err(error) = worker {
@@ -919,7 +1164,7 @@ impl StartWindow {
                             group.sessions.clear();
                         }
                     }
-                    this.keep_session();
+                    this.keep_session(cx);
                     cx.notify();
                 }
             });
@@ -933,16 +1178,28 @@ impl StartWindow {
             .flat_map(|group| group.sessions.iter().map(move |song| (group, song)))
     }
 
-    /// Nothing is chosen any more if it is gone from the list.
-    fn keep_session(&mut self) {
-        let Page::Join(Step::Session(key)) = &self.page else {
-            return;
+    /// Nothing is chosen any more if it is gone from the list. The list stays where it is.
+    fn keep_session(&mut self, cx: &mut Context<Self>) {
+        let is_there = |(server, project): &SessionKey| {
+            let mut groups = self.groups.iter().filter(|it| it.address() == *server);
+            // As long as the server does not answer, nobody knows.
+            groups.any(|it| it.error.is_some() || it.sessions.iter().any(|s| s.project == *project))
         };
-        if self.sessions().any(|(group, song)| group.key(song) == *key) {
-            self.scroll_to_session(key);
-        } else {
+        if self.chosen_session().is_some_and(|key| !is_there(key)) {
+            self.leave_session(cx);
+        }
+        // Another one can be on the stage now, or have come to this Mac.
+        self.read_pictures(cx);
+        self.read_waves(cx);
+    }
+
+    /// Back to the field for a link.
+    fn leave_session(&mut self, cx: &mut Context<Self>) {
+        if self.chosen_session().is_some() {
             self.page = Page::Join(Step::Link);
             self.work = None;
+            self.read_waves(cx);
+            cx.notify();
         }
     }
 
@@ -976,15 +1233,19 @@ impl StartWindow {
             _ => None,
         };
         let step = next.cloned().map_or(Step::Link, Step::Session);
-        self.turn_to(Page::Join(step), window, cx);
+        // A link is checked until something else is chosen.
+        if current.is_some() || matches!(step, Step::Session(_)) {
+            self.turn_to(Page::Join(step), window, cx);
+        }
     }
 
     fn local_copy(&self, key: &SessionKey) -> Option<(&Path, bool)> {
-        self.data.recents.iter().find_map(|recent| {
-            let copy = recent.shared.as_ref()?;
-            (!recent.missing && copy.server == key.0 && copy.project == key.1)
-                .then_some((recent.path.as_path(), copy.left))
-        })
+        let recents = self.data.recents.iter().filter(|it| !it.missing);
+        let recents = recents.filter_map(|it| Some((&it.path, it.shared.as_ref()?)));
+        let others = self.data.copies.iter().map(|(path, copy)| (path, copy));
+        let mut copies = recents.chain(others);
+        let copy = copies.find(|(_, it)| it.server == key.0 && it.project == key.1)?;
+        Some((copy.0, copy.1.left))
     }
 
     fn open_session(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
@@ -1003,26 +1264,23 @@ impl StartWindow {
                 left,
             });
         }
-        let title = song.name.clone();
-        let folder = self.data.default_folder.clone();
-        self.work = Some(cx.spawn_in(window, async move |this, cx| {
-            let name = cx
-                .background_spawn(async move { ProjectStore::copy_name(&folder, &title) })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.work = None;
-                match name {
-                    Ok(name) => this.name_copy(invite, name, window, cx),
-                    Err(reason) => this.set_error(reason, cx),
-                }
-            });
-        }));
+        let title = Some(song.name.clone());
+        self.suggest_copy(invite, title, window, cx);
+    }
+}
+
+/// A server that refuses a key speaks to whoever shares a project there.
+fn said_by_server(error: &std::io::Error) -> String {
+    let reason = error.to_string();
+    match reason.contains("needs its server key") {
+        true => "The server key is not right. Ask the owner of the server for a new link.".into(),
+        false => reason,
     }
 }
 
 fn online_person(person: &moss_sharing::Person) -> PersonData {
     let colour = match person.colour {
-        0 => join::person_colors(person).wave,
+        0 => free_colour(&[], PersonId::from_bytes(person.id)),
         colour => gpui::rgb(colour).into(),
     };
     PersonData {
@@ -1059,6 +1317,22 @@ fn dim(text: String) -> Div {
         .truncate()
         .child(text)
 }
+
+/// It never takes more than three lines, so there is always a place for it. The whole of it is
+/// in a tip.
+fn message(id: &'static str, text: &SharedString) -> Stateful<Div> {
+    let tip = widgets::tip(text.to_string());
+    let text = widgets::text(id, text.clone())
+        .w_full()
+        .text_size(px(11.5))
+        .line_height(px(MESSAGE / 3.))
+        .text_ellipsis()
+        .line_clamp(3);
+    text.id(id).tooltip(tip)
+}
+
+/// How high the place for a message is.
+const MESSAGE: f32 = 42.;
 
 /// As one says it: without the way to the home folder.
 fn shown(folder: &Path) -> String {
@@ -1145,7 +1419,7 @@ impl Render for StartWindow {
         let page = match self.page {
             Page::New if self.is_first() => self.welcome(window, cx),
             Page::New => self.new_page(window, cx),
-            Page::Join(_) => self.join_page(cx),
+            Page::Join(_) => self.join_page(window, cx),
         };
         let chooser = div()
             .size_full()
@@ -1538,6 +1812,7 @@ mod tests {
         });
         StartData {
             recents: recents.collect(),
+            copies: Vec::new(),
             templates: Vec::new(),
             reopen_last: false,
             default_folder: "Music".into(),
@@ -1572,7 +1847,8 @@ mod tests {
         cx.simulate_resize(size(px(800.), px(470.)));
         cx.simulate_keystrokes("down down enter");
         assert!(events.try_recv().is_err());
-        click(cx, "forget-1");
+        assert!(cx.debug_bounds("forget-1").is_none(), "it is on the stage");
+        click(cx, "forget-stage");
         assert!(
             matches!(events.try_recv(), Ok(StartEvent::Forget { path }) if path == Path::new("Music/Chorus"))
         );
@@ -1706,7 +1982,9 @@ mod tests {
         assert_eq!(stage_with(&["New", "Verse", "Bridge"]), music("Verse"));
         assert_eq!(stage_with(&["New", "Chorus", "Bridge"]), music("Bridge"));
         assert_eq!(stage_with(&["New", "Chorus"]), music("New"));
-        assert_eq!(stage_with(&["Chorus"]), None);
+        // One that is missing is better than nothing. The stage says so.
+        assert_eq!(stage_with(&["Chorus"]), music("Chorus"));
+        assert_eq!(stage_with(&[]), None);
     }
 
     #[gpui::test]
@@ -1783,10 +2061,11 @@ mod tests {
             assert!(this.pictures.values().all(|it| it.is_ok()));
             assert_eq!(this.pictures.len(), 2 + templates.len());
             assert_eq!(this.unread(), None);
-            this.pictures.clear();
+            this.stamps.clear();
             this.stage = Some(recents[2].clone());
             for path in [&recents[2], &recents[0]].into_iter().chain(&templates) {
                 assert_eq!(this.unread(), Some(path.as_path()));
+                this.stamps.insert(path.clone(), None);
                 this.pictures
                     .insert(path.clone(), Err("Moss cannot read this.".into()));
             }
@@ -1981,6 +2260,214 @@ mod tests {
         }
     }
 
+    fn picture(people: &[&str], bpm: &[f64], tracks: usize) -> Picture {
+        use moss_project_model::{Bpm, Editor, KeySignature, Person, TICKS_PER_WHOLE, TrackKind};
+        let mut song = Editor::in_memory(Person {
+            id: PersonId::from_raw(1),
+            name: "Sam".into(),
+            colour: None,
+        });
+        for _ in 0..tracks {
+            let track = song.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+            song.add_midi_clip(track, 0, 90 * TICKS_PER_WHOLE, "")
+                .unwrap();
+        }
+        song.set_key(0, KeySignature::new(-5, true), false).unwrap();
+        for (i, bpm) in bpm.iter().enumerate() {
+            let bpm = Bpm::new(*bpm);
+            let place = i as i64 * TICKS_PER_WHOLE;
+            song.add_tempo_point(place, bpm).unwrap();
+        }
+        let people = people.iter().zip(2..).map(|(name, id)| {
+            online_person(&moss_sharing::Person {
+                id: [id; 16],
+                name: (*name).into(),
+                colour: 0,
+                status: Vec::new(),
+            })
+        });
+        Picture {
+            people: people.collect(),
+            ..Picture::of(song.project(), None)
+        }
+    }
+
+    /// Everything there is to say about it is long.
+    fn with_a_long_song(cx: &mut TestAppContext) -> (Entity<StartWindow>, &mut VisualTestContext) {
+        const NAME: &str = "Rehearsal Recording from the Old Theatre, Second Evening";
+        cx.add_window_view(|window, cx| {
+            let mut data = with_songs(&[NAME]);
+            data.recents[0].when = "Dec 24, 2026 · 10:30".into();
+            let mut view = StartWindow::new(data, true, window, cx);
+            let people = ["Anna", "Ben", "Maximilian Reyes de la Cruz"];
+            let picture = Rc::new(picture(&people, &[92.5, 180.5], 12));
+            let song = view.data.recents[0].path.clone();
+            view.stamps.insert(song.clone(), None);
+            view.pictures.insert(song, Ok(picture));
+            view
+        })
+    }
+
+    #[gpui::test]
+    fn what_is_long_stays_on_the_stage(cx: &mut TestAppContext) {
+        let (_, cx) = with_a_long_song(cx);
+        for (width, height) in [(976., 640.), (800., 470.), (800., 640.), (1440., 900.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            let [stage, about, button, facts, name] =
+                ["stage", "about", "open-stage", "facts", "stage-name"]
+                    .map(|id| cx.debug_bounds(id).unwrap());
+            assert!(
+                facts.size.height < px(17.),
+                "{facts:?} at {width} x {height}"
+            );
+            let margin = px(6.);
+            assert!(
+                about.top() >= stage.top() + margin,
+                "{about:?} in {stage:?}"
+            );
+            assert!(
+                button.bottom() + margin <= stage.bottom(),
+                "{button:?} in {stage:?}"
+            );
+            assert!(name.right() <= about.right());
+        }
+        assert!(cx.debug_bounds("about").unwrap().size.width > px(400.));
+    }
+
+    #[gpui::test]
+    fn the_name_of_a_song_has_most_of_a_narrow_row(cx: &mut TestAppContext) {
+        let (_, cx) = with_a_long_song(cx);
+        cx.simulate_resize(size(px(800.), px(470.)));
+        let name = cx.debug_bounds("recent-name-0").unwrap();
+        assert!(name.size.width >= px(150.), "{name:?}");
+    }
+
+    #[gpui::test]
+    fn a_message_moves_nothing(cx: &mut TestAppContext) {
+        let long = "Moss couldn’t save recent projects. Check permissions on the folder of the                     profile, or choose another one, and then open this project again. The disk                     says that it is full.";
+        let (view, cx) = with_a_long_song(cx);
+        for (width, height) in [(976., 640.), (800., 470.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            for is_about_new in [true, false] {
+                let ids = [
+                    "stage",
+                    "open-stage",
+                    "templates",
+                    "text-field",
+                    "project-folder",
+                ];
+                let places = |cx: &mut VisualTestContext| {
+                    cx.run_until_parked();
+                    ids.map(|id| cx.debug_bounds(id).unwrap())
+                };
+                let before = places(cx);
+                view.update(cx, |view, cx| {
+                    view.is_about_new = is_about_new;
+                    view.set_error(long, cx);
+                });
+                assert_eq!(places(cx), before);
+                let error = cx.debug_bounds("start-error").unwrap();
+                let place = match is_about_new {
+                    true => cx.debug_bounds("new-project-form").unwrap(),
+                    false => cx.debug_bounds("stage").unwrap(),
+                };
+                assert!(place.contains(&error.origin), "{error:?} in {place:?}");
+                assert!(
+                    place.contains(&error.bottom_right()),
+                    "{error:?} in {place:?}"
+                );
+                for id in ids.into_iter().chain(["choose-project"]) {
+                    let other = cx.debug_bounds(id).unwrap();
+                    let is_apart = id == "stage" || !other.intersects(&error);
+                    assert!(is_apart, "{error:?} is on {id} {other:?}");
+                }
+                view.update(cx, |view, cx| view.begin(&StartEvent::Close, cx));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn an_error_is_read_only_once(cx: &mut TestAppContext) {
+        let (view, cx) = with_a_long_song(cx);
+        view.update(cx, |view, cx| {
+            let song = view.data.recents[0].path.clone();
+            view.pictures
+                .insert(song.clone(), Err("Update Moss.".into()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("stage-problem").is_some());
+        view.update(cx, |view, cx| {
+            let path = view.data.recents[0].path.clone();
+            view.begin(&StartEvent::Open { path }, cx);
+            view.set_error("Update Moss.", cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("stage-problem").is_none());
+        assert!(cx.debug_bounds("start-error").is_some());
+    }
+
+    #[gpui::test]
+    fn the_message_says_what_to_type(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let mut events = cx.events(&view);
+        let mut says = |text: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("cmd-a backspace");
+            cx.simulate_input(text);
+            cx.simulate_keystrokes("enter");
+            assert!(events.try_recv().is_err());
+            cx.read(|cx| view.read(cx).error().unwrap_or_default().to_owned())
+        };
+        assert_eq!(says("", cx), "Enter a name.");
+        assert_eq!(says("a/b", cx), "Enter a name without a slash or colon.");
+        cx.simulate_keystrokes("cmd-j");
+        for text in ["", "https://moss.test"] {
+            assert_eq!(says(text, cx), "Paste an invitation or a server link.");
+        }
+        assert!(says("moss://a.test", cx).starts_with("This invitation is not complete."));
+    }
+
+    #[gpui::test]
+    fn a_resized_window_still_shows_the_chosen_song(cx: &mut TestAppContext) {
+        let songs: Vec<_> = (0..12).map(|i| format!("Song {i}")).collect();
+        let songs: Vec<_> = songs.iter().map(|it| it.as_str()).collect();
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(with_songs(&songs), true, window, cx));
+        cx.simulate_resize(size(px(976.), px(1000.)));
+        click(cx, "recent-10");
+        cx.simulate_resize(size(px(976.), px(640.)));
+        cx.run_until_parked();
+        let [list, row] = ["recents", "recent-10"].map(|id| cx.debug_bounds(id).unwrap());
+        assert!(
+            row.top() >= list.top() && row.bottom() <= list.bottom(),
+            "{row:?} in {list:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn what_has_changed_is_read_again(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Sam");
+        let song = rig.song();
+        rig.close();
+        let mut data = with_songs(&["Song"]);
+        data.recents[0].path = song.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, false, window, cx));
+        let tracks = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.read(|cx| view.read(cx).pictures[&song].as_ref().unwrap().tracks)
+        };
+        assert_eq!(tracks(cx), 0);
+        rig.open();
+        rig.edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None))
+            .unwrap();
+        rig.close();
+        assert_eq!(tracks(cx), 0);
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        assert_eq!(tracks(cx), 1);
+    }
+
     #[gpui::test]
     fn return_stands_on_the_button_that_it_presses(cx: &mut TestAppContext) {
         let (_, cx) =
@@ -2075,6 +2562,117 @@ mod tests {
     fn a_press_on_a_button_or_a_field_moves_no_window(cx: &mut TestAppContext) {
         drag_into_the_toolbar(Some("join-invite"), cx);
         drag_into_the_toolbar(Some("text-field"), cx);
+    }
+
+    #[gpui::test]
+    fn a_click_chooses_a_missing_song_as_a_key_does(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let mut events = cx.events(&view);
+        press(cx, "recent-1", MouseButton::Left, 2);
+        view.read_with(cx, |it, _| {
+            assert!(it.stage.as_ref().is_some_and(|it| it.ends_with("Chorus")))
+        });
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_join_does_not_go_back(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let is_join =
+            |cx: &mut VisualTestContext| cx.read(|cx| matches!(view.read(cx).page, Page::Join(_)));
+        press(cx, "join-invite", MouseButton::Left, 1);
+        cx.run_until_parked();
+        press(cx, "new-project", MouseButton::Left, 2);
+        assert!(is_join(cx));
+        press(cx, "new-project", MouseButton::Left, 1);
+        cx.run_until_parked();
+        press(cx, "join-invite", MouseButton::Left, 2);
+        assert!(!is_join(cx));
+    }
+
+    #[gpui::test]
+    fn join_and_the_way_back_need_no_pointer(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let mut events = cx.events(&view);
+        let invite = format!(
+            "moss://127.0.0.1:4050/{}/{}",
+            "ab".repeat(16),
+            "cd".repeat(32)
+        );
+        let there = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            ["choose-project", "continue-link", "back-to-invite"]
+                .map(|id| cx.debug_bounds(id).is_some())
+        };
+        cx.simulate_keystrokes("cmd-j");
+        assert_eq!(there(cx), [false, true, false]);
+        cx.write_to_clipboard(ClipboardItem::new_string(invite));
+        cx.simulate_keystrokes("cmd-v enter");
+        assert_eq!(there(cx), [true, false, true]);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(there(cx), [false, true, false]);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(there(cx), [true, false, false]);
+        assert!(events.try_recv().is_err(), "the window stays open");
+        cx.simulate_keystrokes("escape");
+        assert!(matches!(events.try_recv(), Ok(StartEvent::Close)));
+    }
+
+    #[gpui::test]
+    fn the_keys_reach_every_song(cx: &mut TestAppContext) {
+        let songs: Vec<_> = (0..40).map(|i| format!("Song {i}")).collect();
+        let songs: Vec<_> = songs.iter().map(|it| it.as_str()).collect();
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(with_songs(&songs), true, window, cx));
+        cx.simulate_resize(size(px(976.), px(640.)));
+        let place = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let place = cx.read(|cx| view.read(cx).place_on_stage().unwrap());
+            let id: &'static str = format!("recent-{place}").leak();
+            let list = cx.debug_bounds("recents").unwrap();
+            let row = cx.debug_bounds(id).unwrap();
+            assert!(row.top() >= list.top() && row.bottom() <= list.bottom());
+            place
+        };
+        // In the field they are for its text.
+        cx.simulate_keystrokes("end pagedown");
+        assert_eq!(place(cx), 0);
+        cx.simulate_keystrokes("tab pagedown");
+        assert_eq!(place(cx), 6);
+        cx.simulate_keystrokes("pagedown pageup end");
+        assert_eq!(place(cx), 39);
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(place(cx), 39);
+        cx.simulate_keystrokes("home");
+        assert_eq!(place(cx), 0);
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("Duet");
+        assert!(cx.read(|cx| view.read(cx).name.read(cx).text().ends_with("Duet")));
+    }
+
+    #[gpui::test]
+    fn a_check_goes_on_until_the_link_changes(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        click(cx, "join-invite");
+        view.update(cx, |view, cx| {
+            view.work = Some(cx.spawn(async |_, _| std::future::pending().await));
+        });
+        let is_checking = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).is_checking());
+        cx.simulate_keystrokes("up down");
+        assert!(is_checking(cx), "there is no session to go to");
+        let new = StartData {
+            suggested_name: "Untitled 4".into(),
+            ..data()
+        };
+        cx.update(|window, cx| view.update(cx, |view, cx| view.set_data(new, window, cx)));
+        cx.run_until_parked();
+        assert!(is_checking(cx), "the name of a new project is not the link");
+        cx.simulate_input("m");
+        assert!(!is_checking(cx));
     }
 
     #[gpui::test]
@@ -2396,7 +2994,7 @@ mod session_tests {
         view.update(cx, |v, cx| {
             v.groups.reverse();
             v.groups[0].sessions.reverse();
-            v.keep_session();
+            v.keep_session(cx);
             cx.notify();
         });
         cx.simulate_keystrokes("enter");
@@ -2405,7 +3003,7 @@ mod session_tests {
         );
         view.update(cx, |v, cx| {
             v.groups[0].sessions.pop();
-            v.keep_session();
+            v.keep_session(cx);
             assert!(v.chosen_session().is_none());
             cx.notify();
         });

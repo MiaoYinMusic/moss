@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use gpui::{AppContext as _, Context};
 use moss_media_files::{Hash, Peaks, Store, preview_peaks};
@@ -15,6 +16,9 @@ use crate::timeline::regions::sample_columns;
 
 /// Over the width of a song. In a window of the usual size, there are two for each point.
 pub(super) const COLUMNS: usize = 1_300;
+
+/// How long a song is on the stage before Moss reads it for its waves.
+const PAUSE: Duration = Duration::from_millis(100);
 
 /// The lowest and the highest sample in each column, and `None` where there is nothing to draw.
 pub(super) type Wave = Arc<[Option<(f32, f32)>]>;
@@ -31,15 +35,17 @@ pub(super) struct Waves {
 impl StartWindow {
     /// Follows the stage. Nothing is decoded before the picture of the song is there.
     pub(super) fn read_waves(&mut self, cx: &mut Context<Self>) {
-        let song = self.stage.as_ref();
+        let song = self.song_on_stage();
         let song = song.filter(|it| self.pictures.get(*it).is_some_and(Result::is_ok));
-        if self.waves.as_ref().map(|it| &it.song) == song {
+        if self.waves.as_ref().map(|it| it.song.as_path()) == song {
             return;
         }
-        self.waves = song.cloned().map(|song| {
+        self.waves = song.map(Path::to_path_buf).map(|song| {
             let alive = Arc::new(());
             let (path, is_wanted) = (song.clone(), Arc::downgrade(&alive));
             let task = cx.spawn(async move |this, cx| {
+                // Whoever goes on through the list wants none of what comes between.
+                cx.background_executor().timer(PAUSE).await;
                 let decoder = cx.background_spawn(async move { Decoder::open(&path, is_wanted) });
                 let mut decoder = decoder.await;
                 for lane in 0..MOST_LANES {
@@ -75,32 +81,34 @@ struct Decoder {
 }
 
 impl Decoder {
-    /// Writes nothing, so there is none for a song without a folder for its files.
+    /// Writes nothing. There is none for a song without a folder for its files.
     fn open(song: &Path, is_wanted: Weak<()>) -> Option<Self> {
-        let files = song.join("files");
-        // The store would make it.
-        if !files.is_dir() {
-            return None;
-        }
+        is_wanted.upgrade()?;
         Some(Self {
             project: ProjectFolder::glance(song).ok()?.project,
-            files: Store::open(files).ok()?,
+            // Reading the song can take long enough for somebody to remove it.
+            files: Store::existing(&song.join("files"))?,
             peaks: HashMap::new(),
             is_wanted,
         })
     }
 
+    /// `None` behind the last lane, and as soon as nobody wants it any more.
     fn lane(&mut self, lane: usize) -> Option<Wave> {
         let (files, is_wanted) = (&self.files, &self.is_wanted);
-        wave_of(&self.project, lane, |file| {
+        let is_cancelled = || is_wanted.strong_count() == 0;
+        let wave = wave_of(&self.project, lane, |file| {
             let decode = || {
+                if is_cancelled() {
+                    return None;
+                }
                 let path = files.path(&Hash(file.0))?;
-                let is_cancelled = || is_wanted.strong_count() == 0;
                 preview_peaks(&path, SAMPLE_RATE, is_cancelled).ok()
             };
             let peaks = self.peaks.entry(file);
             peaks.or_insert_with(|| decode().map(Arc::new)).clone()
-        })
+        });
+        wave.filter(|_| !is_cancelled())
     }
 }
 
@@ -204,6 +212,8 @@ mod tests {
         let data = StartData::in_folder(recents.collect(), folder).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, false, window, cx));
         cx.run_until_parked();
+        cx.executor().advance_clock(PAUSE);
+        cx.run_until_parked();
         view
     }
 
@@ -236,22 +246,51 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_song_that_nobody_wants_is_not_read_to_the_end() {
+        let mut rig = Rig::new("Sound");
+        sound(&mut rig, "voice.wav");
+        rig.close();
+        let alive = Arc::new(());
+        let open = || Decoder::open(&rig.song(), Arc::downgrade(&alive));
+        let (mut wanted, mut unwanted) = (open().unwrap(), open().unwrap());
+        assert!(wanted.lane(0).is_some());
+        let gone = Arc::downgrade(&alive);
+        drop(alive);
+        assert!(unwanted.lane(0).is_none());
+        assert_eq!(unwanted.peaks.values().flatten().count(), 0);
+        assert!(Decoder::open(&rig.song(), gone).is_none());
+    }
+
     #[gpui::test]
     fn choosing_another_song_ends_the_decoding(cx: &mut TestAppContext) {
         let (mut first, mut second) = (Rig::new("First"), Rig::new("Second"));
+        sound(&mut second, "voice.wav");
         first.close();
         second.close();
         let view = window(&[&first.song(), &second.song()], cx);
-        let is_wanted = view.read_with(cx, |it, _| {
-            Arc::downgrade(&it.waves.as_ref().unwrap()._alive)
-        });
-        assert_eq!(is_wanted.strong_count(), 1);
-        view.update(cx, |it, cx| {
-            it.stage = Some(second.song());
-            it.read_waves(cx);
-            assert_eq!(it.waves.as_ref().unwrap().song, second.song());
-        });
+        let show = |song: PathBuf, cx: &mut TestAppContext| {
+            view.update(cx, |it, cx| {
+                it.stage = Some(song);
+                it.read_waves(cx);
+                Arc::downgrade(&it.waves.as_ref().unwrap()._alive)
+            })
+        };
+        let lanes = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            view.read_with(cx, |it, _| it.waves.as_ref().unwrap().lanes.len())
+        };
+        // Who goes through the list with the keys does not stay long enough.
+        let is_wanted = show(second.song(), cx);
+        cx.executor().advance_clock(PAUSE / 2);
+        assert_eq!((lanes(cx), is_wanted.strong_count()), (0, 1));
+        show(first.song(), cx);
         assert_eq!(is_wanted.strong_count(), 0);
+        cx.executor().advance_clock(PAUSE);
+        assert_eq!(lanes(cx), 0);
+        show(second.song(), cx);
+        cx.executor().advance_clock(PAUSE);
+        assert_eq!(lanes(cx), 1);
     }
 
     #[gpui::test]

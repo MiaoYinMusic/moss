@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use gpui::{
     App, Bounds, Corners, Hsla, IntoElement, Pixels, SharedString, Styled, Window, canvas, fill,
@@ -20,6 +21,14 @@ use crate::project_window::people_panel::PersonData;
 use crate::project_window::workspace::person_colour;
 use crate::timeline::paint::colors;
 use crate::widgets::theme::TrackColors;
+
+/// Changes with the song. Nothing if it cannot be read.
+pub(super) type Stamp = Option<(u64, SystemTime)>;
+
+pub(super) fn stamp(song: &Path) -> Stamp {
+    let log = song.join("changes.log").metadata().ok()?;
+    Some((log.len(), log.modified().ok()?))
+}
 
 pub(super) const MOST_LANES: usize = 32;
 /// Regions behind these notes stay plain.
@@ -40,10 +49,12 @@ pub(super) struct Picture {
     pub lanes: Vec<Lane>,
     /// Also those that have no lane, because there are too many.
     pub tracks: usize,
-    /// All but the one who uses this Mac.
+    /// The one who uses this Mac, if the folder says so.
+    pub me: Option<PersonId>,
+    /// All the others.
     pub people: Vec<PersonData>,
-    /// Where it opens.
-    pub playhead: Ticks,
+    /// Where it opens, unless that is behind the end.
+    pub playhead: Option<Ticks>,
     pub is_damaged: bool,
 }
 
@@ -73,8 +84,9 @@ impl Picture {
             let window = SavedWindow::read(&local.window)?;
             Some(window.with_extra(&local.window_extra))
         });
+        let playhead = window.map_or(0, |it| it.playhead_in(&glance.project));
         Ok(Self {
-            playhead: window.map_or(0, |it| it.playhead_in(&glance.project)),
+            playhead: (playhead <= glance.project.end()).then_some(playhead),
             is_damaged: glance.is_damaged,
             ..Self::of(&glance.project, me)
         })
@@ -84,7 +96,9 @@ impl Picture {
         let width = width_of(project);
         let tracks = lane_tracks(project);
         let tempo = project.tempo();
-        let changes = tempo.changes().take_while(|(tick, _)| *tick < width);
+        let changes = tempo
+            .changes()
+            .take_while(|(tick, _)| *tick < project.end());
         let mut heard = vec![tempo.bpm_at(0.)];
         heard.extend(changes.map(|(_, bpm)| bpm));
         heard.sort_by(|a, b| a.get().total_cmp(&b.get()));
@@ -107,8 +121,9 @@ impl Picture {
             bars: project.bars().clone(),
             lanes: lanes(project, &tracks[..tracks.len().min(MOST_LANES)], width),
             tracks: tracks.len(),
+            me,
             people: people.collect(),
-            playhead: 0,
+            playhead: Some(0),
             is_damaged: false,
         }
     }
@@ -364,6 +379,30 @@ mod tests {
     }
 
     #[test]
+    fn what_comes_after_the_end_of_a_short_song_is_not_shown() {
+        let mut rig = Rig::new("Short");
+        let slow = Bpm::new(90.).unwrap();
+        rig.edit(|e| {
+            let track = midi_track(e, "Keys")?;
+            e.add_midi_clip(track, 0, 2 * BAR, "")?;
+            e.set_bpm(slow)?;
+            // Behind the end, but still in the eight bars that are drawn.
+            e.add_tempo_point(3 * BAR, Bpm::new(180.))
+        })
+        .unwrap();
+        let window = SavedWindow {
+            playhead: 4 * BAR,
+            ..SavedWindow::default()
+        };
+        rig.set_window_state_with_extra(window.write(), window.write_extra())
+            .unwrap();
+        rig.close();
+        let picture = Picture::read(&rig.song()).unwrap();
+        assert_eq!(picture.tempo, (slow, slow));
+        assert_eq!(picture.playhead, None);
+    }
+
+    #[test]
     fn it_says_what_there_is_to_know_about_a_song() {
         let mut rig = Rig::new("Anna");
         let slow = Bpm::new(90.).unwrap();
@@ -385,7 +424,7 @@ mod tests {
         let seconds = quarters * 60. / 90. + quarters * 60. / 180.;
         assert!((picture.seconds - seconds).abs() < 1e-3);
         assert!(picture.people.is_empty() && !picture.is_damaged);
-        assert_eq!(picture.playhead, 0);
+        assert_eq!(picture.playhead, Some(0));
 
         rig.open();
         let window = SavedWindow {
@@ -398,7 +437,7 @@ mod tests {
         rig.edit(|e| e.set_key(0, key, false)).unwrap();
         rig.close();
         let picture = Picture::read(&rig.song()).unwrap();
-        assert_eq!((picture.key, picture.playhead), (key, BAR));
+        assert_eq!((picture.key, picture.playhead), (key, Some(BAR)));
 
         // As if somebody else had sent this folder, and lost its end.
         std::fs::remove_file(rig.song().join("local")).unwrap();
@@ -415,7 +454,7 @@ mod tests {
         std::fs::remove_file(&log).unwrap();
         let reason = Picture::read(&rig.song()).err().unwrap();
         assert!(
-            reason.ends_with('.') && reason.contains("Song.moss"),
+            reason.ends_with('.') && reason.contains("“Song”"),
             "{reason}"
         );
     }

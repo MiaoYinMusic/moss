@@ -2,7 +2,7 @@
 
 use moss_project_session::SavedServer;
 
-use super::{Page, Recent, StartWindow, online_person, stage::MOST_PEOPLE};
+use super::{Page, Recent, StartWindow, online_person};
 use crate::project_window::people_panel::PersonData;
 
 impl StartWindow {
@@ -31,14 +31,18 @@ impl StartWindow {
     pub(super) fn people_in(&self, song: &Recent) -> Option<Vec<PersonData>> {
         let picture = self.pictures.get(&song.path)?.as_ref().ok()?;
         let mut people = picture.people.clone();
-        let me = self.profile.as_ref().map(|it| it.me().id.to_bytes());
+        let me = picture
+            .me
+            .or_else(|| self.profile.as_ref().map(|it| it.me().id));
+        let me = me.map(|id| id.to_bytes());
         for person in self.online(song).filter(|it| Some(it.id) != me) {
             match people.iter_mut().find(|it| it.id == person.id) {
                 Some(known) => known.online = true,
                 None => people.push(online_person(person)),
             }
         }
-        if people.len() > MOST_PEOPLE {
+        // There may be no room for all of them.
+        if people.len() > 2 {
             people.sort_by_key(|it| !it.online);
         }
         Some(people)
@@ -131,6 +135,53 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("Jo is still online");
+    }
+
+    /// The folder can be from another profile, which has another id for the same person.
+    #[gpui::test]
+    fn whoever_uses_this_mac_is_not_somebody_else(cx: &mut TestAppContext) {
+        let mut jo = Rig::new("Jo");
+        let me = jo.profile.me().id;
+        let copy = SharedCopy {
+            server: "127.0.0.1:4050".into(),
+            project: [1; 16],
+            left: false,
+        };
+        jo.close();
+        let other = Rig::without_project("Jo");
+        let server = SavedServer::from(ServerLink {
+            address: copy.server.parse::<std::net::SocketAddr>().unwrap().into(),
+            key: [7; 32],
+        });
+        other.profile.add_server(server.clone()).unwrap();
+        let person = |id| moss_sharing::Person {
+            id,
+            name: "Jo".into(),
+            colour: 0,
+            status: Vec::new(),
+        };
+        let session = ListedSession {
+            project: copy.project,
+            secret: [0; 32],
+            name: "Song".into(),
+            people: vec![person(me.to_bytes())],
+            changed: 1,
+        };
+        let song = recent(jo.song(), Some(copy));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            StartWindow::new(with_songs(vec![song]), false, window, cx)
+        });
+        view.update(cx, |view, _| {
+            view.profile = Some(other.profile.clone());
+            view.groups = vec![Group {
+                sessions: vec![session],
+                ..Group::new(server)
+            }];
+            let song = &view.data.recents[0];
+            assert_eq!(view.online(song).count(), 1);
+            let people = view.people_in(song).unwrap();
+            assert!(people.is_empty(), "{:?}", people[0].name);
+        });
     }
 
     /// The listeners never answer, so a request that was sent stays there.

@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moss_project_model::{Editor, Person};
-use moss_project_session::{InterruptedRecording, Session, SessionError, Setup, Template};
+use moss_project_session::{
+    InterruptedRecording, Session, SessionError, Setup, SharedCopy, Template,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::file_dialogs::{self, Wanted};
@@ -162,8 +164,23 @@ impl ProjectStore {
         .map_err(|e| format!("Choose another project folder. {e}"))?;
         data.is_first = !self.profile.join("recent-v1").exists();
         data.reopen_last = list.reopen_last;
+        data.copies = self.copies(&data.recents);
         data.templates = Template::all(&self.profile);
         Ok(data)
+    }
+
+    /// The shared projects of the usual folder that are not among `recents`.
+    fn copies(&self, recents: &[Recent]) -> Vec<(PathBuf, SharedCopy)> {
+        // As in the list.
+        let folder = self.projects.canonicalize();
+        let entries = folder.and_then(fs::read_dir).into_iter().flatten();
+        let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
+        let others = paths.filter(|path| {
+            let is_project = path.extension().is_some_and(|it| it == "moss");
+            is_project && recents.iter().all(|it| it.path != *path)
+        });
+        let copies = others.filter_map(|path| Some((Session::shared_project(&path)?, path)));
+        copies.map(|(copy, path)| (path, copy)).collect()
     }
 
     /// Leave room for a suffix and .moss, even for names from other clients.
@@ -194,7 +211,7 @@ impl ProjectStore {
             || name.contains(['/', ':'])
             || name.chars().any(char::is_control)
         {
-            return Err("Enter a project name without a slash or colon.".into());
+            return Err("Enter a name without a slash or colon.".into());
         }
         let path = folder.join(format!("{name}.moss"));
         fs::create_dir_all(folder).map_err(|e| format!("Choose a writable project folder. {e}"))?;
@@ -202,8 +219,7 @@ impl ProjectStore {
         // atomic check in case a second window picked the same name.
         match fs::symlink_metadata(&path) {
             Ok(_) => Err(format!(
-                "{} already exists. Choose another name.",
-                path.display()
+                "“{name}” already exists here. Choose another name."
             )),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(path),
             Err(e) => Err(format!(
@@ -635,7 +651,7 @@ mod tests {
         assert!(data.recents[1].missing && !data.recents[0].missing);
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, true, window, cx));
         let mut events = cx.events(&view);
-        cx.simulate_resize(size(px(640.), px(500.)));
+        cx.simulate_resize(size(px(976.), px(640.)));
         click(cx, "forget-1");
         let task = cx.update(|_, cx| {
             start_event(&store, &events.try_recv().unwrap(), None, rig.setup(), cx)
@@ -661,6 +677,29 @@ mod tests {
         assert!(store.set_reopen_last(true).is_err());
         assert_eq!(fs::read(path).unwrap(), b"bad data");
         assert!(rig.song().join("changes.log").is_file());
+    }
+
+    #[test]
+    fn a_shared_project_is_known_without_the_list() {
+        let mut rig = Rig::new("Sam");
+        rig.share().unwrap();
+        rig.close();
+        let store = store(&rig);
+        let paths =
+            |data: &StartData| -> Vec<_> { data.copies.iter().map(|it| it.0.clone()).collect() };
+        let song = rig.song().canonicalize().unwrap();
+        let data = store.start_data(None).unwrap();
+        assert_eq!(paths(&data), [song.as_path()]);
+        assert!(!data.copies[0].1.left);
+        let entry = Entry {
+            path: song,
+            opened: 0,
+            shared_with: Vec::new(),
+        };
+        store.remember(entry).unwrap();
+        let data = store.start_data(None).unwrap();
+        assert_eq!(data.recents.len(), 1);
+        assert!(data.copies.is_empty());
     }
 
     #[gpui::test]

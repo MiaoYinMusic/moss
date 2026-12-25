@@ -7,7 +7,9 @@ use gpui::{
 use moss_project_session::Template;
 
 use super::picture::Picture;
-use super::{StartEvent, StartWindow, folder, green_button, heading, small_button, soft, stage};
+use super::{
+    MESSAGE, StartEvent, StartWindow, folder, green_button, heading, small_button, soft, stage,
+};
 use crate::timeline::track_header::icon_of;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
@@ -60,15 +62,11 @@ impl StartWindow {
             div().flex_none().flex().items_center().child(name)
         };
         div()
+            .debug_selector(|| "new-project-form".into())
             .flex_none()
             .w(px(356.))
             .px(px(23.))
-            .pt(
-                match is_first && self.error.is_none() && self.note.is_none() {
-                    true => px(40.),
-                    false => space(16., 14.),
-                },
-            )
+            .pt(if is_first { px(40.) } else { space(16., 14.) })
             .pb(space(21., 10.))
             .flex()
             .flex_col()
@@ -92,7 +90,6 @@ impl StartWindow {
                     .child(self.location(cx)),
             )
             .when(!is_first, |it| it.child(div().flex_1()))
-            .children(self.messages().map(|it| it.flex_none().pb(px(5.))))
             .child(create.when(is_first, |it| it.mt(px(20.))))
     }
 
@@ -121,7 +118,23 @@ impl StartWindow {
             .gap(px(14.))
             .when(return_creates, |it| it.child(sign()))
             .on_click(cx.listener(|this, _, _, cx| this.create(cx)));
-        div().flex_none().flex().justify_end().child(button)
+        // Beside the button, so that nothing moves.
+        let message = div()
+            .absolute()
+            .left_0()
+            .right(px(128.))
+            .top(px((32. - MESSAGE) / 2.))
+            .h(px(MESSAGE))
+            .flex()
+            .items_center()
+            .children(self.message());
+        div()
+            .relative()
+            .flex_none()
+            .flex()
+            .justify_end()
+            .child(message)
+            .child(button)
     }
 
     fn tiles(&self, room: f32, cx: &Context<Self>) -> impl IntoElement + use<> {
