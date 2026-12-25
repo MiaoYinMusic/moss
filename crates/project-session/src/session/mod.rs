@@ -9,7 +9,7 @@ use std::time::Duration;
 use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media_files::Store;
 use moss_project_model::{
-    ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
+    Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
     InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
 };
 
@@ -51,6 +51,9 @@ pub struct Session {
     /// See [`Planner::needs`], and the playhead for which it was computed.
     needs: (Vec<Need>, Ticks),
     overlay: Option<BTreeMap<TrackId, Overlay>>,
+    /// Regions that are dragged louder or quieter. See
+    /// [`hold_region_gains`](Self::hold_region_gains).
+    held_gains: BTreeMap<ClipId, f64>,
     /// Edits that `sounds` has not seen: it makes some itself.
     unseen: Dirty,
     /// What the plan does not contain yet. Grows during a recording.
@@ -288,6 +291,7 @@ impl Session {
             planner: Planner::default(),
             needs: Default::default(),
             overlay: None,
+            held_gains: BTreeMap::new(),
             unseen: everything,
             unplanned: Default::default(),
             temporary,
@@ -512,6 +516,34 @@ impl Session {
 
     pub fn project(&self) -> &Project {
         self.core.editor.project()
+    }
+
+    /// What to show and play during a drag. An empty map lets go without an edit.
+    pub fn hold_region_gains(&mut self, gains: BTreeMap<ClipId, f64>) {
+        if self.held_gains == gains {
+            return;
+        }
+        let project = self.core.editor.project();
+        let clips = self.held_gains.keys().chain(gains.keys());
+        let mut tracks: BTreeSet<_> = clips
+            .filter_map(|&id| Some(project.clip(id)?.track))
+            .collect();
+        if gains.is_empty() {
+            // Meanwhile, an edit can have planned them without a print that fits again.
+            project.add_listeners(&mut tracks);
+        }
+        // Not as an edit, which would compute the takes that wait to land again.
+        let news = &mut self.unplanned.1.tracks;
+        tracks.retain(|id| !news.contains(id));
+        news.extend(tracks);
+        self.held_gains = gains;
+        self.core.changed.region_gains = true;
+    }
+
+    /// The gain in a hand, or else the one in the project.
+    pub fn region_gain(&self, clip: &Clip) -> f64 {
+        let held = self.held_gains.get(&clip.id);
+        held.copied().unwrap_or(clip.gain_db)
     }
 
     /// Carries out one gesture. It is on disk when this returns, and is heard and
@@ -1583,6 +1615,9 @@ impl Session {
             self.unplanned = Default::default();
         }
         let project = self.recording.project_for_playback(&self.core.editor);
+        let held = (!is_held && !self.held_gains.is_empty())
+            .then(|| project.with_clip_gains(&self.held_gains));
+        let project = held.as_ref().unwrap_or(project);
         let (mix, overlay) = (&self.core.mix, self.overlay.as_ref());
         let plan = (self.planner).plan(project, &self.sounds, mix, overlay, is_held);
         self.core.engine.set_plan(plan);

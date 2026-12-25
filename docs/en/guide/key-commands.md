@@ -186,11 +186,19 @@ This choice stays on this Mac too, and a recording keeps the mode it began with.
 
 ## Audio and Flex
 
+If a recording is too quiet, turn up the region with the Gain tool, Gain in the inspector or ⌃⌥G (the input level is set on the audio interface).
+
+The waveform is as high as the region’s Gain makes it. A red line along its lower edge shows where the gain lifts the sound above full scale (0 dBFS).
+
 | Area | Key or gesture | Result |
 | --- | --- | --- |
 | Audio | ⇧⌘I | Import an audio file at the playhead |
 | Audio | Drag an upper corner or ⌃⇧-drag either edge | Set fade in or fade out length in milliseconds. Drag the line vertically to change curvature. ⌃-click the line for a menu with Remove Fade. For a fade out, the menu also offers Out, X, EqP and X S. The last three center on a join and play as Out without one. Drag either upper corner at a join to resize the whole crossfade. Each side can span up to the shorter region’s length. Split inside a crossfade and both pieces continue along the original curve. Click a line to select the region under the pointer. Dragging the line changes the left region’s fade out |
 | Regions | Drag menu above the tracks | Overlap keeps overlaps. No Overlap trims covered material underneath. X-Fade cuts halfway through each overlap with an adjacent audio region you can hear and adds an equal-power crossfade only at the two ends of the dragged group. This setting affects only mouse drags on your Mac |
+| Audio | Gain tool | Hover over an audio region to see its gain. Drag up or down to change all selected audio regions by the same amount |
+| Audio | ⇧ or ⌃ during a Gain drag | Make fine adjustments |
+| Audio | ⌥-click with Gain | Reset selected audio regions to 0 dB |
+| Audio | Escape | Cancel the Gain drag and return to the Pointer tool |
 | Audio | ⌃⌥G | Normalize Region Gain sets gain by true peak (dBTP) or integrated loudness (LUFS). Measure together, by track or by region. Loudness needs at least 400 ms. If a group has measurable loudness, shorter regions get the same gain. Moss skips silent files and limits gain to ±30 dB |
 | Audio | Inspector → More → Reverse | Play the trimmed passage backward from its end at the left edge. Flex Time suspends reverse. Flex Pitch allows reverse without moving the region. Flatten take folders first so each region has one recording |
 | Regions | ⌥-drag the lower-right corner, or either lower corner for MIDI | Stretch selected regions by the same ratio. MIDI and tempo-following audio use beats. Other audio uses seconds. Audio keeps its pitch. For audio regions, you can also double-click Stretch in the inspector and enter 25 to 400. Use 100 to reset. Moss makes MIDI aliases independent before changing notes and controllers |

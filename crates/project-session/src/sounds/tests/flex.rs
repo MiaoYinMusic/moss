@@ -276,6 +276,31 @@ fn two_thousand_regions() {
     sliced_drums(250, 1);
 }
 
+#[test]
+#[ignore = "release planning time with 500 held region gains"]
+fn five_hundred_held_region_gains() {
+    let mut rig = Rig::new("A");
+    let (_, clip, file) = import(&mut rig);
+    rig.until("the recording", |s| s.file_state(file) == FileState::Ready);
+    let cuts: Vec<_> = (1..500).map(|i| i * 192).collect();
+    let pieces = rig.edit(|e| e.slice_clip(clip, &cuts)).unwrap();
+    assert_eq!(pieces.len(), 500);
+    rig.tick();
+    // Different gains keep adjacent pieces from joining.
+    let gains = pieces
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| (id, (i % 2) as f64 + 1.))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    rig.hold_region_gains(gains.clone());
+    let start = Instant::now();
+    rig.update_plan();
+    eprintln!("update_plan with 500 held gains: {:?}", start.elapsed());
+    let start = Instant::now();
+    rig.edit(|e| e.set_clip_gains(&gains)).unwrap();
+    eprintln!("the edit of 500 gains: {:?}", start.elapsed());
+}
+
 use moss_project_model::{Loop, PitchEdit, PitchScale};
 
 fn voice(rig: &mut Rig, seconds: usize) -> (TrackId, ClipId, FileHash, SourceId) {

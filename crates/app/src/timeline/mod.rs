@@ -4,6 +4,7 @@ pub(super) mod automation;
 #[cfg(feature = "capture")]
 pub(super) mod capture;
 pub(super) mod files;
+mod gain;
 pub(super) mod global_tracks;
 pub(super) mod grid;
 pub(super) mod paint;
@@ -64,6 +65,8 @@ pub enum Tool {
     Pencil,
     /// Splits regions.
     Scissors,
+    /// Changes the volume of audio regions.
+    Gain,
 }
 
 pub struct Timeline {
@@ -193,6 +196,7 @@ impl Areas {
 #[derive(Clone, Debug)]
 pub enum Gesture {
     Region(RegionDrag),
+    Gain(gain::GainDrag),
     Band(Band),
     Header(HeaderDrag),
     Cycle(CycleDrag),
@@ -323,6 +327,7 @@ impl Timeline {
             self.gesture = None;
         }
         let is_gone = |gesture: &mut Gesture| match gesture {
+            Gesture::Gain(drag) => project.clip(drag.id).is_none(),
             Gesture::Region(drag) => {
                 project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
             }
@@ -349,6 +354,7 @@ impl Timeline {
             self.complain(error, cx);
         }
         if gone {
+            self.cancel_gain(cx);
             if let Some(Gesture::Header(drag)) = self.gesture {
                 self.cancel_header(drag, cx);
             }
@@ -707,11 +713,13 @@ impl Timeline {
         true
     }
 
-    // A release after undo must not write the old preview over the restored curve.
+    // A release after undo must not write the old preview over the restored values.
     pub(crate) fn cancel_before_history(&mut self, cx: &mut Context<Self>) {
+        self.cancel_gain(cx);
         match self.gesture {
             Some(
-                Gesture::Curve(_)
+                Gesture::Gain(_)
+                | Gesture::Curve(_)
                 | Gesture::Header(_)
                 | Gesture::Tempo(_)
                 | Gesture::Box(_)
@@ -728,12 +736,13 @@ impl Timeline {
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancel_gain(cx);
         if let Some(Gesture::Header(drag)) = self.gesture {
             self.cancel_header(drag, cx);
         }
         if matches!(
             self.gesture.take(),
-            Some(Gesture::Region(_) | Gesture::Band(_) | Gesture::Swipe(_))
+            Some(Gesture::Region(_) | Gesture::Gain(_) | Gesture::Band(_) | Gesture::Swipe(_))
         ) {
             let before = std::mem::take(&mut self.before_drag);
             self.select(before.track, before.regions, cx);
@@ -765,6 +774,7 @@ impl Timeline {
             return;
         };
         self.gesture = Some(match gesture {
+            Gesture::Gain(drag) => Gesture::Gain(self.move_gain(drag, event, cx)),
             Gesture::Region(drag) => {
                 let drag = self.move_region(drag, event, cx);
                 self.show_sample(self.region_sample(drag, cx), cx);
@@ -804,6 +814,7 @@ impl Timeline {
 
     pub fn released(&mut self, cx: &mut Context<Self>) {
         match self.gesture.take() {
+            Some(Gesture::Gain(drag)) => self.release_gain(drag, cx),
             Some(Gesture::Region(drag)) => {
                 self.show_sample(None, cx);
                 self.release_region(drag, cx);
