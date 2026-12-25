@@ -166,6 +166,18 @@ impl AudioPanel {
             .child(self.import(widgets::button("files-import", "Import Audio File…"), cx))
     }
 
+    /// What stands in the list instead of rows, and its id.
+    pub(crate) fn nothing(&self, cx: &App) -> (&'static str, String) {
+        let query = self.search.read(cx).text();
+        if !query.is_empty() {
+            ("files-none", format!("No audio matches “{query}”"))
+        } else if self.rows.is_empty() {
+            ("files-empty", NO_AUDIO.into())
+        } else {
+            ("files-none", "No unused audio files.".into())
+        }
+    }
+
     fn sort(&self, cx: &Context<Self>) -> Div {
         let current = Order::ALL
             .iter()
@@ -730,13 +742,7 @@ impl Render for AudioPanel {
             .overflow_hidden()
             .bg(theme::lane_alternate());
         if self.lines.is_empty() {
-            let (id, text) = if !query.is_empty() {
-                ("files-none", format!("No audio matches “{query}”"))
-            } else if self.rows.is_empty() {
-                ("files-empty", NO_AUDIO.into())
-            } else {
-                ("files-none", "No unused audio files.".into())
-            };
+            let (id, text) = self.nothing(cx);
             body = body.child(dim().p_3().child(widgets::text(id, text).truncate()));
         } else {
             let list = uniform_list(

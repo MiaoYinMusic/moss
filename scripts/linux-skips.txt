@@ -413,6 +413,7 @@ sounds::audio_cache::tests::an_earlier_read_cannot_mark_a_downloaded_sound_missi
 sounds::audio_cache::tests::an_earlier_read_cannot_mark_a_rendered_sound_missing
 sounds::audio_cache::tests::listening_to_a_mono_file_does_not_analyse_it_until_the_song_uses_it
 sounds::audio_cache::tests::stop_while_loading_forgets_the_file_even_if_the_song_loads_it
+sounds::file_overviews::tests::a_missing_file_that_is_put_back_can_be_played
 sounds::file_overviews::tests::a_row_that_cannot_be_read_does_not_hold_up_the_next
 sounds::file_overviews::tests::adding_an_unused_recording_loads_it_for_the_song
 sounds::file_overviews::tests::an_unused_recording_gets_a_waveform_without_loading_its_samples

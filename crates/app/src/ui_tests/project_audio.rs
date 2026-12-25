@@ -576,3 +576,39 @@ fn a_zone_is_a_use_that_leads_to_its_sampler(cx: &mut TestAppContext) {
     assert_eq!(r.selected_track(), keys);
     assert_eq!(r.selected(), []);
 }
+
+#[gpui::test]
+fn a_command_from_the_menu_bar_closes_the_menu_of_the_list(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("files-sort");
+    r.frames();
+    assert!(r.cx.debug_bounds("files-Length").is_some());
+    r.cx.dispatch_action(crate::commands::ToggleMetronome);
+    r.frames();
+    assert!(r.cx.debug_bounds("files-Length").is_none());
+}
+
+#[gpui::test]
+fn the_empty_list_says_what_was_looked_for(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let says = |r: &mut Rig| {
+        r.list_state();
+        r.cx.read(|cx| r.shell.read(cx).audio_panel.read(cx).nothing(cx).1)
+    };
+    r.press("cmd-f", false);
+    r.frames();
+    r.cx.simulate_input("drums");
+    r.list_state();
+    r.click_widget("files-unused");
+    assert_eq!(says(&mut r), "No unused audio matches “drums”");
+    r.click_widget("files-clear");
+    assert_eq!(says(&mut r), "No unused audio files.");
+    r.press("cmd-f", false);
+    r.frames();
+    r.cx.simulate_input("nobody");
+    r.list_state();
+    r.click_widget("files-all");
+    assert_eq!(says(&mut r), "No audio matches “nobody”");
+}

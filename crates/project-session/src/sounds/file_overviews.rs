@@ -295,6 +295,26 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_file_that_is_put_back_can_be_played() {
+        let mut rig = Rig::new("Test");
+        let file = store(&rig, &[0.5; 480]);
+        let path = rig.core.store.path(&media_hash(file)).unwrap();
+        let away = rig.folder().join("Away.wav");
+        std::fs::rename(&path, &away).unwrap();
+        rig.open();
+        rig.show_files(&[file]);
+        rig.tick();
+        assert_eq!(rig.file_state(file), FileState::Missing);
+        // The message says to put it back and to try again.
+        assert!(rig.play_file(file, 0).is_err());
+        std::fs::rename(&away, &path).unwrap();
+        rig.changes.clear();
+        rig.until("it is found", |s| s.file_overview(file).is_some());
+        assert!(rig.changes.iter().any(|c| c.files.contains(&file)));
+        rig.play_file(file, 0).unwrap();
+    }
+
+    #[test]
     fn save_as_ignores_a_missing_file_in_the_old_folder() {
         let mut rig = Rig::new("Test");
         let file = store(&rig, &[0.5; 480]);
