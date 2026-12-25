@@ -82,6 +82,17 @@ In a playback plan, a comp consists of consecutive `PlanClip` entries. `Fade::is
 - After the stop, the notes can wait for the audio files of the same recording, or for room on the disk. Until then the playback plan is made from the project as it will be: `Editor::preview` tries the landing and takes it back. What is heard before and after the landing is therefore the same. Merge adds the notes to the plan with an overlay, as before.
 - Bringing back what nobody shows after simultaneous edits works as for audio, but with all passes. See [Take folders of notes](project-model.md#take-folders-of-notes) for the format.
 
+### Capture as Recording
+
+- During playback, `Capture` keeps a log on the main thread. Moss waits until ⇧R to build each track’s `NoteTake`. By then it knows which bars to leave out so the new take won’t silence the old one where you only listened. Until capture, the performance stays in memory on this Mac. Nothing goes to disk or to collaborators.
+- One entry holds a MIDI event, its position and the tracks that heard it, or marks a change of pass or cycle. Key and sustain pedal releases have an empty track list so they can reach a track you left. Above 200,000 entries, `Capture::push` drops the oldest and advances the start of the log. A dropped event updates the keys and controller values in `before`. A dropped marker sets the starting cycle. Moss reports the cut on capture.
+- `Capture::look` clears the log when `Core::starts` changes on Play or a seek during playback. `Core::jumps` also counts Stop, moving the playhead while stopped and corrections while listening together. All three leave the log intact.
+- When a correction jumps back to the start of the cycle, the engine may never reach the end to count the pass. `Capture::count_pass` adds one only if `Heard::seeks` increased, the pass stayed the same and the position moved back more than half a cycle. A small correction within a pass keeps the notes together.
+- For each track, `Capture::take` first replays the log to find the last event and the first note or controller movement that counts, before quantization. Lifting the pedal alone never starts a take. If the first note starts up to a 32nd before a bar line and sounds across it, `NoteTake::first_played` can start the take at the line to avoid adding a whole bar.
+- The second replay builds the take from that start through the track’s last event. A key or sustain pedal still down extends it to the last position heard. `NoteTake::land` follows the usual recording rules, so a new region can extend to the bar lines. Moss uses the bars, Input Quantize and the choice of Merge or Take Folder in effect at ⇧R.
+- Only `NoteTake::plays` uses the position and cycle state saved by `NoteTake::ended_at`. Letting playback run past the first bar of the last pass can change which take plays without making the recording any longer.
+- Starting a recording clears the log. ⇧R during recording gives a notice. After punch-out or a successful capture, `Capture::reset` starts a fresh log with the controller values and no keys, so a held note is captured only once. If the last recording is still being written, the disk is full or the edit fails, Moss shows a notice and keeps the log for another try.
+
 ## Linking multitrack recordings
 
 - `Session::grouped_regions` finds regions with the same start and end. Quantization goes by Quantize Locked instead. Only `edit/multitrack_takes.rs` defines what counts as one performance. The window, agents and `read check` all ask it.
