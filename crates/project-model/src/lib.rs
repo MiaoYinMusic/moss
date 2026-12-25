@@ -57,6 +57,7 @@ pub use playback::track_renders::{
 };
 pub use playback::{AudioSpan, Performance, PlayControl, PlayNote};
 pub use project::arrangement::{Marker, SongSection};
+pub use project::audio_files::AudioFile;
 pub use project::automation_curve::{
     Curve, Motion, fader_decibels, fader_position, gain_of, thinned,
 };

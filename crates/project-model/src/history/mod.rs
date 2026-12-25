@@ -2291,6 +2291,14 @@ impl Editor {
         }
     }
 
+    pub(crate) fn maker_of(&self, id: ObjectId) -> Option<PersonId> {
+        let birth = self.document.record(id)?.entry(Field::BIRTH)?;
+        // Of what comes from a template, only who began the project is known.
+        let step = self.history.step(birth.origin);
+        let step = step.or_else(|| self.history.step(birth.stamp));
+        Some(step.map_or(self.me, |step| step.change.author.person))
+    }
+
     /// "You", a name, or "Claude, for Anna".
     pub fn author_name(&self, author: &Author) -> String {
         let person = match self.agent.is_none() && author.person == self.me {
