@@ -31,6 +31,8 @@ const GAP: f32 = 1.5;
 /// The least distances of bar lines, and of those with a number.
 const LINES: f64 = 8.;
 const NUMBERS: f64 = 60.;
+/// A row that lights up under the pointer.
+pub(super) const ROW: &str = "row";
 /// With more people there are only their badges.
 pub(super) const MOST_PEOPLE: usize = 3;
 
@@ -131,7 +133,8 @@ impl StartWindow {
             .tooltip(widgets::tip(recent.name.clone()));
         let name = widgets::findable(name, "stage-name", recent.name.clone());
         let space = |full: f32, low: f32| px(if is_low { low } else { full });
-        let people = || self.people(recent, 26.);
+        let behind = background();
+        let people = || self.people(recent, 26., behind);
         div()
             .flex()
             .flex_col()
@@ -159,7 +162,7 @@ impl StartWindow {
                     .items_center()
                     .gap(px(12.))
                     .child(self.stage_button(recent, window, cx))
-                    .when(is_low, |it| it.children(self.badges(recent, 26.))),
+                    .when(is_low, |it| it.children(self.badges(recent, 26., behind))),
             )
     }
 
@@ -195,18 +198,17 @@ impl StartWindow {
     }
 
     /// Whoever has been in this song, except the one who uses this Mac.
-    pub(super) fn people(&self, recent: &Recent, size: f32) -> Option<Div> {
-        let picture = self.pictures.get(&recent.path);
-        let names: Vec<_> = match picture.and_then(|it| it.as_ref().ok()) {
-            Some(picture) => picture.people.iter().map(|it| &*it.name).collect(),
-            None => recent.shared_with.iter().map(|it| &**it).collect(),
+    pub(super) fn people(&self, recent: &Recent, size: f32, behind: Hsla) -> Option<Div> {
+        let names: Vec<_> = match self.people_in(recent) {
+            Some(people) => people.into_iter().map(|it| it.name).collect(),
+            None => recent.shared_with.clone(),
         };
         if names.is_empty() {
             return None;
         }
         let with = format!("Shared with {}", names.join(", "));
         let row = div().w_full().flex().items_center().gap(px(9.));
-        let row = row.children(self.badges(recent, size));
+        let row = row.children(self.badges(recent, size, behind));
         Some(row.when(names.len() <= MOST_PEOPLE, |row| {
             row.child(
                 div()
@@ -220,20 +222,43 @@ impl StartWindow {
         }))
     }
 
-    /// `None` until the song is read, because only then their colours are known.
-    pub(super) fn badges(&self, recent: &Recent, size: f32) -> Option<Stateful<Div>> {
-        let picture = self.pictures.get(&recent.path)?.as_ref().ok()?;
-        let people = &picture.people;
+    pub(super) fn badges(&self, recent: &Recent, size: f32, behind: Hsla) -> Option<Stateful<Div>> {
+        let people = self.people_in(recent)?;
         let names: Vec<_> = people.iter().map(|it| &*it.name).collect();
         let more = people.len().saturating_sub(MOST_PEOPLE);
         let badge = |badge: Div| badge.size(px(size)).text_size(px(size * 0.2 + 6.8));
-        let badges = people.iter().take(MOST_PEOPLE);
+        let badges = people.iter().take(MOST_PEOPLE).map(|it| {
+            let badge = badge(it.badge());
+            badge.when(it.online, |badge| {
+                badge.relative().child(online_dot(size, behind))
+            })
+        });
         let row = div().id("people").flex_none().flex().gap_1();
         let row = row
-            .children(badges.map(|it| badge(it.badge())))
+            .children(badges)
             .when(more > 0, |row| row.child(badge(more_people(more))));
         (!names.is_empty()).then(|| row.tooltip(widgets::tip(names.join(", "))))
     }
+}
+
+/// On the lower right edge of a badge of this size, with a ring in the colour behind it.
+fn online_dot(size: f32, behind: Hsla) -> Div {
+    const DOT: f32 = 7.;
+    const RING: f32 = DOT + 4.;
+    let place = px(size * (0.5 + 0.5 * std::f32::consts::FRAC_1_SQRT_2) - RING / 2.);
+    let dot = div().size(px(DOT)).rounded_full().bg(rgb(0x9fe26c));
+    div()
+        .absolute()
+        .left(place)
+        .top(place)
+        .size(px(RING))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(behind)
+        .group_hover(ROW, |it| it.bg(theme::card()))
+        .child(dot)
 }
 
 fn more_people(count: usize) -> Div {

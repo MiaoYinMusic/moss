@@ -68,11 +68,18 @@ impl StartWindow {
         let folder = folder(path.parent().unwrap_or(&path));
         let folder = folder.mt(px(1.)).text_size(px(11.5)).text_color(color);
         let is_wide = window.viewport_size().width >= px(WIDE);
+        let is_lit = is_on_stage && self.is_in_list(window);
+        let behind = if is_lit {
+            theme::card()
+        } else {
+            theme::panel()
+        };
         let people = if is_wide {
-            let people = self.people(recent, 22.);
+            let people = self.people(recent, 22., behind);
             people.map(|it| it.w(px(PEOPLE)).flex_none().gap(px(7.)).into_any_element())
         } else {
-            self.badges(recent, 22.).map(|it| it.into_any_element())
+            self.badges(recent, 22., behind)
+                .map(|it| it.into_any_element())
         };
         let forget = small_button(format!("forget-{i}"), "Remove from List")
             .mr(px(8.))
@@ -99,6 +106,7 @@ impl StartWindow {
         let row = div()
             .id("row")
             .debug_selector(move || format!("recent-{i}"))
+            .group(stage::ROW)
             .relative();
         let row = widgets::findable(row, "recent", recent.name.clone())
             .size_full()
@@ -108,9 +116,7 @@ impl StartWindow {
             .px(px(8.))
             .rounded(px(7.))
             .text_size(px(12.))
-            .when(is_on_stage && self.is_in_list(window), |row| {
-                row.bg(gpui::white().opacity(0.043))
-            })
+            .when(is_lit, |row| row.bg(theme::card()))
             .when(is_on_stage, |row| row.child(mark))
             .when(recent.missing, |row| row.text_color(color))
             .child(self.small_picture(recent))
@@ -135,7 +141,7 @@ impl StartWindow {
             )
             .when(!recent.missing, |row| {
                 row.cursor_pointer()
-                    .hover(|style| style.bg(gpui::white().opacity(0.043)))
+                    .hover(|style| style.bg(theme::card()))
                     .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                         this.stage = Some(chosen.clone());
                         this.give_keys(true, window, cx);

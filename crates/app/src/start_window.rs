@@ -25,6 +25,7 @@ pub use frame::BUTTONS;
 
 mod frame;
 mod new_project;
+mod online;
 mod picture;
 mod recents;
 #[cfg(feature = "capture")]
@@ -173,7 +174,7 @@ enum Step {
 pub struct StartWindow {
     profile: Option<Rc<Profile>>,
     groups: Vec<Group>,
-    refresh: Option<gpui::Task<()>>,
+    _refresh: Option<gpui::Task<()>>,
     data: StartData,
     project_open: bool,
     /// Has the keys while they are for a list and not for a field.
@@ -234,9 +235,7 @@ impl StartWindow {
             if !window.is_window_active() {
                 return;
             }
-            if matches!(this.page, Page::Join(_)) {
-                this.refresh_sessions(cx);
-            }
+            this.refresh_sessions(cx);
             crate::application::look_for_templates(cx);
         })
         .detach();
@@ -244,7 +243,7 @@ impl StartWindow {
         let mut this = Self {
             profile: None,
             groups: Vec::new(),
-            refresh: None,
+            _refresh: None,
             stage: data.first_from(0),
             data,
             project_open,
@@ -285,8 +284,30 @@ impl StartWindow {
         .detach();
     }
 
-    pub fn with_profile(mut self, profile: Rc<Profile>) -> Self {
+    /// Asks the servers of the profile now and then every ten seconds, while the window is
+    /// active.
+    pub fn with_profile(
+        mut self,
+        profile: Rc<Profile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         self.profile = Some(profile);
+        self.refresh_sessions(cx);
+        self._refresh = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let pause = cx.background_executor().timer(Duration::from_secs(10));
+                pause.await;
+                let refresh = this.update_in(cx, |this, window, cx| {
+                    if window.is_window_active() {
+                        this.refresh_sessions(cx);
+                    }
+                });
+                if refresh.is_err() {
+                    break;
+                }
+            }
+        }));
         self
     }
 
@@ -411,37 +432,17 @@ impl StartWindow {
     }
 
     fn show_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh = None;
         self.scroll = ScrollHandle::new();
         self.turn_to(Page::New, window, cx);
     }
 
     /// Asks for an invitation or a server link, and lists the sessions of the servers.
     pub fn show_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profile.is_some() {
-            self.refresh_sessions(cx);
-            self.refresh = Some(cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_secs(10))
-                        .await;
-                    if this
-                        .update_in(cx, |this, window, cx| {
-                            if window.is_window_active() {
-                                this.refresh_sessions(cx);
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            }));
-        }
         if matches!(self.page, Page::New) {
             self.scroll = ScrollHandle::new();
         }
         self.turn_to(Page::Join(Step::Link), window, cx);
+        self.refresh_sessions(cx);
     }
 
     fn turn_to(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -896,7 +897,9 @@ impl StartWindow {
             })
             .collect();
         for i in 0..self.groups.len() {
-            self.fetch(i, cx);
+            if self.asks(&self.groups[i].server) {
+                self.fetch(i, cx);
+            }
         }
         self.keep_session();
         cx.notify();
@@ -2341,7 +2344,7 @@ mod session_tests {
     use gpui::{ClipboardItem, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext};
     use std::time::Instant;
 
-    fn wait_for(
+    pub(super) fn wait_for(
         view: &Entity<StartWindow>,
         cx: &mut VisualTestContext,
         ready: impl Fn(&StartWindow) -> bool,
@@ -2415,7 +2418,7 @@ mod session_tests {
         std::fs::create_dir(rig.song()).unwrap();
         let data = store.start_data(None).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            StartWindow::new(data, false, window, cx).with_profile(rig.profile.clone())
+            StartWindow::new(data, false, window, cx).with_profile(rig.profile.clone(), window, cx)
         });
         let mut events = cx.events(&view);
         let tab = cx.debug_bounds("join-invite").unwrap().center();
@@ -2609,7 +2612,7 @@ mod session_tests {
     }
 
     #[gpui::test]
-    fn join_refreshes_every_ten_seconds_only_while_active(cx: &mut TestAppContext) {
+    fn the_servers_are_read_every_ten_seconds_only_while_active(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Sam");
         let (view, cx) = cx.add_window_view(|window, cx| {
             StartWindow::new(
@@ -2618,7 +2621,7 @@ mod session_tests {
                 window,
                 cx,
             )
-            .with_profile(rig.profile.clone())
+            .with_profile(rig.profile.clone(), window, cx)
         });
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -2643,6 +2646,6 @@ mod session_tests {
         let tab = cx.debug_bounds("new-project").unwrap().center();
         cx.simulate_click(tab, Default::default());
         rig.profile.set_server("third.test:443", "").unwrap();
-        assert_eq!(advance(cx, 10), 2);
+        assert_eq!(advance(cx, 10), 3);
     }
 }

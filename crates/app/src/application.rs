@@ -426,8 +426,9 @@ fn open_start(
         #[cfg(all(target_os = "linux", not(test)))]
         check_first_window(window, cx);
         macos::colour_title_bar(window, theme::bar());
-        let start =
-            cx.new(|cx| StartWindow::new(data, has_project, window, cx).with_profile(profile));
+        let start = cx.new(|cx| {
+            StartWindow::new(data, has_project, window, cx).with_profile(profile, window, cx)
+        });
         if to_join {
             start.update(cx, |start, cx| start.show_join(window, cx));
         }

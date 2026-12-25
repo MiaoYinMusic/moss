@@ -269,6 +269,7 @@ fn editor(bpm: f64) -> Editor {
 fn add_track(editor: &mut Editor, colour: usize, kind: TrackKind, regions: &[(f32, f32)]) {
     let track = editor.add_track(kind, "Track", None);
     let track = track.expect("sample track");
+    let file = FileHash([colour as u8; 32]);
     let colour = Some(theme::person(colour));
     (editor.set_track_colour(track, colour)).expect("sample colour");
     let ticks = |bars: f32| (f64::from(bars) * TICKS_PER_WHOLE as f64) as i64;
@@ -277,7 +278,7 @@ fn add_track(editor: &mut Editor, colour: usize, kind: TrackKind, regions: &[(f3
         if kind == SOUND {
             let samples = editor.project().bpm().samples_per_tick(SAMPLE_RATE);
             let sound = NewRecording {
-                file: FileHash([colour as u8; 32]),
+                file,
                 frames: (length as f64 * samples) as u64,
                 beat_zero: 0,
                 bpm: None,
@@ -305,12 +306,16 @@ fn add_track(editor: &mut Editor, colour: usize, kind: TrackKind, regions: &[(f3
 fn picture(project: &Project, people: &[&str]) -> Picture {
     let people = people.iter().map(|name| {
         let place = PEOPLE.iter().position(|it| it == name).unwrap_or_default();
-        online_person(&moss_sharing::Person {
+        let person = moss_sharing::Person {
             id: [place as u8; 16],
             name: (*name).into(),
             colour: theme::person(place),
             status: vec![],
-        })
+        };
+        PersonData {
+            online: *name == "Anna",
+            ..online_person(&person)
+        }
     });
     Picture {
         people: people.collect(),
