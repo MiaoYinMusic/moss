@@ -668,16 +668,7 @@ impl StartWindow {
             Page::New if self.is_in_list(window) => self.open_stage(cx),
             Page::New => self.create(cx),
             Page::Join(Step::Link) => self.follow_link(window, cx),
-            Page::Join(Step::Session(key)) => {
-                let key = key.clone();
-                let rejoins = self.local_copy(&key).is_some_and(|(_, left)| left);
-                if rejoins && !self.is_in_sight(&key) {
-                    // First one reads in its row what that does.
-                    self.scroll_to_chosen();
-                    return cx.notify();
-                }
-                self.open_session(&key, window, cx);
-            }
+            Page::Join(Step::Session(key)) => self.open_session(&key.clone(), window, cx),
             Page::Join(Step::Copy { invite, name, .. }) => {
                 let (invite, name) = (invite.to_string(), name.clone());
                 if let Some(name) = self.folder_name(&name, cx) {
@@ -1304,6 +1295,11 @@ impl StartWindow {
             secret: song.secret,
         };
         if let Some((path, left)) = self.local_copy(key) {
+            if left && !self.is_in_sight(key) {
+                // First one reads in its row what that does.
+                self.scroll_to_chosen();
+                return cx.notify();
+            }
             return cx.emit(StartEvent::OpenSession {
                 path: path.to_owned(),
                 invite,
