@@ -720,6 +720,7 @@ pub fn popup_list<T: PartialEq + 'static>(
     );
     let list = div()
         .id(SharedString::from(format!("{id}-choices")))
+        .debug_selector(|| format!("{id}-choices"))
         .occlude()
         .py_1()
         .w(width)

@@ -338,6 +338,7 @@ impl Timeline {
         let has_wide_lanes = room.width - headers >= px(NEW_TRACK_LEAST_WIDTH);
         div()
             .id("first-track")
+            .debug_selector(|| "first-track".into())
             .size_full()
             .overflow_y_scroll()
             .when(has_wide_lanes, |place| place.pl(headers))
