@@ -1401,6 +1401,53 @@ fn a_join_refuses_to_take_half_of_a_fade() {
     }
 }
 
+/// A recording cut in the middle of a long fade. The fade lies on one half and is heard
+/// in both, so the other half takes its part of it along.
+#[test]
+fn a_join_keeps_its_part_of_a_fade_on_the_other_half() {
+    for fades_in in [true, false] {
+        let mut rig = Rig::new("A");
+        let (track, first) = sing(&mut rig, 3);
+        let ids = rig.edit(|e| {
+            let faded = e.split_clips(&[first], if fades_in { 0 } else { BAR } + BAR / 2)?[0];
+            let faded = if fades_in { first } else { faded };
+            e.set_clip_gain(&[faded], -3.)?;
+            e.set_fade_length(&[faded], fades_in, 900.)?;
+            e.split_clips(&[faded], if fades_in { BEAT } else { 3 * BAR - BEAT })?;
+            Ok(in_order(e.project(), track))
+        });
+        let ids = ids.unwrap();
+        assert_eq!(ids.len(), 3);
+        let pair = if fades_in { &ids[1..] } else { &ids[..2] };
+        compare_join(&mut rig, pair);
+    }
+}
+
+/// The same cut from the other side: what stays would lose its part of the fade.
+#[test]
+fn a_join_cannot_take_a_fade_away_from_the_other_half() {
+    for fades_in in [true, false] {
+        let mut rig = Rig::new("A");
+        let (track, first) = sing(&mut rig, 3);
+        let ids = rig.edit(|e| {
+            let last = e.split_clips(&[first], if fades_in { 2 * BAR } else { BAR })?[0];
+            let faded = if fades_in { last } else { first };
+            e.set_fade_length(&[faded], fades_in, 900.)?;
+            e.split_clips(&[faded], if fades_in { 2 * BAR + BEAT } else { BAR - BEAT })?;
+            Ok(in_order(e.project(), track))
+        });
+        let ids = ids.unwrap();
+        assert_eq!(ids.len(), 3);
+        let pair = if fades_in { &ids[..2] } else { &ids[1..] };
+        let why = rig.join_regions(pair, None).unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            "Another region would sound different. Select it too, or move it away."
+        );
+        compare_join(&mut rig, &ids);
+    }
+}
+
 #[test]
 fn notes_and_recordings_do_not_join_in_one_step_if_a_file_is_needed() {
     let mut rig = Rig::new("A");
