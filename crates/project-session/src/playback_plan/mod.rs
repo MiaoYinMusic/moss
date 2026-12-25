@@ -828,7 +828,6 @@ impl Planned {
             prints.is_some_and(|prints| prints.have(clip.id))
         };
         let mut ends: Arc<[Ticks]> = Arc::from([]);
-        let mut takes = Vec::new();
         let performance = if is_live {
             let clips = project.clips_on(track).filter(|c| {
                 material.includes_clip(c.id) && !c.muted && !is_from_file(c) && !is_printed(c)
@@ -838,13 +837,6 @@ impl Planned {
             if project.has_midi_fx(track) {
                 ends = music.midi_ends(clips.iter().copied()).into();
             }
-            takes.extend(clips.iter().filter_map(|clip| {
-                Some(PlanTake {
-                    choice: clip.chosen?.choice,
-                    start: clip.start,
-                    end: clip.repeats_until,
-                })
-            }));
             music
         } else {
             Performance::default()
@@ -920,7 +912,7 @@ impl Planned {
         let in_files = project.first_segment(track);
         let in_files = in_files.iter().map(|slot| slot.id).collect();
         Self {
-            performance: takes.into(),
+            performance: choices_on(project, track),
             midi_fx: project
                 .midi_chain(track)
                 .map(|chain| Arc::new(chain.score(&performance, ends.iter().copied()))),
@@ -955,6 +947,19 @@ impl Planned {
         }
         self
     }
+}
+
+/// Also of a region that plays from a file. Its next take can play live.
+fn choices_on(project: &Project, track: TrackId) -> Arc<[PlanTake]> {
+    let clips = project.clips_on(track).filter(|clip| !clip.muted);
+    let choices = clips.filter_map(|clip| {
+        Some(PlanTake {
+            choice: clip.chosen?.choice,
+            start: clip.start,
+            end: clip.repeats_until,
+        })
+    });
+    choices.collect()
 }
 
 /// The clips that go through everything behind the instrument, and the others in the

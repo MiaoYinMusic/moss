@@ -242,6 +242,13 @@ fn choosing_a_take_changes_the_performance_but_moving_the_region_does_not() {
     let moved = choices(&editor)[0];
     assert_eq!(moved.choice, chosen.choice);
     assert_eq!((moved.start, moved.end), (4 * BAR, 6 * BAR));
+    // From a file, it is still the take that plays.
+    let source = editor.project().clip(clip.id).unwrap().clone();
+    publish(&mut editor, track, &source);
+    let version = editor.project().versions_of(source.source).next();
+    let version = version.unwrap().id;
+    editor.pin_version(clip.id, Some(version)).unwrap();
+    assert_eq!(choices(&editor)[0].choice, first);
     editor.mute_clips(&[clip.id], true).unwrap();
     assert!(choices(&editor).is_empty());
 }

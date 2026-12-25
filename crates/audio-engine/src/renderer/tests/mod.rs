@@ -730,10 +730,14 @@ fn a_take_that_is_gone_strikes_no_older_note_again() {
         plan(125., vec![track])
     };
     // The short note of the take has cut off the long one of another region.
-    let mut rig = fx_rig(song(&[take(1, T, BEAT)], &[(0, T, 60), (T, T, 60)]));
+    let notes = [(0, T, 60), (T, 2 * T, 60)];
+    let mut rig = fx_rig(song(&[take(1, T, BEAT)], &notes));
     rig.send(Message::Play);
     rig.run(480, 120);
-    rig.take_events();
+    assert_eq!(
+        rig.take_log(),
+        [(0, 60, ON), (24, 60, OFF), (24, 60, ON), (48, 60, OFF)]
+    );
     rig.set_plan(song(&[], &[(0, BEAT, 60)]));
     rig.run(480, 120);
     assert_eq!(rig.take_events(), []);
