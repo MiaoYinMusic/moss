@@ -7,12 +7,13 @@ use std::time::Duration;
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
     Automated, Bpm, Choice, ClipId, ClipTarget, Field, FileHash, FlexMode, FlexPoint, Loop,
-    NewMidiTake, NewNote, NewTake, NewTakes, PitchNote, Stroke, TICKS_PER_QUARTER as Q, TakeId,
-    Ticks, TrackId, TrackKind, UndoScope,
+    NewMidiTake, NewNote, NewTake, NewTakes, PitchNote, SlotId, Stroke, TICKS_PER_QUARTER as Q,
+    TakeId, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     Audition, AutomationMode, BounceRange, FileState, Format, InputMonitoring, LiveEvent,
-    ParameterEdit, Preferences, SAMPLE_RATE, Session, SharingStatus, SlotStatus,
+    ParameterEdit, Preferences, SAMPLE_RATE, Session, SharingStatus, SlotStatus, SystemPlugins,
+    Template,
 };
 use support::{Rig, TICK, peak, until};
 
@@ -22,6 +23,12 @@ const BAR: Ticks = 4 * Q;
 fn take(rig: &Rig, clip: ClipId, index: usize) -> TakeId {
     let project = rig.project();
     project.takes_of(project.clip(clip).unwrap()).unwrap().takes[index].id
+}
+
+fn slot_of(session: &Session, clip: ClipId) -> SlotId {
+    let project = session.project();
+    let track = project.clip(clip).unwrap().track;
+    project.instrument(track).unwrap().id
 }
 
 fn recording(rig: &Rig, name: &str, pair: [f32; 2]) -> FileHash {
@@ -136,7 +143,10 @@ fn note(start: Ticks, length: Ticks, key: u8) -> NewNote {
 }
 
 fn notes() -> (Rig, ClipId, TakeId) {
-    let mut rig = Rig::new("Local");
+    notes_in(Rig::new("Local"))
+}
+
+fn notes_in(mut rig: Rig) -> (Rig, ClipId, TakeId) {
     let (track, slot) = rig.add_instrument("Keys");
     let pass = |key| NewMidiTake {
         start: 0,
@@ -156,7 +166,11 @@ fn notes() -> (Rig, ClipId, TakeId) {
 }
 
 fn with_knob() -> (Rig, ClipId, TakeId) {
-    let (mut rig, clip, id) = notes();
+    knob_in(Rig::new("Local"))
+}
+
+fn knob_in(rig: Rig) -> (Rig, ClipId, TakeId) {
+    let (mut rig, clip, id) = notes_in(rig);
     let track = rig.project().clip(clip).unwrap().track;
     let slot = rig.project().instrument(track).unwrap().id;
     let knob = Automated::Parameter(slot, 7);
@@ -638,7 +652,7 @@ fn two_quick_auditions_restore_the_first_value_once_on_stop() {
 }
 
 #[test]
-fn the_next_take_is_not_heard_with_the_knob_of_the_one_before() {
+fn the_knob_returns_while_the_next_take_is_already_heard() {
     let (mut rig, clip, id) = with_knob();
     let other = take(&rig, clip, 1);
     let plugin = rig.plugin();
@@ -703,7 +717,134 @@ fn the_organ_keeps_a_hand_move_instead_of_returning_after_the_take() {
     rig.end_audition();
     rig.play_for(MOMENT);
     assert_eq!(plugin.knob(), 153);
-    assert!(plugin.sets.borrow().is_empty());
+}
+
+#[test]
+fn a_hand_move_is_kept_when_the_take_moves_the_knob_again_later() {
+    let (mut rig, clip, id) = with_knob();
+    let knob = Automated::Parameter(slot_of(&rig, clip), 7);
+    let other = take(&rig, clip, 1);
+    rig.edit(|e| {
+        e.choose_take(clip, Choice::Take(id))?;
+        e.add_points(knob, &[(Q / 4, 1.), (Q / 2, 0.2)])?;
+        e.choose_take(clip, Choice::Take(other))
+    })
+    .unwrap();
+    let plugin = rig.plugin();
+    // The second time, the organ still has to return from the first.
+    for _ in 0..2 {
+        rig.audition_take(clip, id, None, true).unwrap();
+        rig.play_for(MOMENT);
+        assert_eq!(plugin.knob(), 255);
+        let now = nanos(&rig);
+        plugin.gesture(now, ParameterEdit::Moved(7, 0.6));
+        plugin.gesture(now, ParameterEdit::Released(7));
+        rig.play_for(3 * MOMENT);
+        assert!(rig.auditioned_take().unwrap().is_playing);
+        assert_ne!(plugin.knob(), 153);
+    }
+    rig.end_audition();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 153);
+}
+
+#[test]
+fn a_finger_that_only_rests_on_the_knob_does_not_keep_the_value_of_the_take() {
+    let (mut rig, clip, id) = with_knob();
+    let plugin = rig.plugin();
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    plugin.gesture(nanos(&rig), ParameterEdit::Touched(7));
+    rig.play_for(TICK);
+    rig.end_audition();
+    rig.play_for(MOMENT);
+    plugin.gesture(nanos(&rig), ParameterEdit::Released(7));
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 51);
+}
+
+#[test]
+fn an_agent_and_a_new_build_wait_until_the_knob_is_back() {
+    let (mut rig, clip, id) = with_knob();
+    let slot = slot_of(&rig, clip);
+    let state = |rig: &Rig| rig.project().slot(slot).unwrap().state;
+    bounce(&mut rig, "first.wav");
+    let saved = state(&rig);
+    let device = rig.project().slot(slot).unwrap().device.clone();
+    let device = SystemPlugins::id(&device).unwrap();
+    let plugin = rig.plugin();
+    let requests = plugin.reads.get();
+
+    // Also while the organ still has to say where its knob is.
+    plugin.delay_read.set(true);
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.reads.get(), requests + 1);
+    assert!(!rig.auditioned_take().unwrap().is_playing);
+    for knob in [51, 255] {
+        assert_eq!(plugin.knob(), knob);
+        assert!(!rig.prepare_parameter_edit(slot).unwrap());
+        assert!(rig.prepare_plugin_build(&[device.clone()], false).is_err());
+        plugin.delay_read.set(false);
+        rig.play_for(MOMENT);
+    }
+    rig.end_audition();
+    assert!(!rig.prepare_parameter_edit(slot).unwrap());
+    until([&mut rig], "both may go on", |[r]| {
+        r.prepare_plugin_build(&[device.clone()], false) == Ok(1)
+            && r.prepare_parameter_edit(slot).unwrap()
+    });
+    assert_eq!(plugin.knob(), 51);
+    assert_eq!(state(&rig), saved);
+}
+
+#[test]
+fn a_template_during_an_audition_has_the_settings_without_the_take() {
+    let (mut rig, clip, id) = with_knob();
+    let slot = slot_of(&rig, clip);
+    let state = |rig: &Rig| rig.project().slot(slot).unwrap().state;
+    let plugin = rig.plugin();
+    plugin.turn_other(9);
+    bounce(&mut rig, "first.wav");
+    let saved = state(&rig);
+    plugin.turn_other(0);
+    bounce(&mut rig, "second.wav");
+    rig.audition_take(clip, id, None, false).unwrap();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 255);
+    plugin.turn_other(9);
+    let template = Template::named(rig.profile.folder(), "Rock").unwrap();
+    rig.copy_for(&template).unwrap();
+    assert!(rig.auditioned_take().is_none());
+    assert_eq!(plugin.knob(), 51);
+    assert_eq!(state(&rig), saved);
+}
+
+#[test]
+fn a_restart_for_another_routing_waits_for_the_knob_and_a_hand_move() {
+    let rig = Rig::new("Local");
+    let names = vec!["Main".into(), "Room".into()];
+    rig.plugins.outputs.replace(names);
+    let (mut rig, clip, id) = knob_in(rig);
+    let track = rig.project().clip(clip).unwrap().track;
+    bounce(&mut rig, "first.wav");
+    let plugin = rig.plugin();
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    plugin.turn_other(9);
+    rig.edit(|e| e.add_output_bus(track)).unwrap();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 255);
+    assert!(rig.auditioned_take().unwrap().is_playing);
+    rig.end_audition();
+    let loads = rig.plugins.clone();
+    rig.until("the organ has started again", |_| loads.loads.get() == 2);
+    rig.until("it has its settings", |s| {
+        s.slot_state(slot_of(s, clip)).status == SlotStatus::Ready
+    });
+    rig.play_for(MOMENT);
+    let plugin = rig.plugin();
+    assert_eq!((plugin.knob(), plugin.other()), (51, 9));
 }
 
 #[test]

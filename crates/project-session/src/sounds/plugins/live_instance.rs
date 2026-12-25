@@ -271,7 +271,7 @@ impl Live {
         if give_up && (hangs || failed) {
             return true;
         }
-        if running.parameters.is_setting() {
+        if running.parameters.is_setting() || running.parameters.hands.is_auditioned() {
             return false;
         }
         let Some(keeper) = running.keeper.as_mut().filter(|keeper| keeper.is_idle()) else {
@@ -407,6 +407,7 @@ impl Live {
         }
         if running.parameters.hands.is_auditioned() {
             // Wait until the take has given back what it moves.
+            keeper.look(&*running.plugin, now);
             return None;
         }
         if running.parameters.waiting_for_agent() && keeper.is_settled() {

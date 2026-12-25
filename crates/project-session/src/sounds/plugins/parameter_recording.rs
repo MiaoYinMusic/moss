@@ -178,14 +178,11 @@ impl PluginAutomation {
         !self.before_take.is_empty()
     }
 
-    pub fn moved(&mut self, id: u32) {
+    pub fn moved(&mut self, id: u32, value: f64) {
         self.before_take.remove(&id);
-        let pending = self
-            .reading
-            .as_ref()
-            .is_some_and(|(ids, _)| ids.contains(&id));
-        if pending || self.prepared.contains_key(&id) {
-            self.prepared.insert(id, None);
+        if self.in_take.contains(&id) {
+            // The take may still move it away from where the hand has left it.
+            self.prepared.insert(id, Some(value));
         }
     }
 
@@ -195,7 +192,7 @@ impl PluginAutomation {
             self.before_take.extend(before.remove_entry(&id));
         }
         for (id, value) in before {
-            if project.curve(Automated::Parameter(slot, id)).is_none() && !self.held(id) {
+            if project.curve(Automated::Parameter(slot, id)).is_none() {
                 self.returns.push((id, value));
             }
         }
@@ -203,7 +200,7 @@ impl PluginAutomation {
 
     /// The settings have something of a take that is only listened to.
     pub fn is_auditioned(&self) -> bool {
-        !self.prepared.is_empty() || !self.before_take.is_empty()
+        self.reading.is_some() || !self.prepared.is_empty() || !self.before_take.is_empty()
     }
 
     pub fn held(&self, id: u32) -> bool {

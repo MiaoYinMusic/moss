@@ -401,16 +401,7 @@ impl crate::Session {
     /// not be imported any more, nor be kept for the next time.
     pub(crate) fn close_sounds(&mut self) -> Vec<String> {
         self.sounds.bouncing.clear();
-        if let Some(end) = self.sounds.return_at {
-            while self.core.engine.host_time() < end {
-                let step = Duration::from_millis(1);
-                if self.core.is_offline {
-                    self.core.engine.advance(step);
-                } else {
-                    thread::sleep(step);
-                }
-            }
-        }
+        self.return_from_take();
         self.sounds.tick_parameters(&mut self.core, true);
         self.sounds.renders = Renders::default();
         self.sounds.files = Files::default();
@@ -420,9 +411,27 @@ impl crate::Session {
         std::mem::take(&mut self.sounds.imports).close(&self.core)
     }
 
+    /// Waits until no plug-in is moved by the take that was listened to.
+    fn return_from_take(&mut self) {
+        let end = self.sounds.return_at.unwrap_or_default();
+        while self.core.engine.host_time() < end {
+            let step = Duration::from_millis(1);
+            if self.core.is_offline {
+                self.core.engine.advance(step);
+            } else {
+                thread::sleep(step);
+            }
+        }
+    }
+
     /// Before a disconnect question, capture the same settings as Close.
     /// Leave imports and live gestures alone in case the user cancels.
     pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
+        if !closing {
+            self.end_audition();
+            self.return_from_take();
+            self.sounds.tick_parameters(&mut self.core, false);
+        }
         self.sounds.slots.hurry();
         let mut changed = false;
         let start = Instant::now();

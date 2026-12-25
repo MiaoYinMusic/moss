@@ -133,7 +133,9 @@ impl Slots {
                     Some(moss_project_model::PluginKey::Vst3(_))
                 ) && (connected != live.side_chain || outputs != live.outputs)
                     && !live.keeper().is_some_and(PluginStateSaver::is_unsaved)
-                    && !live.running().is_some_and(|r| r.parameters.is_setting());
+                    && !(live.running()).is_some_and(|r| {
+                        r.parameters.is_setting() || r.parameters.hands.is_auditioned()
+                    });
             if reroute {
                 if live.running().is_some_and(|r| r.plugin.is_editor_open()) {
                     self.to_open.insert(live.slot);

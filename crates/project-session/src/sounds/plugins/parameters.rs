@@ -323,9 +323,6 @@ impl Sounds {
         let restore = self
             .return_at
             .is_some_and(|end| core.engine.host_time() >= end);
-        if restore && core.audition.is_none() {
-            self.return_at = None;
-        }
         let playing = &self.slots.playing;
         for live in &mut self.slots.live {
             if live.device.plugin().is_none() || live.keeper().is_none() {
@@ -373,7 +370,7 @@ impl Sounds {
                     p.hands.edit(core, slot, time, event.edit, fixed);
                 }
                 if let ParameterEdit::Moved(id, value) = event.edit {
-                    p.hands.moved(id);
+                    p.hands.moved(id, value);
                     p.values.insert(id, value);
                 }
                 core.changed.parameters.insert(slot);
@@ -551,6 +548,7 @@ impl Session {
             .ok_or_else(|| SessionError::say("Wait for the plug-in to start."))?;
         if running.settings != state
             || running.parameters.is_setting()
+            || running.parameters.hands.is_auditioned()
             || running.parameters.hands.ids().next().is_some()
         {
             return Ok(false);
@@ -658,7 +656,7 @@ impl Session {
         let plugin = &*running.plugin;
         let revision = plugin.changes().wrapping_add(1);
         let accepted = p.send(plugin, id, value, gesture)?;
-        p.hands.moved(id);
+        p.hands.moved(id, value);
         if let Some(by) = by {
             // Queue the save before returning to the caller. In particular
             // another turn before the next tick must not enter this snapshot.
