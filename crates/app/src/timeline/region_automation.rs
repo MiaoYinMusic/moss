@@ -100,7 +100,7 @@ impl Timeline {
 
     pub fn place_with(
         &mut self,
-        placement: Placement,
+        mut placement: Placement,
         choice: MoveAutomation,
         cx: &mut Context<Self>,
     ) -> Option<()> {
@@ -112,11 +112,14 @@ impl Timeline {
             self.complain(error, cx);
             return None;
         }
-        if let Placement::Paste { track, at, .. } = placement
-            && self.paste_start(w.project(), track, at) != at
-        {
-            self.paste_regions(track, at, cx);
-            return None;
+        if let Placement::Paste { track, at, targets } = &mut placement {
+            let by = self.paste_start(w.project(), *track, *at) - *at;
+            if by != 0 {
+                *at += by;
+                targets.iter_mut().for_each(|t| t.start += by);
+                self.place(placement, cx);
+                return None;
+            }
         }
         let automation = match choice {
             MoveAutomation::Never => None,

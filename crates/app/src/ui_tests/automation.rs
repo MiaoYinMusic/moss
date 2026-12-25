@@ -332,6 +332,46 @@ fn paste_asks_again_if_the_original_moves_into_its_place(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_waiting_paste_keeps_its_tracks_if_another_one_comes_between(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let add_track = |r: &mut Rig| {
+        r.document.update(r.cx, |w, cx| {
+            w.edit(cx, |e| e.add_track(TrackKind::Instrument, "", Some(FIRST)))
+                .unwrap()
+        })
+    };
+    let below = add_track(&mut r);
+    let second = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_midi_clip(below, 0, BAR, "Low"))
+            .unwrap()
+    });
+    r.ride();
+    r.document
+        .update(r.cx, |w, cx| w.select(Some(FIRST), vec![MIDI, second], cx));
+    let at = r.project(|p| p.clip(MIDI).unwrap().length) + BAR;
+    r.press("cmd-c", false);
+    r.timeline.update(r.cx, |t, cx| t.go_to(at, cx));
+    r.press("cmd-v", false);
+    assert!(r.asks());
+
+    let between = add_track(&mut r);
+    r.document.update(r.cx, |w, cx| {
+        let targets = [(MIDI, FIRST), (second, below)].map(|(clip, track)| ClipTarget {
+            clip,
+            track,
+            start: at,
+        });
+        w.edit(cx, |e| e.move_clips(&targets)).unwrap();
+    });
+    r.click_widget("automation-yes");
+    assert!(r.asks());
+    r.click_widget("automation-yes");
+    let tracks: Vec<_> = r.selected().into_iter().map(|id| r.clip(id).0).collect();
+    assert_eq!(tracks, [FIRST, below]);
+    r.project(|p| assert_eq!(p.clips_on(between).count(), 0));
+}
+
+#[gpui::test]
 fn a_failed_paste_does_not_remember_the_answer(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.ride();
