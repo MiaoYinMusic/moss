@@ -51,6 +51,9 @@ pub(super) struct Capture {
     /// Jumps made by the room instead of by the cycle.
     extra: u32,
     last_jump: u64,
+    /// Only a new start goes on after Stop. Until then, a take can be heard from rest, also
+    /// while the transport waits for the room to start.
+    is_over: bool,
     is_cut: bool,
     /// Whether a recording has begun this playback, so that it can still count in.
     pub(super) after_count_in: bool,
@@ -72,6 +75,7 @@ impl Capture {
         self.cycle = self.first_cycle;
         self.extra = 0;
         self.last_jump = 0;
+        self.is_over = false;
         self.is_cut = false;
     }
 
@@ -114,7 +118,8 @@ impl Capture {
                 }
             }
         }
-        if !core.transport.playing {
+        self.is_over |= !core.transport.playing;
+        if self.is_over {
             return;
         }
         let Some(heard) = core.engine.heard_at(core.engine.host_time()) else {
@@ -169,6 +174,9 @@ impl Capture {
 
     /// A release has no destination of its own.
     pub(super) fn play(&mut self, core: &Core, played: &Played, tracks: Option<&[TrackId]>) {
+        if self.is_over {
+            return;
+        }
         if let NoteKind::Control { controller, .. } = played.kind
             && controller >= 120
         {
