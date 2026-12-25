@@ -842,7 +842,8 @@ fn a_moved_region_stays_with_its_edited_ride_but_the_other_track_goes_back() {
     let original = e.project().points(Automated::Pan(b));
     let targets = [to(first, a, 30), to(second, b, 30)];
     let (ids, _) = as_agent(&mut e, |e| {
-        e.drag_regions_with_automation(&targets, false, false, crate::DragMode::Overlap, &|_| None)
+        let mode = crate::DragMode::Overlap;
+        e.drag_regions_with_automation(&targets, false, false, mode, &|_, _| None)
             .unwrap()
     });
     let pan = Automated::Pan(a);

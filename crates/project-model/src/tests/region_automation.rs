@@ -85,7 +85,7 @@ fn ride(e: &mut Editor, track: TrackId) -> ClipId {
 
 fn move_with(e: &mut Editor, targets: &[ClipTarget]) {
     let (_, skipped) = e
-        .drag_regions_with_automation(targets, false, false, DragMode::Overlap, &|_| None)
+        .drag_regions_with_automation(targets, false, false, DragMode::Overlap, &|_, _| None)
         .unwrap();
     assert!(skipped.is_empty());
     check(e);
@@ -209,8 +209,8 @@ fn what_goes_along() {
     let old = e.project().clone();
     let targets = [to(a, track, 8 * BAR), to(b, track, 11 * BAR)];
     let saved = old.region_automation(&[a, b]);
-    assert!(saved.goes_along(&e, &targets, true, &|_| None));
-    assert!(!saved.goes_along(&e, &[to(a, track, BAR), targets[1]], true, &|_| None));
+    assert!(saved.goes_along(&e, &targets, true, &|_, _| None));
+    assert!(!saved.goes_along(&e, &[to(a, track, BAR), targets[1]], true, &|_, _| None));
     move_with(&mut e, &targets);
     for lane in lanes {
         course(
@@ -249,8 +249,8 @@ fn the_old_place_joins_its_two_sides() {
         }
         let before = e.project().clone();
         let saved = before.region_automation(&[a]);
-        assert!(saved.goes_along(&e, &[], true, &|_| None));
-        e.carry_automation(&saved, &[], true, &|_| None).unwrap();
+        assert!(saved.goes_along(&e, &[], true, &|_, _| None));
+        e.carry_automation(&saved, &[], true, &|_, _| None).unwrap();
         for lane in lanes {
             course(
                 before.curve(lane).unwrap(),
@@ -267,7 +267,7 @@ fn the_old_place_joins_its_two_sides() {
     let lane = Automated::Pan(track);
     e.add_points(lane, &[(100, 0.), (800, 0.75)]).unwrap();
     let saved = e.project().region_automation(&[a]);
-    e.carry_automation(&saved, &[], true, &|_| None).unwrap();
+    e.carry_automation(&saved, &[], true, &|_, _| None).unwrap();
     assert_eq!(e.project().points(lane).len(), 1);
     assert_eq!(e.project().curve(lane).unwrap().at(0.), 0.75);
 }
@@ -291,7 +291,7 @@ fn loops_end_where_the_region_ends() {
                 true,
                 true,
                 DragMode::NoOverlap,
-                &|_| None,
+                &|_, _| None,
             )
             .unwrap();
         assert_eq!(e.project().clip(ids[0]).unwrap().repeats_until, stop);
@@ -340,7 +340,7 @@ fn another_track() {
     let old = e.project().clone();
     let target = to(clip, b, 4 * BAR);
     let (_, skipped) = e
-        .drag_regions_with_automation(&[target], false, false, DragMode::Overlap, &|lane| {
+        .drag_regions_with_automation(&[target], false, false, DragMode::Overlap, &|_, lane| {
             (lane == Automated::Knob(two, 3)).then_some(0.25)
         })
         .unwrap();
@@ -402,7 +402,7 @@ fn paste_keeps_the_send_if_it_still_goes_to_the_same_bus() {
         let new = Automated::Level(e.add_send(track, room).unwrap());
         let copy = e.copy_clips(&[to(clip, track, 30)], false).unwrap()[0];
         let skipped = e
-            .carry_automation(&saved, &[(clip, copy)], false, &|_| None)
+            .carry_automation(&saved, &[(clip, copy)], false, &|_, _| None)
             .unwrap();
         assert!(skipped.is_empty());
         let (receives, stays) = if retarget { (new, lane) } else { (lane, new) };
@@ -424,7 +424,7 @@ fn rounds_cover_each_other() {
             rounds.push(e.copy_clips(&[to(a, track, start)], false)?);
         }
         let placed = rounds.iter().map(|ids| (a, ids[0])).collect::<Vec<_>>();
-        e.carry_automation(&saved, &placed, false, &|_| None)?;
+        e.carry_automation(&saved, &placed, false, &|_, _| None)?;
         e.drop_rounds(&rounds, DragMode::NoOverlap)
     })
     .unwrap();
@@ -474,7 +474,7 @@ fn cut_and_paste_twice() {
     let saved = old.region_automation(&[a]);
     let volume = Automated::Volume(track);
     e.group("Cut", |e| {
-        e.carry_automation(&saved, &[], true, &|_| None)?;
+        e.carry_automation(&saved, &[], true, &|_, _| None)?;
         e.delete_clips(&[a])
     })
     .unwrap();
@@ -493,7 +493,7 @@ fn cut_and_paste_twice() {
         let before = e.project().clone();
         e.group("Paste", |e| {
             let id = e.add_midi_clip(dest, start, 1000, "")?;
-            let skipped = e.carry_automation(&saved, &[(a, id)], false, &|_| Some(0.))?;
+            let skipped = e.carry_automation(&saved, &[(a, id)], false, &|_, _| Some(0.))?;
             assert!(skipped.is_empty());
             Ok(())
         })
@@ -535,9 +535,9 @@ fn a_lane_with_one_value() {
     let saved = e.project().region_automation(&[a]);
     let here = to(a, track, 3000);
     let there = to(a, other, 3000);
-    assert!(!saved.goes_along(&e, &[here], true, &|_| None));
-    assert!(!saved.goes_along(&e, &[], true, &|_| None));
-    assert!(saved.goes_along(&e, &[there], false, &|_| None));
+    assert!(!saved.goes_along(&e, &[here], true, &|_, _| None));
+    assert!(!saved.goes_along(&e, &[], true, &|_, _| None));
+    assert!(saved.goes_along(&e, &[there], false, &|_, _| None));
     move_with(&mut e, &[there]);
     let change = e.take_outgoing().pop().unwrap();
     assert!(change.mix_edits().any(|edit| {
@@ -550,16 +550,16 @@ fn a_lane_with_one_value() {
     assert_eq!(old, e.project().points(lane));
     assert!(e.take_outgoing()[0].mix_edits().next().is_none());
     let id = e.copy_clips(&[there], false).unwrap()[0];
-    e.carry_automation(&saved, &[(a, id)], false, &|_| None)
+    e.carry_automation(&saved, &[(a, id)], false, &|_, _| None)
         .unwrap();
     let now = e.project().curve(Automated::Pan(other)).unwrap();
     assert_eq!(now.at(2999.5), 0.);
     assert_eq!(now.at(3000.), 0.25);
     assert_eq!(now.at(3999.5), 0.25);
     assert_eq!(now.at(4000.), 0.);
-    assert!(!saved.goes_along(&e, &[there], false, &|_| None));
+    assert!(!saved.goes_along(&e, &[there], false, &|_, _| None));
     let before = e.project().clone();
-    e.carry_automation(&saved, &[(a, id)], false, &|_| None)
+    e.carry_automation(&saved, &[(a, id)], false, &|_, _| None)
         .unwrap();
     assert_eq!(e.project(), &before);
 }
@@ -683,7 +683,7 @@ fn a_loop_takes_only_what_it_still_plays() {
         .unwrap();
     let target = to(a, track, 3000);
     let old = e.project().points(lane);
-    e.drag_regions_with_automation(&[target], true, false, DragMode::Overlap, &|_| None)
+    e.drag_regions_with_automation(&[target], true, false, DragMode::Overlap, &|_, _| None)
         .unwrap();
     assert_eq!(old, e.project().points(lane));
 }
@@ -698,8 +698,8 @@ fn a_flat_copy_does_not_make_a_lane_at_the_standing_value() {
     e.add_points(lane, &[(500, 0.)]).unwrap();
     let saved = e.project().region_automation(&[a]);
     let target = to(a, other, 3000);
-    assert!(!saved.goes_along(&e, &[target], false, &|_| None));
-    e.drag_regions_with_automation(&[target], true, false, DragMode::Overlap, &|_| None)
+    assert!(!saved.goes_along(&e, &[target], false, &|_, _| None));
+    e.drag_regions_with_automation(&[target], true, false, DragMode::Overlap, &|_, _| None)
         .unwrap();
     assert!(e.project().curve(Automated::Pan(other)).is_none());
 }
@@ -718,7 +718,7 @@ fn a_recording_on_the_clipboard_can_play_for_fewer_beats() {
     let copy = e.add_recording(track, two_bars(1), 4 * BAR, 0, "").unwrap();
     assert_eq!(e.span(copy), (4 * BAR, 5 * BAR));
     let old = e.project().points(lane);
-    e.carry_automation(&saved, &[(clip, copy)], false, &|_| None)
+    e.carry_automation(&saved, &[(clip, copy)], false, &|_, _| None)
         .unwrap();
     assert_eq!(e.project().points(lane), old);
 }
@@ -733,7 +733,7 @@ fn a_copy_comes_back_to_where_its_region_was() {
     let saved = old.region_automation(&[clip]);
     move_with(&mut e, &[to(clip, track, 5000)]);
     let id = e.add_midi_clip(track, 1000, 1000, "").unwrap();
-    e.carry_automation(&saved, &[(clip, id)], false, &|_| None)
+    e.carry_automation(&saved, &[(clip, id)], false, &|_, _| None)
         .unwrap();
     course(
         old.curve(lane).unwrap(),
@@ -757,6 +757,31 @@ fn regions_of_two_tracks_meet_on_one() {
         close(now.at(tick), old.at(from), tick);
     }
     assert_eq!([now.at(3999.5), now.at(5500.)], [0., 0.]);
+}
+
+#[test]
+fn copies_too_large_to_redo_leave_the_song_unchanged() {
+    // Full-size session and time so seven copies exceed 4 MiB on redo.
+    let mut e = Editor::with_session(person(0), 1 << 63, Clock::fixed(1 << 40));
+    let track = e.synth_track("Keys");
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let points: Vec<_> = (0..10_000).map(|i| (i, (i % 2) as f64)).collect();
+    e.add_points(Automated::Pan(track), &points).unwrap();
+    let targets: Vec<_> = (100..107).map(|i| to(clip, track, i * BAR)).collect();
+    let before = e.project().clone();
+    e.take_outgoing();
+    let mode = DragMode::Overlap;
+    let result = e.drag_regions_with_automation(&targets, true, false, mode, &|_, _| None);
+    assert!(matches!(
+        result,
+        Err(crate::EditError::Impossible(
+            "This is too much automation to move at once. Choose fewer regions."
+        ))
+    ));
+    assert_eq!(e.project(), &before);
+    assert!(e.take_outgoing().is_empty());
+    let copies = e.drag_regions(&targets, true, false, mode).unwrap();
+    assert_eq!(copies.len(), targets.len());
 }
 
 /// What one can have after an evening with a controller. Nothing of this is
@@ -790,12 +815,16 @@ fn ten_thousand_points_go_along_in_one_small_step() {
             .map(|&(clip, start)| to(clip, track, start + 100 * BAR))
             .collect();
         let start = std::time::Instant::now();
-        move_with(&mut e, &targets);
+        let (_, skipped) = e
+            .drag_regions_with_automation(&targets, false, false, DragMode::Overlap, &|_, _| None)
+            .unwrap();
         let time = start.elapsed();
+        assert!(skipped.is_empty());
+        check(&e);
         let changes = e.take_outgoing();
         assert_eq!(changes.len(), 1);
         let size = changes[0].to_bytes().len();
-        println!("{regions} regions: {time:?}, {size} bytes");
+        println!("{regions} regions: drop time {time:?}, {size} bytes");
         assert!(size < 1 << 20, "{size} bytes of the 4 MiB for one step");
         let points = e.project().points(lane);
         let moved = points.iter().find(|p| p.id == point.id).unwrap();

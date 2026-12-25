@@ -31,8 +31,13 @@ key cmd-z
 wait-state "61440 −0.4 dB, 92160 −19.7 dB, 122880 +6.0 dB, 153600 −36.6 dB, 184320 −0.4 dB"
 wait-state "start 61440 length 61440"
 
-# Onto a track without a curve. It has its old value again behind the copy.
 click 650,141
+key cmd-x
+wait-for #automation-no "Leave Automation"
+key escape
+wait-gone #automation-no
+
+# Onto a track without a curve. It has its old value again behind the copy.
 key cmd-c
 click 303,228
 key cmd-v
@@ -71,7 +76,7 @@ double 595,163
 double 655,190
 wait-idle
 drag 650,141 650,225
-wait-for "Send to Bus 1 did not go along. Inst 1 has nothing to put this automation on."
+wait-for "Send to Bus 1 did not go along. Inst 1 has no matching control that can take it."
 shot left-behind.png
 key cmd-,
 wait-idle

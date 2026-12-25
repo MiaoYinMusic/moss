@@ -538,10 +538,10 @@ impl Session {
         leaves: bool,
     ) -> (bool, BTreeMap<Automated, f64>) {
         let values = RefCell::new(BTreeMap::new());
-        let changes = saved.goes_along(self.editor(), targets, leaves, &|of| {
+        let changes = saved.goes_along(self.editor(), targets, leaves, &|project, of| {
             let value = match of {
                 Automated::Parameter(slot, id) => self.cached_parameter(slot, id),
-                _ => standing_at(self.project(), of),
+                _ => standing_at(project, of),
             }?;
             values.borrow_mut().insert(of, value);
             Some(value)

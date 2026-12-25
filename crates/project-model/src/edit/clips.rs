@@ -9,8 +9,8 @@ use crate::project::value::{Birth, RecordingBirth};
 use crate::{
     Automated, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, Field, FileHash, Loop,
     MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId, Placement,
-    SourceId, SourceKind, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind,
-    Value, VersionId,
+    SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId,
+    TrackKind, Value, VersionId,
 };
 
 /// Where a clip should go.
@@ -481,7 +481,7 @@ impl Editor {
         copy: bool,
         alias: bool,
         mode: crate::DragMode,
-        standing: &dyn Fn(Automated) -> Option<f64>,
+        standing: &Standing,
     ) -> Result<(Vec<ClipId>, Vec<Automated>), EditError> {
         self.drop_at(targets, copy, alias, mode, Some(standing))
     }
@@ -492,9 +492,10 @@ impl Editor {
         copy: bool,
         alias: bool,
         mode: crate::DragMode,
-        standing: Option<&dyn Fn(Automated) -> Option<f64>>,
+        standing: Option<&Standing>,
     ) -> Result<(Vec<ClipId>, Vec<Automated>), EditError> {
-        self.group(if copy { "Copy Regions" } else { "Move Regions" }, |e| {
+        let verb = if copy { "Copy" } else { "Move" };
+        self.group(&title(verb, targets.len(), "Region"), |e| {
             e.settle();
             let saved = standing.map(|standing| {
                 let clips = targets.iter().map(|t| t.clip).collect::<Vec<_>>();
@@ -1519,7 +1520,9 @@ impl Editor {
         // The other takes stay in step with the one that is heard.
         let c = &self.find_clip(c.id)?;
         if let Some(chosen) = c.chosen {
-            self.stretching_takes();
+            self.require_one_change(
+                "These takes are too large to stretch together. Flatten the take folder first.",
+            );
             let takes = self.project.takes_of_notes(chosen.folder, &self.document);
             let ranges = takes.filter_map(|(id, source)| {
                 let notes = self.project.notes(source);

@@ -545,6 +545,41 @@ fn moving_with_automation() {
 }
 
 #[test]
+fn copy_regions_leaves_a_matching_curve_alone_by_default() {
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"add_track","kind":"instrument","name":"Pad"},
+            {"do":"write_automation","target":{"track":"Keys","control":"volume"},
+                "from":"1","to":"2","points":[["1",-6],["1.3",-24]]},
+            {"do":"write_automation","target":{"track":"Pad","control":"volume"},
+                "from":"3","to":"4","points":[["3",-9],["3.3",-12]]}
+        ]),
+    )
+    .unwrap();
+    let tracks = r.project().tracks_in_order();
+    let keys = Automated::Volume(tracks[0].id);
+    let pad = Automated::Volume(tracks[1].id);
+    let source = r.project().points(keys);
+    let destination = r.project().points(pad);
+    let level = |r: &Rig| r.project().curve(pad).unwrap().at((10 * BEAT) as f64);
+    let mut copy = json!({"do":"copy_regions","regions":"r1","track":"Pad","to":"3"});
+    perform(&mut d, &mut r, json!([copy])).unwrap();
+    assert_eq!(r.project().clips().len(), 2);
+    assert_eq!(r.project().points(keys), source);
+    assert_eq!(r.project().points(pad), destination);
+    assert!((level(&r) + 12.).abs() < 1e-8);
+
+    copy["automation"] = json!(true);
+    perform(&mut d, &mut r, json!([copy])).unwrap();
+    assert_eq!(r.project().points(keys), source);
+    assert_ne!(r.project().points(pad), destination);
+    assert!((level(&r) + 24.).abs() < 1e-8);
+}
+
+#[test]
 fn copies_take_the_automation_along() {
     let (mut d, mut r) = keys();
     let source = r.project().clips().next().unwrap().source;

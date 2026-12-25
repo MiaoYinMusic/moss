@@ -3567,7 +3567,7 @@ fn region_with_a_ride(e: &mut Editor) -> (ClipTarget, Automated) {
 
 fn move_with_automation(e: &mut Editor, target: ClipTarget) {
     let mode = crate::DragMode::Overlap;
-    e.drag_regions_with_automation(&[target], false, false, mode, &|_| None)
+    e.drag_regions_with_automation(&[target], false, false, mode, &|_, _| None)
         .unwrap();
 }
 

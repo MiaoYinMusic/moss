@@ -11,7 +11,7 @@ use crate::{
 };
 use moss_project_model::{
     Automated, Choice, Clip, ClipId, ClipTarget, DragMode, EditError, Editor, Loop,
-    MAX_CLIP_GAIN_DB, MAX_FADE_MS, Stroke, Ticks, TrackKind,
+    MAX_CLIP_GAIN_DB, MAX_FADE_MS, Project, Standing, Stroke, Ticks, TrackKind,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -208,7 +208,7 @@ impl Act for Move {
         let mode = self.overlap.mode();
         let automation = self.automation;
         let (_, targets) = self.targets(s, false)?;
-        drop_regions(s, &targets, mode, automation, |e, standing| {
+        drop_regions(s, &targets, mode, |e, standing| {
             if targets.is_empty() {
                 return Ok(Vec::new());
             }
@@ -284,7 +284,6 @@ impl Act for Copy {
             let ids: Vec<_> = originals.iter().map(|t| t.clip).collect();
             s.project().region_automation(&ids)
         });
-        let mut placed = Vec::new();
         let mut copies = Vec::new();
         let mut rounds = Vec::new();
         let mut multiple = 0;
@@ -322,7 +321,6 @@ impl Act for Copy {
                 ))
             })?;
             for (target, &clip) in targets.iter_mut().zip(&ids) {
-                placed.push((target.clip, clip));
                 target.clip = clip;
             }
             copies.extend(targets);
@@ -336,10 +334,17 @@ impl Act for Copy {
         // Make all repeats before cutting anything. A copy can cover its own
         // original, and later repeats still need the whole performance.
         let mode = self.overlap.mode();
-        drop_regions(s, &copies, mode, self.automation, |e, standing| {
-            let skipped = match saved {
-                Some(saved) => e.carry_automation(&saved, &placed, false, standing)?,
-                None => Vec::new(),
+        drop_regions(s, &copies, mode, |e, standing| {
+            let skipped = if let Some(saved) = saved {
+                let pairs: Vec<_> = originals
+                    .iter()
+                    .cycle()
+                    .zip(&copies)
+                    .map(|(from, to)| (from.clip, to.clip))
+                    .collect();
+                e.carry_automation(&saved, &pairs, false, standing)?
+            } else {
+                Vec::new()
             };
             e.drop_rounds(&rounds, mode)?;
             Ok(skipped)
@@ -353,31 +358,25 @@ fn drop_regions(
     s: &mut ActionContext,
     targets: &[ClipTarget],
     mode: DragMode,
-    automation: bool,
-    put: impl FnOnce(
-        &mut Editor,
-        &dyn Fn(Automated) -> Option<f64>,
-    ) -> Result<Vec<Automated>, EditError>,
+    put: impl FnOnce(&mut Editor, &Standing) -> Result<Vec<Automated>, EditError>,
 ) -> Result<Value, Problem> {
     let mut result = json!({});
-    // A first curve needs the settings as earlier actions in this request left them.
-    let old = (mode != DragMode::Overlap || automation).then(|| s.project().clone());
-    let before_cut = old.as_ref().filter(|_| mode != DragMode::Overlap);
+    let old = (mode != DragMode::Overlap).then(|| s.project().clone());
     let ids: Vec<_> = targets.iter().map(|t| t.clip).collect();
     let dropped: BTreeSet<_> = ids.iter().collect();
     let tracks: BTreeSet<_> = targets.iter().map(|t| t.track).collect();
     let is_under = |c: &Clip| tracks.contains(&c.track) && !dropped.contains(&c.id);
     // Asked before the cut, because who owns a deleted region is not known.
-    let locked: BTreeMap<_, _> = before_cut
-        .into_iter()
+    let locked: BTreeMap<_, _> = old
+        .iter()
         .flat_map(|old| old.clips())
         .filter(|c| c.kind == TrackKind::Instrument && is_under(c))
         .filter_map(|c| Some((c.id, s.editor.notes_locked_by(c.source)?)))
         .collect();
     let values = &s.catalog.values;
-    let standing = |of| match of {
+    let standing = |project: &Project, of| match of {
         Automated::Parameter(slot, id) => values.get(&(slot, id)).copied(),
-        _ => moss_project_session::standing_at(old.as_ref()?, of),
+        _ => moss_project_session::standing_at(project, of),
     };
     let skipped = put(s.editor, &standing).map_err(|e| {
         Problem::new(format!(
@@ -388,7 +387,7 @@ fn drop_regions(
     for of in skipped {
         leave_out_automation(s, of);
     }
-    if let Some(old) = before_cut {
+    if let Some(old) = old {
         let mut trimmed = vec![];
         let mut deleted = vec![];
         for c in old
@@ -533,10 +532,7 @@ fn first_multiple(minimum: Ticks, distance: impl Fn(i64) -> Ticks) -> i64 {
 }
 
 /// How far the whole group has to move to clear the current overlaps.
-fn occupied(
-    project: &moss_project_model::Project,
-    targets: &[ClipTarget],
-) -> Result<Ticks, Problem> {
+fn occupied(project: &Project, targets: &[ClipTarget]) -> Result<Ticks, Problem> {
     let mut skip = 0;
     for t in targets {
         let c = project.clip(t.clip).ok_or(EditError::NoSuchClip(t.clip))?;

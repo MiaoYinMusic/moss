@@ -14,7 +14,7 @@ use crate::{
     Automated, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, PersonId, Point,
     PointId, Ticks, TrackId,
 };
-pub use follow::RegionAutomation;
+pub use follow::{RegionAutomation, Standing};
 use regions::RegionLane;
 pub(super) use stretches::Stretch;
 

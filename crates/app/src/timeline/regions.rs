@@ -458,7 +458,7 @@ impl Timeline {
         selection: Selection,
         cx: &mut Context<Self>,
     ) {
-        self.clipboard = clipboard.into();
+        self.clipboard = clipboard;
         // Also after a cut, for when it is undone.
         let copied = selection.track.map(|track| Pasted {
             ids: selection.regions,
@@ -508,20 +508,14 @@ impl Timeline {
         }
         let targets = match self.clipboard.targets(project, track, at) {
             Ok(targets) => targets,
-            Err(error) => {
-                let message = moss_project_session::SessionError::from(error).to_string();
-                return self.document.update(cx, |w, cx| w.complain(message, cx));
-            }
+            Err(error) => return self.complain(error, cx),
         };
-        self.place(
-            Placement::Paste {
-                clipboard: self.clipboard.clone(),
-                targets,
-                track,
-                at,
-            },
-            cx,
-        );
+        self.place(Placement::Paste { targets, track, at }, cx);
+    }
+
+    pub(super) fn complain(&self, error: EditError, cx: &mut Context<Self>) {
+        let message = moss_project_session::SessionError::from(error).to_string();
+        self.document.update(cx, |w, cx| w.complain(message, cx));
     }
 
     pub(super) fn pasted(

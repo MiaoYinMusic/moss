@@ -249,8 +249,8 @@ impl ProjectWindow {
                 || !t.globals.copied.is_empty()
                 || !(t.clipboard.is_empty() && t.automation.copied.is_empty())
                     && w.selection().track.is_some());
-        let can_copy = t.automation.has_selection() || t.globals.can_copy();
-        let can_delete = !ids.is_empty() || can_copy || t.globals.has_selection();
+        let can_copy = !ids.is_empty() || t.automation.has_selection() || t.globals.can_copy();
+        let can_delete = can_copy || t.globals.has_selection();
         let root = root
             .when(can_paste, |root| {
                 root.on_action(in_timeline::<Paste>(cx, |t, cx| t.paste(cx)))
@@ -329,12 +329,10 @@ impl ProjectWindow {
                 t.unpack_takes(true, cx);
             }))
         };
-        root.on_action(in_timeline::<Cut>(cx, |t, cx| t.copy(true, cx)))
-            .on_action(in_timeline::<Copy>(cx, |t, cx| t.copy(false, cx)))
-            .when(can_join, |root| {
-                root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
-            })
-            .on_action(in_timeline::<Repeat>(cx, |t, cx| t.repeat(cx)))
+        let root = root.when(can_join, |root| {
+            root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
+        });
+        root.on_action(in_timeline::<Repeat>(cx, |t, cx| t.repeat(cx)))
             .on_action(in_timeline::<MuteRegions>(cx, |t, cx| t.mute_regions(cx)))
             .on_action(in_timeline::<LoopRegions>(cx, |t, cx| t.loop_regions(cx)))
             .when(ids.iter().any(|id| w.is_alias(*id)), |root| {

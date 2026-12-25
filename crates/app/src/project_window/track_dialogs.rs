@@ -39,16 +39,10 @@ fn center() -> Div {
 }
 
 impl Timeline {
-    pub fn answer_automation(
-        &mut self,
-        choice: MoveAutomation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn answer_automation(&mut self, choice: MoveAutomation, cx: &mut Context<Self>) {
         let Some(Dialog::Automation(placement, remember)) = self.dialog.take() else {
             return;
         };
-        self.focus.focus(window, cx);
         if self.place_with(placement, choice, cx).is_some() && remember {
             self.set_move_automation(choice, cx);
         }
@@ -238,12 +232,8 @@ impl Timeline {
 
     /// Goes over the whole window, as the tracks may not have enough room for it.
     pub fn render_dialog(&self, cx: &Context<Self>) -> Option<Div> {
-        let cancel = widgets::button("cancel-track", "Cancel").on_click(cx.listener(
-            |this, _, window, cx| {
-                this.cancel(cx);
-                this.focus.focus(window, cx);
-            },
-        ));
+        let cancel = widgets::button("cancel-track", "Cancel")
+            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         let content = match self.dialog.as_ref()? {
             Dialog::Rename(name, editor) => panel()
                 .w(px(268.))
@@ -287,7 +277,16 @@ impl Timeline {
                 .child(self.choices(cx))
                 .child(div().flex().justify_end().child(cancel)),
             Dialog::Automation(placement, remember) => {
-                let (verb, count) = placement.question();
+                let (verb, leave, count) = match placement {
+                    Placement::Cut(s) => ("Cut", "Leave Automation", s.regions.len()),
+                    Placement::Regions {
+                        copy: true,
+                        targets,
+                        ..
+                    }
+                    | Placement::Paste { targets, .. } => ("Copy", "Don’t Copy", targets.len()),
+                    Placement::Regions { targets, .. } => ("Move", "Don’t Move", targets.len()),
+                };
                 let what = if count == 1 { "region" } else { "regions" };
                 let question = format!("{verb} track automation with the {what}?");
                 let check = widgets::checkbox("automation-remember", *remember)
@@ -298,16 +297,13 @@ impl Timeline {
                             cx.notify();
                         }
                     }));
-                let no = widgets::button("automation-no", format!("Don’t {verb}")).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.answer_automation(MoveAutomation::Never, window, cx);
-                    }),
+                let no = widgets::button("automation-no", leave).on_click(
+                    cx.listener(|this, _, _, cx| this.answer_automation(MoveAutomation::Never, cx)),
                 );
-                let yes = widgets::primary("automation-yes", verb).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.answer_automation(MoveAutomation::Always, window, cx);
-                    },
-                ));
+                let yes =
+                    widgets::primary("automation-yes", verb).on_click(cx.listener(
+                        |this, _, _, cx| this.answer_automation(MoveAutomation::Always, cx),
+                    ));
                 panel()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(question))
                     .child(check)

@@ -17,7 +17,6 @@ pub(super) mod viewport;
 pub(super) mod waveform;
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -75,7 +74,7 @@ pub struct Timeline {
     pub levels: HashMap<TrackId, [f32; 2]>,
     pub files: Option<files::FileDrag>,
     pub preview: Vec<Clip>,
-    pub clipboard: Rc<Clipboard>,
+    pub clipboard: Clipboard,
     /// Since the last copy, in this order.
     pub pasted: Vec<Pasted>,
     pub before_drag: Selection,
@@ -236,7 +235,7 @@ impl Timeline {
             levels: HashMap::new(),
             files: None,
             preview: Vec::new(),
-            clipboard: Rc::default(),
+            clipboard: Clipboard::default(),
             pasted: Vec::new(),
             before_drag: Selection::default(),
             moving_tracks: Vec::new(),
@@ -310,11 +309,6 @@ impl Timeline {
         self.playing = transport.playing;
         let project = document.project();
         self.levels.retain(|id, _| project.track(*id).is_some());
-        if let Some(Dialog::Automation(placement, _)) = &self.dialog
-            && !placement.is_in(project)
-        {
-            self.dialog = None;
-        }
         if let Some(Dialog::Delete(ids)) = &mut self.dialog {
             ids.retain(|id| project.track(*id).is_some());
             if ids.is_empty() {
@@ -347,7 +341,14 @@ impl Timeline {
         if !document.selection().regions.is_empty() {
             self.globals.selected = Selected::Nothing;
         }
-        if self.gesture.as_mut().is_some_and(is_gone) {
+        let gone = self.gesture.as_mut().is_some_and(is_gone);
+        if let Some(Dialog::Automation(placement, _)) = &self.dialog
+            && let Some(error) = placement.missing(project)
+        {
+            self.dialog = None;
+            self.complain(error, cx);
+        }
+        if gone {
             if let Some(Gesture::Header(drag)) = self.gesture {
                 self.cancel_header(drag, cx);
             }

@@ -1461,12 +1461,9 @@ impl ProjectWindow {
         ) {
             match event.keystroke.key.as_str() {
                 "enter" if !event.is_held => self.timeline.update(cx, |t, cx| {
-                    t.answer_automation(crate::settings::MoveAutomation::Always, window, cx);
+                    t.answer_automation(crate::settings::MoveAutomation::Always, cx);
                 }),
-                "escape" => self.timeline.update(cx, |t, cx| {
-                    t.cancel(cx);
-                    t.focus.focus(window, cx);
-                }),
+                "escape" => self.timeline.update(cx, Timeline::cancel),
                 _ => {}
             }
             return cx.stop_propagation();

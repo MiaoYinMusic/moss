@@ -13,6 +13,10 @@ use crate::{
     Project, SlotId, Ticks, TrackId,
 };
 
+/// Where a control without a curve stands, as a point would say it. The model
+/// does not know that of knobs and plug-ins. `None` if nobody does.
+pub type Standing<'a> = dyn Fn(&Project, Automated) -> Option<f64> + 'a;
+
 /// The parts of track automation under a selection, read before placing any region.
 #[derive(Clone, Debug, Default)]
 pub struct RegionAutomation {
@@ -191,7 +195,7 @@ impl RegionAutomation {
         editor: &Editor,
         targets: &[ClipTarget],
         leaves: bool,
-        standing: &dyn Fn(Automated) -> Option<f64>,
+        standing: &Standing,
     ) -> bool {
         let placed: Vec<_> = targets.iter().map(|&t| (t, MAX_TIME)).collect();
         let plan = self.plan(editor, &placed, leaves, standing);
@@ -239,7 +243,7 @@ impl RegionAutomation {
         editor: &Editor,
         placed: &[(ClipTarget, Ticks)],
         leaves: bool,
-        standing: &dyn Fn(Automated) -> Option<f64>,
+        standing: &Standing,
     ) -> Plan {
         let tracks = self.places(placed, leaves);
         let mut plan = Plan::default();
@@ -300,7 +304,7 @@ impl Plan {
         editor: &Editor,
         lane: &Lane,
         track: TrackId,
-        standing: &dyn Fn(Automated) -> Option<f64>,
+        standing: &Standing,
     ) -> Option<(Automated, &mut Course)> {
         let p = editor.project();
         let of = lane.control.on(p, track, lane.of)?;
@@ -315,15 +319,11 @@ impl Plan {
     }
 }
 
-fn current(
-    p: &Project,
-    of: Automated,
-    standing: &dyn Fn(Automated) -> Option<f64>,
-) -> Option<Points> {
+fn current(p: &Project, of: Automated, standing: &Standing) -> Option<Points> {
     if let Some(lane) = p.points.get(&of) {
         return Some(lane.clone());
     }
-    let value = p.fixed_value(of).or_else(|| standing(of))?;
+    let value = p.fixed_value(of).or_else(|| standing(p, of))?;
     value.is_finite().then(|| {
         line(
             of.motion(),
@@ -344,13 +344,12 @@ impl Editor {
     /// Empty the old places if `leaves`, then lay down the courses in order.
     /// Each pair is the saved region and the region now in place. For Cut
     /// pass no pairs. Return the original lanes that could not go along.
-    /// `standing` supplies normalized knob and plug-in values for empty lanes.
     pub fn carry_automation(
         &mut self,
         saved: &RegionAutomation,
         placed: &[(ClipId, ClipId)],
         leaves: bool,
-        standing: &dyn Fn(Automated) -> Option<f64>,
+        standing: &Standing,
     ) -> Result<Vec<Automated>, EditError> {
         self.group("Move Automation", |e| {
             e.settle();
@@ -366,9 +365,13 @@ impl Editor {
             }
             let plan = saved.plan(e, &targets, leaves, standing);
             let mut rides = Vec::new();
-            for (of, course) in plan.lanes {
+            for (of, mut course) in plan.lanes {
                 if !course.put.is_empty() {
+                    course.fill_gaps();
                     e.write_stretches(of, &course.put)?;
+                    e.require_one_change(
+                        "This is too much automation to move at once. Choose fewer regions.",
+                    );
                 }
                 rides.extend(course.rides.into_iter().map(|span| MixEdit::Ride(of, span)));
             }
@@ -384,7 +387,7 @@ struct Course {
     empty: Vec<Range<Ticks>>,
     /// With the place in the order of the targets.
     moved: Vec<(usize, Stretch)>,
-    /// The whole new course, if something changes.
+    /// Only the writer needs the unchanged stretches.
     put: Vec<Stretch>,
     rides: Vec<Range<Ticks>>,
 }
@@ -406,9 +409,6 @@ impl Course {
         self.moved.sort_by_key(|(order, _)| *order);
         layers.extend(self.moved.drain(..).map(|(_, s)| s));
         self.overlay(&layers, bridges);
-        if !self.put.is_empty() {
-            self.fill_gaps();
-        }
     }
 
     fn bridges(&mut self) -> Vec<Stretch> {

@@ -2,11 +2,10 @@
 //! song again when the answer comes. Only the clipboard keeps the old curves.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use gpui::Context;
 use moss_project_model::{
-    Automated, ClipId, ClipTarget, DragMode, EditError, Editor, Project, Ticks, TrackId,
+    Automated, ClipId, ClipTarget, DragMode, EditError, Editor, Project, Standing, Ticks, TrackId,
 };
 
 use super::Timeline;
@@ -25,7 +24,6 @@ pub enum Placement {
         mode: DragMode,
     },
     Paste {
-        clipboard: Rc<Clipboard>,
         targets: Vec<ClipTarget>,
         track: TrackId,
         at: Ticks,
@@ -34,35 +32,36 @@ pub enum Placement {
 }
 
 impl Placement {
-    pub fn question(&self) -> (&'static str, usize) {
-        match self {
-            Self::Regions { copy, targets, .. } => {
-                (if *copy { "Copy" } else { "Move" }, targets.len())
-            }
-            Self::Paste { targets, .. } => ("Copy", targets.len()),
-            Self::Cut(selection) => ("Cut", selection.regions.len()),
-        }
-    }
-
-    pub(super) fn is_in(&self, project: &Project) -> bool {
+    pub(super) fn missing(&self, project: &Project) -> Option<EditError> {
+        let missing_clip = |id| {
+            project
+                .clip(id)
+                .is_none()
+                .then_some(EditError::NoSuchClip(id))
+        };
+        let missing_track = |id| {
+            project
+                .track(id)
+                .is_none()
+                .then_some(EditError::NoSuchTrack(id))
+        };
         match self {
             Self::Regions { targets, .. } => targets
                 .iter()
-                .all(|t| project.clip(t.clip).is_some() && project.track(t.track).is_some()),
-            Self::Paste { track, targets, .. } => {
-                project.track(*track).is_some()
-                    && targets.iter().all(|t| project.track(t.track).is_some())
-            }
-            Self::Cut(selection) => selection
-                .regions
-                .iter()
-                .all(|&id| project.clip(id).is_some()),
+                .find_map(|t| missing_clip(t.clip).or_else(|| missing_track(t.track))),
+            Self::Paste { track, targets, .. } => missing_track(*track)
+                .or_else(|| targets.iter().find_map(|t| missing_track(t.track))),
+            Self::Cut(selection) => selection.regions.iter().copied().find_map(missing_clip),
         }
     }
 
     /// An empty map can still mean a whole ride. Most controls are known
     /// to the model, so there is no need to look them up in the session.
-    fn automation(&self, w: &Workspace) -> Option<(bool, BTreeMap<Automated, f64>)> {
+    fn automation(
+        &self,
+        w: &Workspace,
+        clipboard: &Clipboard,
+    ) -> Option<(bool, BTreeMap<Automated, f64>)> {
         let saved;
         let (automation, targets, leaves) = match self {
             Self::Regions { targets, copy, .. } => {
@@ -70,9 +69,7 @@ impl Placement {
                 saved = w.project().region_automation(&ids);
                 (&saved, targets, !*copy)
             }
-            Self::Paste {
-                clipboard, targets, ..
-            } => (&clipboard.automation, targets, false),
+            Self::Paste { targets, .. } => (&clipboard.automation, targets, false),
             Self::Cut(selection) => {
                 // Even a constant lane might change another track on Paste.
                 let saved = w.project().region_automation(&selection.regions);
@@ -89,7 +86,7 @@ impl Timeline {
             return;
         }
         let choice = match &placement {
-            Placement::Paste { clipboard, .. } if clipboard.cut => MoveAutomation::Always,
+            Placement::Paste { .. } if self.clipboard.cut => MoveAutomation::Always,
             _ => settings_window::move_automation(cx),
         };
         self.place_with(placement, choice, cx);
@@ -108,7 +105,11 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) -> Option<()> {
         let w = self.document.read(cx);
-        if w.is_closed() || !placement.is_in(w.project()) {
+        if w.is_closed() {
+            return None;
+        }
+        if let Some(error) = placement.missing(w.project()) {
+            self.complain(error, cx);
             return None;
         }
         if let Placement::Paste { track, at, .. } = &placement
@@ -119,7 +120,7 @@ impl Timeline {
         }
         let automation = match choice {
             MoveAutomation::Never => None,
-            _ => placement.automation(w),
+            _ => placement.automation(w, &self.clipboard),
         };
         if choice == MoveAutomation::Ask && matches!(automation, Some((true, _))) {
             self.dialog = Some(Dialog::Automation(placement, false));
@@ -128,7 +129,7 @@ impl Timeline {
         }
         let with = automation.is_some();
         let (_, values) = automation.unwrap_or_default();
-        let standing = |of| values.get(&of).copied();
+        let standing = |_: &Project, of| values.get(&of).copied();
         match placement {
             Placement::Regions {
                 targets,
@@ -149,15 +150,10 @@ impl Timeline {
                 left_behind(w, &targets, &skipped);
                 Some(())
             }),
-            Placement::Paste {
-                clipboard,
-                targets,
-                track,
-                at,
-            } => {
+            Placement::Paste { targets, track, at } => {
                 let ids = self.document.update(cx, |w, cx| {
                     let (ids, skipped) =
-                        w.edit(cx, |e| paste(e, &clipboard, &targets, with, &standing))?;
+                        w.edit(cx, |e| paste(e, &self.clipboard, &targets, with, &standing))?;
                     w.select(Some(track), ids.clone(), cx);
                     left_behind(w, &targets, &skipped);
                     Some(ids)
@@ -185,7 +181,7 @@ impl Timeline {
                 }
                 e.group("Cut Regions", |e| {
                     let skipped =
-                        e.carry_automation(&clipboard.automation, &[], true, &|_| None)?;
+                        e.carry_automation(&clipboard.automation, &[], true, &|_, _| None)?;
                     e.delete_clips(ids)?;
                     Ok(skipped)
                 })
@@ -203,7 +199,7 @@ fn paste(
     clipboard: &Clipboard,
     targets: &[ClipTarget],
     with: bool,
-    standing: &dyn Fn(Automated) -> Option<f64>,
+    standing: &Standing,
 ) -> Result<(Vec<ClipId>, Vec<Automated>), EditError> {
     if !with {
         return clipboard.paste_at(editor, targets).map(|ids| (ids, vec![]));
@@ -248,8 +244,9 @@ fn left_behind(w: &mut Workspace, targets: &[ClipTarget], skipped: &[Automated])
         && targets.iter().all(|t| t.track == first.track)
         && let Some(track) = w.project().track(first.track)
     {
+        let pronoun = if skipped.len() == 1 { "it" } else { "them" };
         text.push_str(&format!(
-            " {} has nothing to put this automation on.",
+            " {} has no matching control that can take {pronoun}.",
             track.name
         ));
     }

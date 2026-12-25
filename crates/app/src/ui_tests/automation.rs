@@ -6,7 +6,8 @@ use crate::menus::OpenMenu;
 use crate::settings::MoveAutomation;
 use crate::timeline::automation::{LANE_HEIGHT, Lane};
 use crate::timeline::global_tracks::Selected;
-use moss_project_model::{Automated, Chord, Point as CurvePoint, Tap};
+use gpui::Focusable;
+use moss_project_model::{Automated, Chord, Point as CurvePoint, Tap, UndoScope};
 use moss_project_session::AutomationMode;
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -342,7 +343,7 @@ fn a_failed_paste_does_not_remember_the_answer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_region_removed_while_the_question_is_open_closes_it(cx: &mut TestAppContext) {
+fn a_deletion_while_the_question_is_open_explains_why_it_closed(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.ride();
     r.press("cmd-x", false);
@@ -352,8 +353,22 @@ fn a_region_removed_while_the_question_is_open_closes_it(cx: &mut TestAppContext
     });
     r.frames();
     assert!(!r.asks());
+    assert_eq!(r.notice_text(), "This region has been deleted.");
     close(r.pan_at(BEAT), 1.);
     assert_eq!(r.saved_choice(), MoveAutomation::Ask);
+
+    r.press("cmd-z", false);
+    let region = r.at(BEAT, 0);
+    r.click(region);
+    r.cx.simulate_keystrokes("cmd-c down cmd-v");
+    assert!(r.asks());
+    let track = r.clip(DRUMS).0;
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.delete_tracks(&[track])).unwrap();
+    });
+    r.frames();
+    assert!(!r.asks());
+    assert_eq!(r.notice_text(), "This track has been deleted.");
 }
 
 #[gpui::test]
@@ -370,11 +385,54 @@ fn declining_at_cut_leaves_the_ride_out_of_every_paste(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn answering_repeat_keeps_focus_in_the_audio_editor(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    r.add_points(
+        Automated::Pan(track),
+        &[(0, 0.), (BEAT, 1.), (2 * BEAT, 0.)],
+    );
+    let region = r.at(BEAT, 1);
+    r.click(region);
+    r.press("e", false);
+    let audio = r.cx.read(|cx| r.shell.read(cx).audio.focus_handle(cx));
+    assert!(r.cx.update(|window, _| audio.is_focused(window)));
+    let before = r.project(|p| p.clips().len());
+    for answer in ["cancel-track", "escape", "automation-yes", "automation-no"] {
+        r.press("cmd-r", false);
+        assert!(r.asks());
+        if answer == "escape" {
+            r.press("escape", false);
+        } else {
+            r.click_widget(answer);
+        }
+        assert!(!r.asks());
+        assert!(
+            r.cx.update(|window, _| audio.is_focused(window)),
+            "{answer}"
+        );
+    }
+    assert_eq!(r.project(|p| p.clips().len()), before + 2);
+}
+
+#[gpui::test]
 fn repeat_nudge_and_move_to_playhead_wait_even_if_a_key_is_held(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.ride();
     r.press(".", false);
-    for key in ["cmd-r", ";", "alt-right"] {
+    let end = r.project(|p| p.clip(MIDI).unwrap().end());
+    let both = end.max(r.project(|p| p.clip(DRUMS).unwrap().end()));
+    for (key, ids, start, label) in [
+        ("cmd-r", vec![MIDI], end, "Copy Region"),
+        (";", vec![MIDI], BAR, "Move Region"),
+        ("alt-right", vec![MIDI], BEAT, "Move Region"),
+        ("cmd-r", vec![MIDI, DRUMS], both, "Copy 2 Regions"),
+        (";", vec![MIDI, DRUMS], BAR, "Move 2 Regions"),
+        ("alt-right", vec![MIDI, DRUMS], BEAT, "Move 2 Regions"),
+    ] {
+        r.document
+            .update(r.cx, |w, cx| w.select(Some(FIRST), ids.clone(), cx));
+        r.frames();
         r.press(key, false);
         assert!(r.asks(), "{key}");
         r.click_widget("automation-remember");
@@ -384,13 +442,23 @@ fn repeat_nudge_and_move_to_playhead_wait_even_if_a_key_is_held(cx: &mut TestApp
         r.press("enter", false);
         assert!(!r.asks());
         assert_eq!(r.saved_choice(), MoveAutomation::Always);
-        let start = r.clip(r.selected()[0]).1;
-        assert!(start > 0);
+        r.cx.read(|cx| {
+            let editor = r.document.read(cx).session().editor();
+            assert_eq!(editor.undo_label(UndoScope::Edits), Some(label));
+        });
+        let placed = r.selected();
+        assert_eq!(placed.len(), ids.len());
+        for (id, original) in placed.into_iter().zip(ids) {
+            assert_eq!(r.clip(id).1, start);
+            if key == "cmd-r" {
+                assert_eq!(r.clip(original).1, 0);
+            } else {
+                assert_eq!(id, original);
+            }
+        }
         close(r.pan_at(start + BEAT), 1.);
         r.press("cmd-z", false);
         r.move_automation(MoveAutomation::Ask);
-        let region = r.at(BEAT, 0);
-        r.click(region);
     }
 }
 
@@ -398,6 +466,7 @@ fn repeat_nudge_and_move_to_playhead_wait_even_if_a_key_is_held(cx: &mut TestApp
 fn option_drag_copies_the_ride_and_leaves_the_original(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.ride();
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
     let (from, to) = (r.at(BEAT, 0), r.at(3 * BEAT, 0));
     for shift in [false, true] {
         r.modified_drag(
@@ -410,7 +479,9 @@ fn option_drag_copies_the_ride_and_leaves_the_original(cx: &mut TestAppContext) 
         );
         r.click_widget("automation-yes");
         assert_eq!(r.clip(MIDI).1, 0);
-        assert_eq!(r.clip(r.selected()[0]).1, 2 * BEAT);
+        let copy = r.selected()[0];
+        assert_eq!(r.clip(copy).1, 2 * BEAT);
+        assert_eq!(r.project(|p| p.clip(copy).unwrap().source == source), shift);
         close(r.pan_at(BEAT), 1.);
         close(r.pan_at(3 * BEAT), 1.);
         r.press("cmd-z", false);
@@ -421,20 +492,26 @@ fn option_drag_copies_the_ride_and_leaves_the_original(cx: &mut TestAppContext) 
 fn a_send_that_cannot_go_along_is_named_even_if_it_is_the_only_lane(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let drums = r.clip(DRUMS).0;
-    let send = r.document.update(r.cx, |w, cx| {
-        w.edit(cx, |e| e.add_send_to_new_bus(drums, "Room"))
-            .unwrap()
-            .0
-    });
-    r.add_points(Automated::Level(send), &[(0, -12.), (BEAT, -3.)]);
-    let (from, to) = (r.at(BEAT, 1), r.at(3 * BEAT, 3));
-    r.drag(from, to);
-    assert!(!r.asks());
-    assert_eq!(r.clip(DRUMS).1, 2 * BEAT);
-    assert_eq!(
-        r.notice_text(),
-        "Send to Room did not go along. Guitar has nothing to put this automation on."
-    );
+    for (bus, names, pronoun) in [
+        ("Room", "Send to Room", "it"),
+        ("Hall", "Send to Room and Send to Hall", "them"),
+    ] {
+        let send = r.document.update(r.cx, |w, cx| {
+            w.edit(cx, |e| e.add_send_to_new_bus(drums, bus)).unwrap().0
+        });
+        r.add_points(Automated::Level(send), &[(0, -12.), (BEAT, -3.)]);
+        let (from, to) = (r.at(BEAT, 1), r.at(3 * BEAT, 3));
+        r.drag(from, to);
+        assert!(!r.asks());
+        assert_eq!(r.clip(DRUMS).1, 2 * BEAT);
+        assert_eq!(
+            r.notice_text(),
+            format!(
+                "{names} did not go along. Guitar has no matching control that can take {pronoun}."
+            )
+        );
+        r.press("cmd-z", false);
+    }
 }
 
 #[gpui::test]
