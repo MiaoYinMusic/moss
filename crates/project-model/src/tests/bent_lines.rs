@@ -421,6 +421,26 @@ fn a_new_line_behind_the_last_point_is_straight() {
     }
 }
 
+/// The first of two points at one time has no line. A new course from there leaves it, and
+/// then its old bend must not come out.
+#[test]
+fn a_new_course_from_a_jump_is_as_straight_as_it_was_drawn() {
+    for first in [4 * BAR, 5 * BAR] {
+        let mut e = editor(0);
+        let [of, _] = lanes(&mut e);
+        bend(&mut e, of, 1, 0.9);
+        // As a click beside a point whose place snaps to it.
+        e.add_points(of, &[(4 * BAR, 0.0)]).unwrap();
+        assert_eq!(bends(&e, of).0, [0.0, 0.9, 0.9, 0.0]);
+        let course = [first, 6 * BAR].map(|tick| (tick, -12.0));
+        e.write_automation(of, 4 * BAR..7 * BAR, &course, 0.0)
+            .unwrap();
+        let points = e.project().points(of);
+        assert!(points.iter().all(|p| p.bend.is_straight()), "{points:?}");
+        check(&e);
+    }
+}
+
 /// Ben joins two regions while Anna bends a line in one of them, or moves a point beside a
 /// bent line. An older Moss joins them without any bends.
 #[test]

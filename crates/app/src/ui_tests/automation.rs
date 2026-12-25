@@ -1941,7 +1941,27 @@ fn the_dot_bends_a_line_and_a_double_click_makes_it_straight(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn control_and_shift_bend_a_line_anywhere_as_in_logic(cx: &mut TestAppContext) {
+fn a_line_stays_in_the_hand_while_somebody_else_bends_the_next_one(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(0, -1.), (4 * BEAT, 1.), (8 * BEAT, -1.)]);
+    let dot = r.dots(lane)[0];
+    let up = dot - point(px(0.), px(8.));
+    r.drag_moves(dot, up, Modifiers::default());
+    let mut next = r.points(PAN)[1];
+    next.bend = Bend::new(0.5).unwrap();
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.change_points(PAN, &[next], "Bend Automation"))
+            .unwrap();
+    });
+    r.lift(up);
+    let bends = r.bends(PAN);
+    assert!(bends[0] > 0., "{bends:?}");
+    assert_eq!(bends[1..], [0.5, 0.]);
+}
+
+#[gpui::test]
+fn control_and_shift_bend_a_line_beside_its_dot_as_in_logic(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let lane = r.pan_lane();
     r.add_points(PAN, &[(0, 1.), (8 * BEAT, -1.)]);
@@ -1980,6 +2000,19 @@ fn control_and_shift_bend_a_line_anywhere_as_in_logic(cx: &mut TestAppContext) {
     r.frames();
     assert!(r.shell(|s| s.open_popup).is_some());
     assert_eq!(r.selected_ticks(PAN), [0, 8 * BEAT]);
+    r.press("escape", false);
+    // Right at a point they mean the point.
+    let near = r.on_line(lane, 8 * BEAT - 2 * T);
+    for (at, bends) in [(near, false), (from, true)] {
+        let press = MouseDownEvent {
+            button: MouseButton::Right,
+            position: at,
+            modifiers: Modifiers::shift(),
+            ..Default::default()
+        };
+        let is_bend = (r.timeline).update(r.cx, |t, cx| t.bends_with_keys(&press, cx));
+        assert_eq!(is_bend, bends);
+    }
 }
 
 #[gpui::test]
@@ -2062,6 +2095,24 @@ fn only_lines_with_room_that_go_up_or_down_have_a_dot(cx: &mut TestAppContext) {
     let level = r.on_line(lane, 2 * BEAT);
     r.modified_drag(level, level - point(px(0.), px(9.)), BENDS);
     assert_eq!(r.points(PAN).len(), 5);
+}
+
+/// The first of its two points can be the last one that a region plays, and the second that
+/// of the next region.
+#[gpui::test]
+fn a_jump_has_nothing_to_bend(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(4 * BEAT, -1.), (4 * BEAT + 1, 1.)]);
+    let half_a_tick = 0.5 / r.timeline(|t| t.viewport.ticks_per_px());
+    let middle = r.on_curve(lane, 4 * BEAT, 0.) + point(px(half_a_tick as f32), px(0.));
+    let press = MouseDownEvent {
+        button: MouseButton::Right,
+        position: middle,
+        modifiers: Modifiers::shift(),
+        ..Default::default()
+    };
+    assert!(!(r.timeline).update(r.cx, |t, cx| t.bends_with_keys(&press, cx)));
 }
 
 #[gpui::test]

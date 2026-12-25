@@ -68,6 +68,37 @@ fn flatten_merges_fader_travel_and_steps_or_changes_nothing() {
 }
 
 #[test]
+fn flatten_keeps_the_bends_if_only_one_fader_moves() {
+    let bend = |by| crate::Bend::new(by).unwrap();
+    for folder_moves in [false, true] {
+        // Near silence the sum is no such line any more, and is made of several.
+        for (low, most) in [(-18., 3), (-60., 30)] {
+            let mut e = editor(0);
+            let a = e.audio_track();
+            let f = e.create_track_stack(&[a], Folder, "").unwrap();
+            let (moves, stands) = if folder_moves { (f, a) } else { (a, f) };
+            let course = [
+                (0, low, bend(1.)),
+                (6000, 3., bend(-1.)),
+                (12000, low, bend(0.)),
+            ];
+            e.add_course(Volume(moves), &course).unwrap();
+            e.set_volume(stands, -2.).unwrap();
+            let old = e.project().curve(Volume(moves)).unwrap().clone();
+            e.flatten_track_stack(f).unwrap();
+            let points = e.project().points(Volume(a));
+            assert!(points.len() <= most, "{}", points.len());
+            assert!(points[0].bend.get() > 0.);
+            let new = e.project().curve(Volume(a)).unwrap();
+            for t in 0..=12000 {
+                let off = new.at(t as f64) + 2. - old.at(t as f64);
+                assert!(off.abs() < 0.03, "{low} at {t}: {off}");
+            }
+        }
+    }
+}
+
+#[test]
 fn concurrent_moves_break_cycles_and_keep_late_arrivals() {
     let mut band = Band::new(2);
     let e = &mut band.editors[0];
