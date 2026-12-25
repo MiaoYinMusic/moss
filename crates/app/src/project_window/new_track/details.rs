@@ -18,7 +18,8 @@ impl NewTrack {
         if let Err(problem) = kept {
             (self.document).update(cx, |w, cx| w.complain(problem, cx));
         }
-        cx.notify();
+        // What is folded away counts differently.
+        self.change(cx, |_| ());
     }
 
     pub(super) fn number_changed(&mut self, cx: &mut Context<Self>) {
@@ -233,7 +234,7 @@ impl NewTrack {
     /// Only what means something for this kind of track.
     fn render_checks(&self, cx: &Context<Self>) -> Div {
         let card = self.draft.card;
-        let is_off = card == Card::Audio && self.has_no_device();
+        let is_off = self.cannot_record();
         let is_on = self.draft.monitoring;
         let monitoring = check("new-monitoring", "Input Monitoring", is_on, is_off).on_click(
             cx.listener(move |this, _, _, cx| {

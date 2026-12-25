@@ -329,13 +329,12 @@ impl NewTrack {
         self.previous.is_some()
     }
 
-    /// The dialog closes without new tracks. In an empty song the cards stay.
-    pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The cards of an empty song stay after that, and could still make the tracks.
+    pub fn call_off(&mut self) {
         self.creation = None;
-        self.give_back_focus(window, cx);
     }
 
-    fn give_back_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn give_back_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.previous.take() {
             previous.focus(window, cx);
         }
@@ -354,6 +353,10 @@ impl NewTrack {
             return false;
         }
         let (card, creates) = match event.keystroke.key.as_str() {
+            "escape" => {
+                self.call_off();
+                return false;
+            }
             "tab" => return self.next_field(modifiers.shift, window, cx),
             "down" => {
                 if !event.is_held {
@@ -475,7 +478,7 @@ impl NewTrack {
     /// A creation that still waits would not make what is chosen now.
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Draft)) {
         change(&mut self.draft);
-        self.creation = None;
+        self.call_off();
         self.problem = None;
         cx.notify();
     }
@@ -586,6 +589,11 @@ impl NewTrack {
         }
     }
 
+    /// Input Monitoring and Record Enable are shown as off then.
+    fn cannot_record(&self) -> bool {
+        self.draft.card == Card::Audio && self.has_no_device()
+    }
+
     fn recording_setup(&self, cx: &App) -> RecordingSetup {
         let is_audio = self.draft.card == Card::Audio;
         let (input, channels, count) = (self.first_input(cx), self.channels(), self.draft.count);
@@ -599,7 +607,6 @@ impl NewTrack {
         // Those that keep the input in Settings would all open the same one, or take it
         // from another track.
         let ready = match count {
-            _ if is_audio && self.has_no_device() => 0,
             _ if is_audio && count > 1 => with_input,
             _ => count,
         };
@@ -651,6 +658,11 @@ impl NewTrack {
             return;
         }
         self.open = None;
+        if self.cannot_record() {
+            // Also if a device comes just now.
+            self.draft.monitoring = false;
+            self.draft.armed = false;
+        }
         let draft = &self.draft;
         if draft.card != Card::Audio || (draft.input.is_none() && draft.count == 1) {
             return self.create_now(window, cx);
@@ -743,11 +755,8 @@ impl NewTrack {
             if self.device.is_some() {
                 return Some("This input is no longer connected. Choose another one.");
             }
-            // There is no other one to choose. Whoever goes on without it has not asked to
-            // hear the next device.
+            // There is no other one to choose.
             self.draft.input = None;
-            self.draft.monitoring = false;
-            self.draft.armed = false;
             return Some(
                 "The input device is not connected. Press Create again to go on without it.",
             );

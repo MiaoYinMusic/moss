@@ -497,7 +497,10 @@ impl Timeline {
     /// As if it had never been there.
     pub fn close_new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Dialog::New(form)) = self.dialog.take() {
-            form.update(cx, |form, cx| form.cancel(window, cx));
+            form.update(cx, |form, cx| {
+                form.call_off();
+                form.give_back_focus(window, cx);
+            });
             let tracks = self.document.read(cx).session().visible_tracks(false);
             if self.first.is_none() && tracks.is_empty() {
                 self.first = Some(form);
