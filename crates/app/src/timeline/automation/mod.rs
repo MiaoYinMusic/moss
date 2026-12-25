@@ -1138,7 +1138,7 @@ impl Timeline {
             let to = points.get(i + 1).filter(|to| is_selected(to));
             let line = curve.zip(to).map(|(curve, to)| (curve, [*from, *to]));
             let is_whole = line.is_some_and(|(curve, line)| is_one_line(curve, line));
-            Some(from.bend).filter(|_| is_whole).unwrap_or_default()
+            if is_whole { from.bend } else { Bend::STRAIGHT }
         };
         let selected = points
             .iter()

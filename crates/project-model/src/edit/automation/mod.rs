@@ -128,7 +128,7 @@ impl Editor {
         points: &[(Ticks, f64, Bend)],
     ) -> Result<Vec<PointId>, EditError> {
         let last = points.iter().map(|p| p.0).max();
-        let own = |(tick, value, bend)| (tick, value, Some(bend).filter(|_| Some(tick) != last));
+        let own = |(tick, value, bend)| (tick, value, (Some(tick) != last).then_some(bend));
         let points: Vec<_> = points.iter().copied().map(own).collect();
         self.insert_points(of, &points)
     }
