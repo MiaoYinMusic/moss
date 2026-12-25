@@ -268,7 +268,7 @@ impl<'a> Placed<'a> {
     /// channels that begin with `from`.
     fn add(&self, from: i64, until: i64, left: &mut [f32], right: &mut [f32]) {
         let steady = self.faded_in().clamp(from, until);
-        let fading = self.fades_out_from().clamp(steady, until);
+        let fading = self.fades_out_from().min(self.end).clamp(steady, until);
         for (range, is_steady) in [
             (from..steady, false),
             (steady..fading, true),
@@ -550,6 +550,19 @@ mod tests {
         assert!((out[100] - 0.9 / 11.).abs() < 1e-6);
         assert!((out[110] - 0.95).abs() < 1e-6);
         assert!((out[500] - 0.9 * 10. / 11.).abs() < 1e-6);
+        assert!(out[510..].iter().all(|s| *s == 0.));
+    }
+
+    #[test]
+    fn a_cut_shortly_before_a_fade_dies_away_at_once() {
+        let mut half = clip(100, 500, 200);
+        half.fade_out = Fade {
+            beyond: 205,
+            ..Fade::over(200)
+        };
+        let out = play(&[half], &STRETCH, 600, 512);
+        assert!((out[499] - 1.).abs() < 1e-6);
+        assert!((out[502] - 8. / 11.).abs() < 1e-6, "{}", out[502]);
         assert!(out[510..].iter().all(|s| *s == 0.));
     }
 

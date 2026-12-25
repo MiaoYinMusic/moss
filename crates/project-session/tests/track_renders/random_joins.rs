@@ -178,10 +178,11 @@ fn try_song(seed: u64) -> Option<Tried> {
     let (merges, ids) = choose(&mut random, p, track);
     let chosen: Vec<_> = ids.iter().filter_map(|&id| p.clip(id)).collect();
     let frames = |a, b| p.tempo().frames_between(a, b);
-    let spans = p.audio_spans(track);
-    let lengths = spans.iter().map(|s| frames(s.start, s.end));
-    let mut lengths = lengths.chain(p.clips_on(track).map(|c| frames(c.start, c.end())));
-    if !merges && ids.len() < 2 || lengths.any(|length| length < SHORTEST) {
+    let is_short = |a, b| frames(a, b) < SHORTEST;
+    if !merges && ids.len() < 2
+        || (p.audio_spans(track).iter()).any(|s| is_short(s.start, s.end))
+        || p.clips_on(track).any(|c| is_short(c.start, c.end()))
+    {
         return None;
     }
     let start = chosen.iter().map(|c| c.start).min().unwrap();
