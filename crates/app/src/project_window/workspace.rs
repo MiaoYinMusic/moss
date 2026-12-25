@@ -43,7 +43,8 @@ pub struct RecordingSetup {
     pub channels: u16,
     /// So many of the first tracks let their input through.
     pub monitored: usize,
-    pub armed: bool,
+    /// So many are ready to record.
+    pub armed: usize,
 }
 
 /// Something in the project is different.
@@ -788,7 +789,7 @@ impl Workspace {
                 return self.complain(error.to_string(), cx);
             }
         }
-        if monitored == 0 && !armed {
+        if monitored == 0 && armed == 0 {
             return;
         }
         let needs_microphone = !self.session().audio_tracks(&tracks).is_empty();
@@ -797,8 +798,8 @@ impl Workspace {
                 if monitored > 0 {
                     s.monitor_tracks(&tracks[..monitored], true)?;
                 }
-                if armed {
-                    s.arm_for_recording(&tracks, tracks[0], true, false)?;
+                if armed > 0 {
+                    s.arm_for_recording(&tracks[..armed], tracks[0], true, false)?;
                 }
                 Ok::<_, SessionError>(())
             });

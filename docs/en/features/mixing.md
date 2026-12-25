@@ -8,8 +8,8 @@
 
 - **Instrument** lists Moss’s own instruments and your plug-ins, with the same [stars and groups](instruments-and-routing.md#favorites-and-plug-in-groups) as the slot menu. Type to search. Leave it at Empty to choose later. A single new instrument opens its window.
 - **Input** shows what the input device in Settings offers. If you leave it alone, the track follows Settings. If the input that you chose is gone when you click Create, Moss makes no track and says so.
-- **Details** has the name, color, output, number of tracks, Input Monitoring and Record Enable. Moss remembers on this Mac whether it is unfolded. An output that you chose there does not count while Details is folded. The output of a bus is on its card.
-- **Several tracks at once** can be up to 64. Tracks called Vocal become Vocal 1, Vocal 2 and so on. Audio tracks get inputs side by side. If there are too few, Moss says so. The other tracks then follow the input in Settings, and Input Monitoring stays off for them.
+- **Details** has the name, color, output, number of tracks, Input Monitoring and Record Enable. Moss remembers on this Mac whether it is unfolded. An output that you chose there, Input Monitoring and Record Enable do not count while Details is folded. The output of a bus is on its card.
+- **Several tracks at once** can be up to 64. Tracks called Vocal become Vocal 1, Vocal 2 and so on. Audio tracks get inputs side by side. If there are too few, Moss says so. The other tracks then follow the input in Settings, and Input Monitoring and Record Enable stay off for them.
 
 ## Select tracks
 

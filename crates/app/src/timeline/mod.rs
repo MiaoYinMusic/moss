@@ -89,8 +89,8 @@ pub struct Timeline {
     pub dialog: Option<Dialog>,
     /// The cards for the first track, as long as there is none.
     pub first: Option<Entity<NewTrack>>,
-    /// The same cards, in use when somebody else has added a track. The window puts them
-    /// into the dialog as soon as nothing else has the keys.
+    /// The same cards, when somebody else has added a track. If they are in use, the window
+    /// puts them into the dialog as soon as nothing else has the keys.
     pub waiting: Option<Entity<NewTrack>>,
     pub tool: Tool,
     pub drag_mode: moss_project_model::DragMode,

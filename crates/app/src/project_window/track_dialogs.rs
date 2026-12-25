@@ -261,8 +261,8 @@ impl Timeline {
         let editor = session.editor();
         let is_own_track = (editor.changes_since(0).next_back())
             .is_some_and(|change| editor.is_from_here(change) && change.author.agent.is_none());
-        // Somebody else was faster. Who is choosing something can go on.
-        if !is_own_track && self.dialog.is_none() && form.read(cx).is_in_use(cx) {
+        // Somebody else was faster. The window knows whether anybody is choosing something.
+        if !is_own_track && self.dialog.is_none() {
             self.waiting = Some(form);
         } else {
             // It may still have to say which tracks it has made.
@@ -497,7 +497,7 @@ impl Timeline {
     /// As if it had never been there.
     pub fn close_new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Dialog::New(form)) = self.dialog.take() {
-            form.update(cx, |form, cx| form.give_back_focus(window, cx));
+            form.update(cx, |form, cx| form.cancel(window, cx));
             let tracks = self.document.read(cx).session().visible_tracks(false);
             if self.first.is_none() && tracks.is_empty() {
                 self.first = Some(form);

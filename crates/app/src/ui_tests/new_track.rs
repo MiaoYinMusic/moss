@@ -1414,7 +1414,7 @@ fn moss_remembers_whether_the_details_are_unfolded(cx: &mut TestAppContext) {
     r.click_and_draw("new-track-details");
     assert!(!r.is_shown("new-track-name") && !kept());
 
-    // The cards below the dialog are the same as before, but they follow.
+    // The dialog has its own cards. Those behind it follow.
     r.press("alt-cmd-n", false);
     r.frames();
     assert!(r.has_dialog());

@@ -13,8 +13,7 @@ impl NewTrack {
     // ---- choosing ----------------------------------------------------------
 
     fn toggle_details(&mut self, cx: &mut Context<Self>) {
-        self.shows_details = !self.shows_details;
-        let shown = self.shows_details;
+        let shown = !settings_window::shows_new_track_details(cx);
         let kept = settings_window::change_settings(cx, |s| s.new_track_details = shown);
         if let Err(problem) = kept {
             (self.document).update(cx, |w, cx| w.complain(problem, cx));
@@ -45,7 +44,7 @@ impl NewTrack {
 
     pub(super) fn render_disclosure(&self, cx: &Context<Self>) -> Stateful<Div> {
         const ID: &str = "new-track-details";
-        let shape = match self.shows_details {
+        let shape = match settings_window::shows_new_track_details(cx) {
             true => Icon::Chevron,
             false => Icon::ChevronRight,
         };

@@ -112,7 +112,6 @@ pub struct NewTrack {
     name: Entity<TextField>,
     /// The number of tracks. Empty is one.
     number: Entity<TextField>,
-    shows_details: bool,
     open: Option<Open>,
     /// Of the field for the instrument, in the window.
     slot: Rc<Cell<Bounds<Pixels>>>,
@@ -266,7 +265,6 @@ impl NewTrack {
             draft: Draft::default(),
             name,
             number,
-            shows_details: settings_window::shows_new_track_details(cx),
             open: None,
             slot: Rc::default(),
             menu_keys: MenuKeys::default(),
@@ -331,7 +329,13 @@ impl NewTrack {
         self.previous.is_some()
     }
 
-    pub fn give_back_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The dialog closes without new tracks. In an empty song the cards stay.
+    pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.creation = None;
+        self.give_back_focus(window, cx);
+    }
+
+    fn give_back_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.previous.take() {
             previous.focus(window, cx);
         }
@@ -377,7 +381,7 @@ impl NewTrack {
     /// From the cards to Name, to Number of Tracks and back. `false` if the keys have to
     /// go back to the tracks, which are not known here.
     fn next_field(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.shows_details {
+        if !settings_window::shows_new_track_details(cx) {
             return false;
         }
         let fields = [self.name.clone(), self.number.clone()];
@@ -539,8 +543,9 @@ impl NewTrack {
     }
 
     /// For the new tracks. What is folded away must not surprise anybody.
-    fn output(&self) -> Option<TrackId> {
-        (self.draft.output).filter(|_| self.shows_details || self.draft.card == Card::Bus)
+    fn output(&self, cx: &App) -> Option<TrackId> {
+        let is_shown = self.draft.card == Card::Bus || settings_window::shows_new_track_details(cx);
+        self.draft.output.filter(|_| is_shown)
     }
 
     /// What the new track gets.
@@ -591,19 +596,23 @@ impl NewTrack {
             1 => u16::from(self.draft.input.is_some()),
             _ => input.room(channels).min(count),
         };
-        let can_record = !is_audio || !self.has_no_device();
-        let is_monitored = self.draft.monitoring && is_audio && can_record;
+        // Those that keep the input in Settings would all open the same one, or take it
+        // from another track.
+        let ready = match count {
+            _ if is_audio && self.has_no_device() => 0,
+            _ if is_audio && count > 1 => with_input,
+            _ => count,
+        };
+        // Folded away, nobody sees that a microphone will be heard. Record Enable lets it
+        // through, too.
+        let is_shown = settings_window::shows_new_track_details(cx);
+        let first = |on: bool| if on && is_shown { ready.into() } else { 0 };
         RecordingSetup {
             input,
             with_input: with_input.into(),
             channels,
-            // Those that keep the input in Settings would all let the same one through.
-            monitored: match count {
-                _ if !is_monitored => 0,
-                1 => 1,
-                _ => with_input.into(),
-            },
-            armed: self.draft.armed && self.draft.card != Card::Bus && can_record,
+            monitored: first(self.draft.monitoring && is_audio),
+            armed: first(self.draft.armed && self.draft.card != Card::Bus),
         }
     }
 
@@ -624,10 +633,14 @@ impl NewTrack {
             _ => ("The other tracks keep", "are"),
         };
         let default = self.default_input(cx);
-        let rest = match self.draft.monitoring {
-            true => format!(" and {are} not monitored"),
-            false => String::new(),
+        let off = match (self.draft.monitoring, self.draft.armed) {
+            _ if !settings_window::shows_new_track_details(cx) => None,
+            (false, false) => None,
+            (true, false) => Some("not monitored"),
+            (false, true) => Some("not record-enabled"),
+            (true, true) => Some("not monitored or record-enabled"),
         };
+        let rest = off.map_or_else(String::new, |off| format!(" and {are} {off}"));
         Some(format!("Only {channels} {inputs}. {who} {default}{rest}."))
     }
 
@@ -677,7 +690,7 @@ impl NewTrack {
             name: self.name.read(cx).text().to_owned(),
             count: self.draft.count,
             colour: self.draft.colour,
-            output: self.output(),
+            output: self.output(cx),
             after: self.document.read(cx).selection().track,
         };
         let installed = (self.draft.instrument.clone())
@@ -730,13 +743,16 @@ impl NewTrack {
             if self.device.is_some() {
                 return Some("This input is no longer connected. Choose another one.");
             }
-            // There is no other one to choose.
+            // There is no other one to choose. Whoever goes on without it has not asked to
+            // hear the next device.
             self.draft.input = None;
+            self.draft.monitoring = false;
+            self.draft.armed = false;
             return Some(
                 "The input device is not connected. Press Create again to go on without it.",
             );
         }
-        (self.output().is_some() && is_gone(List::Output))
+        (self.output(cx).is_some() && is_gone(List::Output))
             .then_some("This output no longer exists. Choose another one.")
     }
 
@@ -747,7 +763,8 @@ impl NewTrack {
         Parts {
             cards: self.render_cards(height >= px(HEIGHT_FOR_DRAWINGS), window, cx),
             disclosure: self.render_disclosure(cx),
-            details: (self.shows_details).then(|| self.render_details(window, cx)),
+            details: (settings_window::shows_new_track_details(cx))
+                .then(|| self.render_details(window, cx)),
             message: self.render_message(cx),
             create: self.render_create(cx),
         }

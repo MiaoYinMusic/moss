@@ -1479,9 +1479,12 @@ impl ProjectWindow {
         else {
             return;
         };
+        let has_keys = form.read(cx).has_keys(window, cx);
+        if !has_keys && !form.read(cx).is_in_use(cx) {
+            return self.timeline.update(cx, |t, _| t.waiting = None);
+        }
         let tracks = [&self.focus, &self.mixer_focus, &timeline.focus];
-        let is_free = (window.focused(cx)).is_none_or(|focus| tracks.contains(&&focus))
-            || form.read(cx).has_keys(window, cx);
+        let is_free = has_keys || (window.focused(cx)).is_none_or(|focus| tracks.contains(&&focus));
         if is_free && !self.has_menu(cx) {
             (self.timeline).update(cx, |t, _| t.dialog = t.waiting.take().map(Dialog::New));
         }
