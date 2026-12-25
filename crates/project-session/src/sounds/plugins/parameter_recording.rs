@@ -191,8 +191,10 @@ impl PluginAutomation {
         {
             self.release(core, id, position(core, deadline));
         }
-        // The hand was still on the knob when an audition from rest began or ended.
-        if (self.rides.get(&id)).is_some_and(|ride| ride.mode != mode(core, ride.track, time)) {
+        if core.private_at(time)
+            && let Some(ride) = self.rides.get(&id)
+            && ride.mode != AutomationMode::Read
+        {
             self.finish(core, id);
         }
         let project = core.editor.project();

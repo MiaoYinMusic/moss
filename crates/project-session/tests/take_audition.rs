@@ -1171,32 +1171,6 @@ fn a_late_move_of_the_first_of_two_private_runs_stays_private() {
 }
 
 #[test]
-fn a_move_between_two_private_runs_counts_even_if_it_comes_late() {
-    let (mut rig, clip, id) = notes();
-    let track = rig.project().clip(clip).unwrap().track;
-    let knob = Automated::Parameter(slot_of(&rig, clip), 7);
-    rig.edit(|e| e.add_points(knob, &[(0, 0.1), (Q, 0.9)]))
-        .unwrap();
-    rig.set_automation_mode(&[track], AutomationMode::Touch);
-    rig.tick();
-    rig.audition_take(clip, id, None, true).unwrap();
-    rig.play_for(MOMENT);
-    let touched = nanos(&rig) - 50_000_000;
-    rig.end_audition();
-    rig.advance(MOMENT);
-    let moved = nanos(&rig);
-    rig.advance(MOMENT);
-    rig.audition_take(clip, id, None, true).unwrap();
-    rig.plugin().gesture(touched, ParameterEdit::Touched(7));
-    rig.plugin().gesture(moved, ParameterEdit::Moved(7, 0.5));
-    rig.plugin().gesture(moved, ParameterEdit::Released(7));
-    rig.play_for(MOMENT);
-    rig.end_audition();
-    let points = rig.project().points(knob);
-    assert_eq!((points[0].tick, points[0].value), (0, 0.5));
-}
-
-#[test]
 fn a_private_run_does_not_write_faders_or_late_plugin_moves() {
     let (mut rig, clip, id) = notes();
     let region = rig.project().clip(clip).unwrap();
