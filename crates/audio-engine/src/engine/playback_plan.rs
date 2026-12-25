@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use moss_project_model::{Bars, Curve, TempoMap, Ticks};
+use moss_project_model::{Bars, Choice, ClipId, Curve, TempoMap, Ticks};
 
 use crate::processor::NoteKind;
 use crate::renderer::automation::{Timeline, TrackState};
@@ -70,6 +70,15 @@ impl PlanTrack {
     }
 }
 
+/// What is chosen for a region, and where it plays with its repetitions.
+#[derive(Clone, Copy, Debug)]
+pub struct PlanTake {
+    pub clip: ClipId,
+    pub choice: Choice,
+    pub start: Ticks,
+    pub end: Ticks,
+}
+
 #[derive(Clone, Debug)]
 pub struct PlanTrack {
     pub remotes: Arc<[RemoteFader]>,
@@ -80,9 +89,8 @@ pub struct PlanTrack {
     /// Its sounds run to their own end, however long a note is. Started late,
     /// one would be out of time, so playback from the middle leaves it out.
     pub is_one_shot: bool,
-    /// Which takes are played. If it is another number, the track is picked up
-    /// in the middle, as after a jump.
-    pub performance: u64,
+    /// The chosen takes and comps, in the order of their regions' ids.
+    pub performance: Arc<[PlanTake]>,
     /// The volume fader, as a factor.
     pub gain: f32,
     /// From -1.0, left, to 1.0, right.
@@ -189,7 +197,7 @@ impl Default for PlanTrack {
             key: 0,
             is_instrument: false,
             is_one_shot: false,
-            performance: 0,
+            performance: [].into(),
             gain: 1.0,
             pan: 0.0,
             muted: false,

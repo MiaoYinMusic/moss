@@ -447,7 +447,7 @@ impl Track {
     }
 
     /// Takes over what the plan says about this track.
-    pub fn follow(&mut self, previous: &PlanTrack, plan: &mut Compiled) {
+    pub fn follow(&mut self, previous: &PlanTrack, plan: &mut Compiled, from: f64) {
         self.routes
             .follow(previous, plan, self.place, self.is_unheard);
         if let Some(i) = self.place {
@@ -456,10 +456,8 @@ impl Track {
             self.is_instrument = track.is_instrument;
             if !crate::renderer::midi_performance::same_score(track, previous) {
                 self.performance.change_score();
-            } else if track.midi_fx.is_some() && !Arc::ptr_eq(&track.controls, &previous.controls) {
-                self.performance.chase();
-            } else if track.midi_fx.is_none() && track.performance != previous.performance {
-                self.performance.change_take();
+            } else {
+                self.performance.follow_takes(previous, track, from);
             }
             self.performance.follow(track);
         }

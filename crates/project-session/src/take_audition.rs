@@ -79,6 +79,11 @@ impl Core {
         self.audition.is_some_and(|run| run.rest.is_some())
     }
 
+    pub fn playing_from_rest(&self) -> bool {
+        self.audition
+            .is_some_and(|run| run.rest.is_some() && run.info.is_playing)
+    }
+
     pub fn shared_playhead(&self) -> f64 {
         self.rest_position()
             .map_or_else(|| self.engine.playhead(), |at| at as f64)
@@ -254,13 +259,12 @@ impl Session {
             }
             let core = &mut self.core;
             core.engine.set_loop(core.transport.active_cycle());
-            let late = host_time_from_nanos(lead(core) as u64 * 1000);
-            core.private.end = core.engine.host_time() + late;
         }
         let core = &mut self.core;
         self.planner.end_audition();
         core.changed.transport = true;
         if !run.info.is_playing {
+            self.sounds.end_take_parameters(None);
             return self.update_needs();
         }
         core.mix.is_new = true;
@@ -268,6 +272,16 @@ impl Session {
         if !moved && let Some(rest) = run.rest {
             self.core.engine.seek(rest);
         }
+        let core = &mut self.core;
+        let output = core.engine.output();
+        // Allow a whole buffer for the new plan to reach the callback.
+        let half = 0.5 * f64::from(output.buffer_frames) / output.device_rate;
+        let wait = (lead(core) as u64 + 1) * 1000 + (half * 1e9).ceil() as u64;
+        let end = core.engine.host_time() + host_time_from_nanos(wait);
+        if run.rest.is_some() {
+            core.private.end = end;
+        }
+        self.sounds.end_take_parameters(Some(end));
     }
 
     pub(crate) fn check_audition(&mut self, changed: bool) {
@@ -277,7 +291,9 @@ impl Session {
         let (start, end) = run.info.range;
         let here = self.playhead();
         let outside = !(start as f64..end as f64).contains(&here);
-        let back = here < run.here - TINY as f64;
+        let cycle = self.transport().active_cycle();
+        let threshold = cycle.map_or(TINY as f64, |(a, b)| (TINY as f64).min((b - a) as f64 / 2.));
+        let back = here < run.here - threshold;
         run.here = here;
         self.core.audition = Some(run);
         let moved = self.core.jumps != run.jumps;
@@ -317,8 +333,12 @@ impl Session {
     }
 
     fn prepare_take(&mut self, mut run: TakeAudition) -> Result<(), SessionError> {
-        let needs = self.planner.audition_needs(run.info.range);
-        if !self.sounds.is_settled(&needs)? {
+        let needs = self.planner.audition_needs(run.place.0, run.info.range);
+        if !self.sounds.is_settled(&needs)?
+            || !self
+                .sounds
+                .prepare_take_parameters(self.planner.audition_parameters())
+        {
             if run.since.elapsed() < Duration::from_secs(30) {
                 return Ok(());
             }
@@ -339,7 +359,11 @@ impl Session {
         self.update_plan();
         if run.rest.is_some() {
             let core = &mut self.core;
-            core.private = core.engine.host_time()..u64::MAX;
+            let now = core.engine.host_time();
+            if !core.private.contains(&now) {
+                core.private.start = now;
+            }
+            core.private.end = u64::MAX;
             core.engine.set_loop(None);
             core.engine.seek(run.info.range.0);
             core.engine.play();

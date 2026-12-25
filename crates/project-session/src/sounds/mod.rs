@@ -87,6 +87,8 @@ pub(crate) struct Sounds {
     files: Files,
     slots: Slots,
     last_touched: Option<(SlotId, u32)>,
+    /// Earliest host time at which the take's plan has left the output.
+    return_at: Option<u64>,
     renders: Renders,
     bouncing: std::collections::VecDeque<Bouncing>,
     /// The last bounce did not want to go on without a sound, see [`Late::Wait`].
@@ -399,6 +401,16 @@ impl crate::Session {
     /// not be imported any more, nor be kept for the next time.
     pub(crate) fn close_sounds(&mut self) -> Vec<String> {
         self.sounds.bouncing.clear();
+        if let Some(end) = self.sounds.return_at {
+            while self.core.engine.host_time() < end {
+                let step = Duration::from_millis(1);
+                if self.core.is_offline {
+                    self.core.engine.advance(step);
+                } else {
+                    thread::sleep(step);
+                }
+            }
+        }
         self.sounds.tick_parameters(&mut self.core, true);
         self.sounds.renders = Renders::default();
         self.sounds.files = Files::default();

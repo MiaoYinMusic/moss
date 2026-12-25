@@ -9,6 +9,7 @@ use moss_project_model::{
     Automated, Clip, ClipId, Editor, MAX_TIME, Project, SlotId, Ticks, TrackId,
 };
 
+use super::{LoadedPlugin, Reply, answer};
 use crate::automation::{Pass, RAMP, TOLERANCE};
 use crate::state::Core;
 use crate::{AutomationMode, SessionError};
@@ -19,6 +20,10 @@ mod recovery;
 pub(in crate::sounds) struct PluginAutomation {
     rides: BTreeMap<u32, Ride>,
     returns: Vec<(u32, f64)>,
+    reading: Option<(Vec<u32>, Reply<Vec<f64>>)>,
+    /// A refusal or a hand move leaves no value to put back.
+    prepared: BTreeMap<u32, Option<f64>>,
+    before_take: BTreeMap<u32, f64>,
 }
 
 /// Lives with the take, independently of the plug-in processes.
@@ -132,6 +137,62 @@ fn position(core: &Core, time: u64) -> Heard {
 }
 
 impl PluginAutomation {
+    pub fn prepare_take(&mut self, plugin: &dyn LoadedPlugin, mut ids: Vec<u32>) -> bool {
+        ids.retain(|id| !self.before_take.contains_key(id) && !self.prepared.contains_key(id));
+        if ids.is_empty() {
+            return true;
+        }
+        if self
+            .reading
+            .as_ref()
+            .is_some_and(|(asked, _)| *asked != ids)
+        {
+            self.reading = None;
+        }
+        let (asked, reply) = self.reading.get_or_insert_with(|| {
+            let reply = plugin.parameter_values(&ids);
+            (ids, reply)
+        });
+        let Some(result) = answer(reply) else {
+            return false;
+        };
+        let mut values = result.unwrap_or_default().into_iter();
+        for &id in asked.iter() {
+            self.prepared.entry(id).or_insert(values.next());
+        }
+        self.reading = None;
+        true
+    }
+
+    pub fn end_take(&mut self, played: bool) -> bool {
+        self.reading = None;
+        for (id, value) in std::mem::take(&mut self.prepared) {
+            if played && let Some(value) = value {
+                self.before_take.entry(id).or_insert(value);
+            }
+        }
+        !self.before_take.is_empty()
+    }
+
+    pub fn moved(&mut self, id: u32) {
+        self.before_take.remove(&id);
+        let pending = self
+            .reading
+            .as_ref()
+            .is_some_and(|(ids, _)| ids.contains(&id));
+        if pending || self.prepared.contains_key(&id) {
+            self.prepared.insert(id, None);
+        }
+    }
+
+    pub fn return_after_take(&mut self, project: &Project, slot: SlotId) {
+        for (id, value) in std::mem::take(&mut self.before_take) {
+            if project.curve(Automated::Parameter(slot, id)).is_none() && !self.held(id) {
+                self.returns.push((id, value));
+            }
+        }
+    }
+
     pub fn held(&self, id: u32) -> bool {
         self.rides.contains_key(&id)
     }

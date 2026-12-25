@@ -342,7 +342,7 @@ fn commit(
         }
         if project.heard_curve(of).is_none() {
             fixed.push((of, value));
-        } else if core.mix.writes(project, of) && !core.private_at(core.engine.host_time()) {
+        } else if core.mix.writes(project, of) && !core.playing_from_rest() {
             points.push((of, value));
         }
     }

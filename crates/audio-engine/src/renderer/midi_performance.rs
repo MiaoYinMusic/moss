@@ -1,6 +1,8 @@
 //! What an instrument is told: the notes and controllers of the plan and those
 //! played live, merged so that no key is left hanging.
 
+use std::sync::Arc;
+
 use moss_project_model::{MidiInput, MidiPlayer, MidiScore, TICKS_PER_QUARTER, Ticks};
 
 // TrackState can inherit the player across note edits. Only a different
@@ -8,13 +10,25 @@ use moss_project_model::{MidiInput, MidiPlayer, MidiScore, TICKS_PER_QUARTER, Ti
 pub(crate) fn same_score(a: &PlanTrack, b: &PlanTrack) -> bool {
     match (&a.midi_fx, &b.midi_fx) {
         (None, None) => true,
-        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a.chain() == b.chain(),
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.chain() == b.chain(),
         _ => false,
     }
 }
 
+/// Whether a region that plays at `from` has another choice than before. A new
+/// region, for example after a split, goes on with what it had.
+fn is_another_take(old: &[PlanTake], new: &[PlanTake], from: f64) -> bool {
+    let mut old = old.iter().peekable();
+    new.iter().any(|take| {
+        while old.next_if(|it| it.clip < take.clip).is_some() {}
+        old.next_if(|it| it.clip == take.clip)
+            .is_some_and(|it| it.choice != take.choice)
+            && (take.start as f64..take.end as f64).contains(&from)
+    })
+}
+
 use crate::engine::playback_plan::{
-    CONTROLS, PITCH_BEND, PRESSURE, PlanTrack, control_of, event_of,
+    CONTROLS, PITCH_BEND, PRESSURE, PlanTake, PlanTrack, control_of, event_of,
 };
 use crate::processor::{MAX_EVENTS, NoteEvent, NoteKind};
 
@@ -371,9 +385,14 @@ impl Performance {
         self.chase = true;
     }
 
-    /// Pick up the notes and controllers of another take.
-    pub fn change_take(&mut self) {
-        self.chase_take = true;
+    /// Pick up the notes and controllers of another take that is chosen here.
+    pub fn follow_takes(&mut self, old: &PlanTrack, new: &PlanTrack, from: f64) {
+        let has_arp = (new.midi_fx.as_ref()).is_some_and(|score| score.has_arp());
+        if !has_arp && is_another_take(&old.performance, &new.performance, from) {
+            self.chase_take = true;
+        } else if new.midi_fx.is_some() && !Arc::ptr_eq(&new.controls, &old.controls) {
+            self.chase = true;
+        }
     }
 
     pub fn is_played_live(&self) -> bool {
@@ -505,6 +524,9 @@ impl Performance {
         };
         self.by_plan &= !keep;
         self.held.fill(None);
+        // The player cannot release keys until the first block with a tick.
+        let wait = playing && from == until && std::mem::take(&mut self.chase_take);
+        let mut releasing = playing && self.chase_take;
         self.prepare(
             track.0,
             track.1,
@@ -518,6 +540,7 @@ impl Performance {
             scratch,
         );
         self.by_plan |= keep;
+        self.chase_take |= wait;
         if rebuild || moved_clock {
             player.position(score, from, playing, previous, self.by_plan);
         } else if self.follow_score && playing {
@@ -542,6 +565,14 @@ impl Performance {
                     velocity: f32::from(velocity) / 127.,
                 }
             };
+            // The player's initial releases must precede the returning pedal.
+            releasing &= at == from && velocity == 0;
+            if releasing {
+                let offs = self.events.iter().take_while(|e| e.kind == NoteKind::Off);
+                let i = offs.count();
+                self.events.insert(i, event(0, key, kind));
+                return;
+            }
             // Edits take effect at the block boundary, which can fall
             // between ticks. Scheduled events keep the song clock.
             let at = if rebuild && !moved_clock && at == from {

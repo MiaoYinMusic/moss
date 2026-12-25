@@ -17,7 +17,7 @@ pub use devices::latency::{has_input, input_delay, plays_on_speakers};
 pub use devices::{DeviceInfo, EngineError, input_devices, output_devices};
 pub use engine::playback_plan::{
     Fade, MAX_SENDS, MAX_TRACKS, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote,
-    PlanParameter, PlanPrints, PlanSend, PlanTrack, RemoteFader, Tap, TrackKey,
+    PlanParameter, PlanPrints, PlanSend, PlanTake, PlanTrack, RemoteFader, Tap, TrackKey,
 };
 pub use engine::playhead::Heard;
 pub use engine::realtime::{AudioThreadGuard, CheckedAllocator, allocation_violations};

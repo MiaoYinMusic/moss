@@ -8,12 +8,11 @@
 mod track_renders;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use moss_audio_engine::{
     Fade, NoteKind, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote, PlanParameter,
-    PlanPrints, PlanSend, PlanTrack, Tap,
+    PlanPrints, PlanSend, PlanTake, PlanTrack, Tap,
 };
 use moss_project_model::{
     AudioSpan, Automated, Bars, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
@@ -262,7 +261,7 @@ struct Song {
 }
 
 struct Planned {
-    performance: u64,
+    performance: Arc<[PlanTake]>,
     midi_fx: Option<Arc<moss_project_model::MidiScore>>,
     ends: Arc<[Ticks]>,
     notes: Arc<[PlanNote]>,
@@ -302,10 +301,30 @@ impl Planner {
         self.instead.clear();
     }
 
-    pub fn audition_needs(&self, (start, end): (Ticks, Ticks)) -> Vec<Need> {
-        let needs = self.instead.values().flat_map(|t| &t.needs);
+    pub fn audition_needs(&self, track: TrackId, (start, end): (Ticks, Ticks)) -> Vec<Need> {
+        let real = self
+            .tracks
+            .get(&track)
+            .filter(|_| !self.instead.contains_key(&track));
+        let needs = self.instead.values().chain(real).flat_map(|t| &t.needs);
         let needs = needs.filter(|need| need.start < end && need.end > start);
         needs.cloned().collect()
+    }
+
+    pub fn audition_parameters(&self) -> BTreeMap<SlotId, Vec<u32>> {
+        let mut only: BTreeMap<SlotId, Vec<u32>> = BTreeMap::new();
+        for (track, take) in &self.instead {
+            let real = self
+                .tracks
+                .get(track)
+                .map_or(&[][..], |t| &t.parameters[..]);
+            for &(slot, id, _) in take.parameters.iter() {
+                if !real.iter().any(|&(s, p, _)| (s, p) == (slot, id)) {
+                    only.entry(slot).or_default().push(id);
+                }
+            }
+        }
+        only
     }
 
     pub fn for_bounce() -> Self {
@@ -384,7 +403,7 @@ impl Planner {
             };
             PlanTrack {
                 is_instrument: kind == TrackKind::Instrument,
-                performance: planned.performance,
+                performance: planned.performance.clone(),
                 midi_fx,
                 notes,
                 controls,
@@ -762,7 +781,7 @@ impl Planned {
         let clips = clips.filter_map(|(span, need)| audio_clip(project, material, span, need));
         let clips = vec![(Vec::new(), clips.collect())];
         Self {
-            performance: 0,
+            performance: [].into(),
             midi_fx: None,
             ends: [].into(),
             notes: [].into(),
@@ -951,15 +970,16 @@ impl Planned {
     }
 }
 
-/// Another number when another take or comp is chosen for a region.
-fn choices_on(project: &Project, track: TrackId) -> u64 {
-    let mut choices = DefaultHasher::new();
-    for clip in project.clips_on(track) {
-        if let Some(chosen) = clip.chosen {
-            (clip.id, chosen.choice).hash(&mut choices);
-        }
-    }
-    choices.finish()
+fn choices_on(project: &Project, track: TrackId) -> Arc<[PlanTake]> {
+    let choices = project.clips_on(track).filter_map(|clip| {
+        Some(PlanTake {
+            clip: clip.id,
+            choice: clip.chosen?.choice,
+            start: clip.start,
+            end: clip.repeats_until,
+        })
+    });
+    choices.collect()
 }
 
 /// The clips that go through everything behind the instrument, and the others in the

@@ -202,8 +202,8 @@ fn notes_play_live_or_from_their_file() {
 fn choosing_a_take_changes_the_performance_but_moving_the_region_does_not() {
     let mut editor = editor();
     let (track, clip) = notes(&mut editor);
-    let number = |e: &Editor| live_track(e.project(), track, None).performance;
-    let without_takes = number(&editor);
+    let choices = |e: &Editor| live_track(e.project(), track, None).performance;
+    assert!(choices(&editor).is_empty());
     let take = NewMidiTake {
         start: BAR,
         end: 3 * BAR,
@@ -219,14 +219,15 @@ fn choosing_a_take_changes_the_performance_but_moving_the_region_does_not() {
     editor
         .record_midi_takes(track, Some(clip.id), &[take], Some(0))
         .unwrap();
-    let second = number(&editor);
-    assert_ne!(second, without_takes);
+    let second = choices(&editor)[0];
+    assert_eq!((second.start, second.end), (BAR, 3 * BAR));
     let project = editor.project();
     let folder = project.takes_of(project.clip(clip.id).unwrap()).unwrap();
     let first = moss_project_model::Choice::Take(folder.takes[0].id);
     editor.choose_take(clip.id, first).unwrap();
-    let chosen = number(&editor);
-    assert_ne!(chosen, second);
+    let chosen = choices(&editor)[0];
+    assert_eq!(chosen.choice, first);
+    assert_ne!(chosen.choice, second.choice);
     editor
         .move_clips(&[ClipTarget {
             clip: clip.id,
@@ -234,7 +235,9 @@ fn choosing_a_take_changes_the_performance_but_moving_the_region_does_not() {
             start: 4 * BAR,
         }])
         .unwrap();
-    assert_eq!(number(&editor), chosen);
+    let moved = choices(&editor)[0];
+    assert_eq!((moved.clip, moved.choice), (chosen.clip, chosen.choice));
+    assert_eq!((moved.start, moved.end), (4 * BAR, 6 * BAR));
 }
 
 #[test]

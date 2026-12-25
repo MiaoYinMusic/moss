@@ -110,6 +110,29 @@ fn notes() -> (Rig, ClipId, TakeId) {
     (rig, clip, id)
 }
 
+fn with_knob() -> (Rig, ClipId, TakeId) {
+    let (mut rig, clip, id) = notes();
+    let track = rig.project().clip(clip).unwrap().track;
+    let slot = rig.project().instrument(track).unwrap().id;
+    let knob = Automated::Parameter(slot, 7);
+    let other = take(&rig, clip, 1);
+    rig.edit(|e| {
+        e.choose_take(clip, Choice::Take(id))?;
+        e.add_points(knob, &[(0, 1.), (Q, 1.)])?;
+        e.choose_take(clip, Choice::Take(other))
+    })
+    .unwrap();
+    rig.tick();
+    assert!(rig.project().curve(knob).is_none());
+    rig.plugin().turn_knob(51);
+    (rig, clip, id)
+}
+
+fn nanos(rig: &Rig) -> u64 {
+    let second = moss_audio_engine::host_time_from_nanos(1_000_000_000);
+    (u128::from(rig.host_time()) * 1_000_000_000 / u128::from(second)) as u64
+}
+
 fn unchanged(rig: &mut Rig, listen: impl FnOnce(&mut Rig)) {
     let before = rig.project().clone();
     let document = rig.editor().document().clone();
@@ -337,6 +360,96 @@ fn notes_are_picked_up_in_the_middle_in_both_directions() {
 }
 
 #[test]
+fn only_the_take_moves_the_knob_then_the_organ_returns_to_its_old_sound() {
+    for playing in [false, true] {
+        let (mut rig, clip, id) = with_knob();
+        let plugin = rig.plugin();
+        if playing {
+            rig.play_from(0);
+        }
+        plugin.delay_read.set(true);
+        rig.audition_take(clip, id, None, true).unwrap();
+        rig.play_for(MOMENT);
+        assert!(!rig.auditioned_take().unwrap().is_playing);
+        assert_eq!(plugin.knob(), 51);
+        plugin.delay_read.set(false);
+        rig.play_for(MOMENT);
+        assert_eq!(plugin.knob(), 255);
+        rig.end_audition();
+        rig.tick();
+        assert_eq!(plugin.knob(), 255);
+        rig.play_for(MOMENT);
+        assert_eq!(plugin.knob(), 51);
+        assert_eq!(plugin.sets.borrow().as_slice(), &[(7, 0.2)]);
+        assert_eq!(rig.transport().playing, playing);
+    }
+}
+
+#[test]
+fn two_quick_auditions_restore_the_first_value_once_on_stop() {
+    let (mut rig, clip, id) = with_knob();
+    let plugin = rig.plugin();
+    let reads = plugin.reads.get();
+    rig.play_from(0);
+    for _ in 0..2 {
+        rig.audition_take(clip, id, None, true).unwrap();
+        rig.play_for(MOMENT);
+        assert_eq!(plugin.knob(), 255);
+        assert!(plugin.sets.borrow().is_empty());
+    }
+    rig.stop();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.reads.get(), reads + 1);
+    assert_eq!(plugin.knob(), 51);
+    assert_eq!(plugin.sets.borrow().len(), 1);
+}
+
+#[test]
+fn the_organ_keeps_a_hand_move_instead_of_returning_after_the_take() {
+    let (mut rig, clip, id) = with_knob();
+    let plugin = rig.plugin();
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 255);
+    let now = nanos(&rig);
+    plugin.gesture(now, ParameterEdit::Moved(7, 0.6));
+    plugin.gesture(now, ParameterEdit::Released(7));
+    rig.end_audition();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 153);
+    assert!(plugin.sets.borrow().is_empty());
+}
+
+#[test]
+fn a_new_curve_takes_over_before_the_saved_value_is_sent() {
+    let (mut rig, clip, id) = with_knob();
+    let track = rig.project().clip(clip).unwrap().track;
+    let slot = rig.project().instrument(track).unwrap().id;
+    let plugin = rig.plugin();
+    rig.play_from(0);
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 255);
+    rig.end_audition();
+    rig.edit(|e| e.add_points(Automated::Parameter(slot, 7), &[(0, 0.4)]))
+        .unwrap();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 102);
+    assert!(plugin.sets.borrow().is_empty());
+}
+
+#[test]
+fn closing_during_a_take_restores_the_organ_before_saving() {
+    let (mut rig, clip, id) = with_knob();
+    let plugin = rig.plugin();
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 255);
+    rig.close();
+    assert_eq!(plugin.knob(), 51);
+}
+
+#[test]
 fn a_private_run_plays_the_cycle_once_then_returns() {
     let (mut rig, clip, id) = audio();
     rig.seek(8 * Q);
@@ -407,6 +520,26 @@ fn a_range_ends_at_its_edge_or_when_the_cycle_jumps() {
     rig.play_for(6 * MOMENT);
     assert!(rig.auditioned_take().unwrap().is_held);
     rig.end_audition();
+    assert!(rig.transport().playing);
+}
+
+#[test]
+fn an_agent_hears_a_short_cycle_only_once() {
+    let (mut rig, clip, id) = notes();
+    rig.edit(|e| e.set_tempo_at(0, Bpm::new(40.).unwrap()))
+        .unwrap();
+    rig.tick();
+    rig.set_cycle(Some((0, 180)), true);
+    rig.play_from(0);
+    rig.audition_take(clip, id, None, false).unwrap();
+    rig.advance(Duration::from_millis(15));
+    rig.tick();
+    assert!(rig.playhead() > 150.);
+    assert!(rig.auditioned_take().is_some());
+    rig.advance(Duration::from_millis(1));
+    rig.tick();
+    assert!(rig.playhead() < 50.);
+    assert!(rig.auditioned_take().is_none());
     assert!(rig.transport().playing);
 }
 
@@ -601,6 +734,61 @@ fn a_track_that_plays_its_input_cannot_play_a_take() {
 }
 
 #[test]
+fn a_typed_value_counts_as_soon_as_the_private_run_ends() {
+    let (mut rig, clip, id) = notes();
+    let track = rig.project().clip(clip).unwrap().track;
+    let volume = Automated::Volume(track);
+    rig.edit(|e| e.add_points(volume, &[(0, -12.), (Q, 0.)]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.tick();
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    rig.end_audition();
+    rig.set_value(volume, -3.).unwrap();
+    assert_eq!(rig.project().points(volume)[0].value, -3.);
+}
+
+#[test]
+fn a_move_in_the_last_half_of_the_output_buffer_is_private() {
+    let (mut rig, clip, id) = notes();
+    let track = rig.project().clip(clip).unwrap().track;
+    let slot = rig.project().instrument(track).unwrap().id;
+    let knob = Automated::Parameter(slot, 7);
+    rig.edit(|e| e.add_points(knob, &[(0, 0.1), (Q, 0.9)]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.tick();
+    let before = rig.project().points(knob);
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    rig.end_audition();
+    let late = nanos(&rig) + 4_000_000;
+    rig.advance(TICK);
+    rig.plugin().gesture(late, ParameterEdit::Moved(7, 0.5));
+    rig.plugin().gesture(late, ParameterEdit::Released(7));
+    rig.tick();
+    assert_eq!(rig.project().points(knob), before);
+}
+
+#[test]
+fn a_late_move_of_the_first_of_two_private_runs_stays_private() {
+    let (mut rig, clip, id) = notes();
+    let track = rig.project().clip(clip).unwrap().track;
+    let source = rig.project().clip(clip).unwrap().source;
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    let first = nanos(&rig) - 50_000_000;
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.plugin().gesture(first, ParameterEdit::Moved(7, 0.5));
+    rig.plugin().gesture(first, ParameterEdit::Released(7));
+    rig.play_for(MOMENT);
+    rig.end_audition();
+    assert!(rig.project().controls(source).is_empty());
+}
+
+#[test]
 fn a_private_run_does_not_write_faders_or_late_plugin_moves() {
     let (mut rig, clip, id) = notes();
     let region = rig.project().clip(clip).unwrap();
@@ -613,8 +801,7 @@ fn a_private_run_does_not_write_faders_or_late_plugin_moves() {
     let points = rig.project().points(volume);
     let plugin = rig.plugin();
     let slot = rig.project().instrument(track).unwrap().id;
-    let second = moss_audio_engine::host_time_from_nanos(1_000_000_000);
-    let start = rig.host_time() * 1_000_000_000 / second;
+    let start = nanos(&rig);
     rig.audition_take(clip, id, None, true).unwrap();
     rig.play_for(MOMENT);
     rig.hold(volume, -3.);
@@ -693,15 +880,20 @@ fn a_take_that_cannot_be_stretched_is_refused_with_the_reason() {
     rig.edit(|e| e.set_follow_tempo(&[clip], true)).unwrap();
     rig.edit(|e| e.set_tempo_at(0, Bpm::new(400.).unwrap()))
         .unwrap();
-    let id = take(&rig, clip, 0);
     rig.until("the original is ready", |s| {
         s.file_state(file) == FileState::Ready
     });
-    support::wait_for_message([&mut rig], "the reason", |[s]| {
-        let error = s.audition_take(clip, id, None, true).err();
-        error.is_some_and(|e| e.to_string().contains("could not stretch"))
-    });
-    assert!(rig.auditioned_take().is_none());
+    let id = take(&rig, clip, 0);
+    for is_chosen in [false, true] {
+        if is_chosen {
+            rig.edit(|e| e.choose_take(clip, Choice::Take(id))).unwrap();
+        }
+        support::wait_for_message([&mut rig], "the reason", |[s]| {
+            let error = s.audition_take(clip, id, None, true).err();
+            error.is_some_and(|e| e.to_string().contains("could not stretch"))
+        });
+        assert!(rig.auditioned_take().is_none());
+    }
 }
 
 #[test]
@@ -782,8 +974,7 @@ fn a_plugin_move_from_before_the_audition_is_kept() {
         rig.set_automation_mode(&[track], AutomationMode::Touch);
         rig.tick();
         let plugin = rig.plugin();
-        let second = moss_audio_engine::host_time_from_nanos(1_000_000_000);
-        let now = rig.host_time() * 1_000_000_000 / second;
+        let now = nanos(&rig);
         rig.advance(MOMENT);
         if listens {
             rig.audition_take(clip, id, None, true).unwrap();

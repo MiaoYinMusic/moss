@@ -245,6 +245,29 @@ impl Parameters {
 }
 
 impl Sounds {
+    pub(crate) fn prepare_take_parameters(&mut self, lanes: BTreeMap<SlotId, Vec<u32>>) -> bool {
+        let mut ready = true;
+        for (slot, ids) in lanes {
+            if let Some(running) = self.running_mut(slot) {
+                let hands = &mut running.parameters.hands;
+                ready &= hands.prepare_take(&*running.plugin, ids);
+            }
+        }
+        ready
+    }
+
+    pub(crate) fn end_take_parameters(&mut self, end: Option<u64>) {
+        let mut pending = false;
+        for live in &mut self.slots.live {
+            if let Phase::Running(running) = &mut live.phase {
+                pending |= running.parameters.hands.end_take(end.is_some());
+            }
+        }
+        if pending && end.is_some() {
+            self.return_at = end;
+        }
+    }
+
     fn running_mut(&mut self, slot: SlotId) -> Option<&mut Running> {
         let live = self.slots.live.iter_mut().find(|live| live.slot == slot)?;
         if live.device.plugin().is_none() || live.keeper().is_none() {
@@ -297,6 +320,13 @@ impl Sounds {
     fn poll_parameters(&mut self, core: &mut Core, closing: bool, ending_notes: bool) {
         let mut held = BTreeSet::new();
         let mut touched = None;
+        let restore = core.audition.is_none()
+            && self
+                .return_at
+                .is_some_and(|end| core.engine.host_time() >= end);
+        if restore {
+            self.return_at = None;
+        }
         let playing = &self.slots.playing;
         for live in &mut self.slots.live {
             if live.device.plugin().is_none() || live.keeper().is_none() {
@@ -344,11 +374,15 @@ impl Sounds {
                     p.hands.edit(core, slot, time, event.edit, fixed);
                 }
                 if let ParameterEdit::Moved(id, value) = event.edit {
+                    p.hands.moved(id);
                     p.values.insert(id, value);
                 }
                 core.changed.parameters.insert(slot);
             }
             p.hands.tick(core, slot, closing);
+            if restore {
+                p.hands.return_after_take(core.editor.project(), slot);
+            }
             for (id, value) in p.hands.take_returns() {
                 if core
                     .editor
@@ -625,6 +659,7 @@ impl Session {
         let plugin = &*running.plugin;
         let revision = plugin.changes().wrapping_add(1);
         let accepted = p.send(plugin, id, value, gesture)?;
+        p.hands.moved(id);
         if let Some(by) = by {
             // Queue the save before returning to the caller. In particular
             // another turn before the next tick must not enter this snapshot.
