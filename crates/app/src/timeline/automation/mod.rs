@@ -592,16 +592,16 @@ impl Timeline {
 
     /// Ends a line that was bent with this button. Without a drag the press asked for the menu.
     pub fn released_right(&mut self, at: Pt, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Gesture::Curve(CurveDrag {
-            button: MouseButton::Right,
-            has_moved,
-            ..
-        })) = self.gesture
-        else {
+        let Some(Gesture::Curve(drag)) = self.gesture else {
             return;
         };
+        let is_own = drag.button == MouseButton::Right;
+        // On the Mac GPUI makes the release of the left button one of this button if ⌃ is held.
+        if !is_own && !drag.modifiers.control {
+            return;
+        }
         self.released(cx);
-        if !has_moved {
+        if is_own && !drag.has_moved {
             let press = MouseDownEvent {
                 button: MouseButton::Right,
                 position: at,
