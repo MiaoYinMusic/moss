@@ -478,6 +478,9 @@ impl Client {
             Err(e) => {
                 let mut error =
                     serde_json::json!({"error":e.text,"owner":e.owner,"names_are_data":true});
+                if call.tool == "transport" {
+                    error["audition"] = self.desk.audition(s);
+                }
                 if matches!(call.tool.as_str(), "do" | "undo" | "look")
                     || (call.tool == "read" && call.args["kind"] == "project")
                 {
@@ -705,6 +708,9 @@ mod tests {
         assert_eq!(rows[4][2], json!([tracks[6]["id"]]));
         let rows = b(s, "transport", json!({"action":"stop"}))["others"].take();
         assert_eq!(rows["more"], 2);
+        let refused = b(s, "transport", json!({"action":"audition_take"}));
+        assert!(refused["error"].is_string());
+        assert_eq!(refused.get("audition"), Some(&Value::Null));
 
         s.undo(moss_project_model::UndoScope::Everything).unwrap();
         let found = a(s, "find_actions", json!({}));

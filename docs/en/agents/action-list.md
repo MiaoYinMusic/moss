@@ -4,6 +4,8 @@
 
 [Read the project](reading.md) first and use [read check](reading.md#read-check) to find problems. Look up action names by category below. Use the [MCP tools](mcp.md#find-actions) for arguments and examples. See how to [group actions in one request](actions.md#one-request).
 
+To audition a take, use [`audition_take` and `stop_audition` in `transport`](mcp.md#local-transport).
+
 | Category | Actions |
 | --- | --- |
 | [Tracks and sends](editing.md#edit-several-channel-strips-at-once) | `add_track`, `set_strip`, `set_output`, `set_track_inputs`, `arm_tracks`, `solo_tracks`, `delete_track`, `duplicate_track`, `move_tracks`, `create_track_stack`, `flatten_track_stack`, `convert_folder_stack`, `group_into_bus`, `add_send`, `set_send`, `remove_send`, `add_output_bus`, `remove_output_bus` |

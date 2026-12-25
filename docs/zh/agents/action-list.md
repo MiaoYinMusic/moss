@@ -4,6 +4,8 @@
 
 先[读取工程](reading.md)，用 [read check](reading.md#read-check) 找出问题，再按类别查操作名。参数和例子可用 [MCP 工具](mcp.md#查找操作)查询，组合方式见[一次请求](actions.md#一次请求)。
 
+试听分段用 [`transport` 的 `audition_take` 和 `stop_audition`](mcp.md#本机走带)。
+
 | 类别 | 操作 |
 | --- | --- |
 | [轨道与发送](editing.md#同时改几条通道条) | `add_track`、`set_strip`、`set_output`、`set_track_inputs`、`arm_tracks`、`solo_tracks`、`delete_track`、`duplicate_track`、`move_tracks`、`create_track_stack`、`flatten_track_stack`、`convert_folder_stack`、`group_into_bus`、`add_send`、`set_send`、`remove_send`、`add_output_bus`、`remove_output_bus` |

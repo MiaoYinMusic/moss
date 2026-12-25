@@ -60,7 +60,13 @@ Moss tools return only text and numbers. The agent can’t hear the audio. Call 
 
 ### Local transport
 
-Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires `at`), `cycle` (requires `from` and `to`) or `cycle_off`. This controls only this Mac. Moss refuses during recording or shared playback.
+Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires `at`), `cycle` (requires `from` and `to`) or `cycle_off`. These commands and the two audition commands control only this Mac. Moss refuses them during recording or while following shared playback.
+
+`{"action":"audition_take","region":"r4","take":2,"from":"5","to":"7"}` plays an audio or MIDI take in the mix without changing the project or adding an undo step. Only the person at this Mac hears it. The agent can’t hear it. Use the number from `read takes`. Give both positions in bars, with `from` before `to`, or omit both to use the take’s range.
+
+During playback, the playhead must be in range. The song continues from there. From rest, Moss plays the range once and returns the playhead to its original position. If you omit the range when starting from rest, an active cycle limits playback to the part of the take it overlaps.
+
+The audition ends at `to` or when the cycle repeats. Send `{"action":"stop_audition"}` to end it sooner. If there’s no audition, nothing happens. Moss refuses both audition commands while the person holds the speaker button. Play, stop, seek and cycle changes still end a held audition.
 
 `{"action":"overlapping_audio"}` tells what the person’s next recording does where audio regions already are. Add `mode` to change it. With `take_folder` the recording becomes [a take of every region it overlaps](../guide/key-commands.md#what-becomes-a-take). With `new_region` it becomes a region of its own. The setting stays on this Mac, outside the project, and can’t be undone. It also works during recording but leaves the current recording alone.
 
@@ -68,7 +74,9 @@ Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires 
 
 The action `keyboard_transpose` sets [Keyboard Transpose](../features/instruments-and-routing.md#play-in-another-key). Give `semitones` from −24 to 24, as in `{"action":"keyboard_transpose","semitones":2}`. It applies to keys that the person presses from then on, even during recording. It is no edit of the project and has no undo step. To shift existing notes, use `do`.
 
-Every reply gives `playing`, `cycle_is_on`, `overlapping_audio`, `overlapping_midi` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
+Every successful reply gives `playing`, `audition`, `cycle_is_on`, `overlapping_audio`, `overlapping_midi` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
+
+Even a refusal includes `audition`. Its value is `null` or an object such as `{"region":"r4","take":2,"from":"5","to":"7","state":"playing"}`. It gives the actual range and the take number for this connection. While Moss prepares the files, `state` is `"preparing"`. For an audition from rest, `playing` stays `false` even while the take sounds. `look` shows the same information in `pointing.audition`.
 
 ### Voice chat
 

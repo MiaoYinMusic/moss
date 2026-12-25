@@ -3,7 +3,7 @@
 //! When listening together, the room decides when it starts. `sharing` then does
 //! what the engine would be told here.
 
-use moss_project_model::Ticks;
+use moss_project_model::{ClipId, TakeId, Ticks};
 
 use crate::state::Core;
 use crate::{Session, SessionError};
@@ -73,6 +73,8 @@ pub enum Audition {
     Stop,
     Seek(Ticks),
     Cycle(Option<(Ticks, Ticks)>),
+    Take(ClipId, TakeId, Option<(Ticks, Ticks)>),
+    StopAudition,
 }
 
 impl Session {
@@ -93,6 +95,13 @@ impl Session {
                 "Wait for recording or shared playback to end before using local transport.",
             ));
         }
+        if matches!(command, Audition::Take(..) | Audition::StopAudition)
+            && self.auditioned_take().is_some_and(|a| a.is_held)
+        {
+            return Err(SessionError::say(
+                "Wait for the person to release the speaker button.",
+            ));
+        }
         self.end_audition();
         match command {
             Audition::Play(at) => self.core.play_from(
@@ -104,6 +113,10 @@ impl Session {
             Audition::Cycle(range) => self
                 .core
                 .set_cycle(range.or(self.transport().cycle), range.is_some()),
+            Audition::Take(clip, take, range) => {
+                return self.audition_take(clip, take, range, false);
+            }
+            Audition::StopAudition => {}
         }
         Ok(())
     }

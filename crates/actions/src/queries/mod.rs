@@ -136,6 +136,26 @@ fn compact_tracks(tracks: &mut [Value]) -> bool {
 }
 
 impl ActionRunner {
+    /// The same local audition in transport and in the window's selection.
+    pub fn audition(&mut self, session: &Session) -> Value {
+        let Some(a) = session.auditioned_take() else {
+            return Value::Null;
+        };
+        let p = session.project();
+        let folder = p.clip(a.clip).and_then(|c| p.takes_of(c));
+        let Some(i) = folder.and_then(|f| f.takes.iter().position(|t| t.id == a.take)) else {
+            return Value::Null;
+        };
+        let take = self.numbers.take_number(a.clip, a.take, i);
+        json!({
+            "region": self.names().of(Thing::Region(a.clip)),
+            "take": take,
+            "from": position(a.range.0, p.bars()),
+            "to": position(a.range.1, p.bars()),
+            "state": if a.is_playing { "playing" } else { "preparing" },
+        })
+    }
+
     /// Survey the song, its keys if somebody has set any, tracks, regions and selection.
     /// Names and texts in it can come from other people.
     pub fn look(&mut self, session: &Session, pointing: &Pointing) -> Value {
@@ -152,6 +172,7 @@ impl ActionRunner {
         skip: usize,
         told: &mut Told,
     ) -> Value {
+        let audition = self.audition(session);
         let (project, names) = (session.project(), &mut *self.names());
         let bars = project.bars();
         let place = |tick| position(tick, bars);
@@ -250,6 +271,7 @@ impl ActionRunner {
                 "notes":region_id.map(|region|json!({"region":region,"numbers":selected_notes})),
                 "automation":curve,
                 "playing":session.transport().playing,
+                "audition":audition,
                 "cycle_is_on":pointing.cycle_is_on,
                 "playhead": place(pointing.playhead),
                 "cycle": cycle,
