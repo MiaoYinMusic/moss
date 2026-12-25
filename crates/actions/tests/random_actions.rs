@@ -620,6 +620,10 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
             by(&after["tracks"], "id", &a["tracks"][0])["armed"],
             a["on"]
         ),
+        "monitor_tracks" => assert_eq!(
+            by(&after["tracks"], "id", &a["tracks"][0])["monitoring"],
+            a["on"]
+        ),
         "set_zone" => {
             let zone = tracks(after)
                 .iter()
@@ -909,7 +913,7 @@ fn order(r: &mut Random) -> Vec<&'static str> {
             "group_into_bus",
             "delete_track",
         ],
-        vec!["set_track_inputs", "arm_tracks"],
+        vec!["set_track_inputs", "monitor_tracks", "arm_tracks"],
         vec!["add_output_bus", "remove_output_bus"],
         vec![
             "add_effect",
@@ -1059,7 +1063,7 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
         "rename" => json!({"do":"set_strip","track":mic,"name":name}),
         "set_output" => json!({"do":op,"track":t,"to":bus}),
         "set_track_inputs" => json!({"do":op,"tracks":[mic],"first":1+r.next(3),"stereo":true}),
-        "arm_tracks" => json!({"do":op,"tracks":[mic],"on":true}),
+        "monitor_tracks" | "arm_tracks" => json!({"do":op,"tracks":[mic],"on":true}),
         "duplicate_track" => json!({"do":op,"track":t,"content":r.next(2)==1,"name":"Copy"}),
         "delete_track" => json!({"do":op,"track":named(v,"Copy")["id"]}),
         "move_tracks" => json!({"do":op,"tracks":[named(v,"Copy")["id"]],"before":t,"stack":null}),
@@ -1325,9 +1329,11 @@ fn round(seed: u64) -> Counts {
 
 // These requests need a running plug-in. The parameter snapshots arrive on later ticks.
 fn plugin_requests(seed: u64, counts: &mut Counts) {
+    use moss_project_session::LiveEvent;
+
     let mut r = Random(seed);
     let mut rig = Rig::new("Band");
-    let (_, slot) = rig.add_instrument("Keys");
+    let (track, slot) = rig.add_instrument("Keys");
     rig.edit(|e| e.hand_over_slot(slot, PersonId::from_raw(123)))
         .unwrap();
     let mut desk = ActionRunner::new("Band");
@@ -1353,6 +1359,17 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
     rig.until("first settings", |s| {
         s.plugin_parameters(slot).is_some() && s.project().slot(slot).unwrap().state.is_some()
     });
+    rig.select_track(Some(track));
+    rig.play_from(0);
+    rig.play_for(5 * support::TICK);
+    let key = 48 + (seed % 24) as u8;
+    rig.play_live(LiveEvent::NoteOn { key, velocity: 90 });
+    rig.play_for(10 * support::TICK);
+    rig.play_live(LiveEvent::NoteOff { key });
+    let capture = send(&mut desk, &mut rig, json!({"do":"capture_midi"}));
+    rig.stop();
+    let step = capture["step"].as_u64().unwrap();
+    desk.undo(&mut rig, step).unwrap();
     let before = rig.project().slot(slot).unwrap().state;
     let plugin = rig.plugin();
     let first = rig.plugin_parameters(slot).unwrap()[0].clone();

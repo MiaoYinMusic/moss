@@ -445,10 +445,16 @@ impl Project {
             }
         }
         // A changed source can invalidate a print on another strip.
+        self.add_listeners(&mut dirty.tracks);
+        dirty
+    }
+
+    /// Adds the strips that hear one of these, also through a side chain.
+    pub fn add_listeners(&self, tracks: &mut BTreeSet<TrackId>) {
         if self.slots.values().any(|s| s.side_chain.is_some())
             || self.tracks.values().any(|t| t.input.is_some())
         {
-            let mut pending = dirty.tracks.clone();
+            let mut pending = tracks.clone();
             while let Some(from) = pending.pop_first() {
                 let next = self
                     .slots
@@ -459,13 +465,12 @@ impl Project {
                     .chain(self.track(from).and_then(|t| t.output))
                     .chain(self.sends(from).iter().map(|s| s.to));
                 for id in next {
-                    if dirty.tracks.insert(id) {
+                    if tracks.insert(id) {
                         pending.insert(id);
                     }
                 }
             }
         }
-        dirty
     }
 
     fn refresh_signatures(&mut self, tick: Ticks, record: &Record, dirty: &mut Dirty) {

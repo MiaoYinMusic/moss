@@ -739,24 +739,26 @@ impl Editor {
             && !self.folder().is_some_and(ProjectFolder::is_read_only)
     }
 
-    /// The project as it would be after these edits. Nothing is changed, saved or shared.
+    /// The project after these edits and what they would change. Nothing is saved or shared.
     pub fn preview(
         &mut self,
         edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
-    ) -> Result<Project, EditError> {
+    ) -> Result<(Project, Dirty), EditError> {
         let before = (self.clock.last, self.next_number);
         let mut after = None;
         let result = self.group("", |editor| {
             editor.keep_project();
             edit(editor)?;
             editor.settle();
-            after = Some(editor.project.clone());
+            // An edit around this still has to say what it changed itself.
+            let dirty = editor.draft.as_ref().map(|draft| draft.dirty.clone());
+            after = Some((editor.project.clone(), dirty.unwrap_or_default()));
             // This takes all of it back, as if it had failed.
             Err::<(), _>(EditError::Impossible("this was only tried"))
         });
         (self.clock.last, self.next_number) = before;
         match (after, result) {
-            (Some(project), _) => Ok(project),
+            (Some(preview), _) => Ok(preview),
             (None, Err(error)) => Err(error),
             (None, Ok(())) => unreachable!("it always fails"),
         }

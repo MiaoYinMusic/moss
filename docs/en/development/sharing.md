@@ -32,7 +32,7 @@ The public server option in Settings shows **Coming soon**. Choose your own serv
 
 ## Server links and listings
 
-A `moss+server://` link includes the server key. People who join the server can see listed projects and online members and open projects directly. New shares appear in the list by default. You can switch to invitation only. **A pending request to list a project expires on disconnect. Moss does not retry it. A listing the server has saved persists. Moss retries removal until the server confirms it.** When in doubt, Moss leaves the project off the list.
+A `moss+server://` link includes the server key. People who join the server can see listed projects and online members and open projects directly. New shares appear in the list by default. You can switch to invitation only. **A pending request to list a project expires on disconnect. Moss does not retry it. A listing the server has saved persists. Moss retries removal until the server confirms it.** When in doubt, Moss leaves the project off the list. While the start window is in front, it asks for this list every ten seconds. On **Join** it asks all saved servers. Otherwise it asks only those of recent projects that connect when they open (`StartWindow::asks`). The request names neither a person nor a project.
 
 Projects on the server’s disk are unencrypted. See [Host a sharing server](../guide/sharing-server-linux.md) for deployment and permissions.
 
@@ -74,7 +74,7 @@ The server forwards room state outside the document. The last command wins.
 ```
 
 - A local server allows 300 ms of lead time. A remote server allows twice the round-trip time plus 100 ms, with a minimum of 400 ms and a maximum of 2 seconds. Until the first measurement, Moss assumes a round trip of 400 ms. Each computer derives the playback position from server time and its own output latency.
-- Audio device clocks drift apart. If the error stays above 10 ms for more than 200 ms, Moss seeks immediately for errors over 250 ms. Otherwise it schedules the correction for the point where the cycle jumps back, or for the next bar line if there is none.
+- Audio device clocks drift apart. If the error stays above 10 ms for more than 200 ms, Moss seeks immediately for errors over 250 ms. Otherwise it schedules the correction for the point where the cycle jumps back, or for the next bar line if there is none. After Stop, it corrects nothing until the room has answered the last command, also if you press Play again meanwhile.
 
 `PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A mismatch means the two sides have yet to receive the same edit. Moss waits for sync and resends the command if necessary. Cycle playback wraps using the received range and locally elapsed seconds.
 

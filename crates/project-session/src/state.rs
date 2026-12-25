@@ -127,6 +127,8 @@ pub struct Changed {
     pub transport: bool,
     /// The selected track, solo, arm, the master volume.
     pub tracks: bool,
+    /// The region gains being previewed have changed or the preview has ended.
+    pub region_gains: bool,
     /// The growing region has grown, has begun or is gone.
     pub recording: bool,
     /// What has just got into the project from a recording that was stopped.
@@ -233,10 +235,19 @@ pub(crate) struct Core {
     pub preferences: Preferences,
     pub note_rides: BTreeMap<TrackId, crate::sounds::RecordedAutomation>,
     pub transport: Transport,
+    pub audition: Option<crate::take_audition::TakeAudition>,
+    /// When takes were heard from rest. Plug-in moves can arrive late, even after the
+    /// next one has begun.
+    pub private: Vec<std::ops::Range<u64>>,
     pub mix: Mix,
     /// Goes up whenever the playhead starts, stops or goes somewhere else by a
     /// command. At the end of the cycle it does not.
     pub jumps: u64,
+    /// Goes up whenever a playback begins somewhere by a command. A correction
+    /// that keeps a shared playback in step is none, other than for `jumps`.
+    pub starts: u64,
+    /// A key already down at Play begins here, even if the first tick comes late.
+    pub started_at: Ticks,
     /// Parts say here what is different; the next `tick` returns it.
     pub changed: Changed,
 }

@@ -17,7 +17,7 @@ use gpui::{
     fill, font, point, px, relative, size,
 };
 use moss_project_model::{
-    Clip, Loop, NewNote, Note, Project, TICKS_PER_SHOWN_TICK, Ticks, TrackKind,
+    Clip, Loop, NewNote, Note, Project, TICKS_PER_SHOWN_TICK, Ticks, TrackKind, gain_of,
 };
 use moss_project_session::RecordingPreview;
 
@@ -30,7 +30,7 @@ use crate::timeline::takes;
 use crate::timeline::track_header;
 use crate::timeline::viewport::Viewport;
 use crate::timeline::waveform::Waveform;
-use crate::timeline::{Gesture, Timeline};
+use crate::timeline::{Gesture, Timeline, Tool};
 use crate::widgets;
 use crate::widgets::icons::Icon;
 use crate::widgets::theme::{self, TrackColors};
@@ -44,7 +44,7 @@ const SIGN: f32 = 13.0;
 const MIN_LABEL_WIDTH: f32 = 34.0;
 /// Bar numbers are at least this far apart.
 const BAR_NUMBER_SPACING: f64 = 56.0;
-const LABEL_HEIGHT: f32 = 14.0;
+pub(super) const LABEL_HEIGHT: f32 = 14.0;
 
 /// Between a region and the next track.
 pub fn clip_inset(track_height: f32) -> f32 {
@@ -120,6 +120,7 @@ impl Element for TimelineElement {
         });
         self.0.update(cx, |timeline, cx| {
             match &timeline.gesture {
+                Some(Gesture::Gain(_)) => window.set_window_cursor_style(CursorStyle::ResizeUpDown),
                 Some(Gesture::Region(d)) => window.set_window_cursor_style(d.cursor()),
                 Some(Gesture::Band(_)) => window.set_window_cursor_style(CursorStyle::Crosshair),
                 Some(Gesture::Header(_) | Gesture::Signature(_)) => {
@@ -127,6 +128,9 @@ impl Element for TimelineElement {
                 }
                 Some(Gesture::Cycle(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Swipe(swipe)) => window.set_window_cursor_style(swipe.cursor()),
+                Some(Gesture::Listen(_)) => {
+                    window.set_window_cursor_style(CursorStyle::PointingHand);
+                }
                 Some(Gesture::Curve(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Tempo(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Chord(drag)) => window.set_window_cursor_style(drag.cursor()),
@@ -170,6 +174,15 @@ impl TimelineElement {
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hit.is_hovered(window) {
                 timeline.update(cx, |timeline, cx| timeline.pressed(event, window, cx));
+            }
+        });
+        let timeline = self.0.clone();
+        window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture
+                && matches!(timeline.read(cx).gesture, Some(Gesture::Gain(_)))
+            {
+                // Its release was lost. Without one it would stay loud.
+                timeline.update(cx, |timeline, cx| timeline.released(cx));
             }
         });
         // Moves and releases are watched everywhere, so that a drag survives
@@ -397,6 +410,11 @@ fn paint(
     window: &mut Window,
     cx: &mut Context<Timeline>,
 ) -> usize {
+    if timeline.tool == Tool::Gain {
+        // Another region is under the pointer after scrolling, too.
+        let at = window.mouse_position();
+        timeline.hover = timeline.clip_under(at, cx).map(|c| (c.id, at));
+    }
     let mut painter = Painter {
         device_pixel: 1.0 / window.scale_factor(),
         window,
@@ -558,6 +576,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         for (row, track) in tracks.iter().enumerate() {
             automation::paint::lanes(timeline, row, track, painter, cx);
         }
+        timeline.paint_gains(w, &tracks, painter);
     });
     if let Some(Gesture::Band(band)) = timeline.gesture {
         painter.rect(band.bounds().intersect(&lanes), theme::text().opacity(0.16));
@@ -722,7 +741,8 @@ fn paint_clip(
             takes::paint::comp(t, w, &body, c, sections, start - c.start, p);
             body.fades(c, start, w, &t.preview, p);
         } else if let Some(wave) = wave {
-            body.wave(wave.at_pass(start), start, end, p);
+            let gain = gain_of(w.session().region_gain(c));
+            body.wave(wave.at_pass(start), start, end, gain, p);
             for (_, bar) in t.pitch_bars(w, c, row, start) {
                 p.rounded(bar, 2., theme::window());
                 p.rounded(bar.dilate(px(-1.)), 1., theme::selected(colors.wave));
@@ -863,7 +883,13 @@ fn paint_overview(
                             flex.as_ref(),
                             p.column_ticks(t),
                         );
-                        body.wave(wave.at_pass(clip.start), clip.start, clip.repeats_until, p);
+                        body.wave(
+                            wave.at_pass(clip.start),
+                            clip.start,
+                            clip.repeats_until,
+                            gain_of(w.session().region_gain(clip)),
+                            p,
+                        );
                     }
                 }
             }
@@ -923,7 +949,7 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
                 w.project().tempo(),
                 p.column_ticks(t),
             );
-            body.wave(wave, start, end, p);
+            body.wave(wave, start, end, 1., p);
             body.title([].into_iter(), name_before, 0., p);
         }
     }
@@ -940,7 +966,7 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
             w.project().tempo(),
             p.column_ticks(t),
         );
-        body.wave(wave, preview.start, preview.end, p);
+        body.wave(wave, preview.start, preview.end, 1., p);
     }
     body.title([Icon::Record].into_iter(), name, 0., p);
 }
@@ -1072,6 +1098,73 @@ fn wave_column(view: &Viewport, device_pixel: f32) -> f32 {
     }
 }
 
+/// The visible part of a column and whether it exceeds full scale before zoom.
+pub fn wave_span(
+    body: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
+    gain: f32,
+    zoom: f32,
+    minimum: Pixels,
+) -> impl Fn((f32, f32)) -> (Pixels, Pixels, bool) {
+    let middle = body.center().y;
+    let scale = body.size.height * 0.5 * gain * zoom;
+    // The peaks are rounded to 16 bits, so they can be half a step too high.
+    let full = 1. + 0.5 * gain / 32767.;
+    move |(min, max): (f32, f32)| {
+        // What is wholly beyond an edge leaves a line there instead of a gap.
+        let top = (middle - scale * max)
+            .min(body.bottom() - minimum)
+            .max(body.top());
+        let bottom = (middle - scale * min).min(body.bottom()).max(top + minimum);
+        let over = max * gain > full || min * gain < -full;
+        (top.max(visible.top()), bottom.min(visible.bottom()), over)
+    }
+}
+
+/// At the lower edge: the upper one belongs to the person who has recorded it.
+pub fn mark_peak(
+    marks: &mut Vec<Bounds<Pixels>>,
+    body: Bounds<Pixels>,
+    left: Pixels,
+    right: Pixels,
+) {
+    if let Some(last) = marks.last_mut()
+        && last.right() == left
+    {
+        last.size.width = right - last.left();
+    } else {
+        let top = (body.bottom() - px(2.)).max(body.top());
+        marks.push(Bounds::from_corners(
+            point(left, top),
+            point(right, body.bottom()),
+        ));
+    }
+}
+
+#[test]
+fn gain_scales_the_waveform_and_zoom_alone_never_marks_a_peak() {
+    let body = Bounds::new(point(px(0.), px(0.)), size(px(10.), px(80.)));
+    let span = |db, zoom| wave_span(body, body, gain_of(db), zoom, px(1.));
+    let peak = (-0.25, 0.25);
+    assert_eq!(span(0., 1.)(peak), (px(30.), px(50.), false));
+    let louder = span(6.0206, 1.);
+    assert_eq!(louder(peak), (px(20.), px(60.), false));
+    assert_eq!(louder((-0.5, 0.5)), (px(0.), px(80.), false));
+    assert_eq!(louder((-0.75, 0.25)), (px(20.), px(80.), true));
+    assert_eq!(louder((-0.25, 0.75)), (px(0.), px(60.), true));
+    assert_eq!(span(0., 8.)(peak), (px(0.), px(80.), false));
+    // Normalized to full scale: the peak was rounded up to 16 bits, not the sound.
+    let rounded = (0.1_f32 * 32767.).ceil() / 32767.;
+    assert!(!span(20., 1.)((0., rounded)).2);
+    // What is wholly beyond the edge stays there, as in a recording that is clipped.
+    assert_eq!(louder((0.6, 0.75)), (px(0.), px(1.), true));
+    assert_eq!(louder((-0.75, -0.6)), (px(79.), px(80.), true));
+    // What is only scrolled out of view is not drawn at the edge of the view.
+    let lower = Bounds::new(point(px(0.), px(40.)), size(px(10.), px(40.)));
+    let (top, bottom, _) = wave_span(body, lower, 1., 1., px(1.))((0.25, 0.5));
+    assert!(bottom <= top);
+}
+
 impl Body<'_> {
     /// The `signs` come before the name, and before them is room for `indent`.
     fn title(&self, signs: impl Iterator<Item = Icon>, name: String, indent: f32, p: &mut Painter) {
@@ -1120,7 +1213,7 @@ impl Body<'_> {
 
     // Columns are aligned in project time so scrolling never changes which
     // samples land in the same column.
-    pub fn wave(&self, wave: Waveform, start: Ticks, end: Ticks, p: &mut Painter) {
+    pub fn wave(&self, wave: Waveform, start: Ticks, end: Ticks, gain: f32, p: &mut Painter) {
         // The last pass of a loop can stop in the middle of a comp section.
         let visible = self.bounds.intersect(&self.visible);
         if visible.size.height <= px(0.) {
@@ -1133,23 +1226,22 @@ impl Body<'_> {
         let first = ((start as f64 / per_column).floor() as i64).max(first_on_screen);
         let last = ((end as f64 / per_column).ceil() as i64).min(first_on_screen + on_screen);
         let left = p.window.pixel_snap(self.lanes.left());
-        let middle = self.bounds.center().y;
-        let scale = self.bounds.size.height * 0.5;
+        let span = wave_span(self.bounds, visible, gain, 1., px(pixel));
         let x = |column| left + px((column - first_on_screen) as f32 * pixel);
         let mut run: Option<Bounds<Pixels>> = None;
+        // A run can span both marked and unmarked columns. Draw the marks last.
+        let mut marks = Vec::new();
         for column in first..last {
             let from = column as f64 * per_column - start as f64;
             let to = (from + per_column).min((end - start) as f64);
-            let (min, max) = wave.column(from.max(0.)..to);
-            let top = middle - scale * max;
-            let bottom = (middle - scale * min)
-                .max(top + px(pixel))
-                .min(visible.bottom());
-            let top = top.max(visible.top());
+            let (top, bottom, over) = span(wave.column(from.max(0.)..to));
             // The columns stay where they are while a region is trimmed, so the
             // first and the last can lie partly outside of it.
             let right = (x(column) + px(pixel)).min(visible.right());
             let x = x(column).max(visible.left());
+            if over && right > x {
+                mark_peak(&mut marks, self.bounds, x, right);
+            }
             if bottom > top && right > x {
                 // Near the finest level many adjacent columns have exactly
                 // the same samples. Submit just one rectangle for the run.
@@ -1169,6 +1261,9 @@ impl Body<'_> {
         }
         if let Some(rect) = run {
             p.rect(rect, self.ink);
+        }
+        for mark in marks {
+            p.rect(mark, theme::alarm());
         }
     }
 
@@ -1404,7 +1499,7 @@ fn paint_files(
                     &plan.tempo,
                     p.column_ticks(t),
                 );
-                body.wave(wave, r.start, end, p);
+                body.wave(wave, r.start, end, 1., p);
             }
             body.notes(r.notes.iter().map(BarNote::from), r.start, p);
             body.title([].into_iter(), r.file.name.clone(), 0., p);

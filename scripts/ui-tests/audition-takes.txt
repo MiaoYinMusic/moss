@@ -1,0 +1,98 @@
+# scripts/ui-tests/run-one-window.sh target/audition-takes scripts/ui-tests/audition-takes.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+click 303,663
+drag 953,100 715,100
+wait-idle
+key c
+microphone 330
+key r
+wait 6.9
+microphone 440
+wait 4
+microphone 220
+wait 3.5
+key space
+wait-recorded
+wait-state 3 "    take "
+# A comp of take 3 and take 1.
+drag 520,825 600,825
+wait-state "Comp A"
+key c
+wait-idle
+state before.txt
+# Nothing plays: take 2 plays from the start of the folder.
+down 485,766
+wait-state " playing at "
+move 650,766
+wait 0.8
+shot from-rest.png
+state heard.txt
+clock during.txt
+up 650,766
+wait-idle
+wait 0.2
+shot released.png
+state after.txt
+# While the song plays, the take comes in at the playhead. The pointer may leave the button.
+key space
+wait 0.6
+down 485,806
+move 800,500
+wait-state " playing at "
+shot while-playing.png
+up 800,500
+wait-idle
+shot comp-again.png
+key space
+wait-idle
+# It says why nothing would be heard.
+click 302,687
+wait-idle
+down 485,766
+wait-for "is muted"
+shot muted.png
+up 485,766
+click 302,687
+wait-idle
+# The same for notes.
+click 303,160
+key alt-cmd-s
+wait-idle
+click #instrument-slot
+type Synth
+key enter
+wait-idle
+click 1148,207
+key c
+wait-idle
+right #record
+wait-for "Overlapping MIDI Recordings"
+click "Merge"+0,-24
+wait-gone "Overlapping MIDI Recordings"
+key cmd-k
+key enter
+key r
+wait 3
+keydown a
+wait 0.5
+keyup a
+wait 3.5
+keydown d
+wait 0.5
+keyup d
+wait 3.4
+key space
+wait-recorded
+key cmd-k
+wait-state 5 "    take "
+down 485,346
+wait-state " playing at "
+move 650,346
+wait 0.9
+shot notes.png
+up 650,346
+wait-idle
+state notes.txt
+quit

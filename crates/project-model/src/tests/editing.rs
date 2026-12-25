@@ -333,6 +333,23 @@ fn joining_audible_fades_needs_a_recording() {
 }
 
 #[test]
+fn trying_a_join_inside_an_edit_keeps_what_the_edit_has_changed() {
+    let mut e = editor(0);
+    let keys = e.synth_track("Keys");
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let b = e.split_clips(&[a], BAR).unwrap()[0];
+    e.take_dirty();
+    e.group("Edit", |e| {
+        e.chords(keys, 0, BAR);
+        assert!(e.joins_at_once(&[a, b])?);
+        Ok(())
+    })
+    .unwrap();
+    assert!(e.take_dirty().tracks.contains(&keys));
+}
+
+#[test]
 fn a_joined_recording_keeps_the_first_place_colour_and_height() {
     let mut e = editor(0);
     let track = e.audio_track();

@@ -1,12 +1,17 @@
-//! The slot menu. Only the visible rows are built, even during a scan.
+//! The menu of a slot, and the [browser](browser) for the instrument of a new track. Only
+//! the visible rows are built, even during a scan.
+
+mod browser;
 
 use std::{collections::BTreeSet, mem::discriminant, rc::Rc};
 
 use gpui::{
-    App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy,
-    SharedString, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
+    ScrollStrategy, SharedString, Size, Stateful, Subscription, UniformList,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
+use moss_plugin_host::{Format, PluginId};
 use moss_project_model::{BuiltIn, Device, MidiEffect};
 use moss_project_session::{Effect, Instrument, PluginFavorites, PluginGroup, catalog_key};
 
@@ -15,11 +20,6 @@ use crate::mixer::channel_strip::{SlotData, SlotState, StripEvent};
 use crate::widgets::Floating;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{widgets, widgets::theme};
-
-/// How high a row is.
-const ROW: Pixels = px(24.);
-/// How many of them the menu shows at once.
-const SHOWN: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginChoice {
@@ -36,6 +36,18 @@ pub struct PluginChoice {
 impl PluginChoice {
     pub fn comes_with_moss(&self) -> bool {
         self.built_in.is_some() || self.native.is_some() || self.midi.is_some()
+    }
+
+    fn format(&self) -> Option<Format> {
+        Some(self.key.parse::<PluginId>().ok()?.format)
+    }
+
+    /// Without the format, which the library adds if there are several with this name.
+    pub fn plain_name(&self) -> &str {
+        let format = self.format().map(|format| format!(" ({})", format.name()));
+        (format.as_deref())
+            .and_then(|format| self.name.strip_suffix(format))
+            .unwrap_or(&self.name)
     }
 }
 
@@ -106,8 +118,53 @@ pub(crate) struct Target {
     pub slot: Option<SlotData>,
 }
 
+/// What a plug-in is chosen for.
+enum Purpose {
+    Slot(Target),
+    /// There is no slot yet. The key of what is chosen so far, `None` is Empty.
+    NewTrack {
+        chosen: Option<String>,
+        /// How many the list shows at once, so that it ends inside the window.
+        rows: usize,
+    },
+}
+
+impl Purpose {
+    fn slot(&self) -> Option<&SlotData> {
+        match self {
+            Self::Slot(target) => target.slot.as_ref(),
+            Self::NewTrack { .. } => None,
+        }
+    }
+
+    fn fits(&self, choice: &PluginChoice) -> bool {
+        let (midi, instrument) = match self {
+            Self::Slot(target) => (target.midi, target.instrument),
+            Self::NewTrack { .. } => (false, true),
+        };
+        choice.instrument == instrument && choice.midi.is_some() == midi
+    }
+
+    fn row_height(&self) -> Pixels {
+        match self {
+            Self::Slot(_) => px(24.),
+            Self::NewTrack { .. } => px(28.),
+        }
+    }
+
+    /// How many rows the menu shows at once.
+    fn rows_in_view(&self) -> usize {
+        match self {
+            Self::Slot(_) => 12,
+            Self::NewTrack { rows, .. } => *rows,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Row {
+    /// No instrument, for a new track.
+    Empty,
     /// The headings of the favorites and of the plug-ins that come with Moss.
     Favorites,
     Moss,
@@ -139,6 +196,7 @@ impl Row {
 
     fn label(&self, catalog: &PluginCatalog) -> String {
         match self {
+            Self::Empty => "Empty".into(),
             Self::Favorites => "Favorites".into(),
             Self::Moss => "Moss".into(),
             Self::TakeOver => "Take Over".into(),
@@ -169,14 +227,18 @@ fn vendor(choice: &PluginChoice) -> &str {
 }
 
 pub(crate) struct PluginMenu {
-    target: Target,
+    purpose: Purpose,
     catalog: Rc<PluginCatalog>,
     field: Entity<TextField>,
-    previous: Option<FocusHandle>,
+    /// Gets the keys back.
+    pub previous: Option<FocusHandle>,
     folder: Option<Row>,
     rows: Vec<Row>,
     selected: usize,
     scroll: UniformListScrollHandle,
+    filter_scroll: ScrollHandle,
+    /// Where the pointer holds the thumb beside the list, from its upper end.
+    grip: Option<Pixels>,
     /// What the right button has opened.
     context: Option<(Point<Pixels>, Entity<FavoritesMenu>, Subscription)>,
     error: Option<String>,
@@ -185,6 +247,10 @@ pub(crate) struct PluginMenu {
 pub(crate) struct Dismiss(pub Option<StripEvent>);
 impl EventEmitter<Dismiss> for PluginMenu {}
 
+/// The instrument for a new track, `None` is Empty. [`Dismiss`] follows.
+pub(crate) struct Picked(pub Option<PluginChoice>);
+impl EventEmitter<Picked> for PluginMenu {}
+
 impl PluginMenu {
     pub fn new(
         target: Target,
@@ -192,20 +258,33 @@ impl PluginMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let previous = window.focused(cx);
         let field = cx.new(|cx| TextField::new("Search Plug-ins", cx));
+        Self::with(Purpose::Slot(target), field, catalog, window, cx)
+    }
+
+    fn with(
+        purpose: Purpose,
+        field: Entity<TextField>,
+        catalog: Rc<PluginCatalog>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let previous = window.focused(cx);
         field.focus_handle(cx).focus(window, cx);
         cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             TextFieldEvent::Cancelled => this.dismiss(None, window, cx),
             TextFieldEvent::Confirmed => this.choose(this.selected, window, cx),
             TextFieldEvent::Changed => {
-                this.folder = None;
+                // Choosing a group ends a search, too.
+                if !this.field.read(cx).text().is_empty() {
+                    this.folder = None;
+                }
                 this.refresh(cx);
             }
         })
         .detach();
         let mut menu = Self {
-            target,
+            purpose,
             field,
             previous,
             catalog,
@@ -213,11 +292,17 @@ impl PluginMenu {
             rows: vec![],
             selected: 0,
             scroll: UniformListScrollHandle::default(),
+            filter_scroll: ScrollHandle::default(),
+            grip: None,
             context: None,
             error: None,
         };
         menu.refresh(cx);
         menu
+    }
+
+    pub fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.context.is_some() || self.field.focus_handle(cx).is_focused(window)
     }
 
     pub fn dismiss(&self, event: Option<StripEvent>, window: &mut Window, cx: &mut Context<Self>) {
@@ -257,12 +342,13 @@ impl PluginMenu {
         let was_in_view = self.is_in_view(self.selected);
         let list = self.scroll.0.borrow().base_handle.clone();
         let mut offset = list.offset();
-        let top = (-offset.y / ROW) as usize;
+        let row = self.purpose.row_height();
+        let top = (-offset.y / row) as usize;
         if top > 0
             && let Some((from, to)) =
                 (top..before.len()).find_map(|index| Some((index, find(index, true)?)))
         {
-            offset.y = (offset.y + ROW * from as f32 - ROW * to as f32).min(px(0.));
+            offset.y = (offset.y + row * from as f32 - row * to as f32).min(px(0.));
             list.set_offset(offset);
         }
         let selected = find(self.selected, true).or_else(|| find(self.selected, false));
@@ -299,13 +385,21 @@ impl PluginMenu {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.rows = self.items(&self.query(cx));
-        self.highlight(0, cx);
+        let query = self.query(cx);
+        self.rows = self.items(&query);
+        if let Purpose::NewTrack { .. } = self.purpose {
+            self.show_filter();
+        }
+        let first = self.chosen_row().filter(|_| query.is_empty());
+        self.highlight(first.unwrap_or(0), cx);
     }
 
     fn items(&self, query: &str) -> Vec<Row> {
+        if let Purpose::NewTrack { .. } = self.purpose {
+            return self.instruments(query);
+        }
         let mut rows = Vec::new();
-        if let Some(slot) = &self.target.slot {
+        if let Some(slot) = self.purpose.slot() {
             if slot.state == SlotState::NeedsUpdate {
                 if slot.locked_by.is_none() {
                     rows.push(Row::Remove)
@@ -334,9 +428,8 @@ impl PluginMenu {
                 }
             }
         }
-        let choices = self.catalog.choices.iter().enumerate().filter(|(_, p)| {
-            p.instrument == self.target.instrument && p.midi.is_some() == self.target.midi
-        });
+        let choices = self.catalog.choices.iter().enumerate();
+        let choices = choices.filter(|(_, p)| self.purpose.fits(p));
         let favorites = &self.catalog.favorites;
         let is_starred = |p: &PluginChoice| favorites.is_starred(&p.key);
         if let Some(Row::Group(name)) = &self.folder {
@@ -438,6 +531,7 @@ impl PluginMenu {
         if self.context.is_some() {
             return;
         }
+        let in_browser = matches!(self.purpose, Purpose::NewTrack { .. });
         match event.keystroke.key.as_str() {
             "d" if event.keystroke.modifiers == Modifiers::command() => {
                 if !event.is_held {
@@ -446,6 +540,9 @@ impl PluginMenu {
             }
             "up" => self.highlight(self.selected.saturating_sub(1), cx),
             "down" => self.highlight(self.selected + 1, cx),
+            // With a modifier they are for the caret.
+            "left" | "right" if in_browser && event.keystroke.modifiers.modified() => return,
+            key @ ("left" | "right") if in_browser => self.next_filter(key == "right", cx),
             "left" => self.back(cx),
             "right" => {
                 if matches!(
@@ -480,8 +577,9 @@ impl PluginMenu {
     }
 
     fn is_in_view(&self, index: usize) -> bool {
-        let top = (-self.scroll.0.borrow().base_handle.offset().y / ROW) as usize;
-        (top..top + SHOWN).contains(&index)
+        let offset = self.scroll.0.borrow().base_handle.offset();
+        let top = (-offset.y / self.purpose.row_height()) as usize;
+        (top..top + self.purpose.rows_in_view()).contains(&index)
     }
 
     /// What the right button is for on a row.
@@ -501,15 +599,10 @@ impl PluginMenu {
     fn open_context(
         &mut self,
         subject: Subject,
-        index: usize,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The highlight shows what the menu is about, unless the rows have just changed.
-        if self.subject(index).as_ref() == Some(&subject) {
-            self.selected = index;
-        }
         let menu = cx.new(|cx| FavoritesMenu::new(subject, window, cx));
         let closed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.close_context(window, cx)
@@ -529,28 +622,32 @@ impl PluginMenu {
         let Some(row) = self.rows.get(index).cloned() else {
             return;
         };
+        let Purpose::Slot(target) = &self.purpose else {
+            cx.emit(Picked(row.choice(&self.catalog).cloned()));
+            return self.dismiss(None, window, cx);
+        };
         let event = match row {
-            Row::Favorites | Row::Moss => return,
+            Row::Empty | Row::Favorites | Row::Moss => return,
             Row::Category(_) | Row::Vendor(_) | Row::Group(_) => {
                 self.folder = Some(row);
                 return self.refresh(cx);
             }
             Row::Favorite(i) | Row::Plugin(i) => {
                 let choice = self.catalog.choices[i].clone();
-                match &self.target.slot {
+                match &target.slot {
                     Some(slot) => StripEvent::ReplacePlugin {
                         slot: slot.id,
                         choice,
                     },
                     None => StripEvent::AddPlugin {
-                        track: self.target.track,
+                        track: target.track,
                         choice,
-                        position: self.target.position,
+                        position: target.position,
                     },
                 }
             }
             _ => {
-                let Some(data) = &self.target.slot else {
+                let Some(data) = &target.slot else {
                     return;
                 };
                 let slot = data.id;
@@ -572,18 +669,83 @@ impl PluginMenu {
         self.dismiss(Some(event), window, cx);
     }
 
-    fn row(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// What a click on a row does, and how it is found. The rest is for the two looks.
+    fn row_frame(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
         let row = &self.rows[index];
-        let row_kind = row;
+        let name = row.label(&self.catalog);
+        let id = (row.choice(&self.catalog)).map_or(&name, |choice| &choice.key);
+        let subject = self.subject(index);
+        let drawn = (row.clone(), self.catalog.clone());
+        let frame = div()
+            .id((SharedString::from(id.clone()), index))
+            .group(group_of_row(index))
+            .debug_selector(|| format!("menu-{name}"))
+            .relative()
+            .w_full()
+            .flex()
+            .items_center()
+            .h(self.purpose.row_height())
+            .cursor_pointer()
+            .when(index == self.selected, |d| d.bg(theme::accent_soft()))
+            .on_any_mouse_down(
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if !widgets::wants_menu(event) {
+                        return;
+                    }
+                    let Some(subject) = &subject else { return };
+                    // The highlight shows what the menu is about, unless the rows have
+                    // just changed.
+                    if this.subject(index).as_ref() == Some(subject) {
+                        this.selected = index;
+                    }
+                    this.open_context(subject.clone(), event.position, window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // Other rows can be there since this one was drawn.
+                let (row, catalog) = &drawn;
+                if !event.modifiers().control
+                    && let Some(index) = this.find(row, catalog, false)
+                {
+                    this.choose(index, window, cx);
+                }
+            }));
+        widgets::findable(frame, "plugin-choice", name)
+    }
+
+    /// At the end of its row.
+    fn star(&self, index: usize, size: f32, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let choice = self.rows[index].choice(&self.catalog)?;
+        let is_on = self.catalog.favorites.is_starred(&choice.key);
+        let is_marked = index == self.selected;
+        let key = choice.key.clone();
+        let toggle = cx.listener(move |this, _, _, cx| this.toggle_star(&key, cx));
+        let line = group_of_row(index);
+        Some(favorites::star(
+            &choice.name,
+            is_on,
+            is_marked,
+            size,
+            line,
+            toggle,
+        ))
+    }
+
+    fn row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+        if let Purpose::NewTrack { .. } = self.purpose {
+            return self.instrument_row(index, cx).into_any_element();
+        }
+        let row = &self.rows[index];
         let name = row.label(&self.catalog);
         if row.is_heading() {
             let id = match row {
                 Row::Moss => "menu-Moss",
                 _ => "menu-Favorites",
             };
+            let height = self.purpose.row_height();
             return widgets::text(id, name)
-                .h(ROW)
-                .line_height(ROW)
+                .h(height)
+                .line_height(height)
                 .px_2()
                 .text_size(px(11.))
                 .text_color(theme::text_dim())
@@ -591,7 +753,7 @@ impl PluginMenu {
                 .into_any_element();
         }
         let choice = row.choice(&self.catalog);
-        let slot = self.target.slot.as_ref();
+        let slot = self.purpose.slot();
         let with = slot.and_then(|slot| slot.taken_with.as_ref());
         let with = with.map(|instrument| format!("with {instrument}"));
         let detail = match row {
@@ -608,51 +770,12 @@ impl PluginMenu {
             Row::Vendor(_) => "Manufacturer  ›",
             _ => "",
         };
-        let id = choice.map_or(&name, |choice| &choice.key).clone();
         let selected = index == self.selected;
-        let line = SharedString::from(format!("choice-{index}"));
-        let star = choice.map(|choice| {
-            let is_on = self.catalog.favorites.is_starred(&choice.key);
-            let key = choice.key.clone();
-            let toggle = cx.listener(move |this, _, _, cx| this.toggle_star(&key, cx));
-            favorites::star(&name, is_on, selected, line.clone(), toggle)
-        });
-        let subject = self.subject(index);
-        let drawn = (row.clone(), self.catalog.clone());
-        let row = div()
-            .id((SharedString::from(id), index))
-            .group(line)
-            .debug_selector(|| format!("menu-{name}"))
-            .relative()
-            .w_full()
-            .flex()
-            .items_center()
+        self.row_frame(index, cx)
             .gap_2()
             .px_2()
-            .h(ROW)
-            .cursor_pointer()
             .rounded(px(5.))
-            .when(selected, |d| d.bg(theme::accent_soft()))
             .hover(|d| d.bg(theme::control_hover()))
-            .on_any_mouse_down(
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if widgets::wants_menu(event)
-                        && let Some(subject) = subject.clone()
-                    {
-                        this.open_context(subject, index, event.position, window, cx);
-                    }
-                }),
-            )
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                // Other rows can be there since this one was drawn.
-                let (row, catalog) = &drawn;
-                if !event.modifiers().control
-                    && let Some(index) = this.find(row, catalog, false)
-                {
-                    this.choose(index, window, cx);
-                }
-            }));
-        widgets::findable(row, "plugin-choice", name.clone())
             .child(div().flex_1().min_w_0().truncate().child(name))
             .child(
                 div()
@@ -662,12 +785,82 @@ impl PluginMenu {
                     .when(!selected, |d| d.text_color(theme::text_dim()))
                     .child(detail.to_owned()),
             )
-            .when(matches!(row_kind, Row::Bypass), |row| {
+            .when(matches!(row, Row::Bypass), |row| {
                 row.child(widgets::check(slot.is_some_and(|slot| slot.bypassed)))
             })
-            .children(star)
+            .children(self.star(index, 14., cx))
             .into_any_element()
     }
+
+    fn slot_menu(&self, target: &Target, size: Size<Pixels>, cx: &Context<Self>) -> Div {
+        let slot = target.slot.as_ref();
+        let owner = slot.and_then(|slot| slot.locked_by.as_deref());
+        let title = match &self.folder {
+            Some(folder) => format!("‹  {}", folder.label(&self.catalog)),
+            None if owner.is_some() => {
+                let plugin = slot.map_or("", |slot| &slot.name);
+                format!("{plugin} · Locked by {}", owner.unwrap_or_default())
+            }
+            None if target.midi => "MIDI FX".into(),
+            None if target.instrument => "Software Instrument".into(),
+            None => "Audio FX".into(),
+        };
+        let rows = self.rows.len().min(self.purpose.rows_in_view());
+        let height = self.purpose.row_height() * rows as f32;
+        div()
+            .w(px(286.).min(size.width))
+            .p_1()
+            .gap_1()
+            .floating()
+            .child(
+                div()
+                    .id("folder")
+                    .px_2()
+                    .pt(px(3.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .truncate()
+                    .when(self.folder.is_some(), |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
+                    })
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    // There is nothing to find, but the keys come through the field.
+                    .when(owner.is_some(), |d| d.h(px(0.)).overflow_hidden())
+                    .child(div().flex_1().min_w_0().child(self.field.clone())),
+            )
+            .child(match self.rows.is_empty() {
+                true => {
+                    let nothing = match &self.folder {
+                        Some(Row::Group(_)) => "Nothing in this group fits this slot",
+                        _ => "No matching plug-ins",
+                    };
+                    let line = div().p_2().text_color(theme::text_dim());
+                    line.child(nothing).into_any_element()
+                }
+                false => {
+                    let list = self.list(cx).w_full();
+                    list.h(height.min(size.height - px(100.)))
+                        .into_any_element()
+                }
+            })
+    }
+
+    fn list(&self, cx: &Context<Self>) -> UniformList {
+        let rows = cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+            range.map(|i| this.row(i, cx)).collect::<Vec<_>>()
+        });
+        uniform_list("choices", self.rows.len(), rows).track_scroll(&self.scroll)
+    }
+}
+
+fn group_of_row(index: usize) -> SharedString {
+    format!("choice-{index}").into()
 }
 
 fn by_name<'a>(
@@ -682,10 +875,10 @@ fn matches_query(choice: &PluginChoice, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    let format = match choice.key.parse::<moss_plugin_host::PluginId>() {
-        Ok(id) if id.format == moss_plugin_host::Format::AudioUnit => "Audio Units AU",
-        Ok(id) => id.format.name(),
-        Err(()) => "",
+    let format = match choice.format() {
+        Some(Format::AudioUnit) => "Audio Units AU",
+        Some(format) => format.name(),
+        None => "",
     };
     let text = format!(
         "{} {} {} {format}",
@@ -700,7 +893,7 @@ fn matches_query(choice: &PluginChoice, query: &str) -> bool {
 #[test]
 fn a_clap_menu_item_is_found_by_its_format() {
     let item = PluginChoice {
-        key: moss_plugin_host::PluginId::clap("org.test.echo").to_string(),
+        key: PluginId::clap("org.test.echo").to_string(),
         name: "Echo".into(),
         vendor: "Maker".into(),
         category: "Delay".into(),
@@ -797,75 +990,19 @@ fn a_press_before_the_next_frame_is_for_the_row_that_was_there(cx: &mut gpui::Te
 
 impl Render for PluginMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let list = uniform_list(
-            "choices",
-            self.rows.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range.map(|i| this.row(i, cx)).collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .w_full();
-        let slot = self.target.slot.as_ref();
-        let owner = slot.and_then(|slot| slot.locked_by.as_deref());
-        let title = match &self.folder {
-            Some(folder) => format!("‹  {}", folder.label(&self.catalog)),
-            None if owner.is_some() => {
-                let plugin = self.target.slot.as_ref().map_or("", |slot| &slot.name);
-                format!("{plugin} · Locked by {}", owner.unwrap_or_default())
-            }
-            None if self.target.midi => "MIDI FX".into(),
-            None if self.target.instrument => "Software Instrument".into(),
-            None => "Audio FX".into(),
-        };
         let size = window.viewport_size();
-        div()
-            .occlude()
-            .w(px(286.).min(size.width))
+        let menu = match &self.purpose {
+            Purpose::Slot(target) => self.slot_menu(target, size, cx),
+            Purpose::NewTrack { .. } => self.browser(size, cx),
+        };
+        menu.occlude()
             .max_h(size.height)
             .flex()
             .flex_col()
-            .p_1()
-            .gap_1()
-            .floating()
             .text_color(theme::text())
             .text_size(px(13.))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .capture_key_down(cx.listener(Self::key))
-            .child(
-                div()
-                    .id("folder")
-                    .px_2()
-                    .pt(px(3.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .truncate()
-                    .when(self.folder.is_some(), |d| {
-                        d.cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
-                    })
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    // There is nothing to find, but the keys come through the field.
-                    .when(owner.is_some(), |d| d.h(px(0.)).overflow_hidden())
-                    .child(div().flex_1().min_w_0().child(self.field.clone())),
-            )
-            .when(self.rows.is_empty(), |d| {
-                let nothing = match &self.folder {
-                    Some(Row::Group(_)) => "Nothing in this group fits this slot",
-                    _ => "No matching plug-ins",
-                };
-                d.child(div().p_2().text_color(theme::text_dim()).child(nothing))
-            })
-            .when(!self.rows.is_empty(), |d| {
-                d.child(
-                    list.h((ROW * self.rows.len().min(SHOWN) as f32).min(size.height - px(100.))),
-                )
-            })
             .when_some(self.error.clone(), |d, error| {
                 d.child(
                     widgets::text("favorites-problem", error)

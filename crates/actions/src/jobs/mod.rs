@@ -23,6 +23,7 @@ mod meter;
 use measure::Measure;
 
 pub(crate) const ACTIONS: &[Action] = &[
+    action::<Capture>("capture_midi", "Regions", "{}"),
     action::<Slice>("slice_region", "Sampler", r#"{"region":"r3","at":"hits"}"#),
     action::<Normalize>(
         "normalize_regions",
@@ -52,9 +53,16 @@ pub(crate) enum Local {
     Solo { on: bool, linked: bool },
     Arm { on: bool, linked: bool },
     Inputs(moss_project_model::InputChannels),
+    Monitor(bool),
 }
 
 impl Local {
+    /// These prepare a recording. They can also be the end of a request, because a failure
+    /// leaves the edits before them as they are.
+    pub fn may_follow_edits(&self) -> bool {
+        !matches!(self, Self::Solo { .. })
+    }
+
     pub fn apply(
         self,
         s: &mut Session,
@@ -85,6 +93,7 @@ impl Local {
                 result
             }
             Self::Inputs(input) => s.set_track_inputs(tracks, input),
+            Self::Monitor(on) => s.monitor_tracks(tracks, on),
         }
         .map_err(|e| {
             let ids = tracks
@@ -106,6 +115,7 @@ impl Local {
                     let input = s.track_input(id);
                     state["first"] = json!(input.first + 1);
                     state["stereo"] = json!(input.stereo);
+                    state["monitoring"] = json!(s.track_state(id).monitoring);
                 }
                 state
             })
@@ -127,12 +137,28 @@ pub(crate) enum Work {
     Levels(ClipId, std::ops::Range<i64>),
     Parameters(SlotId, Vec<(u32, f64)>),
     TakeOver(Vec<SlotId>),
+    Capture,
     Local(Vec<TrackId>, Local),
     Join { ids: Vec<ClipId>, flatten: bool },
     Place(BounceSource, InPlaceOptions, bool),
     Export(Option<BounceSource>, BounceRange, bool),
     Measure(Box<measure::Plan>),
     Template(String, bool),
+}
+
+/// Capture as Recording. Keep what the person played on a MIDI keyboard or with
+/// Musical Typing during the latest playback, even after stopping. Starting playback
+/// or moving the playhead during playback clears the previous performance. Returns
+/// the region IDs in regions. Fails if nothing new was played. Send alone.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Capture {}
+
+impl Act for Capture {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        *s.work = Some(Work::Capture);
+        Ok(json!({}))
+    }
 }
 
 /// Import audio at a song position. Give path with an optional track, or paths
@@ -696,7 +722,9 @@ impl Jobs {
         report: &mut Value,
     ) -> Result<Option<u64>, Problem> {
         let owner = (s.editor().me(), by.agent.name.clone());
-        if self.pending.len() >= 32 && !matches!(work, Work::Local(..) | Work::Parameters(..)) {
+        if self.pending.len() >= 32
+            && !matches!(work, Work::Local(..) | Work::Parameters(..) | Work::Capture)
+        {
             return Err(Problem::new(
                 "Wait for a job to finish before starting another.",
             ));
@@ -772,24 +800,7 @@ impl Jobs {
         };
         let job = match work {
             Work::Local(tracks, action) => {
-                if let Local::Arm { on: true, linked } = action
-                    && let Some(reason) = self.microphone_denied
-                {
-                    let inputs = s
-                        .recording_inputs(&tracks, tracks[0], linked)
-                        .map_err(|e| Problem::new(e.to_string()))?;
-                    if !inputs.is_empty() {
-                        return Err(Problem::new(format!(
-                            "{} — {reason}",
-                            inputs
-                                .into_iter()
-                                .map(|id| names.of(Thing::Track(id)))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )));
-                    }
-                }
-                action.apply(s, &tracks, names, report)?;
+                self.prepare(s, &tracks, action, names, report)?;
                 return Ok(None);
             }
             Work::Parameters(id, values) => {
@@ -800,6 +811,16 @@ impl Jobs {
             Work::TakeOver(slots) => {
                 s.take_over_plugins_for(&slots, Some(by))
                     .map_err(|e| Problem::new(e.to_string()))?;
+                return Ok(None);
+            }
+            Work::Capture => {
+                let regions = s
+                    .capture_midi_for(Some(by))
+                    .map_err(|e| Problem::new(e.to_string()))?;
+                report["regions"] = regions
+                    .into_iter()
+                    .map(|id| names.of(Thing::Region(id)))
+                    .collect();
                 return Ok(None);
             }
             Work::Slice(clip, at, _) => {
@@ -895,6 +916,33 @@ impl Jobs {
             Pending::Rendering(job, measurements, place, prefix, notes),
         ))
     }
+
+    /// Sets only what belongs to this Mac.
+    pub fn prepare(
+        &self,
+        s: &mut Session,
+        tracks: &[TrackId],
+        action: Local,
+        names: &mut crate::short_ids::ShortIds,
+        report: &mut Value,
+    ) -> Result<(), Problem> {
+        if let Some(reason) = self.microphone_denied {
+            let inputs = match action {
+                Local::Arm { on: true, linked } => s
+                    .recording_inputs(tracks, tracks[0], linked)
+                    .map_err(|e| Problem::new(e.to_string()))?,
+                Local::Monitor(true) => tracks.to_vec(),
+                _ => Vec::new(),
+            };
+            if !inputs.is_empty() {
+                let ids = (inputs.into_iter()).map(|id| names.of(Thing::Track(id)));
+                let ids = ids.collect::<Vec<_>>().join(", ");
+                return Err(Problem::new(format!("{ids} — {reason}")));
+            }
+        }
+        action.apply(s, tracks, names, report)
+    }
+
     fn queue(
         &mut self,
         owner: (moss_project_model::PersonId, String),

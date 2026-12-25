@@ -99,6 +99,7 @@ Each loaded plug-in has its own process. The host cannot control what the plug-i
 ```
 
 - The audio thread never reads `Project`. After each edit, `Planner` in `project-session` compiles it into an immutable `Plan` and sends it through a ring buffer. Unchanged tracks reuse data from the previous plan.
+- To audition a take, `Editor::preview` gives `Session` the project as it would be with that take chosen. `Planner::instead` holds temporary plans for the affected tracks and keeps the original plans ready. From rest, the engine makes a private run while `transport.playing` stays false, so Moss writes no automation and starts no shared playback. Plug-in parameters always come from the original plan, because a plug-in keeps the last value it gets and saves it with its settings. Only a rendered file of the take, played where the plug-in does not run, has its knob movements in it. The take’s MIDI controllers do play. Those without a known rest, such as volume and expression, stay in the plug-in as after playing on a keyboard.
 - When the audio thread replaces an object, it returns the old one through a second queue. The main thread frees it. The audio thread never calls `free`.
 - The audio thread schedules cycle boundaries and metronome clicks to the sample. `Engine::offline` runs the same code without an audio device. Tests use it to check the position of every click.
 - The audio clock drives the onscreen playhead. The callback publishes a position and timestamp. The UI interpolates from the timestamp and subtracts output latency.

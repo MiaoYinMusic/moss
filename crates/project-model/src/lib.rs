@@ -81,7 +81,7 @@ pub use project::{
     MIN_VOLUME_DB, Note, Person, Project, Recording, RenderFingerprint, Slot, Source, SourceKind,
     TempoPoint, Track, Version,
 };
-pub use project_folder::{FolderError, InputChannels, Local, ProjectFolder};
+pub use project_folder::{FolderError, Glance, InputChannels, Local, ProjectFolder};
 pub use template::Snapshot;
 pub use time::bars::{Bar, Bars, Beat};
 pub use time::chord::{Chord, ChordKind, ChordSpan, Extension, Extensions};

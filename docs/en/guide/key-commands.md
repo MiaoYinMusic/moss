@@ -15,6 +15,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Transport | , / . | Go to the previous or next bar line. During playback, press comma on the first beat to go back a bar |
 | Transport | / | Enter a position. Return confirms and Esc cancels. Focus returns to the previous editing area |
 | Transport | C / K / ⇧K | Toggle cycle / metronome / count-in. In Settings, Count-in offers Off, 1 Bar (default) or 2 Bars. It sounds only before recording |
+| Transport | R / ⇧R | [Start recording / Capture as Recording](#recording-and-take-folders). If you played along without pressing R, press ⇧R during playback or after stopping. Starting playback or moving the playhead during playback clears the previous performance |
 | Cycle | U / ⌘U | Set the locators from the selection and turn on cycle. U rounds both ends to bar lines. ⌘U keeps exact positions. Selected sections, markers or chords set the range too. With no selection the range stays put |
 | Ruler | Click or drag in the lower half, or ⇧-click empty track space | Move the playhead |
 | Ruler | Drag a range in the upper half | Turn on cycle. Drag an end to resize or the middle to move. Click to toggle. ⇧-click to adjust the nearer end. Turning cycle off keeps the range. With cycle on, playback starts at the left locator |
@@ -62,12 +63,21 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Area | Key or gesture | Result |
 | --- | --- | --- |
 | Project | ⌘N / ⌘O / ⌘W | Open the start window / open a project / close the project |
+| Start window | Return / ⌘Return | Create a project with the name in the field / open the project at the top. The button that Return presses now shows ↩ |
+| Start window | ↑ / ↓ | Go through the templates and on to the recent projects. There, Return opens the marked one |
+| Start window | Tab / Home, End, Page Up, Page Down | Change between the field and the list / go to an end of the list or on by a page |
+| Start window | ⌘J / Escape | Join a project / go back one step. **File → Join Project…** does the same from an open project |
 | Project | ⌘S / ⇧⌘S | Add a marker in History / save a separate copy |
 | Project | File → Save as Template… / New from Template | Keep the project as a starting point / begin a new project from one. See [Templates](#templates) |
 | Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
 | Window | ⌘, / ⌘Q | Open Settings / quit. In Settings, ⌘W closes Settings. ⌘， also opens Settings |
 | Window | I / X / P or E | Toggle the inspector / mixer / editor. P and E open the same pane. MIDI selections show the Piano Roll and audio selections show the Audio Editor |
-| Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Choose a track type / create an audio track / create a software instrument track |
+| Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Open New Track / create an audio track / create a software instrument track |
+| New Track | S / A / B | Create a software instrument track / an audio track / a bus. A song without tracks shows the same cards in the Tracks area, and the keys work there too. While Musical Typing is open, its letters play notes |
+| New Track | ← / →, Return, Esc | Choose another card / create the track / close the dialog. A double-click on a card also creates the track |
+| New Track | ↓ / Tab / ⇧Tab | Open the Instrument, Input or Output of the chosen card / go to Name, Number of Tracks and back to the cards, or the other way round. Tab needs Details to be unfolded |
+| New Track, instrument list | Type / ← / → / ↑ / ↓ / ⌘D | Search / go through All, Favorites and your groups / highlight another instrument / star it. Return takes the highlighted one. Esc closes only the list |
+| New Track | Return / Esc in Name or Number of Tracks | Create the tracks / close the dialog. See [Add tracks](../features/mixing.md#add-tracks) |
 | Tracks | ⌘D / ⌘⌫ | Duplicate settings in order without regions. Moss selects the copies together below the last selected track. ⌘⌫ deletes selected tracks. For multiple tracks or tracks with regions, confirm the track and region counts once |
 | Tracks | ⇧Return | Rename selected tracks, as with a double-click on the name |
 | Tracks | ↑ / ↓, M / S | Select previous / next track, mute / solo |
@@ -78,6 +88,13 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Track headers and channel strip names | Hold ⌥ with the selection gestures above | Keep the region selection. Otherwise Moss selects the tracks’ regions and matching regions in their groups |
 | Track headers | Click a selected track’s number / drag selected tracks / click without dragging | Change focus only / move together in order / select one on release |
 | Track headers | Double-click a name / right-click → Track Color… | Rename / choose a color. Drag volume or pan to adjust. ⌥-click to reset |
+
+### Start window
+
+- **At the top** is the project that you opened last, with its regions and its playhead. Click another one in the list to see that one there. A double-click opens it. A project opens where its playhead stopped, or at the first bar if it has no regions.
+- **A green dot** on a badge says that this person is in the project now. While the start window is in front, Moss asks the servers of these projects every ten seconds. It does not ask for projects that you left or for which you chose **Stay Offline**. Dots need a project in the session list of a server in **Settings → Sharing**. A project that you only joined by invitation has none.
+- **Join** takes an invitation, which opens one project, or a server link, which shows all listed projects of a server. At the top you see who is in the chosen session, or the regions of your copy if you have one. A copy gets the name of its session if that is in the list. If you left a project, the first click on **Rejoin** says what will be sent, and the second one rejoins.
+- **Reopen Last Project** skips the start window the next time that you open Moss.
 
 ### Templates
 
@@ -140,7 +157,7 @@ Press ⌘Z to restore the original regions on all tracks in one step. This lets 
 | Other controllers | Click the line or double-click empty space / drag a point / double-click a point | Add a point / change time and value, removing crossed points / type a value. ⇧ locks direction, ⌥ copies and ⌃ adjusts finely. Pitch Bend snaps to 0 near the center |
 | Other controllers | Drag with Pencil | Draw steps on the grid. Hold ⌃ for finer steps. Moss writes only changes and returns to the previous value afterward |
 | Controllers | ⌘A / ⌘C / ⌘X / ⌘V, ⌫, ← / →, ⌥← / ⌥→, ⌥↑ / ⌥↓ | Use the same keys as for notes. ⌥↑ / ⌥↓ changes values. Add ⇧ for ten times the step. Paste at the playhead to replace the existing range. You can paste to another controller type |
-| Computer keyboard | ⌘K | Show or hide Musical Typing. Playing keys take priority while open. Space and R still work. Drag the title bar or an empty part of the panel to move it |
+| Computer keyboard | ⌘K | Show or hide Musical Typing. Playing keys take priority while open. Space, R and ⇧R still work. Drag the title bar or an empty part of the panel to move it |
 | Musical Typing | A W S E D F T G Y H U J K O L P ; ' | Play 18 consecutive semitones from left to right. You can also click the keys |
 | Musical Typing | Z / X, C / V, Tab, 1 / 2 | Lower / raise octave, decrease / increase velocity, hold for sustain, bend down / up |
 | MIDI keyboards and Musical Typing | Record → Keyboard Transpose +1 Semitone / Keyboard Transpose −1 Semitone / Reset Keyboard Transpose | Play C and hear D. Also − and + in the Musical Typing panel and in Settings → MIDI. Double-click the value to reset it. These commands have no keys. See [Play in another key](../features/instruments-and-routing.md#play-in-another-key) |
@@ -154,12 +171,14 @@ Press ⌘Z to restore the original regions on all tracks in one step. This lets 
 | Input monitoring | ⌃I | Toggle I on selected audio tracks, just like clicking I in a header or strip. Hear only the input through track effects, fader, pan, sends and output. The file records dry audio. Settings → Audio → Software Monitoring starts on, so record-enabled tracks also monitor. Record → Auto Input Monitoring starts on too. When monitoring through R alone, you hear regions during normal playback and input while stopped or recording. Both settings stay local. Monitoring uses only local effects. If you monitor directly through your interface, turn off Software Monitoring to avoid hearing two copies |
 | Recording | ⌃R | Toggle record enable for one or more selected tracks. ⌥-click R to turn off R on the others. All armed audio tracks and the instrument tracks the keyboard plays record together. Each gets its own region and one undo covers all tracks. When recording tracks share a MIDI source, Moss first makes an independent copy of each alias that will receive overdubs. Only the last track armed for a given audio input records it. Changes to R or selection during recording apply next time |
 | Recording | R / Space / ⌘. | Start recording. Press R again to end recording and keep playing. Space stops and keeps the recording. ⌘. discards it and returns to the previous position. ⌘。 also discards it |
+| Recording | ⇧R | **Capture as Recording** keeps the part from the first note or controller movement to the last, extending the region to the playhead if a key or the sustain pedal is still down. Like R, it picks up MIDI keyboards and Musical Typing but can’t hear the keyboard in a plug-in window |
 | Recording | Record audio with cycle on | Each pass becomes a take in the same folder. The folder opens when you stop, with the newest take on top and playing. During recording you can still see the previous pass behind the current one. From the second pass on, Moss skips the final pass only if it is incomplete and shorter than one bar |
 | Recording | Record over audio regions | Add a take to every region the recording overlaps. Recording only the middle creates a comp with the new middle and the original ends. See [What becomes a take](#what-becomes-a-take) |
 | Recording | Record MIDI with cycle on | By default every pass goes into the same region and you hear the earlier ones. With **Take Folder** each pass becomes a take. See [MIDI takes](#midi-takes) |
 | Record button | Right-click, or Record → Overlapping MIDI Recordings | Choose **Merge** (default) or **Take Folder** for notes. The button looks the same in both |
 | Record button | Right-click, or Record → Overlapping Audio Recordings | Choose **Take Folder** (default) or **New Region** for the next recording. A small plus on the red dot means New Region. Hover over the button to see the mode |
 | Take folder | Triangle left of title, double-click region body or ⌥F | Expand or collapse. Lower tracks move down to make room |
+| Take folder | Hold the speaker button before the name of a take | Hear the take in place of the comp with the rest of the song. A recorded movement of a plug-in knob is not part of an audition, except in audio rendered with it. The knobs go on as the folder plays them. During playback, the playhead must be inside the take. If the song stands still, the take plays once from its start, or only the part inside the active cycle. Release to return to the comp and, if the song stood still, to where the playhead was. MIDI controllers such as volume can stay where the take left them, as after playing on a keyboard. Only you hear the take, and the folder keeps its choice |
 | Take folder | Swipe across a take | Use this take for that passage. Release the mouse to apply the edit. Undo it in one step. Several passages make a comp. Each join starts a 10 ms transition that survives flattening |
 | Take folder | Drag an edge of the chosen passage / drag its middle | Move the join to lengthen one side and shorten the other / move the whole block. Hold ⇧ to leave silence behind |
 | Take folder | Click an unused passage / ⇧-click a chosen passage | Use that take here, or the whole take if there is no comp / replace with silence |
@@ -198,11 +217,19 @@ This choice stays on this Mac too, and a recording keeps the mode it began with.
 
 ## Audio and Flex
 
+If a recording is too quiet, turn up the region with the Gain tool, Gain in the inspector or ⌃⌥G (the input level is set on the audio interface).
+
+The waveform is as high as the region’s Gain makes it. A red line along its lower edge shows where the gain lifts the sound above full scale (0 dBFS).
+
 | Area | Key or gesture | Result |
 | --- | --- | --- |
 | Audio | ⇧⌘I | Import an audio file at the playhead |
 | Audio | Drag an upper corner or ⌃⇧-drag either edge | Set fade in or fade out length in milliseconds. Drag the line vertically to change curvature. ⌃-click the line for a menu with Remove Fade. For a fade out, the menu also offers Out, X, EqP and X S. The last three center on a join and play as Out without one. Drag either upper corner at a join to resize the whole crossfade. Each side can span up to the shorter region’s length. Split inside a crossfade and both pieces continue along the original curve. Click a line to select the region under the pointer. Dragging the line changes the left region’s fade out |
 | Regions | Drag menu above the tracks | Overlap keeps overlaps. No Overlap trims covered material underneath. X-Fade cuts halfway through each overlap with an adjacent audio region you can hear and adds an equal-power crossfade only at the two ends of the dragged group. This setting affects only mouse drags on your Mac |
+| Audio | Gain tool | Hover over an audio region to see its gain. Drag up or down to change all selected audio regions by the same amount |
+| Audio | ⇧ or ⌃ during a Gain drag | Make fine adjustments |
+| Audio | ⌥-click with Gain | Reset selected audio regions to 0 dB |
+| Audio | Escape | Cancel the Gain drag and return to the Pointer tool |
 | Audio | ⌃⌥G | Normalize Region Gain sets gain by true peak (dBTP) or integrated loudness (LUFS). Measure together, by track or by region. Loudness needs at least 400 ms. If a group has measurable loudness, shorter regions get the same gain. Moss skips silent files and limits gain to ±30 dB |
 | Audio | Inspector → More → Reverse | Play the trimmed passage backward from its end at the left edge. Flex Time suspends reverse. Flex Pitch allows reverse without moving the region. Flatten a take folder first. Use Flatten and Merge to reverse the whole comp as one region |
 | Regions | ⌥-drag the lower-right corner, or either lower corner for MIDI | Stretch selected regions by the same ratio. MIDI and tempo-following audio use beats. Other audio uses seconds. Audio keeps its pitch. For audio regions, you can also double-click Stretch in the inspector and enter 25 to 400. Use 100 to reset. Moss makes MIDI aliases independent before changing notes and controllers |
@@ -293,7 +320,6 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Audio Units | Moss lists only AUv2 and AUv3 instruments (aumu), effects (aufx) and MIDI-controlled effects (aumf) registered by the system for the current architecture. MIDI-controlled effects receive their instrument track’s MIDI, or the notes that a plug-in before them sends. Panners, generators, offline-only plug-ins and MIDI processors are unsupported. Only mono or stereo main buses work |
 | B / T / ⌃⌘P | Browser / tool menu / global plug-in search and insertion. For now, click an empty slot to search |
 | Tab | Switch focus between editing areas. Click with the mouse for now |
-| ⇧R | Capture what you just played without starting recording |
 | ⌃⇧-drag adjacent region edges | Create a crossfade in one drag. You can resize an existing one |
 | Apply Last Fade | Apply the previous fade to selected regions. You can select several audio regions and enter milliseconds together in Fade In and Fade Out in the inspector |
 | ⌃⌥X / ⌃⇧R / ⌃[ / ⌃] | Crossfade / reverse / trim the region start or end to a transient |
@@ -304,7 +330,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Chords | Moss has no Session Players, chord groups, preset progressions, scales or chord entry from a MIDI keyboard. Repeat chords with ⌥-drag or copy and paste |
 | Global tracks | Scale a group of tempo points proportionally, smooth or average tempos, drag a cycle range into a marker, copy markers via the clipboard, marker list, number keys to jump to markers, ⌥/ to enter a marker |
 | Snap, LCD and cycle | Tick, frame or sample snap modes, custom displays, dragging backward to create a skip range |
-| Takes | Delete other comps, export takes, audition unused takes directly. For MIDI, comps, packing regions into a folder and unpacking to new tracks |
+| Takes | Delete other comps, export takes. For MIDI, comps, packing regions into a folder and unpacking to new tracks |
 | Audio Editor and Drag | File and tempo tabs, separate waveforms for stereo channels, automatic page scrolling during playback, Shuffle L and Shuffle R |
 | Plug-ins and track stacks | Audio Units side chain inputs, Patch and Smart Controls |
 | MIDI | Activity display in the control bar (see MIDI settings for now), importing program changes, polyphonic key pressure and system exclusive messages |

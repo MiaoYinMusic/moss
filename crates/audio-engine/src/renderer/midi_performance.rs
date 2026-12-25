@@ -1,6 +1,8 @@
 //! What an instrument is told: the notes and controllers of the plan and those
 //! played live, merged so that no key is left hanging.
 
+use std::sync::Arc;
+
 use moss_project_model::{MidiInput, MidiPlayer, MidiScore, TICKS_PER_QUARTER, Ticks};
 
 // TrackState can inherit the player across note edits. Only a different
@@ -8,13 +10,47 @@ use moss_project_model::{MidiInput, MidiPlayer, MidiScore, TICKS_PER_QUARTER, Ti
 pub(crate) fn same_score(a: &PlanTrack, b: &PlanTrack) -> bool {
     match (&a.midi_fx, &b.midi_fx) {
         (None, None) => true,
-        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a.chain() == b.chain(),
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.chain() == b.chain(),
         _ => false,
     }
 }
 
+/// Whether a take plays at `from` in `a` and not in `b`, or there only from a file. After a
+/// split, it goes on in a new region, and it can play in two copies of a region that overlap.
+fn has_more_takes(a: &[PlanTake], b: &[PlanTake], from: f64) -> bool {
+    let plays = |take: &&PlanTake| (take.start as f64..take.end as f64).contains(&from);
+    let count = |takes: &[PlanTake], it: &PlanTake| {
+        let takes = takes.iter().filter(plays);
+        let same = takes.filter(|take| (take.choice, take.is_live) == (it.choice, it.is_live));
+        same.count()
+    };
+    let mut takes = a.iter().filter(plays);
+    takes.any(|take| count(a, take) > count(b, take))
+}
+
+/// Whether both have played the same up to `from`. A take that was punched in later begins
+/// with the music of the one before it.
+fn is_same_until(a: &PlanTrack, b: &PlanTrack, from: f64) -> bool {
+    let notes = |track: &PlanTrack| (track.notes).partition_point(|n| (n.start as f64) < from);
+    let controls = |track: &PlanTrack| {
+        let controls = &track.controls;
+        controls.partition_point(|control| (control.tick as f64) < from)
+    };
+    let same_note = |(a, b): (&PlanNote, &PlanNote)| {
+        let same_end = a.end == b.end || a.end.min(b.end) as f64 > from;
+        (a.start, a.key, a.velocity) == (b.start, b.key, b.velocity) && same_end
+    };
+    let (a_notes, b_notes) = (&a.notes[..notes(a)], &b.notes[..notes(b)]);
+    let is_plain = a.midi_fx.is_none() && b.midi_fx.is_none();
+    is_plain
+        && a_notes.len() == b_notes.len()
+        && a.controls[..controls(a)] == b.controls[..controls(b)]
+        // Different takes differ in their last notes, so this ends soon for them.
+        && a_notes.iter().zip(b_notes).rev().all(same_note)
+}
+
 use crate::engine::playback_plan::{
-    CONTROLS, PITCH_BEND, PRESSURE, PlanTrack, control_of, event_of,
+    CONTROLS, PITCH_BEND, PRESSURE, PlanNote, PlanTake, PlanTrack, control_of, event_of,
 };
 use crate::processor::{MAX_EVENTS, NoteEvent, NoteKind};
 
@@ -186,6 +222,8 @@ pub(crate) struct Performance {
     release_plan: bool,
     release_live: bool,
     chase: bool,
+    chase_take: bool,
+    chase_controls: bool,
 
     raw: EventList<Raw>,
     raw_controls: usize,
@@ -227,6 +265,8 @@ impl Performance {
             release_plan: false,
             release_live: false,
             chase: true,
+            chase_take: false,
+            chase_controls: false,
             raw: EventList {
                 events: Box::default(),
                 len: 0,
@@ -369,6 +409,20 @@ impl Performance {
         self.chase = true;
     }
 
+    /// Pick up the notes and controllers of another take that is chosen here, and leave
+    /// nothing of one that is gone.
+    pub fn follow_takes(&mut self, old: &PlanTrack, new: &PlanTrack, from: f64) {
+        let has_arp = (new.midi_fx.as_ref()).is_some_and(|score| score.has_arp());
+        let (was, now) = (&old.performance, &new.performance);
+        let is_gone = !Arc::ptr_eq(was, now) && has_more_takes(was, now, from);
+        let has_come = is_gone && has_more_takes(now, was, from);
+        if !has_arp && has_come && !is_same_until(old, new, from) {
+            self.chase_take = true;
+        } else if is_gone || new.midi_fx.is_some() && !Arc::ptr_eq(&new.controls, &old.controls) {
+            self.chase_controls = true;
+        }
+    }
+
     pub fn is_played_live(&self) -> bool {
         self.by_live != 0
             || self.live_controls.contains(&true)
@@ -378,13 +432,34 @@ impl Performance {
 
     /// The notes have changed. Those that go on keep sounding, up to their new
     /// end. The others stop.
-    pub fn follow(&mut self, track: &PlanTrack) {
+    pub fn follow(&mut self, track: &PlanTrack, notes_by_key: &[usize], from: f64) {
         self.follow_score = track.midi_fx.is_some();
         for (key, held) in self.held.iter_mut().enumerate() {
             let Some((start, end)) = held else { continue };
-            let note = (track.notes)
-                .binary_search_by_key(&(*start, key as u8), |note| (note.start, note.key));
-            *end = note.map_or(Ticks::MIN, |i| track.notes[i].end);
+            let key = key as u8;
+            let same = (track.notes)
+                .binary_search_by_key(&(*start, key), |note| (note.start, note.key))
+                .ok()
+                .filter(|&i| track.notes[i].end as f64 > from);
+            // While the halves of a split folder have the same take, a note over the split
+            // begins before it. Otherwise it begins there, and its end is the same.
+            let rest = || {
+                let before = |&i: &usize| {
+                    let note = &track.notes[i];
+                    (note.key, note.start as f64) < (key, from)
+                };
+                let last = notes_by_key.partition_point(before).checked_sub(1)?;
+                let i = notes_by_key[last];
+                let note = &track.notes[i];
+                let split = note.start.max(*start);
+                let goes_on = (note.key, note.end) == (key, *end)
+                    && track.performance.iter().any(|take| take.start == split);
+                (goes_on && !self.chase_take).then_some(i)
+            };
+            match same.or_else(rest) {
+                Some(i) => (*start, *end) = (track.notes[i].start, track.notes[i].end),
+                None => *end = Ticks::MIN,
+            }
         }
     }
 
@@ -498,6 +573,9 @@ impl Performance {
         };
         self.by_plan &= !keep;
         self.held.fill(None);
+        // The player cannot release keys until the first block with a tick.
+        let wait = playing && from == until && std::mem::take(&mut self.chase_take);
+        let mut releasing = playing && self.chase_take;
         self.prepare(
             track.0,
             track.1,
@@ -511,6 +589,7 @@ impl Performance {
             scratch,
         );
         self.by_plan |= keep;
+        self.chase_take |= wait;
         if rebuild || moved_clock {
             player.position(score, from, playing, previous, self.by_plan);
         } else if self.follow_score && playing {
@@ -535,6 +614,14 @@ impl Performance {
                     velocity: f32::from(velocity) / 127.,
                 }
             };
+            // The player's initial releases must precede the returning pedal.
+            releasing &= at == from && velocity == 0;
+            if releasing {
+                let offs = self.events.iter().take_while(|e| e.kind == NoteKind::Off);
+                let i = offs.count();
+                self.events.insert(i, event(0, key, kind));
+                return;
+            }
             // Edits take effect at the block boundary, which can fall
             // between ticks. Scheduled events keep the song clock.
             let at = if rebuild && !moved_clock && at == from {
@@ -581,9 +668,17 @@ impl Performance {
         }
         if let Some(window) = window {
             let mut chased = 0;
-            if std::mem::take(&mut self.chase) {
+            let with_notes = self.chase || self.chase_take;
+            if with_notes || self.chase_controls {
+                // After a jump nothing of the old take is left.
+                self.chase_take &= !self.chase;
                 self.chase_controls(track, controls_used, window.from);
-                chased = self.chase_notes(track, notes_by_key, window.from);
+                if with_notes {
+                    chased = self.chase_notes(track, notes_by_key, window.from);
+                }
+                self.chase = false;
+                self.chase_take = false;
+                self.chase_controls = false;
             }
             self.collect_controls(track, &window);
             if track.midi_fx.is_none() {
@@ -676,7 +771,14 @@ impl Performance {
         for control in PEDALS.chain([PRESSURE, PITCH_BEND, 1]) {
             let is_live = self.live_controls[control];
             let is_set = self.controls[control].abs() > 0.0;
-            if is_set && (if is_live { live } else { plan && control != 1 }) {
+            // Up for a moment, so that no key of the old take stays in the pedal.
+            let is_old = self.chase_take && PEDALS.contains(&control);
+            let goes = if is_live {
+                live
+            } else {
+                is_old || plan && control != 1
+            };
+            if is_set && goes {
                 let source = if is_live { Source::Live } else { Source::Plan };
                 self.push_control(0, event_of(control, 0.0), source);
                 // So that chasing compares with what the instrument will have.
@@ -758,8 +860,10 @@ impl Performance {
                 continue;
             };
             let note = &track.notes[i];
+            let bit = 1u128 << (key & 127);
             let held = &mut self.held[usize::from(key & 127)];
-            if held.is_some()
+            let keep = held.is_some_and(|(_, end)| !self.chase_take || end as f64 > from);
+            if keep
                 || note.end as f64 <= from
                 || group
                     .get(due)
@@ -767,8 +871,16 @@ impl Performance {
             {
                 continue;
             }
-            *held = Some((note.start, note.end));
-            chased |= 1u128 << (key & 127);
+            let before = held.replace((note.start, note.end));
+            if self.chase_take && self.by_live & bit != 0 {
+                // It sounds already, and goes on when the player lets go.
+                self.by_plan |= bit;
+                continue;
+            }
+            if before.is_some() {
+                self.push(event(0, key, NoteKind::Off), Source::Plan, Rank::Release);
+            }
+            chased |= bit;
             self.push(
                 event(
                     0,
@@ -988,7 +1100,9 @@ mod tests {
                 let is_last = step == 39;
                 if dice.roll(8) == 0 {
                     track = random_track(&mut dice);
-                    performance.follow(&track);
+                    let mut by_key: Vec<_> = (0..track.notes.len()).collect();
+                    by_key.sort_by_key(|&i| track.notes[i].key);
+                    performance.follow(&track, &by_key, from);
                 }
                 if dice.roll(8) == 0 || is_last {
                     performance.release_plan();

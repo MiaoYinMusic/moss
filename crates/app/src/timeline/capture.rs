@@ -65,7 +65,7 @@ pub fn capture(show: &str, args: &Args) -> Result<(), String> {
                 w
             });
             cx.new(|cx| {
-                let mut t = Timeline::new(workspace, None, cx);
+                let mut t = Timeline::new(workspace, cx.new(|_| std::rc::Rc::default()), None, cx);
                 if show == "tracks-small" {
                     t.zoom_tracks_by(0.25, cx);
                 }

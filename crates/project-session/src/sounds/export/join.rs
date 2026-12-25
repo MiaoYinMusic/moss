@@ -165,7 +165,7 @@ impl Session {
             g.needs = g.parts.iter().map(|(_, whole)| need_of(p, whole)).collect();
         }
         let mut placed = Vec::new();
-        let after = self.core.editor.preview(|e| {
+        let (after, _) = self.core.editor.preview(|e| {
             let p = e.project();
             let files = groups.iter().filter(|g| g.how == How::Record);
             let files: Vec<_> = files.map(|g| g.recording(p)).collect();

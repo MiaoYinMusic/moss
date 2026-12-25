@@ -43,7 +43,7 @@ const BEFORE: Place = Place {
 };
 
 /// What is down on the live track now, whether something records or not.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct HeldMidiInput {
     /// With velocities.
     keys: BTreeMap<u8, u8>,
@@ -52,6 +52,22 @@ pub(super) struct HeldMidiInput {
 }
 
 impl HeldMidiInput {
+    pub fn has_keys(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
+    pub fn clear_keys(&mut self) {
+        self.keys.clear();
+    }
+
+    pub fn releases(&self, played: &Played) -> bool {
+        match played.kind {
+            NoteKind::Off => self.keys.contains_key(&played.key),
+            NoteKind::Control { controller: 64, .. } => self.pedal_down(),
+            _ => false,
+        }
+    }
+
     pub fn play(&mut self, played: &Played) {
         match played.kind {
             NoteKind::On { velocity } => {
@@ -80,11 +96,13 @@ impl HeldMidiInput {
 
     /// An instrument can still be sounding after its R button goes off.
     pub fn held(&self) -> bool {
-        !self.keys.is_empty()
-            || self
-                .controls
-                .get(&ControlKind::Controller(64))
-                .is_some_and(|v| *v > 0.)
+        self.has_keys() || self.pedal_down()
+    }
+
+    fn pedal_down(&self) -> bool {
+        self.controls
+            .get(&ControlKind::Controller(64))
+            .is_some_and(|v| *v > 0.)
     }
 
     /// The engine does the same when it stops: the keys and the pedals that are
@@ -163,6 +181,12 @@ struct Move {
     amount: f32,
 }
 
+impl Move {
+    fn counts(&self) -> bool {
+        self.amount != 0. || !self.kind.is_held() || self.kind == ControlKind::Controller(1)
+    }
+}
+
 /// A recording of notes. Times are on the timeline.
 pub(super) struct NoteTake {
     pub rides: Option<crate::sounds::RecordedAutomation>,
@@ -184,6 +208,8 @@ pub(super) struct NoteTake {
     /// Each time the cycle jumped back: from where, and to where.
     jumps: Vec<(Ticks, Ticks)>,
     now: Place,
+    /// A capture can leave out bars at the end in which nobody played.
+    ended_at: Option<(Place, bool)>,
     strokes: Vec<Stroke>,
     /// Where the keys that are down are in `strokes`.
     down: BTreeMap<u8, usize>,
@@ -238,6 +264,7 @@ impl NoteTake {
             cycle: None,
             is_cycling: false,
             jumps: Vec::new(),
+            ended_at: None,
             now: Place {
                 pass: 0,
                 tick: starts_at.unwrap_or(from),
@@ -411,18 +438,67 @@ impl NoteTake {
             pass: 0,
             tick: self.from,
         };
-        self.moves.iter().filter(move |m| {
-            m.place >= first
-                && (!self.makes_takes()
-                    || m.amount != 0.
-                    || !m.kind.is_held()
-                    || m.kind == ControlKind::Controller(1))
-        })
+        self.moves
+            .iter()
+            .filter(move |m| m.place >= first && (!self.makes_takes() || m.counts()))
     }
 
     /// Whether nothing was played.
     pub fn is_empty(&self) -> bool {
         self.played_moves().next().is_none() && self.notes_at(self.now).next().is_none()
+    }
+
+    /// First attack or movement, before quantizing. A release alone never starts a capture.
+    pub fn first_played(&self) -> Option<(u32, Ticks)> {
+        let notes = self.notes_at(self.now).map(|(_, note)| Place {
+            pass: note.played_in,
+            tick: note.played.start,
+        });
+        let moved = self.played_moves().filter(|m| m.counts()).map(|m| m.place);
+        let first = notes.chain(moved).min()?;
+        let bar = self.bars.at(first.tick).end;
+        let tick = if bar - first.tick <= EARLY && self.downbeat(first.pass, bar) {
+            bar
+        } else {
+            first.tick
+        };
+        Some((self.first_pass + first.pass as u32, tick))
+    }
+
+    fn downbeat(&self, pass: usize, bar: Ticks) -> bool {
+        let end = self
+            .jumps
+            .get(pass)
+            .map(|jump| jump.0)
+            .or_else(|| self.cycle.filter(|_| self.is_cycling).map(|cycle| cycle.1));
+        if end == Some(bar) {
+            return false;
+        }
+        let mut struck = false;
+        for stroke in &self.strokes {
+            let Some((_, note)) = self.note(stroke, self.now) else {
+                continue;
+            };
+            if note.played_in == pass && note.played.start <= bar {
+                let early = bar - note.played.start;
+                // A key that was down before is no stroke, however late playback began.
+                let is_held = stroke.start == BEFORE;
+                if is_held || early > DOWNBEAT || note.played.length <= early {
+                    return false;
+                }
+                struck = true;
+            }
+        }
+        struck
+    }
+
+    /// Only the choice of take needs to know how long playback went on.
+    pub fn ended_at(&mut self, heard: Heard, cycling: bool) {
+        let place = Place {
+            pass: heard.pass.saturating_sub(self.first_pass) as usize,
+            tick: heard.tick.round() as Ticks,
+        };
+        self.ended_at = Some((place, cycling));
     }
 
     /// The region that takes the notes, if there is one.
@@ -516,8 +592,9 @@ impl NoteTake {
         let mut played = passes.iter().rev().filter(|pass| !pass.alternative);
         let Some(last) = played.next() else { return 0 };
         let bar = self.bars.at(last.start).signature.bar_length();
-        let is_cut_off = last.number == self.now.pass && self.is_cycling;
-        match is_cut_off && last.end - last.start < bar {
+        let (end, cycling) = self.ended_at.unwrap_or((self.now, self.is_cycling));
+        let is_cut_off = last.number == end.pass && cycling;
+        match is_cut_off && last.end.max(end.tick) - last.start < bar {
             true => played.next().unwrap_or(last).number,
             false => last.number,
         }
@@ -623,6 +700,9 @@ impl NoteTake {
             pass: 0,
             tick: self.from,
         };
+        // The grid can put the first notes before it.
+        let notes = (self.grid.iter()).flat_map(|_| self.notes_at(now));
+        let beginning = notes.map(|(place, _)| place).fold(first, Ord::min);
         let mut has_begun = false;
         let moves = self
             .moves
@@ -632,7 +712,11 @@ impl NoteTake {
             if !has_begun && place >= first {
                 // What was down before counts from the beginning on.
                 has_begun = true;
-                controls.set_all(first);
+                controls.set_all(beginning);
+                if beginning < first && !controls.starts_anew {
+                    // Merge can have old movements in between.
+                    controls.set_all(first);
+                }
             }
             while has_begun && controls.pass < place.pass {
                 let (end, start) = self.jumps[controls.pass];
@@ -726,6 +810,11 @@ impl NoteTake {
         let is_before = |place: &Place| place.pass > 0 && place.tick < self.from;
         let (notes_before, notes) = part(notes, is_before);
         let (controls_before, controls) = part(controls, is_before);
+        // The grid can reach the next pass before the cycle jumps.
+        let start = notes_before
+            .iter()
+            .map(|note| note.snapped.start)
+            .fold(start, Ticks::min);
         editor.group("Record", |editor| {
             let track = self.usable_track(editor)?;
             let whole = region_at(editor, track, start) == region_at(editor, track, self.from);
@@ -880,18 +969,27 @@ fn lay(
     track: TrackId,
     (start, end): (Ticks, Ticks),
     notes: Vec<RecordedNote>,
-    controls: Vec<NewControl>,
+    mut controls: Vec<NewControl>,
 ) -> Result<Vec<ClipId>, EditError> {
     if notes.is_empty() && controls.is_empty() {
         return Ok(Vec::new());
     }
     let into = own_region_at(editor, shared, track, start)?;
-    let seam = into.and_then(|clip| seam(editor, clip, end));
+    if let Some(clip) = into.and_then(|id| editor.project().clip(id)) {
+        // The region does not grow to the left for what the grid would hide.
+        for control in &mut controls {
+            control.tick = control.tick.max(clip.start);
+        }
+    }
+    // A region does not play what lies at its end. Letting go there is not needed.
+    let moved = (controls.iter()).filter(|c| c.amount != 0. || !c.kind.is_held());
+    let last = moved.map(|c| c.tick + 1).fold(end, Ticks::max);
+    let seam = into.and_then(|clip| seam(editor, clip, last));
     let (later_notes, here): (Vec<_>, Vec<_>) =
         (notes.into_iter()).partition(|n| seam.is_some_and(|at| n.snapped.start >= at));
     let here = inside(editor, into, end, &here);
     let Some(seam) = seam else {
-        return editor.record_midi(track, into, start, end, &here, &controls);
+        return editor.record_midi(track, into, start, last, &here, &controls);
     };
     let (controls, later_controls): (Vec<_>, _) = controls.into_iter().partition(|c| c.tick < seam);
     let mut clips = Vec::new();

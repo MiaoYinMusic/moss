@@ -1,11 +1,11 @@
 //! Check how the tracks area shows and edits take folders, and how takes are chosen and combined.
 
 use moss_project_model::{
-    Choice, Clip, FileHash, NewMidiTake, NewNote, NewTake, NewTakes, OverlappingAudio,
+    Choice, Clip, ClipTarget, FileHash, NewMidiTake, NewNote, NewTake, NewTakes, OverlappingAudio,
     OverlappingMidi, TakeId,
 };
 
-use moss_project_session::OfflineInput;
+use moss_project_session::{AuditionedTake, Instrument, OfflineInput};
 
 use super::*;
 use crate::commands::{
@@ -109,6 +109,66 @@ impl<'a> Folder<'a> {
         folder.rig.press("alt-f", false);
         assert!(folder.is_open());
         folder
+    }
+
+    fn with_synth(cx: &'a mut TestAppContext) -> Self {
+        let mut f = Self::of_notes(cx);
+        let track = f.rig.clip(f.clip).0;
+        f.rig.document.update(f.rig.cx, |w, cx| {
+            w.change(cx, |s| s.insert_instrument(track, Instrument::Synth))
+                .unwrap();
+        });
+        f.rig.press("alt-f", false);
+        f.rig.tick();
+        assert!(f.is_open());
+        f
+    }
+
+    fn speaker(&mut self, take: usize) -> Point<Pixels> {
+        let mut at = self.in_lane(take, 0.);
+        at.x = at.x.max(self.rig.timeline(|t| t.areas.lanes.left())) + px(10.);
+        at.y -= px(TAKE_HEIGHT / 2. - 8.);
+        at
+    }
+
+    fn audition(&self) -> Option<AuditionedTake> {
+        self.rig
+            .cx
+            .read(|cx| self.rig.document.read(cx).session().auditioned_take())
+    }
+
+    fn listen_from_rest(&mut self, at: Ticks) {
+        let take = self.take_ids()[1];
+        self.rig
+            .document
+            .update(self.rig.cx, |w, _| w.session_mut().seek(at));
+        self.rig.tick();
+        self.rig.document.update(self.rig.cx, |w, _| {
+            w.session_mut()
+                .audition_take(self.clip, take, None, false)
+                .unwrap();
+        });
+        self.rig.tick();
+        let a = self.audition().unwrap();
+        assert!(a.is_playing && !a.is_held);
+        assert_ne!(self.rig.playhead() as Ticks, at);
+    }
+
+    fn hold_speaker(&mut self, take: usize) {
+        let at = self.speaker(take);
+        self.rig
+            .cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        self.rig.tick();
+        let a = self.audition().unwrap();
+        assert!(a.is_held);
+        assert_eq!((a.clip, a.take), (self.clip, self.take_ids()[take - 1]));
+    }
+
+    fn check_released(&mut self) {
+        self.rig.tick();
+        assert!(self.audition().is_none());
+        assert!(self.rig.timeline(|t| t.gesture.is_none()));
     }
 
     fn is_open(&mut self) -> bool {
@@ -512,9 +572,18 @@ fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut T
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
     let labels =
         (r.shell.clone()).update_in(r.cx, |s, window, cx| s.labels(Popup::Record, window, cx));
-    let audio = [OVERLAPPING_AUDIO, "Take Folder", "New Region"];
-    let midi = [OVERLAPPING_MIDI, "Take Folder", "Merge"];
-    assert_eq!(labels, [audio, midi].concat());
+    assert_eq!(
+        labels,
+        [
+            "Capture as Recording",
+            OVERLAPPING_AUDIO,
+            "Take Folder",
+            "New Region",
+            OVERLAPPING_MIDI,
+            "Take Folder",
+            "Merge"
+        ]
+    );
     // The heading is no button.
     r.click_widget(OVERLAPPING_AUDIO);
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
@@ -541,6 +610,159 @@ fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut T
         .document
         .read_with(r.cx, |w, _| w.session().history().len());
     assert_eq!(now, steps, "it is no edit of the song");
+}
+
+fn nothing_to_capture(r: &mut Rig) {
+    assert!(r.timeline(|t| t.dialog.is_none()));
+    assert!(r.shell(|s| s.entry.is_none() && s.bounce_dialog.is_none()));
+    r.document.read_with(r.cx, |w, _| {
+        assert_eq!(
+            w.notices.banner().unwrap().text.as_ref(),
+            "Nothing to capture. Play a software instrument while the song plays, then press ⇧R."
+        );
+    });
+}
+
+#[gpui::test]
+fn both_record_menus_offer_capture_even_before_playback(cx: &mut TestAppContext) {
+    use crate::commands::{CaptureRecording, Command, app_menus};
+
+    let mut r = Rig::new(cx);
+    let record = app_menus(&[], &[], None, Default::default())
+        .into_iter()
+        .find(|menu| menu.name == "Record")
+        .unwrap();
+    assert!(
+        matches!(&record.items[1], gpui::MenuItem::Action { name, action, .. }
+            if name.as_ref() == "Capture as Recording" && action.partial_eq(&CaptureRecording))
+    );
+    assert_eq!(Command::of::<CaptureRecording>().key_hint(), "⇧R");
+    let button = r.center("record");
+    r.right_click(button);
+    r.click_widget("Capture as Recording");
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    nothing_to_capture(&mut r);
+}
+
+#[gpui::test]
+fn shift_r_without_playing_gives_a_notice(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("shift-r", false);
+    nothing_to_capture(&mut r);
+}
+
+fn synth() -> moss_project_model::Device {
+    moss_project_model::Device::Instrument {
+        number: moss_project_session::Instrument::Synth.number(),
+        name: "Synth".into(),
+    }
+}
+
+fn play_first_instrument(r: &mut Rig) -> (TrackId, TrackId) {
+    let track = r.clip(MIDI).0;
+    let start = r.project(|p| p.end()) + BAR;
+    let next = r.document.update(r.cx, |w, cx| {
+        let next = w.edit(cx, |e| {
+            e.add_slot(track, synth(), None, None)?;
+            let next = e.add_track(TrackKind::Instrument, "Lead", None)?;
+            e.add_slot(next, synth(), None, None)?;
+            Ok(next)
+        });
+        w.select_track(track, cx);
+        w.session_mut().play_from(start);
+        next.unwrap()
+    });
+    r.advance(100);
+    (track, next)
+}
+
+#[gpui::test]
+fn record_returns_to_the_instrument_that_recorded(cx: &mut TestAppContext) {
+    use moss_project_session::LiveEvent;
+
+    let mut r = Rig::new(cx);
+    let (track, next) = play_first_instrument(&mut r);
+    r.press("r", false);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().play_live(LiveEvent::NoteOn {
+            key: 60,
+            velocity: 90,
+        });
+        w.select_track(next, cx);
+    });
+    r.advance(200);
+    r.press("space", false);
+    r.tick();
+    r.document.read_with(r.cx, |w, _| {
+        assert_eq!(w.session().live_track(), Some(track));
+    });
+}
+
+#[gpui::test]
+fn shift_r_keeps_what_was_played_in_musical_typing_in_one_step(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, next) = play_first_instrument(&mut r);
+    r.press("cmd-k", false);
+    r.press("a", false);
+    r.advance(200);
+    r.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: Keystroke::parse("a").unwrap(),
+    });
+    // The keyboard has moved on to another instrument.
+    r.document.update(r.cx, |w, cx| w.select_track(next, cx));
+    let steps = |r: &Rig| {
+        r.document
+            .read_with(&*r.cx, |w, _| w.session().history().len())
+    };
+    let before = steps(&r);
+    r.press("shift-r", false);
+    r.tick();
+    assert!(r.is_playing());
+    assert_eq!(steps(&r), before + 1);
+    let [clip] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    r.document.read_with(r.cx, |w, _| {
+        assert_eq!(w.session().live_track(), Some(next));
+        let clip = w.project().clip(clip).unwrap();
+        assert_eq!(clip.track, track);
+        assert_eq!(w.project().notes(clip.source)[0].key, 60);
+    });
+    r.press("cmd-z", false);
+    assert!(r.project(|p| p.clip(clip).is_none()));
+}
+
+#[gpui::test]
+fn shift_r_in_the_piano_roll_does_not_capture_a_clicked_note(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(MIDI).0;
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_slot(track, synth(), None, None))
+            .unwrap();
+    });
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.press("space", false);
+    r.advance(100);
+    assert!(r.is_playing());
+    let first = r.project(|p| {
+        let notes = p.notes(p.clip(MIDI).unwrap().source);
+        let first = notes.iter().min_by_key(|n| (n.start, n.key)).unwrap();
+        first.id.raw()
+    });
+    let at = r.cx.read(|cx| {
+        let roll = r.shell.read(cx).roll.read(cx);
+        roll.middle_of(first).unwrap()
+    });
+    r.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    r.advance(100);
+    r.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    r.cx.read(|cx| {
+        assert_eq!(r.shell.read(cx).roll.read(cx).selection(), &[first]);
+    });
+    r.press("shift-r", false);
+    nothing_to_capture(&mut r);
 }
 
 #[gpui::test]
@@ -585,6 +807,15 @@ fn whether_notes_become_takes_is_chosen_in_the_same_menus(cx: &mut TestAppContex
 
 #[gpui::test]
 fn playing_round_a_cycle_opens_a_folder_with_the_takes(cx: &mut TestAppContext) {
+    play_two_passes(cx, false);
+}
+
+#[gpui::test]
+fn capture_after_stopping_opens_the_folder_with_both_passes(cx: &mut TestAppContext) {
+    play_two_passes(cx, true);
+}
+
+fn play_two_passes(cx: &mut TestAppContext, capture: bool) {
     use moss_project_session::LiveEvent;
     let mut r = Rig::new(cx);
     let track = r.clip(MIDI).0;
@@ -592,32 +823,31 @@ fn playing_round_a_cycle_opens_a_folder_with_the_takes(cx: &mut TestAppContext) 
     let overlapping = OverlappingMidi::TakeFolder;
     r.cx.dispatch_action(SetOverlappingMidi { overlapping });
     r.document.update(r.cx, |w, cx| {
-        let synth = moss_project_model::Device::Instrument {
-            number: moss_project_session::Instrument::Synth.number(),
-            name: "Synth".into(),
-        };
-        w.edit(cx, |e| e.add_slot(track, synth, None, None));
+        w.edit(cx, |e| e.add_slot(track, synth(), None, None));
         w.select_track(track, cx);
         let cycle = Some((start, start + BAR));
         w.with_session(cx, |session| session.set_cycle(cycle, true));
         w.session_mut().seek(start);
     });
-    r.press("r", false);
+    r.press(if capture { "space" } else { "r" }, false);
     let bar = 4.0 * 60.0 / r.project(Project::bpm).get();
     let millis = |bars: f64| (bars * bar * 1000.0) as u64;
-    // A bar to count in, and a key in the middle of each pass.
-    r.advance(millis(1.5));
+    // Only R has a bar to count in.
+    r.advance(millis(if capture { 0.5 } else { 1.5 }));
+    let play = |r: &mut Rig, event| {
+        r.document
+            .update(r.cx, |w, _| w.session_mut().play_live(event));
+    };
     for key in [60, 62] {
-        let velocity = 100;
-        let mut play = |event| {
-            r.document
-                .update(r.cx, |w, _| w.session_mut().play_live(event));
-        };
-        play(LiveEvent::NoteOn { key, velocity });
-        play(LiveEvent::NoteOff { key });
-        r.advance(millis(1.0));
+        play(&mut r, LiveEvent::NoteOn { key, velocity: 100 });
+        r.advance(50);
+        play(&mut r, LiveEvent::NoteOff { key });
+        r.advance(millis(1.0) - 50);
     }
     r.press("space", false);
+    if capture {
+        r.press("shift-r", false);
+    }
     r.tick();
     let [clip] = r.selected()[..] else {
         panic!("{:?}", r.selected())
@@ -628,6 +858,335 @@ fn playing_round_a_cycle_opens_a_folder_with_the_takes(cx: &mut TestAppContext) 
     });
     assert_eq!(takes, 2);
     assert!(r.timeline(|t| t.shows_takes(clip)));
+}
+
+#[gpui::test]
+fn listening_to_another_take_changes_neither_the_song_nor_the_selection(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    let track = f.rig.clip(DRUMS).0;
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.select(Some(track), vec![DRUMS], cx);
+    });
+    let snapshot = |f: &Folder| {
+        f.rig.cx.read(|cx| {
+            let w = f.rig.document.read(cx);
+            let clip = w.project().clip(f.clip).unwrap();
+            (
+                clip.clone(),
+                w.project().takes_of(clip).unwrap().clone(),
+                w.selection().track,
+                w.selection().regions.clone(),
+                w.session().history().len(),
+            )
+        })
+    };
+    let before = snapshot(&f);
+    let drag = f.rig.timeline(|t| t.before_drag.clone());
+    let away = f.in_lane(3, 5.);
+    f.hold_speaker(2);
+    assert!(f.rig.timeline(|t| t.before_drag == drag));
+    let none = Modifiers::default();
+    f.rig.cx.simulate_mouse_move(away, MouseButton::Left, none);
+    f.rig.tick();
+    assert!(f.audition().unwrap().is_held);
+    assert_eq!(snapshot(&f), before);
+    f.rig.cx.simulate_mouse_up(away, MouseButton::Left, none);
+    f.check_released();
+    assert_eq!(snapshot(&f), before);
+}
+
+#[gpui::test]
+fn the_speaker_lets_go_even_if_the_release_was_missed(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    f.rig.click_widget("tool-scissors");
+    let at = f.speaker(3);
+    f.rig.cx.simulate_mouse_move(at, None, Modifiers::default());
+    let cursor = f.rig.timeline(|t| t.cursor);
+    assert_eq!(cursor, Some(gpui::CursorStyle::PointingHand));
+    f.hold_speaker(3);
+    f.rig.cx.simulate_mouse_move(at, None, Modifiers::default());
+    f.check_released();
+}
+
+#[gpui::test]
+fn the_speaker_works_with_the_gain_tool_and_changes_no_gain(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    let (track, start) = (f.rig.clip(DRUMS).0, f.start);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        let clip = DRUMS;
+        w.edit(cx, |e| {
+            e.move_clips(&[ClipTarget { clip, track, start }])?;
+            e.set_clip_gain(&[clip], 3.)
+        })
+        .unwrap();
+    });
+    f.rig.frames();
+    f.rig.click_widget("tool-gain");
+    let state = |f: &Folder| {
+        f.rig.cx.read(|cx| {
+            let session = f.rig.document.read(cx).session();
+            let clip = session.project().clip(DRUMS).unwrap();
+            let steps = session.history().len();
+            (session.region_gain(clip), clip.gain_db, steps)
+        })
+    };
+    let (gain, _, steps) = state(&f);
+    let at = f.speaker(2);
+    // With ⌥, a click of this tool sets the gain to 0 dB.
+    for alt in [false, true] {
+        let m = Modifiers {
+            alt,
+            ..Default::default()
+        };
+        f.rig.cx.simulate_mouse_move(at, None, m);
+        let cursor = f.rig.timeline(|t| t.cursor);
+        assert_eq!(cursor, Some(gpui::CursorStyle::PointingHand));
+        f.rig.cx.simulate_mouse_down(at, MouseButton::Left, m);
+        let away = at + point(px(0.), px(40.));
+        f.rig.cx.simulate_mouse_move(away, MouseButton::Left, m);
+        f.rig.tick();
+        assert!(f.audition().unwrap().is_held);
+        f.rig.cx.simulate_mouse_up(away, MouseButton::Left, m);
+        f.check_released();
+        assert_eq!(state(&f), (gain, gain, steps));
+    }
+
+    // The release of a gain was missed. The press on the speaker writes it.
+    let row = f.rig.project(|p| {
+        let tracks = p.tracks_in_order();
+        tracks.iter().position(|it| it.id == track).unwrap()
+    });
+    let from = f.rig.at(start + BEAT, row);
+    let to = from - point(px(0.), px(9.2));
+    f.rig.drag_moves(from, to, Modifiers::default());
+    assert_eq!(state(&f), (gain + 6., gain, steps));
+    f.hold_speaker(2);
+    assert_eq!(state(&f), (gain + 6., gain + 6., steps + 1));
+    let none = Modifiers::default();
+    f.rig.cx.simulate_mouse_up(at, MouseButton::Left, none);
+    f.check_released();
+    assert_eq!(state(&f), (gain + 6., gain + 6., steps + 1));
+}
+
+#[gpui::test]
+fn whatever_takes_the_speaker_away_ends_listening(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    f.hold_speaker(1);
+    f.rig.press("escape", false);
+    f.check_released();
+    assert_eq!(f.rig.selected(), [f.clip]);
+
+    f.rig.cx.update(|window, _| window.activate_window());
+    f.hold_speaker(1);
+    f.rig.cx.deactivate_window();
+    f.check_released();
+
+    f.hold_speaker(1);
+    f.rig.press("alt-f", false);
+    assert!(!f.is_open());
+    f.check_released();
+
+    f.rig.press("alt-f", false);
+    f.hold_speaker(1);
+    f.rig.press("cmd-z", false);
+    f.check_released();
+}
+
+#[gpui::test]
+fn a_double_click_on_the_speaker_leaves_the_roll_closed(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    let at = f.speaker(2);
+    f.rig.double_click(at);
+    f.check_released();
+    assert!(f.rig.shell(|s| s.layout.lower.is_none()));
+    assert_eq!(f.name(), "Take 3");
+    f.rig.right_click(at);
+    let take = Some(f.take_ids()[1]);
+    let menu = Popup::Takes { clip: f.clip, take };
+    assert_eq!(f.rig.shell(|s| s.open_popup), Some(menu));
+}
+
+#[gpui::test]
+fn a_missing_take_explains_why_it_cannot_be_heard(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.swipe(1, 2., 5.);
+    let before = f.played();
+    let at = f.speaker(2);
+    f.rig
+        .cx
+        .simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    assert!(f.audition().is_none());
+    assert!(f.rig.timeline(|t| t.gesture.is_none()));
+    f.rig.cx.read(|cx| {
+        let notice = f.rig.document.read(cx).notices.banner().unwrap();
+        assert!(notice.is_problem);
+        assert_eq!(
+            &*notice.text,
+            "“Take 2” is not on this Mac yet. Try again when its file has arrived."
+        );
+    });
+    f.rig
+        .cx
+        .simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    assert_eq!(f.played(), before);
+}
+
+#[gpui::test]
+fn the_speaker_stays_at_the_visible_edge_even_before_a_late_take(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let track = f.rig.clip(f.clip).0;
+    let new = NewTakes {
+        file: FileHash([78; 32]),
+        frames: 4 * 48_000,
+        bpm: f.rig.project(Project::bpm),
+        takes: vec![NewTake {
+            start: f.start + BAR,
+            end: f.start + 2 * BAR,
+            frame: 0.,
+        }],
+    };
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.record_takes(track, &new, "")).unwrap();
+    });
+    f.rig.timeline.update(f.rig.cx, |t, cx| {
+        let extent = t.extent(cx);
+        t.viewport.zoom_at(0., 4., extent);
+        let x = t.viewport.x_of((f.start + BEAT) as f64);
+        t.viewport.pan(-x, 0., extent);
+        cx.notify();
+    });
+    f.rig.frames();
+    let at = f.speaker(4);
+    assert!(f.rig.at(f.start, f.row).x < f.rig.timeline(|t| t.areas.lanes.left()));
+    assert!(f.rig.tick_at(at) < (f.start + BAR) as f64);
+    f.rig.click(at);
+    f.rig.cx.read(|cx| {
+        let notice = f.rig.document.read(cx).notices.banner().unwrap();
+        assert_eq!(
+            &*notice.text,
+            "“Take 4” is not on this Mac yet. Try again when its file has arrived."
+        );
+    });
+}
+
+#[gpui::test]
+fn a_swipe_can_start_just_below_the_speaker(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let at = f.speaker(1);
+    f.rig.cx.simulate_mouse_move(at, None, Modifiers::default());
+    let cursor = f.rig.timeline(|t| t.cursor);
+    assert_eq!(cursor, Some(gpui::CursorStyle::PointingHand));
+    let from = f.in_lane(1, 0.) + point(px(5.), px(0.));
+    let to = f.in_lane(1, 3.);
+    f.rig.drag(from, to);
+    assert_eq!(f.played(), [(0, 3, 1), (3, 8, 3)]);
+}
+
+#[gpui::test]
+fn a_lane_too_narrow_for_the_speaker_still_chooses_the_take(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.trim_right(&[(f.clip, f.start + BEAT / 2)]))
+            .unwrap();
+    });
+    f.rig.frames();
+    let at = f.speaker(1);
+    f.rig.click(at);
+    assert_eq!(f.name(), "Take 1");
+}
+
+#[gpui::test]
+fn a_take_outside_the_region_has_no_speaker(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let track = f.rig.clip(f.clip).0;
+    let new = NewTakes {
+        file: FileHash([78; 32]),
+        frames: 48_000,
+        bpm: f.rig.project(Project::bpm),
+        takes: vec![NewTake {
+            start: f.start + BAR,
+            end: f.start + BAR + BEAT,
+            frame: 0.,
+        }],
+    };
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.record_takes(track, &new, "")).unwrap();
+        w.edit(cx, |e| e.trim_right(&[(f.clip, f.start + BAR)]))
+            .unwrap();
+    });
+    f.rig.frames();
+    let at = f.speaker(4);
+    let under = (f.rig.timeline).update(f.rig.cx, |t, cx| t.take_under(at, cx));
+    assert!(under.is_none());
+}
+
+#[gpui::test]
+fn the_play_button_plays_the_song_after_an_audition_from_rest(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    f.listen_from_rest(BAR);
+    f.rig.click_widget("play");
+    assert!(f.audition().is_none());
+    assert!(f.rig.transport().playing);
+}
+
+#[gpui::test]
+fn a_song_closed_while_a_take_plays_from_rest_keeps_the_playhead(cx: &mut TestAppContext) {
+    use crate::project_window::layout::SavedWindow;
+    let parts = support::Rig::without_project("window");
+    let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+    let pass = NewMidiTake {
+        start: 0,
+        end: BAR,
+        notes: vec![NewNote {
+            hold: Default::default(),
+            start: 0,
+            length: BEAT,
+            key: 60,
+            velocity: 100,
+        }],
+        ..Default::default()
+    };
+    let clip = session
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_slot(track, synth(), None, None)?;
+            e.record_midi_takes(track, None, &[pass.clone(), pass], Some(1))
+        })
+        .unwrap();
+    let mut r = Rig::with(session, parts, cx);
+    r.tick();
+    r.document.update(r.cx, |w, _| {
+        let session = w.session_mut();
+        session.seek(8 * BAR);
+        let project = session.project();
+        let folder = project.takes_of(project.clip(clip).unwrap()).unwrap();
+        let first = folder.takes[0].id;
+        session.audition_take(clip, first, None, false).unwrap();
+        assert!(session.auditioned_take().unwrap().is_playing);
+    });
+    assert!(r.playhead() < BAR as f64);
+    let shell = r.shell.clone();
+    (r.cx).update(|window, cx| shell.update(cx, |shell, cx| shell.put_away(window, cx)));
+    let saved = r.cx.read(|cx| {
+        let session = r.document.read(cx).session();
+        let saved = SavedWindow::read(session.window_state()).unwrap();
+        saved.with_extra(session.window_extra())
+    });
+    assert_eq!(saved.playhead, 8 * BAR);
+}
+
+#[gpui::test]
+fn discarding_a_recording_returns_to_where_the_playhead_stood_before_listening(
+    cx: &mut TestAppContext,
+) {
+    let mut f = Folder::with_synth(cx);
+    f.listen_from_rest(BAR);
+    f.rig.press("r", false);
+    assert!(f.rig.transport().recording);
+    f.rig
+        .document
+        .update(f.rig.cx, Workspace::discard_recording);
+    assert_eq!(f.rig.playhead() as Ticks, BAR);
 }
 
 #[gpui::test]
@@ -1168,6 +1727,73 @@ fn regions_are_packed_and_unpacked(cx: &mut TestAppContext) {
     f.clip = packed;
     assert!(f.is_open());
     assert_eq!(f.take_ids().len(), 3);
+}
+
+#[gpui::test]
+fn gain_scales_the_region_comp_and_take_once(cx: &mut TestAppContext) {
+    use crate::widgets::theme;
+
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let ink = r.project(|p| theme::track(p.track(track).unwrap().created).wave);
+    let gain = |r: &mut Rig, id, db| {
+        r.document.update(r.cx, |w, cx| {
+            w.edit(cx, |e| e.set_clip_gain(&[id], db)).unwrap();
+        });
+        r.frames();
+    };
+    // Just inside the first hit, clear of the vertical edge of the take.
+    let column = |r: &mut Rig, take: bool, color| {
+        let lane = r.timeline(|t| t.lane_bounds(1));
+        let x = lane.left() + px(2.5);
+        let rows = if take {
+            lane.bottom()..lane.bottom() + px(2. * TAKE_HEIGHT)
+        } else {
+            lane.top()..lane.bottom()
+        };
+        r.cx.update(|window, _| {
+            window
+                .painted_quads()
+                .iter()
+                .filter(|q| q.background.as_solid() == Some(color))
+                .map(|q| q.bounds.map(|v| px(v.0 / window.scale_factor())))
+                .filter(|b| b.left() <= x && x < b.right() && rows.contains(&b.center().y))
+                .max_by_key(|b| b.size.height)
+                .unwrap()
+        })
+    };
+    let height = |r: &mut Rig, take| column(r, take, ink).size.height;
+    r.frames();
+    let full = height(&mut r, false);
+    gain(&mut r, DRUMS, -6.0206);
+    assert!(
+        (height(&mut r, false) - full / 2.).abs() <= px(1.),
+        "region"
+    );
+
+    gain(&mut r, DRUMS, 0.);
+    r.document.update(r.cx, |w, cx| {
+        w.select(Some(track), vec![DRUMS, ClipId::from_raw(0x1009)], cx);
+    });
+    r.press("ctrl-cmd-f", false);
+    r.frames();
+    let folder = r.selected()[0];
+    let take = height(&mut r, true);
+    let gain = |r: &mut Rig, id, db| {
+        r.document.update(r.cx, |w, _| {
+            w.session_mut().hold_region_gains([(id, db)].into());
+        });
+        r.tick();
+    };
+    gain(&mut r, folder, -6.0206);
+    assert!((height(&mut r, false) - full / 2.).abs() <= px(1.), "comp");
+    assert!((height(&mut r, true) - take / 2.).abs() <= px(1.), "take");
+
+    gain(&mut r, folder, 30.);
+    for take in [false, true] {
+        assert!(column(&mut r, take, ink).size.width > px(1.));
+        assert!(column(&mut r, take, theme::alarm()).size.width > px(1.));
+    }
 }
 
 #[gpui::test]
