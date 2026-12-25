@@ -527,9 +527,9 @@ fn of_equal_points_without_a_bend_the_first_stays() {
     e.add_controls(source, &events).unwrap();
     let choice = ControlKind::Controller(101);
     assert_eq!(e.thin_controls(source, choice, 0.0).unwrap(), 1);
-    let kinds = e.project().controls(source).iter().map(|c| c.kind);
-    let expected = [101, 100, 6].map(ControlKind::Controller);
-    assert_eq!(kinds.collect::<Vec<_>>(), expected);
+    let left = e.project().controls(source);
+    let kinds: Vec<_> = left.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [101, 100, 6].map(ControlKind::Controller));
 }
 
 /// What the files of the three plug-ins were made from.
