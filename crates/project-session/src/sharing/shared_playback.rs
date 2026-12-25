@@ -506,18 +506,21 @@ fn ahead(command: &Command, tick: f64, at: i64, tempo: &TempoMap) -> f64 {
 
 /// Whether only the tempo or the cycle is new, and somebody who hears `tick` plays on. The
 /// new tempo may not have reached the project yet, and the command is for a moment ahead.
+/// If it comes late, `tick` has gone on with the old tempo and cycle.
 fn goes_on(old: &Command, new: &Command, tick: f64, now: i64) -> bool {
     if !old.playing || (old.bpm, old.cycle) == (new.bpm, new.cycle) {
         return false;
     }
-    let micros = |beats: f64| beats * 60e6 / new.bpm;
     let beats = tick / TICKS_PER_QUARTER as f64 - new.beat;
-    let mut ahead = micros(beats) + (new.server_time_us - now) as f64;
-    if let Some((start, end)) = new.cycle {
-        let length = micros(end - start);
-        ahead -= length * (ahead / length).round();
-    }
-    ahead.abs() <= FAR
+    [old, new].iter().any(|command| {
+        let micros = |beats: f64| beats * 60e6 / command.bpm;
+        let mut ahead = micros(beats) + (new.server_time_us - now) as f64;
+        if let Some((start, end)) = command.cycle {
+            let length = micros(end - start);
+            ahead -= length * (ahead / length).round();
+        }
+        ahead.abs() <= FAR
+    })
 }
 
 /// The next place where a correction is heard least: where the cycle jumps anyway, or
@@ -741,18 +744,22 @@ mod tests {
     /// Each command is for 300 ms ahead. The tempo of the song arrives after it.
     #[test]
     fn another_tempo_or_cycle_is_no_new_playback_but_a_seek_is() {
-        let cycle = Some((0., 4.));
-        for (from, bpm, cycle, beat, is_new) in [
-            (4., 200., None, 5., false),
-            (4., 60., None, 4.3, false),
-            (3.44, 125., cycle, 0.065, false),
-            (4., 120., None, 4.4, true),
-            (4., 120., None, 12., true),
-            (4., 200., None, 12., true),
+        let on = Some((0., 4.));
+        for (from, before, bpm, cycle, beat, wait, is_new) in [
+            (4., None, 200., None, 5., AHEAD, false),
+            (4., None, 60., None, 4.3, AHEAD, false),
+            (3.44, None, 125., on, 0.065, AHEAD, false),
+            // Late, and played on with the old tempo.
+            (4.8, None, 60., None, 4.3, -100_000, false),
+            // The old cycle has jumped once more.
+            (0.1, on, 120., None, 4.5, 200_000, false),
+            (4., None, 120., None, 4.4, AHEAD, true),
+            (4., None, 120., None, 12., AHEAD, true),
+            (4., None, 200., None, 12., AHEAD, true),
         ] {
             for corrects in [false, true] {
                 let mut rig = crate::support::Rig::new("Keys");
-                let old = playing(None);
+                let old = playing(before);
                 let now = old.server_time_us;
                 rig.core.play_from(ticks(from));
                 let mut room = SharedPlayback {
@@ -760,7 +767,7 @@ mod tests {
                         beat,
                         bpm,
                         cycle,
-                        server_time_us: now + AHEAD,
+                        server_time_us: now + wait,
                         ..old
                     }),
                     start: corrects.then(|| next_seam(&old, rig.project(), now)),
