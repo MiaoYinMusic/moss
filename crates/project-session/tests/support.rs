@@ -37,6 +37,11 @@ impl TempFolder {
         Self(path)
     }
 
+    /// Of another process, which was killed and cannot do this any more.
+    pub fn take_over(path: PathBuf) -> Self {
+        Self(path)
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -91,11 +96,24 @@ impl Rig {
         rig
     }
 
+    /// With a song that is on no disk yet.
+    pub fn untitled(name: &str) -> Self {
+        let mut rig = Self::without_project(name);
+        let editor = moss_project_model::Editor::in_memory(rig.profile.me().clone());
+        rig.session = Some(Session::with_editor(editor, rig.setup()).unwrap());
+        rig
+    }
+
     /// For example to join somebody.
     pub fn without_project(name: &str) -> Self {
-        let folder = TempFolder::new(name);
+        let rig = Self::left_by_another(TempFolder::new(name));
+        rig.profile.set_me(name, Some(0x33_66_99)).unwrap();
+        rig
+    }
+
+    /// With the profile and the song of a process that was killed.
+    pub fn left_by_another(folder: TempFolder) -> Self {
         let (profile, _) = Profile::open(&folder.path().join("profile")).unwrap();
-        profile.set_me(name, Some(0x33_66_99)).unwrap();
         Self {
             session: None,
             plugins: Rc::default(),
@@ -333,6 +351,8 @@ pub struct FakePlugins {
     pub note_ports: Cell<[bool; 2]>,
     /// The next ones play every note for ever.
     pub are_endless: Cell<bool>,
+    /// The next ones do this when they are asked for their settings.
+    pub saving: Cell<Saving>,
     /// What the next ones say about their blocks.
     pub timing: Cell<moss_plugin_host::Timing>,
     /// The next instruments that render wait in a block as long as this is true.
@@ -441,7 +461,7 @@ impl PluginHost for FakePlugins {
             late_snapshot: Cell::default(),
             refuse: Cell::default(),
             sets: RefCell::default(),
-            saving: Cell::default(),
+            saving: self.saving.clone(),
             timing: self.timing.get(),
             note_ports: self.note_ports.get(),
         });

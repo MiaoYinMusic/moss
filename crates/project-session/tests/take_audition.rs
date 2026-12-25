@@ -2222,3 +2222,16 @@ fn a_performance_is_captured_unchanged_while_a_comp_is_merged() {
         }
     }
 }
+
+/// The frozen file would have the chosen take in it.
+#[test]
+fn a_track_cannot_be_frozen_while_a_take_of_it_is_heard() {
+    let (mut rig, clip, id) = audio();
+    let track = rig.project().clip(clip).unwrap().track;
+    rig.audition_take(clip, id, None, true).unwrap();
+    let why = rig.freeze_track(track).unwrap_err().to_string();
+    assert!(why.contains("Stop listening to the take"), "{why}");
+    rig.end_audition();
+    let job = rig.freeze_track(track).unwrap();
+    assert!(rig.cancel(job));
+}
