@@ -146,17 +146,24 @@ pub enum FolderError {
 }
 
 impl fmt::Display for FolderError {
+    /// Only an error of the system names the whole path. For the others, whoever reads it knows
+    /// which folder it is.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = |path: &Path| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let name = name.to_string_lossy();
+            format!("“{}”", name.strip_suffix(".moss").unwrap_or(&name))
+        };
         match self {
             Self::AlreadyExists(path) => {
-                write!(f, "{} exists already; choose another name", path.display())
+                write!(f, "{} exists already; choose another name", name(path))
             }
-            Self::NotAProject(path) => write!(f, "{} is not a Moss project", path.display()),
-            Self::Damaged(path) => write!(f, "{} is damaged", path.display()),
+            Self::NotAProject(path) => write!(f, "{} is not a Moss project", name(path)),
+            Self::Damaged(path) => write!(f, "{} is damaged", name(path)),
             Self::InUse(path) => write!(
                 f,
                 "{} is open in another copy of Moss; close it there first",
-                path.display()
+                name(path)
             ),
             Self::TooNew => ChangeError::TooNew.fmt(f),
             Self::Io(path, error) => write!(f, "cannot use {}: {error}", path.display()),
