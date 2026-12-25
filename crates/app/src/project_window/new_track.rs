@@ -4,6 +4,7 @@
 
 mod details;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
@@ -12,7 +13,7 @@ use gpui::{
     canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba, size,
 };
 use moss_project_model::{Device, EditError, InputChannels, TrackId, TrackKind};
-use moss_project_session::{TrackSetup, TracksToAdd};
+use moss_project_session::{SessionError, TrackSetup, TracksToAdd};
 
 use crate::mixer::plugin_menu::{Dismiss, Picked, PluginCatalog, PluginChoice, PluginMenu};
 use crate::presenters::library;
@@ -113,6 +114,8 @@ pub struct NewTrack {
     number: Entity<TextField>,
     shows_details: bool,
     open: Option<Open>,
+    /// Of the field for the instrument, in the window.
+    slot: Rc<Cell<Bounds<Pixels>>>,
     menu_keys: MenuKeys,
     /// The name of the input device, and how many channels it has.
     device: Option<(String, u16)>,
@@ -122,6 +125,8 @@ pub struct NewTrack {
     creation: Option<Task<()>>,
     /// Why there are no tracks yet.
     problem: Option<SharedString>,
+    /// It stays on the screen until the next frame, and somebody may click twice.
+    is_done: bool,
 }
 
 /// The form has done its work.
@@ -211,11 +216,11 @@ impl List {
         }
     }
 
-    /// As wide as its field.
+    /// At least as wide as its field. A bus can have a long name.
     fn width(self) -> Pixels {
         match self {
-            Self::Input | Self::Output => px(184.0),
-            Self::DetailsOutput => px(257.0),
+            Self::Input => px(184.0),
+            Self::Output | Self::DetailsOutput => px(257.0),
         }
     }
 }
@@ -231,6 +236,8 @@ impl NewTrack {
                 let catalog = catalog.read(cx).clone();
                 menu.update(cx, |menu, cx| menu.set_catalog(catalog, cx));
             }
+            // What is chosen may be gone, or back.
+            cx.notify();
         })
         .detach();
         let name = cx.new(|cx| TextField::new("", cx).bare());
@@ -261,11 +268,13 @@ impl NewTrack {
             number,
             shows_details: settings_window::shows_new_track_details(cx),
             open: None,
+            slot: Rc::default(),
             menu_keys: MenuKeys::default(),
             device: None,
             search: None,
             creation: None,
             problem: None,
+            is_done: false,
         };
         form.look_for_device(cx);
         form
@@ -304,9 +313,17 @@ impl NewTrack {
         fields.find(|field| field.focus_handle(cx).is_focused(window))
     }
 
-    /// Return and Escape are for the form, also while somebody types a name.
+    /// Whether something in the form has the keys.
+    pub fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        match &self.open {
+            Some(Open::Browser(menu)) => menu.read(cx).has_keys(window, cx),
+            _ => self.typing_in(window, cx).is_some(),
+        }
+    }
+
+    /// These keys are for the form, also while somebody types a name.
     pub fn ends_typing(&self, event: &KeyDownEvent, window: &Window, cx: &App) -> bool {
-        matches!(event.keystroke.key.as_str(), "enter" | "escape")
+        matches!(event.keystroke.key.as_str(), "enter" | "escape" | "tab")
             && (self.typing_in(window, cx)).is_some_and(|field| !field.read(cx).is_composing())
     }
 
@@ -333,6 +350,13 @@ impl NewTrack {
             return false;
         }
         let (card, creates) = match event.keystroke.key.as_str() {
+            "tab" => return self.next_field(modifiers.shift, window, cx),
+            "down" => {
+                if !event.is_held {
+                    self.open_setting(window, cx);
+                }
+                return true;
+            }
             "enter" => (self.draft.card, true),
             "left" => (self.draft.card.beside(Card::ALL.len() - 1), false),
             "right" => (self.draft.card.beside(1), false),
@@ -346,6 +370,34 @@ impl NewTrack {
             if creates {
                 self.create(window, cx);
             }
+        }
+        true
+    }
+
+    /// From the cards to Name, to Number of Tracks and back. `false` if the keys have to
+    /// go back to the tracks, which are not known here.
+    fn next_field(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.shows_details {
+            return false;
+        }
+        let fields = [self.name.clone(), self.number.clone()];
+        let now = (fields.iter()).position(|field| field.focus_handle(cx).is_focused(window));
+        let next = match (now, back) {
+            (None, false) => Some(0),
+            (None, true) => Some(1),
+            (Some(now), false) => Some(now + 1),
+            (Some(now), true) => now.checked_sub(1),
+        };
+        if let Some(field) = next.and_then(|next| fields.get(next)) {
+            field.focus_handle(cx).focus(window, cx);
+            field.update(cx, |field, cx| {
+                let text = field.text().to_owned();
+                field.set_value(text, true, cx);
+            });
+        } else if self.has_taken_focus() {
+            self.focus.focus(window, cx);
+        } else {
+            return false;
         }
         true
     }
@@ -389,6 +441,10 @@ impl NewTrack {
         self.search = Some(cx.spawn(async move |this, cx| {
             let device = found.await;
             let _ = this.update(cx, |this, cx| {
+                // The project does not wait for the answer.
+                if this.document.read(cx).is_closed() {
+                    return;
+                }
                 this.search = None;
                 if this.device != device {
                     this.device = device;
@@ -423,6 +479,15 @@ impl NewTrack {
     fn choose_card(&mut self, card: Card, cx: &mut Context<Self>) {
         self.open = None;
         self.change(cx, |draft| draft.card = card);
+    }
+
+    /// Below the field of the chosen card.
+    fn open_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.draft.card.list() {
+            None => self.open_browser(window, cx),
+            Some(list) => self.show_list(list, cx),
+        }
+        cx.notify();
     }
 
     fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -473,21 +538,19 @@ impl NewTrack {
             .collect()
     }
 
+    /// For the new tracks. What is folded away must not surprise anybody.
+    fn output(&self) -> Option<TrackId> {
+        (self.draft.output).filter(|_| self.shows_details || self.draft.card == Card::Bus)
+    }
+
     /// What the new track gets.
     fn chosen(&self, list: List, cx: &App) -> Choice {
         let w = self.document.read(cx);
         if list == List::Input {
             return Choice::Input(self.first_input(cx));
         }
-        let project = w.project();
-        let is_bus = |id: &TrackId| {
-            let track = project.track(*id);
-            track.is_some_and(|track| track.kind == TrackKind::Bus)
-        };
         // It goes into the stack of the selected track.
-        let stack =
-            (w.selection().track).and_then(|selected| project.ancestors(selected).find(is_bus));
-        let own = stack.unwrap_or(TrackId::OUTPUT);
+        let own = (w.selection().track).map_or(TrackId::OUTPUT, |track| w.project().home(track));
         Choice::Output(self.draft.output.unwrap_or(own))
     }
 
@@ -529,37 +592,51 @@ impl NewTrack {
             _ => input.room(channels).min(count),
         };
         let can_record = !is_audio || !self.has_no_device();
+        let is_monitored = self.draft.monitoring && is_audio && can_record;
         RecordingSetup {
             input,
             with_input: with_input.into(),
             channels,
-            monitoring: self.draft.monitoring && is_audio && can_record,
+            // Those that keep the input in Settings would all let the same one through.
+            monitored: match count {
+                _ if !is_monitored => 0,
+                1 => 1,
+                _ => with_input.into(),
+            },
             armed: self.draft.armed && self.draft.card != Card::Bus && can_record,
         }
     }
 
     /// What somebody might not expect.
     fn hint(&self, cx: &App) -> Option<String> {
-        let RecordingSetup {
-            with_input,
-            channels,
-            ..
-        } = self.recording_setup(cx);
-        let rest = usize::from(self.draft.count) - with_input;
-        if with_input == 0 || rest == 0 {
+        let (_, channels) = (self.device.as_ref()).filter(|_| self.draft.card == Card::Audio)?;
+        let (own, count) = (
+            self.recording_setup(cx).with_input,
+            usize::from(self.draft.count),
+        );
+        if count == 1 || own == count {
             return None;
         }
-        let inputs = if channels == 1 { "input" } else { "inputs" };
+        let inputs = if *channels == 1 { "input" } else { "inputs" };
+        let (who, are) = match count - own {
+            _ if own == 0 => ("The tracks keep", "are"),
+            1 => ("The other track keeps", "is"),
+            _ => ("The other tracks keep", "are"),
+        };
         let default = self.default_input(cx);
-        Some(match rest {
-            1 => format!("Only {channels} {inputs}. The other track keeps {default}."),
-            _ => format!("Only {channels} {inputs}. The other tracks keep {default}."),
-        })
+        let rest = match self.draft.monitoring {
+            true => format!(" and {are} not monitored"),
+            false => String::new(),
+        };
+        Some(format!("Only {channels} {inputs}. {who} {default}{rest}."))
     }
 
     // ---- creating ----------------------------------------------------------
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_done {
+            return;
+        }
         self.open = None;
         let draft = &self.draft;
         if draft.card != Card::Audio || (draft.input.is_none() && draft.count == 1) {
@@ -569,8 +646,10 @@ impl NewTrack {
         self.creation = Some(cx.spawn_in(window, async move |this, cx| {
             let device = found.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.device = device;
-                this.create_now(window, cx);
+                if !this.document.read(cx).is_closed() {
+                    this.device = device;
+                    this.create_now(window, cx);
+                }
             });
         }));
     }
@@ -598,7 +677,7 @@ impl NewTrack {
             name: self.name.read(cx).text().to_owned(),
             count: self.draft.count,
             colour: self.draft.colour,
-            output: self.draft.output,
+            output: self.output(),
             after: self.document.read(cx).selection().track,
         };
         let installed = (self.draft.instrument.clone())
@@ -615,10 +694,11 @@ impl NewTrack {
         });
         match created {
             Ok(tracks) => {
+                self.is_done = true;
                 self.give_back_focus(window, cx);
                 cx.emit(Created(tracks));
             }
-            Err(error) => self.problem = Some(error.to_string().into()),
+            Err(error) => self.problem = Some(SessionError::from(error).to_string().into()),
         }
         cx.notify();
     }
@@ -640,16 +720,23 @@ impl NewTrack {
     }
 
     /// What was chosen and is no longer there.
-    fn missing(&self, cx: &App) -> Option<&'static str> {
+    fn missing(&mut self, cx: &App) -> Option<&'static str> {
         let is_gone = |list: List| {
             let chosen = self.chosen(list, cx);
             (self.choices(list, cx).iter()).all(|(choice, _)| *choice != chosen)
         };
         let has_own_input = self.draft.card == Card::Audio && self.draft.input.is_some();
         if has_own_input && is_gone(List::Input) {
-            return Some("This input is no longer connected. Choose another one.");
+            if self.device.is_some() {
+                return Some("This input is no longer connected. Choose another one.");
+            }
+            // There is no other one to choose.
+            self.draft.input = None;
+            return Some(
+                "The input device is not connected. Press Create again to go on without it.",
+            );
         }
-        (self.draft.output.is_some() && is_gone(List::Output))
+        (self.output().is_some() && is_gone(List::Output))
             .then_some("This output no longer exists. Choose another one.")
     }
 
@@ -658,7 +745,7 @@ impl NewTrack {
     /// `height` is of the place where all of this is.
     pub fn parts(&self, height: Pixels, window: &Window, cx: &mut Context<Self>) -> Parts {
         Parts {
-            cards: self.render_cards(height >= px(HEIGHT_FOR_DRAWINGS), cx),
+            cards: self.render_cards(height >= px(HEIGHT_FOR_DRAWINGS), window, cx),
             disclosure: self.render_disclosure(cx),
             details: (self.shows_details).then(|| self.render_details(window, cx)),
             message: self.render_message(cx),
@@ -666,13 +753,13 @@ impl NewTrack {
         }
     }
 
-    fn render_cards(&self, has_drawings: bool, cx: &Context<Self>) -> Div {
+    fn render_cards(&self, has_drawings: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .gap(px(12.0))
             .px(px(18.0))
             .pb(px(10.0))
-            .children(Card::ALL.map(|card| self.render_card(card, has_drawings, cx)))
+            .children(Card::ALL.map(|card| self.render_card(card, has_drawings, window, cx)))
     }
 
     fn render_message(&self, cx: &App) -> Option<Div> {
@@ -706,7 +793,13 @@ impl NewTrack {
             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))
     }
 
-    fn render_card(&self, card: Card, has_drawing: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn render_card(
+        &self,
+        card: Card,
+        has_drawing: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let is_chosen = card == self.draft.card;
         let surface = match is_chosen {
             true => [rgb(0x3e4143), rgb(0x36393b)],
@@ -774,17 +867,17 @@ impl NewTrack {
                     .child(key_sign(card.key(), is_chosen)),
             )
             .child(caption)
-            .child(self.render_field(card, cx).mt(px(4.0)))
+            .child(self.render_field(card, window, cx).mt(px(4.0)))
             .children(edge);
         widgets::findable(content, card.id(), card.name())
     }
 
-    fn render_field(&self, card: Card, cx: &Context<Self>) -> Div {
+    fn render_field(&self, card: Card, window: &Window, cx: &mut Context<Self>) -> Div {
         let is_missing = card == Card::Audio && self.has_no_device();
         let (id, text, is_open) = match card.list() {
             None => (
                 "new-slot",
-                self.instrument_text(),
+                self.instrument_text(cx),
                 matches!(self.open, Some(Open::Browser(_))),
             ),
             Some(list) => (
@@ -802,20 +895,52 @@ impl NewTrack {
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.choose_card(card, cx);
-                match card.list() {
-                    None => this.open_browser(window, cx),
-                    Some(list) => this.show_list(list, cx),
-                }
+                this.open_setting(window, cx);
             }));
-        div()
-            .relative()
-            .child(field)
-            .when(is_open, |place| place.child(self.render_menu(px(27.0), cx)))
+        let place = div().relative().child(field);
+        if card != Card::Instrument {
+            return place.when(is_open, |place| place.child(self.render_menu(px(27.0), cx)));
+        }
+        let slot = self.slot.clone();
+        let measure = move |bounds, window: &mut Window, _: &mut App| {
+            // The browser was drawn for the place that the field had before.
+            if slot.replace(bounds) != bounds && is_open {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        };
+        place
+            .child(canvas(measure, |_, _, _, _| ()).absolute().inset_0())
+            .children(self.render_browser(window, cx))
     }
 
-    fn instrument_text(&self) -> SharedString {
-        let instrument = self.draft.instrument.as_ref();
-        instrument.map_or("Empty".into(), |it| it.plain_name().to_owned().into())
+    /// 4 below its field, or beside the card if that has too little room. It never covers
+    /// the field.
+    fn render_browser(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        const GAP: Pixels = px(4.0);
+        let Some(Open::Browser(menu)) = &self.open else {
+            return None;
+        };
+        let room = window.viewport_size().height - self.slot.get().bottom() - GAP;
+        let place = match menu.update(cx, |menu, _| menu.fit_into(room)) {
+            true => div().top_full().mt(GAP).left_0(),
+            false => div().top_0().left_full().ml(GAP),
+        };
+        let shown = menu.clone();
+        let dismiss = move |_: &_, window: &mut Window, cx: &mut App| {
+            shown.update(cx, |menu, cx| menu.dismiss(None, window, cx));
+        };
+        Some((place.absolute()).child(widgets::popup_here(menu.clone(), dismiss)))
+    }
+
+    pub fn instrument_text(&self, cx: &App) -> SharedString {
+        let Some(chosen) = &self.draft.instrument else {
+            return "Empty".into();
+        };
+        let mut choices = self.catalog.read(cx).choices.iter();
+        match choices.any(|choice| choice.key == chosen.key) {
+            true => chosen.plain_name().to_owned().into(),
+            false => "Unavailable".into(),
+        }
     }
 
     fn list_text(&self, list: List, cx: &App) -> SharedString {
@@ -829,19 +954,11 @@ impl NewTrack {
         }
     }
 
-    /// What is open, 4 below a field of this height.
+    /// The open list, 4 below a field of this height.
     fn render_menu(&self, field: Pixels, cx: &Context<Self>) -> Div {
         let place = div().absolute().top(field + px(4.0)).left_0();
-        let list = match &self.open {
-            None => return place,
-            Some(Open::Browser(menu)) => {
-                let (menu, shown) = (menu.clone(), menu.clone());
-                let dismiss = move |_: &_, window: &mut Window, cx: &mut App| {
-                    menu.update(cx, |menu, cx| menu.dismiss(None, window, cx));
-                };
-                return place.child(widgets::popup_here(shown, dismiss));
-            }
-            Some(Open::List(list)) => *list,
+        let Some(list) = self.open_list() else {
+            return place;
         };
         let choices = self.choices(list, cx);
         if choices.is_empty() {
@@ -864,6 +981,8 @@ impl NewTrack {
 
 /// Shows what is chosen, and opens a list. Whoever draws it gives it a height and a colour.
 fn list_field(id: &'static str, text: SharedString, is_open: bool) -> Stateful<Div> {
+    // What is longer can be cut.
+    let tip = (text.chars().count() > 20).then(|| widgets::tip(text.to_string()));
     let field = div()
         .id(id)
         .debug_selector(|| id.into())
@@ -879,6 +998,7 @@ fn list_field(id: &'static str, text: SharedString, is_open: bool) -> Stateful<D
             true => theme::accent(),
             false => gpui::transparent_black(),
         })
+        .when_some(tip, |field, tip| field.tooltip(tip))
         .child(div().flex_1().min_w_0().truncate().child(text.clone()))
         .child(icon(Icon::UpDown, 14.0, rgb(0xd4d7d8).into()));
     widgets::findable(field, id, text)

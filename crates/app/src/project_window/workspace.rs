@@ -41,7 +41,8 @@ pub struct RecordingSetup {
     pub with_input: usize,
     /// Of the input device.
     pub channels: u16,
-    pub monitoring: bool,
+    /// So many of the first tracks let their input through.
+    pub monitored: usize,
     pub armed: bool,
 }
 
@@ -776,24 +777,25 @@ impl Workspace {
             input,
             with_input,
             channels,
-            monitoring,
+            monitored,
             armed,
         } = setup;
         if with_input > 0 {
             let own = &tracks[..with_input];
             let result = self.with_session(cx, |s| s.set_track_inputs_of(channels, own, input));
             if let Err(error) = result {
-                self.complain(error.to_string(), cx);
+                // On the input in Settings they would take it from another track.
+                return self.complain(error.to_string(), cx);
             }
         }
-        if !monitoring && !armed {
+        if monitored == 0 && !armed {
             return;
         }
         let needs_microphone = !self.session().audio_tracks(&tracks).is_empty();
         let listen = move |this: &mut Self, cx: &mut Context<Self>| {
             let result = this.with_session(cx, |s| {
-                if monitoring {
-                    s.monitor_tracks(&tracks, true)?;
+                if monitored > 0 {
+                    s.monitor_tracks(&tracks[..monitored], true)?;
                 }
                 if armed {
                     s.arm_for_recording(&tracks, tracks[0], true, false)?;

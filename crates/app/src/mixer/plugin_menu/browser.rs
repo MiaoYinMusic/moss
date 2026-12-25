@@ -1,7 +1,10 @@
 //! How the menu looks and what it lists for the instrument of a new track. There is no
 //! slot, so there are no commands: only instruments, Favorites and the groups.
 
-use std::{ops::Range, rc::Rc};
+use std::{
+    ops::{Range, RangeInclusive},
+    rc::Rc,
+};
 
 use gpui::{
     BoxShadow, Context, Div, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, Pixels,
@@ -19,6 +22,12 @@ use crate::widgets::{self, theme};
 const GAP: Pixels = px(8.);
 /// Of the thumb beside the list, with the space before it.
 const RAIL: Pixels = px(10.);
+const SEARCH: Pixels = px(30.);
+const FILTERS: Pixels = px(27.);
+/// How many rows it shows at once, and how few are still a list.
+const ROWS: RangeInclusive<usize> = 5..=9;
+/// Where a longer name can be cut, it is said beside the pointer.
+const LONG_NAME: usize = 20;
 
 impl PluginMenu {
     /// `chosen` is `None` for an empty track.
@@ -30,7 +39,32 @@ impl PluginMenu {
     ) -> Self {
         let chosen = chosen.map(|choice| choice.key.clone());
         let field = cx.new(|cx| TextField::new("Search Plug-ins", cx).bare());
-        Self::with(Purpose::NewTrack { chosen }, field, catalog, window, cx)
+        let rows = *ROWS.end();
+        Self::with(
+            Purpose::NewTrack { chosen, rows },
+            field,
+            catalog,
+            window,
+            cx,
+        )
+    }
+
+    /// Ends the list before the lower edge of the window, if there is so much `room` down
+    /// to that. `false` says that hardly anything would be left. It needs another place.
+    pub fn fit_into(&mut self, room: Pixels) -> bool {
+        let frame = (px(1.) + GAP) * 2. + SEARCH + FILTERS + GAP * 2.;
+        let fitting = ((room - frame) / self.purpose.row_height()).max(0.) as usize;
+        let fits = fitting >= self.all_rows().min(*ROWS.start());
+        if let Purpose::NewTrack { rows, .. } = &mut self.purpose {
+            *rows = if fits { fitting } else { usize::MAX }.min(*ROWS.end());
+        }
+        fits
+    }
+
+    /// Without a search or a group.
+    fn all_rows(&self) -> usize {
+        let choices = self.catalog.choices.iter();
+        1 + choices.filter(|p| self.purpose.fits(p)).count()
     }
 
     // ---- what it lists -----------------------------------------------------
@@ -67,7 +101,7 @@ impl PluginMenu {
     }
 
     pub(super) fn chosen_row(&self) -> Option<usize> {
-        let Purpose::NewTrack { chosen } = &self.purpose else {
+        let Purpose::NewTrack { chosen, .. } = &self.purpose else {
             return None;
         };
         let key = |row: &Row| row.choice(&self.catalog).map(|choice| &choice.key);
@@ -95,8 +129,14 @@ impl PluginMenu {
         if !self.field.read(cx).text().is_empty() {
             (self.field).update(cx, |field, cx| field.set_value(String::new(), false, cx));
         }
-        self.rows = self.items("");
-        self.highlight(self.chosen_row().unwrap_or(0), cx);
+        self.refresh(cx);
+    }
+
+    /// Also if there are more groups than have room.
+    pub(super) fn show_filter(&self) {
+        let filters = self.filters();
+        let chosen = filters.iter().position(|folder| *folder == self.folder);
+        self.filter_scroll.scroll_to_item(chosen.unwrap_or(0));
     }
 
     /// The one beside it, and round again.
@@ -105,7 +145,6 @@ impl PluginMenu {
         let now = filters.iter().position(|folder| *folder == self.folder);
         let step = if to_the_right { 1 } else { filters.len() - 1 };
         let next = (now.unwrap_or(0) + step) % filters.len();
-        self.filter_scroll.scroll_to_item(next);
         self.filter(filters.swap_remove(next), cx);
     }
 
@@ -113,11 +152,8 @@ impl PluginMenu {
 
     pub(super) fn browser(&self, size: Size<Pixels>, cx: &Context<Self>) -> Div {
         // As high as with all of them, so that it does not jump while somebody types.
-        let all = 1
-            + (self.catalog.choices.iter())
-                .filter(|p| self.purpose.fits(p))
-                .count();
-        let height = self.purpose.row_height() * all.min(self.purpose.rows_in_view()) as f32;
+        let rows = self.all_rows().min(self.purpose.rows_in_view());
+        let height = self.purpose.row_height() * rows as f32;
         let height = height.min(size.height - px(100.));
         let list = div().relative().h(height).pr(RAIL);
         let list = match self.rows.is_empty() {
@@ -170,7 +206,7 @@ impl PluginMenu {
             .on_click(cx.listener(|this, _, _, cx| this.filter(None, cx)))
             .child(icon(Icon::Close, 16., grey));
         div()
-            .h(px(30.))
+            .h(SEARCH)
             .px(px(7.))
             .flex()
             .items_center()
@@ -194,7 +230,7 @@ impl PluginMenu {
             .id("filters")
             .debug_selector(|| "filters".into())
             .flex_none()
-            .h(px(27.))
+            .h(FILTERS)
             .flex()
             .gap(px(4.))
             .overflow_x_scroll()
@@ -286,6 +322,7 @@ impl PluginMenu {
             ..Default::default()
         };
         let found = found_in(name, &self.query(cx));
+        let tip = (name.chars().count() > LONG_NAME).then(|| widgets::tip(name.to_owned()));
         let name = StyledText::new(SharedString::from(name.to_owned()))
             .with_highlights(found.into_iter().map(|range| (range, highlight)));
         let (shape, size) = shape(choice);
@@ -319,6 +356,7 @@ impl PluginMenu {
             .text_size(px(12.))
             .when(is_marked, |row| row.text_color(gpui::white()))
             .when(!is_marked, |row| row.hover(|row| row.bg(rgba(0xffffff0e))))
+            .when_some(tip, |row, tip| row.tooltip(tip))
             .child(badge)
             .child(
                 div()
@@ -326,10 +364,12 @@ impl PluginMenu {
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    // What is found is bolder than GPUI measures it, and needs some of this.
+                    .pr(GAP)
                     .font_weight(FontWeight::MEDIUM)
                     .child(name),
             )
-            .child(format.ml(GAP))
+            .child(format)
             .child(tick.ml(GAP))
             .child(
                 div()

@@ -124,6 +124,8 @@ enum Purpose {
     /// There is no slot yet. The key of what is chosen so far, `None` is Empty.
     NewTrack {
         chosen: Option<String>,
+        /// How many the list shows at once, so that it ends inside the window.
+        rows: usize,
     },
 }
 
@@ -154,7 +156,7 @@ impl Purpose {
     fn rows_in_view(&self) -> usize {
         match self {
             Self::Slot(_) => 12,
-            Self::NewTrack { .. } => 9,
+            Self::NewTrack { rows, .. } => *rows,
         }
     }
 }
@@ -299,6 +301,10 @@ impl PluginMenu {
         menu
     }
 
+    pub fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.context.is_some() || self.field.focus_handle(cx).is_focused(window)
+    }
+
     pub fn dismiss(&self, event: Option<StripEvent>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(previous) = &self.previous {
             previous.focus(window, cx);
@@ -381,6 +387,9 @@ impl PluginMenu {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
         self.rows = self.items(&query);
+        if let Purpose::NewTrack { .. } = self.purpose {
+            self.show_filter();
+        }
         let first = self.chosen_row().filter(|_| query.is_empty());
         self.highlight(first.unwrap_or(0), cx);
     }
