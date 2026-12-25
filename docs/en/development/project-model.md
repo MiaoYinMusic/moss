@@ -84,12 +84,13 @@ If an older version could damage a new field or value when editing the project, 
 | Track kinds | Instrument (`Instrument`), audio (`Audio`), bus (`Bus`) and the main track of a Folder Stack (`Folder`). Stereo Out has a fixed ID |
 | Track | `OUTPUT` (absent means follow the default route), nestable `STACK`, `SHOWN` (visibility of ordinary buses and Stereo Out in the Tracks area, since buses in stacks and main tracks always have rows) and `IGNORES_AUTOMATION` |
 | Send | A separate object with source track, destination, level, tap point and bypass state |
-| Automation point | A separate object with parent track, send or plug-in slot, control or parameter, time and value |
+| Automation point | A separate object with parent track, send or plug-in slot, control or parameter, time, value and the bend of the line to the next point |
 | Built-in effect parameter | A slot value with field number 1000 plus the parameter ID. Absence means the default |
-| Region automation | A controller event in the region with plug-in identity, position and parameter number |
+| Region automation | A controller event in the region with plug-in identity, position, parameter number and the same bend |
 
 Built-in effects run inside Moss. They need no installation and have no owner. Each parameter has its own project value in familiar units (Hz, dB, ms or %). Never change the number or meaning of a released parameter. Doing so changes the sound of old songs. The same applies to algorithms. Add a new one when a change is necessary.
 
+- **Bent lines.** `Field::LINE_BEND` (67) holds a number from −1 to 1 on the point or controller event where a line begins. Without it, or with any other value, the line is straight. After the share `x` of its time a line has covered `x(1 + c) / (1 + c(2x − 1))` of its way, with `c = 0.9 × bend`. Region fades have the same shape. For volume the way is the fader’s travel. Never change this shape after a release. Only `Curve::cut` divides a line. The parts follow the same course, except that a volume below −96 dB counts as silence at the cut. Moss 0.2.10 and 0.2.11 keep the field, pass it on and play a straight line. Copies made there are straight. Tempo ramps use another field, see [How Moss stores tempo](#how-moss-stores-tempo).
 - `Device::Instrument` IDs 0, 1 and 2 mean Synth, Drums and Sampler respectively. Slots have no owner. Parameter IDs start at 2000. Curves use `Automated::Knob` on the track. Replacing the instrument and changing note permissions form one edit.
 - Each `ZoneId` refers to a slot. Boundaries, velocities, root note and other zone settings merge as one value so concurrent trims cannot put the loop outside the zone. Key and velocity ranges include both ends. Frame ranges at 48 kHz exclude the right endpoint. `Files` retrieves samples by recording hash. Zones stay silent until their files arrive.
 - **Each zone is a separate object.** It stores slot, file, root note, key and velocity ranges, start and end, loop start and end, crossfade length, reverse, volume, pan, fine tune and choke group. Concurrent changes to different zones both survive.
