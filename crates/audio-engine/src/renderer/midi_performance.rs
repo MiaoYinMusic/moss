@@ -28,8 +28,29 @@ fn has_more_takes(a: &[PlanTake], b: &[PlanTake], from: f64) -> bool {
     takes.any(|take| count(a, take) > count(b, take))
 }
 
+/// Whether both have played the same up to `from`. A take that was punched in later begins
+/// with the music of the one before it.
+fn is_same_until(a: &PlanTrack, b: &PlanTrack, from: f64) -> bool {
+    let notes = |track: &PlanTrack| (track.notes).partition_point(|n| (n.start as f64) < from);
+    let controls = |track: &PlanTrack| {
+        let controls = &track.controls;
+        controls.partition_point(|control| (control.tick as f64) < from)
+    };
+    let same_note = |(a, b): (&PlanNote, &PlanNote)| {
+        let same_end = a.end == b.end || a.end.min(b.end) as f64 > from;
+        (a.start, a.key, a.velocity) == (b.start, b.key, b.velocity) && same_end
+    };
+    let (a_notes, b_notes) = (&a.notes[..notes(a)], &b.notes[..notes(b)]);
+    let is_plain = a.midi_fx.is_none() && b.midi_fx.is_none();
+    is_plain
+        && a_notes.len() == b_notes.len()
+        && a.controls[..controls(a)] == b.controls[..controls(b)]
+        // Different takes differ in their last notes, so this ends soon for them.
+        && a_notes.iter().zip(b_notes).rev().all(same_note)
+}
+
 use crate::engine::playback_plan::{
-    CONTROLS, PITCH_BEND, PRESSURE, PlanTake, PlanTrack, control_of, event_of,
+    CONTROLS, PITCH_BEND, PRESSURE, PlanNote, PlanTake, PlanTrack, control_of, event_of,
 };
 use crate::processor::{MAX_EVENTS, NoteEvent, NoteKind};
 
@@ -393,7 +414,9 @@ impl Performance {
     pub fn follow_takes(&mut self, old: &PlanTrack, new: &PlanTrack, from: f64) {
         let has_arp = (new.midi_fx.as_ref()).is_some_and(|score| score.has_arp());
         let (was, now) = (&old.performance, &new.performance);
-        let is_gone = !Arc::ptr_eq(was, now) && has_more_takes(was, now, from);
+        let is_gone = !Arc::ptr_eq(was, now)
+            && has_more_takes(was, now, from)
+            && !is_same_until(old, new, from);
         if !has_arp && is_gone && has_more_takes(now, was, from) {
             self.chase_take = true;
         } else if is_gone || new.midi_fx.is_some() && !Arc::ptr_eq(&new.controls, &old.controls) {
@@ -410,13 +433,32 @@ impl Performance {
 
     /// The notes have changed. Those that go on keep sounding, up to their new
     /// end. The others stop.
-    pub fn follow(&mut self, track: &PlanTrack) {
+    pub fn follow(&mut self, track: &PlanTrack, notes_by_key: &[usize], from: f64) {
         self.follow_score = track.midi_fx.is_some();
         for (key, held) in self.held.iter_mut().enumerate() {
             let Some((start, end)) = held else { continue };
-            let note = (track.notes)
-                .binary_search_by_key(&(*start, key as u8), |note| (note.start, note.key));
-            *end = note.map_or(Ticks::MIN, |i| track.notes[i].end);
+            let key = key as u8;
+            let same =
+                (track.notes).binary_search_by_key(&(*start, key), |note| (note.start, note.key));
+            // While the halves of a split folder have the same take, a note over the split
+            // begins before it. Otherwise it begins there, and its end is the same.
+            let rest = || {
+                let before = |&i: &usize| {
+                    let note = &track.notes[i];
+                    (note.key, note.start as f64) < (key, from)
+                };
+                let last = notes_by_key.partition_point(before).checked_sub(1)?;
+                let i = notes_by_key[last];
+                let note = &track.notes[i];
+                let split = note.start.max(*start);
+                let goes_on = (note.key, note.end) == (key, *end)
+                    && track.performance.iter().any(|take| take.start == split);
+                (goes_on && !self.chase_take).then_some(i)
+            };
+            match same.ok().or_else(rest) {
+                Some(i) => (*start, *end) = (track.notes[i].start, track.notes[i].end),
+                None => *end = Ticks::MIN,
+            }
         }
     }
 
@@ -1057,7 +1099,9 @@ mod tests {
                 let is_last = step == 39;
                 if dice.roll(8) == 0 {
                     track = random_track(&mut dice);
-                    performance.follow(&track);
+                    let mut by_key: Vec<_> = (0..track.notes.len()).collect();
+                    by_key.sort_by_key(|&i| track.notes[i].key);
+                    performance.follow(&track, &by_key, from);
                 }
                 if dice.roll(8) == 0 || is_last {
                     performance.release_plan();

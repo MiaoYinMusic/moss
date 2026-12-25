@@ -658,8 +658,8 @@ fn take(id: u128, start: Ticks, end: Ticks) -> crate::PlanTake {
 
 #[test]
 fn choosing_a_later_take_or_moving_a_folder_leaves_the_pedal_down() {
-    let song = |first, later| {
-        let mut track = instrument(&[(0, T, 60)]);
+    let song_of = |key, first, later| {
+        let mut track = instrument(&[(0, T, key)]);
         track.performance = [first, later].into();
         track.controls = [PlanControl {
             tick: 0,
@@ -668,6 +668,7 @@ fn choosing_a_later_take_or_moving_a_folder_leaves_the_pedal_down() {
         .into();
         plan(125., vec![track])
     };
+    let song = |first, later| song_of(60, first, later);
     let here = take(1, 0, BEAT);
     let later = take(2, BEAT, 2 * BEAT);
     let mut rig = fx_rig(song(here, later));
@@ -685,9 +686,36 @@ fn choosing_a_later_take_or_moving_a_folder_leaves_the_pedal_down() {
     rig.set_plan(song(take(1, 0, 1), take(1, 1, BEAT)));
     rig.run(120, 120);
     assert!(rig.take_events().is_empty());
+    // A take that was punched in later has the same music up to there.
     rig.set_plan(song(take(4, 0, BEAT), changed));
     rig.run(120, 120);
-    assert_eq!(rig.take_events(), [(840, 0, PEDAL_UP), (840, 0, PEDAL)]);
+    assert!(rig.take_events().is_empty());
+    rig.set_plan(song_of(62, take(5, 0, BEAT), changed));
+    rig.run(120, 120);
+    assert_eq!(rig.take_events(), [(960, 0, PEDAL_UP), (960, 0, PEDAL)]);
+}
+
+#[test]
+fn a_note_goes_on_when_the_other_half_of_its_split_region_has_another_take() {
+    let song = |left: u128, notes: &[_]| {
+        let mut track = instrument(notes);
+        track.performance = [take(left, 0, BEAT), take(1, BEAT, 4 * BEAT)].into();
+        plan(125., vec![track])
+    };
+    // With the same take in both halves, it is one long note.
+    let joined = song(1, &[(0, 4 * BEAT, 60)]);
+    let mut rig = fx_rig(song(2, &[(0, T, 62), (BEAT, 4 * BEAT, 60)]));
+    rig.send(Message::Play);
+    rig.run(FRAMES_PER_BEAT + 480, 480);
+    let beat = FRAMES_PER_BEAT as i64;
+    assert_eq!(rig.take_log(), [(0, 62, ON), (24, 62, OFF), (beat, 60, ON)]);
+    rig.set_plan(joined);
+    rig.run(480, 480);
+    rig.set_plan(song(2, &[(0, T, 62), (BEAT, 4 * BEAT, 60)]));
+    rig.run(480, 480);
+    assert!(rig.take_log().is_empty());
+    rig.run(3 * FRAMES_PER_BEAT, 480);
+    assert_eq!(rig.take_log(), [(4 * beat, 60, OFF)]);
 }
 
 #[test]
@@ -722,7 +750,6 @@ fn a_take_that_is_gone_leaves_no_pedal_behind() {
         is_live: false,
         ..take(2, 0, BEAT)
     };
-    let released = [(480, 0, PEDAL_UP), (480, 60, NoteKind::Off)];
     assert_eq!(after(song(&[pinned], false)), released);
     // Flattened or split, it goes on as it was.
     assert_eq!(after(song(&[], true)), []);

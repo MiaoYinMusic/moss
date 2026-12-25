@@ -459,7 +459,8 @@ impl Track {
             } else {
                 self.performance.follow_takes(previous, track, from);
             }
-            self.performance.follow(track);
+            let notes_by_key = &plan.states[i].notes_by_key;
+            self.performance.follow(track, notes_by_key, from);
         }
     }
 
