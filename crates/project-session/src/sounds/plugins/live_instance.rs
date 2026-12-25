@@ -553,6 +553,10 @@ impl Running {
             self.restore = None;
             return Ok(());
         }
+        if self.parameters.hands.is_auditioned() {
+            // What the take gives back must not count more than these.
+            return Ok(());
+        }
         let read = || RestoreStep::Reading(read_settings(store, wanted));
         // Something newer takes the place of what was on its way.
         let mut step = match self.restore.take() {

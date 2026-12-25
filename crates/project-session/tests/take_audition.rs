@@ -784,15 +784,14 @@ fn an_agent_and_a_new_build_wait_until_the_knob_is_back() {
     for knob in [51, 255] {
         assert_eq!(plugin.knob(), knob);
         assert!(!rig.prepare_parameter_edit(slot).unwrap());
-        assert!(rig.prepare_plugin_build(&[device.clone()], false).is_err());
+        assert!(rig.prepare_plugin_build(&[device], false).is_err());
         plugin.delay_read.set(false);
         rig.play_for(MOMENT);
     }
     rig.end_audition();
     assert!(!rig.prepare_parameter_edit(slot).unwrap());
     until([&mut rig], "both may go on", |[r]| {
-        r.prepare_plugin_build(&[device.clone()], false) == Ok(1)
-            && r.prepare_parameter_edit(slot).unwrap()
+        r.prepare_plugin_build(&[device], false) == Ok(1) && r.prepare_parameter_edit(slot).unwrap()
     });
     assert_eq!(plugin.knob(), 51);
     assert_eq!(state(&rig), saved);
@@ -814,10 +813,39 @@ fn a_template_during_an_audition_has_the_settings_without_the_take() {
     assert_eq!(plugin.knob(), 255);
     plugin.turn_other(9);
     let template = Template::named(rig.profile.folder(), "Rock").unwrap();
-    rig.copy_for(&template).unwrap();
+    let copy = rig.copy_for(&template).unwrap();
     assert!(rig.auditioned_take().is_none());
     assert_eq!(plugin.knob(), 51);
     assert_eq!(state(&rig), saved);
+    let path = rig.folder().join("New.moss");
+    let new = copy.write(true).unwrap();
+    let new = new.begin(&path, rig.profile.me().clone()).unwrap();
+    let track = new.project().tracks_in_order()[0].id;
+    assert_eq!(new.project().instrument(track).unwrap().state, saved);
+}
+
+#[test]
+fn undo_of_a_plugin_setting_during_an_audition_is_not_undone_by_the_release() {
+    let (mut rig, clip, id) = with_knob();
+    let slot = slot_of(&rig, clip);
+    let state = |rig: &Rig| rig.project().slot(slot).unwrap().state;
+    let plugin = rig.plugin();
+    bounce(&mut rig, "first.wav");
+    let first = state(&rig);
+    plugin.turn_knob(102);
+    bounce(&mut rig, "second.wav");
+    assert_ne!(state(&rig), first);
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig), first);
+    rig.play_for(MOMENT);
+    assert!(rig.auditioned_take().unwrap().is_playing);
+    rig.end_audition();
+    rig.until("the organ has the settings", |_| plugin.knob() == 51);
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 51);
+    assert_eq!(state(&rig), first);
 }
 
 #[test]
@@ -837,8 +865,10 @@ fn a_restart_for_another_routing_waits_for_the_knob_and_a_hand_move() {
     assert_eq!(plugin.knob(), 255);
     assert!(rig.auditioned_take().unwrap().is_playing);
     rig.end_audition();
-    let loads = rig.plugins.clone();
-    rig.until("the organ has started again", |_| loads.loads.get() == 2);
+    let running = rig.plugins.clone();
+    rig.until("another organ runs", |_| {
+        (running.running().last()).is_some_and(|new| !std::rc::Rc::ptr_eq(new, &plugin))
+    });
     rig.until("it has its settings", |s| {
         s.slot_state(slot_of(s, clip)).status == SlotStatus::Ready
     });
