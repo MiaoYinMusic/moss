@@ -84,14 +84,19 @@ fn measure_long_log(alternatives: usize) {
     let ids: Vec<_> = editor.alternatives().iter().map(|it| it.id).collect();
     if alternatives > 0 {
         let mut switch = |name, ids: &[ChangeId]| {
-            let open = |id: &ChangeId| timed(|| editor.open_alternative(*id)).1;
+            let open = |id: &ChangeId| {
+                let (done, time) = timed(|| editor.open_alternative(*id));
+                done.expect("it is there");
+                time
+            };
             let mut times: Vec<_> = ids.iter().map(open).collect();
             times.sort_unstable();
             println!("{name:40} {:>10.1?} median", times[times.len() / 2]);
         };
         switch("open another alternative", &ids[1..]);
         switch("open Main", &ids[..1]);
-        let (_, time) = timed(|| editor.new_alternative("Another"));
+        let (done, time) = timed(|| editor.new_alternative("Another"));
+        done.expect("the disk has room");
         println!("{:40} {time:>10.1?}", "begin an alternative");
         let last = editor.unsent().last().expect("it was just made");
         println!(
