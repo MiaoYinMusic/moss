@@ -31,7 +31,8 @@ Transpose moves in semitones up to two octaves either way. Fine Tune adjusts pit
 ## Copy and render
 
 - When you copy a regular audio region, the clipboard captures its pitch corrections, flex markers, Transpose and Fine Tune. Pasting onto another track uses that track’s Flex mode. Each window has its own clipboard. The pasted region and corrections sync with the project.
-- Regions must have the same Transpose and Fine Tune settings before you join them or pack them into a take folder. Each take keeps its corrections. Unpacking to new tracks keeps the original track’s mode. Pasting a folder reuses its takes. If a take is missing or its tuning has changed, Moss asks you to copy again or flatten first.
+- In the Tracks area, ⌘J can join audio regions with different Transpose or Fine Tune settings. The new recording includes the pitch corrections and tuning you hear. Press ⌘Z to edit them separately again.
+- To pack regions into a take folder, match Transpose and Fine Tune first. Each take keeps its corrections. Unpacking to new tracks keeps the original track’s mode. Pasting a folder reuses its takes. If a take is missing or its tuning has changed, Moss asks you to copy again or flatten first.
 - Audio export, bounce in place, dragging to a sampler and converting to a sampler track all include audible corrections and transposition in the file. If you change tuning while a bounce waits or renders, Moss keeps the source regions and lets you know. MIDI extraction applies Transpose and Fine Tune, rounds to the nearest key and includes gain in velocity. Drift, vibrato and formants stay with the recording.
 
 ## Current limitations

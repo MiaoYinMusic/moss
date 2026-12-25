@@ -598,7 +598,7 @@ fn run_every_example_twice_and_restore_the_song() {
                         std::fs::remove_dir_all(template.path).unwrap();
                     }
                     "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi"
-                    | "slice_region" => {
+                    | "slice_region" | "join_regions" | "flatten_takes" => {
                         if action.name != "normalize_regions" {
                             assert_eq!(output["regions"].as_array().unwrap().len(), 1);
                         }
@@ -786,6 +786,8 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("borrow that groove", "apply_groove"),
         ("less robotic and more natural", "humanize"),
         ("glue these regions together", "join_regions"),
+        ("consolidate regions into one file", "join_regions"),
+        ("flatten and merge a comp", "flatten_takes"),
         ("chop at transients", "slice_at_hits"),
         ("cut the region in two", "split_regions"),
         ("nudge it earlier", "move_regions"),
@@ -1293,6 +1295,131 @@ fn reading_installed_plugins_does_not_start_them_and_undo_is_per_agent() {
             .is_err()
     );
     desk.undo(&mut rig, step).unwrap();
+}
+
+fn comp_from_two_passes() -> (ActionRunner, Rig) {
+    let (mut desk, mut rig) = prepare();
+    let comp = request(json!([
+        {"do":"comp","region":"r4","parts":[["1","1.3",2],["1.3","2",1]]}
+    ]));
+    perform(&mut desk, &mut rig, &comp).unwrap();
+    (desk, rig)
+}
+
+#[test]
+fn joining_two_passes_returns_the_region_in_the_job() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let flatten = request(json!([{"do":"flatten_takes","regions":"r4"}]));
+    let flat = perform(&mut desk, &mut rig, &flatten).unwrap();
+    let parts = &flat["done"][0]["regions"];
+    assert_eq!(parts.as_array().unwrap().len(), 2);
+    let before = rig.project().clone();
+    let named = request(json!([{"do":"join_regions","regions":parts,"as":"voice"}]));
+    let error = perform(&mut desk, &mut rig, &named).unwrap_err();
+    assert!(error.text.contains("new recording") && error.text.contains("job"));
+    assert!(error.text.contains("“as”"));
+    let together = request(json!([
+        {"do":"join_regions","regions":parts},
+        {"do":"set_region","regions":"r3","mute":true}
+    ]));
+    let error = perform(&mut desk, &mut rig, &together).unwrap_err();
+    assert!(error.text.contains("alone"));
+    let join = request(json!([{"do":"join_regions","regions":parts}]));
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let job = answer["job"].as_u64().unwrap();
+    assert!(answer["step"].is_null());
+    assert!(desk.job(&mut rig, job).unwrap()["progress"].is_number());
+    assert_eq!(rig.project(), &before);
+    let done = finish(&mut desk, &mut rig, job);
+    assert!(done["error"].is_null(), "{done}");
+    let result = &done["result"];
+    assert_eq!(result["regions"].as_array().unwrap().len(), 1);
+    assert_eq!(result["recordings"].as_array().unwrap().len(), 1);
+    let region = &result["regions"][0];
+    let details = read(
+        &mut desk,
+        &mut rig,
+        json!({"kind":"details","region":region}),
+    );
+    assert_eq!(details["track"], result["tracks"][0]);
+    assert_eq!(details["end"], "2");
+    desk.undo(&mut rig, result["step"].as_u64().unwrap())
+        .unwrap();
+    same_song(&before, rig.project(), "join_regions");
+}
+
+#[test]
+fn flatten_and_merge_returns_one_region_named_after_the_folder() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let merge = json!({"do":"flatten_takes","regions":"r4","merge":true});
+    let together = request(json!([merge, {"do":"set_region","regions":"r3","mute":true}]));
+    let error = perform(&mut desk, &mut rig, &together).unwrap_err();
+    assert!(error.text.contains("alone"));
+    let before = rig.project().clone();
+    let answer = perform(&mut desk, &mut rig, &request(json!([merge]))).unwrap();
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    let result = &done["result"];
+    let view = desk.look(&rig, &Pointing::default());
+    let takes = view["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Takes")
+        .unwrap();
+    let regions = takes["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 1);
+    assert_eq!(result["regions"], json!([regions[0]["id"]]));
+    assert_eq!(regions[0]["name"], "Voice");
+    assert!(regions[0]["takes"].is_null());
+    desk.undo(&mut rig, result["step"].as_u64().unwrap())
+        .unwrap();
+    same_song(&before, rig.project(), "flatten_takes");
+}
+
+#[test]
+fn flatten_and_merge_of_a_whole_take_finishes_at_once() {
+    let (mut desk, mut rig) = prepare();
+    let choose = request(json!([{"do":"choose_take","region":"r4","take":1}]));
+    perform(&mut desk, &mut rig, &choose).unwrap();
+    let merge = request(json!([{"do":"flatten_takes","regions":"r4","merge":true}]));
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert!(answer["job"].is_null() && answer["step"].is_u64());
+    assert!(answer["done"][0]["queued"].is_null());
+    assert_eq!(answer["done"][0]["regions"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn cancelling_a_join_leaves_both_tracks_untouched() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let setup = request(json!([
+        {"do":"flatten_takes","regions":"r4"},
+        {"do":"split_regions","regions":"r3","at":["2"]}
+    ]));
+    let made = perform(&mut desk, &mut rig, &setup).unwrap();
+    let before = rig.editor().document().clone();
+    let mixed = request(json!([{"do":"join_regions","regions":"all"}]));
+    let error = perform(&mut desk, &mut rig, &mixed).unwrap_err();
+    assert!(error.text.contains("MIDI") && error.text.contains("separately"));
+    let mut ids = made["done"][0]["regions"].as_array().unwrap().clone();
+    ids.extend_from_slice(made["done"][1]["regions"].as_array().unwrap());
+    let join = request(json!([{"do":"join_regions","regions":ids}]));
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let job = answer["job"].as_u64().unwrap();
+    assert!(desk.cancel(&mut rig, job));
+    let done = finish(&mut desk, &mut rig, job);
+    assert!(done["error"].as_str().unwrap().contains("r3"), "{done}");
+    assert!(done["result"].is_null());
+    assert_eq!(rig.editor().document(), &before);
+
+    let original = rig.project().clone();
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 2);
+    desk.undo(&mut rig, done["result"]["step"].as_u64().unwrap())
+        .unwrap();
+    same_song(&original, rig.project(), "join_regions");
 }
 
 #[test]

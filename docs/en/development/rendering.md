@@ -160,6 +160,8 @@ The source window in `Clip` always runs from low to high. Reverse playback reads
 
 Crossfades use recorded material beyond both edges. Missing material contributes silence. Exporting one side alone keeps only its contribution to the crossfade. For a reversed `PlanClip`, `first_frame` is the exclusive upper bound. The callback evaluates a rational curve per frame and takes its square root for equal-power fades.
 
+**Join Regions and Flatten and Merge.** When a new recording is needed, a worker renders the selected spans before track processing. It counts whole frames from the start of the song, one tick per frame. The file includes gains, internal transitions and ordinary fades. Cuts stay raw. At a seam or crossfade with a neighbor, the file keeps extra audio and the new region carries the transition so playback applies it once. `beat_zero` marks the region’s start. A preview compares what plays outside the selection and the crossings at both edges before and after replacement. Before committing all tracks in one step, Moss checks the regions, playback spans and tempo against the original request.
+
 ## How Moss stretches audio
 
 Region `stretch` is a duration multiplier. A value of 1 preserves the original length. With Follow Tempo on, Moss multiplies the two ratios. At tempo changes it maps source and project time through Flex.

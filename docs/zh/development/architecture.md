@@ -178,7 +178,9 @@ cargo run --release -p moss --features offscreen -- --bench-offscreen --clips 10
 
 `ActionRunner::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。
 
-并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `ActionRunner::job` 查询。没有连接在查的由 `SharedRunnerState::collect` 继续收取。用 `ActionRunner::cancel` 取消。
+并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发。`flatten_takes` 带 `merge:true` 时和 `join_regions` 需要新录音时也单独发。接合有自己的队列。`Session::join_progress` 给出进度，`take_finished_job` 返回的结果类型与并轨相同。
+
+拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `ActionRunner::job` 查询。没有连接在查的由 `SharedRunnerState::collect` 继续收取。用 `ActionRunner::cancel` 取消。
 
 ### 给 Moss 加操作时要满足什么
 

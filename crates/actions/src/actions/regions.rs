@@ -5,6 +5,7 @@ use super::{Act, Action, action};
 use crate::{
     Problem,
     action_context::{ActionContext, Regions, TrackRef},
+    jobs::Work,
     list_numbers::List,
     musical_input::{Length, Position, check, colour, position},
     short_ids::Thing,
@@ -633,11 +634,16 @@ impl Act for Split {
     }
 }
 
-/// Join MIDI regions on one track, or reunite audio regions split earlier.
+/// Join at least two regions per track in one step. MIDI and unchanged consecutive
+/// parts of one recording join at once. For other audio, send this action alone
+/// without "as" and read regions from the job. The new recording sounds the same.
+/// It includes all loops, gains, fades, crossfades, Flex and pitch edits.
+/// Undo to change them individually.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Join {
     regions: Regions,
+    /// Name a single region that joins at once for later actions in this request.
     r#as: Option<String>,
 }
 impl Act for Join {
@@ -647,14 +653,35 @@ impl Act for Join {
         for c in &chosen.clips {
             groups.entry(c.track).or_insert_with(Vec::new).push(c);
         }
-        if groups.len() > 1 && (chosen.is_named || self.r#as.is_some()) {
+        let group_ids = |group: &[&Clip]| group.iter().map(|c| c.id).collect::<Vec<_>>();
+        if groups
+            .values()
+            .any(|group| matches!(s.editor.joins_at_once(&group_ids(group)), Ok(false)))
+        {
+            if chosen.clips.iter().any(|c| c.kind == TrackKind::Instrument) {
+                return Err(Problem::new(
+                    "This join makes a new recording. Send MIDI and audio separately.",
+                ));
+            }
+            if self.r#as.is_some() {
+                return Err(Problem::new(
+                    "Joining makes a new recording. Leave out “as” and read regions from the job.",
+                ));
+            }
+            *s.work = Some(Work::Join {
+                ids: chosen.clips.iter().map(|c| c.id).collect(),
+                flatten: false,
+            });
+            return Ok(json!({"queued":true}));
+        }
+        if groups.len() > 1 && self.r#as.is_some() {
             return Err(Problem::new(
-                "choose regions on one track to make one joined region",
+                "Choose regions on one track or leave out “as”.",
             ));
         }
         let mut joined = Vec::new();
         for group in groups.values() {
-            let ids: Vec<_> = group.iter().map(|c| c.id).collect();
+            let ids = group_ids(group);
             match s.editor.join_clips(&ids) {
                 Ok(id) => joined.push(s.made(Thing::Region(id), self.r#as.as_deref())?),
                 Err(error) => {
@@ -1162,14 +1189,31 @@ impl Act for Comp {
     }
 }
 
-/// Flatten take folders into ordinary regions playing the current choice.
+/// Flatten the current choice into one region per part. With merge:true, send this
+/// action alone. Each comp becomes one new recording. Read regions from the job.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Flatten {
     regions: Regions,
+    /// Make one region per folder with its name. A whole take needs no new file.
+    /// Undo to edit the takes again.
+    #[serde(default)]
+    merge: bool,
 }
 impl Act for Flatten {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        if self.merge {
+            let chosen = s.regions(&self.regions)?;
+            if let Some(c) = chosen.clips.iter().find(|c| c.chosen.is_none()) {
+                let name = s.name_of(Thing::Region(c.id));
+                return Err(Problem::new(format!("{name}: {}", folder())));
+            }
+            *s.work = Some(Work::Join {
+                ids: chosen.clips.iter().map(|c| c.id).collect(),
+                flatten: true,
+            });
+            return Ok(json!({"queued":true}));
+        }
         each(s, &self.regions, |s, c| {
             if c.chosen.is_none() {
                 return Err(folder());
