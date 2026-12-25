@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use moss_audio_engine::{FRAME_EPSILON, PlanClip};
 use moss_media_files::{Format, MediaError, Peaks, Sound, Store, write_wav};
 use moss_project_model::{
-    AudioSpan, Bpm, Clip, ClipId, EditError, Editor, FileHash, NewRecording, Project, SAMPLE_RATE,
-    Ticks, TrackId, TrackKind,
+    AudioSpan, Bpm, Clip, ClipId, EditError, Editor, FileHash, MAX_TIME, NewRecording, Project,
+    SAMPLE_RATE, Ticks, TrackId, TrackKind,
 };
 
 use super::bounce_in_place::same_region;
@@ -258,9 +258,15 @@ impl Group {
         let [head, tail] = self.room;
         let length = p.tempo().frames_between(self.start, self.end).ceil() as i64;
         let end = self.frame(p, self.end) + tail;
+        let mut frames = end.max(head + length) as u64;
+        // Counted back in ticks, the last frame can end a hair before the region does.
+        let clock = p.tempo().from(self.start, MAX_TIME);
+        if clock.recording_end(frames, head) < (self.end - self.start) as f64 {
+            frames += 1;
+        }
         NewRecording {
             file: FileHash([0; 32]),
-            frames: end.max(head + length) as u64,
+            frames,
             beat_zero: head,
             bpm: None,
             follow_tempo: false,

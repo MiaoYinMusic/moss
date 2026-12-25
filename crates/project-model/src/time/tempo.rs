@@ -38,11 +38,19 @@ impl From<Bpm> for TempoMap {
     }
 }
 
-pub(crate) fn recording_end(start: f64, frames: u64, bpm: Bpm) -> f64 {
+fn recording_end(start: f64, frames: u64, bpm: Bpm) -> f64 {
     start + frames as f64 / bpm.samples_per_tick(SAMPLE_RATE)
 }
 
 impl TempoMap {
+    /// The tick on which a recording ends on its own clock.
+    pub fn recording_end(&self, frames: u64, beat_zero: i64) -> f64 {
+        match self.constant() {
+            Some(bpm) => recording_end(self.tick_at(-beat_zero as f64), frames, bpm),
+            None => self.tick_at(frames as f64 - beat_zero as f64),
+        }
+    }
+
     /// Import first rounds down on the recording clock, then places that
     /// source edge on the project clock, including any changes of tempo.
     pub fn imported_length(&self, at: Ticks, frames: usize) -> Ticks {

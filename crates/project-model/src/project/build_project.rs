@@ -549,11 +549,7 @@ impl Project {
                     author: birth.author,
                 };
                 let start = recording.tick_of(0.);
-                let end = if recording.tempo.constant().is_some() {
-                    crate::time::tempo::recording_end(start, recording.frames, recording.bpm)
-                } else {
-                    recording.tick_of(recording.frames as f64)
-                };
+                let end = (recording.tempo).recording_end(recording.frames, recording.beat_zero);
                 let kind = SourceKind::Recording(recording);
                 (kind, start.ceil() as Ticks, end.floor() as Ticks)
             }

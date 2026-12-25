@@ -76,7 +76,8 @@ impl Heard {
         let (a, b) = (&self.span, &other.span);
         (a.file, a.start, a.end, a.reversed) == (b.file, b.start, b.end, b.reversed)
             && (a.gain_db, a.speed, &a.flex, &a.pitch) == (b.gain_db, b.speed, &b.flex, &b.pitch)
-            && a.start_frame() == b.start_frame()
+            // The cut through a stretched region lies on a tick, not on a frame.
+            && a.start_frame().abs_diff(b.start_frame()) <= 2
             && (self.fades == other.fades && self.range == other.range
                 || moments([self, other].into_iter())
                     .all(|frame| (self.level(frame) - other.level(frame)).abs() < UNHEARD))
@@ -137,7 +138,9 @@ impl Project {
     ) -> Vec<Heard> {
         let mut windows = Vec::new();
         let keep = |window: &AudioSpan| windows.push(window.clone());
-        let whole = self.solve(track, is_there, |_| true, keep);
+        let mut whole = self.solve(track, is_there, |_| true, keep);
+        // What was set at cuts that nobody hears says nothing about the sound.
+        whole.iter_mut().for_each(|span| span.joined.clear());
         let mut pieces: Vec<(usize, bool, AudioSpan)> = Vec::new();
         let mut i = 0;
         for window in windows {
