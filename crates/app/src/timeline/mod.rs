@@ -332,8 +332,7 @@ impl Timeline {
             Gesture::Signature(drag) => !drag.is_in(project),
             Gesture::Swipe(swipe) => !swipe.is_current(project),
             Gesture::Curve(drag) => {
-                project.track(drag.lane.track).is_none()
-                    || project.track_of(drag.lane.of) != Some(drag.lane.track)
+                project.track(drag.lane.track).is_none() || drag.is_gone(project)
             }
             _ => false,
         };
@@ -608,7 +607,9 @@ impl Timeline {
     }
 
     pub fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.press_for_menu(event, window, cx) || event.button != MouseButton::Left {
+        let is_bend = self.bends_with_keys(event, cx);
+        if !is_bend && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left)
+        {
             return;
         }
         self.focus.focus(window, cx);

@@ -6,11 +6,11 @@ pub(super) mod paint;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use gpui::{
-    App, Axis, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, px, size,
+    App, Axis, Bounds, Context, CursorStyle, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, Window, px, size,
 };
 use moss_project_model::{
-    Automated, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, Ticks, TrackId,
+    Automated, Bend, Curve, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, Ticks, TrackId,
 };
 
 use crate::menus::Popup;
@@ -30,6 +30,10 @@ const MARGIN: f32 = 5.0;
 const REACH: f32 = 6.0;
 /// A drag up or down does not move points in time before it goes this far.
 const SIDEWAYS: f32 = 4.0;
+/// A shorter line has no dot, so that there is room beside it for a new point.
+const ROOM_FOR_DOT: f32 = 40.0;
+/// A line that goes less than this up or down is level: there is nothing to bend.
+const LEVEL: f32 = 3.0;
 /// How far a drawn curve may be from the hand, of the whole travel.
 const TOLERANCE: f64 = 0.004;
 /// The same for points that one can do without.
@@ -52,8 +56,8 @@ pub struct Automation {
     made: Option<PointId>,
     /// What the pencil has drawn so far.
     drawn: BTreeMap<Ticks, f64>,
-    /// Times from the first copied point, and heights.
-    pub copied: Vec<(Ticks, f64)>,
+    /// Times from the first copied point, heights, and the lines between them.
+    pub copied: Vec<(Ticks, f64, Bend)>,
     /// The effect, if it belongs to one, and the name there.
     names: HashMap<Automated, (Option<String>, String)>,
 }
@@ -148,8 +152,11 @@ impl Lane {
     }
 
     pub fn y_of(&self, value: f64) -> Pixels {
-        let height = self.of.height(value) as f32;
-        self.bounds.bottom() - px(MARGIN + height * self.travel())
+        self.y_at(self.of.height(value))
+    }
+
+    fn y_at(&self, height: f64) -> Pixels {
+        self.bounds.bottom() - px(MARGIN + height as f32 * self.travel())
     }
 
     fn value_at(&self, y: Pixels) -> f64 {
@@ -181,6 +188,8 @@ enum Kind {
     },
     /// A point that is not there yet.
     New { tick: Ticks, value: f64 },
+    /// The line between two points, held after this share of its time.
+    Bend { line: [CurvePoint; 2], time: f64 },
     /// Selects the points in a range.
     Range { extend: bool },
     /// Draws a new course.
@@ -188,9 +197,21 @@ enum Kind {
 }
 
 impl CurveDrag {
+    /// Whether somebody has taken away what is dragged.
+    pub fn is_gone(&self, project: &Project) -> bool {
+        let is_cut = |line: [CurvePoint; 2]| {
+            let points = project.points(self.lane.of);
+            let ids = line.map(|point| point.id);
+            !points.windows(2).any(|it| [it[0].id, it[1].id] == ids)
+        };
+        project.track_of(self.lane.of) != Some(self.lane.track)
+            || matches!(self.kind, Kind::Bend { line, .. } if is_cut(line))
+    }
+
     pub fn cursor(&self) -> CursorStyle {
         match self.kind {
             Kind::Points { .. } | Kind::New { .. } => CursorStyle::ClosedHand,
+            Kind::Bend { .. } => CursorStyle::ResizeUpDown,
             Kind::Range { .. } => CursorStyle::IBeam,
             Kind::Draw(_) => CursorStyle::Crosshair,
         }
@@ -199,6 +220,8 @@ impl CurveDrag {
 
 enum Under {
     Point(PointId),
+    /// Where one takes hold of the line between these points.
+    Dot([CurvePoint; 2]),
     /// With the time and value there.
     Line(Ticks, f64),
     /// Between points that are selected.
@@ -211,6 +234,26 @@ pub struct Shown {
     pub points: Vec<CurvePoint>,
     /// The one that is dragged, whose value is written next to it.
     pub grabbed: Option<CurvePoint>,
+}
+
+impl Shown {
+    /// Adds a course. A bent line that it cuts keeps its own on both sides, as in the project.
+    fn put(&mut self, mut course: Vec<CurvePoint>, old: Option<&Curve>) {
+        let (Some(first), Some(last)) = (course.first().copied(), course.last_mut()) else {
+            return;
+        };
+        let cut = |from, to| old.map_or(Bend::STRAIGHT, |curve| curve.cut(from, to)[0].2);
+        let next = self.points.iter().find(|point| point.tick > last.tick);
+        last.bend = next.map_or(Bend::STRAIGHT, |next| cut(last.tick, next.tick));
+        let before = self
+            .points
+            .iter_mut()
+            .rfind(|point| point.tick <= first.tick);
+        if let Some(before) = before {
+            before.bend = cut(before.tick, first.tick);
+        }
+        self.points.extend(course);
+    }
 }
 
 impl Timeline {
@@ -440,6 +483,12 @@ impl Timeline {
         if let Some(point) = nearest.filter(|point| distance(point) <= f64::from(REACH + 1.0)) {
             return Under::Point(point.id);
         }
+        if let Some(line) = self.line_around(lane, tick, cx)
+            && let Some(dot) = self.dot(lane, line)
+            && (dot - p).magnitude() <= f64::from(REACH + 1.0)
+        {
+            return Under::Dot(line);
+        }
         if let Some((of, ids)) = &self.automation.selected
             && *of == lane.of
             && ids.len() > 1
@@ -454,18 +503,150 @@ impl Timeline {
             }
         }
         match w.project().curve(lane.of) {
-            Some(curve) => {
-                let value = curve.at(tick);
-                let is_near = (lane.y_of(value) - p.y).abs() <= px(REACH);
+            Some(curve) if self.is_on(curve, lane, p) => {
                 // Between two grid lines it is still on the line.
                 let at = self.snapped(tick, Modifiers::default(), cx);
-                match is_near {
-                    true => Under::Line(at, curve.at(at as f64)),
-                    false => Under::Nothing,
-                }
+                Under::Line(at, curve.at(at as f64))
             }
-            None => Under::Nothing,
+            _ => Under::Nothing,
         }
+    }
+
+    fn is_on(&self, curve: &Curve, lane: &Lane, p: Pt) -> bool {
+        let value = curve.at(self.tick_under(p));
+        (lane.y_of(value) - p.y).abs() <= px(REACH)
+    }
+
+    // ---- bent lines ------------------------------------------------------
+
+    /// The two ends of the line at this time, if it can be bent.
+    fn line_around(&self, lane: &Lane, tick: f64, cx: &App) -> Option<[CurvePoint; 2]> {
+        let project = self.document.read(cx).project();
+        let points = project.points(lane.of);
+        let next = points.partition_point(|point| point.tick as f64 <= tick);
+        let line = [*points.get(next.checked_sub(1)?)?, *points.get(next)?];
+        is_bendable(lane, project.curve(lane.of)?, line).then_some(line)
+    }
+
+    /// Where the pointer takes hold of a line: in its middle.
+    fn dot(&self, lane: &Lane, [from, to]: [CurvePoint; 2]) -> Option<Pt> {
+        let [left, right] = [from, to].map(|point| self.x_of(point.tick as f64));
+        let x = left + (right - left) / 2.0;
+        let is_shown = lane.bounds.left() <= x && x <= lane.bounds.right();
+        (is_shown && right - left >= px(ROOM_FOR_DOT)).then(|| {
+            let [start, end] = [from, to].map(|point| lane.of.height(point.value));
+            let half = start + (end - start) * from.bend.way(0.5);
+            gpui::point(x, lane.y_at(half))
+        })
+    }
+
+    /// The dots of these lines, as far as they can be bent.
+    pub fn dots(&self, lane: &Lane, points: &[CurvePoint], cx: &App) -> Vec<Pt> {
+        let Some(curve) = self.document.read(cx).project().curve(lane.of) else {
+            return Vec::new();
+        };
+        let lines = points.windows(2).map(|line| [line[0], line[1]]);
+        let dots = lines.filter_map(|line| {
+            let dot = self.dot(lane, line)?;
+            is_bendable(lane, curve, line).then_some(dot)
+        });
+        dots.collect()
+    }
+
+    /// The line that this press bends. As in Logic, ⌃⇧ does it anywhere on the line.
+    fn line_to_bend(
+        &self,
+        lane: &Lane,
+        event: &MouseDownEvent,
+        cx: &Context<Self>,
+    ) -> Option<[CurvePoint; 2]> {
+        let (p, m) = (event.position, event.modifiers);
+        // On the Mac GPUI makes a press with ⌃ one of the right button, without the ⌃.
+        let has_keys = m.shift && (m.control || event.button == MouseButton::Right);
+        match self.what_is_under(lane, p, cx) {
+            _ if self.tool != Tool::Pointer => None,
+            Under::Point(_) => None,
+            Under::Dot(line) if has_keys || event.button == MouseButton::Left => Some(line),
+            _ => {
+                let curve = self.document.read(cx).project().curve(lane.of)?;
+                let is_meant = has_keys && self.is_on(curve, lane, p);
+                self.line_around(lane, self.tick_under(p), cx)
+                    .filter(|_| is_meant)
+            }
+        }
+    }
+
+    /// Whether this press bends a line, although it is one of the right button.
+    pub fn bends_with_keys(&self, event: &MouseDownEvent, cx: &Context<Self>) -> bool {
+        event.button == MouseButton::Right
+            && self
+                .curve_lane_under(event.position, cx)
+                .is_some_and(|lane| self.line_to_bend(&lane, event, cx).is_some())
+    }
+
+    /// Ends a line that was bent with this button. Without a drag the press asked for the menu.
+    pub fn released_right(&mut self, at: Pt, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Gesture::Curve(CurveDrag {
+            kind: Kind::Bend { .. },
+            has_moved,
+            ..
+        })) = self.gesture
+        else {
+            return;
+        };
+        self.released(cx);
+        if !has_moved {
+            let press = MouseDownEvent {
+                button: MouseButton::Right,
+                position: at,
+                ..Default::default()
+            };
+            self.press_for_menu(&press, window, cx);
+        }
+    }
+
+    /// The bend that a drag gives to its line.
+    fn dragged_bend(&self, drag: &CurveDrag) -> Option<(PointId, Bend)> {
+        let Kind::Bend { line, time } = drag.kind else {
+            return None;
+        };
+        let [start, end] = line.map(|point| drag.lane.of.height(point.value));
+        let rise = end - start;
+        let is_fine = drag.modifiers.control && !drag.modifiers.shift;
+        let fine = if is_fine { 0.1 } else { 1.0 };
+        let travel = f64::from(drag.lane.travel());
+        let up = f64::from(f32::from(drag.pressed.y - drag.now.y)) / travel * fine;
+        let to = (line[0].bend.way(time) + up / rise).clamp(0.0, 1.0);
+        if !is_fine && ((to - time) * rise).abs() * travel < 2.0 {
+            return Some((line[0].id, Bend::STRAIGHT));
+        }
+        // What its label says.
+        let percent = (Bend::through(time, to).get() * 100.0).round();
+        Some((line[0].id, Bend::new(percent / 100.0)?))
+    }
+
+    /// Next to the pointer, while a line is bent.
+    pub fn bend_label(&self, lane: &Lane) -> Option<(Pt, String)> {
+        let Some(Gesture::Curve(drag)) = &self.gesture else {
+            return None;
+        };
+        let (_, bend) = self.dragged_bend(drag).filter(|_| drag.has_moved)?;
+        let text = match bend.is_straight() {
+            true => "Straight".into(),
+            false => format!("Bend  {:+.0} %", bend.get() * 100.0),
+        };
+        (drag.lane == *lane).then_some((drag.now, text))
+    }
+
+    fn bend_line(&mut self, of: Automated, from: PointId, bend: Bend, cx: &mut Context<Self>) {
+        let points = self.document.read(cx).project().points(of);
+        let Some(point) = points.iter().find(|point| point.id == from) else {
+            return;
+        };
+        let bent = [CurvePoint { bend, ..*point }];
+        self.document.update(cx, |w, cx| {
+            w.edit(cx, |e| e.change_points(of, &bent, "Bend Automation"))
+        });
     }
 
     pub fn curve_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
@@ -475,6 +656,7 @@ impl Timeline {
         }
         Some(match self.what_is_under(&lane, p, cx) {
             Under::Point(_) | Under::Selection => CursorStyle::OpenHand,
+            Under::Dot(_) => CursorStyle::ResizeUpDown,
             Under::Line(..) => CursorStyle::PointingHand,
             Under::Nothing => CursorStyle::Arrow,
         })
@@ -500,8 +682,21 @@ impl Timeline {
         // One thing is selected, the regions or the points.
         self.select(Some(lane.track), vec![], cx);
         let of = lane.of;
-        let under = self.what_is_under(&lane, p, cx);
         let made = self.automation.made.take();
+        if let Some(line) = self.line_to_bend(&lane, event, cx) {
+            let [from, to] = line;
+            self.select_points(of, []);
+            // A double-click that has made a point beside the dot does no more.
+            if event.click_count == 2 && made.is_none() {
+                self.bend_line(of, from.id, Bend::STRAIGHT, cx);
+                return true;
+            }
+            let time = (self.tick_under(p) - from.tick as f64) / (to.tick - from.tick) as f64;
+            let drag = self.curve_drag(lane, event, Kind::Bend { line, time });
+            self.gesture = Some(Gesture::Curve(drag));
+            return true;
+        }
+        let under = self.what_is_under(&lane, p, cx);
         let kind = match under {
             _ if self.tool == Tool::Pencil => {
                 self.select_points(of, []);
@@ -542,28 +737,32 @@ impl Timeline {
                 along: None,
             },
             Under::Line(tick, value) => Kind::New { tick, value },
-            Under::Nothing => {
+            Under::Nothing | Under::Dot(_) => {
                 if !m.shift {
                     self.select_points(of, []);
                 }
                 Kind::Range { extend: m.shift }
             }
         };
-        let mut drag = CurveDrag {
-            lane,
-            pressed: p,
-            pressed_tick: self.tick_under(p),
-            now: p,
-            modifiers: m,
-            has_moved: false,
-            kind,
-        };
+        let mut drag = self.curve_drag(lane, event, kind);
         if matches!(kind, Kind::Draw(_)) {
             drag.has_moved = true;
             self.draw(&drag, p, cx);
         }
         self.gesture = Some(Gesture::Curve(drag));
         true
+    }
+
+    fn curve_drag(&self, lane: Lane, event: &MouseDownEvent, kind: Kind) -> CurveDrag {
+        CurveDrag {
+            lane,
+            pressed: event.position,
+            pressed_tick: self.tick_under(event.position),
+            now: event.position,
+            modifiers: event.modifiers,
+            has_moved: false,
+            kind,
+        }
     }
 
     pub fn move_curve(
@@ -704,6 +903,7 @@ impl Timeline {
     pub fn shown_curve(&self, lane: &Lane, cx: &Context<Self>) -> Shown {
         let w = self.document.read(cx);
         let points = w.project().points(lane.of);
+        let curve = w.project().curve(lane.of);
         let mut shown = Shown {
             points: points.as_ref().clone(),
             grabbed: None,
@@ -714,7 +914,7 @@ impl Timeline {
         };
         match drag.kind {
             Kind::Points { grabbed, .. } if drag.has_moved => {
-                let moved = self.dragged(drag, cx);
+                let mut moved = self.dragged(drag, cx);
                 let is_copy = drag.modifiers.alt;
                 let range = moved.first().map_or(0, |point| point.tick)
                     ..=moved.last().map_or(0, |point| point.tick);
@@ -731,7 +931,14 @@ impl Timeline {
                 });
                 let anchor = moved.iter().find(|point| Some(point.id) == grabbed);
                 shown.grabbed = anchor.or(moved.first()).copied();
-                shown.points.extend(moved);
+                if is_copy {
+                    for (point, bend) in moved.iter_mut().zip(self.selected_bends(lane.of, cx)) {
+                        point.bend = bend;
+                    }
+                    shown.put(moved, curve);
+                } else {
+                    shown.points.extend(moved);
+                }
             }
             Kind::New { .. } => {
                 let (tick, value) = self.new_point(drag, cx);
@@ -742,7 +949,13 @@ impl Timeline {
                     bend: Default::default(),
                 };
                 shown.grabbed = Some(new);
-                shown.points.push(new);
+                shown.put(vec![new], curve);
+            }
+            Kind::Bend { .. } if drag.has_moved => {
+                if let Some((from, bend)) = self.dragged_bend(drag) {
+                    let bent = shown.points.iter_mut().filter(|point| point.id == from);
+                    bent.for_each(|point| point.bend = bend);
+                }
             }
             Kind::Draw(_) => {
                 let drawn = &self.automation.drawn;
@@ -751,14 +964,13 @@ impl Timeline {
                     let range = *first..=*last;
                     shown.points.retain(|point| !range.contains(&point.tick));
                 }
-                shown
-                    .points
-                    .extend(drawn.iter().map(|(tick, value)| CurvePoint {
-                        id: PointId::from_raw(0),
-                        tick: *tick,
-                        value: *value,
-                        bend: Default::default(),
-                    }));
+                let course = drawn.iter().map(|(tick, value)| CurvePoint {
+                    id: PointId::from_raw(0),
+                    tick: *tick,
+                    value: *value,
+                    bend: Default::default(),
+                });
+                shown.put(course.collect(), curve);
             }
             _ => {}
         }
@@ -818,7 +1030,8 @@ impl Timeline {
                     document.update(cx, |w, cx| w.edit(cx, |e| e.move_points(of, &moved)));
                     return;
                 }
-                let course: Vec<_> = moved.iter().map(|it| (it.tick, it.value)).collect();
+                let course = moved.iter().zip(self.selected_bends(of, cx));
+                let course: Vec<_> = course.map(|(it, bend)| (it.tick, it.value, bend)).collect();
                 self.put_course(of, &course, "Copy Automation", cx);
             }
             Kind::New { .. } => {
@@ -827,6 +1040,12 @@ impl Timeline {
                 let new = new.unwrap_or_default();
                 self.automation.made = new.first().copied();
                 self.select_points(of, new);
+            }
+            Kind::Bend { .. } => {
+                let bent = self.dragged_bend(&drag).filter(|_| drag.has_moved);
+                if let Some((from, bend)) = bent {
+                    self.bend_line(of, from, bend, cx);
+                }
             }
             Kind::Range { extend } => {
                 let points = document.read(cx).project().points(of);
@@ -900,12 +1119,31 @@ impl Timeline {
         }
     }
 
+    /// The bends that a copy of the selected points takes along, in their order: those of
+    /// lines that have both ends in it.
+    fn selected_bends(&self, of: Automated, cx: &App) -> Vec<Bend> {
+        let project = self.document.read(cx).project();
+        let (points, curve) = (project.points(of), project.curve(of));
+        let is_selected = |point: &CurvePoint| self.automation.is_selected(of, point.id);
+        let bend = |(i, from): (usize, &CurvePoint)| {
+            let to = points.get(i + 1).filter(|to| is_selected(to));
+            let line = curve.zip(to).map(|(curve, to)| (curve, [*from, *to]));
+            let is_whole = line.is_some_and(|(curve, line)| is_one_line(curve, line));
+            Some(from.bend).filter(|_| is_whole).unwrap_or_default()
+        };
+        let selected = points
+            .iter()
+            .enumerate()
+            .filter(|(_, point)| is_selected(point));
+        selected.map(bend).collect()
+    }
+
     /// Puts points in the place of those that are between the first and the last of
     /// them, and selects them.
     fn put_course(
         &mut self,
         of: Automated,
-        course: &[(Ticks, f64)],
+        course: &[(Ticks, f64, Bend)],
         label: &str,
         cx: &mut Context<Self>,
     ) {
@@ -919,10 +1157,12 @@ impl Timeline {
                     let points = e.project().points(of);
                     let old = points.iter().filter(|point| range.contains(&point.tick));
                     let old: Vec<_> = old.map(|point| point.id).collect();
+                    // The old points still say how the lines at both ends go on.
+                    let new = e.add_course(of, course)?;
                     if !old.is_empty() {
                         e.delete_points(of, &old)?;
                     }
-                    e.add_points(of, course)
+                    Ok(new)
                 })
             })
         });
@@ -952,9 +1192,8 @@ impl Timeline {
         let points = points.iter().filter(|point| ids.contains(&point.id));
         let points: Vec<_> = points.map(|it| (it.tick, of.height(it.value))).collect();
         let first = points.first().map_or(0, |(tick, _)| *tick);
-        let points = points
-            .into_iter()
-            .map(|(tick, height)| (tick - first, height));
+        let points = points.into_iter().zip(self.selected_bends(of, cx));
+        let points = points.map(|((tick, height), bend)| (tick - first, height, bend));
         self.automation.copied = points.collect();
         self.globals.clear_clipboard();
         true
@@ -968,8 +1207,11 @@ impl Timeline {
         let of = self.active_curve(track, cx);
         let copied = self.automation.copied.iter();
         let course: Vec<_> = copied
-            .map(|(tick, height)| (at + tick, of.value_at(*height)))
-            .filter(|(tick, _)| *tick < MAX_TIME)
+            .map(|&(tick, height, bend)| match of.motion() {
+                Motion::Step => (at + tick, of.value_at(height), Bend::STRAIGHT),
+                _ => (at + tick, of.value_at(height), bend),
+            })
+            .filter(|(tick, ..)| *tick < MAX_TIME)
             .collect();
         self.put_course(of, &course, "Paste Automation", cx);
     }
@@ -1060,6 +1302,22 @@ impl Timeline {
     }
 }
 
+/// A mute switches, and a level line has nothing to bend.
+fn is_bendable(lane: &Lane, curve: &Curve, line: [CurvePoint; 2]) -> bool {
+    let [from, to] = line.map(|point| lane.y_of(point.value));
+    let is_level = (from - to).abs() < px(LEVEL);
+    lane.of.motion() != Motion::Step && !is_level && is_one_line(curve, line)
+}
+
+/// Whether nothing is between two neighbours. In regions the curve that is heard also has
+/// ends at their edges.
+fn is_one_line(curve: &Curve, [from, to]: [CurvePoint; 2]) -> bool {
+    let points = curve.points();
+    let next = points.partition_point(|point| point.0 <= from.tick);
+    let is_next = |point: &(Ticks, f64, Bend)| (point.0, point.1) == (to.tick, to.value);
+    points.get(next).is_some_and(is_next)
+}
+
 /// The value at a height. A hand comes to rest where most curves want to be.
 fn resting(of: Automated, height: f64, travel: f32) -> f64 {
     let rest = match of {
@@ -1073,26 +1331,39 @@ fn resting(of: Automated, height: f64, travel: f32) -> f64 {
 }
 
 /// Where a curve is drawn, from left to right. It begins and ends where the view
-/// does, because the next points can be very far away.
-pub fn course(points: &[CurvePoint], of: Automated, from: f64, to: f64) -> Vec<(f64, f64)> {
-    let curve =
-        moss_project_model::Curve::new(of.motion(), points.iter().map(|it| (it.tick, it.value)));
-    let Some(curve) = curve else {
+/// does, because the next points can be very far away. A bent line has a corner after
+/// each `step`.
+pub fn course(
+    points: &[CurvePoint],
+    of: Automated,
+    from: f64,
+    to: f64,
+    step: f64,
+) -> Vec<(f64, f64)> {
+    let lines = points.iter().map(|it| (it.tick, it.value, it.bend));
+    let Some(curve) = Curve::bent(of.motion(), lines) else {
         return Vec::new();
     };
     let height = |value| of.height(value);
     let mut course = vec![(from, height(curve.at(from)))];
-    let inside = points
-        .iter()
-        .filter(|point| (from..to).contains(&(point.tick as f64)));
-    for point in inside {
+    for (i, point) in points.iter().enumerate() {
         let tick = point.tick as f64;
-        if of.motion() == Motion::Step
-            && let Some((_, before)) = course.last().copied()
-        {
-            course.push((tick, before));
+        if (from..to).contains(&tick) {
+            if of.motion() == Motion::Step
+                && let Some((_, before)) = course.last().copied()
+            {
+                course.push((tick, before));
+            }
+            course.push((tick, height(point.value)));
         }
-        course.push((tick, height(point.value)));
+        if let Some(next) = points.get(i + 1).filter(|_| !point.bend.is_straight()) {
+            // Counted from the point, so that they stay in place when the view moves.
+            let first = ((from - tick) / step).floor().max(0.0) + 1.0;
+            let end = to.min(next.tick as f64);
+            let corners = (0..).map(|n| tick + (first + f64::from(n)) * step);
+            let corners = corners.take_while(|at| *at < end);
+            course.extend(corners.map(|at| (at, height(curve.at(at)))));
+        }
     }
     course.push((to, height(curve.at(to))));
     course

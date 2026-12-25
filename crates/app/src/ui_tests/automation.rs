@@ -4,10 +4,10 @@ use super::*;
 use crate::commands;
 use crate::menus::OpenMenu;
 use crate::settings::MoveAutomation;
-use crate::timeline::automation::{LANE_HEIGHT, Lane};
+use crate::timeline::automation::{LANE_HEIGHT, Lane, course};
 use crate::timeline::global_tracks::Selected;
 use gpui::Focusable;
-use moss_project_model::{Automated, Chord, Point as CurvePoint, Tap, UndoScope};
+use moss_project_model::{Automated, Bend, Chord, Point as CurvePoint, Tap, UndoScope};
 use moss_project_session::AutomationMode;
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -657,9 +657,9 @@ fn double_click_sets_a_value_and_a_line_click_keeps_the_slope(cx: &mut TestAppCo
     let mut r = Rig::new(cx);
     r.press("a", false);
     let lane = r.lanes(0)[0];
-    let at = r.on_curve(lane, 4 * BEAT + 10 * T, -24.);
+    let at = r.on_curve(lane, 6 * BEAT + 10 * T, -24.);
     r.double_click(at);
-    assert_eq!(r.ticks(VOLUME), [0, 4 * BEAT]);
+    assert_eq!(r.ticks(VOLUME), [0, 6 * BEAT]);
     close(r.points(VOLUME)[1].value, -24.);
     let curve = r.project(|p| p.curve(VOLUME).unwrap().clone());
     let tick = 2 * BEAT + 20 * T;
@@ -675,19 +675,19 @@ fn double_click_sets_a_value_and_a_line_click_keeps_the_slope(cx: &mut TestAppCo
     r.press("cmd-z", false);
     let to = r.on_curve(lane, 3 * BEAT, -35.);
     r.drag(middle, to);
-    assert_eq!(r.ticks(VOLUME), [0, 3 * BEAT, 4 * BEAT]);
+    assert_eq!(r.ticks(VOLUME), [0, 3 * BEAT, 6 * BEAT]);
     assert!(r.points(VOLUME)[1].value < -30.);
     r.press("cmd-z", false);
-    assert_eq!(r.ticks(VOLUME), [0, 4 * BEAT]);
+    assert_eq!(r.ticks(VOLUME), [0, 6 * BEAT]);
     // The second click does not take away what the first one has made.
     let before = r.history_len();
     r.double_click(middle);
-    assert_eq!(r.ticks(VOLUME), [0, 2 * BEAT, 4 * BEAT]);
+    assert_eq!(r.ticks(VOLUME), [0, 2 * BEAT, 6 * BEAT]);
     assert_eq!(r.history_len(), before + 1);
     let value = r.points(VOLUME)[1].value;
     let point = r.on_curve(lane, 2 * BEAT, value);
     r.double_click(point);
-    assert_eq!(r.ticks(VOLUME), [0, 4 * BEAT]);
+    assert_eq!(r.ticks(VOLUME), [0, 6 * BEAT]);
 }
 
 #[gpui::test]
@@ -1816,4 +1816,303 @@ fn dragging_a_selection_spanning_the_entire_song_stops_at_the_edges(cx: &mut Tes
     let to = r.on_curve(lane, BEAT, 0.);
     r.drag(first, to);
     assert_eq!(r.ticks(PAN), [0, moss_project_model::MAX_TIME]);
+}
+
+const BENDS: Modifiers = Modifiers {
+    control: true,
+    shift: true,
+    alt: false,
+    platform: false,
+    function: false,
+};
+
+impl Rig<'_> {
+    fn dots(&mut self, lane: Lane) -> Vec<Point<Pixels>> {
+        let shown = self.shown(lane);
+        self.cx
+            .read(|cx| self.timeline.read(cx).dots(&lane, &shown, cx))
+    }
+
+    fn shown(&mut self, lane: Lane) -> Vec<CurvePoint> {
+        self.timeline
+            .update(self.cx, |t, cx| t.shown_curve(&lane, cx).points)
+    }
+
+    fn bends(&mut self, of: Automated) -> Vec<f64> {
+        self.points(of).iter().map(|p| p.bend.get()).collect()
+    }
+
+    /// Where the curve of the project is at this time.
+    fn on_line(&mut self, lane: Lane, tick: Ticks) -> Point<Pixels> {
+        let value = self.project(|p| p.curve(lane.of).unwrap().at(tick as f64));
+        self.on_curve(lane, tick, value)
+    }
+
+    fn bend_course(&mut self, of: Automated, points: &[(Ticks, f64, f64)]) {
+        let points = points.iter();
+        let points = points.map(|&(tick, value, bend)| (tick, value, Bend::new(bend).unwrap()));
+        let points: Vec<_> = points.collect();
+        self.document.update(self.cx, |w, cx| {
+            w.edit(cx, |e| e.add_course(of, &points)).unwrap();
+        });
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_dot_bends_a_line_and_a_double_click_makes_it_straight(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(0, -1.), (8 * BEAT, 1.)]);
+    let before = r.points(PAN);
+    let steps = r.history_len();
+    let middle = r.on_curve(lane, 4 * BEAT, 0.);
+    let dots = r.dots(lane);
+    assert_eq!(dots.len(), 1);
+    assert!((dots[0] - middle).magnitude() < 0.5);
+    let up = middle - point(px(0.), px(8.));
+    r.drag_moves(middle, up, Modifiers::default());
+    // The line and its dot follow the hand, and the project waits for the release.
+    let label = r.timeline(|t| t.bend_label(&lane)).unwrap();
+    assert_eq!(label.0, up);
+    let percent: f64 = label.1["Bend  +".len()..label.1.len() - 2].parse().unwrap();
+    assert!((r.dots(lane)[0] - up).magnitude() < 0.5);
+    assert_eq!(r.points(PAN), before);
+    r.lift(up);
+    assert_eq!(r.bends(PAN), [percent / 100., 0.]);
+    assert!((r.on_line(lane, 4 * BEAT) - up).magnitude() < 0.5);
+    assert_eq!(r.ticks(PAN), [0, 8 * BEAT]);
+    assert_eq!(r.history_len(), steps + 1);
+
+    // Somebody else puts a point into the line, so there is no such line any more.
+    let held = r.bends(PAN);
+    let further = up - point(px(0.), px(5.));
+    r.drag_moves(up, further, Modifiers::default());
+    r.add_points(PAN, &[(BEAT, 0.)]);
+    assert!(r.timeline(|t| t.gesture.is_none()));
+    r.lift(further);
+    r.press("cmd-z", false);
+    assert_eq!(r.bends(PAN), held);
+
+    // As far as it goes, and back near the middle, where it is straight again.
+    let far = middle - point(px(0.), px(500.));
+    r.drag(up, far);
+    assert_eq!(r.bends(PAN), [1., 0.]);
+    let dot = r.dots(lane)[0];
+    r.drag(dot, middle + point(px(0.), px(1.)));
+    assert_eq!(r.points(PAN), before);
+
+    r.drag(middle, up);
+    let dot = r.dots(lane)[0];
+    r.double_click(dot);
+    assert_eq!(r.points(PAN), before);
+    r.press("cmd-z", false);
+    assert_eq!(r.bends(PAN), [percent / 100., 0.]);
+    // A click alone does nothing, and beside the dot it still makes a point.
+    let steps = r.history_len();
+    r.click(dot);
+    assert_eq!(r.history_len(), steps);
+    let beside = r.on_line(lane, 6 * BEAT);
+    r.click(beside);
+    assert_eq!(r.ticks(PAN), [0, 6 * BEAT, 8 * BEAT]);
+    r.press("cmd-z", false);
+
+    // A double-click on the line only makes a point, also if the dot of a part is there then.
+    r.timeline.update(r.cx, |t, _| t.grid.snap = Snap::Bar);
+    let at = r.on_line(lane, 41 * BEAT / 20);
+    r.double_click(at);
+    assert_eq!(r.ticks(PAN), [0, BAR, 2 * BAR]);
+    assert!((r.dots(lane)[0] - at).magnitude() < 6.);
+    assert!(r.bends(PAN)[0] > 0.);
+}
+
+#[gpui::test]
+fn control_and_shift_bend_a_line_anywhere_as_in_logic(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(0, 1.), (8 * BEAT, -1.)]);
+    let from = r.on_line(lane, 2 * BEAT);
+    let to = from + point(px(0.), px(6.));
+    // On the Mac GPUI makes the press and the release ones of the right button without ⌃.
+    for button in [MouseButton::Left, MouseButton::Right] {
+        let held = match button {
+            MouseButton::Left => BENDS,
+            _ => Modifiers::shift(),
+        };
+        r.cx.simulate_mouse_down(from, button, held);
+        r.cx.simulate_mouse_move(to, MouseButton::Left, BENDS);
+        r.cx.simulate_mouse_up(to, button, held);
+        r.frames();
+        assert_eq!(r.shell(|s| s.open_popup), None);
+        assert!(r.bends(PAN)[0] > 0.);
+        assert!((r.on_line(lane, 2 * BEAT) - to).magnitude() < 0.5);
+        assert_eq!(r.ticks(PAN), [0, 8 * BEAT]);
+        assert!(r.timeline(|t| t.gesture.is_none()));
+        r.press("cmd-z", false);
+        assert_eq!(r.bends(PAN), [0., 0.]);
+    }
+    // Without a drag the right button opens the menu as ever.
+    r.cx.simulate_mouse_down(from, MouseButton::Right, Modifiers::shift());
+    r.cx.simulate_mouse_up(from, MouseButton::Right, Modifiers::shift());
+    r.frames();
+    assert!(r.shell(|s| s.open_popup).is_some());
+    r.press("escape", false);
+    // Pressed later, the keys still mean the finest grid for a new point.
+    r.drag_moves(from, to, BENDS);
+    r.lift(to);
+    assert_eq!(r.ticks(PAN).len(), 3);
+    assert_eq!(r.bends(PAN), [0., 0., 0.]);
+}
+
+#[gpui::test]
+fn new_points_and_copies_keep_the_shape_of_bent_lines(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.bend_course(
+        PAN,
+        &[(0, -1., 0.5), (4 * BEAT, 1., -0.5), (8 * BEAT, -1., 0.)],
+    );
+    let old = r.points(PAN);
+    let at = r.on_line(lane, 3 * BEAT);
+    let course = |r: &mut Rig| [BEAT, 2 * BEAT, 7 * BEAT / 2].map(|tick| r.pan_at(tick));
+    let before = course(&mut r);
+    r.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    let shown = r.shown(lane);
+    r.lift(at);
+    assert_eq!(r.ticks(PAN), [0, 3 * BEAT, 4 * BEAT, 8 * BEAT]);
+    for (now, then) in course(&mut r).into_iter().zip(before) {
+        close(now, then);
+    }
+    // What the hand saw before the release is what it got.
+    for (seen, made) in shown.iter().zip(r.points(PAN)) {
+        assert_eq!((seen.tick, seen.value), (made.tick, made.value));
+        close(seen.bend.get(), made.bend.get());
+    }
+    r.press("cmd-z", false);
+    assert_eq!(r.points(PAN), old);
+
+    // The first two points go along with the line between them. The one to the third stays.
+    let first = r.on_curve(lane, 0, -1.);
+    let second = r.on_curve(lane, 4 * BEAT, 1.);
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::shift());
+    r.press("cmd-c", false);
+    let to = r.on_curve(lane, 10 * BEAT, -1.);
+    r.modified_drag(first, to, Modifiers::alt());
+    assert_eq!(r.ticks(PAN)[3..], [10 * BEAT, 14 * BEAT]);
+    assert_eq!(r.bends(PAN), [0.5, -0.5, 0., 0.5, 0.]);
+    r.press("cmd-z", false);
+    r.cx.simulate_keystrokes(". . . . cmd-v");
+    assert_eq!(r.bends(PAN), [0.5, -0.5, 0., 0.5, 0.]);
+
+    // Mute only switches, so the points come without the bend.
+    r.choose(
+        Popup::Parameters {
+            track: FIRST,
+            lane: 0,
+        },
+        "Mute",
+    );
+    let mute = Automated::Mute(FIRST);
+    r.press("cmd-v", false);
+    assert_eq!(r.points(mute).len(), 2);
+    assert!(r.dots(r.lanes(0)[0]).is_empty());
+}
+
+#[gpui::test]
+fn only_lines_with_room_that_go_up_or_down_have_a_dot(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(
+        PAN,
+        &[
+            (0, 0.),
+            (4 * BEAT, 0.),
+            (4 * BEAT + BEAT / 4, 1.),
+            (9 * BEAT, -1.),
+        ],
+    );
+    let dots = r.dots(lane);
+    assert_eq!(dots.len(), 1);
+    let last = r.on_curve(lane, (4 * BEAT + BEAT / 4 + 9 * BEAT) / 2, 0.);
+    assert!((dots[0] - last).magnitude() < 0.5);
+    // Short lines can be bent with the keys, and level ones not at all.
+    let short = r.on_line(lane, 4 * BEAT + BEAT / 8);
+    r.modified_drag(short, short - point(px(0.), px(9.)), BENDS);
+    assert_eq!(r.points(PAN).len(), 4);
+    assert!(r.bends(PAN)[1] > 0.);
+    let level = r.on_line(lane, 2 * BEAT);
+    r.modified_drag(level, level - point(px(0.), px(9.)), BENDS);
+    assert_eq!(r.points(PAN).len(), 5);
+}
+
+#[gpui::test]
+fn in_regions_a_dot_is_between_two_points_of_one_region(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut lane = r.pan_lane();
+    let (second, organ) = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let old: Vec<_> = e.project().clips_on(FIRST).map(|clip| clip.id).collect();
+            e.delete_clips(&old)?;
+            e.add_midi_clip(FIRST, 0, 2 * BAR, "First")?;
+            let second = e.add_midi_clip(FIRST, 2 * BAR, BAR, "Second")?;
+            let organ = moss_project_model::Device::Plugin(support::instrument());
+            Ok((second, e.add_slot(FIRST, organ, None, None)?))
+        })
+        .unwrap()
+    });
+    lane.of = Automated::Parameter(organ, 1);
+    let ends = [
+        (0, 0.),
+        (BAR, 1.),
+        (2 * BAR, 0.2),
+        (2 * BAR + 3 * BEAT, 0.9),
+    ];
+    r.add_points(lane.of, &ends);
+    let middles = [BAR / 2, 2 * BAR + 3 * BEAT / 2].map(|tick| r.at(tick, 0).x);
+    let dots = r.dots(lane);
+    assert_eq!(dots.len(), 2);
+    for (dot, x) in dots.iter().zip(middles) {
+        assert!((dot.x - x).abs() < px(0.5));
+    }
+    // Now the second one takes over between the points of the first.
+    r.document.update(r.cx, |w, cx| {
+        let target = ClipTarget {
+            clip: second,
+            track: FIRST,
+            start: 2 * BEAT,
+        };
+        w.edit(cx, |e| e.move_clips(&[target])).unwrap();
+    });
+    let start = r.at(2 * BEAT, 0).x;
+    assert!(r.dots(lane).iter().all(|dot| dot.x > start));
+}
+
+#[test]
+fn a_bent_line_is_drawn_round_and_a_straight_one_with_its_ends() {
+    let line = |bend| {
+        [(0, -60., bend), (1000, 0., 0.)].map(|(tick, value, bend)| CurvePoint {
+            id: moss_project_model::PointId::from_raw(1),
+            tick,
+            value,
+            bend: Bend::new(bend).unwrap(),
+        })
+    };
+    let straight = course(&line(0.), VOLUME, 0., 1000., 2.);
+    assert!(straight.len() <= 4);
+    for bend in [-1., 0.6, 1.] {
+        let points = line(bend);
+        let drawn = course(&points, VOLUME, 100.5, 900.5, 2.);
+        assert_eq!((drawn[0].0, drawn.last().unwrap().0), (100.5, 900.5));
+        assert!(
+            drawn
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0 && w[1].0 - w[0].0 <= 2.)
+        );
+        let (low, high) = (VOLUME.height(-60.), VOLUME.height(0.));
+        for (tick, height) in drawn {
+            let way = Bend::new(bend).unwrap().way(tick / 1000.);
+            close(height, low + (high - low) * way);
+        }
+    }
 }

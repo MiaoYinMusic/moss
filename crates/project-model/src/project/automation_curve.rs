@@ -48,6 +48,13 @@ impl Bend {
         time * (1.0 + bend) / (1.0 + bend * (2.0 * time - 1.0))
     }
 
+    /// The bend of a line that has made this share of its way after a share of its time,
+    /// between its ends. The sharpest one if none bends so far.
+    pub fn through(time: f64, way: f64) -> Self {
+        let bend = (way - time) / (way + time - 2.0 * way * time) / Self::SHARPEST;
+        Self(bend.clamp(-1.0, 1.0))
+    }
+
     /// The bend of a part of the line, between two shares of its time.
     fn part(self, from: f64, to: f64) -> Self {
         let bend = Self::SHARPEST * self.0;
@@ -375,6 +382,20 @@ mod tests {
         }
         for wrong in [f64::NAN, f64::INFINITY, 1.0 + f64::EPSILON, -1.1] {
             assert_eq!(Bend::new(wrong), None);
+        }
+    }
+
+    #[test]
+    fn a_line_can_be_bent_through_any_place_between_its_ends() {
+        for time in [0.01, 0.3, 0.5, 0.9] {
+            for bend in [-1.0, -0.4, 0.0, 0.7, 1.0] {
+                let found = Bend::through(time, Bend(bend).way(time));
+                assert!((found.0 - bend).abs() < 1e-9, "{bend} at {time}: {found:?}");
+            }
+            assert_eq!(
+                [0.0, 1.0].map(|way| Bend::through(time, way).0),
+                [-1.0, 1.0]
+            );
         }
     }
 
