@@ -193,7 +193,7 @@ pub(crate) enum Logged {
     Told(ChangeId, ChangeId),
     /// The project has left its server. The numbers so far mean nothing any more.
     Left,
-    /// This alternative was open from here on. Versions up to 0.2.10 skip this, too, and work
+    /// This alternative was open from here on. Versions up to 0.2.11 skip this, too, and work
     /// on in Main.
     Open(ChangeId),
 }
@@ -434,7 +434,7 @@ impl ProjectFolder {
         self.append_record(0, &change.to_bytes())
     }
 
-    /// Record 3 is about Main. Versions up to 0.2.10 believe it, so what was told elsewhere has
+    /// Record 3 is about Main. Versions up to 0.2.11 believe it, so what was told elsewhere has
     /// a record of its own.
     pub(crate) fn told(&mut self, alternative: ChangeId, through: ChangeId) -> io::Result<()> {
         let through = through.to_bytes();
@@ -459,7 +459,7 @@ impl ProjectFolder {
         let mut bytes = vec![0; self.log_length as usize];
         self.log.read_exact_at(&mut bytes, 0)?;
         match read_log(&bytes) {
-            Ok((log, length)) if length == bytes.len() => Ok(log),
+            Ok((log, length)) if length == bytes.len() && bytes.starts_with(LOG_HEADER) => Ok(log),
             _ => Err(io::Error::other(
                 "the project has been damaged since it was opened",
             )),
