@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bpm, Choice, ClipId, ClipTarget, Field, FileHash, Loop, NewMidiTake, NewNote,
-    NewTake, NewTakes, Stroke, TICKS_PER_QUARTER as Q, TakeId, Ticks, TrackId, TrackKind,
-    UndoScope,
+    Automated, Bpm, Choice, ClipId, ClipTarget, Field, FileHash, FlexMode, FlexPoint, Loop,
+    NewMidiTake, NewNote, NewTake, NewTakes, PitchNote, Stroke, TICKS_PER_QUARTER as Q, TakeId,
+    Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     Audition, AutomationMode, BounceRange, FileState, Format, LiveEvent, ParameterEdit,
@@ -25,22 +25,31 @@ fn take(rig: &Rig, clip: ClipId, index: usize) -> TakeId {
 }
 
 fn recording(rig: &Rig, name: &str, pair: [f32; 2]) -> FileHash {
+    store(rig, name, &pair.repeat(96_000))
+}
+
+fn store(rig: &Rig, name: &str, samples: &[f32]) -> FileHash {
     let path = rig.folder().join(name);
-    write_wav(&path, &pair.repeat(96_000), SAMPLE_RATE, 2, Format::Float32).unwrap();
+    write_wav(&path, samples, SAMPLE_RATE, 2, Format::Float32).unwrap();
     let store = Store::open(rig.song().join("files")).unwrap();
     FileHash(store.put_file(path).unwrap().0)
 }
 
 fn put(rig: &mut Rig, track: TrackId, file: FileHash, start: Ticks, end: Ticks) -> ClipId {
+    let pass = NewTake {
+        start,
+        end,
+        frame: 0.,
+    };
+    put_pass(rig, track, file, 96_000, pass)
+}
+
+fn put_pass(rig: &mut Rig, track: TrackId, file: FileHash, frames: u64, pass: NewTake) -> ClipId {
     let recording = NewTakes {
         file,
-        frames: 96_000,
+        frames,
         bpm: rig.project().bpm(),
-        takes: vec![NewTake {
-            start,
-            end,
-            frame: 0.,
-        }],
+        takes: vec![pass],
     };
     rig.edit(|e| e.record_takes(track, &recording, "")).unwrap()[0]
 }
@@ -67,6 +76,42 @@ fn audio() -> (Rig, ClipId, TakeId) {
     });
     let id = take(&rig, clip, 0);
     (rig, clip, id)
+}
+
+fn changing_takes() -> (Rig, ClipId) {
+    let mut rig = Rig::new("Local");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let tone = |name, hz: f64| {
+        let samples: Vec<_> = (0..24_000)
+            .flat_map(|i| {
+                let t = i as f64 / SAMPLE_RATE;
+                let phase = std::f64::consts::TAU * hz * t;
+                [(0.5 * (0.25 + t) * phase.sin()) as f32; 2]
+            })
+            .collect();
+        store(&rig, name, &samples)
+    };
+    let first = tone("first.wav", 440.);
+    let second = tone("second.wav", 313.);
+    let whole = NewTake {
+        start: 0,
+        end: Q,
+        frame: 0.,
+    };
+    let punch = NewTake {
+        start: Q / 4,
+        end: 3 * Q / 4,
+        frame: 3_000.,
+    };
+    let clip = put_pass(&mut rig, track, first, 24_000, whole);
+    put_pass(&mut rig, track, second, 24_000, whole);
+    put_pass(&mut rig, track, first, 24_000, punch);
+    rig.until("both files", |s| {
+        s.file_state(first) == FileState::Ready && s.file_state(second) == FileState::Ready
+    });
+    (rig, clip)
 }
 
 fn comp(rig: &mut Rig, clip: ClipId, id: TakeId) {
@@ -190,6 +235,194 @@ fn bounce(rig: &mut Rig, name: &str) -> Vec<f32> {
         .unwrap()
         .samples
         .to_vec()
+}
+
+#[test]
+fn auditioning_a_take_plays_every_sample_as_choosing_it_would() {
+    #[derive(Clone, Copy, Debug)]
+    enum Setting {
+        Gain,
+        Fades,
+        Trim,
+        Punch,
+        Repeat,
+        Transpose,
+        FollowTempo,
+        Flex,
+        Pitch,
+    }
+    use Setting::*;
+
+    fn prepare(rig: &mut Rig, region: ClipId, setting: Setting, range: (Ticks, Ticks)) -> TakeId {
+        let index = if matches!(setting, Punch) { 2 } else { 0 };
+        let track = rig.project().clip(region).unwrap().track;
+        let tried = take(rig, region, index);
+        let other = take(rig, region, 1);
+        rig.edit(|e| {
+            e.group("Set Up Region", |e| {
+                // Only the take we will try gets markers or a pitch edit.
+                e.choose_take(region, Choice::Take(tried))?;
+                match setting {
+                    Gain => e.set_clip_gain(&[region], -7.)?,
+                    Fades => e.set_clip_fades(&[region], 90., 145.)?,
+                    Trim => {
+                        e.trim_left(&[(region, range.0)])?;
+                        e.trim_right(&[(region, range.1)])?;
+                    }
+                    Punch => {}
+                    Repeat => e.loop_clips(&[region], Loop::Until(range.1))?,
+                    Transpose => e.set_region_transpose(&[region], 3)?,
+                    FollowTempo => {
+                        e.set_follow_tempo(&[region], true)?;
+                        e.set_tempo_at(0, Bpm::new(150.).unwrap())?;
+                    }
+                    Flex => {
+                        e.set_track_flex(track, Some(FlexMode::Polyphonic))?;
+                        let a = FlexPoint::new(6_000, 8_000);
+                        let b = FlexPoint::new(18_000, 16_000);
+                        e.flex(region, &[a, b], "Move Hits")?;
+                    }
+                    Pitch => {
+                        e.set_track_flex(track, Some(FlexMode::Pitch))?;
+                        let note = PitchNote::new(3_000, 21_000, 6900);
+                        e.shift_pitch(region, &[note], 200)?;
+                    }
+                }
+                e.choose_take(region, Choice::Take(other))
+            })
+        })
+        .unwrap();
+        tried
+    }
+
+    let (mut listen, clip) = changing_takes();
+    let (mut play, copy) = changing_takes();
+    for setting in [
+        Gain,
+        Fades,
+        Trim,
+        Punch,
+        Repeat,
+        Transpose,
+        FollowTempo,
+        Flex,
+        Pitch,
+    ] {
+        let range = match setting {
+            Trim => (Q / 8, 3 * Q / 4),
+            Punch => (Q / 4, 3 * Q / 4),
+            Repeat => (0, 5 * Q / 2),
+            _ => (0, Q),
+        };
+        let tried = prepare(&mut listen, clip, setting, range);
+        let chosen = prepare(&mut play, copy, setting, range);
+        play.edit(|e| e.choose_take(copy, Choice::Take(chosen)))
+            .unwrap();
+        let track = play.project().clip(copy).unwrap().track;
+        let spans = play.project().audio_spans(track);
+        let span = &spans[0];
+        assert_eq!(span.take, Some(chosen));
+        match setting {
+            FollowTempo => assert_eq!(span.speed, 1.25),
+            Flex => assert!(span.flex.is_some()),
+            Pitch => assert_eq!(span.pitch.notes[0].shift, 200),
+            _ => {}
+        }
+        play.tick();
+        listen.tick();
+        listen.audition_take(clip, tried, None, true).unwrap();
+        // Prepare both files together without advancing either sound card.
+        support::wait_for_message([&mut listen, &mut play], "both takes", |[a, b]| {
+            a.auditioned_take().unwrap().is_playing && b.jobs().is_empty()
+        });
+        assert_eq!(
+            listen.auditioned_take().unwrap().range,
+            range,
+            "{setting:?}"
+        );
+        assert_eq!(listen.playhead(), range.0 as f64);
+        play.play_from(range.0);
+        // advance rounds up to a block. Compare only the range before the next tick ends it.
+        let frames = play.project().tempo().frames_between(range.0, range.1);
+        let time = Duration::from_secs_f64(frames / SAMPLE_RATE);
+        let count = 2 * frames.round() as usize;
+        let expected = play.advance(time);
+        let heard = listen.advance(time);
+        assert!(peak(&expected[..count]) > 0.01, "{setting:?}");
+        for (i, (a, b)) in heard[..count].iter().zip(&expected[..count]).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "{setting:?}, sample {i}");
+        }
+        listen.end_audition();
+        play.stop();
+        play.undo(UndoScope::Edits).unwrap();
+        for rig in [&mut listen, &mut play] {
+            rig.undo(UndoScope::Edits).unwrap();
+            rig.play_for(TICK);
+        }
+    }
+}
+
+#[test]
+fn auditioning_a_take_makes_no_larger_steps_than_play_stop_and_choosing() {
+    fn step(rig: &mut Rig, from: f32, to: f32, change: impl FnOnce(&mut Rig)) -> f32 {
+        let before = rig.advance(TICK);
+        let mut last = before[before.len() - 2];
+        assert_eq!(last, from);
+        change(rig);
+        rig.tick();
+        let mut largest = 0.0_f32;
+        // Include the step across the callback boundary.
+        for &left in rig.advance(MOMENT).iter().step_by(2) {
+            largest = largest.max((left - last).abs());
+            last = left;
+        }
+        assert_eq!(last, to);
+        largest
+    }
+
+    let (mut rig, clip, first) = audio();
+    let second = take(&rig, clip, 1);
+    let choose = |rig: &mut Rig, id| {
+        rig.edit(|e| e.choose_take(clip, Choice::Take(id))).unwrap();
+    };
+    // At 48 kHz the 5 ms ramps give about 0.125 / 241 for Play and Stop,
+    // and 0.25 / 241 for each switch. Measure all four including rounding.
+    choose(&mut rig, first);
+    rig.tick();
+    let play = step(&mut rig, 0., 0.125, |r| r.play_from(2 * Q));
+    let stop = step(&mut rig, 0.125, 0., |r| r.stop());
+    // At the file's first frame ordinary Play keeps the full attack (0.125).
+    let attack = step(&mut rig, 0., 0.125, |r| r.play_from(Q));
+    rig.stop();
+    choose(&mut rig, second);
+    rig.tick();
+    rig.play_from(2 * Q);
+    let into = step(&mut rig, 0.375, 0.125, |r| choose(r, first));
+    let back = step(&mut rig, 0.125, 0.375, |r| choose(r, second));
+    rig.stop();
+
+    let whole = step(&mut rig, 0., 0.125, |r| {
+        r.audition_take(clip, first, None, true).unwrap();
+    });
+    rig.end_audition();
+    let start = step(&mut rig, 0., 0.125, |r| {
+        r.audition_take(clip, first, Some((2 * Q, 4 * Q)), true)
+            .unwrap();
+    });
+    let release = step(&mut rig, 0.125, 0., |r| r.end_audition());
+    rig.play_from(2 * Q);
+    let switch = step(&mut rig, 0.375, 0.125, |r| {
+        r.audition_take(clip, first, None, true).unwrap();
+    });
+    let restore = step(&mut rig, 0.125, 0.375, |r| r.end_audition());
+    assert!(
+        whole <= attack,
+        "whole take {whole}, Play at start {attack}"
+    );
+    assert!(start <= play, "start {start}, Play {play}");
+    assert!(release <= stop, "release {release}, Stop {stop}");
+    assert!(switch <= into, "switch {switch}, choose first {into}");
+    assert!(restore <= back, "restore {restore}, choose second {back}");
 }
 
 #[test]
@@ -646,6 +879,41 @@ fn edits_keep_the_audition_only_while_the_take_is_in_the_same_place() {
 }
 
 #[test]
+fn a_silenced_agent_audition_runs_to_the_end_of_its_range_and_returns() {
+    let (mut rig, clip, id) = notes();
+    let track = rig.project().clip(clip).unwrap().track;
+    let other = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Other", None))
+        .unwrap();
+    rig.tick();
+    let rest = 2 * BAR;
+    rig.seek(rest);
+    for silence in ["region", "track", "solo elsewhere"] {
+        rig.audition_take(clip, id, Some((0, Q)), false).unwrap();
+        assert!(peak(&rig.play_for(MOMENT)) > 0.01);
+        match silence {
+            "region" => rig.edit(|e| e.mute_clips(&[clip], true)).unwrap(),
+            "track" => rig.edit(|e| e.mute_tracks(&[track], true)).unwrap(),
+            _ => rig.solo_tracks(&[other], true),
+        }
+        rig.play_for(MOMENT);
+        assert_eq!(peak(&rig.play_for(28 * TICK)), 0., "{silence}");
+        let run = rig.auditioned_take().unwrap();
+        assert!(run.is_playing && !run.is_held);
+        assert_eq!(run.range, (0, Q));
+        assert!((0.9 * Q as f64..Q as f64).contains(&rig.playhead()));
+        rig.play_for(4 * TICK);
+        assert!(rig.auditioned_take().is_none(), "{silence}");
+        assert_eq!(rig.playhead(), rest as f64);
+        assert!(!rig.transport().playing);
+        rig.edit(|e| e.mute_clips(&[clip], false)).unwrap();
+        rig.edit(|e| e.mute_tracks(&[track], false)).unwrap();
+        rig.solo_nothing();
+        rig.tick();
+    }
+}
+
+#[test]
 fn the_reason_for_silence_is_given_and_a_refused_take_ends_the_previous_one() {
     let (mut rig, clip, id) = notes();
     let track = rig.project().clip(clip).unwrap().track;
@@ -896,19 +1164,172 @@ fn a_take_that_cannot_be_stretched_is_refused_with_the_reason() {
     }
 }
 
-#[test]
-fn a_private_run_keeps_the_old_position_in_the_room_and_yields_to_play() {
-    let (mut local, clip, id) = notes();
+fn share(local: &mut Rig) -> Rig {
     let mut remote = Rig::without_project("Remote");
     local.share().unwrap();
     local.until("the invitation", |s| {
         s.sharing().status == SharingStatus::Connected && s.sharing().unsent == 0
     });
     remote.join(local.sharing().invite.as_deref().unwrap());
-    until([&mut local, &mut remote], "both connected", |[a, b]| {
+    until([local, &mut remote], "both connected", |[a, b]| {
         a.people().iter().any(|p| !p.is_me && p.is_online)
             && b.editor().document() == a.editor().document()
     });
+    remote
+}
+
+#[test]
+fn a_remote_flatten_or_deletion_ends_only_the_audition_and_a_new_choice_waits_for_release() {
+    #[derive(Clone, Copy, Debug)]
+    enum Edit {
+        Flatten,
+        Delete,
+        Choose,
+    }
+    let (mut local, clip, first) = audio();
+    let track = local.project().clip(clip).unwrap().track;
+    let second = take(&local, clip, 1);
+    let third = recording(&local, "third.wav", [0.5, 0.]);
+    put(&mut local, track, third, Q, Q + BAR);
+    local.until("the third take", |s| {
+        s.file_state(third) == FileState::Ready
+    });
+    local.select_track(None);
+    let mut remote = share(&mut local);
+    local.follow(false);
+    let rest = 2 * BAR;
+    for playing in [false, true] {
+        // A changed selection tells us Remote has fresh news of Local's transport.
+        let presence = |local: &mut Rig, remote: &mut Rig, selected| {
+            local.select_track(selected);
+            support::wait_for_message([local, remote], "the selection", |[_, b]| {
+                let Some(me) = b.people().into_iter().find(|p| !p.is_me && p.is_online) else {
+                    return false;
+                };
+                if me.selected_track != selected {
+                    return false;
+                }
+                assert!(!me.is_following);
+                assert_eq!(me.is_playing, playing);
+                if !playing {
+                    assert_eq!(me.playhead, Some(rest as f64));
+                }
+                true
+            });
+        };
+        for edit in [Edit::Flatten, Edit::Delete, Edit::Choose] {
+            let history = local.editor().history_len();
+            if playing {
+                local.play_from(2 * Q);
+                levels(&local.play_for(MOMENT), 0.5);
+            } else {
+                local.seek(rest);
+            }
+            local.audition_take(clip, first, None, true).unwrap();
+            levels(&local.play_for(MOMENT), 0.125);
+            presence(&mut local, &mut remote, Some(track));
+            let listening = local.auditioned_take().unwrap();
+            let here = local.playhead();
+            remote
+                .edit(|e| match edit {
+                    Edit::Flatten => e.flatten_takes(&[clip]).map(drop),
+                    Edit::Delete => e.delete_clips(&[clip]),
+                    Edit::Choose => e.choose_take(clip, Choice::Take(second)),
+                })
+                .unwrap();
+            // Hold the offline clocks still while the edit travels.
+            let expected = remote.editor().document().clone();
+            support::wait_for_message([&mut local, &mut remote], "the edit", |[a, _]| {
+                a.editor().document() == &expected
+            });
+            if playing || matches!(edit, Edit::Choose) {
+                assert_eq!(local.playhead(), here);
+            }
+            if matches!(edit, Edit::Choose) {
+                assert_eq!(local.auditioned_take(), Some(listening));
+                assert_eq!(local.transport().playing, playing);
+                levels(&local.play_for(MOMENT), 0.125);
+                let at = local.playhead();
+                local.end_audition();
+                if playing {
+                    assert_eq!(local.playhead(), at);
+                }
+            }
+            assert!(local.auditioned_take().is_none(), "{edit:?}");
+            assert_eq!(local.transport().playing, playing);
+            presence(&mut local, &mut remote, None);
+            if !playing {
+                assert_eq!(local.playhead(), rest as f64);
+                local.advance(TICK);
+                assert_eq!(peak(&local.advance(TICK)), 0.);
+                assert_eq!(local.playhead(), rest as f64);
+                local.play_from(2 * Q);
+            }
+            let at = local.playhead();
+            let left = match edit {
+                Edit::Flatten => 0.5,
+                Edit::Delete => 0.,
+                Edit::Choose => 0.375,
+            };
+            levels(&local.play_for(MOMENT), left);
+            assert!(local.playhead() > at);
+            assert!(!local.follow_state().is_following);
+            assert!(!remote.transport().playing);
+            assert!(remote.auditioned_take().is_none());
+            assert!(remote.follow_state().leader.is_none());
+            // Catch even an audition sent and undone before we looked.
+            let editor = local.editor();
+            assert!(
+                !editor
+                    .changes_since(history)
+                    .any(|c| editor.is_from_here(c))
+            );
+            assert!(editor.unsent().next().is_none());
+            assert_eq!(remote.editor().document(), &expected);
+            local.stop();
+            remote.undo(UndoScope::Edits).unwrap();
+            until([&mut local, &mut remote], "the folder is back", |[a, b]| {
+                a.editor().document() == b.editor().document()
+            });
+        }
+    }
+}
+
+#[test]
+fn a_new_cycle_of_the_room_ends_the_private_run_and_holds_for_the_next_play() {
+    let (mut local, clip, id) = notes();
+    let mut remote = share(&mut local);
+    local.follow(true);
+    remote.follow(true);
+    // A stopped room shares cycle changes once both have followed a command.
+    let rest = 2 * BAR;
+    remote.seek(rest);
+    until([&mut local, &mut remote], "both at rest", |[a, b]| {
+        a.playhead() == rest as f64 && b.follow_state().leader == Some(b.editor().me())
+    });
+    local.audition_take(clip, id, None, true).unwrap();
+    local.play_for(MOMENT);
+    let cycle = Some((0, Q));
+    remote.set_cycle(cycle, true);
+    support::wait_for_message([&mut local, &mut remote], "the room cycle", |[a, _]| {
+        a.transport().active_cycle() == cycle
+    });
+    assert!(local.auditioned_take().is_none());
+    assert_eq!(local.playhead(), rest as f64);
+    local.play_for(MOMENT);
+    assert_eq!(local.playhead(), rest as f64);
+    local.play();
+    until([&mut local, &mut remote], "playing together", |[a, b]| {
+        a.transport().playing && b.transport().playing && a.playhead() < Q as f64
+    });
+    local.advance(6 * MOMENT);
+    assert!((0.0..Q as f64).contains(&local.playhead()));
+}
+
+#[test]
+fn a_private_run_keeps_the_old_position_in_the_room_and_yields_to_play() {
+    let (mut local, clip, id) = notes();
+    let mut remote = share(&mut local);
     local.select_track(None);
     local.seek(2 * BAR);
     local.audition_take(clip, id, None, true).unwrap();

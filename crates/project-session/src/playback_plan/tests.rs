@@ -345,6 +345,58 @@ fn listening_to_a_take_downloads_nothing() {
     assert_eq!(planner.needs(0).len(), 1);
 }
 
+#[test]
+fn trying_a_take_reuses_the_other_track_and_brings_back_the_original_plan() {
+    // Give each track both live notes and a pinned file, so neither Arc is empty.
+    let mut e = editor();
+    let mut material = Fake::default();
+    let mut track = |number| {
+        let (track, clip) = notes(&mut e);
+        let sound = publish_as(&mut e, track, &clip, file(number));
+        let version = e.project().versions_of(clip.source).next().unwrap().id;
+        e.pin_version(clip.id, Some(version)).unwrap();
+        material.add(sound, 100 + 3 * FRAMES_PER_BAR);
+        material.live.insert(track);
+        let pass = |key| NewMidiTake {
+            start: 0,
+            end: BAR,
+            notes: vec![NewNote {
+                start: 0,
+                length: BAR / 2,
+                key,
+                velocity: 100,
+                hold: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let id = e
+            .record_midi_takes(track, None, &[pass(60), pass(62)], Some(1))
+            .unwrap();
+        (track, id)
+    };
+    let (voice, id) = track(1);
+    let (other, _) = track(2);
+    let mut planner = Planner::default();
+    let before = plan(&mut planner, &e, &material);
+    let folder = e.project().takes_of(e.project().clip(id).unwrap()).unwrap();
+    let first = moss_project_model::Choice::Take(folder.takes[0].id);
+    let (project, dirty) = e.preview(|e| e.choose_take(id, first)).unwrap();
+    planner.try_take(&project, &dirty, &material);
+    planner.hearing_take = true;
+    let during = plan(&mut planner, &e, &material);
+    assert_eq!(strip(&before, voice).notes[0].key, 62);
+    assert_eq!(strip(&during, voice).notes[0].key, 60);
+    planner.end_audition();
+    let after = plan(&mut planner, &e, &material);
+    for (id, plan) in [(other, &during), (other, &after), (voice, &after)] {
+        let old = strip(&before, id);
+        let new = strip(plan, id);
+        assert!(!old.clips.is_empty() && !old.notes.is_empty());
+        assert!(Arc::ptr_eq(&old.clips, &new.clips));
+        assert!(Arc::ptr_eq(&old.notes, &new.notes));
+    }
+}
+
 /// The last pass of a loop stops in the middle of a note, and has its own file.
 #[test]
 fn only_the_files_of_the_passes_in_a_range_are_awaited() {
