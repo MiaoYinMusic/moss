@@ -821,9 +821,9 @@ mod tests {
         }
     }
 
-    /// Versions up to 0.2.10 would do in Main what these say outside.
+    /// Versions up to 0.2.11 would do in Main what these say outside.
     #[test]
-    fn only_a_harmless_change_can_have_a_packed_one() {
+    fn only_a_harmless_change_can_be_about_alternatives() {
         let packed = change(id(3, 9)).pack(id(2, 9));
         assert!(packed.packed().is_some());
         let writes = |change: &mut Change| {
@@ -842,6 +842,12 @@ mod tests {
             let read = Change::from_bytes(&change.to_bytes()).unwrap();
             assert_eq!(read.packed(), None);
             assert_eq!(read.made_in(), ChangeId::MAIN);
+
+            let mut change = list(id(4, 9), ListEdit::Gone(id(3, 9), true));
+            assert!(change.is_of_list());
+            spoil(&mut change);
+            let read = Change::from_bytes(&change.to_bytes()).unwrap();
+            assert!(read.is_plain() && read.with_author().is_none());
         }
     }
 
@@ -1036,7 +1042,7 @@ mod tests {
         let begin = ListEdit::Begin("Slow".into(), ChangeId::MAIN, Known::default());
         let mut begin = list(slow, begin);
         begin.rest.extend([7, 7]);
-        let mut unknown = change(id(11, 1));
+        let mut unknown = list(id(11, 1), ListEdit::Gone(slow, true));
         unknown.rest = vec![0, 6, 0, 4, 3, 10, 1, 1];
         let all = Alternatives::new(slow, [&begin, &unknown].into_iter()).unwrap();
         assert!(all.ids().eq([ChangeId::MAIN, slow]));

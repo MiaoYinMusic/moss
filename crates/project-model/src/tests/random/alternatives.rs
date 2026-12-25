@@ -272,7 +272,9 @@ impl Versions {
         let (mut folder, _) = ProjectFolder::open(&copy, person(who).id).unwrap();
         folder.append_open(id).unwrap();
         drop(folder);
-        let (session, clock) = ((9_000 + self.restarts) << 40, Clock::fixed(1_000_000));
+        // Only the session that has undone a deletion brings back what two have deleted, and a
+        // switch goes on in it.
+        let (session, clock) = (self.s.editors[who].session(), Clock::fixed(1_000_000));
         let (mut again, _) = Editor::open_with(&copy, person(who), session, clock).unwrap();
 
         let e = &mut self.s.editors[who];

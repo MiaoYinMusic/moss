@@ -9,7 +9,10 @@ use super::*;
 use crate::alternatives::with_largest;
 use crate::change::MixEdit;
 use crate::project_folder::read_log;
-use crate::{Agent, ChangeId, ChangeKind, Document, EditError, NEWEST_FORMAT, Outcome, UndoScope};
+use crate::{
+    Agent, Alternative, ChangeId, ChangeKind, ControlKind, Document, EditError, NEWEST_FORMAT,
+    NewControl, Outcome, UndoScope,
+};
 
 fn session(index: usize) -> u64 {
     (100 + index as u64) << 40
@@ -19,7 +22,7 @@ fn create(path: &Path, index: usize) -> Editor {
     Editor::create_with(path, person(index), session(index), Clock::fixed(1_000_000)).unwrap()
 }
 
-/// Closes the project and opens it again, as `Editor::open` does with another session.
+/// Closes the project and opens it again, as `Editor::open_as_left` does with another session.
 fn reopen(e: Editor, times: u64) -> (Editor, Option<String>) {
     let path = e.folder().unwrap().path().to_owned();
     let (me, session) = (e.project().person(e.me()).unwrap().clone(), e.session());
@@ -594,6 +597,44 @@ fn a_take_back_is_newer_than_all_that_are_there() {
     assert_eq!(taken_back_by(ben, loser.id, slow), fourth);
 }
 
+/// Ben has gone back to a backup, so his edit is taken back twice, both times for the first time.
+/// Moss 0.2.11 counts them, and a song without alternatives has to get the same ids as there.
+#[test]
+fn the_third_take_back_has_the_same_id_as_in_an_older_moss() {
+    let scratch = Scratch::new("alternative-none-backup");
+    let mut band = band(&scratch, 3);
+    let track = plain_track(&mut band.editors[0]);
+    let clips = [0, 1, 2].map(|bar| band.editors[0].chords(track, bar * BAR, BAR));
+    band.sync_all();
+    settle(&mut band);
+    // It comes last, but is the oldest.
+    band.editors[2].delete_clips(&clips[2..]).unwrap();
+    band.editors[1].add_marker(0, "Here").unwrap();
+    band.editors[0].join_clips(&clips[..2]).unwrap();
+    band.editors[1].join_clips(&clips[1..]).unwrap();
+    let loser = band.editors[1].history.steps.last().unwrap().change.id;
+    band.sync(0);
+    band.sync(1);
+    let [path, backup] = ["1.moss", "Backup.moss"].map(|name| scratch.0.join(name));
+    fs::create_dir(&backup).unwrap();
+    for file in ["changes.log", "local"] {
+        fs::copy(path.join(file), backup.join(file)).unwrap();
+    }
+    let clock = Clock::fixed(1_000_000);
+    let (again, _) = Editor::open_with(&backup, person(1), session(9) + 9, clock).unwrap();
+    band.editors.push(again);
+    for ben in [1, 3] {
+        assert_eq!(band.editors[ben].settle_crossings().unwrap().len(), 1);
+    }
+    [1, 3, 2, 1].into_iter().for_each(|who| band.sync(who));
+    let ben = &mut band.editors[1];
+    ben.settle_crossings().unwrap();
+    let nth = |step: &crate::history::Step| step.change.id.nth_behind(loser);
+    let there: Vec<_> = ben.history.steps.iter().filter_map(nth).collect();
+    assert_eq!(there, [0, 0, 2]);
+    assert!(ben.is_deleted(clips[2].into()));
+}
+
 #[test]
 fn a_take_back_belongs_only_to_the_alternatives_that_knew_it() {
     let scratch = Scratch::new("alternative-take-back");
@@ -701,20 +742,37 @@ fn cut_off(scratch: &Scratch) -> (Band, TrackId, ClipId) {
     (band, track, region)
 }
 
+/// Does something that nobody else gets, because it is too large.
+fn alone(e: &mut Editor, track: TrackId) {
+    let name = "x".repeat(4 * 1024 * 1024);
+    e.rename_track(track, &name).unwrap();
+    assert_eq!(e.take_outgoing().len(), 1);
+}
+
 fn outcomes(e: &mut Editor) -> Vec<Outcome> {
     let met = e.settle_crossings().unwrap().into_iter();
     met.map(|met| met.outcome).collect()
 }
 
 /// Anna records something else when Ben's edit comes, so her Moss waits with it, and the log says
-/// so. A marker that she sets meanwhile is no sign that she knows it, wherever she goes.
+/// so. A marker that she sets meanwhile is no sign that she knows it, wherever she goes. Also if
+/// Main is another song for her, because nobody else gets one of her steps.
 #[test]
 fn a_recording_is_heard_in_an_alternative_that_i_open_for_the_first_time() {
-    for (has_edited, is_new_start) in [(false, false), (true, false), (true, true)] {
+    for (has_edited, is_alone, is_new_start) in [
+        (false, false, false),
+        (true, false, false),
+        (true, false, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
         let scratch = Scratch::new("alternative-first-visit");
         let (mut band, track, _) = cut_off(&scratch);
         band.sync(1);
         band.sync(0);
+        if is_alone {
+            alone(&mut band.editors[0], track);
+        }
         if has_edited {
             band.editors[0].add_marker(0, "Here").unwrap();
         }
@@ -740,6 +798,55 @@ fn a_recording_is_heard_in_an_alternative_that_i_open_for_the_first_time() {
             anna.open_alternative(ChangeId::MAIN).unwrap();
             assert_eq!(outcomes(anna), []);
         }
+    }
+}
+
+/// Ben has joined two regions while Anna has bent the pitch in one of them, and her Moss has put
+/// that into the new one. The same if Main is another song for her, before that or since then.
+#[test]
+fn what_was_done_again_before_they_went_apart_is_not_done_twice() {
+    for (is_alone_before, is_alone_since) in [(false, false), (true, false), (false, true)] {
+        let scratch = Scratch::new("alternative-done-again");
+        let mut band = band(&scratch, 2);
+        let track = plain_track(&mut band.editors[0]);
+        let clips = [0, BAR].map(|start| band.editors[0].chords(track, start, BAR));
+        band.sync_all();
+        settle(&mut band);
+        if is_alone_before {
+            alone(&mut band.editors[0], track);
+        }
+        let [anna, ben] = band.editors.as_mut_slice() else {
+            unreachable!()
+        };
+        let source = anna.project().clip(clips[1]).unwrap().source;
+        let bend = NewControl::new(BEAT, ControlKind::PitchBend, 0.5);
+        anna.add_controls(source, &[bend]).unwrap();
+        let joined = ben.join_clips(&clips).unwrap();
+        band.sync(1);
+        band.sync(0);
+        assert_eq!(outcomes(&mut band.editors[0]), []);
+        let bends = |e: &Editor| {
+            let source = e.project().clip(joined).unwrap().source;
+            let controls = e.project().controls(source);
+            let controls = controls.iter().map(|c| (c.tick, c.amount));
+            controls.collect::<Vec<_>>()
+        };
+        let once = bends(&band.editors[0]);
+        assert!(once.contains(&(BAR + BEAT, 0.5)), "{once:?}");
+        band.sync(0);
+        if is_alone_since {
+            alone(&mut band.editors[0], track);
+        }
+        band.editors[0].add_marker(0, "Here").unwrap();
+        band.sync(0);
+        band.sync(1);
+        let slow = band.editors[1].new_alternative("Slow").unwrap();
+        band.sync(1);
+        band.sync(0);
+        let anna = &mut band.editors[0];
+        anna.open_alternative(slow).unwrap();
+        assert_eq!(outcomes(anna), []);
+        assert_eq!(bends(anna), once);
     }
 }
 
@@ -1034,38 +1141,41 @@ fn what_has_come_where_i_am_not_is_told_once() {
     assert_eq!([slow, main, slow, main].map(&mut told), [0, 1, 0, 0]);
 }
 
-/// Changes a byte in the project on the disk.
-fn damage(e: &Editor) {
+/// Changes this byte in the project on the disk.
+fn damage(e: &Editor, at: usize) {
     let log = e.folder().unwrap().path().join("changes.log");
     let mut bytes = fs::read(&log).unwrap();
-    bytes[40] ^= 1;
+    bytes[at] ^= 1;
     fs::write(&log, bytes).unwrap();
 }
 
 #[test]
 fn a_switch_that_cannot_read_the_project_changes_nothing() {
-    let scratch = Scratch::new("alternative-unreadable");
-    let (mut band, slow) = joined(&scratch);
-    band.sync(1);
-    let ben = &mut band.editors[1];
-    ben.add_marker(0, "Here").unwrap();
-    damage(ben);
-    let (document, history) = (ben.document().clone(), ben.history());
-    let log = fs::read(scratch.0.join("1.moss/changes.log")).unwrap();
-    let error = ben.open_alternative(slow).unwrap_err().to_string();
-    assert!(
-        error.starts_with("the project on the disk is damaged"),
-        "{error}"
-    );
-    assert!(error.ends_with("Use Save As to keep it, before you close the project"));
-    assert_eq!(ben.alternative(), ChangeId::MAIN);
-    assert_eq!((ben.document(), ben.history()), (&document, history));
-    assert_eq!(fs::read(scratch.0.join("1.moss/changes.log")).unwrap(), log);
-    // It has not forgotten what it still has to do and to send.
-    assert_eq!(ben.settle_crossings().unwrap().len(), 1);
-    assert_eq!(ben.take_outgoing().len(), 2);
-    damage(ben);
-    ben.open_alternative(slow).unwrap();
+    // Without its first bytes, it is no project for the next start.
+    for at in [0, 40] {
+        let scratch = Scratch::new("alternative-unreadable");
+        let (mut band, slow) = joined(&scratch);
+        band.sync(1);
+        let ben = &mut band.editors[1];
+        ben.add_marker(0, "Here").unwrap();
+        damage(ben, at);
+        let (document, history) = (ben.document().clone(), ben.history());
+        let log = fs::read(scratch.0.join("1.moss/changes.log")).unwrap();
+        let error = ben.open_alternative(slow).unwrap_err().to_string();
+        assert!(
+            error.starts_with("the project on the disk is damaged"),
+            "{error}"
+        );
+        assert!(error.ends_with("Use Save As to keep it, before you close the project"));
+        assert_eq!(ben.alternative(), ChangeId::MAIN);
+        assert_eq!((ben.document(), ben.history()), (&document, history));
+        assert_eq!(fs::read(scratch.0.join("1.moss/changes.log")).unwrap(), log);
+        // It has not forgotten what it still has to do and to send.
+        assert_eq!(ben.settle_crossings().unwrap().len(), 1);
+        assert_eq!(ben.take_outgoing().len(), 2);
+        damage(ben, at);
+        ben.open_alternative(slow).unwrap();
+    }
 }
 
 /// After a new start, only what comes before the damage would be there.
@@ -1080,7 +1190,7 @@ fn a_copy_keeps_all_if_the_project_on_the_disk_is_damaged() {
     }
     e.open_alternative(ChangeId::MAIN).unwrap();
     e.chords(track, 0, BAR);
-    damage(&e);
+    damage(&e, 40);
     assert!(e.open_alternative(slow).is_err());
     e.save_as(&scratch.0.join("Copy.moss")).unwrap();
     let (mut e, repaired) = reopen(e, 1);
@@ -1237,7 +1347,7 @@ fn notes_since(e: &Editor, start: usize) -> Vec<Vec<u8>> {
     notes
 }
 
-/// Up to 0.2.10, record 3 says that I have heard of all before this change in Main. So it must
+/// Up to 0.2.11, record 3 says that I have heard of all before this change in Main. So it must
 /// not be written where I have not looked at Main.
 #[test]
 fn what_was_told_elsewhere_says_nothing_about_main() {
@@ -1405,7 +1515,7 @@ fn the_share_limit_includes_the_packing() {
     let add = |e: &mut Editor| e.add_song_section(&name, BAR);
     e.new_alternative("Slow").unwrap();
     // As large as it may be, and a little more: the packing is not always the same.
-    let limit = (300..).find(|limit| e.group_within(*limit, "Verse", add).is_ok());
+    let limit = (300..1_000).find(|limit| e.group_within(*limit, "Verse", add).is_ok());
     let size = e.unsent().last().unwrap().to_bytes().len();
     assert!((size..size + 60).contains(&limit.unwrap()), "{size}");
     // An undo of several steps is refused before it is too large.
@@ -1422,7 +1532,7 @@ fn the_share_limit_includes_the_packing() {
         ids.push(e.history.steps.last().unwrap().change.id);
     }
     let mut size = None;
-    for limit in 500.. {
+    for limit in 500..5_000 {
         e.set_combined_undo_limit(limit);
         if e.undo_agent_changes_checked(&ids, agent(3), &[1, 2], |_| Ok(()))
             .is_ok()
@@ -1439,6 +1549,7 @@ fn the_share_limit_includes_the_packing() {
 struct Moment {
     length: usize,
     open: ChangeId,
+    list: Vec<Alternative>,
     documents: BTreeMap<ChangeId, Document>,
 }
 
@@ -1449,6 +1560,7 @@ impl Moment {
         Self {
             length: fs::metadata(log).unwrap().len() as usize,
             open: e.alternative(),
+            list: e.alternatives(),
             documents: all
                 .map(|it| (it.id, e.look_into(it.id).unwrap().document().clone()))
                 .collect(),
@@ -1508,6 +1620,8 @@ fn a_log_that_is_cut_off_anywhere_is_an_earlier_state() {
         // Only the very beginning has no moment before it.
         let around = &moments[later.saturating_sub(1)..(later + 1).min(moments.len())];
         assert!(around.iter().any(|it| it.open == e.alternative()), "{end}");
+        let is_so = |it: &Moment| it.list == e.alternatives();
+        assert!(later == 0 || around.iter().any(is_so), "{end}");
         for id in e.alternatives().into_iter().map(|it| it.id) {
             let mut then = around.iter().filter_map(|it| it.documents.get(&id));
             let is_so = |there: &Document| then.any(|then| then == there);
