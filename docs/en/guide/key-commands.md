@@ -248,7 +248,7 @@ The waveform is as high as the region’s Gain makes it. A red line along its lo
 | Automation | Click an empty track / click a curve beside its dots / double-click empty space | Create a curve without changing the sound / add a point on the line / add a point at the pointer |
 | Automation | Double-click a point or select it and press ⌫ | Delete it |
 | Automation | Drag a point / drag the line between points / drag empty space | Move and overwrite points you cross / add and move a point / select points in a time range |
-| Automation | Drag the dot in the middle of a line / ⌃⇧-drag the line anywhere / double-click the dot | [Bend the line](../features/mixing.md#bend-a-line) / the same / make it straight again |
+| Automation | Drag the dot in the middle of a line / ⌃⇧-drag the line between its points / double-click the dot | [Bend the line](../features/mixing.md#bend-a-line) / the same / make it straight again |
 | Automation | ⇧-click / ⌥-click / ⌥-drag | Toggle selection / select this point and all later points / copy selected points |
 | Automation | Press ⌃ after starting a drag | Adjust the value in finer steps |
 | Automation | Pencil / ⌥ with Pencil | Draw a curve / draw steps, one per division |

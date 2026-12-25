@@ -108,7 +108,7 @@ Built-in effects run inside Moss. They need no installation and have no owner. E
 - `OUTPUT` stores an explicit choice, including Stereo Out inside a Summing Stack. Selecting the default clears the field. If the chosen bus disappears, the track follows the default until undo restores the bus. No Output keeps the output disconnected.
 - Moss connects explicit outputs, sends, side chains and instrument output pairs first. It then connects default routes in internal track ID order. If a level would create a cycle, Moss tries the next level out and finally Stereo Out.
 - Both the window and agents go through `Editor` and `Session`. Each operation takes one History row and one undo step. Use ⌘Z for manual edits and History for individual agent edits.
-- Flattening a Folder Stack combines parent and child volume curves using all points from both. Below −20 dB, Moss interpolates by fader travel, so the sum in dB can curve. Moss adds points wherever sampling a segment shows an error over 0.01 dB, down to one tick. The fader floor limits very low levels.
+- Flattening a Folder Stack combines parent and child volume curves using all points from both. Below −20 dB, Moss interpolates by fader travel, so the sum in dB can curve. Where only one of the two moves, the new line keeps its bend. Where both move, the new lines are straight. Moss adds points wherever sampling a segment shows an error over 0.01 dB, down to one tick. Between the samples the error can be a little larger. The fader floor limits very low levels.
 
 ## Channel strip groups
 
