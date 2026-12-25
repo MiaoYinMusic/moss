@@ -28,12 +28,11 @@ impl Session {
                 "Select an audio track to monitor its input.",
             ));
         }
-        // An agent can ask for what is so already. That is no reason to try it again after
-        // an overload.
-        if self.recording.explicit(track) == on {
-            return Ok(());
+        // An agent can ask for what is so already. That is no reason to let an input through
+        // again that was too loud.
+        if self.recording.explicit(track) != on {
+            self.recording.listen_again();
         }
-        self.recording.listen_again();
         let explicit = &mut self.recording.monitor.explicit;
         if on {
             self.recording.lost = None;
