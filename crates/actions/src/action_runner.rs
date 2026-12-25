@@ -38,8 +38,9 @@ const SEARCH: Duration = Duration::from_millis(250);
 pub struct Request {
     /// What the history says, such as "Swing the whole song". In the language of the person.
     pub label: String,
-    /// Carried out in this order, all or none. Each is an object with "do" and the
-    /// parameters of that action. An action that makes something can give it a name with
+    /// Carried out in this order, all or none. Only what prepares a recording on this Mac
+    /// comes after that, see [`Last`]. Each is an object with "do" and the parameters of
+    /// that action. An action that makes something can give it a name with
     /// "as", and later actions of the request can use that name.
     pub actions: Vec<Value>,
     /// Reuse only for a retry with the same label and actions.
