@@ -249,7 +249,11 @@ fn random_joins_sound_the_same() {
             scope.spawn(work);
         }
     });
-    println!("{:#?}", outcomes.into_inner().unwrap());
+    let outcomes = outcomes.into_inner().unwrap();
+    println!("{outcomes:#?}");
+    for way in ["at once", "recorded"] {
+        assert!(outcomes.contains_key(way), "no song was joined: {way}");
+    }
     let different = different.into_inner().unwrap();
     assert!(different.is_empty(), "{different:#?}");
 }
