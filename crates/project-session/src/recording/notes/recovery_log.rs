@@ -138,9 +138,8 @@ impl NoteTake {
     /// Autopunch then sees just the strokes that made it into each pass.
     fn write_keys(&mut self) {
         let mut pending = std::mem::take(&mut self.diary.pending);
-        for i in self.diary.strokes..self.strokes.len() {
-            pending.push((i, self.strokes[i].start.pass, false));
-        }
+        let new = self.strokes.iter().enumerate().skip(self.diary.strokes);
+        pending.extend(new.map(|(i, stroke)| (i, stroke.start.pass, false)));
         self.diary.strokes = self.strokes.len();
         for (i, first, down) in pending {
             let stroke = &self.strokes[i];
