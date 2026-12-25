@@ -1036,8 +1036,8 @@ impl Editor {
                 "only regions on the same track can be joined",
             ));
         }
-        let continuous =
-            (clips.windows(2)).all(|pair| continues(&self.project, &pair[0], &pair[1]));
+        let continuous = clips.windows(2).all(|pair| continues(&pair[0], &pair[1]))
+            && self.crossings_are_silent(&clips);
         if clips.iter().any(|c| c.muted != first.muted)
             || (first.muted && first.kind == TrackKind::Audio && !continuous)
         {
@@ -1046,6 +1046,24 @@ impl Editor {
             ));
         }
         Ok((clips, continuous))
+    }
+
+    /// Whether the sound goes on at each cut with a crossing, so that nobody hears it.
+    fn crossings_are_silent(&self, clips: &[Clip]) -> bool {
+        let [cuts @ .., last] = clips else {
+            return true;
+        };
+        let cuts: BTreeSet<_> = (cuts.iter().filter(|c| crosses(c)))
+            .map(Clip::end)
+            .collect();
+        if cuts.is_empty() || last.kind != TrackKind::Audio {
+            return true;
+        }
+        let ids: BTreeSet<_> = clips.iter().map(|c| c.id).collect();
+        let spans = (self.project).audio_spans_of(last.track, |c| ids.contains(&c.id));
+        spans
+            .iter()
+            .all(|s| !cuts.contains(&s.start) && !cuts.contains(&s.end))
     }
 
     pub fn joins_at_once(&self, clips: &[ClipId]) -> Result<bool, EditError> {
@@ -1061,9 +1079,9 @@ impl Editor {
             let (first, others) = (&clips[0], &clips[1..]);
             if continuous {
                 let last = &clips[clips.len() - 1];
-                let others_of = |p: &Project| {
-                    p.render_spans(first.track, |c| clips.iter().all(|x| x.id != c.id), true)
-                };
+                let ids: BTreeSet<_> = clips.iter().map(|c| c.id).collect();
+                let others_of =
+                    |p: &Project| p.render_spans(first.track, |c| !ids.contains(&c.id), true);
                 let before = others_of(&editor.project);
                 // They were split before.
                 if first.reversed {
@@ -1770,16 +1788,14 @@ fn written_value(editor: &Editor, clip: ClipId, field: Field) -> Value {
 const AMONG: &str = "Another region lies among these. Select it too, or move it away.";
 const NEXT: &str = "Another region would sound different. Select it too, or move it away.";
 
-fn continues(p: &Project, a: &Clip, b: &Clip) -> bool {
-    let (low, high) = if a.reversed { (b, a) } else { (a, b) };
-    // Within one take, nobody hears the crossing.
-    let crosses = a.fade_type != FadeType::Out && a.fade_out_ms > 0.;
-    let one_take =
-        || p.sections(low).last().map(|s| s.take) == p.sections(high).first().map(|s| s.take);
+fn crosses(clip: &Clip) -> bool {
+    clip.fade_type != FadeType::Out && clip.fade_out_ms > 0.
+}
+
+fn continues(a: &Clip, b: &Clip) -> bool {
     if a.kind == TrackKind::Audio
         && ((a.transpose, a.fine_tune) != (b.transpose, b.fine_tune)
-            || (crosses && !one_take())
-            || (!crosses && (a.fade_out_ms, b.fade_in_ms) != (0., 0.)))
+            || (!crosses(a) && (a.fade_out_ms, b.fade_in_ms) != (0., 0.)))
     {
         return false;
     }
@@ -1791,7 +1807,11 @@ fn continues(p: &Project, a: &Clip, b: &Clip) -> bool {
         && a.reverse == b.reverse
         && a.stretch == b.stretch
         && a.gain_db == b.gain_db
-        && low.source_end == high.source_start
+        && (if a.reversed {
+            a.source_start == b.source_end
+        } else {
+            a.source_end == b.source_start
+        })
         && a.end() == b.start
 }
 
@@ -1803,6 +1823,8 @@ fn same_sound(before: &[AudioSpan], after: &mut [AudioSpan]) -> bool {
         if (a.fade_out_ms - b.fade_out_ms).abs() <= 0.01 {
             b.fade_out_ms = a.fade_out_ms;
         }
+        // Where something underneath was cut.
+        b.joined.clone_from(&a.joined);
     }
     before.iter().eq(after.iter())
 }

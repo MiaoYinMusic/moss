@@ -2132,6 +2132,50 @@ fn sound(e: &Editor, track: TrackId) -> Vec<String> {
 }
 
 #[test]
+fn halves_of_a_folder_join_at_once_only_where_the_sound_goes_on() {
+    let cross = |e: &mut Editor, clip| {
+        e.set_fade_length(&[clip], false, 100.).unwrap();
+        e.set_fade_type(&[clip], crate::FadeType::X).unwrap();
+    };
+    // The same take before and after a gap, or on both sides of the cut.
+    for (silent_until, at_once) in [(1.5, false), (1., true)] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let folder = e.record(track, &passes(1, &[(0., 2.); 2]))[0];
+        if silent_until > 1. {
+            e.comp(folder, &[stroke(1., silent_until, None)]).unwrap();
+        }
+        let right = e.split_clips(&[folder], BAR).unwrap()[0];
+        cross(&mut e, folder);
+        assert_eq!(e.joins_at_once(&[folder, right]).unwrap(), at_once);
+    }
+    // Two takes that are one recording.
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let b = e.split_clips(&[a], BAR).unwrap()[0];
+    let folder = e.pack_takes(&[a, b]).unwrap();
+    let right = e.split_clips(&[folder], BAR).unwrap()[0];
+    cross(&mut e, folder);
+    assert_eq!(e.project().audio_spans(track).len(), 1);
+    assert!(e.joins_at_once(&[folder, right]).unwrap());
+}
+
+/// Playback remembers where something underneath was cut. Nobody hears that.
+#[test]
+fn two_halves_under_another_region_join_again() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let under = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let over = e.add_recording(track, two_bars(2), 0, 0, "").unwrap();
+    e.trim_right(&[(over, BAR + BEAT)]).unwrap();
+    e.set_fade_length(&[over], false, 100.).unwrap();
+    e.set_fade_curve(&[over], false, 42).unwrap();
+    let right = e.split_clips(&[under], BAR).unwrap()[0];
+    assert_eq!(e.join_clips(&[under, right]).unwrap(), under);
+}
+
+#[test]
 fn joining_two_of_three_flattened_takes_keeps_the_next_seam() {
     let mut e = editor(0);
     let track = e.audio_track();
