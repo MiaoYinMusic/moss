@@ -246,6 +246,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `midifx` | A inserts an arpeggiator and selects a preset. B changes rate and adds notes. Start inside a chord, check middle.txt and compare bounces sample by sample. After applying effects, check timing, length, key and velocity of 16 notes, compare shared.wav and written.wav, then undo | anna/Arpeggiator.png, Chord.png, mixer.png, chain.png, inspector.png, ben/notes.png |
 | `mixing` | Buses, sends, effects, solo and automation curves | eq.png, reverb.png, solo.png, curve.png |
 | `monitor` | Simulate input and check monitoring in the track header, strip and settings | header.png, strip.png, settings.png |
+| `new-track` | Several tracks with a searched instrument, undo, microphones on one computer only, an output that somebody else deletes, both at the cards of an empty song, a dropped file and an agent that prepares a recording | anna/search.png, details.png, microphones.png, no-output.png, empty.png, file.png |
 | `plugins` | Build the guide’s CLAP example, approve, check, insert, replace, reject a bad build and compare exports | agents.png, question.png, plugins.png |
 | `prints` | Only A has the effect. Compare playback and bounces before and after B receives the new sound | older.png, printed.png |
 | `regions` | Crossfades, curves, reverse, stretch and normalization | cross.png, curve.png, reverse.png, stretch.png, normalize.png |
