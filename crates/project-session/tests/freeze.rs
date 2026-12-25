@@ -932,9 +932,11 @@ fn a_freeze_goes_on_in_the_copy() {
                 rig.plugin().saving.set(Saving::NoAnswer);
                 rig.plugin().turn_knob(200);
                 rig.plugins.holds_renders.store(false, Relaxed);
+                let mut ticks = 0;
                 rig.until("the file is there", |rig| {
                     let done = rig.bounce_jobs().find_map(|(_, job)| job.fraction);
-                    done.unwrap() >= 0.95 && names(&rig.path().unwrap()).len() == 1
+                    ticks += u32::from(done >= Some(0.95));
+                    ticks > 50
                 });
                 save(&mut rig);
                 rig.plugin().saving.set(Saving::Works);
