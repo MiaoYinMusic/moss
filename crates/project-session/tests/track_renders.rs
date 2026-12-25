@@ -1083,8 +1083,9 @@ fn a_stem_rings_out_where_the_mix_is_silent_already() {
     rig.edit(|e| {
         e.mute_tracks(&[muted], true)?;
         let end = [(BAR / 2, 0.), (BAR - 1, moss_project_model::MIN_VOLUME_DB)];
+        let end = end.map(|(tick, value)| (tick, value, Bend::STRAIGHT));
         let main = Automated::Volume(TrackId::OUTPUT);
-        e.write_automation_holding(main, BAR / 2..BAR, &end, 0.)
+        e.write_lines(main, BAR / 2..BAR, &end, 0., true)
     })
     .unwrap();
     assert!(bounce(&mut rig).len() < 2 * 110_000);

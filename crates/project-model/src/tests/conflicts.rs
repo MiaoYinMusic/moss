@@ -3673,7 +3673,8 @@ fn what_is_held_cut_cleared_or_pasted_crosses_a_ride_like_another_one() {
     let writes: [(Ticks, Write); 4] = [
         // It is heard up to the next point, which is at bar 7.
         (6, |e, of| {
-            e.write_automation_holding(of, 3 * BAR..5 * BAR, &[(3 * BAR, -12.)], -7.)
+            let point = (3 * BAR, -12., crate::Bend::STRAIGHT);
+            e.write_lines(of, 3 * BAR..5 * BAR, &[point], -7., true)
         }),
         (3, |e, of| {
             e.delete_automation_range(of, BAR..4 * BAR, -7.).map(drop)

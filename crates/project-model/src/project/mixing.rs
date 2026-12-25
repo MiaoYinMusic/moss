@@ -638,8 +638,7 @@ impl Project {
         points.retain(|point| ids.binary_search(&point.id).is_err());
         points.extend(ids.iter().filter_map(|id| point(*id, of, document)));
         points.sort_by_key(|point| (point.tick, point.id));
-        let curve = points.iter().map(|p| (p.tick, p.value, p.bend));
-        if let Some(curve) = Curve::bent(of.motion(), curve) {
+        if let Some(curve) = Curve::of(of.motion(), points) {
             self.points.insert(of, Points { list, curve });
         }
     }

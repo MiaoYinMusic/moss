@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::differs;
 use crate::project::mixing::Points;
-use crate::{Automated, EditError, Editor, Field, MAX_TIME, Motion, Point, Ticks};
+use crate::{Automated, Bend, EditError, Editor, Field, MAX_TIME, Motion, Point, Ticks};
 
 /// The part from `from` up to but excluding `to`, played `by` ticks later.
 /// A copy, also one from another lane, needs points of its own.
@@ -21,6 +21,8 @@ pub(in crate::edit) struct Stretch {
 struct Sample {
     tick: Ticks,
     value: f64,
+    /// Of the line to the next one.
+    bend: Bend,
     point: Option<Point>,
     copy: bool,
     /// Goes if its neighbours say the same: a sample that was added, and a
@@ -32,29 +34,28 @@ impl Stretch {
     fn samples(&self, out: &mut Vec<Sample>, only_arrives: bool) {
         let list = &self.lane.list;
         let curve = &self.lane.curve;
-        let sample = |tick, value, point: Option<Point>| Sample {
+        let sample = |tick, value, bend, point: Option<Point>| Sample {
             tick: tick + self.by,
             value,
+            bend,
             point,
             copy: self.copy,
             spare: point.is_none(),
         };
-        let mut push = |tick, value, point| out.push(sample(tick, value, point));
-        let start = list.partition_point(|p| p.tick <= self.from);
+        let mut start = list.partition_point(|p| p.tick <= self.from);
         let end = list.partition_point(|p| p.tick < self.to);
-        if let Some(p) = list[..start].last().filter(|p| p.tick == self.from) {
-            if self.from == 0 && self.by == 0 && !self.copy {
-                for p in &list[..start] {
-                    push(p.tick, p.value, Some(*p));
-                }
-            } else {
-                push(p.tick, p.value, Some(*p));
-            }
+        if list[..start].last().is_some_and(|p| p.tick == self.from) {
+            start = match self.from == 0 && self.by == 0 && !self.copy {
+                true => 0,
+                false => start - 1,
+            };
         } else {
-            push(self.from, curve.at(self.from as f64), None);
+            let bend = curve.bend_at(self.from, self.to);
+            out.push(sample(self.from, curve.at(self.from as f64), bend, None));
         }
-        for p in &list[start..end] {
-            push(p.tick, p.value, Some(*p));
+        for (i, p) in list.iter().enumerate().take(end).skip(start) {
+            let bend = curve.bend_after(i, self.from, self.to);
+            out.push(sample(p.tick, p.value, bend, Some(*p)));
         }
         if self.to > MAX_TIME {
             return;
@@ -66,7 +67,7 @@ impl Stretch {
         let value = point.map_or_else(|| curve.before(self.to), |p| p.value);
         out.push(Sample {
             spare: true,
-            ..sample(self.to, value, point.copied())
+            ..sample(self.to, value, Bend::STRAIGHT, point.copied())
         });
     }
 }
@@ -76,18 +77,31 @@ fn needed(samples: Vec<Sample>, motion: Motion) -> Vec<Sample> {
     let mut kept: Vec<Sample> = Vec::new();
     for next in samples {
         while let Some(mid) = kept.last().filter(|m| m.spare) {
-            let expected = match kept.as_slice() {
-                [.., prev, _] if prev.tick == mid.tick || motion == Motion::Step => prev.value,
+            // The value without it, and the bend of the line that then goes past it.
+            let (expected, bend) = match kept.as_slice() {
+                [.., prev, _] if prev.tick == mid.tick || motion == Motion::Step => {
+                    (prev.value, mid.bend)
+                }
                 [.., prev, _] if mid.tick < next.tick => {
                     let share = (mid.tick - prev.tick) as f64 / (next.tick - prev.tick) as f64;
-                    motion.between(prev.value, next.value, share)
+                    let Some(bend) = Bend::whole(prev.bend, mid.bend, share) else {
+                        break;
+                    };
+                    (
+                        motion.between(prev.value, next.value, bend.way(share)),
+                        bend,
+                    )
                 }
-                _ => next.value,
+                [.., prev, _] => (next.value, prev.bend),
+                _ => (next.value, Bend::STRAIGHT),
             };
             if differs(mid.value, expected) {
                 break;
             }
             kept.pop();
+            if let Some(prev) = kept.last_mut() {
+                prev.bend = bend;
+            }
         }
         kept.push(next);
     }
@@ -142,7 +156,7 @@ impl Editor {
             };
             let ordered = group.iter().map(order).is_sorted();
             for s in group {
-                if ordered
+                let id = if ordered
                     && !s.copy
                     && let Some(p) = s.point
                 {
@@ -150,12 +164,19 @@ impl Editor {
                     if s.tick != p.tick {
                         self.put(p.id, Field::START, s.tick);
                     }
+                    p.id
                 } else {
                     let id = self.put_point(of, s.tick, s.value)?;
                     if let Some(p) = s.point {
                         let skip = [Field::BIRTH, Field::DELETED, Field::START, Field::AMOUNT];
                         self.copy_values(p.id.0, id.0, &skip);
                     }
+                    id
+                };
+                // A copy has what its original has now. That can be cut already.
+                let now = self.document.record(id.0).map(|record| record.bend());
+                if differs(now.unwrap_or_default().get(), s.bend.get()) {
+                    self.put(id, Field::LINE_BEND, s.bend);
                 }
             }
         }

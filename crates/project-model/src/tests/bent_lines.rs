@@ -276,16 +276,20 @@ fn a_bend_and_what_somebody_else_does_with_the_line_are_both_kept() {
             band.sync_all();
             assert_eq!(band.editors[1].project().points(of), both);
 
-            // It leads to the next point, whichever that is.
+            // A new point cuts the line as Ben knows it, and both he and Anna have bent its
+            // left part then. The later one counts.
             bend(&mut band.editors[0], of, 0, 0.5);
             let between = [(2 * BAR, of.value_at(0.3))];
             band.editors[1].add_points(of, &between).unwrap();
+            let cut = band.editors[1].project().points(of);
+            assert!(cut[0].bend.get() < 0.0 && cut[1].bend.get() < 0.0);
             meet(&mut band);
-            assert_eq!(
-                bends(&band.editors[1], of),
-                (vec![0.5, 0.0, 0.0, 0.0], 0.725)
-            );
+            let both = band.editors[0].project().points(of);
+            assert!([0.5, cut[0].bend.get()].contains(&both[0].bend.get()));
+            assert_eq!(both[1], cut[1]);
             band.editors[1].undo(UndoScope::Edits).unwrap();
+            band.sync_all();
+            assert_eq!(band.editors[0].project().points(of).len(), 3);
 
             // With its left end the line is gone, and comes back with it.
             bend(&mut band.editors[0], of, 0, 1.0);
@@ -473,7 +477,8 @@ const EDITS: [(&str, Edit); 9] = [
     ("a course that holds", |e, of, r| {
         let points = e.project().points(of);
         let next = points.iter().find(|p| p.tick > r.end).map(|p| p.tick);
-        e.write_automation_holding(of, r.clone(), &[(r.start, of.value_at(0.3))], 0.0)?;
+        let point = (r.start, of.value_at(0.3), Bend::STRAIGHT);
+        e.write_lines(of, r.clone(), &[point], 0.0, true)?;
         Ok(r.start..next.unwrap_or(8 * BAR))
     }),
     ("a ride", |e, of, r| {
@@ -530,7 +535,8 @@ fn edits_keep_the_course_of_the_lines_around_them() {
                 let before = e.project().clone();
                 let edges = [range.start - 1, range.start, range.end, 3 * BAR + 77];
                 let old = heights(&e, of, &edges);
-                let changed = edit(&mut e, of, range.clone()).expect(&case);
+                let changed = e.group("Edit", |e| edit(e, of, range.clone()));
+                let changed = changed.expect(&case);
                 check(&e);
                 // Regions store 32 bits.
                 let most = [1e-9, 1e-6][lane];
@@ -549,7 +555,7 @@ fn edits_keep_the_course_of_the_lines_around_them() {
                 }
                 if *e.project() != before {
                     e.undo(UndoScope::Edits).unwrap();
-                    assert_eq!(*e.project(), before, "{case}");
+                    assert!(*e.project() == before, "{case}");
                 }
             }
         }

@@ -187,7 +187,8 @@ impl Editor {
             // A removed instance has no destination. Do not leave its
             // events for the next instance to inherit.
             let Some(kind) = kind else { continue };
-            self.put_control(source, &crate::NewControl::new(c.tick, kind, c.amount))?;
+            let control = crate::NewControl::from(&c);
+            self.put_control(source, &crate::NewControl { kind, ..control })?;
         }
         Ok(())
     }

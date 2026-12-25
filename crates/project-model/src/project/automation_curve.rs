@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{MAX_VOLUME_DB, MIN_VOLUME_DB, Ticks};
+use crate::{MAX_VOLUME_DB, MIN_VOLUME_DB, Point, Ticks};
 
 /// How a value gets from one point to the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,6 +54,16 @@ impl Bend {
         let part = self.0 * (to - from) / (1.0 + bend * (from + to - 1.0));
         Self(part.clamp(-1.0, 1.0))
     }
+
+    /// The bend of the line of which these two are the parts before and after this share of
+    /// its time. `None` if there is no such line.
+    pub(crate) fn whole(left: Self, right: Self, time: f64) -> Option<Self> {
+        let bend = left.0 / (time + Self::SHARPEST * left.0 * (1.0 - time));
+        let whole = Self(bend.clamp(-1.0, 1.0));
+        let is = |part: Self, it: Self| (part.0 - it.0).abs() < 1e-9;
+        let fits = is(whole.part(0.0, time), left) && is(whole.part(time, 1.0), right);
+        fits.then_some(whole)
+    }
 }
 
 /// A value over the time of the project. Before the first point it is that of
@@ -89,6 +99,11 @@ impl Curve {
         })
     }
 
+    /// Of points in their order.
+    pub(crate) fn of(motion: Motion, points: &[Point]) -> Option<Self> {
+        Self::bent(motion, points.iter().map(|p| (p.tick, p.value, p.bend)))
+    }
+
     pub fn motion(&self) -> Motion {
         self.motion
     }
@@ -116,23 +131,36 @@ impl Curve {
     /// time, the curve jumps there.
     pub fn cut(&self, from: Ticks, to: Ticks) -> Vec<(Ticks, f64, Bend)> {
         let points = &self.points;
-        let bend = |i: usize| match (points[i], points.get(i + 1)) {
+        let first = points.partition_point(|p| p.0 <= from);
+        let last = points.partition_point(|p| p.0 <= to);
+        let mut part = vec![(from, self.at(from as f64), self.bend_at(from, to))];
+        let bend = |i| self.bend_after(i, from, to);
+        part.extend((first..last).map(|i| (points[i].0, points[i].1, bend(i))));
+        if part.last().is_some_and(|p| p.0 < to) {
+            part.push((to, self.at(to as f64), Bend::STRAIGHT));
+        }
+        part
+    }
+
+    /// The bend of the line that leaves this point, or of its part between two times.
+    /// Straight if there is no line.
+    pub(crate) fn bend_after(&self, point: usize, from: Ticks, to: Ticks) -> Bend {
+        match (self.points[point], self.points.get(point + 1)) {
             ((start, _, bend), Some(&(end, ..))) if start < end => {
                 let share =
                     |tick: Ticks| (tick.clamp(start, end) - start) as f64 / (end - start) as f64;
                 bend.part(share(from), share(to))
             }
             _ => Bend::STRAIGHT,
-        };
-        let first = points.partition_point(|p| p.0 <= from);
-        let last = points.partition_point(|p| p.0 <= to);
-        let begins = first.checked_sub(1).map_or(Bend::STRAIGHT, bend);
-        let mut part = vec![(from, self.at(from as f64), begins)];
-        part.extend((first..last).map(|i| (points[i].0, points[i].1, bend(i))));
-        if part.last().is_some_and(|p| p.0 < to) {
-            part.push((to, self.at(to as f64), Bend::STRAIGHT));
         }
-        part
+    }
+
+    /// The bend of the line at one time, from there to its end or to another time if that
+    /// comes first.
+    pub(crate) fn bend_at(&self, from: Ticks, to: Ticks) -> Bend {
+        let next = self.points.partition_point(|p| p.0 <= from);
+        let before = next.checked_sub(1);
+        before.map_or(Bend::STRAIGHT, |i| self.bend_after(i, from, to))
     }
 
     /// The value approaching a tick from the left, before any jump there.
@@ -400,6 +428,25 @@ mod tests {
                 assert!(off.abs() < 1e-12, "seed {seed} at {tick}: {off}");
             }
         }
+    }
+
+    #[test]
+    fn two_parts_of_a_line_make_it_whole_again() {
+        let mut rng = SplitMix64(3);
+        for _ in 0..10_000 {
+            let line = Bend(random(&mut rng) * 2.0 - 1.0);
+            let cut = (1.0 + rng.below(999) as f64) / 1_000.0;
+            let [left, right] = [line.part(0.0, cut), line.part(cut, 1.0)];
+            let whole = Bend::whole(left, right, cut).unwrap();
+            assert!((whole.0 - line.0).abs() < 1e-9, "{line:?} at {cut}");
+            assert_eq!(Bend::whole(left, Bend(right.0 + 1e-6), cut), None);
+        }
+        let straight = [Bend::STRAIGHT; 2];
+        assert_eq!(
+            Bend::whole(straight[0], straight[1], 0.3),
+            Some(straight[0])
+        );
+        assert_eq!(Bend::whole(Bend(-0.9), Bend(0.9), 0.01), None);
     }
 
     #[test]
