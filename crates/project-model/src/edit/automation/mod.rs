@@ -11,8 +11,8 @@ use super::{finite, title};
 use crate::change::MixEdit;
 use crate::project::value::Birth;
 use crate::{
-    Automated, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, PersonId, Point,
-    PointId, Ticks, TrackId,
+    Automated, Bend, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, Motion,
+    PersonId, Point, PointId, Ticks, TrackId,
 };
 pub use follow::{RegionAutomation, Standing};
 use regions::RegionLane;
@@ -135,7 +135,7 @@ impl Editor {
         })
     }
 
-    /// Gives points the times and values that they have in `points`, and nothing
+    /// Gives points the times, values and bends that they have in `points`, and nothing
     /// else. Those that somebody else has just deleted are left out.
     pub fn change_points(
         &mut self,
@@ -151,7 +151,8 @@ impl Editor {
         })
     }
 
-    /// Moves points to the times and values in `points`, as people drag them.
+    /// Moves points to the times and values in `points`, as people drag them. They keep
+    /// the bends that they have there.
     /// Other points that the group passes on its way are deleted. Those between
     /// the moved ones stay.
     pub fn move_points(&mut self, of: Automated, points: &[Point]) -> Result<(), EditError> {
@@ -551,6 +552,7 @@ impl Editor {
     fn put_points(&mut self, of: Automated, points: &[Point]) -> Result<(), EditError> {
         for point in points {
             check_tick(point.tick)?;
+            check_bend(of.motion(), point.bend)?;
             let value = of.limit(finite(point.value)?);
             let Some(old) = crate::project::mixing::point(point.id, of, &self.document) else {
                 continue;
@@ -560,6 +562,9 @@ impl Editor {
             }
             if value != old.value {
                 self.put(point.id, Field::AMOUNT, value);
+            }
+            if point.bend != old.bend {
+                self.put(point.id, Field::LINE_BEND, point.bend);
             }
         }
         Ok(())
@@ -574,7 +579,8 @@ impl Editor {
     /// Copies a curve, for a copy of what it moves.
     pub(super) fn copy_points(&mut self, from: Automated, to: Automated) -> Result<(), EditError> {
         for point in self.project.points(from).iter() {
-            self.put_point(to, point.tick, point.value)?;
+            let id = self.put_point(to, point.tick, point.value)?;
+            self.put(id, Field::LINE_BEND, point.bend);
         }
         Ok(())
     }
@@ -592,6 +598,15 @@ impl Automated {
 
 fn differs(a: f64, b: f64) -> bool {
     (a - b).abs() > SAME
+}
+
+pub(super) fn check_bend(motion: Motion, bend: Bend) -> Result<(), EditError> {
+    match motion == Motion::Step && !bend.is_straight() {
+        true => Err(EditError::WrongKind(
+            "this curve switches at its points and has no lines. Leave out the bend",
+        )),
+        false => Ok(()),
+    }
 }
 
 fn check_tick(tick: Ticks) -> Result<(), EditError> {

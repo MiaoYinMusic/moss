@@ -156,6 +156,7 @@ impl RegionLane {
                     id: PointId(c.id.0),
                     tick: c.tick,
                     value: c.amount.into(),
+                    bend: c.bend,
                 })
                 .collect();
             passed.extend(passed_points(&list, &points));
@@ -214,6 +215,7 @@ impl RegionLane {
                     tick: p.tick,
                     kind: self.kind,
                     amount: finite(p.value)?.clamp(0.0, 1.0) as f32,
+                    bend: p.bend,
                 });
             }
             editor.change_controls(source, &events, label)?;

@@ -15,9 +15,9 @@ use crate::project::takes::{folder_of, source_of_take};
 use crate::project::value::{Birth, Placement, VersionBirth};
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::{
-    Automated, Bpm, Choice, ChordId, ChordSpan, Clip, ClipId, CompId, Control, ControlId,
+    Automated, Bend, Bpm, Choice, ChordId, ChordSpan, Clip, ClipId, CompId, Control, ControlId,
     ControlKind, Device, Dirty, Document, Field, FlexId, FlexMap, FlexMode, Hold, Loop, MAX_TIME,
-    Note, NoteId, ObjectId, Person, PersonId, PointId, PrintId, Project, Recording,
+    Motion, Note, NoteId, ObjectId, Person, PersonId, PointId, PrintId, Project, Recording,
     RenderFingerprint, SendId, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER,
     TakeFolderId, TakeId, Ticks, TimeSignature, Track, TrackId, TrackKind, Value, Version,
     VersionId,
@@ -1031,6 +1031,10 @@ pub(crate) fn control(id: ControlId, document: &Document) -> Option<Control> {
         tick: tick.clamp(0, MAX_TIME),
         kind: *kind,
         amount: kind.limit(amount),
+        bend: match kind.motion() {
+            Motion::Step => Bend::STRAIGHT,
+            _ => record.bend(),
+        },
     })
 }
 

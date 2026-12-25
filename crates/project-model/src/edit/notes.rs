@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::automation::passed_points;
+use super::automation::{check_bend, passed_points};
 use super::{Made, title};
 use crate::project::value::Birth;
 use crate::{
-    ChangeKind, ClipId, Control, ControlId, ControlKind, EditError, Editor, Field, Hold, MAX_TIME,
-    Motion, Note, NoteId, ObjectId, Point, PointId, SourceId, Ticks, Value,
+    Bend, ChangeKind, ClipId, Control, ControlId, ControlKind, EditError, Editor, Field, Hold,
+    MAX_TIME, Motion, Note, NoteId, ObjectId, Point, PointId, SourceId, Ticks, Value,
 };
 
 /// A note to be added. Times are in time of the source; only
@@ -32,6 +32,8 @@ pub struct NewControl {
     /// See [`ControlKind`] for its range.
     pub amount: f32,
     pub hold: Hold,
+    /// See [`Control`].
+    pub bend: Bend,
 }
 
 impl From<&Note> for NewNote {
@@ -47,13 +49,14 @@ impl From<&Note> for NewNote {
 }
 
 impl NewControl {
-    /// One that goes on from no other.
+    /// One that goes on from no other, with a straight line to the next one.
     pub fn new(tick: Ticks, kind: ControlKind, amount: f32) -> Self {
         Self {
             tick,
             kind,
             amount,
             hold: Default::default(),
+            bend: Bend::STRAIGHT,
         }
     }
 }
@@ -65,6 +68,7 @@ impl From<&Control> for NewControl {
             kind: c.kind,
             amount: c.amount,
             hold: c.hold,
+            bend: c.bend,
         }
     }
 }
@@ -661,6 +665,7 @@ impl Editor {
         ) {
             check_amount(control.kind, f64::from(control.amount))?;
         }
+        check_bend(control.kind.motion(), control.bend)?;
         let id = ControlId(self.new_id());
         let birth = Birth::Control {
             source,
@@ -669,6 +674,7 @@ impl Editor {
             amount: control.kind.limit(control.amount),
         };
         self.put(id, Field::BIRTH, birth);
+        self.put(id, Field::LINE_BEND, control.bend);
         self.put_hold(id.0, control.hold);
         Ok(id)
     }
@@ -718,11 +724,15 @@ impl Editor {
                     ));
                 }
                 check_amount(c.kind, f64::from(c.amount))?;
+                check_bend(c.kind.motion(), c.bend)?;
                 if before.tick != c.tick {
                     editor.put(c.id, Field::START, c.tick);
                 }
                 if before.amount != c.amount {
                     editor.put(c.id, Field::AMOUNT, f64::from(c.amount));
+                }
+                if before.bend != c.bend {
+                    editor.put(c.id, Field::LINE_BEND, c.bend);
                 }
             }
             Ok(())
@@ -910,6 +920,7 @@ impl Editor {
                     id: crate::PointId(c.id.0),
                     tick: c.tick,
                     value: f64::from(c.amount),
+                    bend: c.bend,
                 });
             let lane = pass.before_write(editor, &range, events);
             let old = crate::Curve::new(kind.motion(), lane.iter().map(|p| (p.tick, p.value)));
@@ -1045,6 +1056,7 @@ pub fn passed_controls(list: &[Control], moved: &[Control]) -> BTreeSet<ControlI
             id: PointId(c.id.0),
             tick: c.tick,
             value: f64::from(c.amount),
+            bend: c.bend,
         })
         .collect()
     };

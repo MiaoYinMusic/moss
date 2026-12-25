@@ -739,6 +739,7 @@ impl Timeline {
                     id: PointId::from_raw(0),
                     tick,
                     value,
+                    bend: Default::default(),
                 };
                 shown.grabbed = Some(new);
                 shown.points.push(new);
@@ -756,6 +757,7 @@ impl Timeline {
                         id: PointId::from_raw(0),
                         tick: *tick,
                         value: *value,
+                        bend: Default::default(),
                     }));
             }
             _ => {}

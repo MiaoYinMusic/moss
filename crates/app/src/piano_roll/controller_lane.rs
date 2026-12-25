@@ -65,6 +65,7 @@ impl ControlEdit {
             tick,
             kind,
             amount,
+            bend: Default::default(),
         };
         let mut all = list.to_vec();
         match self {
@@ -565,6 +566,7 @@ impl PianoRoll {
                     tick,
                     kind,
                     amount: amount?,
+                    bend: Default::default(),
                 };
                 self.strip.selected.clear();
                 return Some(StripDrag::New { from, now: from });
@@ -1174,6 +1176,7 @@ impl PianoRoll {
                     false => controllers::at_height(kind, controllers::height(from, c.amount)),
                 },
                 hold: c.hold,
+                bend: Default::default(),
             });
             // The region does not grow for events that nobody hears after it.
             let pasted = pasted

@@ -2,6 +2,7 @@
 
 mod alternatives;
 mod arrangement;
+mod bent_lines;
 mod chords;
 mod concurrent_edits;
 mod conflicts;

@@ -1232,7 +1232,7 @@ impl Editor {
         let Some(Birth::Point { of, tick, value }) = record.birth() else {
             return false;
         };
-        if *tick != point.tick || *value != point.value {
+        if *tick != point.tick || *value != point.value || !point.bend.is_straight() {
             return false;
         }
         let id = record.created();

@@ -249,6 +249,7 @@ impl Act for EditChange {
                         id,
                         tick,
                         value: tempo.bpm.get(),
+                        bend: Default::default(),
                     };
                     if !s.editor.passed_points(lane, &[point]).is_empty() {
                         return Err(problem(

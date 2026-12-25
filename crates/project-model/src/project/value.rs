@@ -107,6 +107,11 @@ impl Field {
     pub const AMOUNT: Self = Self(64);
     pub const BEND: Self = Self(65);
     pub const TEMPO: Self = Self(66);
+    /// How far the line that leaves a point of automation is bent, from -1 to 1. See
+    /// [`crate::Bend`]. On tracks it belongs to the point, in regions to the controller
+    /// event. Versions up to 0.2.11 keep it and go straight. The ramps of the tempo have
+    /// another shape and use [`Self::BEND`].
+    pub const LINE_BEND: Self = Self(67);
 
     // Sends. [`Self::BYPASSED`] is the fourth.
     /// Not set: the bus that it was created with.
@@ -314,7 +319,8 @@ pub enum Birth {
         to: TrackId,
     },
     /// A point on a curve of automation, at a time of the project.
-    /// [`Field::START`] and [`Field::AMOUNT`] replace its time and value.
+    /// [`Field::START`] and [`Field::AMOUNT`] replace its time and value, and
+    /// [`Field::LINE_BEND`] bends the line that leaves it.
     Point {
         of: Automated,
         tick: Ticks,
@@ -958,6 +964,16 @@ impl From<Placement> for Value {
 impl From<Birth> for Value {
     fn from(value: Birth) -> Self {
         Self::Birth(value)
+    }
+}
+
+impl From<crate::Bend> for Value {
+    /// Straight is nothing at all, so that songs without a bend stay as they were.
+    fn from(bend: crate::Bend) -> Self {
+        match bend.is_straight() {
+            true => Self::Unset,
+            false => Self::Number(bend.get()),
+        }
     }
 }
 

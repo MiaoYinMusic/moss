@@ -619,7 +619,10 @@ impl Project {
     pub fn parameter_curve(&self, source: SourceId, kind: ControlKind) -> Option<Curve> {
         let controls = self.controls(source);
         let lane = controls.iter().filter(|c| c.kind == kind);
-        Curve::new(kind.motion(), lane.map(|c| (c.tick, f64::from(c.amount))))
+        Curve::bent(
+            kind.motion(),
+            lane.map(|c| (c.tick, f64::from(c.amount), c.bend)),
+        )
     }
 
     fn play_parameters(&self, windows: &[Window]) -> BTreeMap<ControlKind, Curve> {
@@ -633,11 +636,11 @@ impl Project {
                     source
                         .entry(c.kind)
                         .or_default()
-                        .push((c.tick, f64::from(c.amount)));
+                        .push((c.tick, f64::from(c.amount), c.bend));
                 }
             }
             for (kind, points) in source {
-                if let Some(curve) = Curve::new(Motion::Straight, points) {
+                if let Some(curve) = Curve::bent(Motion::Straight, points) {
                     let lane = lanes.entry(kind).or_default();
                     lane.extend(group.iter().map(|w| (*w, curve.clone())));
                 }
