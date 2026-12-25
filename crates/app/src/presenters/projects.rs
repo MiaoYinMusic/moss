@@ -218,9 +218,16 @@ impl ProjectStore {
         // Include broken symlinks. The model's create_dir is the final,
         // atomic check in case a second window picked the same name.
         match fs::symlink_metadata(&path) {
-            Ok(_) => Err(format!(
-                "“{name}” already exists here. Choose another name."
-            )),
+            Ok(_) => {
+                // The whole of it is in the field.
+                let shown = match name.char_indices().nth(40) {
+                    Some((end, _)) => format!("{}…", name[..end].trim_end()),
+                    None => name.to_owned(),
+                };
+                Err(format!(
+                    "“{shown}” already exists here. Choose another name."
+                ))
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(path),
             Err(e) => Err(format!(
                 "Moss couldn’t check {}. Choose another folder. {e}",
