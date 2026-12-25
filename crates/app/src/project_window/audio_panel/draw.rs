@@ -20,6 +20,7 @@ const HEADER: f32 = 117.;
 pub(super) const LINE: f32 = 52.;
 const DETAIL: f32 = 219.;
 const DIMMED: f32 = 0.4;
+const NO_AUDIO: &str = "No audio in this song yet.";
 
 fn horizontal() -> Div {
     div().flex().items_center().min_w_0()
@@ -153,7 +154,7 @@ impl AudioPanel {
             .gap_3()
             .child(icon(Icon::Wave, 32., theme::text_dim()))
             .child(
-                widgets::text("files-empty", "No audio in this song yet.")
+                widgets::text("files-empty", NO_AUDIO)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(16.)),
             )
@@ -729,16 +730,14 @@ impl Render for AudioPanel {
             .overflow_hidden()
             .bg(theme::lane_alternate());
         if self.lines.is_empty() {
-            let text = if query.is_empty() {
-                "No unused audio files.".into()
+            let (id, text) = if !query.is_empty() {
+                ("files-none", format!("No audio matches “{query}”"))
+            } else if self.rows.is_empty() {
+                ("files-empty", NO_AUDIO.into())
             } else {
-                format!("No audio matches “{query}”")
+                ("files-none", "No unused audio files.".into())
             };
-            body = body.child(
-                dim()
-                    .p_3()
-                    .child(widgets::text("files-none", text).truncate()),
-            );
+            body = body.child(dim().p_3().child(widgets::text(id, text).truncate()));
         } else {
             let list = uniform_list(
                 "project-audio",
