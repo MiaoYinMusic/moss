@@ -100,10 +100,7 @@ impl Timeline {
     ) {
         let toggle = self.select_for_drag(track, clicked, event.modifiers, cx);
         if !audio {
-            if toggle {
-                self.toggle_gain_selection(clicked, cx);
-            }
-            return;
+            return self.click_regions(clicked, toggle, cx);
         }
         let w = self.document.read(cx);
         let targets = w.selected_regions().filter(|c| c.kind == TrackKind::Audio);
@@ -126,11 +123,20 @@ impl Timeline {
         self.gesture = Some(Gesture::Gain(drag));
     }
 
-    fn toggle_gain_selection(&mut self, clicked: &[ClipId], cx: &mut Context<Self>) {
+    /// As with the Pointer: of a selection, a click leaves only this, and ⇧ takes it out.
+    fn click_regions(&mut self, clicked: &[ClipId], toggle: bool, cx: &mut Context<Self>) {
+        let before = &self.before_drag.regions;
+        if !clicked.iter().all(|id| before.contains(id)) {
+            // The press has selected it.
+            return;
+        }
         let w = self.document.read(cx);
-        let remove = w.with_partners(clicked.iter().copied());
-        let mut ids = w.selection().regions.clone();
-        ids.retain(|id| !remove.contains(id));
+        let mut ids = w.with_partners(clicked.iter().copied());
+        if toggle {
+            let mut rest = w.selection().regions.clone();
+            rest.retain(|id| !ids.contains(id));
+            ids = rest;
+        }
         self.select(w.selection().track, ids, cx);
     }
 
@@ -156,8 +162,8 @@ impl Timeline {
                 write_gains(w, drag.gains(), cx);
                 w.session_mut().hold_region_gains(Default::default());
             });
-        } else if drag.toggle {
-            self.toggle_gain_selection(&[drag.id], cx);
+        } else {
+            self.click_regions(&[drag.id], drag.toggle, cx);
         }
     }
 

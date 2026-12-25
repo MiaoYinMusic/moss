@@ -1,5 +1,6 @@
 //! Region gain in the Tracks area, with the demo's in-memory waveforms.
 
+use super::stacks::ben_edits;
 use super::*;
 use crate::timeline::Tool;
 use crate::timeline::takes::TAKE_HEIGHT;
@@ -158,6 +159,22 @@ fn a_click_selects_partners_shift_toggles_and_option_resets_together(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_click_on_part_of_the_selection_leaves_only_that_part(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (notes, drums) = (r.at(BAR / 4, 0), r.at(BAR / 4, 1));
+    for tool in ["tool-pointer", "tool-gain"] {
+        r.click_widget(tool);
+        for (at, id) in [(notes, MIDI), (drums, DRUMS)] {
+            select(&mut r, &[MIDI, DRUMS, BASS]);
+            r.click(at);
+            assert_eq!(r.selected(), [id], "{tool}");
+        }
+    }
+    r.drag(drums, up(drums));
+    assert_eq!(gain(&mut r, BASS), 0.);
+}
+
+#[gpui::test]
 fn escape_brings_back_the_gain_and_the_selection(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let at = r.at(BAR / 4, 1);
@@ -242,15 +259,12 @@ fn deleting_the_pressed_region_cancels_every_hold(cx: &mut TestAppContext) {
     let at = r.at(BAR / 4, 1);
     r.drag_moves(at, up(at), Modifiers::default());
     assert_eq!(heard(&r, BASS), 6.);
-    r.document.update(r.cx, |w, cx| {
-        w.edit(cx, |e| e.delete_clips(&[DRUMS])).unwrap()
-    });
-    r.frames();
+    ben_edits(&mut r, |e| e.delete_clips(&[DRUMS]).unwrap());
     assert!(r.timeline(|t| t.gesture.is_none()));
     assert_eq!(heard(&r, BASS), 0.);
+    let steps = history(&r);
     release(&mut r, up(at));
-    r.press("cmd-z", false);
-    assert_eq!(heard(&r, DRUMS), 0.);
+    assert_eq!(history(&r), steps);
 }
 
 #[gpui::test]
@@ -265,20 +279,18 @@ fn release_skips_deleted_targets_and_follows_moves_trims_and_gain_edits(cx: &mut
     let track = r.clip(BASS).0;
     r.drag_moves(at, up(at), Modifiers::default());
     assert_eq!(heard(&r, BASS), 1.);
-    r.document.update(r.cx, |w, cx| {
-        w.edit(cx, |e| {
-            e.delete_clips(&[GUITAR])?;
-            e.move_clips(&[ClipTarget {
-                clip: BASS,
-                track,
-                start: 32 * BAR,
-            }])?;
-            e.trim_right(&[(DRUMS, BAR / 3)])?;
-            e.set_clip_gain(&[DRUMS], -8.)
-        })
+    ben_edits(&mut r, |e| {
+        e.delete_clips(&[GUITAR]).unwrap();
+        e.move_clips(&[ClipTarget {
+            clip: BASS,
+            track,
+            start: 32 * BAR,
+        }])
         .unwrap();
+        e.trim_right(&[(DRUMS, BAR / 3)]).unwrap();
+        e.set_clip_gain(&[DRUMS], -8.).unwrap();
     });
-    r.tick();
+    assert_eq!(gain(&mut r, DRUMS), -8.);
     // The guitar no longer holds back the others.
     r.cx.simulate_mouse_move(up(at), MouseButton::Left, Modifiers::default());
     assert_eq!(heard(&r, DRUMS), 6.);

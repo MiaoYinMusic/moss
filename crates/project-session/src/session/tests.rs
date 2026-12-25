@@ -223,11 +223,17 @@ fn a_held_region_gain_changes_the_sound_without_an_edit_or_a_jump() {
     assert!(level > 0.1);
     let position = rig.playhead();
     let jumps = rig.core.jumps;
-    rig.hold_region_gains([(id, 6.)].into());
-    assert!(rig.core.editor.take_outgoing().is_empty());
-    let changed = rig.tick();
+    let mut changed = Default::default();
+    // A quick hand: one step after the other.
+    for db in 1..=6 {
+        rig.hold_region_gains([(id, db.into())].into());
+        assert!(rig.core.editor.take_outgoing().is_empty());
+        changed = rig.tick();
+        heard.extend(rig.advance(Duration::from_millis(5)));
+    }
+    let moved = heard.len();
     heard.extend(rig.advance(Duration::from_millis(50)));
-    for sample in &heard[at + 2 * 480..] {
+    for sample in &heard[moved + 2 * 480..] {
         let ratio = sample / level;
         assert!((ratio - gain_of(6.)).abs() < 0.001, "{ratio}");
     }

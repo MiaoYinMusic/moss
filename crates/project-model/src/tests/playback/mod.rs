@@ -10,7 +10,7 @@ pub(super) mod track_renders;
 pub(super) mod versions;
 
 use super::*;
-use crate::{Bpm, ClipTarget, ControlKind, Loop, MAX_TIME, NewControl, PlayControl};
+use crate::{Bpm, ClipTarget, ControlKind, FadeType, Loop, MAX_TIME, NewControl, PlayControl};
 
 /// `(start, end, key)`
 fn played(editor: &Editor, track: TrackId) -> Vec<(Ticks, Ticks, u8)> {
@@ -213,16 +213,25 @@ fn a_split_recording_plays_without_a_seam() {
 }
 
 #[test]
-fn gains_for_playback_have_the_same_limits_as_an_edit() {
+fn gains_for_playback_give_the_same_project_as_an_edit() {
     let mut e = editor(0);
     let track = e.audio_track();
+    // A crossfade, and a region that is reversed, stretched and looped.
     let left = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
     let right = e.split_clips(&[left], BAR).unwrap()[0];
-    let gains = [(left, -40.), (right, 40.)].into();
+    let other = e.add_recording(track, two_bars(2), 8 * BAR, 0, "").unwrap();
+    e.set_region_reverse(&[other], true).unwrap();
+    e.stretch_regions(&[other], 1.5).unwrap();
+    e.loop_clips(&[other], Loop::Until(20 * BAR)).unwrap();
+    assert_eq!(e.project().audio_spans(track)[0].end, 2 * BAR);
+    e.set_clip_fades(&[left], 0., 80.).unwrap();
+    e.set_fade_type(&[left], FadeType::EqP).unwrap();
+    let before = e.project().audio_spans(track);
+    let gains = [(left, -40.), (right, 40.), (other, 6.)].into();
     let heard = e.project().with_clip_gains(&gains);
-    assert_eq!(e.project().audio_spans(track).len(), 1);
+    assert_ne!(heard.audio_spans(track), before);
     e.set_clip_gains(&gains).unwrap();
-    assert_eq!(heard.audio_spans(track), e.project().audio_spans(track));
+    assert_eq!(&heard, e.project());
     e.delete_clips(&[right]).unwrap();
     assert_eq!(&e.project().with_clip_gains(&gains), e.project());
 }
