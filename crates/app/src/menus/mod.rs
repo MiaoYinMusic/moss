@@ -328,9 +328,9 @@ impl ProjectWindow {
         let transpose = self.keyboard_transpose(cx);
         // One more button, with a text as long as "−11  C→C♯".
         let compact = available < if transpose == 0 { 840. } else { 950. };
-        // The smallest window has more beside each panel but Project Audio.
-        let narrow = available < 616.;
-        let has_vertical = !narrow || transpose == 0;
+        let narrow = available < if transpose == 0 { 616. } else { 632. };
+        // The smallest window has 616 beside each panel but Project Audio.
+        let has_vertical = available >= 616. || transpose == 0;
         let drag_label = match drag_mode {
             _ if compact => "Drag",
             moss_project_model::DragMode::Overlap => "Drag: Overlap",
