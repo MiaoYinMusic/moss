@@ -1960,6 +1960,59 @@ fn a_line_stays_in_the_hand_while_somebody_else_bends_the_next_one(cx: &mut Test
     assert_eq!(bends[1..], [0.5, 0.]);
 }
 
+/// The line belongs to the track, so a join neither moves it nor takes it out of the hand. Then
+/// the new region takes it along like any other.
+#[gpui::test]
+fn a_bend_in_the_hand_survives_a_join_and_moves_with_the_new_region(cx: &mut TestAppContext) {
+    let (mut r, drums) = takes::record_after_drums(cx, 0.75);
+    let volume = Automated::Volume(r.clip(drums).0);
+    r.move_automation(MoveAutomation::Always);
+    r.bend_course(volume, &[(0, -30., 0.5), (3 * BAR, 0., 0.)]);
+    r.press("cmd-a", false);
+    r.press("cmd-j", false);
+    r.press("a", false);
+    let lane = r.lanes(0)[0];
+    assert_eq!(lane.of, volume);
+    let dot = r.dots(lane)[0];
+    let down = dot + point(px(0.), px(8.));
+    r.drag_moves(dot, down, Modifiers::default());
+    // The press on the line has let go of the regions.
+    assert_eq!(r.selected(), []);
+    takes::finish_join(&mut r);
+    assert_eq!(r.project(|p| p.clips().count()), 1);
+    assert!(r.timeline(|t| t.gesture.is_some()));
+    assert_eq!(r.bends(volume), [0.5, 0.]);
+    r.lift(down);
+    let bent = r.points(volume);
+    assert!(bent[0].bend.get() < 0.5, "{bent:?}");
+
+    r.press("a", false);
+    let region = r.at(BEAT, 0);
+    r.click(region);
+    let [joined] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    let heights = |r: &mut Rig, from: Ticks| {
+        let ticks = (1..2 * BAR).step_by(77);
+        r.project(|p| {
+            let curve = p.curve(volume).unwrap();
+            ticks
+                .map(|t| curve.at((from + t) as f64))
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = heights(&mut r, 0);
+    r.press("alt-right", false);
+    assert!(!r.asks());
+    let start = r.clip(joined).1;
+    assert!(start > 0);
+    for (now, was) in heights(&mut r, start).into_iter().zip(before) {
+        close(now, was);
+    }
+    r.press("cmd-z", false);
+    assert_eq!(r.points(volume), bent);
+}
+
 #[gpui::test]
 fn control_and_shift_bend_a_line_beside_its_dot_as_in_logic(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
