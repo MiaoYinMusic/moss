@@ -1007,12 +1007,8 @@ pub(crate) fn audio_clip(
     let frame = if span.reversed || samples.speed == 1.0 {
         span.start_frame() as f64
     } else {
-        // Scale before rounding. A span can start midway through a
-        // repeat if another region covered the start of that pass.
-        let clip = project.clip(span.clip)?;
-        let recording = project.recording(span.source)?;
-        let pass = span.start - (span.start - clip.start) % clip.length;
-        clip.frame_in_pass(recording, pass, span.start as f64)
+        // Scale before rounding.
+        project.exact_frame(span)?
     };
     let first_frame = samples.first_frame(frame);
     Some(clip_of(span, samples.data, first_frame))

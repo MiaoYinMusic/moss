@@ -72,9 +72,17 @@ impl Project {
         for passage in &passages {
             hash.update(passage.start.to_le_bytes());
             hash.update(postcard::to_stdvec(&self.hashed_pieces(passage)?).ok()?);
-            if let PassageSound::Notes { version, .. } = passage.sound {
+            match &passage.sound {
                 // Another render of the same notes can be another performance.
-                hash.update(self.version(version)?.file.0);
+                PassageSound::Notes { version, .. } => hash.update(self.version(*version)?.file.0),
+                PassageSound::Audio(spans) => {
+                    for span in spans {
+                        // Fine enough for a tick at any tempo, and without the last bits.
+                        let frame = (self.exact_frame(span)? * 256.).round() as i64;
+                        hash.update(frame.to_le_bytes());
+                    }
+                }
+                PassageSound::Live { .. } => {}
             }
         }
         Some(())
