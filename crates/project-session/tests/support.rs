@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
@@ -480,8 +481,8 @@ impl PluginHost for FakePlugins {
         let mut started = Some((loaded, processor));
         let is_slow = self.is_slow.clone();
         Box::pin(future::poll_fn(move |_| match is_slow.get() {
-            true => std::task::Poll::Pending,
-            false => std::task::Poll::Ready(Ok(started.take().expect("it is asked once"))),
+            true => Poll::Pending,
+            false => Poll::Ready(Ok(started.take().expect("it is asked once"))),
         }))
     }
 }
@@ -606,10 +607,10 @@ impl LoadedPlugin for Loaded {
         let revision = fake.revision.get();
         Box::pin(future::poll_fn(move |_| {
             if fake.delay_list.get() {
-                return std::task::Poll::Pending;
+                return Poll::Pending;
             }
             if let Some(list) = fake.catalog.borrow().as_ref() {
-                return std::task::Poll::Ready(Ok(list.clone()));
+                return Poll::Ready(Ok(list.clone()));
             }
             std::task::Poll::Ready(Ok(vec![ParameterInfo {
                 id: 7,
@@ -643,12 +644,10 @@ impl LoadedPlugin for Loaded {
         let mut pending = fake.slow.get();
         Box::pin(future::poll_fn(move |_| {
             if std::mem::take(&mut pending) || fake.delay_set.get() {
-                return std::task::Poll::Pending;
+                return Poll::Pending;
             }
             if fake.refuse.get() {
-                return std::task::Poll::Ready(Err(PluginError::Refused(
-                    "Choose another value.".into(),
-                )));
+                return Poll::Ready(Err(PluginError::Refused("Choose another value.".into())));
             }
             fake.sets.borrow_mut().push((id, value));
             let value = (value * 255.0).round() as u8;
@@ -676,7 +675,17 @@ impl LoadedPlugin for Loaded {
         match self.0.saving.get() {
             Saving::Works => {}
             Saving::Refused => return self.reply(Err("it is busy")),
-            Saving::NoAnswer => return Box::pin(future::pending()),
+            Saving::NoAnswer => {
+                let plugin = self.0.clone();
+                return Box::pin(async move {
+                    future::poll_fn(|_| match plugin.saving.get() {
+                        Saving::NoAnswer => Poll::Pending,
+                        _ => Poll::Ready(()),
+                    })
+                    .await;
+                    Loaded(plugin.clone()).save_state().await
+                });
+            }
         }
         if self.0.late_snapshot.replace(false) {
             let plugin = self.0.clone();

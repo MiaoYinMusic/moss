@@ -201,21 +201,26 @@ fn a_track_that_is_frozen_again_still_has_one_file() {
 
 // ---- what changes meanwhile -------------------------------------------------------
 
+/// Starts a freeze whose plug-ins stand still in the middle of the render.
+fn start_and_hold(rig: &mut Rig, track: TrackId) -> JobId {
+    rig.plugins.holds_renders.store(true, Relaxed);
+    let job = rig.freeze_track(track).unwrap();
+    rig.until("it renders", |rig| {
+        rig.bounce_jobs()
+            .any(|(id, state)| id == job && state.fraction.is_some())
+    });
+    job
+}
+
 /// Does something while the plug-ins render.
 fn while_it_renders(
     rig: &mut Rig,
     track: TrackId,
     act: impl FnOnce(&mut Rig),
 ) -> Result<BounceResult, String> {
-    let holds = rig.plugins.holds_renders.clone();
-    holds.store(true, Relaxed);
-    let job = rig.freeze_track(track).unwrap();
-    rig.until("it renders", |rig| {
-        rig.bounce_jobs()
-            .any(|(id, state)| id == job && state.fraction.is_some())
-    });
+    let job = start_and_hold(rig, track);
     act(rig);
-    holds.store(false, Relaxed);
+    rig.plugins.holds_renders.store(false, Relaxed);
     finish(rig, job)
 }
 
@@ -340,11 +345,7 @@ fn a_freeze_waits_until_a_recording_is_in_the_song() {
                 rig.freeze_track(track).unwrap()
             }
             true => {
-                rig.plugins.holds_renders.store(true, Relaxed);
-                let job = rig.freeze_track(track).unwrap();
-                rig.until("it renders", |rig| {
-                    rig.bounce_jobs().any(|(_, job)| job.fraction.is_some())
-                });
+                let job = start_and_hold(&mut rig, track);
                 rig.record().unwrap();
                 rig.plugins.holds_renders.store(false, Relaxed);
                 job
@@ -911,7 +912,8 @@ fn a_new_song_takes_its_frozen_tracks_along_when_it_is_saved() {
 
 #[test]
 fn a_freeze_goes_on_in_the_copy() {
-    for is_new in [false, true] {
+    let cases = [(false, false), (false, true), (true, false), (true, true)];
+    for (is_new, is_written) in cases {
         let mut rig = match is_new {
             true => Rig::untitled("Anna"),
             false => Rig::new("Anna"),
@@ -922,7 +924,23 @@ fn a_freeze_goes_on_in_the_copy() {
             rig.save_as(&copy).unwrap();
             assert_eq!(names(&copy), [""; 0]);
         };
-        while_it_renders(&mut rig, track, save).unwrap();
+        match is_written {
+            false => while_it_renders(&mut rig, track, save).unwrap(),
+            true => {
+                let job = start_and_hold(&mut rig, track);
+                // The file has to wait for these settings.
+                rig.plugin().saving.set(Saving::NoAnswer);
+                rig.plugin().turn_knob(200);
+                rig.plugins.holds_renders.store(false, Relaxed);
+                rig.until("the file is there", |rig| {
+                    let done = rig.bounce_jobs().find_map(|(_, job)| job.fraction);
+                    done.unwrap() >= 0.95 && names(&rig.path().unwrap()).len() == 1
+                });
+                save(&mut rig);
+                rig.plugin().saving.set(Saving::Works);
+                finish(&mut rig, job).unwrap()
+            }
+        };
         let key = rig.project().freeze_key(track).unwrap();
         assert_eq!(names(&copy), [format!("{:032x}-{key}.wav", track.raw())]);
         rig.until("nothing is left behind", |rig| {
