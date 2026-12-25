@@ -196,9 +196,13 @@ pub(crate) enum Logged {
     Number(ChangeId, u64),
     /// Local bookkeeping. Older versions skip these records.
     Here(u64),
-    Told(ChangeId),
+    /// In this alternative, everything through this change has been looked at.
+    Told(ChangeId, ChangeId),
     /// The project has left its server. The numbers so far mean nothing any more.
     Left,
+    /// This alternative was open from here on. Versions up to 0.2.11 skip this, too, and work
+    /// on in Main.
+    Open(ChangeId),
 }
 
 /// A project as it is in its folder, which nobody has to open.
@@ -377,13 +381,14 @@ impl ProjectFolder {
         &self,
         path: &Path,
         changes: impl Iterator<Item = &'a Change>,
+        open: ChangeId,
     ) -> Result<Self, FolderError> {
         let mut copy = Self::create(path, self.local.person)?;
         let change = |local: &mut Local| local.set_settings(self.local.settings());
         let copied = copy_files(&self.files(), &copy.files())
             .and_then(|()| copy.update_local(change))
             .map_err(|error| FolderError::Io(path.to_owned(), error))
-            .and_then(|()| copy.with_changes(changes));
+            .and_then(|()| copy.with_changes(changes, open));
         if copied.is_err() {
             // Half a copy is of no use, and it would be in the way of the next
             // attempt. There was nothing here before.
@@ -394,13 +399,17 @@ impl ProjectFolder {
 
     pub(crate) fn with_changes<'a>(
         mut self,
-        changes: impl Iterator<Item = &'a Change>,
+        mut changes: impl Iterator<Item = &'a Change>,
+        open: ChangeId,
     ) -> Result<Self, FolderError> {
-        for change in changes {
-            let written = self.append(change, false);
-            written.map_err(|error| FolderError::Io(self.path.clone(), error))?;
+        let mut written = changes.try_for_each(|change| self.append(change, false));
+        if open != ChangeId::MAIN {
+            written = written.and_then(|()| self.append_open(open));
         }
-        Ok(self)
+        match written {
+            Ok(()) => Ok(self),
+            Err(error) => Err(FolderError::Io(self.path.clone(), error)),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -472,13 +481,36 @@ impl ProjectFolder {
         self.append_record(0, &change.to_bytes())
     }
 
-    pub(crate) fn told(&mut self, through: ChangeId) -> io::Result<()> {
-        self.append_record(3, &through.to_bytes())
+    /// Record 3 is about Main. Versions up to 0.2.11 believe it, so what was told elsewhere has
+    /// a record of its own.
+    pub(crate) fn told(&mut self, alternative: ChangeId, through: ChangeId) -> io::Result<()> {
+        let through = through.to_bytes();
+        match alternative {
+            ChangeId::MAIN => self.append_record(3, &through),
+            _ => self.append_record(6, &[alternative.to_bytes(), through].concat()),
+        }
     }
 
     /// The numbers so far are those of a server that the project has left.
     pub(crate) fn append_left(&mut self) -> io::Result<()> {
         self.append_record(4, &[])
+    }
+
+    pub(crate) fn append_open(&mut self, alternative: ChangeId) -> io::Result<()> {
+        self.append_record(5, &alternative.to_bytes())
+    }
+
+    /// The log again as it is now.
+    pub(crate) fn read_again(&self) -> io::Result<Vec<Logged>> {
+        use std::os::unix::fs::FileExt;
+        let mut bytes = vec![0; self.log_length as usize];
+        self.log.read_exact_at(&mut bytes, 0)?;
+        match read_log(&bytes) {
+            Ok((log, length)) if length == bytes.len() && bytes.starts_with(LOG_HEADER) => Ok(log),
+            _ => Err(io::Error::other(
+                "the project has been damaged since it was opened",
+            )),
+        }
     }
 
     pub(crate) fn append_number(&mut self, id: ChangeId, number: u64) -> io::Result<()> {
@@ -591,7 +623,7 @@ fn unused_name(path: &Path) -> PathBuf {
 }
 
 /// Everything that can be read, and where the first damage is.
-fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
+pub(crate) fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
     let mut records = Vec::new();
     let mut at = LOG_HEADER.len();
     while let Some(record) = bytes.get(at..).and_then(read_record) {
@@ -617,10 +649,23 @@ fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
             }
             [3, id @ ..] if id.len() == 16 => {
                 if let Ok(bytes) = id.try_into() {
-                    records.push(Logged::Told(ChangeId::from_bytes(bytes)));
+                    let through = ChangeId::from_bytes(bytes);
+                    records.push(Logged::Told(ChangeId::MAIN, through));
                 }
             }
             [4] => records.push(Logged::Left),
+            [5, id @ ..] if id.len() == 16 => {
+                if let Ok(bytes) = id.try_into() {
+                    records.push(Logged::Open(ChangeId::from_bytes(bytes)));
+                }
+            }
+            [6, ids @ ..] if ids.len() == 32 => {
+                if let ([alternative, through], []) = ids.as_chunks::<16>() {
+                    let [alternative, through] =
+                        [alternative, through].map(|id| ChangeId::from_bytes(*id));
+                    records.push(Logged::Told(alternative, through));
+                }
+            }
             // A kind of record that a newer version has added. It stays.
             _ => {}
         }
