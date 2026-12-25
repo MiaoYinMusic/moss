@@ -1974,7 +1974,8 @@ fn a_bend_in_the_hand_survives_a_join_and_moves_with_the_new_region(cx: &mut Tes
     let lane = r.lanes(0)[0];
     assert_eq!(lane.of, volume);
     let dot = r.dots(lane)[0];
-    let down = dot + point(px(0.), px(8.));
+    // Past the middle, where the line would be straight.
+    let down = dot + point(px(0.), px(14.));
     r.drag_moves(dot, down, Modifiers::default());
     // The press on the line has let go of the regions.
     assert_eq!(r.selected(), []);
@@ -1984,7 +1985,7 @@ fn a_bend_in_the_hand_survives_a_join_and_moves_with_the_new_region(cx: &mut Tes
     assert_eq!(r.bends(volume), [0.5, 0.]);
     r.lift(down);
     let bent = r.points(volume);
-    assert!(bent[0].bend.get() < 0.5, "{bent:?}");
+    assert!(bent[0].bend.get() < -0.1, "{bent:?}");
 
     r.press("a", false);
     let region = r.at(BEAT, 0);
