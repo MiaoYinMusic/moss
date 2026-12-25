@@ -603,8 +603,8 @@ mod tests {
         assert!(room.pending.is_none());
     }
 
-    #[test]
-    fn a_standing_room_moves_to_its_exact_place_during_an_audition() {
+    /// In a shared song that rests, somebody listens to a take.
+    fn listening() -> crate::support::Rig {
         use moss_project_model::{NewMidiTake, NewNote};
         let mut rig = crate::support::Rig::new("Ben");
         let (track, _) = rig.add_instrument("Keys");
@@ -623,6 +623,7 @@ mod tests {
         let clip = rig
             .edit(|e| e.record_midi_takes(track, None, &[pass.clone(), pass], Some(1)))
             .unwrap();
+        rig.select_track(Some(track));
         rig.share().unwrap();
         rig.follow(true);
         rig.tick();
@@ -632,7 +633,12 @@ mod tests {
         rig.audition_take(clip, first, None, true).unwrap();
         rig.play_for(Duration::from_millis(100));
         assert!(rig.playhead() > 0.);
+        rig
+    }
 
+    #[test]
+    fn a_standing_room_moves_to_its_exact_place_during_an_audition() {
+        let mut rig = listening();
         let session: &mut crate::Session = &mut rig;
         let command = Command {
             playing: false,
@@ -647,6 +653,31 @@ mod tests {
         assert!(session.auditioned_take().is_none());
         session.advance(Duration::from_millis(10));
         assert_eq!(session.playhead(), ticks(8.) as f64);
+    }
+
+    #[test]
+    fn a_key_pressed_to_a_take_just_before_the_room_plays_is_not_captured() {
+        use moss_midi_input::{Message, MidiEvent};
+        let mut rig = listening();
+        let (key, velocity) = (72, 90);
+        rig.keyboards.inject(MidiEvent {
+            source: 1,
+            host_time: rig.host_time(),
+            channel: 0,
+            message: Message::NoteOn { key, velocity },
+        });
+        let session: &mut crate::Session = &mut rig;
+        let client = session.sharing.client.as_ref().unwrap();
+        let command = Command {
+            server_time_us: client.server_time_us() + SECOND,
+            ..playing(None)
+        };
+        (session.sharing.room).handle(&mut session.core, client, command);
+        session.tick();
+        assert_eq!(session.recording.held(), 1 << key);
+        assert!(session.auditioned_take().is_none() && session.transport().playing);
+        let error = session.capture_midi().unwrap_err().to_string();
+        assert!(error.starts_with("Nothing to capture."), "{error}");
     }
 
     #[test]

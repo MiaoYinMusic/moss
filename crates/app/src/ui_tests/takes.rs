@@ -1,7 +1,7 @@
 //! Check how the tracks area shows and edits take folders, and how takes are chosen and combined.
 
 use moss_project_model::{
-    Choice, Clip, FileHash, NewMidiTake, NewNote, NewTake, NewTakes, OverlappingAudio,
+    Choice, Clip, ClipTarget, FileHash, NewMidiTake, NewNote, NewTake, NewTakes, OverlappingAudio,
     OverlappingMidi, TakeId,
 };
 
@@ -909,6 +909,62 @@ fn the_speaker_lets_go_even_if_the_release_was_missed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_speaker_works_with_the_gain_tool_and_changes_no_gain(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    let (track, start) = (f.rig.clip(DRUMS).0, f.start);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        let clip = DRUMS;
+        w.edit(cx, |e| e.move_clips(&[ClipTarget { clip, track, start }]))
+            .unwrap();
+    });
+    f.rig.frames();
+    f.rig.click_widget("tool-gain");
+    let state = |f: &Folder| {
+        f.rig.cx.read(|cx| {
+            let session = f.rig.document.read(cx).session();
+            let clip = session.project().clip(DRUMS).unwrap();
+            (session.region_gain(clip), session.history().len())
+        })
+    };
+    let (gain, steps) = state(&f);
+    let at = f.speaker(2);
+    // With ⌥, a click of this tool sets the gain to 0 dB.
+    for alt in [false, true] {
+        let m = Modifiers {
+            alt,
+            ..Default::default()
+        };
+        f.rig.cx.simulate_mouse_move(at, None, m);
+        let cursor = f.rig.timeline(|t| t.cursor);
+        assert_eq!(cursor, Some(gpui::CursorStyle::PointingHand));
+        f.rig.cx.simulate_mouse_down(at, MouseButton::Left, m);
+        let away = at + point(px(0.), px(40.));
+        f.rig.cx.simulate_mouse_move(away, MouseButton::Left, m);
+        f.rig.tick();
+        assert!(f.audition().unwrap().is_held);
+        f.rig.cx.simulate_mouse_up(away, MouseButton::Left, m);
+        f.check_released();
+        assert_eq!(state(&f), (gain, steps));
+    }
+
+    // The release of a gain was missed. It is written before the take is heard.
+    let row = f.rig.project(|p| {
+        let tracks = p.tracks_in_order();
+        tracks.iter().position(|it| it.id == track).unwrap()
+    });
+    let from = f.rig.at(start + BEAT, row);
+    let to = from - point(px(0.), px(9.2));
+    f.rig.drag_moves(from, to, Modifiers::default());
+    assert_eq!(state(&f), (gain + 6., steps));
+    f.hold_speaker(2);
+    assert_eq!(state(&f), (gain + 6., steps + 1));
+    let none = Modifiers::default();
+    f.rig.cx.simulate_mouse_up(at, MouseButton::Left, none);
+    f.check_released();
+    assert_eq!(state(&f), (gain + 6., steps + 1));
+}
+
+#[gpui::test]
 fn whatever_takes_the_speaker_away_ends_listening(cx: &mut TestAppContext) {
     let mut f = Folder::with_synth(cx);
     f.hold_speaker(1);
@@ -1067,6 +1123,52 @@ fn the_play_button_plays_the_song_after_an_audition_from_rest(cx: &mut TestAppCo
     f.rig.click_widget("play");
     assert!(f.audition().is_none());
     assert!(f.rig.transport().playing);
+}
+
+#[gpui::test]
+fn a_song_closed_while_a_take_plays_from_rest_keeps_the_playhead(cx: &mut TestAppContext) {
+    use crate::project_window::layout::SavedWindow;
+    let parts = support::Rig::without_project("window");
+    let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+    let pass = NewMidiTake {
+        start: 0,
+        end: BAR,
+        notes: vec![NewNote {
+            hold: Default::default(),
+            start: 0,
+            length: BEAT,
+            key: 60,
+            velocity: 100,
+        }],
+        ..Default::default()
+    };
+    let clip = session
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_slot(track, synth(), None, None)?;
+            e.record_midi_takes(track, None, &[pass.clone(), pass], Some(1))
+        })
+        .unwrap();
+    let mut r = Rig::with(session, parts, cx);
+    r.tick();
+    r.document.update(r.cx, |w, _| {
+        let session = w.session_mut();
+        session.seek(8 * BAR);
+        let project = session.project();
+        let folder = project.takes_of(project.clip(clip).unwrap()).unwrap();
+        let first = folder.takes[0].id;
+        session.audition_take(clip, first, None, false).unwrap();
+        assert!(session.auditioned_take().unwrap().is_playing);
+    });
+    assert!(r.playhead() < BAR as f64);
+    let shell = r.shell.clone();
+    (r.cx).update(|window, cx| shell.update(cx, |shell, cx| shell.put_away(window, cx)));
+    let saved = r.cx.read(|cx| {
+        let session = r.document.read(cx).session();
+        let saved = SavedWindow::read(session.window_state()).unwrap();
+        saved.with_extra(session.window_extra())
+    });
+    assert_eq!(saved.playhead, 8 * BAR);
 }
 
 #[gpui::test]
