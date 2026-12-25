@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    action_context::{ActionContext, Regions, TrackRef},
+    action_context::{ActionContext, Chosen, Regions, TrackRef},
     jobs::Work,
     list_numbers::List,
     musical_input::{Length, Position, check, colour, position},
@@ -782,17 +782,25 @@ impl Act for Join {
             groups.entry(c.track).or_insert_with(Vec::new).push(c);
         }
         let group_ids = |group: &[&Clip]| group.iter().map(|c| c.id).collect::<Vec<_>>();
-        if groups
+        let at_once: Vec<_> = groups
             .values()
-            .any(|group| matches!(s.editor.joins_at_once(&group_ids(group)), Ok(false)))
-        {
+            .map(|group| s.editor.joins_at_once(&group_ids(group)))
+            .collect();
+        if at_once.iter().any(|it| matches!(it, Ok(false))) {
             if self.r#as.is_some() {
                 return Err(Problem::new(
                     "Joining makes a new recording. Leave out “as” and read regions from the job.",
                 ));
             }
+            let mut ids = Vec::new();
+            for (group, at_once) in groups.values().zip(at_once) {
+                match at_once {
+                    Ok(_) => ids.extend(group_ids(group)),
+                    Err(error) => leave_out_track(s, &chosen, group, error)?,
+                }
+            }
             *s.work = Some(Work::Join {
-                ids: chosen.clips.iter().map(|c| c.id).collect(),
+                ids,
                 flatten: false,
             });
             return Ok(json!({"queued":true}));
@@ -807,29 +815,39 @@ impl Act for Join {
             let ids = group_ids(group);
             match s.editor.join_clips(&ids) {
                 Ok(id) => joined.push(s.made(Thing::Region(id), self.r#as.as_deref())?),
-                Err(error) => {
-                    let muted: Vec<_> = group.iter().filter(|c| c.muted).map(|c| c.id).collect();
-                    let why = if !muted.is_empty() && muted.len() < ids.len() {
-                        format!(
-                            "unmute {} or leave them out before joining",
-                            s.region_names(&muted).join(", ")
-                        )
-                    } else if chosen.is_named {
-                        return Err(Problem::new(format!(
-                            "{}: {error}",
-                            s.region_names(&ids).join(", ")
-                        )));
-                    } else {
-                        error.to_string()
-                    };
-                    for c in group {
-                        s.leave_out(&chosen, c, why.clone())?;
-                    }
-                }
+                Err(error) => leave_out_track(s, &chosen, group, error)?,
             }
         }
         Ok(json!({"region":joined.first().filter(|_| joined.len()==1),"regions":joined}))
     }
+}
+
+/// These regions of one track do not join.
+fn leave_out_track(
+    s: &mut ActionContext,
+    chosen: &Chosen,
+    group: &[&Clip],
+    error: EditError,
+) -> Result<(), Problem> {
+    let ids: Vec<_> = group.iter().map(|c| c.id).collect();
+    let muted: Vec<_> = group.iter().filter(|c| c.muted).map(|c| c.id).collect();
+    let why = if !muted.is_empty() && muted.len() < ids.len() {
+        format!(
+            "unmute {} or leave them out before joining",
+            s.region_names(&muted).join(", ")
+        )
+    } else if chosen.is_named {
+        return Err(Problem::new(format!(
+            "{}: {error}",
+            s.region_names(&ids).join(", ")
+        )));
+    } else {
+        error.to_string()
+    };
+    for c in group {
+        s.leave_out(chosen, c, why.clone())?;
+    }
+    Ok(())
 }
 
 /// Trim one or both region edges to song positions without moving the contents.
