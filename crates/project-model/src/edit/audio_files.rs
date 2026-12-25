@@ -1,7 +1,5 @@
 //! Add a whole recording or sample already in the project.
 
-use std::path::Path;
-
 use crate::{ClipId, EditError, Editor, FileHash, NewRecording, Ticks, TrackId, TrackKind};
 
 /// Where a file of the project goes when it is added to the song.
@@ -49,14 +47,7 @@ impl Editor {
             .ok_or(EditError::Impossible(
                 "choose an audio file of this project",
             ))?;
-        let name = if row.imported {
-            Path::new(&row.name)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or(&row.name)
-        } else {
-            &row.name
-        };
+        let name = row.label();
         let recording = NewRecording {
             file,
             frames,

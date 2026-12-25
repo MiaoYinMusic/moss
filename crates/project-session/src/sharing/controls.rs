@@ -393,7 +393,9 @@ impl Session {
 
     /// Fetches this file that the song does not need, behind those that it needs, in place
     /// of the last one asked for. If nobody can send it now, it comes when somebody can.
+    /// `None` leaves only the one that an edit waits for.
     pub fn fetch_file(&mut self, file: Option<FileHash>) {
+        let file = file.or(self.sounds.requested_overview());
         let file = file.filter(|&file| self.sharing.is_shared() && !self.sounds.is_here(file));
         self.sharing.files.request(&mut self.core, file);
     }

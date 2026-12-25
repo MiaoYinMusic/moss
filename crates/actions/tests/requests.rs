@@ -2210,6 +2210,11 @@ fn damaged_audio_is_not_pending_analysis() {
                 .contains("damaged")
         );
     }
+    let list = read(&mut desk, &mut rig, json!({"kind":"audio"}));
+    let recording = &list["items"][0]["recording"];
+    let add = request(json!([{"do":"add_audio","recording":recording,"at":"9"}]));
+    let error = perform(&mut desk, &mut rig, &add).unwrap_err();
+    assert!(error.text.contains("damaged"), "{error}");
 }
 
 #[test]
@@ -2534,6 +2539,41 @@ fn audio_with_others_is_requested_when_a_region_needs_it() {
     let fetching = read(&mut d, &mut guest, audio);
     assert_eq!(fetching["items"][0]["state"], "downloading");
     assert_eq!(fetching["items"][0]["percent"], 0);
+}
+
+#[test]
+fn audio_that_nobody_has_or_during_a_recording_is_not_added() {
+    use moss_project_model::{FileHash, NewRecording, TrackKind};
+
+    let mut rig = Rig::new("Test");
+    let recording = NewRecording {
+        file: FileHash([73; 32]),
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    rig.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+        e.add_recording(track, recording, 0, 0, "Solo")
+    })
+    .unwrap();
+    let mut d = ActionRunner::new("Band");
+    let list = read(&mut d, &mut rig, json!({"kind":"audio"}));
+    let row = &list["items"][0];
+    assert_eq!(row["state"], "missing");
+    let add = request(json!([{"do":"add_audio","recording":row["recording"],"at":"9"}]));
+    let (keys, _) = rig.add_instrument("Keys");
+    rig.arm_track(keys, true);
+    let before = rig.editor().document().clone();
+    let error = perform(&mut d, &mut rig, &add).unwrap_err();
+    assert!(error.text.contains("Nobody"), "{error}");
+    rig.record().unwrap();
+    let result = perform(&mut d, &mut rig, &add);
+    rig.cancel_recording();
+    let error = result.unwrap_err();
+    assert!(error.text.contains("Stop recording"), "{error}");
+    assert_eq!(rig.editor().document(), &before);
 }
 
 #[test]

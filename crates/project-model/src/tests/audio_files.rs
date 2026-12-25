@@ -222,9 +222,12 @@ fn a_sample_stays_after_undo() {
         name: "Sampler".into(),
     };
     let slot = e.add_slot(track, sampler, None, None).unwrap();
-    let zone = Zone::new(hash(1), 100);
+    let mut zone = Zone::new(hash(1), 100);
+    zone.start = 20;
     e.add_named_zone(slot, zone, "Hit.wav").unwrap();
     let file = only_file(&e);
+    assert_eq!(file.heard.len(), 1);
+    assert_eq!(file.heard[0], 20..100);
     e.undo(UndoScope::Edits).unwrap();
     let unused = only_file(&e);
     assert_eq!((unused.name.as_str(), unused.uses()), ("Hit.wav", 0));

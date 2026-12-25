@@ -220,6 +220,22 @@ impl Session {
         }
         Ok(())
     }
+    /// A whole file of the project, which is not copied.
+    pub fn add_zone_from_project(
+        &mut self,
+        target: SampleTarget,
+        file: moss_project_model::FileHash,
+        frames: u64,
+    ) -> Result<(), SessionError> {
+        let files = self.core.editor.audio_files();
+        let audio = files
+            .iter()
+            .find(|audio| audio.file == file)
+            .ok_or_else(|| SessionError::say("Choose an audio file of this project."))?;
+        let zone = Zone::new(file, frames);
+        put(&mut self.core, target, audio.label(), &audio.name, zone)?;
+        Ok(())
+    }
     pub fn add_zone_from_region(
         &mut self,
         target: SampleTarget,

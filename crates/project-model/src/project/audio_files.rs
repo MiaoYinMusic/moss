@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::Path;
 
 use super::takes::folder_of;
 use super::value::Birth;
@@ -27,14 +28,20 @@ pub struct AudioFile {
     pub regions: Vec<ClipId>,
     /// The zones of Samplers that play it.
     pub zones: Vec<ZoneId>,
-    /// What the song plays of it, sorted, without overlaps. Without what a crossfade plays
-    /// beyond the edge of a region.
+    /// What the regions and zones play of it, sorted, without overlaps. Without what a
+    /// crossfade plays beyond the edge of a region.
     pub heard: Vec<Range<u64>>,
 }
 
 impl AudioFile {
     pub fn uses(&self) -> usize {
         self.regions.len() + self.zones.len()
+    }
+
+    /// For a region or track: the name without the ending of the file it came from.
+    pub fn label(&self) -> &str {
+        let stem = Path::new(&self.name).file_stem().filter(|_| self.imported);
+        stem.and_then(|s| s.to_str()).unwrap_or(&self.name)
     }
 
     fn new(file: FileHash, author: PersonId, made: ChangeId, frames: u64) -> Self {
@@ -286,6 +293,7 @@ impl Project {
             for (id, zone) in self.zones(slot.id) {
                 if let Some(row) = files.get_mut(&zone.file) {
                     row.zones.push(id);
+                    row.heard.push(zone.start..zone.end);
                 }
             }
         }

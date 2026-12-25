@@ -314,6 +314,24 @@ impl ActionRunner {
                 aliases.insert(alias.trim().to_owned(), i + 1);
             }
         }
+        let mut lost_files = BTreeSet::new();
+        if request.actions.iter().any(|a| a["do"] == "add_audio") {
+            if session.transport().recording {
+                return Err(Problem::new("Stop recording before you add an audio file."));
+            }
+            // The edit below cannot ask the session who may have a file.
+            lost_files.extend(
+                session
+                    .editor()
+                    .audio_files()
+                    .iter()
+                    .map(|f| f.file)
+                    .filter(|&file| {
+                        session.file_state(file) == moss_project_session::FileState::Missing
+                            && !session.is_with_others(file)
+                    }),
+            );
+        }
         let by = session.agent_edit(&self.agent, &request.label);
         let step = by.agent.task;
         let mut ambiguous = Vec::new();
@@ -393,6 +411,7 @@ impl ActionRunner {
                         hits,
                         pitches,
                         frames,
+                        lost_files: &lost_files,
                         request_pitch: &mut request_pitch,
                         request_overview: &mut request_overview,
                         aliases: &aliases,

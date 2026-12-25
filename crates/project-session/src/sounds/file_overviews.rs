@@ -56,9 +56,13 @@ impl Session {
 
     /// The length of a file of the project, counted at SAMPLE_RATE. `None` while nobody has read it.
     pub fn file_frames(&self, file: FileHash) -> Option<u64> {
-        self.sounds
-            .read_frames(file)
+        self.read_frames(file)
             .or_else(|| self.project().recording_frames(file))
+    }
+
+    /// The same, but only what has been read. This does not search the project.
+    pub fn read_frames(&self, file: FileHash) -> Option<u64> {
+        self.sounds.read_frames(file)
     }
 
     /// `None` until it has been read. Then the file is in `Changed::files`.
@@ -68,6 +72,10 @@ impl Session {
 }
 
 impl Sounds {
+    pub fn requested_overview(&self) -> Option<FileHash> {
+        self.overviews.requested
+    }
+
     pub(super) fn read_frames(&self, file: FileHash) -> Option<u64> {
         if let Some(sound) = self.files.sound(file) {
             return Some(sound.samples.len() as u64 / 2);

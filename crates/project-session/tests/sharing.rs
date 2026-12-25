@@ -1033,6 +1033,9 @@ fn only_the_requested_unused_recording_comes_after_a_reconnect() {
     assert_eq!(path_of(&b, file), None);
 
     b.fetch_file(Some(other));
+    b.fetch_file(None);
+    assert!(b.is_with_others(other));
+    b.fetch_file(Some(other));
     b.fetch_file(Some(file));
     assert!(b.is_with_others(other) && !b.is_with_others(file));
     assert_eq!(b.file_state(file), FileState::Downloading(0.0));
@@ -1053,6 +1056,10 @@ fn only_the_requested_unused_recording_comes_after_a_reconnect() {
     assert!(!b.is_with_others(file));
     assert_same_file(&a, &b, file);
     assert_eq!(path_of(&b, other), None);
+    // Closing the list does not end what an edit waits for.
+    b.request_file_overview(other);
+    b.fetch_file(None);
+    b.until("for the edit", |s| s.file_overview(other).is_some());
 }
 
 #[test]

@@ -93,14 +93,19 @@ impl Act for AddAudio {
             .find(|row| super::sampler::recording_id(row.file) == self.recording)
             .ok_or_else(|| Problem::new("Choose a recording from read audio."))?
             .file;
+        use moss_project_session::FileState;
+        let state = (s.hits)(file).err();
+        if state == Some(FileState::Damaged) {
+            return Err(Problem::new("Replace the damaged audio file."));
+        }
+        if s.lost_files.contains(&file) {
+            return Err(Problem::new("Nobody here has this file. Import it again."));
+        }
         let frames = (s.frames)(file).or_else(|| s.project().recording_frames(file));
         let Some(frames) = frames else {
-            use moss_project_session::FileState;
-
             *s.request_overview = Some(file);
-            return Err(match (s.hits)(file) {
-                Err(FileState::Damaged) => Problem::new("Replace the damaged audio file."),
-                Err(FileState::Missing | FileState::Downloading(_)) => Problem::new(
+            return Err(match state {
+                Some(FileState::Missing | FileState::Downloading(_)) => Problem::new(
                     "The file is not here yet. Check read audio and try again when it arrives.",
                 ),
                 _ => Problem::early("Moss is reading the length of the audio file."),

@@ -47,6 +47,8 @@ pub(crate) struct ActionContext<'a> {
     pub request_pitch: &'a mut Option<FileHash>,
     pub request_overview: &'a mut Option<FileHash>,
     pub frames: &'a dyn Fn(FileHash) -> Option<u64>,
+    /// Neither here nor with anybody else. Only for requests that add audio.
+    pub lost_files: &'a BTreeSet<FileHash>,
     pub hits: &'a Hits<'a>,
     /// The action that sets each “as” name of the request, counted from 1.
     pub aliases: &'a BTreeMap<String, usize>,
