@@ -508,14 +508,15 @@ impl Recording {
             let beginning = Beginning {
                 track,
                 track_name: name(track),
-                from,
+                from: entry,
+                punch: punch.map(|p| (p, jumps)),
                 starts_at: (!is_playing).then_some(from - Ticks::from(count_in) * bar),
                 heard,
                 grid: core.preferences.input_quantize,
                 overlapping: core.preferences.overlapping_midi,
             };
             let mut take = NoteTake::new(beginning, bars, self.hands.entry(track).or_default());
-            if take.makes_takes() {
+            if take.makes_takes() || punch.is_some() {
                 take.look(None, from as f64, cycle);
             }
             take.shared = shared.remove(&track).unwrap_or_default();
@@ -580,12 +581,6 @@ impl Recording {
         })
     }
 
-    fn remove_early_notes(&mut self) {
-        for take in self.running.notes.drain(..) {
-            take.remove_file();
-        }
-    }
-
     /// Freeze both at the same stop. Without audio, the edit can land at once.
     pub fn stop(&mut self, core: &mut Core) {
         self.hear(core);
@@ -600,7 +595,6 @@ impl Recording {
             }
         }
         if self.waits_for_punch(heard) {
-            self.remove_early_notes();
             core.note_rides.clear();
             if !failed {
                 core.notice("Nothing was recorded. Playback did not reach the punch range.");
@@ -608,6 +602,7 @@ impl Recording {
         }
         for notes in &mut self.running.notes {
             notes.rides = core.note_rides.remove(&notes.track);
+            notes.finish_rides();
             // A crash while the last samples are on the way must not lose the last keys.
             if !self.running.audio.is_empty() {
                 let _ = notes.save();
@@ -635,9 +630,6 @@ impl Recording {
 
     /// Ends a recording and throws it away, including files still being closed.
     pub fn cancel(&mut self, core: &mut Core) {
-        if self.waits_for_punch(core.engine.heard_at(core.engine.host_time())) {
-            self.remove_early_notes();
-        }
         core.note_rides.clear();
         let running = std::mem::take(&mut self.running);
         self.throw_away(running);
@@ -1058,7 +1050,10 @@ impl Recording {
                 new.truncate(takes.notes.len());
             } else {
                 for notes in &takes.notes {
-                    new.push(preview_of_notes(core, notes, self.is_finishing()));
+                    let preview = preview_of_notes(core, notes, self.is_finishing());
+                    if notes.punch.is_none() || preview.end > preview.start {
+                        new.push(preview);
+                    }
                 }
             }
             for take in &takes.audio {
@@ -1596,9 +1591,10 @@ fn preview_of_notes(core: &mut Core, take: &NoteTake, is_over: bool) -> Recordin
     let (start, end) = take.range();
     let bars = core.editor.project().bars();
     // A region that is there already does not become longer at its beginning.
-    let start = match take.region(&core.editor) {
-        Some(_) => start,
-        None => bars.at(start).start,
+    let start = if take.punch.is_none() && take.region(&core.editor).is_none() {
+        bars.at(start).start
+    } else {
+        start
     };
     RecordingPreview {
         track: take.track,

@@ -7,6 +7,32 @@ pub(super) struct Punch {
 }
 
 impl Punch {
+    /// A gap is time before the next entry. Keep its real length for early keys.
+    pub fn place(
+        self,
+        cycle: Option<(Ticks, Ticks)>,
+        first: u32,
+        pass: u32,
+        tick: Ticks,
+    ) -> (usize, Ticks) {
+        let Some((start, end)) = cycle.filter(|&(_, end)| end > self.left) else {
+            return (pass.saturating_sub(first) as usize, tick.min(self.right));
+        };
+        if start >= self.right {
+            return (0, tick.min(self.right));
+        }
+        let before = tick - (end - start);
+        if pass < first {
+            return (0, before);
+        }
+        let pass = (pass - first) as usize;
+        if tick >= self.right.min(end) {
+            (pass + 1, before)
+        } else {
+            (pass, tick)
+        }
+    }
+
     /// The first pass and tick in the range, counting jumps from `from`.
     pub fn first_entry(self, from: Ticks, cycle: Option<(Ticks, Ticks)>) -> Option<(u32, Ticks)> {
         // At or past the cycle end the engine plays straight on.
@@ -55,6 +81,39 @@ fn when_playback_first_reaches_the_punch_range() {
             punch.first_entry(from, cycle),
             expected,
             "{from}, {cycle:?}"
+        );
+    }
+}
+
+#[test]
+fn the_gap_belongs_to_the_next_pass_at_its_true_distance() {
+    let punch = Punch {
+        left: 100,
+        right: 200,
+    };
+    let around = Some((50, 250));
+    for (cycle, first, pass, tick, expected) in [
+        (None, 0, 0, 75, (0, 75)),
+        (None, 0, 0, 100, (0, 100)),
+        (None, 0, 0, 225, (0, 200)),
+        (around, 0, 0, 199, (0, 199)),
+        (around, 0, 0, 200, (1, 0)),
+        (around, 0, 1, 50, (1, 50)),
+        (around, 0, 1, 100, (1, 100)),
+        (around, 1, 0, 240, (0, 40)),
+        (around, 1, 1, 99, (0, 99)),
+        (around, 1, 2, 130, (1, 130)),
+        (Some((125, 175)), 0, 0, 175, (1, 125)),
+        (Some((100, 250)), 0, 2, 200, (3, 50)),
+        (Some((50, 200)), 0, 2, 200, (3, 50)),
+        (Some((100, 200)), 0, 1, 200, (2, 100)),
+        (Some((200, 300)), 0, 1, 250, (0, 200)),
+        (Some((0, 100)), 0, 0, 150, (0, 150)),
+    ] {
+        assert_eq!(
+            punch.place(cycle, first, pass, tick),
+            expected,
+            "{cycle:?}, {first}, {pass}, {tick}"
         );
     }
 }

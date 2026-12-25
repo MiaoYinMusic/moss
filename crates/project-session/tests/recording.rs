@@ -3590,3 +3590,148 @@ fn seeking_after_recording_a_take_plays_the_new_note_before_the_next_tick() {
     assert!(peak(&rig.advance(TICK)) > 0.01);
     rig.stop();
 }
+
+#[test]
+fn autopunch_replaces_only_the_notes_between_the_locators() {
+    let (mut rig, track) = pianist();
+    rig.set_overlapping_midi(OverlappingMidi::TakeFolder);
+    let clip = rig.edit(|e| e.add_midi_clip(track, 0, BAR, "")).unwrap();
+    let source = rig.project().clip(clip).unwrap().source;
+    let (left, right) = (BEAT, 2 * BEAT);
+    let old = [(left - 1, 40), (right - 1, 41), (right, 42)].map(|(start, key)| NewNote {
+        hold: Default::default(),
+        start,
+        length: BEAT / 2,
+        key,
+        velocity: 100,
+    });
+    rig.edit(|e| e.add_notes(source, &old)).unwrap();
+    rig.set_cycle(Some((0, BAR)), true);
+    rig.set_punch(Some((left, right)), true).unwrap();
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME + BEAT_TIME / 2);
+    assert!(rig.recording().is_empty());
+    for key in [60, 62, 64] {
+        press(&rig, key);
+        rig.play_for(2 * BEAT_TIME);
+        release(&rig, key);
+        let preview = &rig.recording()[0];
+        assert_eq!((preview.start, preview.end), (left, right));
+        assert_eq!(preview.notes[0].key, key);
+        if key != 64 {
+            rig.play_for(2 * BEAT_TIME);
+        }
+    }
+    rig.stop();
+    let clip = only_clip(&rig, track);
+    assert_eq!((clip.start, clip.end()), (0, BAR));
+    let keys = vec![
+        vec![40, 41, 42],
+        vec![40, 60, 42],
+        vec![40, 62, 42],
+        vec![40, 64, 42],
+    ];
+    assert_eq!(takes_of(&rig, &clip), (keys, "Take 4".into()));
+    let expected = [
+        (left - 1, left, 40),
+        (left, right, 64),
+        (right, right + BEAT / 2, 42),
+    ];
+    assert_eq!(played(&rig, track), expected);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(only_clip(&rig, track).source, source);
+}
+
+#[test]
+fn starting_and_stopping_inside_the_punch_keeps_only_that_part() {
+    for mode in OverlappingMidi::ALL {
+        let (mut rig, track) = pianist();
+        rig.set_overlapping_midi(mode);
+        rig.set_punch(Some((BEAT, BAR)), true).unwrap();
+        rig.play_from(2 * BEAT);
+        rig.play_for(BEAT_TIME / 4);
+        let from = rig.playhead() as Ticks;
+        rig.record().unwrap();
+        let note = tap(&mut rig, 60, BEAT_TIME / 2);
+        rig.play_for(BEAT_TIME / 2);
+        let preview = &rig.recording()[0];
+        let range = (preview.start, preview.end);
+        assert_eq!(range.0, from);
+        assert!(near(range.1, rig.playhead().round() as Ticks));
+        rig.stop();
+        let clip = only_clip(&rig, track);
+        assert_eq!((clip.start, clip.end()), range);
+        assert_played(&rig, track, &[(note.0, note.1, 60)]);
+    }
+}
+
+#[test]
+fn playing_only_outside_the_punch_makes_no_region_or_step() {
+    for mode in OverlappingMidi::ALL {
+        let (mut rig, track) = pianist();
+        rig.set_overlapping_midi(mode);
+        rig.set_punch(Some((BEAT, 2 * BEAT)), true).unwrap();
+        let steps = rig.history().len();
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME);
+        tap(&mut rig, 60, BEAT_TIME / 2);
+        rig.play_for(2 * BEAT_TIME);
+        tap(&mut rig, 62, BEAT_TIME);
+        rig.stop();
+        assert!(clips(&rig, track).is_empty());
+        assert_eq!(rig.history().len(), steps);
+        assert_eq!(unfinished(&rig), (0, 0));
+    }
+}
+
+#[test]
+fn a_crash_in_the_wait_offers_nothing_and_two_punches_recover_as_played() {
+    use moss_project_session::{AutomationMode, ParameterEdit};
+    for (wait, mode) in [
+        (true, OverlappingMidi::Merge),
+        (true, OverlappingMidi::TakeFolder),
+        (false, OverlappingMidi::TakeFolder),
+    ] {
+        let (mut rig, track) = pianist();
+        rig.set_overlapping_midi(mode);
+        let range = (BEAT, 2 * BEAT);
+        rig.set_cycle(Some((0, BAR)), true);
+        rig.set_punch(Some(range), true).unwrap();
+        rig.set_automation_mode(&[track], AutomationMode::Touch);
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME + TICK);
+        let plugin = rig.plugin();
+        plugin.gesture(nanos(&rig), ParameterEdit::Touched(7));
+        plugin.gesture(nanos(&rig), ParameterEdit::Moved(7, 0.75));
+        press(&rig, 60);
+        if wait {
+            rig.play_for(BEAT_TIME / 2);
+        } else {
+            rig.play_for(2 * BAR_TIME + BEAT_TIME / 2);
+        }
+        let logs = note_logs(&rig);
+        if wait {
+            rig.cancel_recording();
+            assert_eq!(unfinished(&rig), (0, 0));
+            reopen_with_logs(&mut rig, logs);
+            assert!(rig.interrupted_recordings().is_empty());
+        } else {
+            rig.stop();
+            let clip = only_clip(&rig, track);
+            let takes = takes_of(&rig, &clip);
+            assert_eq!(takes.0, [vec![60], vec![60]]);
+            let points = movements(&rig, track);
+            assert!(points.iter().any(|p| p.2 == 0.75));
+            rig.undo(UndoScope::Edits).unwrap();
+            reopen_with_logs(&mut rig, logs);
+            let found = rig.interrupted_recordings()[0].clone();
+            assert!((found.seconds - 1.).abs() < 0.001);
+            rig.recover_recording(&found.path).unwrap();
+            let clip = only_clip(&rig, track);
+            assert_eq!((clip.start, clip.end()), range);
+            assert_eq!(takes_of(&rig, &clip), takes);
+            assert_eq!(movements(&rig, track), points);
+            assert_played(&rig, track, &[(range.0, range.1, 60)]);
+        }
+    }
+}

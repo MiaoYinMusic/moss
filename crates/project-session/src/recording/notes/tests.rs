@@ -48,6 +48,7 @@ impl Player {
             track,
             track_name: "Keys".into(),
             from,
+            punch: None,
             starts_at: counts_in.then_some(from - BAR),
             heard: now,
             grid: None,
@@ -2981,4 +2982,177 @@ fn stretching_a_single_tick_of_expression_keeps_the_control_even_when_the_range_
     assert_eq!(range(&p), Some((0, 1)));
     p.editor.redo(Edits).unwrap();
     assert_eq!((stretched, range(&p)), (Some((0, 0)), Some((0, 0))));
+}
+
+fn punching(overlapping: OverlappingMidi, left: Ticks, right: Ticks) -> Player {
+    let mut p = Player::new(left, true, None);
+    p.take.punch = Some(Punch { left, right });
+    p.take.overlapping = overlapping;
+    p
+}
+
+#[test]
+fn autopunch_keeps_the_early_stroke_and_cuts_the_held_keys_and_pedal() {
+    let (left, right) = (BEAT, 3 * BEAT);
+    for mode in OverlappingMidi::ALL {
+        let mut p = punching(mode, left, right);
+        p.play(PEDAL_DOWN, 0, heard(0, 0));
+        p.play(ON, 60, heard(0, 0));
+        p.tap(61, 0, 0);
+        p.play(ON, 62, heard(0, left - EARLY));
+        p.play(NoteKind::Off, 62, heard(0, left - EARLY / 2));
+        assert!(p.take.is_empty());
+        p.play(NoteKind::Off, 60, heard(0, left + SHORTEST));
+        p.play(ON, 64, heard(0, 2 * BEAT));
+        p.play(ON, 65, heard(0, right - 1));
+        p.play(ON, 67, heard(0, right));
+        p.play(PEDAL_UP, 0, heard(0, BAR));
+        let music = p.take.finished();
+        let notes: Vec<_> = music
+            .notes
+            .iter()
+            .map(|n| (n.start, n.length, n.key))
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                (left, SHORTEST, 60),
+                (left, EARLY / 2, 62),
+                (2 * BEAT, BEAT, 64)
+            ]
+        );
+        let pedal: Vec<_> = music.controls.iter().map(|c| (c.tick, c.amount)).collect();
+        assert_eq!(pedal, [(left, 1.), (right, 0.)]);
+        assert_eq!(p.played().len(), 3);
+        assert_eq!(p.regions(), [(left, right)]);
+    }
+}
+
+#[test]
+fn the_grid_cannot_move_an_attack_out_of_the_punch() {
+    let (left, right) = (BEAT + EARLY, 3 * BEAT - EARLY);
+    for mode in OverlappingMidi::ALL {
+        let mut p = punching(mode, left, right);
+        p.cycle = Some((0, BAR));
+        p.take.grid = Some(BEAT);
+        let folder = crate::support::TempFolder::new("diary");
+        p.take.write_to(folder.path()).unwrap();
+        p.tap(60, 0, left);
+        p.play(ON, 62, heard(0, 2 * BEAT - EARLY));
+        p.play(ON, 64, heard(0, right - SHORTEST));
+        p.take.look(heard(0, right), 0., p.cycle);
+        p.take.save().unwrap();
+        let path = p.take.path().unwrap();
+        let recovered = read(path, &p.editor).unwrap();
+        assert_eq!(recovered.finished(), p.take.finished());
+        let text = std::fs::read_to_string(path).unwrap();
+        let older = text.replace("punch", "unknown");
+        std::fs::write(path, older).unwrap();
+        let old = read(path, &p.editor).unwrap();
+        assert_eq!(old.grid, None);
+        let notes = old.notes();
+        assert_eq!(notes.len(), 3);
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.start >= left && n.start + n.length <= right)
+        );
+        let expected = [
+            (left, left + BEAT / 2, 60),
+            (2 * BEAT, right, 62),
+            (right - SHORTEST, right, 64),
+        ];
+        assert_eq!(p.played(), expected);
+    }
+}
+
+#[test]
+fn each_punch_begins_with_what_is_still_down_and_ends_before_the_gap() {
+    let (left, right) = (BEAT, 3 * BEAT);
+    for mode in OverlappingMidi::ALL {
+        let mut p = punching(mode, left, right);
+        p.cycle = Some((0, BAR));
+        p.play(ON, 60, heard(0, 2 * BEAT));
+        p.play(PEDAL_DOWN, 0, heard(0, 2 * BEAT));
+        p.tap(61, 0, right);
+        let repeated = p.take.repeated().unwrap();
+        if p.take.makes_takes() {
+            assert_eq!(repeated.silences, Some((left, right)));
+        } else {
+            assert_eq!(repeated.notes.len(), 1);
+            assert_eq!(repeated.controls.last().unwrap().tick, right);
+        }
+        p.play(NoteKind::Off, 60, heard(1, 2 * BEAT));
+        p.play(ON, 62, heard(1, right + EARLY));
+        p.play(PEDAL_UP, 0, heard(1, right + EARLY));
+        p.play(ON, 64, heard(2, left - EARLY));
+        p.take.look(heard(2, right + 1), 0., p.cycle);
+        assert_eq!(p.take.range(), (left, right));
+        assert!((p.take.seconds(p.editor.project().tempo()) - 3.).abs() < 1e-6);
+        let passes = p.take.passes();
+        assert_eq!(passes.len(), 3);
+        assert_eq!(p.take.plays(&passes), 2);
+        for (pass, keys) in passes.iter().zip([vec![60], vec![60], vec![62, 64]]) {
+            assert_eq!((pass.start, pass.end), (left, right));
+            assert_eq!(pass.notes.iter().map(|n| n.key).collect::<Vec<_>>(), keys);
+            let pedal: Vec<_> = pass.controls.iter().map(|c| (c.tick, c.amount)).collect();
+            if pass.number < 2 {
+                let down = if pass.number == 0 { 2 * BEAT } else { left };
+                assert_eq!(pedal, [(down, 1.), (right, 0.)]);
+            } else {
+                assert!(pedal.is_empty());
+            }
+        }
+        p.played();
+        assert_eq!(p.regions(), [(left, right)]);
+        if p.take.makes_takes() {
+            let keys = vec![vec![60], vec![60], vec![62, 64]];
+            assert_eq!(p.takes(), [(keys, "Take 3".into())]);
+        }
+    }
+}
+
+#[test]
+fn a_punch_recovers_only_the_part_already_played() {
+    let (left, right) = (BEAT, 3 * BEAT);
+    for mode in OverlappingMidi::ALL {
+        let mut p = punching(mode, left, right);
+        p.cycle = Some((0, BAR));
+        let folder = crate::support::TempFolder::new("diary");
+        p.take.write_to(folder.path()).unwrap();
+        p.play(PEDAL_DOWN, 0, heard(0, 1));
+        p.tap(55, 0, 2);
+        p.play(ON, 60, heard(0, left - EARLY));
+        for (pass, tick) in [(0, left - 1), (0, 2 * BEAT), (0, right), (1, right + 1)] {
+            p.take.look(heard(pass, tick), 0., p.cycle);
+            p.take.save().unwrap();
+            let path = p.take.path().unwrap();
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(text.contains(&format!("punch = 0 0 {left} {right}\n")));
+            assert!(!text.contains(" 55 "));
+            let recovered = read(path, &p.editor).unwrap();
+            assert_eq!(recovered.range(), p.take.range());
+            assert_eq!(recovered.finished(), p.take.finished());
+            assert_eq!(recovered.is_empty(), tick < left);
+            // Without the line about the range, as 0.2.10 reads it.
+            let older = folder.path().join("Older.notes");
+            std::fs::write(&older, text.replace("punch", "unknown")).unwrap();
+            let older = read(&older, &p.editor).unwrap();
+            assert_eq!(older.notes(), p.take.notes());
+            // In the gap it has a pedal that goes down and up in one moment.
+            let click = if tick < right { 0 } else { 2 };
+            let pedal = p.take.finished().controls;
+            let older = older.finished().controls;
+            assert_eq!(older[..older.len() - click], pedal, "{pass} {tick}");
+            if tick == right {
+                p.play(PEDAL_UP, 0, heard(pass, right + 1));
+            }
+            if pass == 1 {
+                assert_eq!(recovered.passes().len(), 2);
+                assert!(recovered.played_moves().next().is_none());
+                assert_eq!(text.matches("on = ").count(), 2);
+                assert!(text.contains(&format!("jump = {right} {left}")));
+            }
+        }
+    }
 }

@@ -5,6 +5,7 @@
 //! ```text
 //! track = 0123…            where it belongs
 //! from = 61440
+//! punch = 0 0 61440 90000  the two locators, after a pass and tick for older readers
 //! takes = 0 0              each pass is a take; an older Moss skips this line
 //! on = 0 62000 60 100      a key: pass, tick, key, velocity
 //! off = 0 70000 60
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 use moss_audio_engine::host_time_from_nanos;
 use moss_project_model::{ControlKind, Editor, OverlappingMidi, SourceId, TrackId};
 
-use super::{Beginning, HeldMidiInput, Move, NoteTake, Place};
+use super::{BEFORE, Beginning, HeldMidiInput, Move, NoteTake, Place, Punch, SHORTEST};
 use crate::recording::audio_take::new_name;
 use crate::recording::recovery::NOTES;
 use crate::sounds::{RecordedAutomation, Sounds};
@@ -41,6 +42,11 @@ pub(super) struct MidiRecoveryLog {
     news: String,
     /// When it was written, in host time.
     written_at: u64,
+    /// For a punch, how much input has been seen.
+    strokes: usize,
+    moves: usize,
+    /// Stroke, pass and whether its attack is already in the log.
+    pending: Vec<(usize, usize, bool)>,
 }
 
 impl MidiRecoveryLog {
@@ -67,7 +73,7 @@ impl NoteTake {
             self.starts_at,
             self.first_pass,
         );
-        if let Some(grid) = self.grid {
+        if let Some(grid) = self.grid.filter(|_| self.punch.is_none()) {
             text += &format!("grid = {grid}\n");
         }
         for source in &self.shared {
@@ -76,6 +82,14 @@ impl NoteTake {
         if self.overlapping == OverlappingMidi::TakeFolder {
             // The numbers mean nothing. Without them, Moss 0.2.8 would stop reading here.
             text += "takes = 0 0\n";
+        }
+        if let Some(Punch { left, right }) = self.punch {
+            // 0.2.10 reads a pass and tick before skipping an unknown line.
+            let _ = writeln!(text, "punch = 0 0 {left} {right}");
+            // Its quantizer could move the attack out of the punch.
+            if let Some(grid) = self.grid {
+                let _ = writeln!(text, "punch_grid = 0 0 {grid}");
+            }
         }
         self.diary.news.insert_str(0, &text);
         self.save()
@@ -105,8 +119,93 @@ impl NoteTake {
         }
     }
 
+    /// Finish the log in the plug-in's own time before cutting its passes.
+    pub fn finish_rides(&mut self) {
+        if self.punch.is_none() {
+            return;
+        }
+        let (left, right) = self.range();
+        let Some(rides) = &mut self.rides else { return };
+        if self.diary.file.is_some() {
+            rides.write_down(None, &mut self.diary.news, self.now.pass, self.now.tick);
+        }
+        if !rides.cut(left, right) {
+            self.rides = None;
+        }
+    }
+
+    /// Wait for the left edge before writing a key. Even a reader without
+    /// Autopunch then sees just the strokes that made it into each pass.
+    fn write_keys(&mut self) {
+        let mut pending = std::mem::take(&mut self.diary.pending);
+        for i in self.diary.strokes..self.strokes.len() {
+            pending.push((i, self.strokes[i].start.pass, false));
+        }
+        self.diary.strokes = self.strokes.len();
+        for (i, first, down) in pending {
+            let stroke = &self.strokes[i];
+            let last = stroke.end.unwrap_or(self.now).pass;
+            for pass in first..=last {
+                let note = self.note(stroke, pass, self.now);
+                let open = pass == self.now.pass;
+                let Some((_, note)) = note else {
+                    let start = stroke.start.tick.max(self.left(pass));
+                    if open && (stroke.end.is_none() || self.now.tick < start + SHORTEST) {
+                        self.diary.pending.push((i, pass, false));
+                    }
+                    continue;
+                };
+                let key = stroke.key;
+                let start = note.played.start;
+                if pass != first || !down {
+                    let velocity = stroke.velocity;
+                    self.diary
+                        .add(format_args!("on = {pass} {start} {key} {velocity}"));
+                }
+                let end = start + note.played.length;
+                let early = stroke.start.tick < start && end == self.now.tick;
+                if open && (stroke.end.is_none() || early) {
+                    self.diary.pending.push((i, pass, true));
+                } else {
+                    self.diary.add(format_args!("off = {pass} {end} {key}"));
+                }
+            }
+        }
+    }
+
+    /// Older readers play every move after a jump. Give them the value at
+    /// entry, and keep the earlier tick so it still counts as held, not played.
+    fn write_moves(&mut self) {
+        for m in &self.moves[self.diary.moves..] {
+            let Place { pass, tick } = m.place;
+            let left = self.left(pass);
+            if pass == self.now.pass && self.now.tick <= left {
+                break;
+            }
+            let kind = KindText::of(m.kind).unwrap();
+            let amount = m.amount;
+            if pass > 0 && tick < left {
+                self.diary
+                    .add(format_args!("move = {pass} {left} {kind} {amount} {tick}"));
+            } else {
+                self.diary
+                    .add(format_args!("move = {pass} {tick} {kind} {amount}"));
+            }
+            self.diary.moves += 1;
+        }
+    }
+
     /// Writes down everything until now.
     pub fn save(&mut self) -> io::Result<()> {
+        if self.punch.is_some() {
+            self.write_keys();
+            self.write_moves();
+        }
+        let Place { pass, mut tick } = self.now;
+        if self.punch.is_some() && pass > 0 {
+            // An older reader would release the pedal in the gap.
+            tick = tick.max(self.left(pass));
+        }
         let MidiRecoveryLog {
             file, length, news, ..
         } = &mut self.diary;
@@ -114,7 +213,7 @@ impl NoteTake {
         if let Some(rides) = &mut self.rides {
             rides.write_down(None, news, self.now.pass, self.now.tick);
         }
-        let now = format!("now = {} {}\n", self.now.pass, self.now.tick);
+        let now = format!("now = {pass} {tick}\n");
         let text = [&**news, &now].concat();
         // What an error has left half written is written again at the same place.
         file.write_all_at(text.as_bytes(), *length)?;
@@ -184,6 +283,7 @@ fn an_older_moss_reads_on_after_the_line_about_takes() {
             track: TrackId::from_raw(0x11),
             track_name: "Pad".into(),
             from: 0,
+            punch: None,
             starts_at: Some(0),
             heard: None,
             grid: Some(960),
@@ -231,6 +331,7 @@ fn parse(text: &str, editor: &Editor) -> Option<NoteTake> {
         track: TrackId::from_raw(track),
         track_name: name,
         from,
+        punch: None,
         starts_at: Some(starts_at),
         heard: None,
         grid,
@@ -251,6 +352,7 @@ fn parse(text: &str, editor: &Editor) -> Option<NoteTake> {
             break;
         }
     }
+    take.finish_rides();
     Some(take)
 }
 
@@ -261,7 +363,15 @@ impl NoteTake {
         let mut values = values.split(' ');
         let mut number = || values.next()?.parse::<i64>().ok();
         if what == "jump" {
-            self.jumps.push((number()?, number()?));
+            let (end, start) = (number()?, number()?);
+            self.jumps.push((end, start));
+            if self.punch.is_some() {
+                // Even a log torn just here has the whole previous pass.
+                self.now = Place {
+                    pass: self.jumps.len(),
+                    tick: start,
+                };
+            }
             return Some(());
         }
         if what == "cycle" {
@@ -276,6 +386,19 @@ impl NoteTake {
         if place.pass > self.jumps.len() {
             return None;
         }
+        if what == "punch" {
+            let (left, right) = (number()?, number()?);
+            if !(0..=self.from).contains(&left) || right <= self.from || right > super::MAX_TIME {
+                return None;
+            }
+            self.punch = Some(Punch { left, right });
+            self.now = BEFORE;
+            return Some(());
+        }
+        if what == "punch_grid" && self.punch.is_some() {
+            self.grid = Some(number()?).filter(|grid| *grid > 0);
+            return Some(());
+        }
         let mut seven_bits = || u8::try_from(number()?).ok().filter(|n| *n < 128);
         match what {
             "on" => self.strike(seven_bits()?, seven_bits()?.max(1), place),
@@ -283,6 +406,12 @@ impl NoteTake {
             "move" => {
                 let kind = kind_of(values.next()?)?;
                 let amount = values.next()?.parse().ok()?;
+                let mut place = place;
+                if self.punch.is_some()
+                    && let Some(earlier) = values.next()
+                {
+                    place.tick = earlier.parse().ok()?;
+                }
                 self.moves.push(Move {
                     place,
                     kind,

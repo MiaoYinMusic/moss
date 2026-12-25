@@ -144,11 +144,12 @@ impl NewMidiTake {
     /// This one with what `before` has outside its part. That is what somebody would hear who
     /// had recorded one after the other.
     pub fn over(self, before: &Self) -> Self {
-        self.over_with_range(before).0
+        self.over_with_range(before, false).0
     }
 
     /// With the part that was played: none of the notes in it is from `before`.
-    fn over_with_range(self, before: &Self) -> (Self, (Ticks, Ticks)) {
+    /// With exact edges an early attack stays on the side where it was played.
+    pub fn over_with_range(self, before: &Self, exact: bool) -> (Self, (Ticks, Ticks)) {
         let (from, to) = (self.start, self.end);
         let mut right = to;
         let goes_on = to < before.end;
@@ -158,10 +159,13 @@ impl NewMidiTake {
         for note in &before.notes {
             // A late stop can leave the downbeat to the old take, unless it was played again.
             let stays = note.start >= to
-                || goes_on
+                || !exact
+                    && goes_on
                     && begins_behind(note.start, note.start + note.length, to)
                     && last.is_none_or(|at| at < note.start.saturating_sub(A_LITTLE));
-            let length = match begins_behind(note.start, note.start + note.length, from) {
+            let inside = note.start >= from
+                || !exact && begins_behind(note.start, note.start + note.length, from);
+            let length = match inside {
                 _ if stays => {
                     if note.start >= from {
                         right = right.min(note.start);
@@ -241,6 +245,19 @@ impl Editor {
         takes: &[NewMidiTake],
         plays: Option<usize>,
     ) -> Result<ClipId, EditError> {
+        self.record_midi_takes_in(track, into, takes, plays, None)
+    }
+
+    /// With Autopunch the edges are deliberate, even for an attack just before one.
+    /// A new region fills exactly the recorded range.
+    pub fn record_midi_takes_in(
+        &mut self,
+        track: TrackId,
+        into: Option<ClipId>,
+        takes: &[NewMidiTake],
+        plays: Option<usize>,
+        punch: Option<(Ticks, Ticks)>,
+    ) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
             let start = takes.iter().map(|take| take.start).min();
             let end = takes.iter().map(|take| take.end).max();
@@ -249,9 +266,10 @@ impl Editor {
             else {
                 return Err(EditError::OutOfRange("the recording is empty"));
             };
-            let clip = match into {
-                Some(clip) => clip,
-                None => editor.new_bars((track, track), start, end)?,
+            let clip = match (into, punch) {
+                (Some(clip), _) => clip,
+                (_, Some((left, right))) => editor.add_midi_clip(track, left, right - left, "")?,
+                _ => editor.new_bars((track, track), start, end)?,
             };
             let mut clip = editor.find_clip(clip)?;
             editor.check_notes(clip.source)?;
@@ -299,7 +317,9 @@ impl Editor {
             base.end = clip.source_end;
             let mut made = Vec::new();
             for take in others {
-                let (next, played) = take.in_source(&clip).over_with_range(&base);
+                let (next, played) = take
+                    .in_source(&clip)
+                    .over_with_range(&base, punch.is_some());
                 let source = editor.new_notes(signature, length, &next)?;
                 if !next.alternative {
                     base = next;
