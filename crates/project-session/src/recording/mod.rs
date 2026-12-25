@@ -628,6 +628,8 @@ impl Recording {
         let Some((from, first)) = &mut self.punch_in else {
             return false;
         };
+        // What played before R can still be heard, also a take, and anywhere in the song.
+        let heard = heard.filter(|h| h.seeks == core.engine.seeks());
         let Some((tick, pass)) = place_of(heard) else {
             return true;
         };

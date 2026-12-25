@@ -1989,6 +1989,8 @@ struct Outcome {
     notices: Vec<String>,
     /// Where each region is, its takes, and the one that is chosen.
     regions: Vec<(Ticks, Ticks, Vec<String>, Option<String>)>,
+    /// After Capture as Recording, if there was something for it.
+    captured: Option<moss_project_model::Performance>,
     /// Played from the beginning afterwards.
     result: Vec<f32>,
 }
@@ -2061,7 +2063,9 @@ fn perform(
         if here >= how.until {
             break;
         }
-        let wants = (PUNCH.0 + Q / 5..PUNCH.0 + 3 * Q / 5).contains(&here);
+        // At once, before the range, in it and behind it. No tick falls on these edges.
+        let strokes = [1, Q / 2 + 1, PUNCH.0 + Q / 5 + 1, PUNCH.1 + Q / 2 + 1];
+        let wants = strokes.iter().any(|&at| (at..at + Q / 4).contains(&here));
         if wants != is_down {
             key(rig, 72, wants);
             is_down = wants;
@@ -2081,6 +2085,7 @@ fn perform(
         (clip.start, clip.end(), takes.collect(), chosen)
     });
     let regions = regions.collect();
+    let captured = (rig.capture_midi().ok()).map(|_| rig.project().performance(track));
     load(rig, track);
     rig.play_from(0);
     Outcome {
@@ -2088,6 +2093,7 @@ fn perform(
         previews,
         notices: rig.notices(),
         regions,
+        captured,
         result: pass(rig, 25 * MOMENT),
     }
 }
@@ -2096,6 +2102,7 @@ fn assert_same(ours: &Outcome, alone: &Outcome, why: &str) {
     assert_eq!(ours.previews, alone.previews, "{why}");
     assert_eq!(ours.notices, alone.notices, "{why}");
     assert_eq!(ours.regions, alone.regions, "{why}");
+    assert_eq!(ours.captured, alone.captured, "{why}");
     // What was heard before R rings on a little.
     let tail = 2 * 9_600;
     assert!(ours.heard.get(tail..) == alone.heard.get(tail..), "{why}");
@@ -2112,7 +2119,7 @@ fn a_punch_that_begins_while_a_take_is_heard_is_as_without_it() {
     };
     for playing in [false, true] {
         // Not at all, and until after the range.
-        for until in [PUNCH.0 - Q / 20, 4 * Q] {
+        for until in [PUNCH.0 - Q / 20, 4 * Q + 1] {
             let how = |listening| Performance {
                 playing,
                 listening,
@@ -2152,7 +2159,7 @@ fn a_punch_of_notes_that_begins_while_a_take_is_heard_is_as_without_it() {
         ways.map(|(playing, count_in)| (mode, playing, count_in))
     });
     for (mode, playing, count_in) in ways {
-        for until in [-Q, PUNCH.0 - Q / 20, 4 * Q] {
+        for until in [1 - Q, PUNCH.0 - Q / 20, 4 * Q + 1] {
             let how = |listening| Performance {
                 playing,
                 listening,
@@ -2160,6 +2167,8 @@ fn a_punch_of_notes_that_begins_while_a_take_is_heard_is_as_without_it() {
                 until,
             };
             let alone = performed(mode, count_in, how(false));
+            let plays_outside = until > PUNCH.1 || until > 1 && !playing;
+            assert_eq!(alone.captured.is_some(), plays_outside);
             let nothing: &[_] = if until > PUNCH.1 { &[] } else { &[NOT_REACHED] };
             assert_eq!(alone.notices, nothing);
             let ours = performed(mode, count_in, how(true));
@@ -2182,7 +2191,7 @@ fn asking_for_a_take_during_a_punch_is_refused_as_during_any_recording() {
                 playing: false,
                 listening: false,
                 asking,
-                until: 4 * Q,
+                until: 4 * Q + 1,
             };
             perform(&mut rig, Some(&mut microphone), (clip, id), how)
         };
