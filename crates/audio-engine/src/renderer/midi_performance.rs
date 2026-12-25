@@ -201,6 +201,7 @@ pub(crate) struct Performance {
     release_live: bool,
     chase: bool,
     chase_take: bool,
+    chase_controls: bool,
 
     raw: EventList<Raw>,
     raw_controls: usize,
@@ -243,6 +244,7 @@ impl Performance {
             release_live: false,
             chase: true,
             chase_take: false,
+            chase_controls: false,
             raw: EventList {
                 events: Box::default(),
                 len: 0,
@@ -394,7 +396,7 @@ impl Performance {
         if !has_arp && is_gone && has_more_takes(now, was, from) {
             self.chase_take = true;
         } else if is_gone || new.midi_fx.is_some() && !Arc::ptr_eq(&new.controls, &old.controls) {
-            self.chase = true;
+            self.chase_controls = true;
         }
     }
 
@@ -622,13 +624,17 @@ impl Performance {
         }
         if let Some(window) = window {
             let mut chased = 0;
-            if self.chase || self.chase_take {
+            let with_notes = self.chase || self.chase_take;
+            if with_notes || self.chase_controls {
                 // After a jump nothing of the old take is left.
                 self.chase_take &= !self.chase;
                 self.chase_controls(track, controls_used, window.from);
-                chased = self.chase_notes(track, notes_by_key, window.from);
+                if with_notes {
+                    chased = self.chase_notes(track, notes_by_key, window.from);
+                }
                 self.chase = false;
                 self.chase_take = false;
+                self.chase_controls = false;
             }
             self.collect_controls(track, &window);
             if track.midi_fx.is_none() {

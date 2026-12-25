@@ -691,31 +691,52 @@ fn choosing_a_later_take_or_moving_a_folder_leaves_the_pedal_down() {
 
 #[test]
 fn a_take_that_is_gone_leaves_no_pedal_behind() {
-    let song = |takes: &[crate::PlanTake], has_pedal: bool| {
-        let mut track = instrument(&[(0, T, 60)]);
+    let song = |takes: &[crate::PlanTake], is_there: bool| {
+        let notes: &[_] = if is_there { &[(0, BEAT, 60)] } else { &[] };
+        let mut track = instrument(notes);
         track.performance = takes.into();
         let pedal = PlanControl {
             tick: 0,
             kind: PEDAL,
         };
-        track.controls = has_pedal.then_some(pedal).into_iter().collect();
+        track.controls = is_there.then_some(pedal).into_iter().collect();
         plan(125., vec![track])
     };
     let after = |next| {
         let mut rig = fx_rig(song(&[take(2, 0, BEAT)], true));
         rig.send(Message::Play);
         rig.run(480, 120);
-        assert_eq!(rig.take_log(), [(0, 60, ON), (24, 60, OFF)]);
+        assert_eq!(rig.take_events().len(), 2);
         rig.set_plan(next);
         rig.run(120, 120);
         rig.take_events()
     };
+    let released = [(480, 60, NoteKind::Off), (480, 0, PEDAL_UP)];
     // The region was deleted, or plays another take somewhere else.
-    assert_eq!(after(song(&[], false)), [(480, 0, PEDAL_UP)]);
+    assert_eq!(after(song(&[], false)), released);
     let elsewhere = take(1, BEAT, 2 * BEAT);
-    assert_eq!(after(song(&[elsewhere], false)), [(480, 0, PEDAL_UP)]);
-    // Flattened, it goes on as it was.
+    assert_eq!(after(song(&[elsewhere], false)), released);
+    // Flattened or split, it goes on as it was.
     assert_eq!(after(song(&[], true)), []);
+    let parts = [take(2, 0, T), take(2, T, BEAT)];
+    assert_eq!(after(song(&parts, true)), []);
+}
+
+#[test]
+fn a_take_that_is_gone_strikes_no_older_note_again() {
+    let song = |takes: &[crate::PlanTake], notes: &[_]| {
+        let mut track = instrument(notes);
+        track.performance = takes.into();
+        plan(125., vec![track])
+    };
+    // The short note of the take has cut off the long one of another region.
+    let mut rig = fx_rig(song(&[take(1, T, BEAT)], &[(0, T, 60), (T, T, 60)]));
+    rig.send(Message::Play);
+    rig.run(480, 120);
+    rig.take_events();
+    rig.set_plan(song(&[], &[(0, BEAT, 60)]));
+    rig.run(480, 120);
+    assert_eq!(rig.take_events(), []);
 }
 
 #[test]
