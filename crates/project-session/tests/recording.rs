@@ -3780,6 +3780,29 @@ fn playing_only_outside_the_punch_makes_no_region_or_step() {
 }
 
 #[test]
+fn a_crash_offers_no_recording_in_which_nothing_was_played() {
+    for mode in OverlappingMidi::ALL {
+        for punch in [None, Some((BEAT, 2 * BEAT))] {
+            let (mut rig, _) = pianist();
+            rig.set_overlapping_midi(mode);
+            rig.set_punch(punch.or(Some((0, BEAT))), punch.is_some())
+                .unwrap();
+            rig.record().unwrap();
+            rig.play_for(BAR_TIME + 3 * BEAT_TIME);
+            if punch.is_some() {
+                tap(&mut rig, 60, BEAT_TIME);
+            }
+            rig.play_for(BAR_TIME);
+            let logs = note_logs(&rig);
+            rig.cancel_recording();
+            reopen_with_logs(&mut rig, logs);
+            let found = rig.interrupted_recordings();
+            assert!(found.is_empty(), "{mode:?}, {punch:?}: {found:?}");
+        }
+    }
+}
+
+#[test]
 fn a_crash_in_the_wait_offers_nothing_and_two_punches_recover_as_played() {
     use moss_project_session::{AutomationMode, ParameterEdit};
     for (wait, mode) in [
