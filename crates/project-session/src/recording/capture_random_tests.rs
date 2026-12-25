@@ -1,7 +1,8 @@
 //! Random performances with and without Record. Replay one with MOSS_SEEDS_FROM and
-//! MOSS_CAPTURE_SEEDS=1. Among thousands, one or two differ and are right: a pedal can go
-//! up before the first note of a slower keyboard arrives, and with Merge a wheel held into
-//! the last pass counts there until the take ends, which Record lets end later.
+//! MOSS_CAPTURE_SEEDS=1. Among a thousand, up to four differ and are right: a pedal can go
+//! up before the first note of a slower keyboard arrives, a wheel counts until the take ends,
+//! which Record lets end later, a held key can end at the edge of the region, and a key struck
+//! in the tick in which Record ends is only in the capture.
 
 use moss_midi_input::Message;
 use moss_project_model::{
@@ -225,7 +226,8 @@ fn check_regions(p: &Project, before: &Project, bounds: (Ticks, Ticks)) {
                     (c.source_start..c.source_end).contains(&n.start),
                     "{n:?} in {c:?}"
                 );
-                assert!(n.length >= SHORTEST, "{n:?}");
+                // The rest of a key behind the edge of a region can be shorter.
+                assert!(n.length >= SHORTEST || n.hold.from.is_some(), "{n:?}");
             }
         }
         let Some(old) = before.clip(c.id) else {

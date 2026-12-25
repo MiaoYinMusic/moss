@@ -274,6 +274,24 @@ fn seeking_to_the_same_tick_separates_what_was_heard() {
 }
 
 #[test]
+fn a_seek_goes_on_in_the_pass_that_is_heard_but_a_start_after_a_stop_does_not() {
+    let mut engine = Engine::offline(Plan::default(), RATE);
+    engine.set_loop(Some((0, BEAT)));
+    engine.play();
+    // Two beats per second.
+    engine.advance(millis(1_250));
+    engine.seek(0);
+    assert_eq!(engine.playhead_and_pass(), (0., 2));
+    engine.stop();
+    engine.seek(0);
+    engine.play();
+    // Nothing of it is rendered yet, and the third pass is still heard.
+    assert_eq!(engine.playhead_and_pass(), (0., 0));
+    engine.advance(millis(750));
+    assert_eq!(engine.playhead_and_pass().1, 1);
+}
+
+#[test]
 fn the_playhead_shows_the_count_in_and_then_the_destination_of_a_seek() {
     let mut engine = Engine::offline(Plan::default(), RATE);
     let beats = |engine: &Engine| engine.playhead() / BEAT as f64;

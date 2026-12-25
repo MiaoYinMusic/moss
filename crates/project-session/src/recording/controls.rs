@@ -377,8 +377,8 @@ impl Session {
         self.core.changed.transport = true;
     }
 
-    /// The regions that are being recorded, one on each track. They are there from the
-    /// count-in until the real ones are in the project.
+    /// The regions that are being recorded, until the real ones are in the project.
+    /// With Autopunch they appear when playback reaches the range.
     pub fn recording(&self) -> &[RecordingPreview] {
         self.recording.previews()
     }

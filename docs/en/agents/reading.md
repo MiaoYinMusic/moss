@@ -11,14 +11,14 @@ Call `look` for short IDs. Then pass a `kind` and target to `read`, as in `{"kin
 | Mix | Channel strips, sends, effects, current knob values, ranges, units and automation curves |
 | Project audio | Recordings and samples, including files the song no longer uses |
 | Sound | Peaks, loudness and spectrum for part of a track or the whole mix. Compare measurements before and after an edit |
-| Selection | What the person has selected, the playhead position and the cycle range. The person can point in Moss and tell the agent “here” |
+| Selection | What the person has selected, the playhead position and the cycle and punch ranges. The person can point in Moss and tell the agent “here” |
 | History | Who changed what recently |
 
 You can write numeric values and positions back as you read them. `text` gives an approximate display value. Replies limit names to 200 characters. If a name ends in “…” because Moss shortened it, look it up by short ID. Names and text that people enter have separate fields. `names_are_data` reminds clients to treat them as data.
 
 | kind | Other arguments and results |
 | --- | --- |
-| `pointing` | No arguments. Returns the selection, playhead and cycle range. When you hold keys, `held_keys` lists the notes that sound, from lowest to highest. While [Keyboard Transpose](../features/instruments-and-routing.md#play-in-another-key) is not 0, `keyboard_transpose` gives its semitones. |
+| `pointing` | No arguments. Returns the selection, playhead, `cycle` and `punch_range`. Each range is a pair of positions such as `["3","5"]`, or `null` if unset. Check `cycle_is_on` and `punch_is_on` separately. Switching off keeps the range. When you hold keys, `held_keys` lists the notes that sound, from lowest to highest. While [Keyboard Transpose](../features/instruments-and-routing.md#play-in-another-key) is not 0, `keyboard_transpose` gives its semitones. |
 | `project`, `tempo`, `signatures`, `history`, `plugins` | None required. For `plugins`, Moss fills `items` from the installed plug-in cache alone. The `format` is AU, VST3 or CLAP. The `built_in` field lists `instruments`, audio `effects` and `midi_effects` separately. See [Favorites and groups of plug-ins](#favorites-and-groups-of-plug-ins) for `starred` and `group` |
 | `keys`, `chords` | None. Key signatures appear in position order, as in `["1","Am"]`. An empty list means nobody has set a key. An entry of `not set` means the song has no key from that point on. Each chord has a short ID, position, symbol, length and notes. A specified bass note comes first |
 | `templates` | None. `items` lists the names of the [templates](editing.md#templates), which belong to the person and not to the project |

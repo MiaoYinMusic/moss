@@ -67,6 +67,17 @@ impl<'a> Rig<'a> {
         Self::with_window(session, parts, None, cx)
     }
 
+    fn with_punch(range: (Ticks, Ticks), cx: &'a mut TestAppContext) -> Self {
+        let parts = support::Rig::without_project("window");
+        let session = Session::with_editor(demo::editor(40, 7), parts.setup()).unwrap();
+        let saved = crate::project_window::layout::SavedWindow {
+            punch: Some(range),
+            punch_is_on: true,
+            ..Default::default()
+        };
+        Self::with_window(session, parts, Some(saved), cx)
+    }
+
     fn with_window(
         session: Session,
         parts: support::Rig,
@@ -289,13 +300,18 @@ impl<'a> Rig<'a> {
         (start, end, transport.cycle_is_on)
     }
 
-    /// Window position of a time in the upper half of the ruler.
+    /// Window position of a time at the top of the ruler.
     fn in_cycle_strip(&mut self, tick: Ticks) -> Point<Pixels> {
         let x = self.at(tick, 0).x;
         let y = self
             .cx
             .read(|cx| self.timeline.read(cx).areas.cycle.center().y);
         point(x, y)
+    }
+
+    fn in_punch_strip(&mut self, tick: Ticks) -> Point<Pixels> {
+        let x = self.at(tick, 0).x;
+        point(x, self.timeline(|t| t.areas.punch.center().y))
     }
 
     /// Starts typing in a text field: the tempo in the LCD.
@@ -431,6 +447,9 @@ fn shortcuts_type_into_a_text_field_instead(cx: &mut TestAppContext) {
     let moved = rig.clip(DRUMS);
 
     rig.edit_tempo();
+    rig.cx
+        .simulate_keystrokes("ctrl-alt-cmd-p ctrl-alt-cmd-i ctrl-alt-cmd-o");
+    assert_eq!(rig.transport().punch, None);
     rig.cx.simulate_input("o c");
     assert!(!rig.is_playing() && !rig.is_cycling());
     rig.cx.simulate_keystrokes("backspace backspace");
@@ -551,6 +570,195 @@ fn dragging_in_the_cycle_strip_makes_a_range_that_a_click_keeps(cx: &mut TestApp
         (5 * BAR) as f64,
         "starts at the left locator"
     );
+}
+
+#[gpui::test]
+fn autopunch_shares_the_ruler_without_moving_the_tracks(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let before = r.timeline(|t| t.areas);
+    assert_eq!(before.cycle.size.height, px(16.));
+    assert_eq!(before.seek.size.height, px(22.));
+    let here = r.in_seek_strip(BAR + BAR / 4);
+    r.click(here);
+    r.click_widget("autopunch");
+    let range = Some((2 * BAR, 3 * BAR));
+    assert_eq!(r.transport().active_punch(), range);
+    let on = r.timeline(|t| t.areas);
+    assert_eq!(on.cycle.size.height, px(12.));
+    assert_eq!(on.punch.size.height, px(10.));
+    assert_eq!(on.seek.size.height, px(16.));
+    assert_eq!(on.lanes, before.lanes);
+
+    let toggle = Modifiers {
+        alt: true,
+        platform: true,
+        ..Modifiers::default()
+    };
+    for (at, on) in [
+        (r.in_punch_strip(2 * BAR), false),
+        (r.in_cycle_strip(BAR), true),
+        (r.in_seek_strip(0), false),
+    ] {
+        r.cx.simulate_click(at, toggle);
+        assert_eq!(r.transport().punch_is_on, on);
+    }
+    assert_eq!(r.transport().punch, range);
+    assert_eq!(r.cycle(), (0, 4 * BAR, false));
+    assert_eq!(r.playhead(), (BAR + BAR / 4) as f64);
+    assert_eq!(r.timeline(|t| t.areas.seek), before.seek);
+    r.press("ctrl-alt-cmd-p", false);
+    assert_eq!(r.transport().active_punch(), range);
+}
+
+#[gpui::test]
+fn punch_locators_use_the_playhead_and_carry_the_other_end_past_it(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = 2 * BAR + 123 * T;
+    r.document.update(r.cx, |w, _| w.session_mut().seek(at - 1));
+    r.press("ctrl-alt-cmd-i", false);
+    assert_eq!(r.transport().active_punch(), Some((at, at + BAR)));
+    r.press("ctrl-alt-cmd-p", false);
+    assert!(!r.transport().punch_is_on);
+    r.press("ctrl-alt-cmd-o", false);
+    assert_eq!(r.transport().active_punch(), Some((at - BAR, at)));
+    let end = r.in_seek_strip(4 * BAR);
+    r.click(end);
+    r.press("ctrl-alt-cmd-o", false);
+    assert_eq!(r.transport().active_punch(), Some((at - BAR, 4 * BAR)));
+    r.press("ctrl-alt-cmd-i", false);
+    assert_eq!(r.transport().active_punch(), Some((4 * BAR, 9 * BAR - at)));
+    // The song has no room for the whole length on the left of the playhead.
+    let end = r.in_seek_strip(BAR / 2);
+    r.click(end);
+    r.press("ctrl-alt-cmd-o", false);
+    assert_eq!(r.transport().active_punch(), Some((0, BAR / 2)));
+}
+
+#[gpui::test]
+fn drawing_moving_and_resizing_a_punch_leaves_the_cycle_alone(cx: &mut TestAppContext) {
+    let mut r = Rig::with_punch((BAR, 2 * BAR), cx);
+    assert_eq!(r.transport().active_punch(), Some((BAR, 2 * BAR)));
+    let a = r.in_punch_strip(3 * BAR + 120 * T);
+    let b = r.in_punch_strip(5 * BAR);
+    r.drag(a, b);
+    assert_eq!(r.transport().active_punch(), Some((3 * BAR, 5 * BAR)));
+    let middle = r.in_punch_strip(4 * BAR);
+    r.click(middle);
+    assert_eq!(r.transport().active_punch(), Some((3 * BAR, 5 * BAR)));
+    r.drag(middle, b);
+    assert_eq!(r.transport().active_punch(), Some((4 * BAR, 6 * BAR)));
+    r.drag(middle + point(px(2.), px(0.)), a);
+    assert_eq!(r.transport().active_punch(), Some((3 * BAR, 6 * BAR)));
+    let right = r.in_punch_strip(6 * BAR) - point(px(2.), px(0.));
+    let end = 5 * BAR + 123 * T;
+    let to = r.in_punch_strip(end);
+    let fine = Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    r.drag_moves(right, to, fine);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, fine);
+    assert_eq!(r.transport().active_punch(), Some((3 * BAR, end)));
+    let to = r.in_punch_strip(2 * BAR);
+    r.cx.simulate_click(to, Modifiers::shift());
+    assert_eq!(r.transport().active_punch(), Some((2 * BAR, end)));
+    assert_eq!(r.cycle(), (0, 4 * BAR, false));
+}
+
+#[gpui::test]
+fn a_bad_saved_punch_is_ignored_and_the_ruler_follows_the_session(cx: &mut TestAppContext) {
+    let mut r = Rig::with_punch((0, T - 1), cx);
+    assert_eq!(r.transport().punch, None);
+    assert!(!r.transport().punch_is_on);
+    assert!(
+        r.document
+            .read_with(r.cx, |w, _| w.notices.banner().is_none())
+    );
+    let range = Some((BAR, 3 * BAR));
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().set_punch(range, true).unwrap();
+    });
+    r.tick();
+    r.frames();
+    assert_eq!(r.timeline(|t| t.areas.punch.size.height), px(10.));
+    let (a, b) = (r.in_punch_strip(2 * BAR), r.in_punch_strip(4 * BAR));
+    r.drag_moves(a, b, Modifiers::default());
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().set_punch(None, false).unwrap();
+    });
+    r.tick();
+    r.frames();
+    r.cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::default());
+    assert_eq!(r.transport().punch, range);
+    assert_eq!(r.timeline(|t| t.areas.punch.size.height), px(0.));
+}
+
+#[gpui::test]
+fn only_a_visible_punch_extends_the_timeline(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let end = r.timeline.update(r.cx, |t, cx| t.extent(cx).end);
+    for on in [false, true, false] {
+        r.document.update(r.cx, |w, _| {
+            w.session_mut()
+                .set_punch(Some((end, end + BAR)), on)
+                .unwrap();
+        });
+        r.tick();
+        r.frames();
+        let shown = r.timeline.update(r.cx, |t, cx| t.extent(cx).end);
+        assert_eq!(shown, if on { end + BAR } else { end });
+    }
+}
+
+#[gpui::test]
+fn undo_cancels_a_recording_waiting_for_punch_in(cx: &mut TestAppContext) {
+    let mut r = Rig::with_punch((BAR, 2 * BAR), cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(1);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.press("r", false);
+    r.tick();
+    r.frames();
+    assert!(r.transport().recording);
+    r.document.read_with(r.cx, |w, _| {
+        let session = w.session();
+        assert!(session.recording().is_empty());
+        let edits = moss_project_model::UndoScope::Edits;
+        assert!(session.editor().undo_label(edits).is_none());
+    });
+    r.press("cmd-z", false);
+    assert!(!r.transport().recording);
+}
+
+#[gpui::test]
+fn a_punch_drag_while_recording_is_refused_once(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(1);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.press("ctrl-alt-cmd-p", false);
+    r.press("r", false);
+    assert!(r.transport().recording);
+    let (a, b) = (r.in_punch_strip(3 * BAR), r.in_punch_strip(4 * BAR));
+    r.drag_moves(a, b, Modifiers::default());
+    let notice = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).notices.banner().cloned())
+    };
+    let refused = notice(&r).unwrap();
+    assert_eq!(
+        refused.text.as_ref(),
+        "Stop recording first, and then change Autopunch."
+    );
+    r.document.update(r.cx, Workspace::dismiss_notice);
+    r.cx.simulate_mouse_move(a, MouseButton::Left, Modifiers::default());
+    r.cx.simulate_mouse_up(a, MouseButton::Left, Modifiers::default());
+    assert!(notice(&r).is_none());
+    assert_eq!(r.transport().active_punch(), Some((BAR, 2 * BAR)));
+    assert!(r.transport().recording);
+    r.press("cmd-.", false);
 }
 
 #[gpui::test]
@@ -705,6 +913,23 @@ fn dragging_each_cycle_edge_resizes_and_dragging_the_middle_keeps_its_length(
     let to = rig.in_cycle_strip(5 * BAR);
     rig.drag(middle, to);
     assert_eq!(rig.cycle(), (3 * BAR, 8 * BAR, true));
+}
+
+#[gpui::test]
+fn moving_a_cycle_keeps_a_length_changed_during_the_drag(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("c", false);
+    let middle = r.in_cycle_strip(2 * BAR);
+    let to = r.in_cycle_strip(3 * BAR);
+    let none = Modifiers::default();
+    r.cx.simulate_mouse_down(middle, MouseButton::Left, none);
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().set_cycle(Some((0, 5 * BAR)), true);
+    });
+    r.tick();
+    r.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert_eq!(r.cycle(), (BAR, 6 * BAR, true));
 }
 
 #[gpui::test]
@@ -2683,7 +2908,7 @@ fn lie_apart(rig: &mut Rig, width: f32, selectors: &[&'static str]) {
     }
 }
 
-const CONTROL_BAR: [&str; 15] = [
+const CONTROL_BAR: [&str; 16] = [
     "inspector",
     "mixer-toggle",
     "editor-toggle",
@@ -2691,6 +2916,7 @@ const CONTROL_BAR: [&str; 15] = [
     "play",
     "record",
     "cycle",
+    "autopunch",
     "lcd",
     "count-in",
     "metronome",
@@ -2717,6 +2943,17 @@ fn pretend(rig: &mut Rig, people: &[&str], job: Option<JobKind>, has_dropouts: b
         cx.notify();
     });
     rig.frames();
+}
+
+#[gpui::test]
+fn the_control_bar_keeps_its_spacing_when_autopunch_fits(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for (width, gap) in [(1535., 6.), (1536., 10.)] {
+        r.cx.simulate_resize(size(px(width), px(860.)));
+        r.frames();
+        // Four pixels from the edge of the capsule to the first button.
+        assert_eq!(r.cx.debug_bounds("inspector").unwrap().left(), px(gap + 4.));
+    }
 }
 
 #[gpui::test]
@@ -2895,6 +3132,7 @@ fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppCo
     r.press("i", false);
     r.press("alt-cmd-ctrl-z", false);
     r.press("c", false);
+    r.click_widget("autopunch");
     assert!(r.cx.debug_bounds("side").is_some());
     let edge = r.center("splitter");
     r.drag(edge, edge - point(px(0.), px(60.)));
@@ -2908,7 +3146,9 @@ fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppCo
     );
     let saved = r.cx.read(|cx| {
         let session = r.document.read(cx).session();
-        crate::project_window::layout::SavedWindow::read(session.window_state()).unwrap()
+        crate::project_window::layout::SavedWindow::read(session.window_state())
+            .unwrap()
+            .with_extra(session.window_extra())
     });
     assert_eq!(saved.layout, layout);
     assert_ne!(
@@ -2917,6 +3157,8 @@ fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppCo
         "dragging the edge changes the height"
     );
     assert!(saved.cycle_is_on);
+    assert_eq!(saved.punch, Some((BAR, 2 * BAR)));
+    assert!(saved.punch_is_on);
 }
 
 #[gpui::test]

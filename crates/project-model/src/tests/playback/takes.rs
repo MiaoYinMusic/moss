@@ -42,6 +42,13 @@ impl Editor {
             .unwrap()
     }
 
+    /// Up to the right end of the punch range.
+    fn punch(&mut self, track: TrackId, new: &NewTakes) -> Vec<ClipId> {
+        let (tempo, mode) = (new.bpm.into(), OverlappingAudio::TakeFolder);
+        self.place_recording(track, new, "Voice", &tempo, mode, true)
+            .unwrap()
+    }
+
     fn takes(&self, clip: ClipId) -> TakeFolder {
         let clip = self.project().clip(clip).unwrap();
         self.project().takes_of(clip).unwrap().clone()
@@ -430,6 +437,30 @@ fn a_region_between_two_passes_is_left_alone() {
 }
 
 #[test]
+fn what_cannot_hold_a_take_is_not_muted_between_two_passes() {
+    type Change = fn(&mut Editor, ClipId);
+    let ways: [Change; 2] = [
+        |e, id| e.loop_clips(&[id], Loop::Until(6 * BAR)).unwrap(),
+        |e, id| e.set_region_reverse(&[id], true).unwrap(),
+    ];
+    for record in [Editor::record, Editor::punch] {
+        for change in ways {
+            let mut e = editor(0);
+            let track = e.audio_track();
+            let old = e.add_recording(track, two_bars(1), 4 * BAR, 4 * BAR, "");
+            let old = old.unwrap();
+            e.trim_right(&[(old, 5 * BAR)]).unwrap();
+            change(&mut e, old);
+            let before = e.project().clip(old).cloned();
+            record(&mut e, track, &passes(2, &[(6.0, 7.0), (2.0, 3.5)]));
+            assert_eq!(e.project().clip(old).cloned(), before);
+            let recorded = [(2.0, 3.5, 2, 1.0), (6.0, 7.0, 2, 0.0)];
+            assert_eq!(e.heard_of(track, 2), recorded);
+        }
+    }
+}
+
+#[test]
 fn a_half_with_another_clock_gets_a_take_of_its_own() {
     let mut e = editor(0);
     let track = e.audio_track();
@@ -663,6 +694,33 @@ fn a_new_region_mutes_no_loop_and_touches_nothing_reversed_or_stretched() {
             assert_eq!(e.project().clip(old).cloned(), before);
             let recorded: Vec<_> = e.heard_of(track, 2);
             assert_eq!(recorded, [(start.into(), 11.0, 2, 0.0)]);
+        }
+    }
+}
+
+#[test]
+fn a_punch_changes_nothing_that_goes_on_behind_it_and_cannot_hold_a_take() {
+    type Change = fn(&mut Editor, ClipId);
+    let ways: [Change; 4] = [
+        |e, id| e.loop_clips(&[id], Loop::Until(9 * BAR)).unwrap(),
+        |e, id| e.loop_clips(&[id], Loop::UntilNext).unwrap(),
+        |e, id| e.set_region_reverse(&[id], true).unwrap(),
+        |e, id| e.set_region_stretch(&[id], 110.).unwrap(),
+    ];
+    for (way, change) in ways.into_iter().enumerate() {
+        // Less than a bar into it, and more.
+        for end in [3.5, 4.5] {
+            let mut e = editor(0);
+            let track = e.audio_track();
+            e.add_recording(track, two_bars(9), 10 * BAR, 10 * BAR, "")
+                .unwrap();
+            let old = e.add_recording(track, two_bars(1), 3 * BAR, 3 * BAR, "");
+            let old = old.unwrap();
+            change(&mut e, old);
+            let before = e.project().clip(old).cloned();
+            e.punch(track, &passes(2, &[(1.0, end)]));
+            assert_eq!(e.project().clip(old).cloned(), before, "{way}, {end}");
+            assert_eq!(e.heard_of(track, 2), [(1.0, end, 2, 0.0)], "{way}, {end}");
         }
     }
 }
@@ -1313,8 +1371,8 @@ fn sound_at(spans: &[crate::AudioSpan], tick: Ticks) -> Option<(FileHash, f64)> 
 }
 
 #[test]
-fn new_regions_are_heard_wherever_something_was_recorded_and_change_no_other() {
-    for seed in 0..500 {
+fn new_regions_and_punches_are_heard_and_change_nothing_around_them() {
+    for (seed, punch) in (0..500).flat_map(|seed| [(seed, false), (seed, true)]) {
         let mut rng = SplitMix64(seed);
         let mut e = editor(0);
         let track = e.audio_track();
@@ -1323,11 +1381,15 @@ fn new_regions_are_heard_wherever_something_was_recorded_and_change_no_other() {
             let new = some_passes(file, e.project().bpm(), &mut rng);
             let spans = e.project().audio_spans(track);
             let old: Vec<_> = e.project().clips().cloned().collect();
-            e.record_apart(track, &new);
-            check(&e);
-            for clip in &old {
-                assert_eq!(e.project().clip(clip.id), Some(clip), "seed {seed}");
+            if punch {
+                e.punch(track, &new);
+            } else {
+                e.record_apart(track, &new);
+                for clip in &old {
+                    assert_eq!(e.project().clip(clip.id), Some(clip), "seed {seed}");
+                }
             }
+            check(&e);
             let after = e.project().audio_spans(track);
             for tick in (BEAT / 2..80 * BEAT).step_by(BEAT as usize) {
                 let last = new.takes.iter().rev();
@@ -1343,7 +1405,7 @@ fn new_regions_are_heard_wherever_something_was_recorded_and_change_no_other() {
                 let beat = tick as f64 / BEAT as f64;
                 assert!(
                     is_right,
-                    "seed {seed}, beat {beat}: {now:?}, not {expected:?}"
+                    "seed {seed}, punch {punch}, beat {beat}: {now:?}, not {expected:?}"
                 );
             }
         }
