@@ -713,6 +713,10 @@ impl NoteTake {
                 // What was down before counts from the beginning on.
                 has_begun = true;
                 controls.set_all(beginning);
+                if beginning < first {
+                    // The region can have old movements in between.
+                    controls.set_all(first);
+                }
             }
             while has_begun && controls.pass < place.pass {
                 let (end, start) = self.jumps[controls.pass];

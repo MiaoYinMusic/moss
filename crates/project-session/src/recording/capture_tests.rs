@@ -1163,3 +1163,68 @@ fn a_key_goes_up_on_the_track_that_was_left_meanwhile() {
     assert_eq!((notes.len(), notes[0].end), (1, end));
     assert_eq!(heard(&rig, other), [64]);
 }
+
+#[test]
+fn a_cycle_switched_after_the_last_note_still_decides_where_the_grid_puts_it() {
+    let start = |mode, cycles: bool, record: bool| {
+        let (mut rig, track) = keys();
+        rig.set_overlapping_midi(mode);
+        rig.core.preferences.input_quantize = Some(BEAT);
+        rig.set_cycle(Some((0, BAR)), !cycles);
+        rig.play_from(BAR - BEAT / 2);
+        wait(&mut rig, 16);
+        if record {
+            rig.record().unwrap();
+        }
+        wait(&mut rig, 64);
+        tap(&mut rig, 60, 48);
+        wait(&mut rig, 32);
+        rig.set_cycle(Some((0, BAR)), cycles);
+        wait(&mut rig, 16);
+        wait(&mut rig, 624);
+        rig.stop();
+        if !record {
+            rig.capture_midi().unwrap();
+        }
+        rig.project().performance(track).notes[0].start
+    };
+    for mode in OverlappingMidi::ALL {
+        for cycles in [false, true] {
+            let captured = start(mode, cycles, false);
+            assert_eq!(captured, start(mode, cycles, true), "{mode:?} {cycles}");
+            if !cycles {
+                assert_eq!(captured, BAR);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wheel_turned_before_still_counts_after_an_old_movement() {
+    let (mut rig, track) = keys();
+    rig.set_overlapping_midi(OverlappingMidi::Merge);
+    rig.core.preferences.input_quantize = Some(BEAT);
+    let kind = ControlKind::Controller(1);
+    let old = NewControl::new(2 * BEAT + BEAT / 8, kind, 0.);
+    rig.edit(|e| e.record_midi(track, None, 0, BAR, &[], &[old]))
+        .unwrap();
+    let wheel = Message::Control {
+        controller: 1,
+        value: 127,
+    };
+    wait(&mut rig, 100);
+    send(&rig, 1, rig.host_time(), wheel);
+    rig.play_from(2 * BEAT + BEAT / 4);
+    wait(&mut rig, 32);
+    tap(&mut rig, 60, 160);
+    wait(&mut rig, 192);
+    tap(&mut rig, 62, 160);
+    rig.capture_midi().unwrap();
+    let played = rig.project().performance(track);
+    let starts: Vec<_> = played.notes.iter().map(|n| n.start).collect();
+    assert_eq!(starts, [2 * BEAT, 3 * BEAT]);
+    for start in starts {
+        let before = played.controls.iter().filter(|c| c.tick <= start);
+        assert_eq!(before.last().map(|c| c.amount), Some(1.), "{start}");
+    }
+}

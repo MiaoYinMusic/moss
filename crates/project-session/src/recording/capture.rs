@@ -28,6 +28,15 @@ enum Entry {
     },
 }
 
+impl Entry {
+    fn pass(&self) -> u32 {
+        match self {
+            Self::Played { played, .. } => played.heard.map_or(0, |heard| heard.pass),
+            Self::Looked { heard, .. } => heard.pass,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Capture {
     log: VecDeque<Entry>,
@@ -283,6 +292,14 @@ impl Capture {
             ..self.starts_at
         });
         self.replay(&mut take, pass, through);
+        // The cycle at the end of this pass decides where the grid puts the last note.
+        let last = through.checked_sub(1).map(|i| self.log[i].pass());
+        let rest = self.log.iter().skip(through);
+        for entry in rest.take_while(|entry| Some(entry.pass()) == last) {
+            if let Entry::Looked { cycle, .. } = entry {
+                take.look(None, 0., *cycle);
+            }
+        }
         take.ended_at(self.ends_at, self.cycle.is_some());
         (!take.is_empty()).then_some(take)
     }
