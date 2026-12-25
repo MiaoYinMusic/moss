@@ -708,6 +708,7 @@ pub fn popup_list<T: PartialEq + 'static>(
     keys: Option<&MenuKeys>,
     choose: std::rc::Rc<impl Fn(&Option<T>, &mut Window, &mut App) + 'static>,
 ) -> [gpui::Deferred; 2] {
+    const ROW: f32 = 26.0;
     let close = choose.clone();
     let backdrop = gpui::anchored().position(point(px(0.0), px(0.0))).child(
         div()
@@ -724,7 +725,9 @@ pub fn popup_list<T: PartialEq + 'static>(
         .occlude()
         .py_1()
         .w(width)
-        .max_h(px(196.0))
+        // The border, the space above and seven rows and a half, so that one sees where
+        // there are more.
+        .max_h(px(2.0 + 4.0 + 7.5 * ROW))
         .overflow_y_scroll()
         .when_some(keys, |list, keys| list.track_scroll(&keys.scroll))
         .flex()
@@ -745,7 +748,7 @@ pub fn popup_list<T: PartialEq + 'static>(
                         .id((id, index))
                         .debug_selector(|| format!("{id}-{index}"))
                         .flex_none()
-                        .h(px(26.0))
+                        .h(px(ROW))
                         .px_2()
                         .flex()
                         .items_center()
