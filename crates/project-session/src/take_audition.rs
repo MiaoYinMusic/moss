@@ -140,6 +140,7 @@ impl Session {
                 "Playback is outside this take. Stop it, or move the playhead into the take.",
             ));
         }
+        self.stop_file();
         self.planner.try_take(&project, &dirty, &self.sounds);
         let run = TakeAudition {
             info: AuditionedTake {

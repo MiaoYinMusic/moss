@@ -105,8 +105,15 @@ fn main() -> ExitCode {
         if show == "controls" {
             return widgets::capture_controls(&args);
         }
-        if show.starts_with("tracks") {
-            return match timeline::capture::capture(&show, &args) {
+        let pictures = match &show {
+            show if show.starts_with("tracks") => Some(timeline::capture::capture(show, &args)),
+            show if show.starts_with("audio") => {
+                Some(project_window::audio_panel::example::capture(show, &args))
+            }
+            _ => None,
+        };
+        if let Some(result) = pictures {
+            return match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("Capture failed. {error}");

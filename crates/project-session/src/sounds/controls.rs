@@ -47,6 +47,8 @@ pub enum SlotStatus {
 pub enum FileState {
     /// In memory.
     Ready,
+    /// On this computer, but not in memory, because nothing in the song needs it.
+    OnDisk,
     /// On the way from the disk, with the share that is done.
     Loading(f32),
     /// On the way from the others.
@@ -241,7 +243,7 @@ impl Session {
                     .files
                     .pitches(p, p.recording(source)?.file, Some(source))
             },
-            &|file| Some(sounds.samples(file, &Shape::faster(1.0))?.data.len() as u64 / 2),
+            &|file| sounds.read_frames(file),
         )
     }
 

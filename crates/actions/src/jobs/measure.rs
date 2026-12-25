@@ -221,7 +221,9 @@ impl Plan {
         for span in &request.spans {
             let found = match analysis(span.file) {
                 Ok(found) => found,
-                Err(FileState::Ready | FileState::Loading(_)) => return Ok(false),
+                Err(FileState::Ready | FileState::OnDisk | FileState::Loading(_)) => {
+                    return Ok(false);
+                }
                 Err(state) => {
                     let clip = editor
                         .project()

@@ -322,6 +322,7 @@ impl SharedPlayback {
                     goes_on(&old, &command, here, now)
                 }),
         });
+        core.stop_file();
         core.transport.playing = true;
         core.changed.transport = true;
     }
@@ -582,6 +583,28 @@ mod tests {
 
     fn beat_at(command: &Command, second: f64) -> f64 {
         position(command, (second * 1e6) as i64, &TempoMap::default()) / BEAT
+    }
+
+    #[test]
+    fn the_room_ends_a_file_before_the_scheduled_start() {
+        use moss_media_files::{Format, write_wav};
+
+        let mut rig = crate::support::Rig::new("Test");
+        let path = rig.folder().join("Take.wav");
+        write_wav(&path, &[0.25; 4800], SAMPLE_RATE, 1, Format::Float32).unwrap();
+        let file = crate::state::file_hash(rig.core.store.put_file(path).unwrap());
+        rig.open();
+        rig.follow(true);
+        rig.play_file(file, 0).unwrap();
+        rig.until("the file", |s| s.listening().unwrap().frame.is_some());
+        let session: &mut crate::Session = &mut rig;
+        let room = &mut session.sharing.room;
+        room.command = Some(playing(None));
+        room.obey(&mut session.core, 9 * SECOND, None);
+        assert!(room.start.is_some());
+        assert!(session.listening().is_none());
+        assert!(session.play_file(file, 0).is_err());
+        assert!(session.transport().playing);
     }
 
     #[test]

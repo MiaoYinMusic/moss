@@ -33,13 +33,22 @@ pub enum Side {
     People,
     History,
     Messages,
+    Audio,
 }
 
 impl Side {
-    pub const ALL: [Self; 3] = [Self::People, Self::History, Self::Messages];
+    pub const ALL: [Self; 4] = [Self::Audio, Self::People, Self::History, Self::Messages];
+
+    pub fn width(self) -> f32 {
+        match self {
+            Self::Audio => 360.,
+            _ => SIDE_WIDTH,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Audio => "Project Audio",
             Self::People => "People",
             Self::History => "History",
             Self::Messages => "Messages",
@@ -160,6 +169,15 @@ impl SavedWindow {
             return self;
         };
         self.playhead = playhead;
+        let Ok(((open, last), rest)) = postcard::take_from_bytes(rest) else {
+            return self;
+        };
+        if open {
+            self.layout.side = Some(Side::Audio);
+        }
+        if last {
+            self.layout.last_side = Side::Audio;
+        }
         if let Ok(((range, on), _)) = postcard::take_from_bytes(rest) {
             self.punch = range;
             self.punch_is_on = on;
@@ -170,7 +188,15 @@ impl SavedWindow {
     pub fn write(&self) -> Vec<u8> {
         // Postcard is positional. Adding fields inside View would consume
         // the cycle and everything that follows it in a 0.2.1 window.
-        postcard::to_extend(self, vec![VERSION]).expect("plain values in memory")
+        // 0.2.11 knows only three sides. It ignores the tail of the extra settings.
+        let mut saved = self.clone();
+        if saved.layout.side == Some(Side::Audio) {
+            saved.layout.side = None;
+        }
+        if saved.layout.last_side == Side::Audio {
+            saved.layout.last_side = Side::People;
+        }
+        postcard::to_extend(&saved, vec![VERSION]).expect("plain values in memory")
     }
 
     pub fn write_extra(&self) -> Vec<u8> {
@@ -180,6 +206,8 @@ impl SavedWindow {
             &self.stacks,
             self.view.globals.chord,
             self.playhead,
+            self.layout.side == Some(Side::Audio),
+            self.layout.last_side == Side::Audio,
             self.punch,
             self.punch_is_on,
         ))
@@ -199,6 +227,99 @@ impl SavedWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_audio_is_only_in_the_tail_of_the_window() {
+        #[derive(Deserialize, Serialize, PartialEq, Debug)]
+        enum OldSide {
+            People,
+            History,
+            Messages,
+        }
+        type OldLayout = (
+            bool,
+            Option<Lower>,
+            Option<OldSide>,
+            OldSide,
+            f32,
+            f32,
+            Display,
+        );
+        type OldWindow = (
+            OldLayout,
+            View,
+            Option<(Ticks, Ticks)>,
+            bool,
+            bool,
+            f64,
+            Option<u128>,
+            Option<[f32; 4]>,
+        );
+        type OldExtra = (bool, [bool; 4], moss_project_session::StackView, bool);
+
+        let mut saved = SavedWindow {
+            track: Some(12),
+            bounds: Some([3., 4., 1200., 600.]),
+            playhead: 123_456,
+            ..SavedWindow::default()
+        };
+        saved.view.globals.chord = false;
+        saved.layout.show_side(Side::Audio);
+        for open in [true, false] {
+            let bytes = saved.write();
+            let extra = saved.write_extra();
+            let old: OldWindow = postcard::from_bytes(&bytes[1..]).unwrap();
+            let flags: OldExtra = postcard::from_bytes(&extra).unwrap();
+            assert_eq!(old.0.2, None);
+            assert_eq!(old.0.3, OldSide::People);
+            assert_eq!((old.6, old.7), (saved.track, saved.bounds));
+            assert!(!flags.3);
+            assert_eq!(SavedWindow::read(&bytes).unwrap().with_extra(&extra), saved);
+            assert_eq!(saved.layout.side.is_some(), open);
+
+            let mut old = old;
+            old.0.2 = Some(OldSide::Messages);
+            old.0.3 = OldSide::Messages;
+            let bytes = postcard::to_extend(&old, vec![VERSION]).unwrap();
+            let extra = postcard::to_stdvec(&flags).unwrap();
+            let reopened = SavedWindow::read(&bytes).unwrap().with_extra(&extra);
+            assert_eq!(reopened.layout.side, Some(Side::Messages));
+            assert_eq!(reopened.layout.last_side, Side::Messages);
+            assert!(!reopened.view.globals.chord);
+            assert_eq!(reopened.playhead, 0);
+            saved.layout.toggle_side();
+        }
+    }
+
+    /// Between 0.2.11 and Project Audio the tail ended with the playhead.
+    #[test]
+    fn a_window_without_project_audio_has_its_playhead_and_reads_a_new_one() {
+        use moss_project_session::StackView;
+
+        for side in [Side::Audio, Side::History] {
+            let mut saved = SavedWindow {
+                playhead: 123_456,
+                ..SavedWindow::default()
+            };
+            saved.layout.show_side(Side::Messages);
+            let globals = saved.view.globals;
+            let old = postcard::to_stdvec(&(true, globals, &saved.stacks, false, 654_321_i64));
+            let read = SavedWindow::read(&saved.write()).unwrap();
+            let read = read.with_extra(&old.unwrap());
+            assert_eq!(read.playhead, 654_321);
+            assert_eq!(read.layout, saved.layout);
+
+            saved.layout.show_side(side);
+            // As `with_extra` read it then.
+            let extra = saved.write_extra();
+            type Flags = (bool, [bool; 4]);
+            let (_, rest) = postcard::take_from_bytes::<Flags>(&extra).unwrap();
+            let (stacks, rest) = postcard::take_from_bytes::<StackView>(rest).unwrap();
+            let (chord, rest) = postcard::take_from_bytes::<bool>(rest).unwrap();
+            let playhead: Ticks = postcard::from_bytes(rest).unwrap();
+            assert_eq!((stacks, chord, playhead), (saved.stacks, true, 123_456));
+        }
+    }
 
     #[test]
     fn a_window_from_0_2_1_keeps_its_cycle_and_monitor_level() {
@@ -313,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn the_punch_range_stands_behind_the_playhead_and_needs_nothing_after_it() {
+    fn the_punch_range_stands_behind_the_panel_and_needs_nothing_after_it() {
         use moss_project_model::TrackId;
         let closed = (vec![TrackId::OUTPUT], Vec::<TrackId>::new(), true);
         let flags = postcard::to_stdvec(&(true, [true; 4], closed, false)).unwrap();
@@ -342,35 +463,47 @@ mod tests {
         saved.playhead = 123_456;
         let (_, with_playhead) = extra(&saved);
         assert_eq!(read(&saved, &with_playhead), saved);
-        // No range.
-        assert_eq!(saved.write_extra(), [&with_playhead[..], &[0, 0]].concat());
+        // Project Audio is neither open nor the last panel, and there is no range.
+        assert_eq!(
+            saved.write_extra(),
+            [&with_playhead[..], &[0, 0], &[0, 0]].concat()
+        );
 
-        let without = saved.clone();
-        saved.punch = Some((1, 300));
-        saved.punch_is_on = true;
-        assert_eq!(saved.write(), without.write());
-        let new = saved.write_extra();
-        // There is a range, its ends as zigzag varints, and it is on.
-        let punch = [1, 2, 0xd8, 0x04, 1];
-        assert_eq!(new, [&with_playhead[..], &punch].concat());
-        assert_eq!(read(&saved, &new), saved);
-        assert_eq!(read(&saved, &[&new[..], &[1, 9, 255]].concat()), saved);
-        for cut in with_playhead.len()..new.len() {
-            assert_eq!(read(&saved, &new[..cut]), without, "{cut}");
+        for (side, panel) in [(None, [0, 1]), (Some(Side::Audio), [1, 1])] {
+            saved.layout.last_side = Side::Audio;
+            saved.layout.side = side;
+            let with_panel = [&with_playhead[..], &panel].concat();
+            let without = SavedWindow {
+                punch: None,
+                punch_is_on: false,
+                ..saved.clone()
+            };
+            assert_eq!(read(&saved, &with_panel), without);
+
+            saved.punch = Some((1, 300));
+            saved.punch_is_on = true;
+            assert_eq!(saved.write(), without.write());
+            let new = saved.write_extra();
+            // There is a range, its ends as zigzag varints, and it is on.
+            let punch = [1, 2, 0xd8, 0x04, 1];
+            assert_eq!(new, [&with_panel[..], &punch].concat());
+            assert_eq!(read(&saved, &new), saved);
+            assert_eq!(read(&saved, &[&new[..], &[1, 9, 255]].concat()), saved);
+            for cut in with_panel.len()..new.len() {
+                assert_eq!(read(&saved, &new[..cut]), without, "{cut}");
+            }
+
+            // This is how the window is read that knows the panel, but no punch range.
+            type Known = (bool, crate::timeline::global_tracks::Visible);
+            let (_, rest) = postcard::take_from_bytes::<Known>(&new).unwrap();
+            let (_, tail) =
+                postcard::take_from_bytes::<moss_project_session::StackView>(rest).unwrap();
+            let (_, tail) = postcard::take_from_bytes::<bool>(tail).unwrap();
+            let (playhead, tail) = postcard::take_from_bytes::<Ticks>(tail).unwrap();
+            let known = postcard::from_bytes::<(bool, bool)>(tail).unwrap();
+            assert_eq!(playhead, 123_456);
+            assert_eq!(known, (side.is_some(), true));
         }
-
-        // This is how the window is read that knows the playhead, but no punch range.
-        type Known = (bool, crate::timeline::global_tracks::Visible);
-        let ((automation, mut globals), rest) = postcard::take_from_bytes::<Known>(&new).unwrap();
-        let (stacks, tail) = postcard::take_from_bytes(rest).unwrap();
-        let (chord, tail) = postcard::take_from_bytes(tail).unwrap();
-        globals.chord = chord;
-        let mut older = SavedWindow::read(&saved.write()).unwrap();
-        older.view.shows_automation = automation;
-        older.view.globals = globals;
-        older.stacks = stacks;
-        older.playhead = postcard::from_bytes(tail).unwrap();
-        assert_eq!(older, without);
     }
 
     #[test]

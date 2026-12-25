@@ -46,8 +46,8 @@ use moss_audio_engine::{
 };
 use moss_midi_input::InputId;
 use moss_project_model::{
-    ClipId, EditError, Editor, InputChannels, OverlappingAudio, Project, Ticks, TrackId, TrackKind,
-    UndoScope,
+    ClipId, EditError, Editor, FileHash, InputChannels, OverlappingAudio, Project, Ticks, TrackId,
+    TrackKind, UndoScope,
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
@@ -119,6 +119,8 @@ pub(crate) struct Recording {
     punch_in: Option<(f64, u32)>,
     /// Frozen at stop, until every writer has answered and the edit is on disk.
     finishing: Takes,
+    /// Files added to the store, even if Undo came before the first read.
+    pub written: Vec<FileHash>,
     /// The user has undone that recording already.
     is_undone: bool,
     /// Thrown away, but their files are still being closed.
@@ -956,7 +958,11 @@ impl Recording {
             if take.is_empty() && has_begun && !take.is_known_to_be_silent {
                 core.notice(NO_INPUT);
             }
-            match (placed, take.take_result()) {
+            let result = take.take_result();
+            if let Some(Ok(written)) = &result {
+                self.written.push(written.file);
+            }
+            match (placed, result) {
                 (Err(error), _) => self.keep_after(core, &take.path, &error.into()),
                 (_, Some(Err(error))) => self.keep_after(core, &take.path, &error.into()),
                 (Ok(placed), Some(Ok(written))) => {

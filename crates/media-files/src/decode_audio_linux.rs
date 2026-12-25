@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::{MediaError, Peaks};
+use crate::{FileFacts, MediaError, Peaks};
 
 const UNAVAILABLE: MediaError = MediaError::Invalid("Audio files can't be read on Linux yet.");
 
@@ -30,6 +30,10 @@ pub fn read_chunks(
     _sample_rate: f64,
     _consume: impl FnMut(&[f32], f64) -> bool,
 ) -> Result<(), MediaError> {
+    Err(UNAVAILABLE)
+}
+
+pub fn file_facts(_: &Path) -> Result<FileFacts, MediaError> {
     Err(UNAVAILABLE)
 }
 

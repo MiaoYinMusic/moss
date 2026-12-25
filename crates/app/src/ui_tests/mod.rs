@@ -12,6 +12,7 @@ mod global_tracks;
 mod loops;
 mod menus;
 mod new_track;
+mod project_audio;
 mod stacks;
 mod takes;
 
@@ -2907,7 +2908,7 @@ fn lie_apart(rig: &mut Rig, width: f32, selectors: &[&'static str]) {
     }
 }
 
-const CONTROL_BAR: [&str; 15] = [
+const CONTROL_BAR: [&str; 16] = [
     "inspector",
     "mixer-toggle",
     "editor-toggle",
@@ -2920,6 +2921,7 @@ const CONTROL_BAR: [&str; 15] = [
     "count-in",
     "metronome",
     "show-share",
+    "side-audio",
     "side-people",
     "side-history",
     "side-messages",
@@ -2946,7 +2948,7 @@ fn pretend(rig: &mut Rig, people: &[&str], job: Option<JobKind>, has_dropouts: b
 #[gpui::test]
 fn the_control_bar_keeps_its_spacing_when_autopunch_fits(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    for (width, gap) in [(1498., 6.), (1499., 10.)] {
+    for (width, gap) in [(1535., 6.), (1536., 10.)] {
         r.cx.simulate_resize(size(px(width), px(860.)));
         r.frames();
         // Four pixels from the edge of the capsule to the first button.

@@ -467,6 +467,8 @@ impl Renders {
             }
             Err(Problem::Failed(why)) => return self.fail(render.work, &why, core),
         };
+        self.made.push(written.file);
+        self.made.extend(written.outputs.iter().map(|(_, f)| *f));
         // The last write can finish in the same tick as a new setting.
         if !render.work.is_current(core.editor.project()) {
             self.look_at = Some(Instant::now());
@@ -474,8 +476,6 @@ impl Renders {
         }
         self.mention_silence(&render, &written, core);
         self.mention_gap(&render, core);
-        self.made.push(written.file);
-        self.made.extend(written.outputs.iter().map(|(_, f)| *f));
         let recipe = render.work.job.recipe();
         let published = match render.work.job {
             Work::Notes(job) => (core.editor)
@@ -872,7 +872,8 @@ impl Render {
                             let why = "One of its audio files is damaged.";
                             return Err(Problem::Failed(why.to_owned()));
                         }
-                        _ => return Err(Problem::Missing(need.file)),
+                        crate::FileState::Missing => return Err(Problem::Missing(need.file)),
+                        _ => return Ok(None),
                     }
                 }
                 let found = PrintPlan::new(core.editor.project(), sounds, job);

@@ -291,6 +291,7 @@ impl Session {
             core: Core {
                 editor,
                 engine,
+                preview: Default::default(),
                 is_offline,
                 store,
                 profile: setup.profile,
@@ -411,6 +412,7 @@ impl Session {
         if let Some(folder) = self.core.editor.folder() {
             check_media_tree(&folder.files())?;
         }
+        self.stop_file();
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
         if let Some(temporary) = self.temporary.take() {
@@ -456,6 +458,7 @@ impl Session {
             return Ok(());
         }
         // Nobody is heard any more while the rest takes its time.
+        self.stop_file();
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
@@ -1596,8 +1599,9 @@ impl Session {
             self.end_audition();
         }
         let core = &mut self.core;
-        let arrived = self.sharing.take_arrived();
+        let mut arrived = self.sharing.take_arrived();
         self.recording.tick(core, &mut self.sounds);
+        arrived.append(&mut self.recording.written);
         self.call.tick(core, &self.sharing, &mut self.recording);
         self.automation.tick(core);
 

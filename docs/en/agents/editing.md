@@ -6,6 +6,12 @@ Group related edits in [one request](actions.md#one-request). Where an action re
 
 ## Write regions
 
+Give `add_audio` a `recording` from [read audio](reading.md#project-audio) and a song position `at`. For example, replace the ID in `{"do":"add_audio","recording":"0123456789ab","at":"5","track":"t2"}`. Moss plays the whole file from the first frame at its original speed, even for a take or a trimmed sample.
+
+- Omit `track` for a new audio track at the bottom. If the given track is an audio track with room, Moss uses it. Otherwise it creates one directly below, in the same stack. Muted regions and loop repeats take up space. Edges can touch.
+- The reply gives `region`, `track`, `new_track` (true or false), `start` and `end`. One Undo also removes the new track.
+- To fetch someone else’s unused file, use `add_audio` itself. If the length is known, Moss adds the region while the file is on its way. Otherwise Moss asks for the file and reads its length. If asked to try again, check `read audio` first. Moss does not add a file while you record, and refuses one that is damaged or that nobody has. Send edits that need analysis in a separate request after adding the file.
+
 - `add_region` creates a MIDI region of the given `length`. Notes can extend past the end. Moss keeps their full lengths but cuts playback at the right edge. In this case the right edge stays fixed and the region must last at least 1 tick. The reply lists notes that extend past the end in `past_end`, numbered from 1 in `read region` order.
 - If no notes extend past the end, Moss omits `past_end`. The region can still grow when you append notes. Use `add_notes` to add notes to an existing region.
 - Note positions use song time by default. With `relative:true`, position `1` means the region start. Moss counts bars along the song’s bar lines, keeps the region start’s offset from the bar line, then counts beats in the destination bar’s time signature. For a length, copy interval or drum `step` in `bars`, Moss counts whole bars along the actual bar lines and uses the bar it reaches for any fraction.

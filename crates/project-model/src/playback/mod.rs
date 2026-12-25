@@ -815,12 +815,12 @@ impl Project {
         track: TrackId,
         is_there: impl Fn(&Clip) -> bool,
     ) -> Vec<AudioSpan> {
-        self.spans(track, is_there, |_| true)
+        self.spans(self.clips_on(track), is_there, |_| true)
     }
 
     /// Only the parts of the selected regions that can be heard in the song.
     pub fn heard_spans(&self, track: TrackId, selected: impl Fn(&Clip) -> bool) -> Vec<AudioSpan> {
-        self.spans(track, |_| true, selected)
+        self.spans(self.clips_on(track), |_| true, selected)
     }
 
     /// Render just the selected contributions, retaining their share of each
@@ -886,13 +886,14 @@ impl Project {
         result
     }
 
-    fn spans(
+    /// Clips of one track, which the caller may already have grouped by track.
+    pub(crate) fn spans<'a>(
         &self,
-        track: TrackId,
+        clips: impl Iterator<Item = &'a Clip>,
         is_there: impl Fn(&Clip) -> bool,
         selected: impl Fn(&Clip) -> bool,
     ) -> Vec<AudioSpan> {
-        let clips: Vec<_> = (self.clips_on(track))
+        let clips: Vec<_> = clips
             .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio && is_there(clip))
             .map(|clip| (clip, self.sections(clip)))
             .collect();

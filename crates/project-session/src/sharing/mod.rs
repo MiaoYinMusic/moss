@@ -1254,9 +1254,10 @@ impl Sharing {
     }
 
     /// A file that is on its way.
-    pub fn progress(&self, file: FileHash) -> Option<FileState> {
+    pub fn progress(&self, file: FileHash, is_missed: bool) -> Option<FileState> {
         connected(&self.client, &self.state)?;
-        self.files.progress(file, self.people.online().is_empty())
+        let is_alone = self.people.online().is_empty();
+        self.files.progress(file, is_missed, is_alone)
     }
 
     /// Sending and receiving.

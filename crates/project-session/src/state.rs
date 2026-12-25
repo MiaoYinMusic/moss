@@ -225,6 +225,7 @@ pub enum JobKind {
 pub(crate) struct Core {
     pub editor: Editor,
     pub engine: Engine,
+    pub preview: crate::sounds::Preview,
     /// There is no device, and no test may open one.
     pub is_offline: bool,
     /// The files of the project. Clone it for a thread.
