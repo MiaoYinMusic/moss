@@ -612,6 +612,31 @@ fn a_key_is_never_that_of_another_track() {
     }
 }
 
+/// The planner looks for the exact place of a stretched recording. At this tempo a tick is
+/// shorter than a frame of the file, but longer than one that is heard.
+#[test]
+fn a_stretched_recording_that_slips_by_less_than_a_frame_has_another_key() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let fast = NewRecording {
+        bpm: Bpm::new(200.0),
+        follow_tempo: true,
+        ..two_bars(1)
+    };
+    let clip = e.add_recording(track, fast, 0, 0, "Fast").unwrap();
+    let mut slip = |ticks| {
+        e.trim_left(&[(clip, ticks)]).unwrap();
+        let start = 0;
+        e.move_clips(&[ClipTarget { clip, track, start }]).unwrap();
+        e.trim_right(&[(clip, BAR)]).unwrap();
+        let p = e.project();
+        (p.audio_spans(track)[0].first_frame, p.freeze_key(track))
+    };
+    let (before, after) = (slip(8), slip(1));
+    assert_eq!(before.0, after.0);
+    assert_ne!(before.1, after.1);
+}
+
 #[test]
 fn what_moss_does_by_itself_leaves_the_sound_alone() {
     let mut s = Song::new(editor(0));
