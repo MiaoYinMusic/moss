@@ -194,6 +194,32 @@ fn starting_in_the_punch_neither_replays_the_regions_nor_interrupts_the_input() 
 }
 
 #[test]
+fn a_punch_shorter_than_its_fades_dips_without_a_step() {
+    let start = LEFT - 100 * T;
+    for length in [T, 3 * T] {
+        let mut plan = song(0);
+        plan.tracks[0].punch = Some((LEFT, LEFT + length));
+        let mut rig = Rig::new(plan);
+        let mut writer = listen(&mut rig, true);
+        play(&mut rig, &mut writer, 1024, 64);
+        rig.send(Message::Seek(start));
+        rig.send(Message::Play);
+        let out = play(&mut rig, &mut writer, 4096, 64);
+        let (old, input): (Vec<_>, Vec<_>) = (out.as_chunks::<2>().0.iter())
+            .map(|[sum, input]| (sum - input, *input))
+            .unzip();
+        let end = frame(LEFT + length) - frame(start);
+        assert!(steepest(&old[1024..]) < 0.011);
+        assert!(steepest(&input[1024..]) < 0.0025);
+        let lowest = old[1024..].iter().copied().fold(1., f32::min);
+        let expected = 1. - frame(length) as f32 / 96.;
+        assert!((lowest - expected).abs() < 0.02, "{lowest} for {expected}");
+        assert!(old[end + 96..].iter().all(|s| (s - 1.).abs() < 1e-5));
+        assert!(input[end + 240..].iter().all(|&s| s == 0.));
+    }
+}
+
+#[test]
 fn a_punch_without_an_input_is_silent_and_manual_monitoring_stays_on() {
     for manual in [false, true] {
         let mut rig = Rig::new(song(0));
