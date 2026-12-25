@@ -575,7 +575,7 @@ impl Timeline {
         if under.is_some_and(|it| it.speaker) {
             return Some(CursorStyle::PointingHand);
         }
-        if self.tool == Tool::Scissors {
+        if matches!(self.tool, Tool::Scissors | Tool::Gain) {
             return None;
         }
         if self.take_button(p, cx).is_some() {
@@ -605,7 +605,7 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) -> bool {
         let p = event.position;
-        if self.tool == Tool::Scissors {
+        if matches!(self.tool, Tool::Scissors | Tool::Gain) {
             return under.is_some();
         }
         if let Some((clip, button)) = self.take_button(p, cx) {

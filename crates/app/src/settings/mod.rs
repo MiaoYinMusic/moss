@@ -41,6 +41,34 @@ impl Default for AudioSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MoveAutomation {
+    Never,
+    Always,
+    #[default]
+    Ask,
+}
+
+impl MoveAutomation {
+    pub const ALL: [Self; 3] = [Self::Never, Self::Always, Self::Ask];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Never => "Never",
+            Self::Always => "Always",
+            Self::Ask => "Ask",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Always => "always",
+            Self::Ask => "ask",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub audio: AudioSettings,
@@ -50,6 +78,7 @@ pub struct Settings {
     pub input_quantize: Option<moss_project_model::Ticks>,
     pub overlapping_audio: OverlappingAudio,
     pub overlapping_midi: OverlappingMidi,
+    pub move_automation: MoveAutomation,
     pub metronome_while_recording: bool,
     /// Samples, signed.
     pub recording_delay: i32,
@@ -66,6 +95,8 @@ pub struct Settings {
     pub color: Option<usize>,
     pub agents: bool,
     pub update_by_itself: bool,
+    /// Whether the New Track window shows its Details.
+    pub new_track_details: bool,
     unknown: Vec<String>,
 }
 
@@ -79,6 +110,7 @@ impl Default for Settings {
             input_quantize: None,
             overlapping_audio: OverlappingAudio::default(),
             overlapping_midi: OverlappingMidi::default(),
+            move_automation: MoveAutomation::default(),
             metronome_while_recording: true,
             recording_delay: 0,
             disabled_midi: BTreeMap::new(),
@@ -90,6 +122,7 @@ impl Default for Settings {
             color: None,
             agents: false,
             update_by_itself: true,
+            new_track_details: false,
             unknown: Vec::new(),
         }
     }
@@ -225,11 +258,16 @@ impl Settings {
             ),
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
+            format!(
+                "automation.move_with_regions = {}",
+                self.move_automation.name()
+            ),
             format!("midi.keyboard_transpose = {}", self.keyboard_transpose),
             format!("call.hear = {}", self.hears_call),
             format!("me.name = {}", quote(&self.name)),
             format!("agents.enabled = {}", self.agents),
             format!("updates.automatic = {}", self.update_by_itself),
+            format!("new_track.details = {}", self.new_track_details),
         ];
         lines.extend(self.color.map(|color| format!("me.color = {color}")));
         if let Some(input) = self.call_input {
@@ -289,6 +327,12 @@ impl Settings {
                 "recording.overlapping_midi" => {
                     settings.overlapping_midi = OverlappingMidi::named(value).unwrap_or_default();
                 }
+                "automation.move_with_regions" => {
+                    settings.move_automation = MoveAutomation::ALL
+                        .into_iter()
+                        .find(|it| it.name() == value)
+                        .unwrap_or_default();
+                }
                 "midi.keyboard_transpose" => {
                     let semitones = value.parse().ok();
                     settings.keyboard_transpose = semitones
@@ -300,6 +344,7 @@ impl Settings {
                 "me.name" => settings.name = unquote(value)?,
                 "agents.enabled" => settings.agents = value.parse().ok()?,
                 "updates.automatic" => settings.update_by_itself = value.parse().ok()?,
+                "new_track.details" => settings.new_track_details = value.parse().unwrap_or(false),
                 "me.color" => settings.color = Some(value.parse().ok()?),
                 _ => {
                     if let Some(id) = key.strip_prefix("midi.disabled.") {
@@ -410,6 +455,30 @@ call.hear = false",
     }
 
     #[test]
+    fn moving_automation_asks_until_a_choice_is_known() {
+        for text in [
+            "recording.count_in_bars = 1",
+            "automation.move_with_regions = future",
+        ] {
+            let settings = Settings::parse(text).unwrap();
+            assert_eq!(settings.move_automation, MoveAutomation::Ask);
+            assert_eq!(Settings::parse(&settings.encode()), Some(settings));
+        }
+        for (name, choice) in [
+            ("never", MoveAutomation::Never),
+            ("always", MoveAutomation::Always),
+            ("ask", MoveAutomation::Ask),
+        ] {
+            let line = format!("automation.move_with_regions = {name}");
+            let settings = Settings::parse(&line).unwrap();
+            assert_eq!(settings.move_automation, choice);
+            let saved = settings.encode();
+            assert!(saved.lines().any(|it| it == line));
+            assert_eq!(Settings::parse(&saved), Some(settings));
+        }
+    }
+
+    #[test]
     fn settings_from_0_2_1_keep_the_input_and_disabled_keyboards() {
         let old = include_str!("../../../project-session/tests/fixtures/0.2.1/settings.txt");
         let settings = Settings::parse(old).unwrap();
@@ -451,6 +520,8 @@ call.hear = false",
         settings.recording_delay = -5000;
         settings.disabled_midi.insert(-31, "Keys = \"A\"".into());
         settings.keyboard_transpose = -24;
+        assert!(!settings.new_track_details);
+        settings.new_track_details = true;
         settings.name = " 冬\\天\r\n ".into();
         settings.color = Some(7);
         settings.update_by_itself = false;

@@ -23,6 +23,7 @@ mod effects;
 mod voice_chat;
 pub use effects::{
     midi_parameters, parameter as built_in_parameter, parameters as built_in_parameters,
+    standing_at,
 };
 pub use moss_project_model::MidiEffect;
 mod error;
@@ -50,7 +51,7 @@ pub use profile::{Profile, SavedServer};
 pub use recording::{
     InterruptedRecording, Keyboards, LiveEvent, MONITORING_NOTICE, PreviousPass, RecordingPreview,
 };
-pub use session::{AgentEdit, Session, StackView};
+pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
     FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
 };

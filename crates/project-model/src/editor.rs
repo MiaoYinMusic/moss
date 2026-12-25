@@ -67,7 +67,7 @@ struct Draft {
     stale: Vec<ObjectId>,
     /// Most edits, even large rearrangements, write each field just once.
     needs_compaction: bool,
-    stretches_takes: bool,
+    too_large: Option<&'static str>,
     /// See [`Editor::note_repeated`].
     repeats: BTreeMap<(ObjectId, Field), ChangeId>,
     dirty: Dirty,
@@ -1154,7 +1154,7 @@ impl Editor {
                 before: Vec::new(),
                 stale: Vec::new(),
                 needs_compaction: false,
-                stretches_takes: false,
+                too_large: None,
                 repeats: BTreeMap::new(),
                 dirty: Dirty::default(),
                 original: None,
@@ -1208,8 +1208,12 @@ impl Editor {
     }
 
     pub(crate) fn note_mix(&mut self, edit: crate::change::MixEdit) {
+        self.note_mixes(&[edit]);
+    }
+
+    pub(crate) fn note_mixes(&mut self, edits: &[crate::change::MixEdit]) {
         if let Some(draft) = &mut self.draft {
-            draft.change.note_mix(edit);
+            draft.change.note_mix(edits);
         }
     }
 
@@ -1475,10 +1479,10 @@ impl Editor {
         })
     }
 
-    /// Check the whole gesture, including other regions stretched with these.
-    pub(crate) fn stretching_takes(&mut self) {
+    /// The whole gesture must fit, including its undo and redo.
+    pub(crate) fn require_one_change(&mut self, message: &'static str) {
         if let Some(draft) = &mut self.draft {
-            draft.stretches_takes = true;
+            draft.too_large = Some(message);
         }
     }
 
@@ -1490,14 +1494,12 @@ impl Editor {
         if draft.needs_compaction {
             self.compact(&mut draft);
         }
-        if draft.stretches_takes {
+        if let Some(message) = draft.too_large {
             if draft.exceeds(LIMIT) || draft.size_of_redo() > LIMIT {
                 self.draft = Some(draft);
                 self.withdraw(0);
                 self.draft = None;
-                return Err(EditError::Impossible(
-                    "These takes are too large to stretch together. Flatten the take folder first.",
-                ));
+                return Err(EditError::Impossible(message));
             }
         } else if draft.change.kind == ChangeKind::Edit && self.agent.is_none() {
             // An agent's request is one step, or refused, see `group_within`.

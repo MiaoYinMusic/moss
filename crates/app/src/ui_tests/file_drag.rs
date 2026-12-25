@@ -184,6 +184,25 @@ fn moves_reuse_peaks_and_cancel_discards_every_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_can_be_dropped_in_the_middle_of_an_empty_song(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let all = r.project(|p| p.tracks_in_order().iter().map(|t| t.id).collect::<Vec<_>>());
+    (r.document)
+        .update(r.cx, |w, cx| w.edit(cx, |e| e.delete_tracks(&all)))
+        .unwrap();
+    r.frames();
+    // Right on a card.
+    let position = r.center("new-audio");
+    let path = midi(&r, false);
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().len() == 2);
+    r.frames();
+    assert!(r.cx.debug_bounds("new-audio").is_none());
+    assert!(r.timeline(|t| t.dialog.is_none()));
+}
+
+#[gpui::test]
 fn a_folder_and_an_image_have_a_message_without_a_region(cx: &mut TestAppContext) {
     let mut r = project(cx);
     let position = r.at(Q, 1);

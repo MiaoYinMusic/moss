@@ -51,7 +51,9 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 | --- | --- |
 | `move_regions` | Set `track` to the destination of the top row. Row spacing stays intact. The default `overlap:"layer"` stacks regions. `trim` cuts away covered material underneath. `crossfade` also crossfades adjoining recordings. If trimming would affect a region whose notes someone else has locked, the request fails. Results include `tracks` and `at`. Trims also report `trimmed`, `deleted` and `split_off`. Moss omits regions whose only change is a new loop count caused by a change to the next region. `at` gives the requested position. The crossfade starts at the midpoint of the overlap. `trimmed` lists every shortened region. Regions moved together keep their stacking order |
 | `copy_regions` | Use `track` and `overlap` as for a move. You can also specify the enclosing track stack to copy each region to its original track. Give `to` to place copies over existing regions. For multiple copies, each later copy overlaps the previous one according to `overlap`, as in separate requests |
+| `move_regions` and `copy_regions` | Set `"automation":true` to move or copy the track automation under the regions, replacing the matching curves at the destination. The default (`false`) leaves track automation in place. Instrument parameter curves always travel with the regions. `left_out` lists any curves that couldn’t go along and explains why |
 
+- Send `{"do":"capture_midi"}` alone to keep what the person played on a MIDI keyboard or with Musical Typing during the latest playback. You can do this after stopping. Starting playback or moving the playhead during playback clears the previous performance. `regions` lists the IDs of new or updated regions. Pass `step` to `undo` to take them back together. In the history this step is always called Record. The request fails if nothing new was played.
 - `set_region` stores `gain_db` on MIDI regions. A live instrument can’t apply this gain. The reply lists affected regions in `gain_not_heard.regions`. Use `volume_db` in `set_strip` for the whole track or `velocity` in `change_notes` for the notes.
 - Set `loop_until` in `set_region` to a position, `"next"` or `"off"`. For a position, Moss checks the next start on the same track only when the action runs. Only `"next"` follows later changes.
 - If the position goes past the next start, `loop_until` in the reply gives the earlier stop by region ID. With no room, a named region gives an error. A bulk selection lists it in `left_out`. To change duration, set `stretch_percent` or `follow_tempo` in one `set_region` action and set the loop in another.
@@ -61,7 +63,7 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 - `join_regions` can’t mix muted and unmuted regions. `duplicate_part` preserves the link between split halves. When you copy part of a recording, ordinary fades keep only the portion in range. Try to include the entire crossfade when copying one.
 - If you include the seam and only part of each side, the mix stays the same inside the range. Neither recording extends beyond it. Moss 0.2.3 shortens the fade to the remaining length when it opens the project. If you include only one side and omit the seam, the other recording stays behind. Fades apply only to recordings. Editing one end leaves the other unchanged.
 - After `split_regions` or `slice_at_hits` splits a loop, only the last piece keeps looping. The reply maps original IDs to looping region IDs in `repeats`. To split every pass, turn off looping, make the passes with `copy_regions` and then split them.
-- For audio regions, `set_region` also accepts `transpose` (−24 to 24 semitones), `fine_tune` (−100 to 100 cents), `fade_in_curve` and `fade_out_curve` (−99 to 99), `fade_type` (`out`, `crossfade`, `equal_power` or `s_curve`), `reverse` and `stretch_percent` (25 to 400). Put a crossfade on the earlier region and set its length with `fade_out_ms`. Splitting inside a fade or copying both sides of a seam with `duplicate_part` keeps the original fade progress and length. Moss 0.2.3 shortens it to the remaining length.
+- For audio regions, `set_region` also accepts `gain_db` (−30 to 30 dB), `transpose` (−24 to 24 semitones), `fine_tune` (−100 to 100 cents), `fade_in_curve` and `fade_out_curve` (−99 to 99), `fade_type` (`out`, `crossfade`, `equal_power` or `s_curve`), `reverse` and `stretch_percent` (25 to 400). Put a crossfade on the earlier region and set its length with `fade_out_ms`. Splitting inside a fade or copying both sides of a seam with `duplicate_part` keeps the original fade progress and length. Moss 0.2.3 shortens it to the remaining length.
 - `read details` distinguishes the reverse switch from actual playback direction, `reversed`. With Slicing or Polyphonic Flex on, reversed regions play forward. `set_strip` lists them in `plays_forward`.
 - To play a region backward, move it to a track with Flex off or bounce it first with `bounce_in_place`.
 
@@ -119,10 +121,23 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 - Sends link by position regardless of destination bus. `add_send` adds a send to every named channel strip. On other linked strips, it adds one only if the same position is the next free slot.
 - Give `set_send` a `send` or `sends`. Or give `send` and `tracks` to change sends at the same position on those tracks. You can change level, bus, tap position and bypass. `remove_send` takes one `send` and also removes the linked sends at the same position. The default is `take_along:true`. Use `alone:true` or `take_along:false` to ignore groups.
 - `moved_with` lists other tracks that actually followed the change. `left_out` explains which levels automation controls.
-- Send `set_track_inputs` and `arm_tracks` separately. They change only this Mac and have no shared history or undo number. Both take `tracks`. In `set_track_inputs`, `first` starts at 1. Moss assigns consecutive inputs in track order, two channels per track with `stereo:true`.
-- Give `arm_tracks` an `on` value. You can turn off linking here too. If tracks compete for an input, the first one you name gets it. If saving inputs fails, both input assignments and record enable states stay unchanged.
-- If macOS has denied microphone access, a request that would enable a hardware audio input fails in full. This includes tracks that follow through groups and track stacks. The result and `read strip` show actual record enable states and audio inputs. `moved_with` also identifies tracks that lost record enable. These two actions only prepare for recording.
-- Send `solo_tracks` separately too. It applies only to this Mac. Give `tracks` and `on`. Groups follow by default. Use `alone:true` to change only the named tracks. Send just `on:false` to clear all solos. The `tracks` and `moved_with` fields list named and linked tracks respectively that actually changed, with their `soloed` states.
+- `set_track_inputs`, `monitor_tracks` and `arm_tracks` prepare tracks for a recording. They change only this Mac and have no shared history or undo number. All three take `tracks`. In `set_track_inputs`, `first` starts at 1. Moss assigns consecutive inputs in track order, two channels per track with `stereo:true`. `monitor_tracks` is the I button of audio tracks, which lets the person hear the input. Give it and `arm_tracks` an `on` value. You can turn off linking in `arm_tracks` too.
+- Send these three alone or at the end of a request, after all edits. So one request makes new tracks that are ready for a recording:
+
+```json
+{"label":"Two microphones","actions":[
+  {"do":"add_track","kind":"audio","name":"Left","as":"left"},
+  {"do":"add_track","kind":"audio","name":"Right","as":"right"},
+  {"do":"set_track_inputs","tracks":["left","right"],"first":1},
+  {"do":"monitor_tracks","tracks":["left","right"],"on":true},
+  {"do":"arm_tracks","tracks":["left","right"],"on":true}
+]}
+```
+
+- If one of the three fails at the end of a request, the edits stay and keep their `step`. Its entry in `done` has an `error`, and Moss skips the ones after it. Send only those again, with a fresh ID. If you sent it alone, the request fails.
+- If tracks compete for an input, `arm_tracks` gives it to the first one you name. If saving inputs fails, both input assignments and record enable states stay unchanged.
+- If macOS has denied microphone access, `monitor_tracks` cannot turn on, and neither can `arm_tracks` if that would enable a hardware audio input. This includes tracks that follow through groups and track stacks. The result and `read strip` show the actual inputs, monitoring and record enable states. `moved_with` also identifies tracks that lost record enable. These actions only prepare for recording.
+- Always send `solo_tracks` alone. It applies only to this Mac. Give `tracks` and `on`. Groups follow by default. Use `alone:true` to change only the named tracks. Send just `on:false` to clear all solos. The `tracks` and `moved_with` fields list named and linked tracks respectively that actually changed, with their `soloed` states.
 
 ## Groups
 

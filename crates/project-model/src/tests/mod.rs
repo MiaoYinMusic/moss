@@ -11,6 +11,8 @@ mod multitrack_takes;
 mod playback;
 mod project_folder;
 mod random;
+mod region_automation;
+mod region_automation_random;
 mod template;
 mod undo;
 

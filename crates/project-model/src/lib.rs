@@ -49,7 +49,8 @@ pub use edit::{
     Apart, AutomationPass, ClipTarget, MAX_SENDS, Moves, NO_CUT, NewControl, NewMidiTake, NewNote,
     NewRecording, NewTake, NewTakes, NewVersion, NoteCopies, OutOfStep, OverlappingAudio,
     OverlappingMidi, PITCH_VERSION, PitchEdit, PitchNote, PitchScale, PitchTarget, QuantizeOptions,
-    Retimed, Retiming, SavedMidiTake, Step, Stroke, begins_behind, passed_controls,
+    RegionAutomation, Retimed, Retiming, SavedMidiTake, Standing, Step, Stroke, begins_behind,
+    passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};
@@ -80,7 +81,7 @@ pub use project::{
     MIN_VOLUME_DB, Note, Person, Project, Recording, RenderFingerprint, Slot, Source, SourceKind,
     TempoPoint, Track, Version,
 };
-pub use project_folder::{FolderError, InputChannels, Local, ProjectFolder};
+pub use project_folder::{FolderError, Glance, InputChannels, Local, ProjectFolder};
 pub use template::Snapshot;
 pub use time::bars::{Bar, Bars, Beat};
 pub use time::chord::{Chord, ChordKind, ChordSpan, Extension, Extensions};

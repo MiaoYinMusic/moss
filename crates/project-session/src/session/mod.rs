@@ -9,7 +9,7 @@ use std::time::Duration;
 use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media_files::Store;
 use moss_project_model::{
-    ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
+    Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
     InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
 };
 
@@ -51,6 +51,9 @@ pub struct Session {
     /// See [`Planner::needs`], and the playhead for which it was computed.
     needs: (Vec<Need>, Ticks),
     overlay: Option<BTreeMap<TrackId, Overlay>>,
+    /// Regions that are dragged louder or quieter. See
+    /// [`hold_region_gains`](Self::hold_region_gains).
+    held_gains: BTreeMap<ClipId, f64>,
     /// Edits that `sounds` has not seen: it makes some itself.
     unseen: Dirty,
     /// What the plan does not contain yet. Grows during a recording.
@@ -100,6 +103,27 @@ pub(crate) fn job_edit<R>(
     let result = editor.group_within(moss_sharing::MAX_CHANGE, &by.label, edit);
     editor.set_agent(None);
     result
+}
+
+/// What New Track makes. A folder has nothing to set up, and a bus no instrument.
+#[derive(Clone, Debug)]
+pub enum TrackSetup {
+    Instrument(Option<Device>),
+    Audio,
+    Bus,
+}
+
+#[derive(Clone, Debug)]
+pub struct TracksToAdd {
+    pub setup: TrackSetup,
+    /// Several get a number behind it. Without one they are named as usual.
+    pub name: String,
+    pub count: u16,
+    pub colour: Option<u32>,
+    /// `None` where a new track goes by itself.
+    pub output: Option<TrackId>,
+    /// The first one goes below this track, the others follow.
+    pub after: Option<TrackId>,
 }
 
 impl Session {
@@ -283,6 +307,8 @@ impl Session {
                     ..Mix::default()
                 },
                 jumps: 0,
+                starts: 0,
+                started_at: 0,
                 changed: Changed::default(),
             },
             automation: Automation::default(),
@@ -293,6 +319,7 @@ impl Session {
             planner: Planner::default(),
             needs: Default::default(),
             overlay: None,
+            held_gains: BTreeMap::new(),
             unseen: everything,
             unplanned: Default::default(),
             temporary,
@@ -517,6 +544,34 @@ impl Session {
 
     pub fn project(&self) -> &Project {
         self.core.editor.project()
+    }
+
+    /// What to show and play during a drag. An empty map lets go without an edit.
+    pub fn hold_region_gains(&mut self, gains: BTreeMap<ClipId, f64>) {
+        if self.held_gains == gains {
+            return;
+        }
+        let project = self.core.editor.project();
+        let clips = self.held_gains.keys().chain(gains.keys());
+        let mut tracks: BTreeSet<_> = clips
+            .filter_map(|&id| Some(project.clip(id)?.track))
+            .collect();
+        if gains.is_empty() {
+            // Meanwhile, an edit can have planned them without a print that fits again.
+            project.add_listeners(&mut tracks);
+        }
+        // Not as an edit, which would compute the takes that wait to land again.
+        let news = &mut self.unplanned.1.tracks;
+        tracks.retain(|id| !news.contains(id));
+        news.extend(tracks);
+        self.held_gains = gains;
+        self.core.changed.region_gains = true;
+    }
+
+    /// The gain in a hand, or else the one in the project.
+    pub fn region_gain(&self, clip: &Clip) -> f64 {
+        let held = self.held_gains.get(&clip.id);
+        held.copied().unwrap_or(clip.gain_db)
     }
 
     /// Carries out one gesture. It is on disk when this returns, and is heard and
@@ -912,6 +967,48 @@ impl Session {
         })
     }
 
+    /// The New Track dialog: tracks below each other with all their settings, as one step.
+    pub fn add_tracks(&mut self, new: &TracksToAdd) -> Result<Vec<TrackId>, EditError> {
+        let (kind, one, several) = match new.setup {
+            TrackSetup::Instrument(_) => (
+                TrackKind::Instrument,
+                "New Software Instrument Track",
+                "New Software Instrument Tracks",
+            ),
+            TrackSetup::Audio => (TrackKind::Audio, "New Audio Track", "New Audio Tracks"),
+            TrackSetup::Bus => (TrackKind::Bus, "New Bus", "New Buses"),
+        };
+        let label = if new.count == 1 { one } else { several };
+        self.edit(|e| {
+            e.group_within(moss_sharing::MAX_CHANGE, label, |e| {
+                let mut added: Vec<TrackId> = Vec::new();
+                for _ in 0..new.count {
+                    let name = match new.name.trim() {
+                        name if name.is_empty() || new.count == 1 => name.to_owned(),
+                        name => e.unused_name(name),
+                    };
+                    let after = added.last().copied().or(new.after);
+                    let id = e.add_track(kind, &name, after)?;
+                    if new.colour.is_some() {
+                        e.set_track_colour(id, new.colour)?;
+                    }
+                    if let TrackSetup::Instrument(Some(device)) = &new.setup {
+                        e.add_slot(id, device.clone(), None, None)?;
+                    }
+                    // Otherwise only the mixer would show it.
+                    if e.project().track(id).is_some_and(|t| !t.is_shown) {
+                        e.show_in_tracks(&[id], true)?;
+                    }
+                    if let Some(output) = new.output {
+                        e.set_output(&[id], output)?;
+                    }
+                    added.push(id);
+                }
+                Ok(added)
+            })
+        })
+    }
+
     /// Copy settings together below the last original, in the supplied order.
     pub fn duplicate_tracks(&mut self, tracks: &[TrackId]) -> Result<Vec<TrackId>, EditError> {
         let tracks: Vec<_> = tracks
@@ -988,6 +1085,16 @@ impl Session {
         tracks: &[TrackId],
         input: InputChannels,
     ) -> Result<(), SessionError> {
+        self.set_track_inputs_of(self.input_channels(), tracks, input)
+    }
+
+    /// The same for who knows already how many `channels` the device has.
+    pub fn set_track_inputs_of(
+        &mut self,
+        channels: u16,
+        tracks: &[TrackId],
+        input: InputChannels,
+    ) -> Result<(), SessionError> {
         let ids = self.audio_tracks(tracks);
         if ids.is_empty() {
             return Err(SessionError::say(
@@ -997,7 +1104,7 @@ impl Session {
         if ids.iter().any(|t| self.core.mix.recorded.contains(t)) {
             return Err(SessionError::say("Stop recording before changing inputs."));
         }
-        let room = self.input_channels().saturating_sub(input.first) / input.count();
+        let room = input.room(channels);
         if ids.len() > usize::from(room) {
             return Err(SessionError::say(
                 "There are too few inputs. Choose a lower input or select fewer audio tracks.",
@@ -1011,8 +1118,9 @@ impl Session {
             let channels = InputChannels { first, ..input };
             if self.track_input(id) != channels {
                 changed.push(id);
-                self.core.mix.inputs.insert(id, channels);
             }
+            // Also if it is the same as in Settings, which can change.
+            self.core.mix.inputs.insert(id, channels);
             if self.core.mix.armed.contains(&id) {
                 assigned.push(channels);
             }
@@ -1566,6 +1674,17 @@ impl Session {
         changed
     }
 
+    /// The next block can play the capture before tick collects its edits.
+    pub(crate) fn plan_capture(&mut self, regions: &[ClipId]) {
+        let project = self.core.editor.project();
+        self.unplanned.1.tracks.extend(
+            regions
+                .iter()
+                .filter_map(|&id| project.clip(id).map(|clip| clip.track)),
+        );
+        self.update_plan();
+    }
+
     /// Tells the engine what to play, if that is different now.
     ///
     /// During a recording, nothing that others do may change what is heard.
@@ -1595,6 +1714,9 @@ impl Session {
             self.unplanned = Default::default();
         }
         let project = self.recording.project_for_playback(&self.core.editor);
+        let held = (!is_held && !self.held_gains.is_empty())
+            .then(|| project.with_clip_gains(&self.held_gains));
+        let project = held.as_ref().unwrap_or(project);
         let (mix, overlay) = (&self.core.mix, self.overlay.as_ref());
         let plan = (self.planner).plan(project, &self.sounds, mix, overlay, is_held);
         self.core.engine.set_plan(plan);

@@ -327,7 +327,7 @@ impl ProjectWindow {
         }
         let transpose = self.keyboard_transpose(cx);
         // One more button, with a text as long as "−11  C→C♯".
-        let compact = available < if transpose == 0 { 810. } else { 920. };
+        let compact = available < if transpose == 0 { 840. } else { 950. };
         let drag_label = match drag_mode {
             _ if compact => "Drag",
             moss_project_model::DragMode::Overlap => "Drag: Overlap",
@@ -357,6 +357,7 @@ impl ProjectWindow {
         );
         let tool = |id, label, shape, tip, tool| {
             widgets::icon_button(id, label, shape, used == tool)
+                .when(compact, |button| button.w(px(21.)))
                 .tooltip(widgets::tip(tip))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.timeline.update(cx, |timeline, cx| {
@@ -381,6 +382,13 @@ impl ProjectWindow {
             Icon::Scissors,
             cut,
             Tool::Scissors,
+        );
+        let gain = tool(
+            "tool-gain",
+            "Gain",
+            Icon::Gain,
+            "Gain tool. Drag an audio region up or down to change its volume",
+            Tool::Gain,
         );
         let zoom = |shape, slider: Div| {
             let sign = icon(shape, 14.0, theme::text_dim());
@@ -431,7 +439,8 @@ impl ProjectWindow {
                 widgets::group()
                     .child(pointer)
                     .child(pencil)
-                    .child(scissors),
+                    .child(scissors)
+                    .child(gain),
             )
             .children(transpose)
             .child(div().flex_1())
@@ -832,6 +841,7 @@ impl ProjectWindow {
                 ]
             }
             Popup::Record => vec![
+                vec![command::<CaptureRecording>(false)],
                 self.overlapping_audio_items(cx),
                 self.overlapping_midi_items(cx),
             ],

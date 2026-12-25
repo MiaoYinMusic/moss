@@ -28,13 +28,17 @@ impl Session {
                 "Select an audio track to monitor its input.",
             ));
         }
-        self.recording.listen_again();
-        let explicit = &mut self.recording.monitor.explicit;
-        if on {
-            self.recording.lost = None;
-            explicit.insert(track);
-        } else {
-            explicit.remove(&track);
+        // An agent can ask for what is so already. That lets no input through again that was
+        // too loud, and takes no other one for one that was unplugged.
+        if self.recording.explicit(track) != on {
+            self.recording.listen_again();
+            let explicit = &mut self.recording.monitor.explicit;
+            if on {
+                self.recording.lost = None;
+                explicit.insert(track);
+            } else {
+                explicit.remove(&track);
+            }
         }
         self.core.changed.tracks = true;
         self.recording.track_changed(&mut self.core);
@@ -364,6 +368,8 @@ mod tests {
         };
         assert_eq!(told(&rig), 1);
         assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+        // An agent asks for what is so already.
+        rig.set_monitoring(track, true).unwrap();
         let come_back = |rig: &mut Rig, is_there: bool| {
             let mut new = None;
             let session = &mut **rig;
@@ -402,6 +408,13 @@ mod tests {
         assert_eq!(listen(&mut rig, &mut mic, 2., 220), 0.);
         assert_eq!(rig.track_state(track).input_monitoring, Overload);
         assert!(rig.notices().iter().any(|text| text.contains("full level")));
+        // Nothing has changed on this track, so the other one stays muted.
+        let other = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Other", None))
+            .unwrap();
+        rig.set_monitoring(other, false).unwrap();
+        assert_eq!(rig.track_state(track).input_monitoring, Overload);
+        assert_eq!(listen(&mut rig, &mut mic, 0.3, 10), 0.);
         rig.set_monitoring(track, false).unwrap();
         rig.set_monitoring(track, true).unwrap();
         assert!(listen(&mut rig, &mut mic, 0.3, 10) > 0.1);

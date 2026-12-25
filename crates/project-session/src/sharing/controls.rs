@@ -122,6 +122,8 @@ pub struct FollowState {
 pub struct SharedCopy {
     pub server: String,
     pub project: moss_sharing::Id,
+    /// Who works in it. Two profiles on one Mac can each have a copy.
+    pub person: PersonId,
     pub left: bool,
 }
 

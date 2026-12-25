@@ -267,6 +267,11 @@ impl EventEmitter<RegionEvent> for Inspector {}
 impl EventEmitter<StripEvent> for Inspector {}
 
 impl Inspector {
+    #[cfg(test)]
+    pub(crate) fn selected_gain(&self) -> Option<f32> {
+        self.regions.first()?.gain_db
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mixer = cx.new(|_| Mixer::default());
         cx.subscribe(&mixer, |_, _, event, cx| cx.emit(event.clone()))

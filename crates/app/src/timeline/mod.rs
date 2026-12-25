@@ -4,9 +4,11 @@ pub(super) mod automation;
 #[cfg(feature = "capture")]
 pub(super) mod capture;
 pub(super) mod files;
+mod gain;
 pub(super) mod global_tracks;
 pub(super) mod grid;
 pub(super) mod paint;
+pub(super) mod region_automation;
 pub(super) mod region_clipboard;
 pub(super) mod regions;
 pub(super) mod ruler;
@@ -16,6 +18,7 @@ pub(super) mod viewport;
 pub(super) mod waveform;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -29,6 +32,9 @@ use serde::{Deserialize, Serialize};
 use crate::benchmark::Bench;
 use crate::benchmark::frame_stats::FrameClock;
 use crate::menus::{OpenMenu, Popup};
+use crate::mixer::channel_strip::StripEvent;
+use crate::mixer::plugin_menu::PluginCatalog;
+use crate::project_window::new_track::NewTrack;
 use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, ProjectChanged, Recorded, Selection, Workspace};
 use crate::timeline::automation::{Automation, CurveDrag};
@@ -48,6 +54,7 @@ pub const HEADER_WIDTH: f32 = 250.0;
 const CYCLE_HEIGHT: f32 = 16.0;
 /// The lower part, for the playhead.
 const SEEK_HEIGHT: f32 = 22.0;
+pub const RULER_HEIGHT: f32 = CYCLE_HEIGHT + SEEK_HEIGHT;
 
 /// Things stay put until the pointer has moved this far, so that a click with
 /// an unsteady hand moves nothing.
@@ -63,9 +70,13 @@ pub enum Tool {
     Pencil,
     /// Splits regions.
     Scissors,
+    /// Changes the volume of audio regions.
+    Gain,
 }
 
 pub struct Timeline {
+    /// For the instrument of a new track.
+    pub catalog: Entity<Rc<PluginCatalog>>,
     pub panels: Option<Entity<crate::effect_panel::Panels>>,
     pub document: Entity<Workspace>,
     pub viewport: Viewport,
@@ -80,6 +91,11 @@ pub struct Timeline {
     pub moving_tracks: Vec<TrackId>,
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
+    /// The cards for the first track, as long as there is none.
+    pub first: Option<Entity<NewTrack>>,
+    /// The same cards, when somebody else has added a track. If they are in use, the window
+    /// puts them into the dialog as soon as nothing else has the keys.
+    pub waiting: Option<Entity<NewTrack>>,
     pub tool: Tool,
     pub drag_mode: moss_project_model::DragMode,
     pub takes: Takes,
@@ -143,8 +159,13 @@ impl EventEmitter<crate::project_window::control_bar_input::Subject> for Timelin
 /// The user wants to look into this region.
 pub struct OpenEditor(pub ClipId);
 
+/// The timeline's clipboard now takes precedence over the Piano Roll's.
+pub struct Copied;
+
 impl EventEmitter<OpenEditor> for Timeline {}
+impl EventEmitter<Copied> for Timeline {}
 impl EventEmitter<OpenMenu> for Timeline {}
+impl EventEmitter<StripEvent> for Timeline {}
 
 /// Where the parts of the timeline were last laid out, in window coordinates.
 #[derive(Clone, Copy, Debug, Default)]
@@ -188,6 +209,7 @@ impl Areas {
 #[derive(Clone, Debug)]
 pub enum Gesture {
     Region(RegionDrag),
+    Gain(gain::GainDrag),
     Band(Band),
     Header(HeaderDrag),
     Cycle(CycleDrag),
@@ -205,7 +227,12 @@ pub enum Gesture {
 }
 
 impl Timeline {
-    pub fn new(document: Entity<Workspace>, bench: Option<Bench>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        document: Entity<Workspace>,
+        catalog: Entity<Rc<PluginCatalog>>,
+        bench: Option<Bench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&document, |this, _, cx| {
             this.sync_with_document(cx);
             cx.notify();
@@ -223,6 +250,7 @@ impl Timeline {
         })
         .detach();
         let mut this = Self {
+            catalog,
             panels: None,
             drag_mode: document.read(cx).session().drag_mode(),
             document,
@@ -237,6 +265,8 @@ impl Timeline {
             moving_tracks: Vec::new(),
             focus: cx.focus_handle(),
             dialog: None,
+            first: None,
+            waiting: None,
             tool: Tool::default(),
             takes: Takes::default(),
             stack_view: moss_project_session::StackView::default(),
@@ -286,6 +316,7 @@ impl Timeline {
     fn sync_with_document(&mut self, cx: &mut Context<Self>) {
         let document = self.document.read(cx);
         if document.is_closed() {
+            self.dialog = None;
             self.clear_files(cx);
             return;
         }
@@ -318,6 +349,7 @@ impl Timeline {
             self.gesture = None;
         }
         let is_gone = |gesture: &mut Gesture| match gesture {
+            Gesture::Gain(drag) => project.clip(drag.id).is_none(),
             Gesture::Region(drag) => {
                 project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
             }
@@ -336,7 +368,15 @@ impl Timeline {
         if !document.selection().regions.is_empty() {
             self.globals.selected = Selected::Nothing;
         }
-        if self.gesture.as_mut().is_some_and(is_gone) {
+        let gone = self.gesture.as_mut().is_some_and(is_gone);
+        if let Some(Dialog::Automation(placement, _)) = &self.dialog
+            && let Some(error) = placement.missing(project)
+        {
+            self.dialog = None;
+            self.complain(error, cx);
+        }
+        if gone {
+            self.cancel_gain(cx);
             if let Some(Gesture::Header(drag)) = self.gesture {
                 self.cancel_header(drag, cx);
             }
@@ -345,6 +385,7 @@ impl Timeline {
             self.show_sample(None, cx);
         }
         self.check_selected_global(cx);
+        self.offer_first_track(cx);
     }
 
     pub fn selected_clip<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Clip> {
@@ -617,7 +658,7 @@ impl Timeline {
         } else if self.areas.lanes.contains(&position) {
             self.press_lane(event, window, cx);
         } else if position.x < self.areas.lanes.left() && !self.press_global_header(position, cx) {
-            self.press_tools(position, cx);
+            self.press_tools(position, window, cx);
         }
         cx.notify();
     }
@@ -695,11 +736,13 @@ impl Timeline {
         true
     }
 
-    // A release after undo must not write the old preview over the restored curve.
+    // A release after undo must not write the old preview over the restored values.
     pub(crate) fn cancel_before_history(&mut self, cx: &mut Context<Self>) {
+        self.cancel_gain(cx);
         match self.gesture {
             Some(
-                Gesture::Curve(_)
+                Gesture::Gain(_)
+                | Gesture::Curve(_)
                 | Gesture::Listen(_)
                 | Gesture::Header(_)
                 | Gesture::Tempo(_)
@@ -717,18 +760,22 @@ impl Timeline {
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancel_gain(cx);
         if let Some(Gesture::Header(drag)) = self.gesture {
             self.cancel_header(drag, cx);
         }
         if matches!(
             self.gesture.take(),
-            Some(Gesture::Region(_) | Gesture::Band(_) | Gesture::Swipe(_))
+            Some(Gesture::Region(_) | Gesture::Gain(_) | Gesture::Band(_) | Gesture::Swipe(_))
         ) {
             let before = std::mem::take(&mut self.before_drag);
             self.select(before.track, before.regions, cx);
         }
         self.show_sample(None, cx);
         self.dialog = None;
+        for form in self.first.iter().chain(&self.waiting) {
+            form.update(cx, |form, _| form.call_off());
+        }
         self.tool = Tool::default();
         self.preview.clear();
         self.document.update(cx, Workspace::dismiss_notice);
@@ -754,6 +801,7 @@ impl Timeline {
             return;
         };
         self.gesture = Some(match gesture {
+            Gesture::Gain(drag) => Gesture::Gain(self.move_gain(drag, event, cx)),
             Gesture::Region(drag) => {
                 let drag = self.move_region(drag, event, cx);
                 self.show_sample(self.region_sample(drag, cx), cx);
@@ -794,6 +842,7 @@ impl Timeline {
 
     pub fn released(&mut self, cx: &mut Context<Self>) {
         match self.gesture.take() {
+            Some(Gesture::Gain(drag)) => self.release_gain(drag, cx),
             Some(Gesture::Region(drag)) => {
                 self.show_sample(None, cx);
                 self.release_region(drag, cx);
@@ -868,6 +917,6 @@ impl Render for Timeline {
             .size_full()
             .track_focus(&self.focus)
             .child(TimelineElement(cx.entity()))
-            .children(self.first_track(cx))
+            .children(self.render_first_track(cx))
     }
 }

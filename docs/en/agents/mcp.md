@@ -38,7 +38,7 @@ Use `{"steps":[15,13,12]}` to undo several steps together, newest first. Either 
 
 If someone built on the step, undo the later steps first. Or set `"partly":true` to undo everything except what later edits need. Each entry in `left_out` gives `ids` and a `reason`.
 
-Moss keeps or undoes related items together. These include both halves of a split, regions that share notes, a group of microphones and sections that moved together. A partial undo counts as an undo of that step. You can also get `left_out` without `partly`. Someone else may have deleted the same object, deleted its section, moved a section containing a key or time signature, or given another region its own copy of shared notes. Moss has undone the rest. Follow the `reason` for each remaining item.
+Moss keeps or undoes related items together. These include both halves of a split, regions that share notes, a region and the automation it took along, a group of microphones and sections that moved together. A partial undo counts as an undo of that step. You can also get `left_out` without `partly`. Someone else may have deleted the same object, deleted its section, moved a section containing a key or time signature, or given another region its own copy of shared notes. Moss has undone the rest. Follow the `reason` for each remaining item.
 
 To undo only some actions of a step, add `actions`, as in `{"step":2,"actions":[3]}`. The numbers count from 1 in the order of the request, like `done`, and never change. [`read history`](reading.md#history) lists them for the step. Each action goes as if it had been a step of its own. The others stay and you can still undo them later. If a later action was built on it, Moss refuses, names that action and lists the numbers to undo together. If two actions wrote the same value, undoing the later one brings back what the earlier one wrote. The undo gets its own `step`, which redoes it. Undo the `step` without `actions` to take back whatever is left of it. Don’t combine `actions` with `partly` or a list of steps. Jobs and steps from Moss 0.2.8 or earlier have no list of actions.
 
@@ -132,9 +132,9 @@ Jobs continue after an ordinary connection loss. An authorized agent with the sa
 ## Permission limits
 
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
-- Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone, send invitations or export audio to arbitrary directories.
+- Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone in a call, send invitations or export audio to arbitrary directories.
 - Agents work only in the open project. They cannot open another, or begin one from a template. `save_template` writes only into the folder for templates, under a name and not a path.
-- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `set_track_inputs` and `overlapping_audio` and `overlapping_midi` in `transport` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
+- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `monitor_tracks`, `set_track_inputs` and `overlapping_audio` and `overlapping_midi` in `transport` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 

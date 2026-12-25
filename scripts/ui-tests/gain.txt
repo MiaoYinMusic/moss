@@ -1,0 +1,118 @@
+# scripts/ui-tests/run-one-window.sh target/gain scripts/ui-tests/gain.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+
+# A recording on Drums, on a light yellow track, with copies on Bass and Keys
+# and a later one on Guitar, so that a loop has room.
+right 319,242
+click "Track Color…"
+click "Yellow"
+click 352,268
+microphone 330
+key r
+wait 2.8
+microphone 0
+wait 0.4
+microphone 220
+wait 0.8
+microphone 0
+wait 0.4
+key space
+wait-recorded
+wait-idle
+drag 500,264 500,348 alt
+drag 500,348 500,516 alt
+drag 500,516 980,432 alt
+wait-state 4 "  region "
+
+# The line and the value are there before anything is pressed.
+click #tool-gain
+move 585,264
+shot hover.png
+
+# The waveform of a row of 84 points has 62: 3 points to begin, then 6.2 for 6 dB.
+key return
+key space
+wait 0.5
+clock before.txt
+down 585,264
+move 585,261
+move 585,258
+move 585,254.8
+wait 0.3
+shot holding.png
+clock during.txt
+up 585,254.8
+wait-state 1 " gain 6.000"
+clock after.txt
+key space
+key cmd-z
+wait-state 0 " gain "
+key cmd-shift-z
+wait-state 1 " gain 6.000"
+
+# Drums and Bass together: the difference stays.
+click 585,264
+click 585,348 shift
+down 585,348
+move 585,345
+move 585,338.8
+wait 0.3
+shot together.png
+up 585,338.8
+wait-state 1 " gain 12.000"
+wait-state 1 " gain 6.000"
+
+# Fine steps, and Escape leaves everything as it was.
+down 585,348
+move 585,345
+move 585,335 shift
+wait 0.3
+shot fine.png
+key escape
+up 585,335
+wait-state 1 " gain 12.000"
+wait-state 1 " gain 6.000"
+shot pointer.png
+click #tool-gain
+
+# Back to 0 dB, then so loud that it is over full scale.
+click 585,264 alt
+wait-state 0 " gain "
+drag 585,516 585,488.2
+wait-state 1 " gain 24.000"
+wait 0.3
+shot loud.png
+
+# The line goes through all passes of a loop. The value is there once.
+click "Loop"
+wait-idle
+move 760,516
+wait 0.3
+shot loop.png
+
+# Low rows, then high ones.
+key cmd-up
+key cmd-up
+key cmd-up
+wait-idle
+move 585,238
+shot low.png
+key cmd-down
+key cmd-down
+key cmd-down
+key cmd-down
+key cmd-down
+key cmd-down
+wait-idle
+scroll 585,375 0 2000
+down 585,375
+move 585,390
+move 585,420
+wait 0.3
+shot tall.png
+up 585,420
+wait-idle
+state end.txt
+quit
