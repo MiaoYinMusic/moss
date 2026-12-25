@@ -169,6 +169,7 @@ impl Lane {
 #[derive(Clone, Copy, Debug)]
 pub struct CurveDrag {
     pub lane: Lane,
+    button: MouseButton,
     pressed: Pt,
     /// The view can move while the button is down.
     pressed_tick: f64,
@@ -583,6 +584,7 @@ impl Timeline {
     /// Whether this press bends a line, although it is one of the right button.
     pub fn bends_with_keys(&self, event: &MouseDownEvent, cx: &Context<Self>) -> bool {
         event.button == MouseButton::Right
+            && self.gesture.is_none()
             && self
                 .curve_lane_under(event.position, cx)
                 .is_some_and(|lane| self.line_to_bend(&lane, event, cx).is_some())
@@ -591,7 +593,7 @@ impl Timeline {
     /// Ends a line that was bent with this button. Without a drag the press asked for the menu.
     pub fn released_right(&mut self, at: Pt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Gesture::Curve(CurveDrag {
-            kind: Kind::Bend { .. },
+            button: MouseButton::Right,
             has_moved,
             ..
         })) = self.gesture
@@ -775,6 +777,7 @@ impl Timeline {
     fn curve_drag(&self, lane: Lane, event: &MouseDownEvent, kind: Kind) -> CurveDrag {
         CurveDrag {
             lane,
+            button: event.button,
             pressed: event.position,
             pressed_tick: self.tick_under(event.position),
             now: event.position,
