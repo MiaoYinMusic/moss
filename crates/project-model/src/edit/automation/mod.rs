@@ -174,7 +174,9 @@ impl Editor {
             later.next().copied().unwrap_or(MAX_TIME)
         };
         for (i, point) in list.iter().enumerate() {
-            let has_line = list.get(i + 1).is_some_and(|next| next.tick > point.tick);
+            // The last one gets a line only now, which nobody has bent.
+            let end = list.get(i + 1).map(|next| next.tick);
+            let has_line = end.or(ticks.last().copied()) > Some(point.tick);
             if let Some(curve) = curve.as_ref().filter(|_| has_line) {
                 self.bend_line(point, curve.bend_after(i, point.tick, next(point.tick)));
             }
