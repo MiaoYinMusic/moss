@@ -1,8 +1,9 @@
 //! Hearing a take without choosing it, on this computer only.
 //!
-//! The song is planned as if the take were chosen, and nothing in the project changes. If
-//! nothing plays, the engine plays the take once while the transport goes on saying that it
-//! stands. So nothing is written, and nobody else is told.
+//! The song is planned as if the take were chosen, but the comp goes on moving the knobs of
+//! the plug-ins. Nothing in the project changes. If nothing plays, the engine plays the take
+//! once while the transport goes on saying that it stands. So nothing is written, and nobody
+//! else is told.
 
 use std::time::{Duration, Instant};
 
@@ -151,7 +152,7 @@ impl Session {
         };
         self.core.audition = Some(run);
         self.core.changed.transport = true;
-        if let Err(error) = self.prepare_take(run) {
+        if let Err(error) = self.start_when_ready(run) {
             self.end_audition();
             return Err(error);
         }
@@ -249,39 +250,35 @@ impl Session {
         let Some(run) = self.core.audition.take() else {
             return;
         };
-        let moved = self.core.jumps != run.jumps;
-        if run.info.is_playing && run.rest.is_some() {
-            // The room can announce Play before it actually starts the engine.
-            if !self.core.transport.playing || !moved {
-                self.recording.hear(&self.core);
-                self.recording.release_keys();
-                self.core.engine.stop();
-            }
-            let core = &mut self.core;
-            core.engine.set_loop(core.transport.active_cycle());
-        }
-        let core = &mut self.core;
         self.planner.end_audition();
+        let core = &mut self.core;
         core.changed.transport = true;
         if !run.info.is_playing {
-            self.sounds.end_take_parameters(None);
             return self.update_needs();
+        }
+        let moved = core.jumps != run.jumps;
+        if run.rest.is_some() {
+            // The room can announce Play before it actually starts the engine.
+            if !core.transport.playing || !moved {
+                self.recording.hear(core);
+                self.recording.release_keys();
+                core.engine.stop();
+            }
+            core.engine.set_loop(core.transport.active_cycle());
         }
         core.mix.is_new = true;
         self.update_plan();
-        if !moved && let Some(rest) = run.rest {
-            self.core.engine.seek(rest);
+        if let Some(rest) = run.rest {
+            let core = &mut self.core;
+            if !moved {
+                core.engine.seek(rest);
+            }
+            // Plug-in moves stay private through the last output buffer.
+            let output = core.engine.output();
+            let half = 0.5 * f64::from(output.buffer_frames) / output.device_rate;
+            let wait = (lead(core) as u64 + 1) * 1000 + (half * 1e9).ceil() as u64;
+            core.private.end = core.engine.host_time() + host_time_from_nanos(wait);
         }
-        let core = &mut self.core;
-        let output = core.engine.output();
-        // Allow a whole buffer for the new plan to reach the callback.
-        let half = 0.5 * f64::from(output.buffer_frames) / output.device_rate;
-        let wait = (lead(core) as u64 + 1) * 1000 + (half * 1e9).ceil() as u64;
-        let end = core.engine.host_time() + host_time_from_nanos(wait);
-        if run.rest.is_some() {
-            core.private.end = end;
-        }
-        self.sounds.end_take_parameters(Some(end));
     }
 
     pub(crate) fn check_audition(&mut self, changed: bool) {
@@ -312,7 +309,7 @@ impl Session {
             return self.end_audition();
         }
         if !run.info.is_playing
-            && let Err(error) = self.prepare_take(run)
+            && let Err(error) = self.start_when_ready(run)
         {
             self.core.notice(error.to_string());
             self.end_audition();
@@ -332,13 +329,9 @@ impl Session {
         Ok(())
     }
 
-    fn prepare_take(&mut self, mut run: TakeAudition) -> Result<(), SessionError> {
+    fn start_when_ready(&mut self, mut run: TakeAudition) -> Result<(), SessionError> {
         let needs = self.planner.audition_needs(run.place.0, run.info.range);
-        if !self.sounds.is_settled(&needs)?
-            || !self
-                .sounds
-                .prepare_take_parameters(self.planner.audition_parameters())
-        {
+        if !self.sounds.is_settled(&needs)? {
             if run.since.elapsed() < Duration::from_secs(30) {
                 return Ok(());
             }
@@ -360,7 +353,7 @@ impl Session {
         if run.rest.is_some() {
             let core = &mut self.core;
             let now = core.engine.host_time();
-            if !core.private.contains(&now) {
+            if !core.private_at(now) {
                 core.private.start = now;
             }
             core.private.end = u64::MAX;

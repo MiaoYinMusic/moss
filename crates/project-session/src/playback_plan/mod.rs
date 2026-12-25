@@ -311,22 +311,6 @@ impl Planner {
         needs.cloned().collect()
     }
 
-    pub fn audition_parameters(&self) -> BTreeMap<SlotId, Vec<u32>> {
-        let mut only: BTreeMap<SlotId, Vec<u32>> = BTreeMap::new();
-        for (track, take) in &self.instead {
-            let real = self
-                .tracks
-                .get(track)
-                .map_or(&[][..], |t| &t.parameters[..]);
-            for &(slot, id, _) in take.parameters.iter() {
-                if !real.iter().any(|&(s, p, _)| (s, p) == (slot, id)) {
-                    only.entry(slot).or_default().push(id);
-                }
-            }
-        }
-        only
-    }
-
     pub fn for_bounce() -> Self {
         Self {
             bouncing: true,
@@ -383,7 +367,7 @@ impl Planner {
         let instead = self.hearing_take.then_some(&self.instead);
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
-            let real = (self.tracks.entry(id))
+            let real: &Planned = (self.tracks.entry(id))
                 .or_insert_with(|| Planned::new(project, material, id, kind, self.bouncing));
             let planned = instead.and_then(|tracks| tracks.get(&id)).unwrap_or(real);
             let overlay = overlay.and_then(|takes| takes.get(&id));
@@ -409,7 +393,8 @@ impl Planner {
                 controls,
                 clips,
                 prints,
-                ..mix.strip(project, material, id, &planned.parameters)
+                // A plug-in keeps what it gets. An audition must leave nothing behind.
+                ..mix.strip(project, material, id, &real.parameters)
             }
         });
         let mut tracks: Vec<_> = tracks.collect();

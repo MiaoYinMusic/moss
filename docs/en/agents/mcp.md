@@ -62,7 +62,7 @@ Moss tools return only text and numbers. The agent can’t hear the audio. Call 
 
 Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires `at`), `cycle` (requires `from` and `to`) or `cycle_off`. These commands and the two audition commands control only this Mac. Moss refuses them during recording or while following shared playback.
 
-`{"action":"audition_take","region":"r4","take":2,"from":"5","to":"7"}` plays an audio or MIDI take in the mix without changing the project or adding an undo step. Only the person at this Mac hears it. The agent can’t hear it. Use the number from `read takes`. Give both positions in bars, with `from` before `to`, or omit both to use the take’s range. `audition` in the reply gives the part of the take that is really played.
+`{"action":"audition_take","region":"r4","take":2,"from":"5","to":"7"}` plays an audio or MIDI take in the mix without choosing it or adding an undo step. A recorded movement of a plug-in knob is not part of an audition. The knobs go on as the comp plays them. Only the person at this Mac hears it. The agent can’t hear it. Use the number from `read takes`. Give both positions in bars, with `from` before `to`, or omit both to use the take’s range. `audition` in the reply gives the part of the take that is really played.
 
 During playback, the playhead must be in range. The song continues from there. From rest, Moss plays the range once and returns the playhead to its original position. If you omit the range when starting from rest and the active cycle overlaps the take, only that part plays.
 

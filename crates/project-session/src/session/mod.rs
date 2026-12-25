@@ -428,7 +428,6 @@ impl Session {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(());
         }
-        self.end_audition();
         // Nobody is heard any more while the rest takes its time.
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);

@@ -151,12 +151,6 @@ impl PluginStateSaver {
         file.ok()
     }
 
-    /// Notices that there is something to save.
-    pub fn look(&mut self, plugin: &dyn LoadedPlugin, now: Instant) {
-        self.was_open |= plugin.is_editor_open();
-        self.schedule.look(plugin.changes(), now);
-    }
-
     /// Returns new settings once they are in the store, or why that has failed.
     pub fn tick(
         &mut self,
@@ -164,7 +158,8 @@ impl PluginStateSaver {
         store: &Store,
         now: Instant,
     ) -> Option<Result<FileHash, String>> {
-        self.look(plugin, now);
+        self.was_open |= plugin.is_editor_open();
+        self.schedule.look(plugin.changes(), now);
         loop {
             match std::mem::replace(&mut self.step, Step::Idle) {
                 Step::Idle => {

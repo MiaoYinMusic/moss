@@ -271,7 +271,7 @@ impl Live {
         if give_up && (hangs || failed) {
             return true;
         }
-        if running.parameters.is_setting() || running.parameters.hands.is_auditioned() {
+        if running.parameters.is_setting() {
             return false;
         }
         let Some(keeper) = running.keeper.as_mut().filter(|keeper| keeper.is_idle()) else {
@@ -404,11 +404,6 @@ impl Live {
             && let Some(settings) = keeper.first(store)
         {
             return Some(Event::First(settings));
-        }
-        if running.parameters.hands.is_auditioned() {
-            // Wait until the take has given back what it moves.
-            keeper.look(&*running.plugin, now);
-            return None;
         }
         if running.parameters.waiting_for_agent() && keeper.is_settled() {
             // The ordered state request behind the set owns this revision.
@@ -551,10 +546,6 @@ impl Running {
         };
         if self.settings == Some(wanted) {
             self.restore = None;
-            return Ok(());
-        }
-        if self.parameters.hands.is_auditioned() {
-            // What the take gives back must not count more than these.
             return Ok(());
         }
         let read = || RestoreStep::Reading(read_settings(store, wanted));

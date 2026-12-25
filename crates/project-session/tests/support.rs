@@ -430,7 +430,6 @@ impl PluginHost for FakePlugins {
             reads: Cell::default(),
             catalog: RefCell::default(),
             delay_list: Cell::default(),
-            delay_read: Cell::default(),
             delay_set: Cell::default(),
             slow: Cell::default(),
             late_snapshot: Cell::default(),
@@ -468,7 +467,6 @@ pub struct FakePlugin {
     pub reads: Cell<u32>,
     pub catalog: RefCell<Option<Vec<ParameterInfo>>>,
     pub delay_list: Cell<bool>,
-    pub delay_read: Cell<bool>,
     pub delay_set: Cell<bool>,
     pub slow: Cell<bool>,
     pub late_snapshot: Cell<bool>,
@@ -588,14 +586,7 @@ impl LoadedPlugin for Loaded {
     }
     fn parameter_values(&self, ids: &[u32]) -> Reply<Vec<f64>> {
         self.0.reads.set(self.0.reads.get() + 1);
-        let mut reply = self.reply(Ok(vec![f64::from(self.0.knob()) / 255.0; ids.len()]));
-        let fake = self.0.clone();
-        Box::pin(future::poll_fn(move |cx| {
-            if fake.delay_read.get() {
-                return std::task::Poll::Pending;
-            }
-            reply.as_mut().poll(cx)
-        }))
+        self.reply(Ok(vec![f64::from(self.0.knob()) / 255.0; ids.len()]))
     }
     fn text_of(&self, id: u32, value: f64) -> Reply<String> {
         let unit = if id == 7 { "%" } else { " Hz" };
