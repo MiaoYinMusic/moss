@@ -445,6 +445,9 @@ impl Editor {
             for point in list.iter().filter(|p| range.contains(&p.tick)) {
                 if Some(point.id) != incoming {
                     editor.put(point.id, Field::DELETED, true);
+                } else {
+                    // It had no line of its own, and gets one if the new course begins later.
+                    editor.bend_line(point, Bend::STRAIGHT);
                 }
             }
             let [(before, left), (after, right)] = ends;
