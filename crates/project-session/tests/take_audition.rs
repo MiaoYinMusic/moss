@@ -1125,6 +1125,29 @@ fn a_move_in_the_last_half_of_the_output_buffer_is_private() {
 }
 
 #[test]
+fn a_finger_that_is_on_the_knob_when_a_private_run_starts_writes_nothing() {
+    let (mut rig, clip, id) = notes();
+    let track = rig.project().clip(clip).unwrap().track;
+    let knob = Automated::Parameter(slot_of(&rig, clip), 7);
+    rig.edit(|e| e.add_points(knob, &[(0, 0.1), (Q, 0.9)]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    let before = rig.project().points(knob);
+    rig.plugin().gesture(nanos(&rig), ParameterEdit::Touched(7));
+    rig.tick();
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.advance(MOMENT);
+    // Both arrive in the same tick.
+    let now = nanos(&rig);
+    rig.plugin().gesture(now, ParameterEdit::Moved(7, 0.5));
+    rig.plugin().gesture(now, ParameterEdit::Released(7));
+    rig.play_for(MOMENT);
+    rig.end_audition();
+    rig.play_for(MOMENT);
+    assert_eq!(rig.project().points(knob), before);
+}
+
+#[test]
 fn a_late_move_of_the_first_of_two_private_runs_stays_private() {
     let (mut rig, clip, id) = notes();
     let track = rig.project().clip(clip).unwrap().track;
