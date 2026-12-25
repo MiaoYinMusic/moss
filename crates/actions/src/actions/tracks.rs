@@ -671,7 +671,8 @@ impl Act for Solo {
     }
 }
 
-/// Arm or disarm tracks on this Mac. Only at the end of a request. Does not start recording.
+/// Arm or disarm tracks on this Mac. Send alone or at the end of a request. Does not start
+/// recording.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arm {
@@ -709,8 +710,8 @@ impl Act for Arm {
     }
 }
 
-/// Let the person hear the inputs of audio tracks on this Mac, or stop that. Only at the
-/// end of a request.
+/// Let the person hear the inputs of audio tracks on this Mac, or stop that. Send alone or
+/// at the end of a request.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Monitor {
@@ -739,7 +740,8 @@ fn audio_tracks(s: &mut ActionContext, tracks: &[TrackRef]) -> Result<Vec<TrackI
     Ok(tracks)
 }
 
-/// Assign consecutive audio inputs in track order on this Mac. Only at the end of a request.
+/// Assign consecutive audio inputs in track order on this Mac. Send alone or at the end of
+/// a request.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Inputs {
