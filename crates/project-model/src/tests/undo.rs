@@ -971,6 +971,35 @@ fn a_region_stays_with_its_ride_after_undo_and_redo() {
 }
 
 #[test]
+fn a_new_ride_stays_with_its_region_after_undo_and_redo() {
+    let mut e = editor(0);
+    let (target, _) = region_with_a_peak(&mut e);
+    let [b, c] = ["Bass", "Pad"].map(|name| e.synth_track(name));
+    let name = e.project().track(c).unwrap().name.clone();
+    let (ids, _) = as_agent(&mut e, |e| {
+        e.group("Two things", |e| {
+            e.rename_track(c, "Strings")?;
+            let mode = crate::DragMode::Overlap;
+            let there = [to(target.clip, b, 30)];
+            e.drag_regions_with_automation(&there, false, false, mode, &|_, _| None)
+        })
+        .unwrap();
+    });
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    e.undo_agent_changes(&ids, agent(2), 1).unwrap();
+    let undo = last(&e);
+    e.undo_agent_changes(&[undo], agent(3), 2).unwrap();
+    let redo = last(&e);
+    e.move_clips(&[to(target.clip, b, 31)]).unwrap();
+    let points = e.project().points.clone();
+    e.undo_agent_partly(&[redo], agent(4), 3, |_| Ok(()))
+        .unwrap();
+    assert_eq!(e.project().track(c).unwrap().name, name);
+    assert_eq!(e.span(target.clip), (31, 41));
+    assert_eq!(e.project().points, points);
+}
+
+#[test]
 fn moved_sections_go_back_with_all_that_is_in_them_or_not_at_all() {
     let mut anna = editor(0);
     let track = anna.synth_track("Kontakt");
