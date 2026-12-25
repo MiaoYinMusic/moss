@@ -4946,3 +4946,43 @@ fn a_fade_on_the_other_half_does_not_stop_a_join() {
     let after = bounce(&mut rig);
     assert_every_sample(&before[regions.clone()], &after[regions]);
 }
+
+/// The recording follows the tempo, so another stretch of both halves is heard then.
+#[test]
+fn a_crossing_on_the_other_half_stops_a_join_of_a_stretched_one() {
+    let mut rig = Rig::new("A");
+    let (track, first) = sing(&mut rig, 8);
+    let whole = NewRecording {
+        frames: 8 * 96_000,
+        ..take(file_of(&rig, first))
+    };
+    let regions = rig.edit(|e| {
+        e.trim_left(&[(first, 3 * BAR)])?;
+        e.trim_right(&[(first, 5 * BAR)])?;
+        e.set_follow_tempo(&[first], true)?;
+        let bpm = |bpm| moss_project_model::Bpm::new(bpm).unwrap();
+        e.write_tempo(&[(BAR, bpm(90.), None), (3 * BAR + BEAT, bpm(100.), None)])?;
+        let before = e.add_recording(track, whole.clone(), 2 * BAR, BAR, "Before")?;
+        e.trim_right(&[(before, 3 * BAR)])?;
+        let half = e.split_clips(&[first], 4 * BAR)?[0];
+        let next = e.add_recording(track, whole, 5 * BAR, 5 * BAR, "Next")?;
+        e.trim_right(&[(next, 6 * BAR)])?;
+        Ok([before, half, next])
+    });
+    let [before, half, next] = regions.unwrap();
+    assert_eq!(rig.project().audio_spans(track).len(), 3);
+    let id = start_join(&mut rig, &[half, next]);
+    rig.edit(|e| {
+        e.set_fade_type(&[before], moss_project_model::FadeType::X)?;
+        e.set_fade_length(&[before], false, 100.)
+    })
+    .unwrap();
+    let done = finish_join(&mut rig, id);
+    if done.is_ok() {
+        let after = bounce(&mut rig);
+        rig.undo(moss_project_model::UndoScope::Edits).unwrap();
+        assert_every_sample(&bounce(&mut rig), &after);
+    }
+    let why = "The regions were not joined. The regions changed. Join them again.";
+    assert_eq!(done.unwrap_err(), why);
+}

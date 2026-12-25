@@ -346,7 +346,8 @@ fn trying_a_join_inside_an_edit_keeps_what_the_edit_has_changed() {
         Ok(())
     })
     .unwrap();
-    assert!(e.take_dirty().tracks.contains(&keys));
+    // The other track is as before.
+    assert_eq!(e.take_dirty().tracks, [keys].into());
 }
 
 #[test]
