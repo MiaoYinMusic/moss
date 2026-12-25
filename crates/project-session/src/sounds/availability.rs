@@ -65,7 +65,7 @@ impl UnavailableAudio {
     pub fn state_name(&self) -> &'static str {
         match self.state {
             FileState::Downloading(_) => "downloading",
-            FileState::Loading(_) => "loading",
+            FileState::OnDisk | FileState::Loading(_) => "loading",
             FileState::Damaged => "damaged",
             FileState::Missing => "missing",
             FileState::Ready => "ready",
@@ -90,7 +90,7 @@ impl UnavailableAudio {
             FileState::Downloading(0.) => format!(
                 "{what} is {state} (0%). Wait and try again. If it stays at 0%, ask somebody who has the file to come online."
             ),
-            FileState::Downloading(_) | FileState::Loading(_) => format!(
+            FileState::Downloading(_) | FileState::OnDisk | FileState::Loading(_) => format!(
                 "{what} is {state} ({}%). Wait and try again.",
                 self.percent().unwrap_or_default()
             ),
@@ -152,11 +152,12 @@ pub(super) fn unavailable(
     if clip.start >= range.end || clip.repeats_until <= range.start {
         return files;
     }
-    let absent = |file| match sounds.file_state(file) {
-        FileState::Ready => false,
-        // Not in memory, and a render reads it from the disk.
-        FileState::Missing => !sounds.is_here(file),
-        _ => true,
+    // One that is only on the disk is not missing: what plays it reads it first.
+    let absent = |file| {
+        !matches!(
+            sounds.file_state(file),
+            FileState::Ready | FileState::OnDisk
+        )
     };
     if clip.kind == TrackKind::Audio {
         if clip.chosen.is_none() {

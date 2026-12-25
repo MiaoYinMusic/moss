@@ -63,7 +63,7 @@ pub(crate) struct Surroundings<'a> {
     pub dirty: &'a Dirty,
     /// The files that the plan uses, those that are heard next first.
     pub needs: &'a [Need],
-    /// Files that have just arrived from the others and are in the store.
+    /// Files just downloaded or recorded into the store.
     pub arrived: &'a [FileHash],
     /// Render for the others only if there are others.
     pub is_shared: bool,

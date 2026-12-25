@@ -411,7 +411,7 @@ pub(crate) fn analysis(hits: &Hits, file: FileHash) -> Result<Arc<Analysis>, Pro
             "The recording has not arrived on this Mac. Wait for the file or choose another region.",
         ),
         FileState::Damaged => Problem::new("The recording is damaged. Replace its audio file."),
-        FileState::Ready | FileState::Loading(_) => {
+        FileState::Ready | FileState::OnDisk | FileState::Loading(_) => {
             Problem::early("Moss is still looking for hits in the recording.")
         }
     })

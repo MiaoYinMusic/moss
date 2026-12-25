@@ -1479,8 +1479,9 @@ impl Session {
         self.sharing.receive(core);
         self.settle_crossings();
         let core = &mut self.core;
-        let arrived = self.sharing.take_arrived();
+        let mut arrived = self.sharing.take_arrived();
         self.recording.tick(core, &mut self.sounds);
+        arrived.append(&mut self.recording.written);
         self.call.tick(core, &self.sharing, &mut self.recording);
         self.automation.tick(core);
 

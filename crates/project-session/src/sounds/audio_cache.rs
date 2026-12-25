@@ -253,7 +253,6 @@ impl Files {
             self.generation += 1;
             self.forget_unwanted();
         }
-        self.here.extend(arrived);
         self.look_for(arrived.iter().copied());
         self.search(&core.store);
         let mut come = self.collect(core);
@@ -300,9 +299,10 @@ impl Files {
         }
     }
 
-    /// Reads these again if they were missing.
+    /// Remember files found on disk even if nothing needs them by the next read.
     fn look_for(&mut self, files: impl Iterator<Item = FileHash>) {
         for file in files {
+            self.here.insert(file);
             // A pending read may have looked before the file was there.
             if let Some(found) = self.files.get(&file)
                 && !matches!(found.content, Content::Ready(_))
@@ -629,7 +629,6 @@ impl Files {
 
     /// Something has been written into the store.
     pub fn add_to_store(&mut self, file: FileHash) {
-        self.here.insert(file);
         self.look_for([file].into_iter());
     }
 
@@ -819,6 +818,7 @@ impl Files {
             Some(Content::Missing) => FileState::Missing,
             // It waits for its turn.
             None if self.wanted.contains(&hash) => FileState::Loading(0.0),
+            None if self.is_here(hash) => FileState::OnDisk,
             None => FileState::Missing,
         }
     }
@@ -1296,6 +1296,9 @@ mod tests {
         let file = file_hash(hash);
         let stored = rig.core.store.path(&hash).unwrap();
         let hidden = rig.folder().join("Pending.wav");
+        files.look_into(&rig.core.store);
+        assert_eq!(files.state(file), FileState::OnDisk);
+        assert_eq!(files.missing().next(), None);
         std::fs::rename(&stored, &hidden).unwrap();
         let point = FlexPoint::new;
         let map = FlexMap::default()
@@ -1322,6 +1325,8 @@ mod tests {
         while files.missing().next().is_none() {
             tick(&mut files, &[]);
         }
+        assert_eq!(files.state(file), FileState::Missing);
+        assert!(!files.is_here(file));
         assert!(files.samples(file, &needs[0].shape).is_none());
         std::fs::rename(hidden, stored).unwrap();
         tick(&mut files, &[file]);

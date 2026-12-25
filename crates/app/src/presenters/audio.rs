@@ -217,8 +217,10 @@ fn analysis(session: &Session, clip: &Clip) -> Option<Arc<Analysis>> {
 fn is_listening(session: &Session, clip: &Clip) -> bool {
     let recording = session.project().recording(clip.source);
     let state = recording.map(|recording| session.file_state(recording.file));
-    matches!(state, Some(FileState::Ready | FileState::Loading(_)))
-        && analysis(session, clip).is_none()
+    matches!(
+        state,
+        Some(FileState::Ready | FileState::OnDisk | FileState::Loading(_))
+    ) && analysis(session, clip).is_none()
 }
 
 /// This track, with the others that are selected together with it.

@@ -626,6 +626,7 @@ impl Panel {
         if view.samples.is_none() && view.peaks.is_none() {
             let status = match view.state {
                 FileState::Downloading(v) => format!("Receiving sample   {:.0}%", 100. * v),
+                FileState::OnDisk => "Loading sample   0%".into(),
                 FileState::Loading(v) => format!("Loading sample   {:.0}%", 100. * v),
                 FileState::Damaged => "Unreadable sample · Load another file".into(),
                 _ => "Waiting for sample · This zone is silent".into(),
