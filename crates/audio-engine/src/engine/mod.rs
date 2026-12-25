@@ -71,6 +71,8 @@ pub struct Engine {
     /// The number of seeks requested so far, and where the last one goes.
     seeks: u64,
     sought: Ticks,
+    /// What belongs to an earlier seek than this was heard before the last stop.
+    stopped_before: u64,
 }
 
 struct KnownTrack {
@@ -251,6 +253,7 @@ impl Engine {
             last_playhead: Cell::new(0.0),
             seeks: 0,
             sought: 0,
+            stopped_before: 0,
         };
         engine.set_plan(plan);
         engine
@@ -393,6 +396,7 @@ impl Engine {
 
     /// Stops where it is, and lets go of all keys, also of those played live.
     pub fn stop(&mut self) {
+        self.stopped_before = self.seeks + 1;
         self.send(Message::Stop(self.shared.live.next()));
     }
 
@@ -750,11 +754,13 @@ impl Engine {
         let mut pass = 0;
         if let Some(anchor) = self.shared.playhead.anchor_at(now) {
             let heard = anchor.heard_at(now);
-            // A seek goes on in the same pass. A new start counts from 0.
-            if heard.playing {
+            let is_here = heard.seeks == self.seeks;
+            // A seek goes on in the same pass. A new start counts from 0, also while what
+            // was played before the stop is still heard.
+            if heard.playing && (is_here || heard.seeks >= self.stopped_before) {
                 pass = heard.pass;
             }
-            if anchor.run.seeks == self.seeks {
+            if is_here {
                 self.last_playhead.set(heard.tick);
                 return (heard.tick, pass);
             }
