@@ -13,7 +13,7 @@ use crate::project_window::is_midi;
 
 type Pt = Point<Pixels>;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MovingFile {
     pub file: moss_project_model::FileHash,
     pub name: String,

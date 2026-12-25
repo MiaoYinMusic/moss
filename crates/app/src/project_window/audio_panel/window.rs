@@ -51,14 +51,12 @@ impl ProjectWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let list = self.audio_panel.focus_handle(cx);
+        let panel = self.audio_panel.read(cx);
         if self.layout.side == Some(Side::Audio) {
-            let back = window.focused(cx);
-            self.audio_panel.update(cx, |panel, _| panel.back = back);
-            list.focus(window, cx);
-        } else if list.contains_focused(window, cx) {
-            let back = self.audio_panel.update(cx, |panel, _| panel.back.take());
-            back.as_ref().unwrap_or(&self.focus).focus(window, cx);
+            panel.focus.clone().focus(window, cx);
+        } else if panel.has_focus(window, cx) {
+            let back = panel.back.as_ref().unwrap_or(&self.focus);
+            back.clone().focus(window, cx);
         }
     }
 

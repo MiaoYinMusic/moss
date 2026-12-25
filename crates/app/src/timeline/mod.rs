@@ -592,8 +592,7 @@ impl Timeline {
     /// Otherwise the view would go back to the playhead at once.
     pub fn leave_playhead(&mut self, cx: &Context<Self>) {
         let playhead = self.document.read(cx).playhead();
-        let x = self.viewport.x_of(playhead);
-        if self.playing && !(0.0..self.extent(cx).width).contains(&x) {
+        if self.playing && self.viewport.turns_at(playhead, self.extent(cx)) {
             self.catch = false;
         }
     }

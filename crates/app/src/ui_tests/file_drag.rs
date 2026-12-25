@@ -472,6 +472,15 @@ fn a_file_lands_after_the_last_input_was_a_key(cx: &mut TestAppContext) {
     r.enter_files(position, vec![path]);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     r.wait_import(|p| p.zones(slot).count() == 1);
+
+    // A file of the project does not have to be imported again.
+    r.press("f", false);
+    r.tick();
+    r.frames();
+    let from = r.center("file-0");
+    r.drag_moves(from, position, Modifiers::default());
+    r.cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    assert_eq!(r.project(|p| p.zones(slot).count()), 2);
 }
 
 #[gpui::test]

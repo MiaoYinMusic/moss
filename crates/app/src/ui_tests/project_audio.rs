@@ -228,10 +228,20 @@ fn other_keys_with_delete_and_return_do_not_change_the_song(cx: &mut TestAppCont
     r.press("f", false);
     r.list_state();
     r.click_widget("file-0");
-    r.document
-        .update(r.cx, |w, _| w.session_mut().seek(TICKS_PER_WHOLE));
+    r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| {
+            s.edit(|e| e.add_marker(TICKS_PER_WHOLE, "Chorus")).unwrap();
+            s.seek(TICKS_PER_WHOLE);
+        });
+    });
+    r.frames();
     let before = r.project(Clone::clone);
-    for key in ["cmd-backspace", "ctrl-shift-cmd-backspace", "enter"] {
+    for key in [
+        "cmd-backspace",
+        "ctrl-shift-cmd-backspace",
+        "alt-backspace",
+        "enter",
+    ] {
         r.press(key, false);
         r.frames();
         assert!(r.timeline(|t| t.dialog.is_none()), "{key}");
@@ -241,6 +251,25 @@ fn other_keys_with_delete_and_return_do_not_change_the_song(cx: &mut TestAppCont
     r.pick(1, Modifiers::default());
     r.press("cmd-backspace", false);
     assert!(r.timeline(|t| t.dialog.is_some()));
+}
+
+#[gpui::test]
+fn the_menu_of_a_track_can_delete_it_while_the_list_has_the_focus(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("x", false);
+    r.press("f", false);
+    r.list_state();
+    let header = r.header(1, 90., 29.);
+    let strip = point(px(392.), px(841.));
+    for place in [header, strip] {
+        r.click_widget("file-0");
+        r.frames();
+        r.right_click(place);
+        r.click_widget("Delete Track");
+        assert!(r.timeline(|t| t.dialog.is_some()), "{place:?}");
+        r.press("escape", false);
+        r.frames();
+    }
 }
 
 #[gpui::test]
@@ -260,6 +289,18 @@ fn closing_the_list_gives_the_keys_back_to_the_editor(cx: &mut TestAppContext) {
     r.press("f", false);
     r.frames();
     assert!(has_focus(&mut r));
+    // The editor can also get the focus while the list is open.
+    r.pick(0, Modifiers::default());
+    r.press("f", false);
+    r.list_state();
+    r.cx.update(|window, cx| editor.focus_handle(cx).focus(window, cx));
+    r.frames();
+    r.click_widget("file-0");
+    r.frames();
+    assert!(!has_focus(&mut r));
+    r.press("f", false);
+    r.frames();
+    assert!(has_focus(&mut r));
 }
 
 #[gpui::test]
@@ -268,14 +309,23 @@ fn a_use_far_from_the_playhead_stays_in_view(cx: &mut TestAppContext) {
     r.press("f", false);
     r.list_state();
     r.click_widget("file-fold-0");
-    r.document
-        .update(r.cx, |w, _| w.session_mut().seek(400 * TICKS_PER_WHOLE));
-    r.press("space", false);
-    r.list_state();
-    assert!(r.timeline(|t| t.catch));
-    r.click_widget("file-region-0-0");
-    r.frames();
-    assert!(!r.timeline(|t| t.catch));
+    let page = r.timeline.update(r.cx, |t, cx| {
+        f64::from(t.extent(cx).width) * t.viewport.ticks_per_px()
+    });
+    // Also where the page would turn just after the region is in view.
+    for playhead in [400 * TICKS_PER_WHOLE, (page * 0.97) as Ticks] {
+        r.document
+            .update(r.cx, |w, _| w.session_mut().seek(playhead));
+        r.timeline.update(r.cx, |t, _| t.catch = true);
+        r.press("space", false);
+        r.list_state();
+        assert!(r.timeline(|t| t.catch));
+        r.click_widget("file-region-0-0");
+        r.frames();
+        assert!(!r.timeline(|t| t.catch), "{playhead}");
+        r.press("space", false);
+        r.frames();
+    }
 }
 
 #[gpui::test]

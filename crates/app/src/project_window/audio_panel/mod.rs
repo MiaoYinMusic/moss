@@ -61,7 +61,7 @@ enum Part {
 pub struct AudioPanel {
     document: Entity<Workspace>,
     focus: FocusHandle,
-    /// What had the focus before the panel opened.
+    /// What had the focus before the list took it.
     back: Option<FocusHandle>,
     search: Entity<TextField>,
     order: Order,
@@ -148,6 +148,17 @@ impl AudioPanel {
             field.set_value(field.text().to_owned(), true, cx);
             field.focus_handle(cx).focus(window, cx);
         });
+    }
+
+    pub(super) fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window) || self.search.focus_handle(cx).is_focused(window)
+    }
+
+    /// In every frame, because each click in the list takes the focus.
+    pub(super) fn remember_focus(&mut self, window: &Window, cx: &App) {
+        if !self.has_focus(window, cx) {
+            self.back = window.focused(cx);
+        }
     }
 
     pub(super) fn close(&mut self, session: &mut Session) {
@@ -499,7 +510,7 @@ fn parts(project: &Project, audio: &AudioFile) -> Vec<Part> {
             }
             [Choice::Take(_)] => ["Selected take".into(), "Other takes".into()],
             // Copies of a folder can play different takes.
-            _ => ["Played".into(), "Not played".into()],
+            _ => ["Selected takes".into(), "Other takes".into()],
         };
         for (label, takes) in labels.into_iter().zip([used, others]) {
             if !takes.is_empty() {
@@ -558,7 +569,7 @@ mod tests {
         let chorus = files.iter().find(|a| a.regions.contains(&copy)).unwrap();
         assert_eq!(
             list(editor.project(), chorus),
-            "Played, Take 1, Take 5, Not played, Take 2, Take 3, Take 4"
+            "Selected takes, Take 1, Take 5, Other takes, Take 2, Take 3, Take 4"
         );
     }
 }
