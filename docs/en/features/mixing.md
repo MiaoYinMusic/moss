@@ -103,7 +103,7 @@ Settings → Automation decides what happens to track automation when you drag, 
 - **At the new place**, the automation replaces what was there. It ends at the edges of the region, and outside them nothing changes. A copy leaves the original automation in place.
 - **At the old place**, a line joins the values on either side. Switches such as mute keep the value from before.
 - **On another track**, volume, pan and mute go to the same control. A send goes to the send to the same bus, an effect knob to the same effect. If the track has no such control, the curve stays on its track and a notice names it.
-- **Cut** asks at once, and Paste puts down what you cut. After Copy, Paste asks. Delete leaves the automation in place.
+- **Cut** asks at once, and Paste puts down what you cut. The curves are then on the clipboard and no longer on the old track. If you paste onto a track without a matching control, undo the cut, or paste again onto a track that has it. After Copy, Paste asks. Delete leaves the automation in place.
 
 One undo takes back the regions and their automation together.
 
