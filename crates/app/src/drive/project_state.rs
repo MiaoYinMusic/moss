@@ -348,6 +348,13 @@ fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
     if let Some(range) = transport.punch {
         writeln!(out, "punch {range:?} on {}", transport.punch_is_on)?;
     }
+    if let Some(a) = session.auditioned_take()
+        && let Some(clip) = project.clip(a.clip)
+        && let Some(take) = project.takes_of(clip).and_then(|f| f.take(a.take))
+    {
+        let state = if a.is_playing { "playing" } else { "preparing" };
+        writeln!(out, "audition {:?} {state} at {}", take.name, a.range.0)?;
+    }
     let name = |id| project.track(id).map(|track: &Track| track.name.as_str());
     for track in project.strips_in_order() {
         let local = session.track_state(track.id);

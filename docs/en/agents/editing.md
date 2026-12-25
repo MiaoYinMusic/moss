@@ -76,6 +76,7 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 | `edit_take` | Give `region` and a `take` or `comp` number from `read takes`. Set `name` to rename it or use an empty string to restore the original name. When `delete:true` deletes a take, `changed_comps` lists the comps that used it. Reread numbers after deletion. Shared folders change together. Only the person who recorded a take can delete it |
 
 - MIDI regions can have takes too. `read takes` gives the number of `notes` in each. `choose_take`, `edit_take`, `flatten_takes` and `unpack_takes` without `new_tracks` work the same way. `comp` and `pack_takes` are for audio. `read region` with `take` shows the notes of another take without choosing it. Choose the take before you edit its notes.
+- To let the person hear a take without choosing it, use [`audition_take` in `transport`](mcp.md#local-transport).
 - `read takes` lists only what the region exposes. You can pass those parts straight back to `comp`. A completely hidden take has `hidden:true` and keeps its number.
 - `choose_take` and `comp` apply together across Quantize Locked recordings of the same pass. `moved_with` lists regions that follow. If a microphone lacks the matching take from that pass, the action fails without changing anything.
 - Each take in `comp` must cover its entire specified range. With `new:true`, Moss first saves what you hear as a new comp, then applies `parts`. Omit `parts` to save a copy alone. The result gives the region ID and comp number. If a looping comp has gaps or multiple parts, turn off looping before `flatten_takes`.
@@ -120,10 +121,23 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 - Sends link by position regardless of destination bus. `add_send` adds a send to every named channel strip. On other linked strips, it adds one only if the same position is the next free slot.
 - Give `set_send` a `send` or `sends`. Or give `send` and `tracks` to change sends at the same position on those tracks. You can change level, bus, tap position and bypass. `remove_send` takes one `send` and also removes the linked sends at the same position. The default is `take_along:true`. Use `alone:true` or `take_along:false` to ignore groups.
 - `moved_with` lists other tracks that actually followed the change. `left_out` explains which levels automation controls.
-- Send `set_track_inputs` and `arm_tracks` separately. They change only this Mac and have no shared history or undo number. Both take `tracks`. In `set_track_inputs`, `first` starts at 1. Moss assigns consecutive inputs in track order, two channels per track with `stereo:true`.
-- Give `arm_tracks` an `on` value. You can turn off linking here too. If tracks compete for an input, the first one you name gets it. If saving inputs fails, both input assignments and record enable states stay unchanged.
-- If macOS has denied microphone access, a request that would enable a hardware audio input fails in full. This includes tracks that follow through groups and track stacks. The result and `read strip` show actual record enable states and audio inputs. `moved_with` also identifies tracks that lost record enable. These two actions only prepare for recording.
-- Send `solo_tracks` separately too. It applies only to this Mac. Give `tracks` and `on`. Groups follow by default. Use `alone:true` to change only the named tracks. Send just `on:false` to clear all solos. The `tracks` and `moved_with` fields list named and linked tracks respectively that actually changed, with their `soloed` states.
+- `set_track_inputs`, `monitor_tracks` and `arm_tracks` prepare tracks for a recording. They change only this Mac and have no shared history or undo number. All three take `tracks`. In `set_track_inputs`, `first` starts at 1. Moss assigns consecutive inputs in track order, two channels per track with `stereo:true`. `monitor_tracks` is the I button of audio tracks, which lets the person hear the input. Give it and `arm_tracks` an `on` value. You can turn off linking in `arm_tracks` too.
+- Send these three alone or at the end of a request, after all edits. So one request makes new tracks that are ready for a recording:
+
+```json
+{"label":"Two microphones","actions":[
+  {"do":"add_track","kind":"audio","name":"Left","as":"left"},
+  {"do":"add_track","kind":"audio","name":"Right","as":"right"},
+  {"do":"set_track_inputs","tracks":["left","right"],"first":1},
+  {"do":"monitor_tracks","tracks":["left","right"],"on":true},
+  {"do":"arm_tracks","tracks":["left","right"],"on":true}
+]}
+```
+
+- If one of the three fails at the end of a request, the edits stay and keep their `step`. Its entry in `done` has an `error`, and Moss skips the ones after it. Send only those again, with a fresh ID. If you sent it alone, the request fails.
+- If tracks compete for an input, `arm_tracks` gives it to the first one you name. If saving inputs fails, both input assignments and record enable states stay unchanged.
+- If macOS has denied microphone access, `monitor_tracks` cannot turn on, and neither can `arm_tracks` if that would enable a hardware audio input. This includes tracks that follow through groups and track stacks. The result and `read strip` show the actual inputs, monitoring and record enable states. `moved_with` also identifies tracks that lost record enable. These actions only prepare for recording.
+- Always send `solo_tracks` alone. It applies only to this Mac. Give `tracks` and `on`. Groups follow by default. Use `alone:true` to change only the named tracks. Send just `on:false` to clear all solos. The `tracks` and `moved_with` fields list named and linked tracks respectively that actually changed, with their `soloed` states.
 
 ## Groups
 

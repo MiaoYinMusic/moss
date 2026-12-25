@@ -28,7 +28,7 @@ use crate::project_window::ProjectWindow;
 use crate::project_window::layout::SavedWindow;
 use crate::project_window::workspace::Workspace;
 use crate::settings::Settings;
-use crate::start_window::{StartData, StartEvent, StartPage, StartWindow};
+use crate::start_window::{BUTTONS, StartData, StartEvent, StartWindow};
 use crate::{
     commands, macos, settings::plugins_tab, settings_window, updates, widgets, widgets::theme,
 };
@@ -36,7 +36,8 @@ use crate::{
 pub const DEMO_SEED: u64 = 7;
 const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0));
 const MIN_WINDOW: Size<Pixels> = size(px(1120.0), px(480.0));
-const START_WINDOW: Size<Pixels> = size(px(600.0), px(470.0));
+const START_WINDOW: Size<Pixels> = size(px(976.0), px(640.0));
+const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0));
 /// How often Moss looks for files that the Finder has passed on.
 const REQUESTS_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -287,6 +288,12 @@ pub fn title(workspace: &Workspace, cx: &App) -> String {
     title_with(name, workspace.project().name())
 }
 
+/// The same for the start window.
+pub fn start_title(cx: &App) -> String {
+    let name = cx.try_global::<Application>().and_then(Application::name);
+    title_with(name, "Moss")
+}
+
 fn title_with(name: Option<String>, title: &str) -> String {
     match name {
         Some(name) => format!("{title} — {name}"),
@@ -333,21 +340,21 @@ pub fn tell_in_dialog(message: &str, detail: &str, cx: &mut App) {
 
 /// `problem` says why the last wish could not be fulfilled.
 pub fn show_start(problem: Option<String>, cx: &mut App) {
-    show_chooser(problem, None, cx);
+    show_chooser(problem, false, cx);
 }
 
 pub fn join_with_invite(cx: &mut App) {
-    show_chooser(None, Some(StartPage::Join), cx);
+    show_chooser(None, true, cx);
 }
 
-fn show_chooser(problem: Option<String>, page: Option<StartPage>, cx: &mut App) {
+fn show_chooser(problem: Option<String>, to_join: bool, cx: &mut App) {
     let program = cx.global::<Application>();
     if let Some((window, view)) = program.start.clone() {
         let has_project = program.project.is_some();
         let _ = window.update(cx, |view, window, cx| {
             view.set_project_open(has_project, cx);
-            if let Some(page) = page {
-                view.select(page, window, cx);
+            if to_join {
+                view.show_join(window, cx);
             }
             window.activate_window();
         });
@@ -369,7 +376,7 @@ fn show_chooser(problem: Option<String>, page: Option<StartPage>, cx: &mut App) 
             // Without the list one can still make a project, or choose one.
             Err(error) => (StartData::without_recents(folder), Some(error)),
         };
-        let opening = cx.update(|cx| open_start(data, problem, page, cx));
+        let opening = cx.update(|cx| open_start(data, problem, to_join, cx));
         let opened = opening.await;
         cx.update(|cx| {
             let view = opened.and_then(|window| Ok((window, window.entity(cx)?)));
@@ -396,7 +403,7 @@ fn show_chooser(problem: Option<String>, page: Option<StartPage>, cx: &mut App) 
 fn open_start(
     data: StartData,
     problem: Option<String>,
-    page: Option<StartPage>,
+    to_join: bool,
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<WindowHandle<StartWindow>>> {
     let program = cx.global::<Application>();
@@ -404,21 +411,26 @@ fn open_start(
     let profile = program.profile.clone();
     let options = WindowOptions {
         window_bounds: Some(centered(START_WINDOW, cx)),
-        window_min_size: Some(START_WINDOW),
+        window_min_size: Some(MIN_START_WINDOW),
+        // Its toolbar is in the title bar of a Mac.
         titlebar: Some(TitlebarOptions {
-            title: Some(title_with(program.name(), "Moss").into()),
-            ..Default::default()
+            title: Some(start_title(cx).into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(BUTTONS.0), px(BUTTONS.1))),
         }),
+        // Otherwise macOS 27 waits for a second click before it passes one on.
+        app_owns_titlebar_drag: true,
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
         #[cfg(all(target_os = "linux", not(test)))]
         check_first_window(window, cx);
-        macos::colour_title_bar(window, theme::panel());
-        let start =
-            cx.new(|cx| StartWindow::new(data, has_project, window, cx).with_profile(profile));
-        if let Some(page) = page {
-            start.update(cx, |start, cx| start.select(page, window, cx));
+        macos::colour_title_bar(window, theme::bar());
+        let start = cx.new(|cx| {
+            StartWindow::new(data, has_project, window, cx).with_profile(profile, window, cx)
+        });
+        if to_join {
+            start.update(cx, |start, cx| start.show_join(window, cx));
         }
         cx.subscribe(&start, |_, event: &StartEvent, cx| {
             let event = event.clone();
@@ -459,6 +471,9 @@ fn close_start(cx: &mut App) {
 /// Carries out what was chosen in the start window, in the File menu or in the
 /// Finder.
 pub fn perform(event: StartEvent, cx: &mut App) {
+    if let Some((_, view)) = cx.global::<Application>().start.clone() {
+        view.update(cx, |view, cx| view.begin(&event, cx));
+    }
     match event {
         StartEvent::Close => {
             let program = cx.global::<Application>();
@@ -553,10 +568,12 @@ fn check(event: &StartEvent) -> Result<(), String> {
             template.check().map_err(|error| error.to_string())?;
             ProjectStore::destination(folder, name).map(drop)
         }
-        StartEvent::Open { path } if !path.join("changes.log").is_file() => Err(format!(
-            "{} is not a Moss project. Choose a folder that ends in .moss.",
-            path.display()
-        )),
+        StartEvent::Open { path } if !path.join("changes.log").is_file() => {
+            let name = path.file_name().unwrap_or(path.as_os_str()).display();
+            Err(format!(
+                "“{name}” is not a Moss project. Choose a folder that ends in .moss."
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -620,6 +637,12 @@ pub fn refresh_recent(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// What the start window shows, as it is now.
+pub fn start_data(cx: &App) -> Option<gpui::Task<Result<StartData, String>>> {
+    let store = cx.try_global::<Application>()?.store.clone();
+    Some(cx.background_spawn(async move { store.start_data(None) }))
 }
 
 /// Puts the project at the top of the recent ones.
@@ -811,7 +834,7 @@ fn replace_project(event: StartEvent, cx: &mut App) {
                 Err(problem) if matches!(event, StartEvent::OpenSession { .. }) => {
                     // Refresh both the local identities and the server lists.
                     close_start(cx);
-                    show_chooser(Some(problem), Some(StartPage::Join), cx);
+                    show_chooser(Some(problem), true, cx);
                 }
                 Err(problem) => show_start(Some(problem), cx),
             }
@@ -2776,6 +2799,39 @@ mod tests {
         let error = start_error(cx);
         assert!(error.contains("“Blues” is open as a project"), "{error}");
         assert_eq!(in_window(cx), ["Blues", "Jazz"]);
+    }
+
+    #[gpui::test]
+    fn a_song_that_left_the_list_does_not_come_back(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let names = ["A", "B", "C", "D", "E", "F"];
+        for name in names {
+            new_project(&rig, name, cx);
+            cx.update(close_project);
+            cx.run_until_parked();
+        }
+        let store = cx.update(|cx| cx.global::<Application>().store.clone());
+        let window = start_window(cx).unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let view = window.root(cx).unwrap();
+        // Moss reads the list when the window comes to the front. Each time the song goes a
+        // little later, and at last when the old list is read but not shown yet.
+        for (steps, name) in names.into_iter().enumerate() {
+            cx.deactivate_window();
+            cx.update(|window, _| window.activate_window());
+            for _ in 0..steps {
+                cx.executor().tick();
+            }
+            let songs = store.start_data(None).unwrap().recents;
+            let song = songs.iter().find(|it| it.name == name).unwrap();
+            store.forget(&song.path).unwrap();
+            let new = store.start_data(None).unwrap();
+            view.update_in(cx, |view, window, cx| view.set_data(new, window, cx));
+            cx.run_until_parked();
+            let there = cx.read(|cx| view.read(cx).data().recents.len());
+            assert_eq!(there, names.len() - steps - 1, "after {steps} steps");
+        }
     }
 
     #[gpui::test]

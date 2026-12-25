@@ -60,9 +60,15 @@ Moss tools return only text and numbers. The agent can’t hear the audio. Call 
 
 ### Local transport
 
-Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires `at`), `cycle` (requires `from` and `to`) or `cycle_off`. This controls only this Mac. Moss refuses during recording or while following shared playback.
+Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires `at`), `cycle` (requires `from` and `to`) or `cycle_off`. These commands and the two audition commands control only this Mac. Moss refuses them during recording or while following shared playback.
 
-`{"action":"set_punch_range","from":"3","to":"5","on":true}` sets [Autopunch](../guide/key-commands.md#autopunch) from bar 3 up to bar 5. The setting stays in effect until you change it. Give both positions together, with `to` at least one tick after `from`. `on` defaults to `true`. If a range is set, `{"action":"set_punch_range"}` turns it on. Add `"on":false` to turn it off. Use `look` to check the range and switch without changing them. The same limits apply as for `cycle`. It starts no playback and adds no undo step.
+`{"action":"audition_take","region":"r4","take":2,"from":"5","to":"7"}` plays an audio or MIDI take in the mix without choosing it or adding an undo step. A recorded movement of a plug-in knob is not part of an audition, except in audio rendered with it. The knobs go on as the comp plays them. Only the person at this Mac hears it. The agent can’t hear it. Use the number from `read takes`. Give both positions in bars, with `from` before `to`, or omit both to use the take’s range. `audition` in the reply gives the part of the take that is really played.
+
+During playback, the playhead must be in range. The song continues from there. From rest, Moss plays the range once and returns the playhead to its original position. If you omit the range when starting from rest and the active cycle overlaps the take, only that part plays.
+
+The audition ends at the end of that range or when the cycle repeats, whichever comes first. Send `{"action":"stop_audition"}` to end it sooner. If there’s no audition, nothing happens. Moss refuses both audition commands while the person listens to a take with the speaker button. Play, stop, seek and cycle changes still end a held audition.
+
+`{"action":"set_punch_range","from":"3","to":"5","on":true}` sets [Autopunch](../guide/key-commands.md#autopunch) from bar 3 up to bar 5. The setting stays in effect until you change it. Give both positions together, with `to` at least one tick after `from`. `on` defaults to `true`. If a range is set, `{"action":"set_punch_range"}` turns it on. Add `"on":false` to turn it off. Use `look` to check the range and switch without changing them. The same limits apply as for `cycle`. It starts no playback, ends no audition and adds no undo step.
 
 `{"action":"overlapping_audio"}` tells what the person’s next recording does where audio regions already are. Add `mode` to change it. With `take_folder` the recording becomes [a take of every region it overlaps](../guide/key-commands.md#what-becomes-a-take). With `new_region` it becomes a region of its own. The setting stays on this Mac, outside the project, and can’t be undone. It also works during recording but leaves the current recording alone.
 
@@ -70,7 +76,9 @@ Set `action` in `transport` to `play` (optional `at`), `stop`, `seek` (requires 
 
 The action `keyboard_transpose` sets [Keyboard Transpose](../features/instruments-and-routing.md#play-in-another-key). Give `semitones` from −24 to 24, as in `{"action":"keyboard_transpose","semitones":2}`. It applies to keys that the person presses from then on, even during recording. It is no edit of the project and has no undo step. To shift existing notes, use `do`.
 
-Every reply gives `playing`, `cycle_is_on`, `punch_range`, `punch_is_on`, `overlapping_audio`, `overlapping_midi` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
+Every successful reply gives `playing`, `audition`, `cycle_is_on`, `punch_range`, `punch_is_on`, `overlapping_audio`, `overlapping_midi` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
+
+Even a refusal includes `audition`. Its value is `null` or an object such as `{"region":"r4","take":2,"from":"5","to":"7","state":"playing"}`. It gives the range being played and the take number for this connection. While Moss prepares the files, `state` is `"preparing"`. For an audition from rest, `playing` stays `false` even while the take sounds. `look` shows the same information in `pointing.audition`.
 
 ### Voice chat
 
@@ -126,9 +134,9 @@ Jobs continue after an ordinary connection loss. An authorized agent with the sa
 ## Permission limits
 
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
-- Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone, send invitations or export audio to arbitrary directories.
+- Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone in a call, send invitations or export audio to arbitrary directories.
 - Agents work only in the open project. They cannot open another, or begin one from a template. `save_template` writes only into the folder for templates, under a name and not a path.
-- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `set_track_inputs` and the `transport` actions `set_punch_range`, `overlapping_audio` and `overlapping_midi` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
+- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `monitor_tracks`, `set_track_inputs` and the `transport` actions `set_punch_range`, `overlapping_audio` and `overlapping_midi` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 

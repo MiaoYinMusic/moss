@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use moss_project_model::{Clip, ClipId, FileHash, Note, ObjectId, Project, SAME_HIT};
+use moss_project_model::{Clip, ClipId, FileHash, Note, ObjectId, Project, SAME_HIT, TakeId};
 
 use crate::Problem;
 use crate::action_context::{ActionContext, transients};
@@ -139,6 +139,24 @@ pub(crate) struct ListNumbers {
 }
 
 impl ListNumbers {
+    /// A take heard here may have been started by somebody else.
+    pub fn take_number(&mut self, clip: ClipId, take: TakeId, place: usize) -> usize {
+        let row = Row::Id(take.into());
+        let mut number = place + 1;
+        if let Some(known) = self.lists.get(&(clip, List::Take)) {
+            if let Some((&n, _)) = known.rows.iter().find(|&(_, r)| *r == row) {
+                return n;
+            }
+            while known.rows.contains_key(&number) {
+                number += 1;
+            }
+        }
+        let mut told = Told::default();
+        told.some(clip, List::Take, [(number, row)]);
+        self.learn(told);
+        number
+    }
+
     /// Read a take by the same identity an edit would use, including after a deletion.
     pub fn take(&self, p: &Project, c: &Clip, n: usize) -> Result<usize, Problem> {
         let rows = takes(p, c);

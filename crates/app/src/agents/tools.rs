@@ -3,7 +3,7 @@
 
 use super::Client;
 use crate::project_window::people_panel::QUIETEST_DB;
-use moss_actions::{Outcome, Pointing, Position, Problem, Request, Undo, position};
+use moss_actions::{ActionRunner, Outcome, Pointing, Position, Problem, Request, Undo, position};
 use moss_project_model::{OverlappingAudio, OverlappingMidi};
 use moss_project_session::{
     Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, PluginFavorites, Session, catalog_key,
@@ -71,11 +71,9 @@ impl Client {
                 } else {
                     Request::parse(args.clone())?
                 };
-                if req
-                    .actions
-                    .iter()
-                    .any(|a| a["do"] == "arm_tracks" && a["on"] == true)
-                {
+                if req.actions.iter().any(|a| {
+                    (a["do"] == "arm_tracks" || a["do"] == "monitor_tracks") && a["on"] == true
+                }) {
                     use crate::macos::{self, MicrophoneAccess};
                     let denied =
                         !s.has_offline_input() && macos::microphone() == MicrophoneAccess::Denied;
@@ -92,7 +90,7 @@ impl Client {
                 }
             }
             "undo" => self.desk.undo(s, Undo::parse(args.clone())?),
-            "transport" => transport(s, args),
+            "transport" => transport(&mut self.desk, s, args),
             "call" => call(s, args),
             "favorites" => favorites(s, args),
             "job" => {
@@ -128,6 +126,13 @@ enum Transport {
         to: String,
     },
     CycleOff {},
+    AuditionTake {
+        region: String,
+        take: usize,
+        from: Option<String>,
+        to: Option<String>,
+    },
+    StopAudition {},
     SetPunchRange {
         from: Option<String>,
         to: Option<String>,
@@ -143,10 +148,10 @@ enum Transport {
         semitones: i8,
     },
 }
-fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
+fn transport(desk: &mut ActionRunner, s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
     let command = serde_json::from_value(args.clone()).map_err(|e| {
-        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle or set_punch_range, mode for overlapping_audio and overlapping_midi, and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
+        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle or set_punch_range, region and take for audition_take, mode for overlapping_audio and overlapping_midi, and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
     })?;
     let command = match command {
         Transport::OverlappingAudio { mode } => {
@@ -155,7 +160,7 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
                     .ok_or_else(|| Problem::new("Set mode to take_folder or new_region."))?;
                 s.set_overlapping_audio(mode);
             }
-            return Ok(local_state(s));
+            return Ok(local_state(desk, s));
         }
         Transport::OverlappingMidi { mode } => {
             if let Some(mode) = mode {
@@ -163,7 +168,7 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
                     .ok_or_else(|| Problem::new("Set mode to take_folder or merge."))?;
                 s.set_overlapping_midi(mode);
             }
-            return Ok(local_state(s));
+            return Ok(local_state(desk, s));
         }
         Transport::Play { at } => Audition::Play(at.map(pos).transpose()?),
         Transport::Stop {} => Audition::Stop,
@@ -185,20 +190,41 @@ fn transport(s: &mut Session, args: &Value) -> Result<Value, Problem> {
             .ok_or_else(|| Problem::new("Give both from and to for the punch range."))?;
             Audition::Punch(range, on.unwrap_or(true))
         }
+        Transport::AuditionTake {
+            region,
+            take,
+            from,
+            to,
+        } => {
+            let range = match (from, to) {
+                (None, None) => None,
+                (Some(from), Some(to)) => {
+                    let range = (pos(from)?, pos(to)?);
+                    if range.0 >= range.1 {
+                        return Err(Problem::new("Give to a position after from."));
+                    }
+                    Some(range)
+                }
+                _ => return Err(Problem::new("Give both from and to or leave both out.")),
+            };
+            let (clip, take) = desk.resolve_take(s, &region, take)?;
+            Audition::Take(clip, take, range)
+        }
+        Transport::StopAudition {} => Audition::StopAudition,
         Transport::KeyboardTranspose { semitones } => {
             if !KEYBOARD_TRANSPOSE.contains(&semitones) {
                 return Err(Problem::new("Give semitones from -24 to 24."));
             }
             s.set_keyboard_transpose(semitones);
-            return Ok(local_state(s));
+            return Ok(local_state(desk, s));
         }
     };
     s.local_transport(command)
         .map_err(|e| Problem::new(e.to_string()))?;
-    Ok(local_state(s))
+    Ok(local_state(desk, s))
 }
 
-fn local_state(s: &Session) -> Value {
+fn local_state(desk: &mut ActionRunner, s: &Session) -> Value {
     let transport = s.transport();
     let bars = s.project().bars();
     let punch = transport
@@ -206,6 +232,7 @@ fn local_state(s: &Session) -> Value {
         .map(|(from, to)| [position(from, bars), position(to, bars)]);
     json!({
         "playing": transport.playing,
+        "audition": desk.audition(s),
         "cycle_is_on": transport.cycle_is_on,
         "punch_range": punch,
         "punch_is_on": transport.punch_is_on,
@@ -386,6 +413,8 @@ mod tests {
     use crate::presenters::people::{in_a_call, in_a_call_through};
     use crate::presenters::support::Rig;
     use crate::presenters::test_server::TestServer;
+    use moss_project_model::{Choice, ClipId, NewMidiTake, NewNote, TICKS_PER_WHOLE};
+    use moss_project_session::SlotStatus;
 
     #[test]
     fn a_name_shared_by_two_callers_changes_neither_volume() {
@@ -543,8 +572,167 @@ mod tests {
         assert_eq!(rig.editor().document(), &before);
     }
 
+    fn with_takes() -> (Rig, Client, ClipId) {
+        let mut rig = Rig::new("Local");
+        let (track, slot) = rig.add_instrument("Keys");
+        let takes = [60, 62, 64].map(|key| NewMidiTake {
+            start: 0,
+            end: 8 * TICKS_PER_WHOLE,
+            notes: vec![NewNote {
+                start: 4 * TICKS_PER_WHOLE,
+                length: TICKS_PER_WHOLE,
+                key,
+                velocity: 100,
+                hold: Default::default(),
+            }],
+            ..Default::default()
+        });
+        let clip = rig
+            .edit(|e| e.record_midi_takes(track, None, &takes, Some(2)))
+            .unwrap();
+        rig.select_track(Some(track));
+        rig.until("the instrument is ready", |s| {
+            s.slot_state(slot).status == SlotStatus::Ready
+                && s.project().slot(slot).unwrap().state.is_some()
+        });
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let peer = super::super::Peer::start(peer).unwrap();
+        let mut client = Client::new(1, "Agent".into(), peer, true, Default::default());
+        client
+            .execute(&mut rig, &Pointing::default(), "look", &json!({}))
+            .unwrap();
+        (rig, client, clip)
+    }
+
+    fn listen(client: &mut Client, rig: &mut Rig, args: Value) -> Result<Value, Problem> {
+        client.execute(rig, &Pointing::default(), "transport", &args)
+    }
+
+    #[test]
+    fn a_take_plays_from_rest_or_in_the_running_song() {
+        let (mut rig, mut client, clip) = with_takes();
+        let before = rig.editor().document().clone();
+        let play = json!({"action":"audition_take","region":"r1","take":2,"from":"5","to":"7"});
+        let stop = json!({"action":"stop_audition"});
+        for playing in [false, true] {
+            if playing {
+                listen(&mut client, &mut rig, json!({"action":"play","at":"6"})).unwrap();
+            }
+            let reply = listen(&mut client, &mut rig, play.clone()).unwrap();
+            assert_eq!(reply["playing"], playing);
+            assert_eq!(
+                reply["audition"],
+                json!({"region":"r1","take":2,"from":"5","to":"7","state":"playing"})
+            );
+            let a = rig.auditioned_take().unwrap();
+            assert_eq!(a.clip, clip);
+            assert!(a.is_playing && !a.is_held);
+            let look = client.desk.look(&rig, &Pointing::default());
+            assert_eq!(look["pointing"]["audition"], reply["audition"]);
+            for _ in 0..2 {
+                let reply = listen(&mut client, &mut rig, stop.clone()).unwrap();
+                assert_eq!(reply["playing"], playing);
+                assert_eq!(reply.get("audition"), Some(&Value::Null));
+                assert!(rig.auditioned_take().is_none());
+            }
+        }
+        assert_eq!(rig.editor().document(), &before);
+    }
+
+    #[test]
+    fn a_take_must_exist_and_its_range_be_in_order() {
+        let (mut rig, mut client, _) = with_takes();
+        for (mut args, why) in [
+            (json!({"take":4}), "Take 4 is not in r1"),
+            (json!({"take":2,"from":"5"}), "from and to"),
+            (json!({"take":2,"to":"7"}), "from and to"),
+            (json!({"take":2,"from":"7","to":"5"}), "after"),
+            (json!({"take":2,"from":"5","to":"5"}), "after"),
+        ] {
+            args["action"] = json!("audition_take");
+            args["region"] = json!("r1");
+            let error = listen(&mut client, &mut rig, args).unwrap_err();
+            assert!(error.text.contains(why), "{error}");
+            assert!(rig.auditioned_take().is_none());
+        }
+    }
+
+    #[test]
+    fn auditions_obey_the_same_limits_as_play() {
+        let (mut rig, mut client, _) = with_takes();
+        let play = json!({"action":"audition_take","region":"r1","take":2});
+        let stop = json!({"action":"stop_audition"});
+        let mut refused = |rig: &mut Rig| {
+            let error = listen(&mut client, rig, json!({"action":"play"})).unwrap_err();
+            for args in [play.clone(), stop.clone()] {
+                assert_eq!(listen(&mut client, rig, args).unwrap_err(), error);
+                assert!(rig.auditioned_take().is_none());
+            }
+        };
+        rig.follow(true);
+        refused(&mut rig);
+        assert!(rig.follow_state().is_following);
+        rig.follow(false);
+        rig.record().unwrap();
+        refused(&mut rig);
+        assert!(rig.transport().recording);
+        rig.cancel_recording();
+    }
+
+    #[test]
+    fn audition_commands_leave_a_held_take_alone() {
+        let (mut rig, mut client, clip) = with_takes();
+        let p = rig.project();
+        let first = p.takes_of(p.clip(clip).unwrap()).unwrap().takes[0].id;
+        rig.audition_take(clip, first, None, true).unwrap();
+        let held = rig.auditioned_take().unwrap();
+        for args in [
+            json!({"action":"audition_take","region":"r1","take":2}),
+            json!({"action":"stop_audition"}),
+        ] {
+            let error = listen(&mut client, &mut rig, args).unwrap_err();
+            assert!(error.text.contains("release"), "{error}");
+            assert_eq!(rig.auditioned_take(), Some(held));
+        }
+        let read = listen(&mut client, &mut rig, json!({"action":"overlapping_midi"})).unwrap();
+        assert_eq!(read["audition"]["take"], 1);
+        let stopped = listen(&mut client, &mut rig, json!({"action":"stop"})).unwrap();
+        assert_eq!(stopped.get("audition"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn audition_keeps_the_take_number_this_connection_read() {
+        let (mut rig, mut client, clip) = with_takes();
+        let read = json!({"kind":"takes","region":"r1"});
+        let pointing = Pointing::default();
+        client.execute(&mut rig, &pointing, "read", &read).unwrap();
+        let p = rig.project();
+        let takes = &p.takes_of(p.clip(clip).unwrap()).unwrap().takes;
+        let (first, second) = (takes[0].id, takes[1].id);
+        rig.edit(|e| e.delete_take(Choice::Take(first))).unwrap();
+        let play = |take| json!({"action":"audition_take","region":"r1","take":take});
+        let reply = listen(&mut client, &mut rig, play(2)).unwrap();
+        assert_eq!(rig.auditioned_take().unwrap().take, second);
+        assert_eq!(reply["audition"]["take"], 2);
+        let mut other = ActionRunner::with_shared("Other", client.desk.shared());
+        let look = other.look(&rig, &pointing);
+        assert_eq!(look["pointing"]["audition"]["take"], 1);
+        let error = listen(&mut client, &mut rig, play(1)).unwrap_err();
+        assert!(
+            error.text.contains("Read the takes of r1 again."),
+            "{error}"
+        );
+        let edit = json!({"do":"edit_take","region":"r1","take":1,"name":"Soft"});
+        let args = json!({"label":"Rename","actions":[edit]});
+        let refused = client
+            .execute(&mut rig, &pointing, "do", &args)
+            .unwrap_err();
+        assert!(refused.text.contains(&error.text), "{refused}");
+    }
+
     #[test]
     fn audition_rejects_recording_and_leaves_the_project_alone() {
+        let mut desk = ActionRunner::new("Agent");
         let mut rig = Rig::new("Anna");
         let before = rig.editor().document().clone();
         for command in [
@@ -552,17 +740,18 @@ mod tests {
             json!({"action":"play","record":true}),
             json!({"action":"cycle","from":"2","to":"1"}),
         ] {
-            assert!(transport(&mut rig, &command).is_err());
+            assert!(transport(&mut desk, &mut rig, &command).is_err());
         }
         let cycle = json!({"action":"cycle","from":"2","to":"3"});
-        assert_eq!(transport(&mut rig, &cycle).unwrap()["cycle_is_on"], true);
+        let reply = transport(&mut desk, &mut rig, &cycle).unwrap();
+        assert_eq!(reply["cycle_is_on"], true);
         for action in ["seek", "play"] {
-            transport(&mut rig, &json!({"action":action,"at":"2"})).unwrap();
+            transport(&mut desk, &mut rig, &json!({"action":action,"at":"2"})).unwrap();
         }
         assert!(rig.transport().playing);
         assert!(!rig.transport().recording);
-        transport(&mut rig, &json!({"action":"stop"})).unwrap();
-        transport(&mut rig, &json!({"action":"cycle_off"})).unwrap();
+        transport(&mut desk, &mut rig, &json!({"action":"stop"})).unwrap();
+        transport(&mut desk, &mut rig, &json!({"action":"cycle_off"})).unwrap();
         assert!(!rig.transport().playing && !rig.transport().recording);
         assert!(!rig.transport().cycle_is_on);
         assert_eq!(rig.editor().document(), &before);
@@ -570,11 +759,12 @@ mod tests {
 
     #[test]
     fn an_agent_sets_and_switches_autopunch_without_playing_or_editing() {
+        let mut desk = ActionRunner::new("Agent");
         let mut rig = Rig::new("Keys");
         let before = (rig.editor().document().clone(), rig.history().len());
         let mut ask = |args: Value| {
             super::super::mcp::check_arguments("transport", &args)?;
-            transport(&mut rig, &args)
+            transport(&mut desk, &mut rig, &args)
         };
         let empty = ask(json!({"action":"overlapping_audio"})).unwrap();
         assert_eq!(empty.get("punch_range"), Some(&Value::Null));
@@ -606,26 +796,28 @@ mod tests {
 
     #[test]
     fn autopunch_follows_the_same_local_transport_rules_as_cycle() {
+        let mut desk = ActionRunner::new("Agent");
         let mut rig = Rig::new("Keys");
         let set = json!({"action":"set_punch_range","from":"3","to":"5","on":false});
         rig.follow(true);
-        let error = transport(&mut rig, &set).unwrap_err();
+        let error = transport(&mut desk, &mut rig, &set).unwrap_err();
         assert!(error.text.contains("shared playback"));
         assert_eq!(rig.transport().punch, None);
         rig.follow(false);
-        let reply = transport(&mut rig, &set).unwrap();
+        let reply = transport(&mut desk, &mut rig, &set).unwrap();
         assert_eq!(reply["punch_range"], json!(["3", "5"]));
         assert_eq!(reply["punch_is_on"], false);
     }
 
     #[test]
     fn bad_ranges_and_changes_during_recording_leave_autopunch_alone() {
+        let mut desk = ActionRunner::new("Agent");
         let mut rig = Rig::new("Keys");
         let (track, _) = rig.add_instrument("Keys");
         rig.select_track(Some(track));
         rig.tick();
         let set = json!({"action":"set_punch_range","from":"1","to":"2","on":true});
-        transport(&mut rig, &set).unwrap();
+        transport(&mut desk, &mut rig, &set).unwrap();
         let range = rig.transport().active_punch();
         for bad in [
             json!({"action":"set_punch_range","from":"3"}),
@@ -633,12 +825,12 @@ mod tests {
             json!({"action":"set_punch_range","from":"3","to":"2"}),
             json!({"action":"set_punch_range","from":"1","to":"1.1.1.1.5"}),
         ] {
-            assert!(transport(&mut rig, &bad).is_err());
+            assert!(transport(&mut desk, &mut rig, &bad).is_err());
             assert_eq!(rig.transport().active_punch(), range);
         }
         rig.record().unwrap();
         let off = json!({"action":"set_punch_range","on":false});
-        let error = transport(&mut rig, &off).unwrap_err();
+        let error = transport(&mut desk, &mut rig, &off).unwrap_err();
         assert!(error.text.contains("recording"));
         assert!(rig.transport().recording);
         assert_eq!(rig.transport().active_punch(), range);
@@ -647,11 +839,12 @@ mod tests {
 
     #[test]
     fn an_agent_reads_and_sets_what_recordings_do_over_others() {
+        let mut desk = ActionRunner::new("Agent");
         let mut rig = Rig::new("Anna");
         let before = rig.editor().document().clone();
         let mut ask = |args: Value| {
             super::super::mcp::check_arguments("transport", &args)?;
-            transport(&mut rig, &args)
+            transport(&mut desk, &mut rig, &args)
         };
         let read = json!({"action":"overlapping_audio"});
         let now = |answer: Value| answer["overlapping_audio"].clone();
@@ -683,10 +876,11 @@ mod tests {
 
     #[test]
     fn an_agent_reads_and_sets_whether_recorded_notes_become_takes() {
+        let mut desk = ActionRunner::new("Agent");
         let mut rig = Rig::new("Anna");
         let mut ask = |args: Value| {
             super::super::mcp::check_arguments("transport", &args)?;
-            transport(&mut rig, &args)
+            transport(&mut desk, &mut rig, &args)
         };
         let read = json!({"action":"overlapping_midi"});
         let now = |answer: Value| answer["overlapping_midi"].clone();
@@ -814,11 +1008,12 @@ mod tests {
     #[test]
     fn an_agent_transposes_the_keyboard_of_the_person_only() {
         use moss_midi_input::Message;
+        let mut transport_desk = ActionRunner::new("Agent");
         let mut rig = Rig::new("Anna");
         let before = (rig.editor().document().clone(), rig.history().len());
-        let set = |rig: &mut Rig, args| {
+        let mut set = |rig: &mut Rig, args| {
             super::super::mcp::check_arguments("transport", &args)?;
-            transport(rig, &args)
+            transport(&mut transport_desk, rig, &args)
         };
         let args = |semitones: Value| json!({"action":"keyboard_transpose","semitones":semitones});
         let done = set(&mut rig, args(json!(2))).unwrap();

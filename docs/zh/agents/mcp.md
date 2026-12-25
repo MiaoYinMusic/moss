@@ -60,9 +60,15 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 ### 本机走带
 
-`transport` 的 `action` 可以是 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。这些操作只在本机生效。正在录音或跟随他人播放时，Moss 会拒绝这些请求。
+`transport` 的 `action` 可以是 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。这些命令和下面两条试听命令都只管本机。录音时或跟随别人播放时，Moss 会拒绝这些命令。
 
-`{"action":"set_punch_range","from":"3","to":"5","on":true}` 把[自动穿插录音](../guide/key-commands.md#自动穿插录音)的范围设为第 3 小节开头到第 5 小节开头。再次更改前，设置一直有效。两个位置要一起给，`to` 至少比 `from` 晚一个 tick。`on` 默认是 `true`。已有范围时，`{"action":"set_punch_range"}` 就能打开自动穿插录音，加上 `"on":false` 则会关掉。只想查看范围和开关状态，用 `look` 即可。`set_punch_range` 和 `cycle` 受同样的限制。设置范围不会开始播放，也不占撤销步骤。
+`{"action":"audition_take","region":"r4","take":2,"from":"5","to":"7"}` 让用户听音频或 MIDI 的一个分段，和整首歌一起放，不改文件夹的选择，也不占撤销步骤。试听不包括录下的插件旋钮变化，已经渲染进音频的除外。旋钮仍按合成走。只有这台 Mac 前的人听得到，智能体听不到。用 `read takes` 里的序号。按小节给出两个位置，`from` 要早于 `to`。两个都省略就用这个分段的范围。回复里的 `audition` 给出实际播放的那一段。
+
+播放时，播放头要在范围内，歌曲从当前位置接着放。停着时，Moss 把这一段放一遍，播放头回到原位。停着又没给范围时，如果循环开着并和分段重叠，就只放重叠的部分。
+
+到这一段的末尾或循环跳回去时，试听自动结束，以先到的为准。发 `{"action":"stop_audition"}` 可以提前结束。没在试听时，这条命令什么也不做。用户正按着扬声器按钮试听时，Moss 会拒绝这两条试听命令。即使按钮还按着，播放、停止、跳转和更改循环也会结束试听。
+
+`{"action":"set_punch_range","from":"3","to":"5","on":true}` 把[自动穿插录音](../guide/key-commands.md#自动穿插录音)的范围设为第 3 小节开头到第 5 小节开头。再次更改前，设置一直有效。两个位置要一起给，`to` 至少比 `from` 晚一个 tick。`on` 默认是 `true`。已有范围时，`{"action":"set_punch_range"}` 就能打开自动穿插录音，加上 `"on":false` 则会关掉。只想查看范围和开关状态，用 `look` 即可。`set_punch_range` 和 `cycle` 受同样的限制。设置范围不会开始播放，不会结束试听，也不占撤销步骤。
 
 `{"action":"overlapping_audio"}` 返回本人下一次录音碰到已有音频片段时怎么办，加上 `mode` 就改它。`take_folder` 让录音成为[每个重叠片段的分段](../guide/key-commands.md#什么时候算分段)，`new_region` 让它单独成为一个片段。这项设置只在本机，不进工程，不能撤销。录音时也能改，但不影响正在录的这一次。
 
@@ -70,7 +76,9 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 `keyboard_transpose` 这个 `action` 设置 [Keyboard Transpose](../features/instruments-and-routing.md#换一个调弹)。`semitones` 从 −24 到 24，例如 `{"action":"keyboard_transpose","semitones":2}`。从用户下一次按键起生效，录音时也可以改。它不改工程，也不占撤销步骤。要移动已有的音符，用 `do`。
 
-每次都返回 `playing`、`cycle_is_on`、`punch_range`、`punch_is_on`、`overlapping_audio`、`overlapping_midi` 和 `keyboard_transpose`。`look` 里的 `pointing.keyboard_transpose` 只在不是 0 时出现。
+成功时返回 `playing`、`audition`、`cycle_is_on`、`punch_range`、`punch_is_on`、`overlapping_audio`、`overlapping_midi` 和 `keyboard_transpose`。`look` 里的 `pointing.keyboard_transpose` 只在不是 0 时出现。
+
+即使请求被拒绝，也会返回 `audition`。它是 `null` 或形如 `{"region":"r4","take":2,"from":"5","to":"7","state":"playing"}` 的对象，给出正在播放的范围和这个连接里的分段序号。Moss 准备文件时，`state` 是 `"preparing"`。停着时试听，即使已经有声音，`playing` 也一直是 `false`。`look` 的 `pointing.audition` 给出同样的信息。
 
 ### 语音通话
 
@@ -126,9 +134,9 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 ## 权限边界
 
 - 智能体和人走同一个编辑入口，遵守同样的插件归属规则。
-- 安装原生插件需要本人在窗口同意。智能体不能通过 MCP 打开麦克风、发邀请或把音频导出到任意目录。
+- 安装原生插件需要本人在窗口同意。智能体不能通过 MCP 打开通话里的麦克风、发邀请或把音频导出到任意目录。
 - 智能体只在打开的工程里工作，不能打开别的工程，也不能从模板开始新工程。`save_template` 只写进存放模板的文件夹，给的是名字，不是路径。
-- 智能体不能开始录音、删除电脑上的文件，或改 Settings 窗口里的选项（Keyboard Transpose 除外）。`arm_tracks`、`set_track_inputs` 和 `transport` 的 `set_punch_range`、`overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`favorites` 只改插件的星标和分组。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。
+- 智能体不能开始录音、删除电脑上的文件，或改 Settings 窗口里的选项（Keyboard Transpose 除外）。`arm_tracks`、`monitor_tracks`、`set_track_inputs` 和 `transport` 的 `set_punch_range`、`overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`favorites` 只改插件的星标和分组。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。
 
 只导入用户明确指定的文件，共享工程会把文件传给搭档。
 

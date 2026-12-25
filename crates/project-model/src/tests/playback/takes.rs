@@ -2113,6 +2113,47 @@ fn crossing_runs_through_comp_seams_and_replaces_both_fades() {
 }
 
 #[test]
+fn trying_a_take_names_only_its_track_and_locked_partners() {
+    let mut e = editor(0);
+    let tracks = [e.audio_track(), e.audio_track(), e.audio_track()];
+    let group = e.add_group("Kit", 1, &tracks[..2]).unwrap();
+    e.set_group_setting(group, crate::Field::GROUP_QUANTIZE_LOCKED, true)
+        .unwrap();
+    let [a, b, c] = e
+        .group("Record", |e| {
+            Ok([0, 1, 2].map(|i| e.record(tracks[i], &passes(i as u8, &[(0., 2.); 2]))[0]))
+        })
+        .unwrap();
+    e.take_dirty();
+    e.take_outgoing();
+    let start = e.history_len();
+    e.set_volume(tracks[2], -3.).unwrap();
+    let outgoing: Vec<_> = e.changes_since(start).cloned().collect();
+    let history = e.history();
+    let document = e.document().clone();
+    let before = e.project().clone();
+
+    for (clip, expected) in [(a, &tracks[..2]), (c, &tracks[2..])] {
+        let first = Choice::Take(e.take(clip, 0));
+        let (project, dirty) = e.preview(|e| e.choose_take(clip, first)).unwrap();
+        assert_eq!(dirty.tracks, expected.iter().copied().collect());
+        assert_eq!(project.clip(clip).unwrap().chosen.unwrap().choice, first);
+        assert_eq!(project.clip(b) != before.clip(b), clip == a);
+        assert_eq!(e.project(), &before);
+        assert_eq!(e.document(), &document);
+        assert_eq!(e.history(), history);
+    }
+    assert_eq!(e.take_outgoing(), outgoing);
+    assert_eq!(
+        e.take_dirty(),
+        crate::Dirty {
+            tracks: [tracks[2]].into(),
+            ..Default::default()
+        }
+    );
+}
+
+#[test]
 fn deleting_a_take_used_by_a_comp_keeps_locked_microphones_together() {
     let mut e = editor(0);
     let tracks = [e.audio_track(), e.audio_track()];

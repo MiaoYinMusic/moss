@@ -53,9 +53,16 @@ pub(crate) enum Local {
     Solo { on: bool, linked: bool },
     Arm { on: bool, linked: bool },
     Inputs(moss_project_model::InputChannels),
+    Monitor(bool),
 }
 
 impl Local {
+    /// These prepare a recording. They can also be the end of a request, because a failure
+    /// leaves the edits before them as they are.
+    pub fn may_follow_edits(&self) -> bool {
+        !matches!(self, Self::Solo { .. })
+    }
+
     pub fn apply(
         self,
         s: &mut Session,
@@ -86,6 +93,7 @@ impl Local {
                 result
             }
             Self::Inputs(input) => s.set_track_inputs(tracks, input),
+            Self::Monitor(on) => s.monitor_tracks(tracks, on),
         }
         .map_err(|e| {
             let ids = tracks
@@ -107,6 +115,7 @@ impl Local {
                     let input = s.track_input(id);
                     state["first"] = json!(input.first + 1);
                     state["stereo"] = json!(input.stereo);
+                    state["monitoring"] = json!(s.track_state(id).monitoring);
                 }
                 state
             })
@@ -788,24 +797,7 @@ impl Jobs {
         };
         let job = match work {
             Work::Local(tracks, action) => {
-                if let Local::Arm { on: true, linked } = action
-                    && let Some(reason) = self.microphone_denied
-                {
-                    let inputs = s
-                        .recording_inputs(&tracks, tracks[0], linked)
-                        .map_err(|e| Problem::new(e.to_string()))?;
-                    if !inputs.is_empty() {
-                        return Err(Problem::new(format!(
-                            "{} — {reason}",
-                            inputs
-                                .into_iter()
-                                .map(|id| names.of(Thing::Track(id)))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )));
-                    }
-                }
-                action.apply(s, &tracks, names, report)?;
+                self.prepare(s, &tracks, action, names, report)?;
                 return Ok(None);
             }
             Work::Parameters(id, values) => {
@@ -897,6 +889,33 @@ impl Jobs {
             Pending::Rendering(job, measurements, place, prefix, notes),
         ))
     }
+
+    /// Sets only what belongs to this Mac.
+    pub fn prepare(
+        &self,
+        s: &mut Session,
+        tracks: &[TrackId],
+        action: Local,
+        names: &mut crate::short_ids::ShortIds,
+        report: &mut Value,
+    ) -> Result<(), Problem> {
+        if let Some(reason) = self.microphone_denied {
+            let inputs = match action {
+                Local::Arm { on: true, linked } => s
+                    .recording_inputs(tracks, tracks[0], linked)
+                    .map_err(|e| Problem::new(e.to_string()))?,
+                Local::Monitor(true) => tracks.to_vec(),
+                _ => Vec::new(),
+            };
+            if !inputs.is_empty() {
+                let ids = (inputs.into_iter()).map(|id| names.of(Thing::Track(id)));
+                let ids = ids.collect::<Vec<_>>().join(", ");
+                return Err(Problem::new(format!("{ids} — {reason}")));
+            }
+        }
+        action.apply(s, tracks, names, report)
+    }
+
     fn queue(
         &mut self,
         owner: (moss_project_model::PersonId, String),

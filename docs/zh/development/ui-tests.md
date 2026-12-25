@@ -234,6 +234,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | --- | --- | --- |
 | `agent` | MCP 消息长度和错误、默认关闭、拒绝、允许、取消、同名连接撤销、编曲、测量、两份并轨和断开 | anna/agents.png、question.png、connected.png、working.png、clients.png |
 | `arrangement` | 甲录音、选分段，乙画速度渐变、设标记和移动段落，比较导出 | ramp.png、moved.png |
+| `audition-takes` | 按住分段的扬声器试听，停着和播放时各一次。对比 before.txt 和 after.txt。再试静音的轨道和 MIDI 分段 | from-rest.png、released.png、while-playing.png、comp-again.png、muted.png、notes.png |
 | `au` | DLSMusicDevice 的搜索、隐藏编辑器和播放，以及重新打开工程 | search.png、playing.png、reopened.png |
 | `automation-regions` | 拖动、粘贴、重复一个下面有音量曲线的片段。回答提问，记住回答，再移到没有这个发送的轨道。带走的点和片段的位置由脚本自己核对 | question.png、moved.png、pasted.png、remember.png、repeated.png、menu.png、left-behind.png、settings.png |
 | `autopunch` | 用假的麦克风在一段音里穿插录音，没到范围就停，从范围后面开始，录按住的键，把范围之前弹的也留下来，再重新打开这首歌。punched.wav 里只有第 2 到 6 秒是新的音 | strip.png、inside.png、punched.png、nothing.png、refused.png、notes.png、captured.png、reopened.png |
@@ -248,6 +249,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `midifx` | 甲插琶音器并选预设，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
+| `new-track` | 搜索乐器并一次建几条轨道、撤销、只在一台电脑上开的麦克风、选好的输出被别人删除、两人同时面对空歌的卡片、拖入文件，以及代理准备录音 | anna/search.png、details.png、microphones.png、no-output.png、empty.png、file.png |
 | `plugins` | 用指南的例子编译 CLAP，同意、检查、插入、换版、拒绝坏版本，比较双方导出 | agents.png、question.png、plugins.png |
 | `prints` | 只有甲装了效果器时，比较乙收到新声音前后的播放和并轨 | older.png、printed.png |
 | `regions` | 交叉渐变、曲线、倒放、拉伸和归一化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |

@@ -234,6 +234,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | --- | --- | --- |
 | `agent` | MCP message length and errors, default off, denial, approval, cancellation, undo across connections with the same name, arranging, measurement, two bounces and disconnection | anna/agents.png, question.png, connected.png, working.png, clients.png |
 | `arrangement` | A records and picks takes. B draws a tempo ramp, sets markers and moves sections. Compare exports | ramp.png, moved.png |
+| `audition-takes` | Hold the speaker of a take, from rest and while the song plays. Compare before.txt with after.txt. Try a muted track and a take of notes | from-rest.png, released.png, while-playing.png, comp-again.png, muted.png, notes.png |
 | `au` | Search, the hidden editor and playback of DLSMusicDevice, and reopening its project | search.png, playing.png, reopened.png |
 | `automation-regions` | Drag, paste and repeat a region with a volume curve under it. Answer the question, have the answer remembered, and move to a track without the send. The story checks the points that go along and the places of the regions itself | question.png, moved.png, pasted.png, remember.png, repeated.png, menu.png, left-behind.png, settings.png |
 | `autopunch` | Punch into a tone with the pretended microphone, stop before the range, start behind it, record held keys, capture what was played before the range and reopen the song. In punched.wav, only seconds 2 to 6 have the new tone | strip.png, inside.png, punched.png, nothing.png, refused.png, notes.png, captured.png, reopened.png |
@@ -248,6 +249,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `midifx` | A inserts an arpeggiator and selects a preset. B changes rate and adds notes. Start inside a chord, check middle.txt and compare bounces sample by sample. After applying effects, check timing, length, key and velocity of 16 notes, compare shared.wav and written.wav, then undo | anna/Arpeggiator.png, Chord.png, mixer.png, chain.png, inspector.png, ben/notes.png |
 | `mixing` | Buses, sends, effects, solo and automation curves | eq.png, reverb.png, solo.png, curve.png |
 | `monitor` | Simulate input and check monitoring in the track header, strip and settings | header.png, strip.png, settings.png |
+| `new-track` | Several tracks with a searched instrument, undo, microphones on one computer only, an output that somebody else deletes, both at the cards of an empty song, a dropped file and an agent that prepares a recording | anna/search.png, details.png, microphones.png, no-output.png, empty.png, file.png |
 | `plugins` | Build the guide’s CLAP example, approve, check, insert, replace, reject a bad build and compare exports | agents.png, question.png, plugins.png |
 | `prints` | Only A has the effect. Compare playback and bounces before and after B receives the new sound | older.png, printed.png |
 | `regions` | Crossfades, curves, reverse, stretch and normalization | cross.png, curve.png, reverse.png, stretch.png, normalize.png |

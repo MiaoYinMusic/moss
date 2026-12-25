@@ -17,6 +17,7 @@ pub(super) mod track_dialogs;
 pub mod workspace;
 
 mod export_dialog;
+pub mod new_track;
 mod template_dialog;
 use crate::timeline::files::{self, Placement};
 
@@ -32,7 +33,7 @@ use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
 };
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
@@ -63,9 +64,10 @@ use crate::project_window::layout::{
 use crate::project_window::people_panel::{PeopleEvent, PeoplePanel};
 use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
 use crate::project_window::template_dialog::TemplateDialog;
+use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
-use crate::timeline::{Copied, OpenEditor, Timeline};
+use crate::timeline::{Copied, Gesture, OpenEditor, Timeline};
 use crate::widgets::{Floating, Menus};
 use crate::{application, file_dialogs, widgets, widgets::theme};
 
@@ -167,7 +169,7 @@ impl ProjectWindow {
         let saved = saved.unwrap_or_default();
         document.update(cx, |w, cx| restore(w, &saved, cx));
         let timeline = cx.new(|cx| {
-            let mut timeline = Timeline::new(document.clone(), bench, cx);
+            let mut timeline = Timeline::new(document.clone(), library.catalog.clone(), bench, cx);
             timeline.set_view(saved.view, cx);
             if first {
                 timeline.show_initial_globals(true, cx);
@@ -182,9 +184,11 @@ impl ProjectWindow {
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
 
-        cx.observe_window_activation(window, |_, window, cx| {
+        cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 crate::application::look_for_templates(cx);
+            } else if matches!(this.timeline.read(cx).gesture, Some(Gesture::Listen(_))) {
+                this.timeline.update(cx, Timeline::released);
             }
         })
         .detach();
@@ -230,6 +234,10 @@ impl ProjectWindow {
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, _: &OpenEditor, window, cx| {
             this.open_lower(Lower::Editor, window, cx);
+        })
+        .detach();
+        cx.subscribe(&timeline, |this, _, event: &StripEvent, cx| {
+            this.strip_event(event, cx);
         })
         .detach();
         cx.subscribe(&timeline, |this, _, _: &Copied, cx| {
@@ -360,7 +368,13 @@ impl ProjectWindow {
         if self.document.read(cx).is_closed() {
             return;
         }
-        let changed = self.document.update(cx, Workspace::tick);
+        let listening = matches!(self.timeline.read(cx).gesture, Some(Gesture::Listen(_)));
+        let changed = self.document.update(cx, |w, cx| {
+            if !listening && w.session().auditioned_take().is_some_and(|a| a.is_held) {
+                w.session_mut().end_audition();
+            }
+            w.tick(cx)
+        });
         crate::favorites::refresh(cx);
         // The session has now posted the omissions from successful imports.
         if !self.import_errors.is_empty() {
@@ -557,6 +571,7 @@ impl ProjectWindow {
         let Bounds { origin, size } = window.window_bounds().get_bounds();
         let state = SavedWindow {
             stacks: w.session().stack_view.clone(),
+            playhead: w.session().resting_playhead() as Ticks,
             layout: self.layout.clone(),
             view: self.timeline.read(cx).view(),
             cycle: transport.cycle,
@@ -842,7 +857,10 @@ impl ProjectWindow {
 
     pub fn press_play(&mut self, cx: &mut Context<Self>) {
         if !self.is_playing(cx) {
-            self.play_or_stop(cx);
+            self.document.update(cx, |w, cx| {
+                w.with_session(cx, |session| session.play());
+            });
+            self.timeline.update(cx, Timeline::show_playhead);
         }
     }
 
@@ -1380,13 +1398,16 @@ impl ProjectWindow {
     /// The window of a plug-in, or the panel of one of Moss's own effects.
     fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            match w.session().midi_effect(slot).is_some()
+            let is_own = w.session().midi_effect(slot).is_some()
                 || w.session().effect(slot).is_some()
-                || w.session().instrument(slot).is_some()
-            {
-                true => self.effects.open(w.session(), slot, cx),
-                false => drop(w.change(cx, |session| session.open_plugin_window(slot))),
-            };
+                || w.session().instrument(slot).is_some();
+            if is_own {
+                return self.effects.open(w.session(), slot, cx);
+            }
+            // Not `change`: what a new track is missing is still to be read.
+            if let Err(error) = w.with_session(cx, |s| s.open_plugin_window(slot)) {
+                w.complain(error.to_string(), cx);
+            }
         });
     }
 
@@ -1435,10 +1456,20 @@ impl ProjectWindow {
             return;
         }
         if event.keystroke.key == "escape" {
-            self.timeline.update(cx, Timeline::cancel);
+            (self.timeline).update(cx, |t, cx| match t.dialog {
+                Some(Dialog::New(_)) => t.close_new_track(window, cx),
+                _ => t.cancel(cx),
+            });
             return cx.stop_propagation();
         }
         if self.timeline.read(cx).dialog.is_some() {
+            return cx.stop_propagation();
+        }
+        let plays_notes = (self.typing.as_ref()).is_some_and(|t| t.read(cx).is_visible());
+        let first_track = self.timeline.read(cx).new_track_form().cloned();
+        if first_track.is_some_and(|form| {
+            form.update(cx, |form, cx| form.key(event, !plays_notes, window, cx))
+        }) {
             return cx.stop_propagation();
         }
         let Some(command) = plain_command(&event.keystroke) else {
@@ -1458,6 +1489,30 @@ impl ProjectWindow {
         self.open_popup.is_some()
             || self.effects.panels.read(cx).has_menu(cx)
             || self.layout.inspector && self.mixing.inspector.read(cx).has_menu(cx)
+            || (self.timeline.read(cx).new_track_form())
+                .is_some_and(|form| form.read(cx).has_menu())
+    }
+
+    /// Somebody else has added the first track while the cards were in use in the lanes.
+    /// They go on in the dialog, but never take the keys from something else.
+    fn show_waiting_cards(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let timeline = self.timeline.read(cx);
+        let Some(form) = timeline
+            .waiting
+            .as_ref()
+            .filter(|_| timeline.dialog.is_none())
+        else {
+            return;
+        };
+        let has_keys = form.read(cx).has_keys(window, cx);
+        if !has_keys && !form.read(cx).is_in_use(cx) {
+            return self.timeline.update(cx, |t, _| t.waiting = None);
+        }
+        let tracks = [&self.focus, &self.mixer_focus, &timeline.focus];
+        let is_free = has_keys || (window.focused(cx)).is_none_or(|focus| tracks.contains(&&focus));
+        if is_free && !self.has_menu(cx) {
+            (self.timeline).update(cx, |t, _| t.dialog = t.waiting.take().map(Dialog::New));
+        }
     }
 
     /// A question or menu gets the keys before whatever has the focus. The
@@ -1481,7 +1536,9 @@ impl ProjectWindow {
         let is_taken = self.popup_key(event, window, cx)
             || (self.effects.panels).update(cx, |p, cx| p.menu_key(event, window, cx))
             || self.layout.inspector
-                && (self.mixing.inspector).update(cx, |i, cx| i.menu_key(event, window, cx));
+                && (self.mixing.inspector).update(cx, |i, cx| i.menu_key(event, window, cx))
+            || (self.timeline.read(cx).new_track_form().cloned())
+                .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)));
         if is_taken {
             cx.stop_propagation();
         }
@@ -1496,6 +1553,9 @@ impl ProjectWindow {
         self.close_popup(window, cx);
         (self.effects.panels).update(cx, |p, cx| p.close_menus(window, cx));
         (self.mixing.inspector).update(cx, |i, cx| i.close_menu(window, cx));
+        if let Some(form) = self.timeline.read(cx).new_track_form().cloned() {
+            form.update(cx, |form, cx| form.close_menu(cx));
+        }
     }
 
     /// Musical typing comes before the key commands, as in Logic.
@@ -1649,6 +1709,9 @@ fn restore(w: &mut Workspace, saved: &SavedWindow, cx: &mut Context<Workspace>) 
     let _ = session.set_punch(saved.punch, saved.punch_is_on);
     session.set_metronome(saved.metronome);
     session.set_master_volume(saved.master_db);
+    // Unlike `Session::seek`, it does not move the others.
+    let playhead = saved.playhead_in(session.project());
+    let _ = session.local_transport(Audition::Seek(playhead));
     if let Some(track) = saved.track {
         w.select(Some(TrackId::from_raw(track)), Vec::new(), cx);
     }
@@ -1797,11 +1860,14 @@ impl Render for ProjectWindow {
         let typing = (self.typing.clone()).filter(|typing| typing.read(cx).is_visible());
         // This may close a menu that has no place any more.
         let control_bar = self.render_control_bar(window, cx);
+        self.show_waiting_cards(window, cx);
         let keeps_keys = self.timeline.read(cx).dialog.is_some() || self.has_menu(cx);
+        let is_empty_song = self.timeline.read(cx).first.is_some();
         let shell = cx.weak_entity();
         let root = div()
             .key_context(match keeps_keys {
                 true => "Daw TextField",
+                false if is_empty_song => "Daw FirstTrack",
                 false => "Daw",
             })
             .track_focus(&self.focus)
@@ -1852,7 +1918,10 @@ impl Render for ProjectWindow {
             .child(self.effects.panels.clone())
             .children(self.render_banner(cx))
             .children(self.render_menu(window, cx))
-            .children(self.timeline.update(cx, |t, cx| t.render_dialog(cx)))
+            .children(
+                self.timeline
+                    .update(cx, |t, cx| t.render_dialog(window, cx)),
+            )
             .children(self.render_dialog(cx))
             .children(self.bounce_dialog.clone())
             .children(self.share_dialog.clone())

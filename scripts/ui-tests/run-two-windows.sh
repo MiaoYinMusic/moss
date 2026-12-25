@@ -340,7 +340,7 @@ def join():
         with ben.script.open("r+b") as script:
             script.seek(offset + len("type "))
             script.write(b"*" * len(invite.encode()))
-    ben.do("click #choose-project", 'wait-for "Back"', "click #choose-project")
+    ben.do("click #continue-link", "wait-for #back-to-invite", "click #choose-project")
     ben.until("sharing Connected host false")
     ben.do("window main")
     agree()

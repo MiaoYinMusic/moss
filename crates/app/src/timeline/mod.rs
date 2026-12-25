@@ -18,6 +18,7 @@ pub(super) mod viewport;
 pub(super) mod waveform;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -31,6 +32,9 @@ use serde::{Deserialize, Serialize};
 use crate::benchmark::Bench;
 use crate::benchmark::frame_stats::FrameClock;
 use crate::menus::{OpenMenu, Popup};
+use crate::mixer::channel_strip::StripEvent;
+use crate::mixer::plugin_menu::PluginCatalog;
+use crate::project_window::new_track::NewTrack;
 use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, ProjectChanged, Recorded, Selection, Workspace};
 use crate::timeline::automation::{Automation, CurveDrag};
@@ -46,7 +50,7 @@ use crate::timeline::viewport::{Extent, Viewport, ZoomLevels};
 use crate::widgets;
 
 pub const HEADER_WIDTH: f32 = 250.0;
-const RULER_HEIGHT: f32 = 38.0;
+pub const RULER_HEIGHT: f32 = 38.0;
 
 /// Things stay put until the pointer has moved this far, so that a click with
 /// an unsteady hand moves nothing.
@@ -67,6 +71,8 @@ pub enum Tool {
 }
 
 pub struct Timeline {
+    /// For the instrument of a new track.
+    pub catalog: Entity<Rc<PluginCatalog>>,
     pub panels: Option<Entity<crate::effect_panel::Panels>>,
     pub document: Entity<Workspace>,
     pub viewport: Viewport,
@@ -81,6 +87,11 @@ pub struct Timeline {
     pub moving_tracks: Vec<TrackId>,
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
+    /// The cards for the first track, as long as there is none.
+    pub first: Option<Entity<NewTrack>>,
+    /// The same cards, when somebody else has added a track. If they are in use, the window
+    /// puts them into the dialog as soon as nothing else has the keys.
+    pub waiting: Option<Entity<NewTrack>>,
     pub tool: Tool,
     pub drag_mode: moss_project_model::DragMode,
     pub takes: Takes,
@@ -151,6 +162,7 @@ pub struct Copied;
 impl EventEmitter<OpenEditor> for Timeline {}
 impl EventEmitter<Copied> for Timeline {}
 impl EventEmitter<OpenMenu> for Timeline {}
+impl EventEmitter<StripEvent> for Timeline {}
 
 /// Where the parts of the timeline were last laid out, in window coordinates.
 #[derive(Clone, Copy, Debug, Default)]
@@ -218,6 +230,7 @@ pub enum Gesture {
     Chord(ChordDrag),
     Tempo(TempoDrag),
     Swipe(Swipe),
+    Listen(ClipId),
     Curve(CurveDrag),
     Playhead {
         at: Ticks,
@@ -225,7 +238,12 @@ pub enum Gesture {
 }
 
 impl Timeline {
-    pub fn new(document: Entity<Workspace>, bench: Option<Bench>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        document: Entity<Workspace>,
+        catalog: Entity<Rc<PluginCatalog>>,
+        bench: Option<Bench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&document, |this, _, cx| {
             this.sync_with_document(cx);
             cx.notify();
@@ -243,6 +261,7 @@ impl Timeline {
         })
         .detach();
         let mut this = Self {
+            catalog,
             panels: None,
             drag_mode: document.read(cx).session().drag_mode(),
             document,
@@ -257,6 +276,8 @@ impl Timeline {
             moving_tracks: Vec::new(),
             focus: cx.focus_handle(),
             dialog: None,
+            first: None,
+            waiting: None,
             tool: Tool::default(),
             takes: Takes::default(),
             stack_view: moss_project_session::StackView::default(),
@@ -384,6 +405,7 @@ impl Timeline {
             self.show_sample(None, cx);
         }
         self.check_selected_global(cx);
+        self.offer_first_track(cx);
     }
 
     pub fn selected_clip<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Clip> {
@@ -664,7 +686,7 @@ impl Timeline {
         } else if self.areas.lanes.contains(&position) {
             self.press_lane(event, window, cx);
         } else if position.x < self.areas.lanes.left() && !self.press_global_header(position, cx) {
-            self.press_tools(position, cx);
+            self.press_tools(position, window, cx);
         }
         cx.notify();
     }
@@ -749,6 +771,7 @@ impl Timeline {
             Some(
                 Gesture::Gain(_)
                 | Gesture::Curve(_)
+                | Gesture::Listen(_)
                 | Gesture::Header(_)
                 | Gesture::Tempo(_)
                 | Gesture::Box(_)
@@ -778,6 +801,9 @@ impl Timeline {
         }
         self.show_sample(None, cx);
         self.dialog = None;
+        for form in self.first.iter().chain(&self.waiting) {
+            form.update(cx, |form, _| form.call_off());
+        }
         self.tool = Tool::default();
         self.preview.clear();
         self.document.update(cx, Workspace::dismiss_notice);
@@ -817,6 +843,7 @@ impl Timeline {
             Gesture::Box(drag) => Gesture::Box(self.move_box(drag, event)),
             Gesture::Tempo(drag) => Gesture::Tempo(self.move_tempo(drag, event)),
             Gesture::Swipe(swipe) => Gesture::Swipe(self.move_swipe(swipe, event)),
+            Gesture::Listen(_) => return,
             Gesture::Curve(drag) => Gesture::Curve(self.move_curve(drag, event, cx)),
             Gesture::Playhead { at } => {
                 let to = self.snapped_tick_under(event.position, event.modifiers, cx);
@@ -857,7 +884,7 @@ impl Timeline {
             Some(Gesture::Tempo(drag)) => self.release_tempo(drag, cx),
             Some(Gesture::Swipe(swipe)) => self.release_swipe(swipe, cx),
             Some(Gesture::Curve(drag)) => self.release_curve(drag, cx),
-            Some(Gesture::Playhead { .. }) => {}
+            Some(Gesture::Playhead { .. } | Gesture::Listen(_)) => {}
             None => return,
         }
         cx.notify();
@@ -918,6 +945,6 @@ impl Render for Timeline {
             .size_full()
             .track_focus(&self.focus)
             .child(TimelineElement(cx.entity()))
-            .children(self.first_track(cx))
+            .children(self.render_first_track(cx))
     }
 }

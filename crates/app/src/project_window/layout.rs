@@ -2,7 +2,7 @@
 //! this Mac.
 
 use gpui::{Pixels, px};
-use moss_project_model::Ticks;
+use moss_project_model::{MAX_TIME, Project, Ticks};
 use serde::{Deserialize, Serialize};
 
 use crate::project_window::control_bar::Display;
@@ -115,6 +115,9 @@ impl Layout {
 pub struct SavedWindow {
     #[serde(skip)]
     pub stacks: moss_project_session::StackView,
+    /// See [`Self::playhead_in`].
+    #[serde(skip)]
+    pub playhead: Ticks,
     pub layout: Layout,
     pub view: View,
     pub cycle: Option<(Ticks, Ticks)>,
@@ -153,7 +156,11 @@ impl SavedWindow {
             return self;
         };
         self.view.globals.chord = chord;
-        if let Ok((range, on)) = postcard::from_bytes(rest) {
+        let Ok((playhead, rest)) = postcard::take_from_bytes(rest) else {
+            return self;
+        };
+        self.playhead = playhead;
+        if let Ok(((range, on), _)) = postcard::take_from_bytes(rest) {
             self.punch = range;
             self.punch_is_on = on;
         }
@@ -172,10 +179,20 @@ impl SavedWindow {
             self.view.globals,
             &self.stacks,
             self.view.globals.chord,
+            self.playhead,
             self.punch,
             self.punch_is_on,
         ))
-        .expect("plain values in memory")
+        .expect("only plain values")
+    }
+
+    /// Where the playhead stopped. A new song has the window of its template, and begins at
+    /// the first bar.
+    pub fn playhead_in(&self, project: &Project) -> Ticks {
+        match project.clips().next() {
+            Some(_) => self.playhead.clamp(0, MAX_TIME),
+            None => 0,
+        }
     }
 }
 
@@ -273,6 +290,26 @@ mod tests {
         assert_eq!(read(&new), saved);
         assert_eq!(read(&new[..new.len() - tail.len() + 1]), before);
         assert_eq!(read(&new[..new.len() - 1]), before);
+    }
+
+    #[test]
+    fn a_window_from_0_2_10_begins_at_the_first_bar_and_reads_a_new_one() {
+        use moss_project_model::TrackId;
+        type Old = (bool, [bool; 4], (Vec<TrackId>, Vec<TrackId>, bool), bool);
+        let old: Old = (
+            true,
+            [false; 4],
+            (vec![TrackId::OUTPUT], vec![], true),
+            false,
+        );
+        let bytes = postcard::to_stdvec(&old).unwrap();
+        let mut saved = SavedWindow::default().with_extra(&bytes);
+        assert!(!saved.view.globals.chord);
+        assert_eq!(saved.playhead, 0);
+        saved.playhead = 123_456;
+        let new = saved.write_extra();
+        assert_eq!(postcard::from_bytes::<Old>(&new).unwrap(), old);
+        assert_eq!(SavedWindow::default().with_extra(&new), saved);
     }
 
     #[test]

@@ -601,7 +601,7 @@ impl Renderer {
             .listen(self.destinations.current(track.key));
         track.place = self.plan.place_of(track.key);
         if track.place.is_some() {
-            track.follow(&self.nothing, &mut self.plan);
+            track.follow(&self.nothing, &mut self.plan, self.notes_from);
         }
         // A bounce adds tracks in key order. Keep that order here too:
         // floating-point sums on a bus must not depend on who edited first.
@@ -612,6 +612,8 @@ impl Renderer {
     fn replace_plan(&mut self, mut new: Box<Compiled>) {
         new.timeline.inherit(&mut self.plan.timeline);
         let is_new_tempo = self.plan.plan.tempo != new.plan.tempo;
+        let position = self.position();
+        let from = position.max(self.notes_from);
         for track in &mut self.tracks {
             let old = (track.place).map_or(&self.nothing, |place| &self.plan.plan.tracks[place]);
             let previous = track.place;
@@ -625,7 +627,7 @@ impl Renderer {
             {
                 track.performance.bypass(player);
             }
-            track.follow(old, &mut new);
+            track.follow(old, &mut new, from);
             if track.place.is_none() && previous.is_some_and(|p| self.plan.graph.nodes[p].has_input)
             {
                 // A removed bus has lost its sources too.
@@ -657,7 +659,6 @@ impl Renderer {
                 );
             }
         }
-        let position = self.position();
         self.master.glide([new.plan.master_gain; 2]);
         let old = std::mem::replace(&mut self.plan, new);
         // Even equal maps can have different owners. Release the old reference

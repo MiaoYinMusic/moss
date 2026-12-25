@@ -198,6 +198,138 @@ fn notes_play_live_or_from_their_file() {
     assert_eq!((note.start, note.velocity), (2 * BAR, 1.0));
 }
 
+fn add_take_and_get_first(editor: &mut Editor, clip: &Clip) -> moss_project_model::Choice {
+    let take = NewMidiTake {
+        start: BAR,
+        end: 3 * BAR,
+        notes: vec![NewNote {
+            start: BAR,
+            length: BAR,
+            key: 62,
+            velocity: 100,
+            hold: Default::default(),
+        }],
+        ..Default::default()
+    };
+    editor
+        .record_midi_takes(clip.track, Some(clip.id), &[take], Some(0))
+        .unwrap();
+    let project = editor.project();
+    let folder = project.takes_of(project.clip(clip.id).unwrap()).unwrap();
+    moss_project_model::Choice::Take(folder.takes[0].id)
+}
+
+#[test]
+fn choosing_a_take_changes_the_performance_but_moving_the_region_does_not() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let choices = |e: &Editor| live_track(e.project(), track, None).performance;
+    assert!(choices(&editor).is_empty());
+    let first = add_take_and_get_first(&mut editor, &clip);
+    let second = choices(&editor)[0];
+    assert_eq!((second.start, second.end), (BAR, 3 * BAR));
+    editor.choose_take(clip.id, first).unwrap();
+    let chosen = choices(&editor)[0];
+    assert_eq!(chosen.choice, first);
+    assert_ne!(chosen.choice, second.choice);
+    editor
+        .move_clips(&[ClipTarget {
+            clip: clip.id,
+            track,
+            start: 4 * BAR,
+        }])
+        .unwrap();
+    let moved = choices(&editor)[0];
+    assert_eq!((moved.choice, moved.is_live), (chosen.choice, true));
+    assert_eq!((moved.start, moved.end), (4 * BAR, 6 * BAR));
+    // From a file, it is still the take that plays.
+    let source = editor.project().clip(clip.id).unwrap().clone();
+    publish(&mut editor, track, &source);
+    let version = editor.project().versions_of(source.source).next();
+    let version = version.unwrap().id;
+    editor.pin_version(clip.id, Some(version)).unwrap();
+    let pinned = choices(&editor)[0];
+    assert_eq!((pinned.choice, pinned.is_live), (first, false));
+    editor.mute_clips(&[clip.id], true).unwrap();
+    assert!(choices(&editor).is_empty());
+}
+
+#[test]
+fn an_audition_follows_the_comp_curve_from_the_first_plan_through_edits() {
+    let mut e = editor();
+    let (track, clip) = notes(&mut e);
+    let first = add_take_and_get_first(&mut e, &clip);
+    let slot = e.project().instrument(track).unwrap().id;
+    let knob = Automated::Parameter(slot, 7);
+    let mut fake = Fake::default();
+    fake.live.insert(track);
+    fake.places.insert(slot, 0);
+    let mut planner = Planner::default();
+    e.add_points(knob, &[(BAR, 0.2)]).unwrap();
+    e.take_dirty();
+    let (tried, dirty) = e.preview(|e| e.choose_take(clip.id, first)).unwrap();
+    assert!(tried.curve(knob).is_none());
+    planner.try_take(&tried, &dirty, &fake);
+    planner.hearing_take = true;
+
+    let parameters = |planner: &mut Planner, e: &Editor| {
+        let played = plan(planner, e, &fake);
+        let heard = strip(&played, track);
+        assert_eq!(heard.notes[0].key, 60);
+        heard.automation.parameters.clone()
+    };
+    let expected = |e: &Editor| PlanParameter {
+        slot: 0,
+        parameter: 7,
+        curve: e.project().curve(knob).unwrap().clone(),
+    };
+    assert_eq!(parameters(&mut planner, &e).as_ref(), &[expected(&e)]);
+    e.add_points(knob, &[(2 * BAR, 0.8)]).unwrap();
+    planner.forget(&e.take_dirty(), &[], &[]);
+    assert_eq!(parameters(&mut planner, &e).as_ref(), &[expected(&e)]);
+    e.ignore_automation(&[track], true).unwrap();
+    planner.forget(&e.take_dirty(), &[], &[]);
+    assert!(parameters(&mut planner, &e).is_empty());
+}
+
+#[test]
+fn a_track_borrowing_the_instrument_keeps_its_own_curve_during_an_audition() {
+    let mut e = editor();
+    let (track, clip) = notes(&mut e);
+    let slot = e.project().instrument(track).unwrap().id;
+    let (other, _) = notes(&mut e);
+    let target = ClipTarget {
+        clip: clip.id,
+        track: other,
+        start: 4 * BAR,
+    };
+    e.hand_over_slot(slot, PersonId::from_raw(2)).unwrap();
+    e.copy_clips(&[target], true).unwrap();
+    e.take_over_slots(&[slot]).unwrap();
+    let own = e.project().instrument(other).unwrap().id;
+    assert_eq!(e.project().borrowed_instruments(other), [track]);
+    let first = add_take_and_get_first(&mut e, &clip);
+    let knob = Automated::Parameter(own, 7);
+    e.add_points(knob, &[(BAR, 0.3)]).unwrap();
+    let mut fake = Fake::default();
+    fake.live.extend([track, other]);
+    fake.places.insert(own, 0);
+    let mut planner = Planner::default();
+    plan(&mut planner, &e, &fake);
+    e.take_dirty();
+    let (tried, dirty) = e.preview(|e| e.choose_take(clip.id, first)).unwrap();
+    planner.try_take(&tried, &dirty, &fake);
+    planner.hearing_take = true;
+    assert!(planner.instead.contains_key(&other));
+
+    e.add_points(knob, &[(2 * BAR, 0.7)]).unwrap();
+    planner.forget(&e.take_dirty(), &[], &[]);
+    let played = plan(&mut planner, &e, &fake);
+    assert_eq!(strip(&played, track).notes[0].key, 60);
+    let parameters = &strip(&played, other).automation.parameters;
+    assert_eq!(&parameters[0].curve, e.project().curve(knob).unwrap());
+}
+
 #[test]
 fn a_version_is_heard_as_soon_as_it_is_there() {
     let mut editor = editor();
@@ -285,6 +417,74 @@ fn the_old_file_plays_until_the_new_one_is_here() {
     let found = heard(&material, &[files[2]]);
     let new = vec![files[2]];
     assert_eq!(found, (new.clone(), new, RegionSound::UpToDate));
+}
+
+#[test]
+fn listening_to_a_take_downloads_nothing() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let file = publish(&mut editor, track, &clip);
+    let mut material = Fake::default();
+    let mut planner = Planner::default();
+    let mut dirty = Dirty::default();
+    dirty.tracks.insert(track);
+    planner.try_take(editor.project(), &dirty, &material);
+    assert!(planner.needs(0).is_empty());
+    material.here.insert(file);
+    planner.try_take(editor.project(), &dirty, &material);
+    assert_eq!(planner.needs(0).len(), 1);
+}
+
+#[test]
+fn trying_a_take_reuses_the_other_track_and_brings_back_the_original_plan() {
+    // Give each track both live notes and a pinned file, so neither Arc is empty.
+    let mut e = editor();
+    let mut material = Fake::default();
+    let mut track = |number| {
+        let (track, clip) = notes(&mut e);
+        let sound = publish_as(&mut e, track, &clip, file(number));
+        let version = e.project().versions_of(clip.source).next().unwrap().id;
+        e.pin_version(clip.id, Some(version)).unwrap();
+        material.add(sound, 100 + 3 * FRAMES_PER_BAR);
+        material.live.insert(track);
+        let pass = |key| NewMidiTake {
+            start: 0,
+            end: BAR,
+            notes: vec![NewNote {
+                start: 0,
+                length: BAR / 2,
+                key,
+                velocity: 100,
+                hold: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let id = e
+            .record_midi_takes(track, None, &[pass(60), pass(62)], Some(1))
+            .unwrap();
+        (track, id)
+    };
+    let (voice, id) = track(1);
+    let (other, _) = track(2);
+    let mut planner = Planner::default();
+    let before = plan(&mut planner, &e, &material);
+    let folder = e.project().takes_of(e.project().clip(id).unwrap()).unwrap();
+    let first = moss_project_model::Choice::Take(folder.takes[0].id);
+    let (project, dirty) = e.preview(|e| e.choose_take(id, first)).unwrap();
+    planner.try_take(&project, &dirty, &material);
+    planner.hearing_take = true;
+    let during = plan(&mut planner, &e, &material);
+    assert_eq!(strip(&before, voice).notes[0].key, 62);
+    assert_eq!(strip(&during, voice).notes[0].key, 60);
+    planner.end_audition();
+    let after = plan(&mut planner, &e, &material);
+    for (id, plan) in [(other, &during), (other, &after), (voice, &after)] {
+        let old = strip(&before, id);
+        let new = strip(plan, id);
+        assert!(!old.clips.is_empty() && !old.notes.is_empty());
+        assert!(Arc::ptr_eq(&old.clips, &new.clips));
+        assert!(Arc::ptr_eq(&old.notes, &new.notes));
+    }
 }
 
 /// The last pass of a loop stops in the middle of a note, and has its own file.

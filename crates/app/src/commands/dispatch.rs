@@ -413,7 +413,9 @@ impl ProjectWindow {
                     cx.notify();
                 });
             }))
-            .on_action(in_timeline::<NewTracks>(cx, |t, cx| t.new_tracks(cx)))
+            .on_action(in_window::<NewTracks>(cx, |shell, window, cx| {
+                (shell.timeline).update(cx, |t, cx| t.new_tracks(window, cx));
+            }))
             .on_action(in_timeline::<NewInstrument>(cx, |t, cx| {
                 t.add_track(TrackKind::Instrument, cx);
             }))

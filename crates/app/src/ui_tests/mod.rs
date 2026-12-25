@@ -11,6 +11,7 @@ mod gain;
 mod global_tracks;
 mod loops;
 mod menus;
+mod new_track;
 mod stacks;
 mod takes;
 
@@ -185,6 +186,15 @@ impl<'a> Rig<'a> {
     fn click_widget(&mut self, selector: &'static str) {
         let position = self.center(selector);
         self.click(position);
+    }
+
+    fn click_and_draw(&mut self, selector: &'static str) {
+        self.click_widget(selector);
+        self.frames();
+    }
+
+    fn is_shown(&mut self, selector: &'static str) -> bool {
+        self.cx.debug_bounds(selector).is_some()
     }
 
     /// What is there gets selected, and its menu opens once that is drawn.
@@ -2194,6 +2204,7 @@ fn tracks_are_inserted_below_the_selection_and_delete_asks_only_for_content(
     let mut r = Rig::new(cx);
     r.press("alt-cmd-n", false);
     r.click_widget("new-instrument");
+    r.click_widget("create-track");
     let instrument = r.selected_track();
     assert_eq!(r.project(|p| p.tracks_in_order()[1].id), instrument);
     let blank = r.at(2 * BAR, 1);
@@ -2652,6 +2663,7 @@ fn empty_project_offers_both_kinds_and_keeps_the_choice_until_created(cx: &mut T
         .unwrap();
     assert!(r.cx.debug_bounds("new-instrument").is_some());
     r.click_widget("new-audio");
+    r.click_widget("create-track");
     assert_eq!(
         r.project(|p| p.tracks_in_order()[0].kind),
         moss_project_model::TrackKind::Audio
@@ -2662,6 +2674,7 @@ fn empty_project_offers_both_kinds_and_keeps_the_choice_until_created(cx: &mut T
     assert_eq!(r.project(|p| p.clips().len()), 0);
     r.press("cmd-backspace", false);
     r.click_widget("new-instrument");
+    r.click_widget("create-track");
     assert_eq!(
         r.project(|p| p.tracks_in_order()[0].kind),
         moss_project_model::TrackKind::Instrument
@@ -3043,7 +3056,9 @@ fn a_dialog_about_tracks_can_be_closed_in_a_low_window(cx: &mut TestAppContext) 
     rig.click_widget("mixer-toggle");
     rig.frames();
     let timeline = rig.timeline.clone();
-    timeline.update(rig.cx, |timeline, cx| timeline.new_tracks(cx));
+    rig.cx.update(|window, cx| {
+        timeline.update(cx, |timeline, cx| timeline.new_tracks(window, cx));
+    });
     rig.frames();
     rig.click_widget("cancel-track");
     assert!(rig.timeline(|timeline| timeline.dialog.is_none()));
@@ -3137,6 +3152,36 @@ fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppCo
     assert!(saved.cycle_is_on);
     assert_eq!(saved.punch, Some((BAR, 2 * BAR)));
     assert!(saved.punch_is_on);
+}
+
+#[gpui::test]
+fn a_song_opens_at_its_playhead_and_a_new_one_at_the_first_bar(cx: &mut TestAppContext) {
+    use crate::project_window::layout::SavedWindow;
+    // A template takes over the window of its song, but what begins from it has no regions yet.
+    for (regions, bar) in [(1, 9), (0, 1)] {
+        let parts = support::Rig::without_project("window");
+        let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+        let keys = |e: &mut moss_project_model::Editor| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            (0..regions).try_for_each(|_| e.add_midi_clip(track, 0, BAR, "").map(|_| ()))
+        };
+        session.edit(keys).unwrap();
+        let r = Rig::with(session, parts, cx);
+        r.document
+            .update(r.cx, |w, _| w.session_mut().seek(8 * BAR));
+        let (shell, document) = (r.shell.clone(), r.document.clone());
+        r.cx.update(|window, cx| shell.update(cx, |shell, cx| shell.put_away(window, cx)));
+        document.update(r.cx, |w, _| w.close()).unwrap();
+        let Rig { parts, .. } = r;
+
+        let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
+        let saved = SavedWindow::read(session.window_state()).unwrap();
+        let saved = saved.with_extra(session.window_extra());
+        assert_eq!(saved.playhead, 8 * BAR);
+        let r = Rig::with_window(session, parts, Some(saved), cx);
+        let playhead = r.cx.read(|cx| r.document.read(cx).playhead());
+        assert_eq!(playhead, ((bar - 1) * BAR) as f64);
+    }
 }
 
 #[gpui::test]

@@ -28,13 +28,17 @@ impl Session {
                 "Select an audio track to monitor its input.",
             ));
         }
-        self.recording.listen_again();
-        let explicit = &mut self.recording.monitor.explicit;
-        if on {
-            self.recording.lost = None;
-            explicit.insert(track);
-        } else {
-            explicit.remove(&track);
+        // An agent can ask for what is so already. That lets no input through again that was
+        // too loud, and takes no other one for one that was unplugged.
+        if self.recording.explicit(track) != on {
+            self.recording.listen_again();
+            let explicit = &mut self.recording.monitor.explicit;
+            if on {
+                self.recording.lost = None;
+                explicit.insert(track);
+            } else {
+                explicit.remove(&track);
+            }
         }
         self.core.changed.tracks = true;
         self.recording.track_changed(&mut self.core);
@@ -154,6 +158,12 @@ impl Recording {
         self.monitor.explicit.contains(&track)
     }
 
+    /// Whether the input is heard instead of the regions, also during playback.
+    pub fn replaces_regions(&self, track: TrackId) -> bool {
+        let route = self.monitor.routed.get(&track);
+        route.is_some_and(|(_, automatic)| !automatic)
+    }
+
     fn wanted(&self, core: &Core, track: TrackId) -> bool {
         self.explicit(track)
             || (core.preferences.software_monitoring
@@ -174,10 +184,8 @@ impl Recording {
                 InputMonitoring::Off
             };
         }
-        if self.automatic(core, track)
-            && core.transport.playing
-            && !core.mix.recorded.contains(&track)
-        {
+        let is_playing = core.transport.playing || core.playing_from_rest();
+        if self.automatic(core, track) && is_playing && !core.mix.recorded.contains(&track) {
             return InputMonitoring::Playback;
         }
         let Some(input) = self.input.as_ref().filter(|i| i.is_connected()) else {
@@ -360,6 +368,8 @@ mod tests {
         };
         assert_eq!(told(&rig), 1);
         assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+        // An agent asks for what is so already.
+        rig.set_monitoring(track, true).unwrap();
         let come_back = |rig: &mut Rig, is_there: bool| {
             let mut new = None;
             let session = &mut **rig;
@@ -398,6 +408,13 @@ mod tests {
         assert_eq!(listen(&mut rig, &mut mic, 2., 220), 0.);
         assert_eq!(rig.track_state(track).input_monitoring, Overload);
         assert!(rig.notices().iter().any(|text| text.contains("full level")));
+        // Nothing has changed on this track, so the other one stays muted.
+        let other = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Other", None))
+            .unwrap();
+        rig.set_monitoring(other, false).unwrap();
+        assert_eq!(rig.track_state(track).input_monitoring, Overload);
+        assert_eq!(listen(&mut rig, &mut mic, 0.3, 10), 0.);
         rig.set_monitoring(track, false).unwrap();
         rig.set_monitoring(track, true).unwrap();
         assert!(listen(&mut rig, &mut mic, 0.3, 10) > 0.1);

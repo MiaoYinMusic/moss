@@ -30,6 +30,7 @@ impl MenuKeys {
     pub fn at(line: usize) -> Self {
         let keys = Self::default();
         keys.marked.set(Some(line));
+        keys.scroll.scroll_to_item(line);
         keys
     }
 

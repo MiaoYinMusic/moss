@@ -235,6 +235,10 @@ pub(crate) struct Core {
     pub preferences: Preferences,
     pub note_rides: BTreeMap<TrackId, crate::sounds::RecordedAutomation>,
     pub transport: Transport,
+    pub audition: Option<crate::take_audition::TakeAudition>,
+    /// When takes were heard from rest. Plug-in moves can arrive late, even after the
+    /// next one has begun.
+    pub private: Vec<std::ops::Range<u64>>,
     pub mix: Mix,
     /// Goes up whenever the playhead starts, stops or goes somewhere else by a
     /// command. At the end of the cycle it does not.

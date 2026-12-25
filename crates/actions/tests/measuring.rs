@@ -515,6 +515,115 @@ fn denied_microphone_changes_no_arms() {
     .unwrap();
 }
 
+/// Two microphones on inputs 1 and 2, all in one request.
+fn new_microphones() -> Value {
+    json!([
+        {"do":"add_track","kind":"audio","name":"Left","as":"left"},
+        {"do":"add_track","kind":"audio","name":"Right","as":"right"},
+        {"do":"set_track_inputs","tracks":["left","right"],"first":1},
+        {"do":"monitor_tracks","tracks":["left","right"],"on":true},
+        {"do":"arm_tracks","tracks":["left","right"],"on":true}
+    ])
+}
+
+#[test]
+fn one_request_makes_tracks_that_are_ready_for_a_recording() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    s.use_offline_input(2);
+    let before = s.history().len();
+    let r = perform(&mut d, &mut s, new_microphones()).unwrap();
+    assert!(r["step"].is_number(), "{r}");
+    assert_eq!(s.history().len(), before + 1);
+    let state = |first| json!({"first":first,"stereo":false,"monitoring":true,"armed":true});
+    for (i, id) in ["t1", "t2"].into_iter().enumerate() {
+        let track = s.project().tracks_in_order()[i].id;
+        let now = s.track_state(track);
+        assert_eq!(usize::from(s.track_input(track).first), i);
+        assert!(now.monitoring && now.armed);
+        let mut told = r["done"][4]["tracks"][i].clone();
+        assert_eq!(told["track"], id);
+        told.as_object_mut().unwrap().remove("track");
+        assert_eq!(told, state(i + 1), "{r}");
+        let query = json!({"kind":"strip","track":id});
+        let strip = d.read(&mut s, &Pointing::default(), query).unwrap();
+        assert_eq!(strip["monitoring"], true, "{strip}");
+    }
+    let off = json!({"do":"monitor_tracks","tracks":["Left"],"on":false});
+    let r = perform(&mut d, &mut s, off).unwrap();
+    assert_eq!(r["done"][0]["tracks"][0]["monitoring"], false);
+    assert!(r["step"].is_null());
+    let wrong = json!({"do":"monitor_tracks","tracks":["Stereo Out"],"on":true});
+    let why = perform(&mut d, &mut s, wrong).unwrap_err();
+    assert!(why.text.contains("audio tracks"), "{why}");
+}
+
+#[test]
+fn a_refused_microphone_leaves_new_tracks_that_can_be_taken_back() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    s.use_offline_input(2);
+    d.set_microphone_denied(Some("Allow microphone access in System Settings."));
+    let request: Request =
+        serde_json::from_value(json!({"label":"Record","id":"one","actions":new_microphones()}))
+            .unwrap();
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        let Outcome::Done(r) = d.perform(&mut s, &Pointing::default(), &request).unwrap() else {
+            panic!("there is nothing to wait for");
+        };
+        assert_eq!(s.project().tracks_in_order().len(), 2);
+        answers.push(r);
+    }
+    let r = &answers[0];
+    assert!(answers[1]["repeated"].is_string());
+    assert_eq!(r["done"], answers[1]["done"]);
+    assert!(r["done"][2]["error"].is_null(), "{r}");
+    let error = |i: usize| r["done"][i]["error"].as_str().unwrap().to_owned();
+    assert!(error(3).contains("t1, t2 — Allow microphone access"), "{r}");
+    assert!(error(4).contains("action 4"), "{r}");
+    let tracks: Vec<_> = (s.project().tracks_in_order().iter().map(|t| t.id)).collect();
+    assert_eq!(s.track_input(tracks[1]).first, 1);
+    assert!((tracks.iter()).all(|id| !s.track_state(*id).monitoring && !s.track_state(*id).armed));
+
+    d.undo(&mut s, r["step"].as_u64().unwrap()).unwrap();
+    assert!(s.project().tracks_in_order().is_empty());
+}
+
+#[test]
+fn only_what_prepares_a_recording_can_follow_edits() {
+    let (mut d, mut s) = inputs();
+    let before = s.editor().document().clone();
+    let add = json!({"do":"add_track","kind":"audio","name":"D"});
+    let arm = json!({"do":"arm_tracks","tracks":["A"],"on":true});
+    for (actions, why) in [
+        (
+            json!([add, {"do":"solo_tracks","tracks":["A"],"on":true}]),
+            "action 2: solo_tracks: send this action alone",
+        ),
+        (
+            json!([add, {"do":"measure","from":"1","to":"2"}]),
+            "action 2: measure: send this action alone",
+        ),
+        (
+            json!([add, arm, {"do":"measure","from":"1","to":"2"}]),
+            "action 3: measure: send this action alone",
+        ),
+        (
+            json!([arm, add]),
+            "action 2: add_track: put this before arm_tracks",
+        ),
+        (
+            json!([add, arm, {"do":"add_track","kind":"vocals"}]),
+            "action 3: add_track",
+        ),
+    ] {
+        let error = perform(&mut d, &mut s, actions).unwrap_err();
+        assert!(error.text.contains(why), "{error}");
+        assert_eq!(&before, s.editor().document());
+        let a = s.project().tracks_in_order()[0].id;
+        assert!(!s.track_state(a).armed && !s.track_state(a).soloed);
+    }
+}
+
 #[test]
 fn failure_of_the_second_settings_write_does_not_change_inputs_on_reopen() {
     let (mut d, mut s) = inputs();

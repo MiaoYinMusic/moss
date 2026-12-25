@@ -66,12 +66,21 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Area | Key or gesture | Result |
 | --- | --- | --- |
 | Project | ⌘N / ⌘O / ⌘W | Open the start window / open a project / close the project |
+| Start window | Return / ⌘Return | Create a project with the name in the field / open the project at the top. The button that Return presses now shows ↩ |
+| Start window | ↑ / ↓ | Go through the templates and on to the recent projects. There, Return opens the marked one |
+| Start window | Tab / Home, End, Page Up, Page Down | Change between the field and the list / go to an end of the list or on by a page |
+| Start window | ⌘J / Escape | Join a project / go back one step. **File → Join Project…** does the same from an open project |
 | Project | ⌘S / ⇧⌘S | Add a marker in History / save a separate copy |
 | Project | File → Save as Template… / New from Template | Keep the project as a starting point / begin a new project from one. See [Templates](#templates) |
 | Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
 | Window | ⌘, / ⌘Q | Open Settings / quit. In Settings, ⌘W closes Settings. ⌘， also opens Settings |
 | Window | I / X / P or E | Toggle the inspector / mixer / editor. P and E open the same pane. MIDI selections show the Piano Roll and audio selections show the Audio Editor |
-| Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Choose a track type / create an audio track / create a software instrument track |
+| Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Open New Track / create an audio track / create a software instrument track |
+| New Track | S / A / B | Create a software instrument track / an audio track / a bus. A song without tracks shows the same cards in the Tracks area, and the keys work there too. While Musical Typing is open, its letters play notes |
+| New Track | ← / →, Return, Esc | Choose another card / create the track / close the dialog. A double-click on a card also creates the track |
+| New Track | ↓ / Tab / ⇧Tab | Open the Instrument, Input or Output of the chosen card / go to Name, Number of Tracks and back to the cards, or the other way round. Tab needs Details to be unfolded |
+| New Track, instrument list | Type / ← / → / ↑ / ↓ / ⌘D | Search / go through All, Favorites and your groups / highlight another instrument / star it. Return takes the highlighted one. Esc closes only the list |
+| New Track | Return / Esc in Name or Number of Tracks | Create the tracks / close the dialog. See [Add tracks](../features/mixing.md#add-tracks) |
 | Tracks | ⌘D / ⌘⌫ | Duplicate settings in order without regions. Moss selects the copies together below the last selected track. ⌘⌫ deletes selected tracks. For multiple tracks or tracks with regions, confirm the track and region counts once |
 | Tracks | ⇧Return | Rename selected tracks, as with a double-click on the name |
 | Tracks | ↑ / ↓, M / S | Select previous / next track, mute / solo |
@@ -82,6 +91,13 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Track headers and channel strip names | Hold ⌥ with the selection gestures above | Keep the region selection. Otherwise Moss selects the tracks’ regions and matching regions in their groups |
 | Track headers | Click a selected track’s number / drag selected tracks / click without dragging | Change focus only / move together in order / select one on release |
 | Track headers | Double-click a name / right-click → Track Color… | Rename / choose a color. Drag volume or pan to adjust. ⌥-click to reset |
+
+### Start window
+
+- **At the top** is the project that you opened last, with its regions and its playhead. Click another one in the list to see that one there. A double-click opens it. A project opens where its playhead stopped, or at the first bar if it has no regions.
+- **A green dot** on a badge says that this person is in the project now. While the start window is in front, Moss asks the servers of these projects every ten seconds. It does not ask for projects that you left or for which you chose **Stay Offline**. Dots need a project in the session list of a server in **Settings → Sharing**. A project that you only joined by invitation has none.
+- **Join** takes an invitation, which opens one project, or a server link, which shows all listed projects of a server. At the top you see who is in the chosen session, or the regions of your copy if you have one. A copy gets the name of its session if that is in the list. If you left a project, the first click on **Rejoin** says what will be sent, and the second one rejoins.
+- **Reopen Last Project** skips the start window the next time that you open Moss.
 
 ### Templates
 
@@ -155,6 +171,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Record button | Right-click, or Record → Overlapping MIDI Recordings | Choose **Merge** (default) or **Take Folder** for notes. The button looks the same in both |
 | Record button | Right-click, or Record → Overlapping Audio Recordings | Choose **Take Folder** (default) or **New Region** for the next recording. A small plus on the red dot means New Region. Hover over the button to see the mode |
 | Take folder | Triangle left of title, double-click region body or ⌥F | Expand or collapse. Lower tracks move down to make room |
+| Take folder | Hold the speaker button before the name of a take | Hear the take in place of the comp with the rest of the song. A recorded movement of a plug-in knob is not part of an audition, except in audio rendered with it. The knobs go on as the folder plays them. During playback, the playhead must be inside the take. If the song stands still, the take plays once from its start, or only the part inside the active cycle. Release to return to the comp and, if the song stood still, to where the playhead was. MIDI controllers such as volume can stay where the take left them, as after playing on a keyboard. Only you hear the take, and the folder keeps its choice |
 | Take folder | Swipe across a take | Use this take for that passage. Release the mouse to apply the edit. Undo it in one step. Several passages make a comp. Each join starts a 10 ms transition that survives flattening |
 | Take folder | Drag an edge of the chosen passage / drag its middle | Move the join to lengthen one side and shorten the other / move the whole block. Hold ⇧ to leave silence behind |
 | Take folder | Click an unused passage / ⇧-click a chosen passage | Use that take here, or the whole take if there is no comp / replace with silence |
@@ -317,7 +334,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Chords | Moss has no Session Players, chord groups, preset progressions, scales or chord entry from a MIDI keyboard. Repeat chords with ⌥-drag or copy and paste |
 | Global tracks | Scale a group of tempo points proportionally, smooth or average tempos, drag a cycle range into a marker, copy markers via the clipboard, marker list, number keys to jump to markers, ⌥/ to enter a marker |
 | Snap, LCD and cycle | Tick, frame or sample snap modes, custom displays, dragging backward to create a skip range |
-| Takes | Delete other comps, export takes, audition unused takes directly. For MIDI, comps, packing regions into a folder and unpacking to new tracks |
+| Takes | Delete other comps, export takes. For MIDI, comps, packing regions into a folder and unpacking to new tracks |
 | Audio Editor and Drag | File and tempo tabs, separate waveforms for stereo channels, automatic page scrolling during playback, Shuffle L and Shuffle R |
 | Plug-ins and track stacks | Audio Units side chain inputs, Patch and Smart Controls |
 | MIDI | Activity display in the control bar (see MIDI settings for now), importing program changes, polyphonic key pressure and system exclusive messages |

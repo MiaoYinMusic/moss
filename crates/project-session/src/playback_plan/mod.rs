@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use moss_audio_engine::{
     Fade, NoteKind, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote, PlanParameter,
-    PlanPrints, PlanSend, PlanTrack, Tap,
+    PlanPrints, PlanSend, PlanTake, PlanTrack, Tap,
 };
 use moss_project_model::{
     AudioSpan, Automated, Bars, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
@@ -243,7 +243,12 @@ pub enum RegionSound {
 #[derive(Default)]
 pub(crate) struct Planner {
     bouncing: bool,
+    /// Always as the project says.
     tracks: HashMap<TrackId, Planned>,
+    /// The same tracks with the take that somebody listens to.
+    instead: HashMap<TrackId, Planned>,
+    /// Until its files are ready, `instead` is not played.
+    pub hearing_take: bool,
     song: Song,
 }
 
@@ -255,8 +260,8 @@ struct Song {
     tracks: Vec<(TrackId, TrackKind)>,
 }
 
-#[derive(Clone)]
 struct Planned {
+    performance: Arc<[PlanTake]>,
     midi_fx: Option<Arc<moss_project_model::MidiScore>>,
     ends: Arc<[Ticks]>,
     notes: Arc<[PlanNote]>,
@@ -273,6 +278,33 @@ struct Planned {
 }
 
 impl Planner {
+    /// `project` is how it would be with the take, and `dirty` what is different in it.
+    pub fn try_take(&mut self, project: &Project, dirty: &Dirty, material: &impl Material) {
+        self.instead.clear();
+        let tracks = dirty.tracks.iter().filter_map(|id| project.track(*id));
+        for track in tracks.filter(|track| track.kind.has_clips()) {
+            let mut planned = Planned::new(project, material, track.id, track.kind, false);
+            // Listening must not download anything.
+            planned.needs.retain(|need| material.is_here(need.file));
+            self.instead.insert(track.id, planned);
+        }
+    }
+
+    pub fn end_audition(&mut self) {
+        self.hearing_take = false;
+        self.instead.clear();
+    }
+
+    pub fn audition_needs(&self, track: TrackId, (start, end): (Ticks, Ticks)) -> Vec<Need> {
+        let real = self
+            .tracks
+            .get(&track)
+            .filter(|_| !self.instead.contains_key(&track));
+        let needs = self.instead.values().chain(real).flat_map(|t| &t.needs);
+        let needs = needs.filter(|need| need.start < end && need.end > start);
+        needs.cloned().collect()
+    }
+
     pub fn for_bounce() -> Self {
         Self {
             bouncing: true,
@@ -333,14 +365,15 @@ impl Planner {
             });
             (overlay, punch)
         };
+        let instead = self.hearing_take.then_some(&self.instead);
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
-            let planned = (self.tracks.entry(id))
-                .or_insert_with(|| Planned::new(project, material, id, kind, self.bouncing))
-                .clone();
+            let real: &Planned = (self.tracks.entry(id))
+                .or_insert_with(|| Planned::new(project, material, id, kind, self.bouncing));
+            let planned = instead.and_then(|tracks| tracks.get(&id)).unwrap_or(real);
             let (overlay, punch) = take(id);
             let (notes, controls) = match overlay {
-                Some(overlay) => overlay.onto(&planned, punch.is_some()),
+                Some(overlay) => overlay.onto(planned, punch.is_some()),
                 None => (planned.notes.clone(), planned.controls.clone()),
             };
             let midi_fx = planned.midi_score(project, id, mix, overlay, &notes, &controls);
@@ -356,13 +389,15 @@ impl Planner {
             };
             PlanTrack {
                 is_instrument: kind == TrackKind::Instrument,
+                performance: planned.performance.clone(),
                 midi_fx,
                 notes,
                 controls,
                 clips,
                 prints,
                 punch,
-                ..mix.strip(project, material, id, &planned.parameters)
+                // Also during an audition: a plug-in keeps and saves the last value it gets.
+                ..mix.strip(project, material, id, &real.parameters)
             }
         });
         let mut tracks: Vec<_> = tracks.collect();
@@ -374,7 +409,10 @@ impl Planner {
                 if material.plays_live(from) {
                     strip.input = Some((key_of(from), pair));
                 }
-                if let Some(clips) = self.tracks.get(&from).and_then(|t| t.outputs.get(&pair)) {
+                let source = instead
+                    .and_then(|tracks| tracks.get(&from))
+                    .or_else(|| self.tracks.get(&from));
+                if let Some(clips) = source.and_then(|t| t.outputs.get(&pair)) {
                     let (overlay, punch) = take(from);
                     strip.punch = punch;
                     strip.clips = match overlay {
@@ -402,7 +440,8 @@ impl Planner {
     /// The files of the last plan, also those that are there already. What is
     /// heard next comes first.
     pub fn needs(&self, playhead: Ticks) -> Vec<Need> {
-        let mut needs: Vec<_> = self.tracks.values().flat_map(|t| &t.needs).collect();
+        let tracks = self.tracks.values().chain(self.instead.values());
+        let mut needs: Vec<_> = tracks.flat_map(|t| &t.needs).collect();
         // What lies behind the playhead is heard after the rest.
         needs.sort_by_key(|need| match need.end > playhead {
             true => (0, (need.start - playhead).max(0), need.file),
@@ -736,6 +775,7 @@ impl Planned {
         let clips = clips.filter_map(|(span, need)| audio_clip(project, material, span, need));
         let clips = vec![(Vec::new(), clips.collect())];
         Self {
+            performance: [].into(),
             midi_fx: None,
             ends: [].into(),
             notes: [].into(),
@@ -802,6 +842,15 @@ impl Planned {
             let prints = prints.as_ref();
             prints.is_some_and(|prints| prints.have(clip.id))
         };
+        let takes = project.clips_on(track).filter(|clip| !clip.muted);
+        let takes = takes.filter_map(|clip| {
+            Some(PlanTake {
+                choice: clip.chosen?.choice,
+                is_live: !is_from_file(clip) && !is_printed(clip),
+                start: clip.start,
+                end: clip.repeats_until,
+            })
+        });
         let mut ends: Arc<[Ticks]> = Arc::from([]);
         let performance = if is_live {
             let clips = project.clips_on(track).filter(|c| {
@@ -887,6 +936,7 @@ impl Planned {
         let in_files = project.first_segment(track);
         let in_files = in_files.iter().map(|slot| slot.id).collect();
         Self {
+            performance: takes.collect(),
             midi_fx: project
                 .midi_chain(track)
                 .map(|chain| Arc::new(chain.score(&performance, ends.iter().copied()))),

@@ -29,7 +29,7 @@ impl Editor {
         };
         self.edit(ChangeKind::Edit, label, |editor| {
             let name = match name.trim() {
-                "" => editor.unused_name(kind),
+                "" => editor.automatic_name(kind),
                 name => name.to_owned(),
             };
             let below = match after {
@@ -46,13 +46,18 @@ impl Editor {
         })
     }
 
-    fn unused_name(&self, kind: TrackKind) -> String {
-        let word = match kind {
+    /// What a new track is called if nobody gives it a name.
+    pub fn automatic_name(&self, kind: TrackKind) -> String {
+        self.unused_name(match kind {
             TrackKind::Folder => "Folder",
             TrackKind::Audio => "Audio",
             TrackKind::Instrument => "Inst",
             TrackKind::Bus | TrackKind::Output => "Bus",
-        };
+        })
+    }
+
+    /// `word` with the lowest number that no track has yet.
+    pub fn unused_name(&self, word: &str) -> String {
         let tracks = self.project.strips_in_order();
         let mut names = (1..).map(|number| format!("{word} {number}"));
         names
