@@ -184,7 +184,13 @@ impl StartWindow {
             Some(Err(_)) => icon(Icon::Warning, 18., theme::cycle()),
             Some(Ok(picture)) => {
                 let warning = icon(Icon::Warning, 14., theme::cycle());
-                let warning = div().absolute().right(px(3.)).top(px(3.)).child(warning);
+                // Dark behind it, as the regions have all colours.
+                let warning = div()
+                    .p(px(2.))
+                    .rounded(px(4.))
+                    .bg(rgb(0x121415))
+                    .child(warning);
+                let warning = warning.absolute().right(px(2.)).top(px(2.));
                 let place = place.child(Picture::small(picture));
                 return place.when(picture.is_damaged, |it| it.child(warning));
             }
