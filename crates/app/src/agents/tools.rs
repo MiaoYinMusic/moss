@@ -622,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn a_take_needs_a_known_number_and_a_range_in_order() {
+    fn a_take_must_exist_and_its_range_be_in_order() {
         let (mut rig, mut client, _) = with_takes();
         for (mut args, why) in [
             (json!({"take":4}), "Take 4 is not in r1"),

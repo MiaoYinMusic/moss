@@ -163,19 +163,6 @@ pub fn lanes(
         p.rect(visible, theme::window());
         let audition = w.session().auditioned_take();
         let audition = audition.filter(|a| (a.clip, a.take) == (clip.id, take.id));
-        let mut left = visible.left() + px(6.0);
-        if let Some(button) = speaker(visible, lane.top()) {
-            let ink = match audition {
-                Some(a) if a.is_playing => {
-                    p.rounded(button.intersect(&visible), 4.0, theme::accent());
-                    theme::on(theme::accent())
-                }
-                Some(_) => theme::accent(),
-                None => theme::text_dim(),
-            };
-            p.icon(Icon::Speaker, button.center(), 14.0, visible, ink);
-            left = button.right() + px(2.0);
-        }
         let (first, last) = (
             take.start.max(clip.source_start),
             take.end.min(clip.source_end),
@@ -254,6 +241,19 @@ pub fn lanes(
             sound(t, w, &body, &piece(clip, &rest), 0, ink, p);
         }
 
+        let mut left = visible.left() + px(6.0);
+        if let Some(button) = speaker(visible, lane.top()) {
+            let ink = match audition {
+                Some(a) if a.is_playing => {
+                    p.rounded(button.intersect(&visible), 4.0, theme::accent());
+                    theme::on(theme::accent())
+                }
+                Some(_) => theme::accent(),
+                None => theme::text_dim(),
+            };
+            p.icon(Icon::Speaker, button.center(), 14.0, visible, ink);
+            left = button.right() + px(2.0);
+        }
         let author = (shows_people && take.author != w.me()).then(|| w.colour_of(take.author));
         let ink = if is_chosen {
             theme::text()

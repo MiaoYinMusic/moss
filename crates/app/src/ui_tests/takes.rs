@@ -855,10 +855,6 @@ fn a_swipe_can_start_just_below_the_speaker(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_lane_too_narrow_for_the_speaker_still_chooses_the_take(cx: &mut TestAppContext) {
     let mut f = Folder::open(cx);
-    let at = f.speaker(1);
-    f.rig.cx.simulate_mouse_move(at, None, Modifiers::default());
-    let cursor = f.rig.timeline(|t| t.cursor);
-    assert_eq!(cursor, Some(gpui::CursorStyle::PointingHand));
     f.rig.document.update(f.rig.cx, |w, cx| {
         w.edit(cx, |e| e.trim_right(&[(f.clip, f.start + BEAT / 2)]))
             .unwrap();
@@ -867,6 +863,40 @@ fn a_lane_too_narrow_for_the_speaker_still_chooses_the_take(cx: &mut TestAppCont
     let at = f.speaker(1);
     f.rig.click(at);
     assert_eq!(f.name(), "Take 1");
+}
+
+#[gpui::test]
+fn a_take_outside_the_region_has_no_speaker(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let track = f.rig.clip(f.clip).0;
+    let new = NewTakes {
+        file: FileHash([78; 32]),
+        frames: 48_000,
+        bpm: f.rig.project(Project::bpm),
+        takes: vec![NewTake {
+            start: f.start + BAR,
+            end: f.start + BAR + BEAT,
+            frame: 0.,
+        }],
+    };
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.record_takes(track, &new, "")).unwrap();
+        w.edit(cx, |e| e.trim_right(&[(f.clip, f.start + BAR)]))
+            .unwrap();
+    });
+    f.rig.frames();
+    let at = f.speaker(4);
+    let under = (f.rig.timeline).update(f.rig.cx, |t, cx| t.take_under(at, cx));
+    assert!(under.is_none());
+}
+
+#[gpui::test]
+fn the_play_button_plays_the_song_after_an_audition_from_rest(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    f.listen_from_rest(BAR);
+    f.rig.click_widget("play");
+    assert!(f.audition().is_none());
+    assert!(f.rig.transport().playing);
 }
 
 #[gpui::test]

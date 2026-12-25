@@ -62,11 +62,11 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 `transport` 的 `action` 可以是 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。这些命令和下面两条试听命令都只管本机。录音时或跟随别人播放时，Moss 会拒绝这些命令。
 
-`{"action":"audition_take","region":"r4","take":2,"from":"5","to":"7"}` 让用户听音频或 MIDI 的一个分段，和整首歌一起放，不改工程，也不占撤销步骤。只有这台 Mac 前的人听得到，智能体听不到。用 `read takes` 里的序号。按小节给出两个位置，`from` 要早于 `to`。两个都省略就用这个分段的范围。
+`{"action":"audition_take","region":"r4","take":2,"from":"5","to":"7"}` 让用户听音频或 MIDI 的一个分段，和整首歌一起放，不改工程，也不占撤销步骤。只有这台 Mac 前的人听得到，智能体听不到。用 `read takes` 里的序号。按小节给出两个位置，`from` 要早于 `to`。两个都省略就用这个分段的范围。回复里的 `audition` 给出实际播放的那一段。
 
 播放时，播放头要在范围内，歌曲从当前位置接着放。停着时，Moss 把这一段放一遍，播放头回到原位。停着又没给范围时，如果循环开着并和分段重叠，就只放重叠的部分。
 
-到 `to` 或循环跳回去时，试听自动结束。发 `{"action":"stop_audition"}` 可以提前结束。没在试听时，这条命令什么也不做。用户按住扬声器按钮时，Moss 会拒绝这两条试听命令。即使按钮还按着，播放、停止、跳转和更改循环也会结束试听。
+到这一段的末尾或循环跳回去时，试听自动结束，以先到的为准。发 `{"action":"stop_audition"}` 可以提前结束。没在试听时，这条命令什么也不做。用户正按着扬声器按钮试听时，Moss 会拒绝这两条试听命令。即使按钮还按着，播放、停止、跳转和更改循环也会结束试听。
 
 `{"action":"overlapping_audio"}` 返回本人下一次录音碰到已有音频片段时怎么办，加上 `mode` 就改它。`take_folder` 让录音成为[每个重叠片段的分段](../guide/key-commands.md#什么时候算分段)，`new_region` 让它单独成为一个片段。这项设置只在本机，不进工程，不能撤销。录音时也能改，但不影响正在录的这一次。
 
@@ -76,7 +76,7 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 成功时返回 `playing`、`audition`、`cycle_is_on`、`overlapping_audio`、`overlapping_midi` 和 `keyboard_transpose`。`look` 里的 `pointing.keyboard_transpose` 只在不是 0 时出现。
 
-即使请求被拒绝，也会返回 `audition`。它是 `null` 或形如 `{"region":"r4","take":2,"from":"5","to":"7","state":"playing"}` 的对象，给出实际范围和这个连接里的分段序号。Moss 准备文件时，`state` 是 `"preparing"`。停着时试听，即使已经有声音，`playing` 也一直是 `false`。`look` 的 `pointing.audition` 给出同样的信息。
+即使请求被拒绝，也会返回 `audition`。它是 `null` 或形如 `{"region":"r4","take":2,"from":"5","to":"7","state":"playing"}` 的对象，给出正在播放的范围和这个连接里的分段序号。Moss 准备文件时，`state` 是 `"preparing"`。停着时试听，即使已经有声音，`playing` 也一直是 `false`。`look` 的 `pointing.audition` 给出同样的信息。
 
 ### 语音通话
 

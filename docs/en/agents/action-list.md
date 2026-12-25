@@ -4,7 +4,7 @@
 
 [Read the project](reading.md) first and use [read check](reading.md#read-check) to find problems. Look up action names by category below. Use the [MCP tools](mcp.md#find-actions) for arguments and examples. See how to [group actions in one request](actions.md#one-request).
 
-To audition a take, use [`audition_take` and `stop_audition` in `transport`](mcp.md#local-transport).
+To audition a take, use [audition_take and stop_audition in transport](mcp.md#local-transport).
 
 | Category | Actions |
 | --- | --- |

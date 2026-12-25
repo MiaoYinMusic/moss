@@ -350,7 +350,7 @@ fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
         && let Some(take) = project.takes_of(clip).and_then(|f| f.take(a.take))
     {
         let state = if a.is_playing { "playing" } else { "preparing" };
-        writeln!(out, "audition {:?} {state} at {}", take.name, clip.start)?;
+        writeln!(out, "audition {:?} {state} at {}", take.name, a.range.0)?;
     }
     let name = |id| project.track(id).map(|track: &Track| track.name.as_str());
     for track in project.strips_in_order() {

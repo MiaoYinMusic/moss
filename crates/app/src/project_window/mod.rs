@@ -843,7 +843,10 @@ impl ProjectWindow {
 
     pub fn press_play(&mut self, cx: &mut Context<Self>) {
         if !self.is_playing(cx) {
-            self.play_or_stop(cx);
+            self.document.update(cx, |w, cx| {
+                w.with_session(cx, |session| session.play());
+            });
+            self.timeline.update(cx, Timeline::show_playhead);
         }
     }
 

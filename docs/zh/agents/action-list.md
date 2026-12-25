@@ -4,7 +4,7 @@
 
 先[读取工程](reading.md)，用 [read check](reading.md#read-check) 找出问题，再按类别查操作名。参数和例子可用 [MCP 工具](mcp.md#查找操作)查询，组合方式见[一次请求](actions.md#一次请求)。
 
-试听分段用 [`transport` 的 `audition_take` 和 `stop_audition`](mcp.md#本机走带)。
+试听分段用 [transport 的 audition_take 和 stop_audition](mcp.md#本机走带)。
 
 | 类别 | 操作 |
 | --- | --- |

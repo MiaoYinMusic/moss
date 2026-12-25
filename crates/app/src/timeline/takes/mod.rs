@@ -529,8 +529,9 @@ impl Timeline {
             Some((clip, folder.takes.iter().rev().nth(index)?))
         })?;
         let lane = self.take_bounds(clip, row, index);
+        let is_shown = take.start < clip.source_end && take.end > clip.source_start;
         let speaker = speaker(lane.intersect(&self.areas.lanes), lane.top())
-            .is_some_and(|button| button.contains(&p));
+            .is_some_and(|button| is_shown && button.contains(&p));
         if !speaker && !(clip.edge_at(take.start)..clip.edge_at(take.end)).contains(&tick) {
             return None;
         }
