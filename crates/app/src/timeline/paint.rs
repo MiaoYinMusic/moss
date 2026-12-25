@@ -173,6 +173,15 @@ impl TimelineElement {
                 timeline.update(cx, |timeline, cx| timeline.pressed(event, window, cx));
             }
         });
+        let timeline = self.0.clone();
+        window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture
+                && matches!(timeline.read(cx).gesture, Some(Gesture::Gain(_)))
+            {
+                // Its release was lost. Without one it would stay loud.
+                timeline.update(cx, |timeline, cx| timeline.released(cx));
+            }
+        });
         // Moves and releases are watched everywhere, so that a drag survives
         // leaving the timeline or the window.
         let timeline = self.0.clone();
@@ -1096,13 +1105,15 @@ pub fn wave_span(
 ) -> impl Fn((f32, f32)) -> (Pixels, Pixels, bool) {
     let middle = body.center().y;
     let scale = body.size.height * 0.5 * gain * zoom;
+    // The peaks are rounded to 16 bits.
+    let full = 1. + gain / 32767.;
     move |(min, max): (f32, f32)| {
         // What is wholly beyond an edge leaves a line there instead of a gap.
         let top = (middle - scale * max)
             .min(body.bottom() - minimum)
             .max(body.top());
         let bottom = (middle - scale * min).min(body.bottom()).max(top + minimum);
-        let over = max * gain > 1. || min * gain < -1.;
+        let over = max * gain > full || min * gain < -full;
         (top.max(visible.top()), bottom.min(visible.bottom()), over)
     }
 }
@@ -1139,6 +1150,9 @@ fn gain_scales_the_waveform_and_zoom_alone_never_marks_a_peak() {
     assert_eq!(louder((-0.75, 0.25)), (px(20.), px(80.), true));
     assert_eq!(louder((-0.25, 0.75)), (px(0.), px(60.), true));
     assert_eq!(span(0., 8.)(peak), (px(0.), px(80.), false));
+    // Normalized to full scale: the peak was rounded up to 16 bits, not the sound.
+    let rounded = (0.1_f32 * 32767.).ceil() / 32767.;
+    assert!(!span(20., 1.)((0., rounded)).2);
     // What is wholly beyond the edge stays there, as in a recording that is clipped.
     assert_eq!(louder((0.6, 0.75)), (px(0.), px(1.), true));
     assert_eq!(louder((-0.75, -0.6)), (px(79.), px(80.), true));

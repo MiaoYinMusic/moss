@@ -22,8 +22,8 @@ pub struct GainDrag {
     rate: f64,
     /// Where the pointer has brought the pressed region, neither rounded nor limited.
     db: f64,
-    /// Points for which it still stays at 0 dB.
-    rest: f32,
+    /// While the gain does not move: points from the middle of that place.
+    stopped: Option<f32>,
     moved: bool,
     toggle: bool,
 }
@@ -46,26 +46,38 @@ impl GainDrag {
         start.map_or(0., |s| s.1)
     }
 
+    /// The gain before and 0 dB hold the pointer for some points, the same on each way.
     fn advance(&mut self, y: Pixels, fine: bool) {
-        let mut points = f32::from(self.last - y);
-        if !self.moved {
-            if points.abs() <= DRAG_THRESHOLD {
-                return;
-            }
-            points -= DRAG_THRESHOLD.copysign(points);
-            self.moved = true;
-        }
+        let way = f32::from(self.last - y);
         self.last = y;
         let rate = self.rate * if fine { 0.1 } else { 1. };
-        let to = self.db + f64::from(points) * rate;
-        if self.db != 0. && self.db * to <= 0. {
-            points = (to / rate) as f32;
-            self.db = 0.;
-            self.rest = DRAG_THRESHOLD;
+        let start = self.start();
+        let half = |stop| DRAG_THRESHOLD / if stop == start { 1. } else { 2. };
+        let mut points = way;
+        loop {
+            if let Some(from) = self.stopped {
+                let at = from + points;
+                if at.abs() <= half(self.db) {
+                    self.stopped = Some(at);
+                    return;
+                }
+                points = at - half(self.db).copysign(at);
+                self.stopped = None;
+                self.moved = true;
+            }
+            let from = self.db;
+            let to = from + f64::from(points) * rate;
+            let stops = [start, 0.].into_iter();
+            let passed = stops.filter(|&s| s != from && (s - from) * (s - to) <= 0.);
+            let Some(stop) = passed.min_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()))
+            else {
+                self.db = to;
+                return;
+            };
+            points -= ((stop - from) / rate) as f32;
+            self.db = stop;
+            self.stopped = Some(-half(stop).copysign(way));
         }
-        let rest = self.rest.min(points.abs());
-        self.rest -= rest;
-        self.db += f64::from(points - rest.copysign(points)) * rate;
     }
 
     fn gains(&self) -> BTreeMap<ClipId, f64> {
@@ -115,7 +127,7 @@ impl Timeline {
             last: event.position.y,
             rate: rate(self.viewport.track_height()),
             db: 0.,
-            rest: 0.,
+            stopped: Some(0.),
             moved: false,
             toggle,
         };
@@ -268,7 +280,7 @@ mod tests {
             last: px(0.),
             rate,
             db: gains[0],
-            rest: 0.,
+            stopped: Some(0.),
             moved: false,
             toggle: false,
         }
@@ -319,7 +331,7 @@ mod tests {
             (10., [5., 30.]),
             (4., [5., 30.]),
             (3., [4., 29.]),
-            (2., [3., 28.]),
+            (-4., [3., 28.]),
             (-43., [-30., -5.]),
         ] {
             assert_eq!(up(&mut d, points, false), gains);
@@ -332,6 +344,28 @@ mod tests {
         let mut d = drag(0.1, &[4.02]);
         assert_eq!(up(&mut d, 3.1, false), [4.02]);
         assert_eq!(up(&mut d, 4., false), [4.1]);
-        assert_eq!(up(&mut d, 2.5, false), [4.]);
+        assert_eq!(up(&mut d, 2.5, false), [4.02]);
+        assert_eq!(up(&mut d, -3.5, false), [4.]);
+    }
+
+    #[test]
+    fn the_same_place_gives_the_same_gain_on_each_way() {
+        for start in [12., 2., 0., -5.] {
+            let mut d = drag(0.5, &[start]);
+            let mut at = |points: i32| up(&mut d, points as f32, false)[0];
+            let there: Vec<_> = (0..50).map(&mut at).collect();
+            assert_eq!(there[..5], [0., 0., 0., 0., 0.5].map(|db| start + db));
+            let back: Vec<_> = (0..50).rev().map(&mut at).collect();
+            assert!(there.iter().eq(back.iter().rev()));
+            // Also in one leap, over the gain before and over 0 dB.
+            let below = at(-40);
+            for points in [0, 25, 0, -40, 25, -40, 0] {
+                let db = match points {
+                    -40 => below,
+                    points => there[points as usize],
+                };
+                assert_eq!(at(points), db, "{start} dB, {points} points");
+            }
+        }
     }
 }

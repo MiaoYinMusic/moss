@@ -233,7 +233,11 @@ fn gains_for_playback_give_the_same_project_as_an_edit() {
     e.set_clip_gains(&gains).unwrap();
     assert_eq!(&heard, e.project());
     e.delete_clips(&[right]).unwrap();
-    assert_eq!(&e.project().with_clip_gains(&gains), e.project());
+    let heard = e
+        .project()
+        .with_clip_gains(&[(left, 3.), (right, 3.)].into());
+    assert_eq!(heard.clip(left).unwrap().gain_db, 3.);
+    assert!(heard.clip(right).is_none());
 }
 
 #[test]

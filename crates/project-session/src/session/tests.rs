@@ -229,7 +229,9 @@ fn a_held_region_gain_changes_the_sound_without_an_edit_or_a_jump() {
         rig.hold_region_gains([(id, db.into())].into());
         assert!(rig.core.editor.take_outgoing().is_empty());
         changed = rig.tick();
+        let before = heard[heard.len() - 2];
         heard.extend(rig.advance(Duration::from_millis(5)));
+        assert!(heard[heard.len() - 2] > 1.05 * before, "{db} dB");
     }
     let moved = heard.len();
     heard.extend(rig.advance(Duration::from_millis(50)));

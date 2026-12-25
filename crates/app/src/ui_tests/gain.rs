@@ -239,6 +239,16 @@ fn a_lost_release_finishes_at_the_next_press_or_move(cx: &mut TestAppContext) {
     assert_eq!(gain(&mut r, BASS), 0.);
     hover(&mut r, b);
     assert_eq!(gain(&mut r, BASS), 6.);
+    // A press beside the timeline, before the pointer has moved.
+    let beside = r.center("tool-pointer");
+    r.drag_moves(b, up(b), Modifiers::default());
+    assert_eq!(gain(&mut r, BASS), 6.);
+    r.cx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::default());
+    assert_eq!(gain(&mut r, BASS), 12.);
+    r.cx.simulate_mouse_move(a, MouseButton::Left, Modifiers::default());
+    release(&mut r, a);
+    assert_eq!(gain(&mut r, BASS), 12.);
+    r.press("cmd-z", false);
     // The right button, too: its moves would go on with the drag.
     r.drag_moves(a, up(a), Modifiers::default());
     r.right_click(b);
@@ -268,7 +278,9 @@ fn deleting_the_pressed_region_cancels_every_hold(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn release_skips_deleted_targets_and_follows_moves_trims_and_gain_edits(cx: &mut TestAppContext) {
+fn release_writes_what_was_heard_after_deletions_moves_trims_and_gain_edits(
+    cx: &mut TestAppContext,
+) {
     let mut r = Rig::new(cx);
     r.document.update(r.cx, |w, cx| {
         w.edit(cx, |e| e.set_clip_gain(&[GUITAR], 29.)).unwrap();
@@ -291,16 +303,15 @@ fn release_skips_deleted_targets_and_follows_moves_trims_and_gain_edits(cx: &mut
         e.set_clip_gain(&[DRUMS], -8.).unwrap();
     });
     assert_eq!(gain(&mut r, DRUMS), -8.);
-    // The guitar no longer holds back the others.
-    r.cx.simulate_mouse_move(up(at), MouseButton::Left, Modifiers::default());
-    assert_eq!(heard(&r, DRUMS), 6.);
+    // Without the guitar, the others could go on to 6 dB, but nobody has heard that.
+    assert_eq!(heard(&r, DRUMS), 1.);
     // A recording that begins or is refused lets go.
     r.document.update(r.cx, |w, _| {
         w.session_mut().hold_region_gains(Default::default());
     });
     release(&mut r, up(at));
-    assert_eq!(gain(&mut r, DRUMS), 6.);
-    assert_eq!(gain(&mut r, BASS), 6.);
+    assert_eq!(gain(&mut r, DRUMS), 1.);
+    assert_eq!(gain(&mut r, BASS), 1.);
     assert_eq!(r.clip(BASS), (track, 32 * BAR));
     r.press("cmd-z", false);
     assert_eq!(heard(&r, DRUMS), -8.);
