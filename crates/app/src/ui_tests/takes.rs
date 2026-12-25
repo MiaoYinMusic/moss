@@ -792,7 +792,7 @@ fn a_missing_take_explains_why_it_cannot_be_heard(cx: &mut TestAppContext) {
         assert!(notice.is_problem);
         assert_eq!(
             &*notice.text,
-            "“Take 2” has not arrived yet from the others. Try again when its file is here."
+            "“Take 2” is not on this Mac yet. Try again when its file has arrived."
         );
     });
     f.rig
@@ -834,7 +834,7 @@ fn the_speaker_stays_at_the_visible_edge_even_before_a_late_take(cx: &mut TestAp
         let notice = f.rig.document.read(cx).notices.banner().unwrap();
         assert_eq!(
             &*notice.text,
-            "“Take 4” has not arrived yet from the others. Try again when its file is here."
+            "“Take 4” is not on this Mac yet. Try again when its file has arrived."
         );
     });
 }

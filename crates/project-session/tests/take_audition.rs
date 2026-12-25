@@ -539,7 +539,7 @@ fn the_reason_for_silence_is_given_and_a_refused_take_ends_the_previous_one() {
     let error = rig.audition_take(audio, absent, None, true).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "“Take 2” has not arrived yet from the others. Try again when its file is here."
+        "“Take 2” is not on this Mac yet. Try again when its file has arrived."
     );
 }
 

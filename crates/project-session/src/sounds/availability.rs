@@ -144,7 +144,7 @@ impl Sounds {
                 FileState::Ready | FileState::Loading(_) => continue,
                 FileState::Missing | FileState::Downloading(_) => {
                     return Err(SessionError::say(format!(
-                        "“{name}” has not arrived yet from the others. Try again when its file is here."
+                        "“{name}” is not on this Mac yet. Try again when its file has arrived."
                     )));
                 }
                 FileState::Damaged => {

@@ -165,12 +165,15 @@ pub fn lanes(
         let audition = audition.filter(|a| (a.clip, a.take) == (clip.id, take.id));
         let mut left = visible.left() + px(6.0);
         if let Some(button) = speaker(visible, lane.top()) {
-            let ink = if audition.is_some() {
-                theme::accent()
-            } else {
-                theme::text_dim()
+            let ink = match audition {
+                Some(a) if a.is_playing => {
+                    p.rounded(button.intersect(&visible), 4.0, theme::accent());
+                    theme::on(theme::accent())
+                }
+                Some(_) => theme::accent(),
+                None => theme::text_dim(),
             };
-            p.icon(Icon::Speaker, button.center(), 16.0, visible, ink);
+            p.icon(Icon::Speaker, button.center(), 14.0, visible, ink);
             left = button.right() + px(2.0);
         }
         let (first, last) = (
