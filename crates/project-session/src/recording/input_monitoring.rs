@@ -28,17 +28,17 @@ impl Session {
                 "Select an audio track to monitor its input.",
             ));
         }
-        // An agent can ask for what is so already. That is no reason to let an input through
-        // again that was too loud.
+        // An agent can ask for what is so already. That lets no input through again that was
+        // too loud, and takes no other one for one that was unplugged.
         if self.recording.explicit(track) != on {
             self.recording.listen_again();
-        }
-        let explicit = &mut self.recording.monitor.explicit;
-        if on {
-            self.recording.lost = None;
-            explicit.insert(track);
-        } else {
-            explicit.remove(&track);
+            let explicit = &mut self.recording.monitor.explicit;
+            if on {
+                self.recording.lost = None;
+                explicit.insert(track);
+            } else {
+                explicit.remove(&track);
+            }
         }
         self.core.changed.tracks = true;
         self.recording.track_changed(&mut self.core);
