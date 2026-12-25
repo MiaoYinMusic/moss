@@ -1312,25 +1312,67 @@ fn a_change_calls_off_what_waits_for_the_device(cx: &mut TestAppContext) {
     assert_eq!(r.inputs(&[new]), ["Input 2"]);
 }
 
-/// The cards of an empty song stay after Cancel, and could still make the track.
+impl Rig<'_> {
+    /// The list of the devices can take a while. What somebody does meanwhile counts.
+    fn calls_off(&mut self, act: impl FnOnce(&mut gpui::Window, &mut gpui::App)) {
+        self.makes_none(|r| {
+            r.cx.update(|window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+                act(window, cx);
+            });
+        });
+    }
+}
+
+/// The cards of an empty song stay, and could still make the track.
 #[gpui::test]
-fn cancel_calls_off_what_waits_for_the_device(cx: &mut TestAppContext) {
+fn escape_calls_off_what_waits_for_the_device(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let _interface = r.use_inputs(4);
-    r.open_cards(Place::EmptySong);
+    r.open_details(Place::EmptySong);
     r.choose_input("new-input-1");
+    let escape = |window: &mut gpui::Window, cx: &mut gpui::App| {
+        window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+    };
     r.press("alt-cmd-n", false);
     r.frames();
     assert!(r.has_dialog());
-    r.makes_none(|r| {
-        r.cx.update(|window, cx| {
-            for key in ["enter", "escape"] {
-                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-            }
-        });
-    });
+    r.calls_off(escape);
     assert!(!r.has_dialog());
+    r.calls_off(escape);
+    r.click_widget("new-track-name");
+    r.calls_off(escape);
     assert_eq!(r.chosen_card(), Some(1));
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(r.inputs(&[new]), ["Input 2"]);
+}
+
+/// Or a microphone would open that was not to be seen when Create was pressed.
+#[gpui::test]
+fn unfolding_the_details_calls_off_what_waits_for_the_device(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let _interface = r.use_inputs(4);
+    r.open_details(Place::Dialog);
+    r.choose_input("new-input-1");
+    r.click_widget("new-monitoring");
+    r.click_and_draw("new-track-details");
+    let position = r.center("new-track-details");
+    r.calls_off(|window, cx| click_at_once(position, 1, window, cx));
+    assert!(r.has_dialog() && r.is_shown("new-monitoring"));
+}
+
+/// The boxes are off as long as there is no device.
+#[gpui::test]
+fn what_was_shown_as_off_stays_off_when_a_device_comes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_details(Place::Dialog);
+    r.click_widget("more-tracks");
+    r.click_widget("new-record-enable");
+    r.click_and_draw("new-audio");
+    let _interface = r.use_inputs(2);
+    let new = r.makes(2, |r| r.press("enter", false));
+    assert_eq!(r.inputs(&new), ["Input 1", "Input 2"]);
+    assert_eq!(r.armed(&new), [false, false]);
 }
 
 /// Nobody sees there that a microphone will be heard.
