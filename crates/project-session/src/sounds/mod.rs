@@ -24,6 +24,7 @@ pub(crate) use export::bounce::remove_old_measurements;
 mod audio_cache;
 mod export;
 mod file_overviews;
+mod freeze;
 mod import;
 mod plugins;
 mod preview;

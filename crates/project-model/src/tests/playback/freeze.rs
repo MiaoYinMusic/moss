@@ -562,6 +562,23 @@ fn rows() -> impl Iterator<Item = (fn(&Song) -> TrackId, &'static Row)> {
 }
 
 #[test]
+fn a_key_can_be_read_from_the_name_of_a_file() {
+    let song = Song::new(editor(0));
+    let key = song.e.project().freeze_key(song.keys).unwrap();
+    let text = key.to_string();
+    assert_eq!(text.len(), 128);
+    assert_eq!(text.parse(), Ok(key));
+    for wrong in [
+        "",
+        &text[1..],
+        &format!("{text}0"),
+        &text.replace(&text[..1], "x"),
+    ] {
+        assert!(wrong.parse::<FreezeKey>().is_err(), "{wrong}");
+    }
+}
+
+#[test]
 fn each_edit_changes_its_part_of_the_key_and_undo_brings_it_back() {
     let mut wrong = Vec::new();
     for (track, (name, expected, edit)) in rows() {

@@ -331,6 +331,12 @@ pub struct FakePlugins {
     pub is_slow: Rc<Cell<bool>>,
     /// Whether the next ones say that they take notes, and that they send some.
     pub note_ports: Cell<[bool; 2]>,
+    /// The next ones play every note for ever.
+    pub are_endless: Cell<bool>,
+    /// What the next ones say about their blocks.
+    pub timing: Cell<moss_plugin_host::Timing>,
+    /// The next instruments that render wait in a block as long as this is true.
+    pub holds_renders: Arc<AtomicBool>,
 }
 
 impl FakePlugins {
@@ -435,13 +441,19 @@ impl PluginHost for FakePlugins {
             late_snapshot: Cell::default(),
             refuse: Cell::default(),
             sets: RefCell::default(),
+            saving: Cell::default(),
+            timing: self.timing.get(),
             note_ports: self.note_ports.get(),
         });
         if !offline {
             self.started.borrow_mut().push(Rc::downgrade(&fake));
         }
         let processor: Box<dyn AudioProcessor> = match plugin.is_instrument {
-            true => Box::new(FakeOrgan::new(settings, config.sample_rate)),
+            true => Box::new(FakeOrgan {
+                is_endless: self.are_endless.get(),
+                holds: offline.then(|| self.holds_renders.clone()),
+                ..FakeOrgan::new(settings, config.sample_rate)
+            }),
             false => Box::new(FakeGain(settings, None)),
         };
         let loaded: Box<dyn LoadedPlugin> = Box::new(Loaded(fake));
@@ -472,7 +484,18 @@ pub struct FakePlugin {
     pub late_snapshot: Cell<bool>,
     pub refuse: Cell<bool>,
     pub sets: RefCell<Vec<(u32, f64)>>,
+    pub saving: Cell<Saving>,
+    timing: moss_plugin_host::Timing,
     note_ports: [bool; 2],
+}
+
+/// What becomes of the question for the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Saving {
+    #[default]
+    Works,
+    Refused,
+    NoAnswer,
 }
 
 #[derive(Default)]
@@ -630,6 +653,11 @@ impl LoadedPlugin for Loaded {
 
     /// The knob, between two bytes that say whose settings they are.
     fn save_state(&self) -> Reply<Vec<u8>> {
+        match self.0.saving.get() {
+            Saving::Works => {}
+            Saving::Refused => return self.reply(Err("it is busy")),
+            Saving::NoAnswer => return Box::pin(future::pending()),
+        }
         if self.0.late_snapshot.replace(false) {
             let plugin = self.0.clone();
             return Box::pin(async move { Loaded(plugin).save_state().await });
@@ -701,7 +729,7 @@ impl LoadedPlugin for Loaded {
     }
 
     fn timing(&self) -> moss_plugin_host::Timing {
-        moss_plugin_host::Timing::default()
+        self.0.timing
     }
 }
 
@@ -714,6 +742,8 @@ struct FakeOrgan {
     keys: [Tone; 128],
     sustain: bool,
     bend: f64,
+    is_endless: bool,
+    holds: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -738,6 +768,8 @@ impl FakeOrgan {
             output: [0.; moss_audio_engine::MAX_BLOCK],
             sustain: false,
             bend: 0.0,
+            is_endless: false,
+            holds: None,
         }
     }
 
@@ -750,6 +782,7 @@ impl FakeOrgan {
                 // Every note begins in the same way.
                 tone.phase = 0.0;
             }
+            NoteKind::Off if self.is_endless => {}
             NoteKind::Off => {
                 tone.is_down = false;
                 tone.is_held = self.sustain;
@@ -801,6 +834,9 @@ impl AudioProcessor for FakeOrgan {
         }
     }
     fn reset(&mut self) {
+        if self.is_endless {
+            return;
+        }
         for tone in &mut self.keys {
             (tone.is_down, tone.is_held) = (false, false);
         }
@@ -815,6 +851,9 @@ impl AudioProcessor for FakeOrgan {
         left: &mut [f32],
         right: &mut [f32],
     ) {
+        while self.holds.as_ref().is_some_and(|holds| holds.load(Relaxed)) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let is_dead = self.settings.has_crashed.load(Relaxed);
         let mut notes = notes.iter().peekable();
         for frame in 0..left.len() {

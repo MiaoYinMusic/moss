@@ -1,9 +1,12 @@
 //! Whether the file of a frozen track still sounds like the track.
 
+use std::fmt;
+use std::str::FromStr;
+
 use sha2::{Digest, Sha256};
 
 use crate::playback::track_renders::PassageSound;
-use crate::{Clip, MAX_TIME, Project, Slot, TrackId, TrackKind};
+use crate::{Clip, FileHash, MAX_TIME, ParseHashError, Project, Slot, TrackId, TrackKind};
 
 /// What a track plays in front of its fader, as two hashes. Where they stay the same, a new
 /// file would sound the same.
@@ -13,6 +16,26 @@ pub struct FreezeKey {
     pub(crate) own: [u8; 32],
     /// What it follows: the tempo and the time signatures.
     pub(crate) around: [u8; 32],
+}
+
+/// 128 hexadecimal digits, for the name of the file.
+impl fmt::Display for FreezeKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", FileHash(self.own), FileHash(self.around))
+    }
+}
+
+impl FromStr for FreezeKey {
+    type Err = ParseHashError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (own, around) = text.split_at_checked(64).ok_or(ParseHashError)?;
+        let half = |text: &str| text.parse::<FileHash>().map(|hash| hash.0);
+        Ok(Self {
+            own: half(own)?,
+            around: half(around)?,
+        })
+    }
 }
 
 /// Whether the instrument of its own track plays it, and not a version.
