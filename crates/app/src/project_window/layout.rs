@@ -272,6 +272,36 @@ mod tests {
         }
     }
 
+    /// Between 0.2.11 and Project Audio the tail ended with the playhead.
+    #[test]
+    fn a_window_without_project_audio_has_its_playhead_and_reads_a_new_one() {
+        use moss_project_session::StackView;
+
+        for side in [Side::Audio, Side::History] {
+            let mut saved = SavedWindow {
+                playhead: 123_456,
+                ..SavedWindow::default()
+            };
+            saved.layout.show_side(Side::Messages);
+            let globals = saved.view.globals;
+            let old = postcard::to_stdvec(&(true, globals, &saved.stacks, false, 654_321_i64));
+            let read = SavedWindow::read(&saved.write()).unwrap();
+            let read = read.with_extra(&old.unwrap());
+            assert_eq!(read.playhead, 654_321);
+            assert_eq!(read.layout, saved.layout);
+
+            saved.layout.show_side(side);
+            // As `with_extra` read it then.
+            let extra = saved.write_extra();
+            type Flags = (bool, [bool; 4]);
+            let (_, rest) = postcard::take_from_bytes::<Flags>(&extra).unwrap();
+            let (stacks, rest) = postcard::take_from_bytes::<StackView>(rest).unwrap();
+            let (chord, rest) = postcard::take_from_bytes::<bool>(rest).unwrap();
+            let playhead: Ticks = postcard::from_bytes(rest).unwrap();
+            assert_eq!((stacks, chord, playhead), (saved.stacks, true, 123_456));
+        }
+    }
+
     #[test]
     fn a_window_from_0_2_1_keeps_its_cycle_and_monitor_level() {
         let bytes = include_bytes!("../../../project-session/tests/fixtures/0.2.1/local");
