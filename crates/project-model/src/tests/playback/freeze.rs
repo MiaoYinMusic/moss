@@ -1,0 +1,642 @@
+//! A frozen track plays one file. Which edits make that file old.
+
+use Changes::*;
+
+use crate::tests::project_folder::Scratch;
+use crate::tests::*;
+use crate::{
+    Automated, Bpm, BuiltIn, Chord, ClipTarget, ControlKind, EditError, FadeType, FlexMode,
+    FlexPoint, FreezeKey, KeySignature, Loop, MidiEffect, NewControl, NewTake, NewTakes, SendId,
+    SlotId, SourceId, StackKind, Stroke, Tap, TimeSignature, UndoScope,
+};
+
+/// Of a new project.
+const BAR_FRAMES: f64 = 96_000.0;
+
+/// Which part of the key is another one afterwards.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Changes {
+    Own,
+    Around,
+    Both,
+    Nothing,
+}
+
+impl Changes {
+    fn between(before: Option<FreezeKey>, after: Option<FreezeKey>) -> Self {
+        let own = before.map(|key| key.own) != after.map(|key| key.own);
+        // A track that cannot be frozen any more says nothing about its surroundings.
+        let around = before
+            .zip(after)
+            .is_some_and(|(before, after)| before.around != after.around);
+        match (own, around) {
+            (true, false) => Own,
+            (false, true) => Around,
+            (true, true) => Both,
+            (false, false) => Nothing,
+        }
+    }
+}
+
+type Row = (
+    &'static str,
+    Changes,
+    fn(&mut Song) -> Result<(), EditError>,
+);
+
+struct Song {
+    e: Editor,
+    /// Chords through an instrument and three effects. The last one is bypassed.
+    keys: TrackId,
+    organ: SlotId,
+    gain: SlotId,
+    eq: SlotId,
+    asleep: SlotId,
+    /// Two regions that touch each other.
+    first: ClipId,
+    second: ClipId,
+    source: SourceId,
+    send: SendId,
+    hall: TrackId,
+    /// The arpeggiator counts from the bar lines.
+    arp: TrackId,
+    /// Two halves of a recording, and another one.
+    voice: TrackId,
+    halves: [ClipId; 2],
+    other: ClipId,
+    /// A recording that follows the tempo, with a flex marker.
+    drums: TrackId,
+    beat: ClipId,
+    /// Two takes. The second one plays.
+    solo: TrackId,
+    takes: ClipId,
+    /// Has nothing to do with the others.
+    lead: TrackId,
+}
+
+impl Song {
+    fn new(mut e: Editor) -> Self {
+        let keys = e.synth_track("Organ");
+        let organ = e.project().slots(keys)[0].id;
+        e.set_slot_state(organ, hash(90)).unwrap();
+        let add = |e: &mut Editor, device| e.add_slot(keys, device, None, Some(hash(91))).unwrap();
+        let gain = add(&mut e, plugin("Gain", false));
+        let eq = add(&mut e, equalizer());
+        let asleep = add(&mut e, equalizer());
+        e.bypass_slot(asleep, true).unwrap();
+        let first = e.chords(keys, 0, 2 * BAR);
+        let second = e.chords(keys, 2 * BAR, 2 * BAR);
+        e.render(first).unwrap();
+        e.add_points(Automated::Knob(eq, 302), &[(0, 0.2), (BAR, 0.6)])
+            .unwrap();
+        let (send, hall) = e.add_send_to_new_bus(keys, "Hall").unwrap();
+
+        let arp = e.synth_track("Piano");
+        e.insert_midi_effect(arp, MidiEffect::Arpeggiator, None)
+            .unwrap();
+        e.chords(arp, 0, 3 * BAR);
+
+        let voice = e.audio_track();
+        let left = e.add_recording(voice, two_bars(1), 0, 0, "Voice").unwrap();
+        let right = e.split_clips(&[left], BAR).unwrap()[0];
+        let other = e
+            .add_recording(voice, two_bars(2), 4 * BAR, 4 * BAR, "Other")
+            .unwrap();
+
+        let drums = e.audio_track();
+        let beat = NewRecording {
+            follow_tempo: true,
+            ..two_bars(3)
+        };
+        let beat = e.add_recording(drums, beat, 0, 0, "Beat").unwrap();
+        e.set_track_flex(drums, Some(FlexMode::Slicing)).unwrap();
+        e.flex(beat, &markers(1_000), "Move Hit").unwrap();
+
+        let solo = e.audio_track();
+        let takes = e
+            .record_takes(solo, &takes(4, &[(0.0, 2.0), (0.0, 2.0)]), "Solo")
+            .unwrap()[0];
+
+        let lead = e.synth_track("Lead");
+        e.chords(lead, 0, BAR);
+        let source = e.project().clip(first).unwrap().source;
+        Self {
+            e,
+            keys,
+            organ,
+            gain,
+            eq,
+            asleep,
+            first,
+            second,
+            source,
+            send,
+            hall,
+            arp,
+            voice,
+            halves: [left, right],
+            other,
+            drums,
+            beat,
+            solo,
+            takes,
+            lead,
+        }
+    }
+
+    fn key(&self, track: TrackId) -> Option<FreezeKey> {
+        self.e.project().freeze_key(track)
+    }
+
+    fn tracks(&self) -> [TrackId; 6] {
+        let Self {
+            keys,
+            arp,
+            voice,
+            drums,
+            solo,
+            lead,
+            ..
+        } = *self;
+        [keys, arp, voice, drums, solo, lead]
+    }
+
+    fn take(&self, index: usize) -> crate::TakeId {
+        let clip = self.e.project().clip(self.takes).unwrap();
+        self.e.project().takes_of(clip).unwrap().takes[index].id
+    }
+
+    fn note(&self) -> crate::NoteId {
+        self.e.project().notes(self.source)[0].id
+    }
+}
+
+fn equalizer() -> Device {
+    Device::BuiltIn(BuiltIn {
+        effect: 1,
+        name: "Channel EQ".to_owned(),
+    })
+}
+
+/// The second beat comes this much later.
+fn markers(later: i64) -> [FlexPoint; 3] {
+    [0, later, 0]
+        .into_iter()
+        .zip([24_000, 48_000, 72_000])
+        .map(|(later, frame)| FlexPoint::new(frame, frame + later))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+
+/// These passes of one recording, from bar to bar.
+fn takes(file: u8, passes: &[(f64, f64)]) -> NewTakes {
+    let ticks = |bars: f64| (bars * BAR as f64) as Ticks;
+    let takes = passes.iter().enumerate().map(|(i, (start, end))| NewTake {
+        start: ticks(*start),
+        end: ticks(*end),
+        frame: i as f64 * 2.0 * BAR_FRAMES,
+    });
+    NewTakes {
+        file: hash(file),
+        bpm: Bpm::default(),
+        takes: takes.collect(),
+        frames: 10 * BAR_FRAMES as u64,
+    }
+}
+
+fn pedal(tick: Ticks, amount: f32) -> NewControl {
+    NewControl::new(tick, ControlKind::Controller(64), amount)
+}
+
+fn three_four() -> Option<TimeSignature> {
+    TimeSignature::new(3, 4)
+}
+
+const KEYS: &[Row] = &[
+    ("a new note", Own, |s| {
+        s.e.add_notes(s.source, &[note(0, BEAT, 90)]).map(drop)
+    }),
+    ("a longer note", Own, |s| {
+        s.e.resize_notes(s.source, &[s.note()], BEAT / 2)
+    }),
+    ("a louder note", Own, |s| {
+        s.e.set_velocity(s.source, &[s.note()], 127)
+    }),
+    ("a deleted note", Own, |s| {
+        s.e.delete_notes(s.source, &[s.note()])
+    }),
+    ("quantized notes", Own, |s| {
+        let last = s.e.project().notes(s.source)[7].id;
+        s.e.quantize_notes(s.source, &[last], 5 * BEAT, 1.0)
+    }),
+    ("a pedal", Own, |s| {
+        s.e.add_controls(s.source, &[pedal(0, 1.0), pedal(BEAT, 0.0)])
+            .map(drop)
+    }),
+    ("captured notes", Own, |s| {
+        let notes = [note(0, BEAT, 70)];
+        s.e.group("Record", |e| {
+            e.record_midi(s.keys, None, 8 * BAR, 9 * BAR, &notes, &[])
+        })
+        .map(drop)
+    }),
+    ("a region that moves", Own, |s| {
+        let (clip, track) = (s.first, s.keys);
+        let start = 5 * BAR;
+        s.e.move_clips(&[ClipTarget { clip, track, start }])
+    }),
+    ("a region that goes to another track", Own, |s| {
+        let (clip, track) = (s.first, s.lead);
+        let start = 5 * BAR;
+        s.e.move_clips(&[ClipTarget { clip, track, start }])
+    }),
+    ("a trimmed region", Own, |s| {
+        s.e.trim_left(&[(s.first, BEAT)])
+    }),
+    ("a muted region", Own, |s| s.e.mute_clips(&[s.first], true)),
+    ("a deleted region", Own, |s| s.e.delete_clips(&[s.first])),
+    ("a looped region", Own, |s| {
+        s.e.loop_clips(&[s.second], Loop::Until(8 * BAR))
+    }),
+    ("a transposed region", Own, |s| {
+        s.e.transpose_regions(&[s.first], 1).map(drop)
+    }),
+    ("a chosen version", Own, |s| {
+        let version = s.e.project().versions_of(s.source).next().unwrap().id;
+        s.e.pin_version(s.first, Some(version))
+    }),
+    ("the settings of the instrument", Own, |s| {
+        s.e.set_slot_state(s.organ, hash(92))
+    }),
+    ("another instrument", Own, |s| {
+        s.e.add_slot(s.keys, plugin("Piano", true), None, None)
+            .map(drop)
+    }),
+    ("a knob", Own, |s| {
+        s.e.turn_knobs(s.eq, &[(301, Some(100.0))])
+    }),
+    ("a bypassed effect", Own, |s| s.e.bypass_slot(s.gain, true)),
+    ("an effect that is heard again", Own, |s| {
+        s.e.bypass_slot(s.asleep, false)
+    }),
+    ("the order of the effects", Own, |s| {
+        s.e.move_slot(s.eq, s.keys, 0)
+    }),
+    ("an effect less", Own, |s| s.e.remove_slot(s.gain)),
+    ("an effect more", Own, |s| {
+        s.e.add_slot(s.keys, equalizer(), None, None).map(drop)
+    }),
+    ("an effect that goes to another track", Own, |s| {
+        s.e.move_slot(s.eq, s.lead, 0)
+    }),
+    ("an arpeggiator", Own, |s| {
+        s.e.insert_midi_effect(s.keys, MidiEffect::Arpeggiator, None)
+            .map(drop)
+    }),
+    ("the curve of a knob", Own, |s| {
+        s.e.add_points(Automated::Knob(s.eq, 302), &[(2 * BAR, 0.9)])
+            .map(drop)
+    }),
+    ("the curve of a plug-in in a region", Own, |s| {
+        let of = Automated::Parameter(s.gain, 7);
+        s.e.add_points(of, &[(0, 0.1), (BAR, 0.8)]).map(drop)
+    }),
+    ("knobs that ignore their curves", Own, |s| {
+        s.e.ignore_automation(&[s.keys], true)
+    }),
+    (
+        "an output of its own for a part of the instrument",
+        Own,
+        |s| s.e.add_output_bus(s.keys).map(drop),
+    ),
+    ("a side chain", Own, |s| {
+        s.e.set_side_chain(&[s.gain], Some(s.voice))
+    }),
+    ("the tempo", Around, |s| {
+        s.e.set_bpm(Bpm::new(97.0).unwrap())
+    }),
+    ("a tempo curve", Around, |s| {
+        s.e.add_points(Automated::Tempo, &[(BAR, 100.0), (4 * BAR, 140.0)])
+            .map(drop)
+    }),
+    ("the time signature", Around, |s| {
+        s.e.set_signature(BAR, three_four())
+    }),
+    ("a cut that nobody hears", Nothing, |s| {
+        s.e.split_clips(&[s.first], BAR).map(drop)
+    }),
+    ("two regions that become one", Nothing, |s| {
+        s.e.join_clips(&[s.first, s.second]).map(drop)
+    }),
+    ("the name of a region", Nothing, |s| {
+        s.e.rename_clips(&[s.first], "Verse")
+    }),
+    ("the colour of a region", Nothing, |s| {
+        s.e.set_clip_colour(&[s.first], Some(0x112233))
+    }),
+    ("a knob of a bypassed effect", Nothing, |s| {
+        s.e.turn_knobs(s.asleep, &[(301, Some(100.0))])
+    }),
+    ("somebody else who owns the instrument", Nothing, |s| {
+        s.e.hand_over_slot(s.organ, person(1).id)
+    }),
+    ("the fader", Nothing, |s| s.e.set_volume(s.keys, -7.0)),
+    ("the curve of the fader", Nothing, |s| {
+        s.e.add_points(Automated::Volume(s.keys), &[(0, -9.0), (BAR, 0.0)])
+            .map(drop)
+    }),
+    ("the pan", Nothing, |s| s.e.set_pan(s.keys, 0.3)),
+    ("the curve of the pan", Nothing, |s| {
+        s.e.add_points(Automated::Pan(s.keys), &[(0, -0.5), (BAR, 0.5)])
+            .map(drop)
+    }),
+    ("the mute button", Nothing, |s| {
+        s.e.mute_tracks(&[s.keys], true)
+    }),
+    ("the level of a send", Nothing, |s| {
+        s.e.set_send_level(s.send, -3.0)
+    }),
+    ("a send in front of the fader", Nothing, |s| {
+        s.e.set_send_tap(s.send, Tap::PreFader)
+    }),
+    ("a send less", Nothing, |s| s.e.remove_send(s.send)),
+    ("another output", Nothing, |s| {
+        s.e.set_output(&[s.keys], s.hall)
+    }),
+    ("the name of the track", Nothing, |s| {
+        s.e.rename_track(s.keys, "Chords")
+    }),
+    ("the colour of the track", Nothing, |s| {
+        s.e.set_track_colour(s.keys, Some(0x445566))
+    }),
+    ("its place", Nothing, |s| {
+        s.e.move_tracks_to(&[s.keys], None, None)
+    }),
+    ("a folder around it", Nothing, |s| {
+        s.e.create_track_stack(&[s.keys, s.arp], StackKind::Folder, "Band")
+            .map(drop)
+    }),
+    ("a summing stack around it", Nothing, |s| {
+        s.e.create_track_stack(&[s.keys, s.arp], StackKind::Summing, "Band")
+            .map(drop)
+    }),
+    ("a mixer group", Nothing, |s| {
+        s.e.add_group("Band", 1, &[s.keys, s.arp]).map(drop)
+    }),
+    ("a copy of the track", Nothing, |s| {
+        s.e.duplicate_track(s.keys, |_| true).map(drop)
+    }),
+    ("a note on another track", Nothing, |s| {
+        s.e.add_midi_clip(s.lead, 4 * BAR, BAR, "").map(drop)
+    }),
+    ("a marker", Nothing, |s| {
+        s.e.add_marker(BAR, "Verse").map(drop)
+    }),
+    ("a chord of the song", Nothing, |s| {
+        s.e.add_chord(0, Some(BAR), Chord::parse("C").unwrap())
+            .map(drop)
+    }),
+    ("the key of the song", Nothing, |s| {
+        s.e.set_key(0, KeySignature::new(2, false), false)
+    }),
+];
+
+const ARPEGGIO: &[Row] = &[
+    ("a new note", Own, |s| {
+        let clip = s.e.project().clips_on(s.arp).next().unwrap();
+        s.e.add_notes(clip.source, &[note(0, BAR, 90)]).map(drop)
+    }),
+    ("a knob of the arpeggiator", Own, |s| {
+        let slot = s.e.project().midi_slots(s.arp)[0].id;
+        s.e.load_midi_preset(slot, 1)
+    }),
+    ("the time signature", Both, |s| {
+        s.e.set_signature(BAR, TimeSignature::new(7, 8))
+    }),
+    ("the tempo", Around, |s| {
+        s.e.set_bpm(Bpm::new(97.0).unwrap())
+    }),
+];
+
+const VOICE: &[Row] = &[
+    ("the gain of a region", Own, |s| {
+        s.e.set_clip_gains(&[(s.other, -3.0)].into())
+    }),
+    ("a region that moves", Own, |s| {
+        let (clip, track) = (s.other, s.voice);
+        let start = 5 * BAR;
+        s.e.move_clips(&[ClipTarget { clip, track, start }])
+    }),
+    ("a trimmed region", Own, |s| {
+        s.e.trim_right(&[(s.other, 5 * BAR)])
+    }),
+    ("a region that covers another one", Own, |s| {
+        let (clip, track) = (s.other, s.voice);
+        let start = BEAT;
+        s.e.move_clips(&[ClipTarget { clip, track, start }])
+    }),
+    ("a muted region", Own, |s| s.e.mute_clips(&[s.other], true)),
+    ("a new recording", Own, |s| {
+        s.e.add_recording(s.voice, two_bars(9), 8 * BAR, 8 * BAR, "")
+            .map(drop)
+    }),
+    ("fades", Own, |s| {
+        s.e.set_clip_fades(&[s.other], 100.0, 200.0)
+    }),
+    ("the curve of a fade", Own, |s| {
+        s.e.group("Fade", |e| {
+            e.set_clip_fades(&[s.other], 100.0, 0.0)?;
+            e.set_fade_curve(&[s.other], true, 40)
+        })
+    }),
+    ("a crossfade", Own, |s| {
+        s.e.group("Fade", |e| {
+            e.set_clip_gain(&[s.halves[1]], -2.0)?;
+            e.set_fade_length(&[s.halves[0]], false, 50.0)?;
+            e.set_fade_type(&[s.halves[0]], FadeType::X)
+        })
+    }),
+    ("a region that plays backwards", Own, |s| {
+        s.e.set_region_reverse(&[s.other], true)
+    }),
+    ("a stretched region", Own, |s| {
+        s.e.set_region_stretch(&[s.other], 150.0)
+    }),
+    ("a transposed region", Own, |s| {
+        s.e.set_region_transpose(&[s.other], 2)
+    }),
+    ("a fine tuned region", Own, |s| {
+        s.e.set_region_fine_tune(&[s.other], 20)
+    }),
+    ("regions in one new recording", Own, |s| {
+        let new = NewRecording {
+            frames: 2 * BAR_FRAMES as u64,
+            ..two_bars(8)
+        };
+        s.e.replace_with_recording(&s.halves, new, 2 * BAR, "Voice")
+            .map(drop)
+    }),
+    ("an effect", Own, |s| {
+        s.e.add_slot(s.voice, plugin("Gain", false), None, None)
+            .map(drop)
+    }),
+    ("the tempo", Both, |s| s.e.set_bpm(Bpm::new(97.0).unwrap())),
+    ("the time signature", Around, |s| {
+        s.e.set_signature(BAR, three_four())
+    }),
+    ("two halves that become one", Nothing, |s| {
+        s.e.join_clips(&s.halves).map(drop)
+    }),
+    ("a cut that nobody hears", Nothing, |s| {
+        s.e.split_clips(&[s.other], 5 * BAR).map(drop)
+    }),
+    ("the fader", Nothing, |s| s.e.set_volume(s.voice, -7.0)),
+];
+
+const DRUMS: &[Row] = &[
+    ("a hit that moves", Own, |s| {
+        s.e.flex(s.beat, &markers(2_000), "Move Hit")
+    }),
+    ("a marker less", Own, |s| {
+        s.e.delete_flex_markers(s.beat, &[48_000])
+    }),
+    ("another flex mode", Own, |s| {
+        s.e.set_track_flex(s.drums, Some(FlexMode::Polyphonic))
+    }),
+    ("no flex", Own, |s| s.e.set_track_flex(s.drums, None)),
+    ("quantized audio", Own, |s| {
+        let hits = [30_000, 50_000, 90_000];
+        s.e.quantize_recording(s.beat, &hits, BEAT, FlexMode::Slicing)
+    }),
+    ("the tempo", Both, |s| s.e.set_bpm(Bpm::new(97.0).unwrap())),
+];
+
+const SOLO: &[Row] = &[
+    ("another take", Own, |s| {
+        s.e.choose_take(s.takes, crate::Choice::Take(s.take(0)))
+    }),
+    ("a comp", Own, |s| {
+        let stroke = Stroke {
+            start: BAR,
+            end: 2 * BAR,
+            take: Some(s.take(0)),
+        };
+        s.e.comp(s.takes, &[stroke]).map(drop)
+    }),
+    ("a new take", Own, |s| {
+        s.e.record_takes(s.solo, &takes(5, &[(0.0, 2.0)]), "Solo")
+            .map(drop)
+    }),
+    ("the name of a take", Nothing, |s| {
+        s.e.rename_take(crate::Choice::Take(s.take(0)), "First")
+    }),
+    ("a take less that nobody hears", Nothing, |s| {
+        s.e.delete_take(crate::Choice::Take(s.take(0)))
+    }),
+    ("the take as a region", Nothing, |s| {
+        s.e.flatten_takes(&[s.takes]).map(drop)
+    }),
+];
+
+/// All rows, each with the track that it is about.
+fn rows() -> impl Iterator<Item = (fn(&Song) -> TrackId, &'static Row)> {
+    let tables: [(fn(&Song) -> TrackId, &[Row]); 5] = [
+        (|s| s.keys, KEYS),
+        (|s| s.arp, ARPEGGIO),
+        (|s| s.voice, VOICE),
+        (|s| s.drums, DRUMS),
+        (|s| s.solo, SOLO),
+    ];
+    (tables.into_iter()).flat_map(|(track, rows)| rows.iter().map(move |row| (track, row)))
+}
+
+#[test]
+fn each_edit_changes_its_part_of_the_key_and_undo_brings_it_back() {
+    let mut wrong = Vec::new();
+    for (track, (name, expected, edit)) in rows() {
+        let mut s = Song::new(editor(0));
+        let track = track(&s);
+        let before = s.key(track);
+        assert!(before.is_some(), "it can be frozen");
+        let steps = s.e.history_len();
+        edit(&mut s).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(s.e.history_len(), steps + 1, "{name}");
+        let after = s.key(track);
+        let changes = Changes::between(before, after);
+        if changes != *expected {
+            let track = &s.e.project().track(track).unwrap().name;
+            wrong.push(format!("{track}, {name}: {changes:?}, not {expected:?}"));
+        }
+        s.e.undo(UndoScope::Everything).unwrap();
+        assert_eq!(s.key(track), before, "undo of {name}");
+        s.e.redo(UndoScope::Everything).unwrap();
+        assert_eq!(s.key(track), after, "redo of {name}");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_project_that_is_opened_again_has_the_same_keys() {
+    let scratch = Scratch::new("freeze-keys");
+    for (i, (_, (name, _, edit))) in rows().enumerate() {
+        let path = scratch.0.join(format!("{i}.moss"));
+        let mut s = Song::new(Editor::create(&path, person(0)).unwrap());
+        edit(&mut s).unwrap();
+        let tracks = s.tracks();
+        let keys = tracks.map(|track| s.key(track));
+        assert!(keys.iter().flatten().count() >= 5);
+        drop(s);
+        let (e, _) = Editor::open(&path, person(0)).unwrap();
+        assert_eq!(
+            keys,
+            tracks.map(|track| e.project().freeze_key(track)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_key_is_never_that_of_another_track() {
+    let s = Song::new(editor(0));
+    let keys = s.tracks().map(|track| s.key(track).unwrap());
+    for (i, key) in keys.iter().enumerate() {
+        assert!(!keys[..i].contains(key));
+    }
+}
+
+#[test]
+fn what_moss_does_by_itself_leaves_the_sound_alone() {
+    let mut s = Song::new(editor(0));
+    let before = s.key(s.keys);
+    assert!(before.is_some());
+    s.e.set_plugin_build(s.organ, Some([7; 16])).unwrap();
+    s.e.set_parameter_names(s.gain, |_| Some("Cutoff".to_owned()))
+        .unwrap();
+    s.e.render(s.second).unwrap();
+    assert_eq!(s.key(s.keys), before);
+}
+
+#[test]
+fn some_tracks_cannot_be_frozen() {
+    let mut s = Song::new(editor(0));
+    assert_eq!(s.key(s.hall), None, "a bus");
+    assert_eq!(s.key(TrackId::OUTPUT), None);
+    let folder =
+        s.e.create_track_stack(&[s.keys], StackKind::Folder, "")
+            .unwrap();
+    assert_eq!(s.key(folder), None);
+    s.e.delete_tracks(&[s.voice]).unwrap();
+    assert_eq!(s.key(s.voice), None);
+    // This Moss cannot know how a newer one would play it.
+    assert!(s.key(s.lead).is_some());
+    s.e.group_for_plugins("Add", |e| {
+        let slot = SlotId(e.new_id());
+        let unknown = crate::project::value::Birth::Slot(Box::new(Device::Unknown));
+        e.put(slot, crate::Field::BIRTH, unknown);
+        e.put(slot, crate::Field::STRIP, crate::Value::Strip(s.lead, 0));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.key(s.lead), None);
+}
