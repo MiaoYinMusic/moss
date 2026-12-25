@@ -1,0 +1,70 @@
+# scripts/ui-tests/run-one-window.sh target/join scripts/ui-tests/join.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+click 303,663
+drag 953,100 715,100
+wait-idle
+key c
+microphone 330
+key r
+wait 6.9
+microphone 440
+wait 4
+microphone 220
+wait 3.5
+key space
+wait-recorded
+wait-state 3 "    take "
+wait-idle
+# Take 3 plays. Take 1 goes into its middle.
+drag 515,825 600,825
+wait-idle
+shot comp.png
+state comp.txt
+right 540,675
+wait-for "Flatten and Merge"
+shot menu.png
+click "Flatten Take Folder"
+wait-idle
+shot flat.png
+state flat.txt
+key cmd-j
+wait 2
+wait-idle
+shot joined.png
+state joined.txt
+wait-state 0 "Take 3"
+key cmd-z
+wait-state 2 "Take 3"
+key cmd-z
+wait-state "Comp A"
+# The same from the folder, in one step.
+right 540,675
+click "Flatten and Merge"
+wait 2
+wait-idle
+shot merged.png
+state merged.txt
+# Project Audio shows the new file. Nothing uses the takes any more.
+key f
+wait-for #file-0 "Vocals"
+wait-for #file-uses "1 use"
+wait-for #file-facts "kHz"
+shot files.png
+click #files-unused
+wait-gone #file-uses "1 use"
+click #file-0
+wait-for #file-facts "kHz"
+shot unused.png
+click #files-all
+click #file-0
+size 1120,480
+wait-idle
+shot files-small.png
+size 1440,900
+key cmd-z
+wait-state "Comp A"
+wait-for #file-uses "Unused"
+shot undone.png
+quit

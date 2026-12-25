@@ -7,7 +7,7 @@ use crate::{
     short_ids::Thing,
 };
 use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
-use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget};
+use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined};
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FilesPerBounce, Format, InPlaceOptions, JobId, Late,
     SavingTemplate, Session, SourceAction, Template,
@@ -139,6 +139,7 @@ pub(crate) enum Work {
     TakeOver(Vec<SlotId>),
     Capture,
     Local(Vec<TrackId>, Local),
+    Join { ids: Vec<ClipId>, flatten: bool },
     Place(BounceSource, InPlaceOptions, bool),
     Export(Option<BounceSource>, BounceRange, bool),
     Measure(Box<measure::Plan>),
@@ -732,7 +733,9 @@ impl Jobs {
         let mut place = None;
         let targets = match &work {
             Work::Slice(id, ..) | Work::Levels(id, _) => vec![Thing::Region(*id)],
-            Work::Normalize(ids, _) => ids.iter().copied().map(Thing::Region).collect(),
+            Work::Normalize(ids, _) | Work::Join { ids, .. } => {
+                ids.iter().copied().map(Thing::Region).collect()
+            }
             Work::Place(src, ..) | Work::Export(Some(src), ..) => match src {
                 BounceSource::Tracks(ids) => ids.iter().copied().map(Thing::Track).collect(),
                 BounceSource::Regions(ids) => ids.iter().copied().map(Thing::Region).collect(),
@@ -843,6 +846,30 @@ impl Jobs {
                     .normalize_regions_for(&ids, target, Some(by))
                     .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
                 return Ok(self.queue(owner, Pending::Levels(id, Some(step), prefix)));
+            }
+            Work::Join { ids, flatten } => {
+                let joined = if flatten {
+                    s.flatten_and_merge(&ids, Some(by))
+                } else {
+                    s.join_regions(&ids, Some(by))
+                };
+                match joined {
+                    Ok(Joined::Now(regions)) => {
+                        if let Some(fields) = report.as_object_mut() {
+                            fields.remove("queued");
+                        }
+                        report["regions"] = regions
+                            .into_iter()
+                            .map(|id| json!(names.of(Thing::Region(id))))
+                            .collect();
+                        return Ok(None);
+                    }
+                    Ok(Joined::Later(id)) => {
+                        place = Some(step);
+                        Ok(id)
+                    }
+                    Err(e) => Err(e),
+                }
             }
             Work::Place(src, options, _) => {
                 place = Some(step);
@@ -1183,12 +1210,17 @@ impl Jobs {
                 )))
             }
             Pending::Rendering(id, measurements, step, prefix, notes) => {
-                if let Some((_, job)) = s.bounce_jobs().find(|(other, _)| *other == id) {
+                let progress = s
+                    .bounce_jobs()
+                    .find(|(other, _)| *other == id)
+                    .map(|(_, job)| job.fraction)
+                    .or_else(|| s.join_progress(id).map(Some));
+                if let Some(fraction) = progress {
                     self.pending.insert(
                         number,
                         Pending::Rendering(id, measurements, step, prefix, notes),
                     );
-                    return Ok(running(job.fraction));
+                    return Ok(running(fraction));
                 }
                 let result = s.take_finished_job(id).ok_or_else(|| {
                     Problem::new("the session result has already been collected. Poll Desk before take_finished")

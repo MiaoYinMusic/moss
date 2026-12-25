@@ -1,5 +1,6 @@
 //! The list shares the song's recordings, but has its own selection.
 use super::audio::drums;
+use super::takes::{finish_join, record_after_drums};
 use super::*;
 use gpui::{Focusable, InputEvent};
 
@@ -925,4 +926,133 @@ fn the_menu_bar_can_still_delete_while_the_list_has_the_focus(cx: &mut TestAppCo
     assert!(r.project(|p| p.markers().is_empty()));
     r.cx.dispatch_action(DeleteTrack);
     assert!(r.timeline(|t| t.dialog.is_some()));
+}
+
+/// An audio file and a recording behind it are joined, while the file plays alone.
+#[gpui::test]
+fn the_list_shows_a_joined_file_and_what_nothing_uses_any_more(cx: &mut TestAppContext) {
+    let (mut r, _) = record_after_drums(cx, 0.75);
+    let uses = |r: &mut Rig, rows: [&'static str; 3]| {
+        for row in rows {
+            assert!(r.is_shown(row), "{row}");
+        }
+        r.cx.read(|cx| {
+            let w = r.document.read(cx);
+            for file in w.session().editor().audio_files() {
+                let state = w.file_state(file.file);
+                assert_ne!(state, moss_project_session::FileState::Missing);
+            }
+        });
+    };
+    r.press("cmd-a", false);
+    let old = r.selected();
+    assert_eq!(old.len(), 2);
+    r.press("f", false);
+    assert_eq!(r.list_state().0, 2);
+    r.press("alt-space", false);
+    let file =
+        |r: &Rig| (r.cx).read(|cx| r.document.read(cx).session().listening().map(|it| it.file));
+    let heard = file(&r);
+    assert!(heard.is_some());
+    // The keys go back to the song, and both regions stay selected.
+    let region = r.at(TICKS_PER_QUARTER, 0);
+    r.click(region);
+    r.press("cmd-a", false);
+    r.press("cmd-j", false);
+    finish_join(&mut r);
+    assert_eq!(file(&r), heard);
+    let [joined] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_eq!(r.list_state(), (3, 2, Some(0)));
+    uses(&mut r, ["file-0-uses-1", "file-1-uses-0", "file-2-uses-0"]);
+    let below = r.at(TICKS_PER_QUARTER, 1);
+    r.click(below);
+    assert_eq!(r.selected(), []);
+    r.click_widget("file-fold-0");
+    r.frames();
+    r.click_widget("file-region-0-0");
+    assert_eq!(r.selected(), [joined]);
+
+    r.press("cmd-z", false);
+    assert_eq!(r.list_state().1, 1);
+    uses(&mut r, ["file-0-uses-0", "file-1-uses-1", "file-2-uses-1"]);
+    r.press("shift-cmd-z", false);
+    assert_eq!(r.list_state().1, 2);
+    uses(&mut r, ["file-0-uses-1", "file-1-uses-0", "file-2-uses-0"]);
+}
+
+#[gpui::test]
+fn the_list_does_not_join_the_regions_of_the_song(cx: &mut TestAppContext) {
+    use crate::commands::{FlattenAndMerge, Join};
+
+    let (mut r, _) = record_after_drums(cx, 0.75);
+    let can = |r: &mut Rig| {
+        r.frames();
+        (r.cx).update(|window, cx| window.is_action_available(&Join, cx))
+    };
+    r.press("cmd-a", false);
+    let old = r.selected();
+    assert!(can(&mut r));
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("file-1");
+    assert_eq!(r.selected(), old);
+    assert!(!can(&mut r));
+    let before = r.project(Clone::clone);
+    r.press("cmd-j", false);
+    r.tick();
+    assert!(
+        r.document
+            .read_with(r.cx, |w, _| w.session().jobs().is_empty())
+    );
+    assert!(r.project(|p| *p == before));
+
+    // The menu of a region belongs to the song.
+    let region = r.at(TICKS_PER_QUARTER, 0);
+    r.right_click(region);
+    assert_eq!(r.selected(), old);
+    r.click_widget("Join Regions");
+    finish_join(&mut r);
+    assert_eq!(r.selected().len(), 1);
+
+    // A folder that needs a file, too.
+    let folder = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let clip = e.project().clips().next().unwrap().clone();
+            let old = e.project().recording(clip.source).unwrap().clone();
+            let takes = moss_project_model::NewTakes {
+                file: old.file,
+                frames: old.frames,
+                bpm: e.project().bpm(),
+                takes: [0., 4_800.]
+                    .map(|frame| moss_project_model::NewTake {
+                        start: 8 * TICKS_PER_WHOLE,
+                        end: 9 * TICKS_PER_WHOLE,
+                        frame,
+                    })
+                    .to_vec(),
+            };
+            let folder = e.record_takes(clip.track, &takes, "Verse")?[0];
+            let region = e.project().clip(folder).unwrap();
+            let stroke = moss_project_model::Stroke {
+                start: region.source_start,
+                end: region.source_start + TICKS_PER_QUARTER,
+                take: Some(e.project().takes_of(region).unwrap().takes[0].id),
+            };
+            e.comp(folder, &[stroke])?;
+            Ok(folder)
+        })
+        .unwrap()
+    });
+    let track = r.clip(folder).0;
+    (r.document).update(r.cx, |w, cx| w.select(Some(track), vec![folder], cx));
+    let can = |r: &mut Rig| {
+        r.frames();
+        (r.cx).update(|window, cx| window.is_action_available(&FlattenAndMerge, cx))
+    };
+    assert!(can(&mut r));
+    r.click_widget("file-0");
+    assert!(!can(&mut r));
+    assert_eq!(r.selected(), [folder]);
 }

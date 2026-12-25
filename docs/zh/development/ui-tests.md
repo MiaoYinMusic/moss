@@ -244,6 +244,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `flexpitch` | 合成单声部旋律，同时改音高和增益，撤销、六个把手、移动、修剪、拆分接合、校音、转 MIDI 和整段移调，逐采样比较 | 两边的 editor.png 看选中音和把手，anna/menu.png 看右键菜单，anna/tracks.png 看拉高的轨道和片段检查器 |
 | `groups` | 甲连选、建组、改名，在乙拖推子时加成员。核对片段联选和 ⇧G，再逐采样比较合成测试音 | settings.png、membership.png、drag.png、suspended.png |
 | `instruments` | 甲导入 MIDI，打开三件乐器，拖片段到轨道头。乙改滤波器、加音符。shared.wav 非静音且逐采样相等 | anna/Synth.png、anna/Drums.png、anna/Sampler.png、ben/notes.png |
+| `join` | 录几遍，拼合成，展平后接合，再用展平并合并。每次都得到一个用新文件的片段 Vocals，撤销后各段恢复。工程音频里新文件显示为已使用，原来的录音归入 Unused，撤销后两者互换 | menu.png、flat.png、joined.png、merged.png、files.png、unused.png、files-small.png、undone.png |
 | `loops` | 拖片段边缘循环，搭档连续粘贴 | handle.png、looped.png、pasted.png |
 | `midifx` | 甲插琶音器并选预设，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |

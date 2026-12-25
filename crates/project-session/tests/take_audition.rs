@@ -11,8 +11,9 @@ use moss_project_model::{
     TICKS_PER_QUARTER as Q, TakeId, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    Audition, AutomationMode, BounceRange, FileState, Format, InputMonitoring, LiveEvent,
-    ParameterEdit, Preferences, SAMPLE_RATE, Session, SharingStatus, SlotStatus, Template,
+    Audition, AutomationMode, BounceRange, FileState, Format, InputMonitoring, JobId, Joined,
+    LiveEvent, ParameterEdit, Preferences, SAMPLE_RATE, Session, SharingStatus, SlotStatus,
+    Template,
 };
 use support::{Rig, TICK, peak, until};
 
@@ -1929,4 +1930,295 @@ fn play_by_somebody_else_during_an_audition_leaves_the_performance_before_it_alo
     let both = notes(&local);
     assert_eq!(both.len(), 2);
     assert_eq!((both[1].0, both[1].1), (79, at));
+}
+
+// ---- while regions are joined ---------------------------------------------------
+
+/// Merges the comp of [`audio`], which plays 0.375 and in its last beat the first take.
+fn merge(rig: &mut Rig, clip: ClipId) -> JobId {
+    let Joined::Later(job) = rig.flatten_and_merge(&[clip], None).unwrap() else {
+        panic!("a comp needs a recording")
+    };
+    job
+}
+
+/// The clocks stand still, so that the join arrives at one place of the song.
+fn joined(rig: &mut Rig, job: JobId) -> FileHash {
+    let mut done = None;
+    support::wait_for_message([rig], "the join", |[s]| {
+        done = s.take_finished_job(job);
+        done.is_some()
+    });
+    done.unwrap().unwrap().recordings[0]
+}
+
+fn same_sound(a: &[f32], b: &[f32]) {
+    assert_eq!(a.len(), b.len());
+    let most = support::difference(a, b);
+    assert!(most < 1e-6, "{most}");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Listener {
+    Nobody,
+    Speaker,
+    Agent,
+}
+
+#[test]
+fn a_comp_is_merged_as_it_plays_while_somebody_listens_to_a_take_of_it() {
+    let rest = 2 * BAR;
+    let merged = |who: Listener, playing: bool, is_first: bool| {
+        let (mut rig, clip, id) = audio();
+        comp(&mut rig, clip, id);
+        let before = bounce(&mut rig, "before.wav");
+        rig.seek(rest);
+        if playing {
+            rig.play_from(2 * Q);
+            levels(&rig.play_for(MOMENT), 0.375);
+        }
+        let listen = |rig: &mut Rig| {
+            if who != Listener::Nobody {
+                rig.audition_take(clip, id, None, who == Listener::Speaker)
+                    .unwrap();
+                // A job that is waiting begins in this tick, and only a later one can end it.
+                rig.tick();
+                levels(&rig.let_pass(MOMENT), 0.125);
+            }
+        };
+        if is_first {
+            listen(&mut rig);
+        }
+        let job = merge(&mut rig, clip);
+        if !is_first {
+            listen(&mut rig);
+        }
+        let file = joined(&mut rig, job);
+        // Its region is gone, and what is there now is heard only if the song plays.
+        assert!(rig.auditioned_take().is_none());
+        assert_eq!(rig.transport().playing, playing);
+        if playing {
+            levels(&rig.play_for(MOMENT), 0.375);
+        } else {
+            assert_eq!(rig.playhead(), rest as f64);
+            rig.play_for(MOMENT);
+            assert_eq!(peak(&rig.play_for(MOMENT)), 0.);
+            assert_eq!(rig.playhead(), rest as f64);
+        }
+        rig.stop();
+        let said = rig.notices();
+        assert!(said.iter().all(|it| it.starts_with("Bounced")), "{said:?}");
+        same_sound(&bounce(&mut rig, "after.wav"), &before);
+
+        rig.undo(UndoScope::Edits).unwrap();
+        rig.tick();
+        assert!(rig.auditioned_take().is_none());
+        assert_eq!(
+            rig.project().clip(clip).map(|c| c.chosen.is_some()),
+            Some(true)
+        );
+        rig.play_from(2 * Q);
+        levels(&rig.play_for(MOMENT), 0.375);
+        file
+    };
+    for playing in [false, true] {
+        let alone = merged(Listener::Nobody, playing, true);
+        for who in [Listener::Speaker, Listener::Agent] {
+            for is_first in [false, true] {
+                let file = merged(who, playing, is_first);
+                assert!(file == alone, "{who:?}, {playing}, {is_first}");
+            }
+        }
+    }
+}
+
+/// The regions follow the folder directly, so that the take reaches their edge.
+#[test]
+fn a_take_plays_on_while_the_regions_behind_it_are_joined() {
+    let rest = 3 * BAR;
+    let result = |who: Listener, playing: bool| {
+        let (mut rig, clip, id) = audio();
+        let track = track_of(&rig, clip);
+        let [third, fourth] = [("third.wav", 0.5), ("fourth.wav", 0.0625)]
+            .map(|(name, x)| recording(&rig, name, [x, 0.]));
+        let end = Q + BAR;
+        let pair = [
+            put(&mut rig, track, third, end, end + BAR),
+            put(&mut rig, track, fourth, end + BAR, end + 2 * BAR),
+        ];
+        rig.until("all files are in memory", |s| {
+            [third, fourth]
+                .iter()
+                .all(|&f| s.file_state(f) == FileState::Ready)
+        });
+        let before = bounce(&mut rig, "before.wav");
+        rig.seek(rest);
+        if playing {
+            rig.play_from(2 * Q);
+        }
+        if who != Listener::Nobody {
+            rig.audition_take(clip, id, None, who == Listener::Speaker)
+                .unwrap();
+            levels(&rig.play_for(MOMENT), 0.125);
+        }
+        let listening = rig.auditioned_take();
+        let Joined::Later(job) = rig.join_regions(&pair, None).unwrap() else {
+            panic!("two files need a new one")
+        };
+        let here = rig.playhead();
+        let file = joined(&mut rig, job);
+        assert_eq!(rig.project().clips_on(track).count(), 2);
+        assert_eq!(rig.playhead(), here);
+        assert_eq!(rig.auditioned_take(), listening);
+        assert_eq!(rig.transport().playing, playing);
+        if who != Listener::Nobody {
+            levels(&rig.play_for(MOMENT), 0.125);
+            rig.end_audition();
+            if playing {
+                levels(&rig.play_for(MOMENT), 0.375);
+            } else {
+                assert_eq!(rig.playhead(), rest as f64);
+            }
+        }
+        rig.stop();
+        same_sound(&bounce(&mut rig, "after.wav"), &before);
+        file
+    };
+    for playing in [false, true] {
+        let alone = result(Listener::Nobody, playing);
+        for who in [Listener::Speaker, Listener::Agent] {
+            assert!(result(who, playing) == alone, "{who:?}, {playing}");
+        }
+    }
+}
+
+/// The Gain tool holds a gain that the song does not have before the mouse lets go.
+#[test]
+fn a_gain_in_the_hand_is_not_in_the_joined_file() {
+    let merged = |held_first: Option<bool>| {
+        let (mut rig, clip, id) = audio();
+        comp(&mut rig, clip, id);
+        let before = bounce(&mut rig, "before.wav");
+        let hold = |rig: &mut Rig| {
+            rig.hold_region_gains([(clip, 6.)].into());
+            rig.tick();
+        };
+        if held_first == Some(true) {
+            hold(&mut rig);
+        }
+        let job = merge(&mut rig, clip);
+        if held_first == Some(false) {
+            hold(&mut rig);
+        }
+        let file = joined(&mut rig, job);
+        // Neither the new region nor the old one has it afterwards.
+        rig.play_from(2 * Q);
+        levels(&rig.play_for(MOMENT), 0.375);
+        rig.stop();
+        rig.hold_region_gains(Default::default());
+        same_sound(&bounce(&mut rig, "after.wav"), &before);
+        rig.undo(UndoScope::Edits).unwrap();
+        same_sound(&bounce(&mut rig, "undone.wav"), &before);
+        file
+    };
+    let alone = merged(None);
+    for first in [true, false] {
+        assert!(merged(Some(first)) == alone, "{first}");
+    }
+
+    // As at the end of the drag.
+    let (mut rig, clip, id) = audio();
+    comp(&mut rig, clip, id);
+    rig.hold_region_gains([(clip, 6.)].into());
+    let job = merge(&mut rig, clip);
+    rig.edit(|e| e.set_clip_gain(&[clip], 6.)).unwrap();
+    rig.hold_region_gains(Default::default());
+    let mut why = None;
+    support::wait_for_message([&mut rig], "the refusal", |[s]| {
+        why = s.take_finished_job(job);
+        why.is_some()
+    });
+    assert_eq!(
+        why.unwrap().unwrap_err(),
+        "The regions were not joined. The regions changed. Join them again."
+    );
+    let region = rig.project().clip(clip).unwrap();
+    assert!(region.chosen.is_some() && region.gain_db == 6.);
+}
+
+#[test]
+fn a_performance_is_captured_unchanged_while_a_comp_is_merged() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Arrives {
+        Never,
+        BeforeTheNotes,
+        BetweenThem,
+        BeforeCapture,
+        AfterCapture,
+    }
+    let captured = |arrives: Arrives, listens: bool| {
+        let (mut rig, clip, id) = audio();
+        comp(&mut rig, clip, id);
+        let keys = rig.add_instrument("Keys").0;
+        rig.tick();
+        rig.select_track(Some(keys));
+        let arrive = |rig: &mut Rig, now: Arrives| {
+            if arrives == now {
+                let job = merge(rig, clip);
+                joined(rig, job);
+                assert!(rig.auditioned_take().is_none());
+            }
+        };
+        rig.play_from(2 * Q);
+        if listens {
+            rig.audition_take(clip, id, None, true).unwrap();
+        }
+        pass(&mut rig, MOMENT);
+        arrive(&mut rig, Arrives::BeforeTheNotes);
+        rig.play_live(LiveEvent::Sustain(true));
+        tap(&mut rig, 72);
+        key(&mut rig, 74, true);
+        pass(&mut rig, MOMENT);
+        arrive(&mut rig, Arrives::BetweenThem);
+        pass(&mut rig, MOMENT);
+        key(&mut rig, 74, false);
+        tap(&mut rig, 76);
+        rig.play_live(LiveEvent::Sustain(false));
+        arrive(&mut rig, Arrives::BeforeCapture);
+        let job = (arrives == Arrives::AfterCapture).then(|| merge(&mut rig, clip));
+        rig.capture_midi().unwrap();
+        if let Some(job) = job {
+            joined(&mut rig, job);
+            assert!(rig.auditioned_take().is_none());
+        }
+        let played = rig.project().performance(keys);
+        // Each of them is a step of its own, in the order in which they came.
+        let mut steps = vec!["Record"];
+        match arrives {
+            Arrives::Never => {}
+            Arrives::AfterCapture => steps.insert(0, "Flatten and Merge"),
+            _ => steps.push("Flatten and Merge"),
+        }
+        rig.end_audition();
+        rig.stop();
+        for step in steps {
+            assert_eq!(rig.undo(UndoScope::Edits).unwrap(), step);
+        }
+        assert_eq!(rig.project().clips_on(keys).count(), 0);
+        assert!(rig.project().clip(clip).unwrap().chosen.is_some());
+        played
+    };
+    let alone = captured(Arrives::Never, false);
+    let keys: Vec<_> = alone.notes.iter().map(|n| n.key).collect();
+    assert_eq!(keys, [72, 74, 76]);
+    for listens in [false, true] {
+        for arrives in [
+            Arrives::BeforeTheNotes,
+            Arrives::BetweenThem,
+            Arrives::BeforeCapture,
+            Arrives::AfterCapture,
+        ] {
+            assert_eq!(captured(arrives, listens), alone, "{arrives:?}, {listens}");
+        }
+    }
 }

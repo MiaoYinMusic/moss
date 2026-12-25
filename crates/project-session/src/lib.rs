@@ -58,7 +58,7 @@ pub use sharing::{
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
     FileImport, FileOverview, FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget,
-    InPlaceOptions, JobId, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter,
+    InPlaceOptions, JobId, Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter,
     Normalize, Pitches, PluginHost, RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt,
     SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins, UnavailableAudio, has_regions,
     recorded_tempos, slice_tempo,

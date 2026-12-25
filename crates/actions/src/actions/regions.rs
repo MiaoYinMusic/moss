@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    action_context::{ActionContext, Regions, TrackRef},
+    action_context::{ActionContext, Chosen, Regions, TrackRef},
+    jobs::Work,
     list_numbers::List,
     musical_input::{Length, Position, check, colour, position},
     short_ids::Thing,
@@ -761,11 +762,16 @@ impl Act for Split {
     }
 }
 
-/// Join MIDI regions on one track, or reunite audio regions split earlier.
+/// Join at least two regions per track in one step. MIDI and unchanged consecutive
+/// parts of one recording join at once. For other audio, send this action alone
+/// without "as" and read regions from the job. The new recording sounds the same.
+/// It includes all loops, gains, fades, crossfades, Flex and pitch edits.
+/// Undo to change them individually.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Join {
     regions: Regions,
+    /// Name a single region that joins at once for later actions in this request.
     r#as: Option<String>,
 }
 impl Act for Join {
@@ -775,39 +781,73 @@ impl Act for Join {
         for c in &chosen.clips {
             groups.entry(c.track).or_insert_with(Vec::new).push(c);
         }
-        if groups.len() > 1 && (chosen.is_named || self.r#as.is_some()) {
+        let group_ids = |group: &[&Clip]| group.iter().map(|c| c.id).collect::<Vec<_>>();
+        let at_once: Vec<_> = groups
+            .values()
+            .map(|group| s.editor.joins_at_once(&group_ids(group)))
+            .collect();
+        if at_once.iter().any(|it| matches!(it, Ok(false))) {
+            if self.r#as.is_some() {
+                return Err(Problem::new(
+                    "Joining makes a new recording. Leave out “as” and read regions from the job.",
+                ));
+            }
+            let mut ids = Vec::new();
+            for (group, at_once) in groups.values().zip(at_once) {
+                match at_once {
+                    Ok(_) => ids.extend(group_ids(group)),
+                    Err(error) => leave_out_track(s, &chosen, group, error)?,
+                }
+            }
+            *s.work = Some(Work::Join {
+                ids,
+                flatten: false,
+            });
+            return Ok(json!({"queued":true}));
+        }
+        if groups.len() > 1 && self.r#as.is_some() {
             return Err(Problem::new(
-                "choose regions on one track to make one joined region",
+                "Choose regions on one track or leave out “as”.",
             ));
         }
         let mut joined = Vec::new();
         for group in groups.values() {
-            let ids: Vec<_> = group.iter().map(|c| c.id).collect();
+            let ids = group_ids(group);
             match s.editor.join_clips(&ids) {
                 Ok(id) => joined.push(s.made(Thing::Region(id), self.r#as.as_deref())?),
-                Err(error) => {
-                    let muted: Vec<_> = group.iter().filter(|c| c.muted).map(|c| c.id).collect();
-                    let why = if !muted.is_empty() && muted.len() < ids.len() {
-                        format!(
-                            "unmute {} or leave them out before joining",
-                            s.region_names(&muted).join(", ")
-                        )
-                    } else if chosen.is_named {
-                        return Err(Problem::new(format!(
-                            "{}: {error}",
-                            s.region_names(&ids).join(", ")
-                        )));
-                    } else {
-                        error.to_string()
-                    };
-                    for c in group {
-                        s.leave_out(&chosen, c, why.clone())?;
-                    }
-                }
+                Err(error) => leave_out_track(s, &chosen, group, error)?,
             }
         }
         Ok(json!({"region":joined.first().filter(|_| joined.len()==1),"regions":joined}))
     }
+}
+
+/// These regions of one track do not join.
+fn leave_out_track(
+    s: &mut ActionContext,
+    chosen: &Chosen,
+    group: &[&Clip],
+    error: EditError,
+) -> Result<(), Problem> {
+    let ids: Vec<_> = group.iter().map(|c| c.id).collect();
+    let muted: Vec<_> = group.iter().filter(|c| c.muted).map(|c| c.id).collect();
+    let why = if !muted.is_empty() && muted.len() < ids.len() {
+        format!(
+            "unmute {} or leave them out before joining",
+            s.region_names(&muted).join(", ")
+        )
+    } else if chosen.is_named {
+        return Err(Problem::new(format!(
+            "{}: {error}",
+            s.region_names(&ids).join(", ")
+        )));
+    } else {
+        error.to_string()
+    };
+    for c in group {
+        s.leave_out(chosen, c, why.clone())?;
+    }
+    Ok(())
 }
 
 /// Trim one or both region edges to song positions without moving the contents.
@@ -1290,14 +1330,35 @@ impl Act for Comp {
     }
 }
 
-/// Flatten take folders into ordinary regions playing the current choice.
+/// Flatten the current choice into one region per part. With merge:true, send this
+/// action alone. Each comp becomes one new recording. Read regions from the job.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Flatten {
     regions: Regions,
+    /// Make one region per folder with its name. A whole take needs no new file.
+    /// Undo to edit the takes again.
+    #[serde(default)]
+    merge: bool,
 }
 impl Act for Flatten {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        if self.merge {
+            let chosen = s.regions(&self.regions)?;
+            let (folders, others): (Vec<_>, Vec<_>) =
+                chosen.clips.iter().partition(|c| c.chosen.is_some());
+            for c in others {
+                s.leave_out(&chosen, c, folder().text)?;
+            }
+            if folders.is_empty() {
+                return Ok(json!({"regions":[]}));
+            }
+            *s.work = Some(Work::Join {
+                ids: folders.iter().map(|c| c.id).collect(),
+                flatten: true,
+            });
+            return Ok(json!({"queued":true}));
+        }
         each(s, &self.regions, |s, c| {
             if c.chosen.is_none() {
                 return Err(folder());

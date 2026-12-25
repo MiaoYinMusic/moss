@@ -1014,6 +1014,12 @@ pub(crate) fn audio_clip(
         let pass = span.start - (span.start - clip.start) % clip.length;
         clip.frame_in_pass(recording, pass, span.start as f64)
     };
+    let first_frame = samples.first_frame(frame);
+    Some(clip_of(span, samples.data, first_frame))
+}
+
+/// With the level that playback gives to it.
+pub(crate) fn clip_of(span: &AudioSpan, samples: Arc<[f32]>, first_frame: u64) -> PlanClip {
     let fade = |frames: u32, beyond, is_seam, curve, cross, incoming| {
         let half = if cross == moss_project_model::FadeType::Out {
             0
@@ -1031,12 +1037,12 @@ pub(crate) fn audio_clip(
             hidden: half - half.min(span.handle_frames(incoming)),
         }
     };
-    Some(PlanClip {
+    PlanClip {
         reversed: span.reversed,
         start: span.start,
         end: span.end,
-        first_frame: samples.first_frame(frame),
-        samples: samples.data,
+        first_frame,
+        samples,
         gain: 10f32.powf(span.gain_db as f32 / 20.0),
         fade_in: fade(
             span.fade_in_frames(),
@@ -1054,7 +1060,7 @@ pub(crate) fn audio_clip(
             span.cross_out,
             false,
         ),
-    })
+    }
 }
 
 fn fade_frames(ms: f64) -> u32 {
