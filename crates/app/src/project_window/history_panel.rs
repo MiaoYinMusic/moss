@@ -338,14 +338,14 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-pub(super) fn file_time(time: SystemTime, full: bool) -> String {
+/// In few words if it is read `now`.
+pub(super) fn file_time(time: SystemTime, now: Option<SystemTime>) -> String {
     let Some([_, min, hour, day, month, year, _, ordinal, _]) = local_fields(time) else {
         return "Unknown date".into();
     };
     let month = MONTHS[month as usize];
     let year = i64::from(year) + 1900;
-    let today = local_fields(SystemTime::now()).filter(|_| !full);
-    let date = match today {
+    let date = match now.and_then(local_fields) {
         Some([_, _, _, _, _, y, _, n, _]) if i64::from(y) + 1900 == year => match n - ordinal {
             0 => "Today".into(),
             1 => "Yesterday".into(),
@@ -406,6 +406,30 @@ mod tests {
             saved: false,
             conflict: false,
             can_undo: index.is_multiple_of(2),
+        }
+    }
+
+    #[test]
+    fn yesterday_is_the_day_before_also_at_new_year() {
+        let hour = Duration::from_secs(3600);
+        // Noon on 1 January 2027, wherever this computer is.
+        let noon = (0..48)
+            .map(|h| UNIX_EPOCH + Duration::from_secs(1_798_675_200) + h * hour)
+            .find(|&t| matches!(local_fields(t), Some([_, _, 12, 1, 0, 127, ..])))
+            .unwrap();
+        let day = |january: u32| noon + 24 * hour * january - 24 * hour;
+        let before = noon - 24 * hour;
+        for (made, now, date) in [
+            (day(1), day(1), "Today, 12:"),
+            (before, day(1), "Yesterday, 12:"),
+            (before - 24 * hour, day(1), "30 Dec 2026, 12:"),
+            (day(1), day(2), "Yesterday, 12:"),
+            // Two days ago.
+            (before, day(2), "31 Dec 2026, 12:"),
+            (day(1), day(3), "1 Jan, 12:"),
+        ] {
+            let text = file_time(made, Some(now));
+            assert!(text.starts_with(date), "{text}");
         }
     }
 

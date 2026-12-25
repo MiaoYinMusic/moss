@@ -1,4 +1,4 @@
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     ClickEvent, Div, FontWeight, HighlightStyle, Render, Stateful, StyledText, canvas, div, px,
@@ -42,7 +42,7 @@ fn length(frames: u64) -> String {
 fn date(row: &Row, full: bool) -> String {
     file_time(
         UNIX_EPOCH + Duration::from_millis(row.audio.made.unix_ms()),
-        full,
+        (!full).then(SystemTime::now),
     )
 }
 
