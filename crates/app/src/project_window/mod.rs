@@ -1572,18 +1572,13 @@ impl ProjectWindow {
                             // A double click may already have focused a text field.
                             if this.timeline.read(cx).focus.is_focused(window)
                                 || this.focus.is_focused(window)
+                                || this.audio_panel.focus_handle(cx).is_focused(window)
                             {
                                 this.mixer_focus.focus(window, cx);
                                 cx.notify();
                             }
                         }),
                     )
-                    // Also before a menu opens, whose commands rest in the list of files.
-                    .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
-                        if this.audio_panel.focus_handle(cx).is_focused(window) {
-                            this.mixer_focus.focus(window, cx);
-                        }
-                    }))
                     .child(self.mixing.mixer.clone().cached(full)),
             })
             .child(edge)

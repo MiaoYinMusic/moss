@@ -260,8 +260,8 @@ fn the_menu_of_a_track_can_delete_it_while_the_list_has_the_focus(cx: &mut TestA
     r.press("f", false);
     r.list_state();
     let header = r.header(1, 90., 29.);
-    let strip = point(px(392.), px(841.));
-    for place in [header, strip] {
+    let pan = point(px(392.), r.center("pan").y);
+    for place in [header, pan] {
         r.click_widget("file-0");
         r.frames();
         r.right_click(place);
