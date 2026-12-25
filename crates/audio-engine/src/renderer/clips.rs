@@ -127,7 +127,7 @@ impl<'a> Placed<'a> {
         } else {
             (first, length - first)
         };
-        let pre = if clip.fade_in.crossing() && !clip.fade_in.is_seam {
+        let pre = if clip.fade_in.crosses_here() {
             i64::from((clip.fade_in.frames / 2).saturating_sub(clip.fade_in.hidden))
         } else {
             0
@@ -136,7 +136,7 @@ impl<'a> Placed<'a> {
         let runs_out = start.saturating_add(tail as i64);
         let silent_from = if end <= start {
             start
-        } else if clip.fade_out.crossing() && !clip.fade_out.is_seam {
+        } else if clip.fade_out.crosses_here() {
             let half = i64::from(clip.fade_out.frames.div_ceil(2));
             let heard = half - i64::from(clip.fade_out.hidden) + fades.cut;
             runs_out.min(end.saturating_add(heard.clamp(0, half)))
@@ -210,7 +210,7 @@ impl<'a> Placed<'a> {
             self.clip.first_frame > 0
         };
         self.clip.fade_in.is_seam
-            || (cut && self.clip.fade_in.is_cut() && !self.clip.fade_in.crossing())
+            || (cut && self.clip.fade_in.is_cut() && !self.clip.fade_in.crosses_here())
     }
 
     fn fade_at(&self, frame: i64) -> f32 {
@@ -240,7 +240,7 @@ impl<'a> Placed<'a> {
             let into = frame - self.start + i64::from(fade_in.beyond);
             gain *= crossing(into, i64::from(fade_in.frames), fade_in, true);
         }
-        if frame >= self.end && (fade_out.is_seam || !fade_out.crossing()) {
+        if frame >= self.end && !fade_out.crosses_here() {
             gain *= crossing(
                 frame - self.end + 1,
                 self.mix_out + 1,
@@ -533,6 +533,24 @@ mod tests {
         });
         assert_eq!(at, left.len());
         assert!(left[6000] > 0. && right[6000] > 0.);
+    }
+
+    /// Half of a split region has only the rest of a crossing that began in the other half.
+    #[test]
+    fn a_crossing_behind_another_cut_does_not_reach_over_it() {
+        let rest = Fade {
+            cross: moss_project_model::FadeType::X,
+            beyond: 180,
+            ..Fade::over(200)
+        };
+        let mut half = clip(100, 500, 200);
+        (half.fade_in, half.fade_out) = (rest, rest);
+        let out = play(&[half], &STRETCH, 600, 512);
+        assert!(out[..100].iter().all(|s| *s == 0.));
+        assert!((out[100] - 0.9 / 11.).abs() < 1e-6);
+        assert!((out[110] - 0.95).abs() < 1e-6);
+        assert!((out[500] - 0.9 * 10. / 11.).abs() < 1e-6);
+        assert!(out[510..].iter().all(|s| *s == 0.));
     }
 
     #[test]

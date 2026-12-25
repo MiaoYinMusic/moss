@@ -294,6 +294,12 @@ impl Fade {
         self.cross != moss_project_model::FadeType::Out && self.frames > 0
     }
 
+    /// Whether the middle of a crossing lies at this edge. If it lies behind another cut,
+    /// only the rest of it is heard.
+    pub(crate) fn crosses_here(self) -> bool {
+        self.crossing() && !self.is_seam && self.beyond <= self.frames.div_ceil(2)
+    }
+
     pub fn over(frames: u32) -> Self {
         Self {
             frames,
