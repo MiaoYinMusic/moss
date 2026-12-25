@@ -32,7 +32,7 @@ The public server option in Settings shows **Coming soon**. Choose your own serv
 
 ## Server links and listings
 
-A `moss+server://` link includes the server key. People who join the server can see listed projects and online members and open projects directly. New shares appear in the list by default. You can switch to invitation only. **A pending request to list a project expires on disconnect. Moss does not retry it. A listing the server has saved persists. Moss retries removal until the server confirms it.** When in doubt, Moss leaves the project off the list.
+A `moss+server://` link includes the server key. People who join the server can see listed projects and online members and open projects directly. New shares appear in the list by default. You can switch to invitation only. **A pending request to list a project expires on disconnect. Moss does not retry it. A listing the server has saved persists. Moss retries removal until the server confirms it.** When in doubt, Moss leaves the project off the list. While the start window is in front, it asks for this list every ten seconds. On **Join** it asks all saved servers. Otherwise it asks only those of recent projects that connect when they open (`StartWindow::asks`). The request names neither a person nor a project.
 
 Projects on the server’s disk are unencrypted. See [Host a sharing server](../guide/sharing-server-linux.md) for deployment and permissions.
 
