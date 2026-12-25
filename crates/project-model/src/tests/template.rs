@@ -253,6 +253,10 @@ fn everything_in_it_belongs_to_whoever_begins_it() {
     e.delete_take(Choice::Take(takes[0].id)).unwrap();
     let marker = e.project().markers()[0].clone();
     assert_eq!(marker.author, me);
+    // The recordings are as old as the project.
+    let file = e.audio_files().remove(0);
+    assert_eq!(file.author, me);
+    assert!(file.made.unix_ms() > 1_000_000);
     check(&e);
 }
 

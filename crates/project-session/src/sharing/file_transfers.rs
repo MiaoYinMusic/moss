@@ -118,6 +118,8 @@ impl Files {
             core.changed.files.extend(self.requested);
             core.changed.files.extend(file);
             self.requested = file;
+            // Somebody can have taken it out of the folder since the last look.
+            self.is_stale |= file.is_some();
         }
     }
 

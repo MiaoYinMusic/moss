@@ -453,12 +453,13 @@ impl Editor {
     /// Who has played what is in a source of notes. Somebody else can have made it when it was
     /// empty. If several people have, it is the one who made it.
     fn player_of(&self, source: SourceId) -> PersonId {
-        let maker = self.maker_of(source.0).unwrap_or(self.me);
+        let maker_of = |id| Some(self.making_of(id)?.1);
+        let maker = maker_of(source.0).unwrap_or(self.me);
         let (notes, controls) = (self.project.notes(source), self.project.controls(source));
         let notes = notes.iter().map(|note| note.id.0);
         let mut players = notes
             .chain(controls.iter().map(|control| control.id.0))
-            .filter_map(|id| self.maker_of(id))
+            .filter_map(maker_of)
             .peekable();
         let first = players.peek().copied().unwrap_or(maker);
         match players.any(|player| player == maker) {

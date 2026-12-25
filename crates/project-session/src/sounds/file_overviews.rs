@@ -7,7 +7,7 @@ use std::sync::Arc;
 use moss_media_files::{FileFacts, MediaError, Peaks, Store, file_facts, preview_peaks};
 use moss_project_model::FileHash;
 
-use super::{FileState, Sounds, Task};
+use super::{Sounds, Task};
 use crate::state::{Core, media_hash};
 use crate::{SAMPLE_RATE, Session};
 
@@ -62,11 +62,7 @@ impl Sounds {
             return;
         }
         let is_next = |file: &&FileHash| {
-            !self.overviews.ready.contains_key(file)
-                && matches!(
-                    self.files.state(**file),
-                    FileState::OnDisk | FileState::Ready
-                )
+            !self.overviews.ready.contains_key(file) && self.files.is_readable(**file)
         };
         let Some(&file) = self.overviews.shown.iter().find(is_next) else {
             return;
@@ -123,6 +119,7 @@ fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::FileState;
     use crate::state::file_hash;
     use crate::support::{LIMIT, Rig, TICK};
     use moss_media_files::{Format, write_wav};
@@ -203,6 +200,20 @@ mod tests {
         assert!(rig.sounds.overviews.reading.is_none());
         rig.sounds.files.add_to_store(bad);
         rig.until("the replacement", |s| s.file_overview(bad).is_some());
+    }
+
+    #[test]
+    fn a_row_that_cannot_be_read_does_not_hold_up_the_next() {
+        let mut rig = Rig::new("Test");
+        let song = imported(&mut rig);
+        let other = store(&rig, &[0.5; 480]);
+        rig.open();
+        rig.until("the song", |s| s.frames(song).is_some());
+        // Its samples stay in memory.
+        std::fs::remove_file(rig.core.store.path(&media_hash(song)).unwrap()).unwrap();
+        rig.show_files(&[song, other]);
+        rig.until("the next row", |s| s.file_overview(other).is_some());
+        assert!(rig.file_overview(song).is_none());
     }
 
     #[test]

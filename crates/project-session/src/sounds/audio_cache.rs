@@ -660,6 +660,11 @@ impl Files {
         self.here.contains(&hash)
     }
 
+    /// Whether it is worth the try to look at it.
+    pub fn is_readable(&self, file: FileHash) -> bool {
+        self.here.contains(&file) && !self.unreadable.contains(&file)
+    }
+
     /// Looking at it has shown that it is not there any more, or that it is damaged.
     pub fn is_bad(&mut self, file: FileHash, is_there: bool) {
         match is_there {

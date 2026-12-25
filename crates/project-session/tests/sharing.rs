@@ -1058,7 +1058,7 @@ fn only_the_requested_unused_recording_comes_after_a_reconnect() {
 #[test]
 fn a_file_that_nobody_has_is_missing_until_somebody_brings_it() {
     let (mut a, mut b) = together();
-    let file = add_file(&mut Rig::new("Cem"), 7, 1_000);
+    let file = add_file(&mut Rig::new("Source"), 7, 1_000);
     assert!(b.is_with_others(file));
     b.fetch_file(Some(file));
     b.until("the server has no copy", |s| {

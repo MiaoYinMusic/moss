@@ -1,5 +1,7 @@
 use super::*;
-use crate::{AudioFile, Bpm, FlexMode, FlexPoint, NewTake, NewTakes, Stroke, UndoScope, Zone};
+use crate::{
+    AudioFile, Bpm, Choice, FlexMode, FlexPoint, NewTake, NewTakes, Stroke, UndoScope, Zone,
+};
 
 fn only_file(e: &Editor) -> AudioFile {
     let mut files = e.audio_files();
@@ -101,6 +103,30 @@ fn the_import_name_wins_over_the_region_and_its_take_even_after_deletion() {
     e.delete_clips(&[clip]).unwrap();
     assert_eq!(e.audio_files()[0].name, "Lead Vocal, Take 2");
     assert_eq!(e.audio_files()[1].name, "Verse.wav");
+}
+
+#[test]
+fn a_take_that_is_deleted_or_undone_keeps_its_name() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record_takes(track, &passes(1, 1), "Lead Vocal").unwrap()[0];
+    e.record_takes(track, &passes(2, 1), "Punch").unwrap();
+    let name = |e: &Editor, file| {
+        let files = e.audio_files();
+        let row = files.iter().find(|row| row.file == hash(file)).unwrap();
+        (row.name.clone(), row.uses())
+    };
+    let folder = e.project().takes_of(e.project().clip(clip).unwrap());
+    let first = folder.unwrap().takes[0].id;
+    e.delete_take(Choice::Take(first)).unwrap();
+    assert_eq!(name(&e, 1), ("Lead Vocal, Take 1".into(), 0));
+    e.undo(UndoScope::Edits).unwrap();
+    // Without the second recording the region has no takes any more.
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(name(&e, 1), ("Lead Vocal".into(), 1));
+    assert_eq!(name(&e, 2), ("Lead Vocal, Take 2".into(), 0));
+    e.delete_clips(&[clip]).unwrap();
+    assert_eq!(name(&e, 2), ("Lead Vocal, Take 2".into(), 0));
 }
 
 #[test]

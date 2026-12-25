@@ -2291,12 +2291,15 @@ impl Editor {
         }
     }
 
-    pub(crate) fn maker_of(&self, id: ObjectId) -> Option<PersonId> {
+    /// The change that made something, and who did. Of what comes from a template, only who
+    /// began the project is known, and when.
+    pub(crate) fn making_of(&self, id: ObjectId) -> Option<(ChangeId, PersonId)> {
         let birth = self.document.record(id)?.entry(Field::BIRTH)?;
-        // Of what comes from a template, only who began the project is known.
         let step = self.history.step(birth.origin);
         let step = step.or_else(|| self.history.step(birth.stamp));
-        Some(step.map_or(self.me, |step| step.change.author.person))
+        Some(step.map_or((birth.stamp, self.me), |step| {
+            (step.change.id, step.change.author.person)
+        }))
     }
 
     /// "You", a name, or "Claude, for Anna".

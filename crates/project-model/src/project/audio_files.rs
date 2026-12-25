@@ -8,7 +8,7 @@ use super::takes::folder_of;
 use super::value::Birth;
 use crate::{
     AudioSpan, ChangeId, ClipId, Editor, Field, FileHash, PersonId, Project, SourceId, SourceKind,
-    TakeFolder, TrackId, TrackKind, Value, ZoneId,
+    Take, TakeFolderId, TrackId, TrackKind, Value, ZoneId,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +25,8 @@ pub struct AudioFile {
     pub regions: Vec<ClipId>,
     /// The zones of Samplers that play it.
     pub zones: Vec<ZoneId>,
-    /// What the song plays of it, sorted, without overlaps.
+    /// What the song plays of it, sorted, without overlaps. Without what a crossfade plays
+    /// beyond the edge of a region.
     pub heard: Vec<Range<u64>>,
 }
 
@@ -96,6 +97,14 @@ impl AudioFile {
 
 type Files = HashMap<FileHash, AudioFile>;
 
+/// A region that is there or was.
+struct PastRegion<'a> {
+    name: &'a str,
+    track: TrackId,
+    source: SourceId,
+    folder: Option<TakeFolderId>,
+}
+
 impl Editor {
     /// One row per file, newest first.
     pub fn audio_files(&self) -> Vec<AudioFile> {
@@ -104,7 +113,7 @@ impl Editor {
         let mut tracks = HashMap::new();
         self.project.audio_regions(&mut files, &mut tracks);
         if files.values().any(|row| row.name.is_empty()) {
-            self.deleted_region_names(&mut files, &mut tracks);
+            self.past_names(&mut files, &mut tracks);
         }
 
         let mut rows: Vec<_> = files.into_values().collect();
@@ -128,9 +137,9 @@ impl Editor {
         let mut sources = Vec::new();
         for source in self.project.sources.values() {
             if let SourceKind::Recording(recording) = &source.kind
-                && let Some(record) = self.document.record(source.id.0)
+                && let Some((made, _)) = self.making_of(source.id.0)
             {
-                sources.push((record.created(), source.id, recording));
+                sources.push((made, source.id, recording));
             }
         }
         sources.sort_unstable_by_key(|&(made, id, _)| (made, id));
@@ -156,31 +165,27 @@ impl Editor {
             if let Some(record) = self.document.record(id.0)
                 && let Value::Zone(zone) = record.raw(Field::ZONE)
                 && zone.valid()
+                && let Some((made, author)) = self.making_of(id.0)
             {
                 let name = self
                     .zone_name(id)
                     .unwrap_or_else(|| record.text(Field::NAME));
-                zones.push((zone, record.created(), id, name));
+                zones.push((zone, made, id, author, name));
             }
         }
-        zones.sort_unstable_by_key(|&(zone, made, id, _)| (zone.file, made, id));
+        zones.sort_unstable_by_key(|&(zone, made, id, ..)| (zone.file, made, id));
         for group in zones.chunk_by(|a, b| a.0.file == b.0.file) {
-            let (first, made, id, _) = group[0];
+            let (first, made, _, author, _) = group[0];
             let row = files.entry(first.file).or_insert_with(|| {
                 let frames = group.iter().map(|(zone, ..)| zone.end).max().unwrap_or(0);
-                AudioFile::new(
-                    first.file,
-                    self.maker_of(id.0).unwrap_or(self.me),
-                    made,
-                    frames,
-                )
+                AudioFile::new(first.file, author, made, frames)
             });
             // A region can have been made from a sample later.
             if made < row.made {
                 row.made = made;
-                row.author = self.maker_of(id.0).unwrap_or(self.me);
+                row.author = author;
             }
-            let mut names = group.iter().map(|&(_, _, _, name)| name);
+            let mut names = group.iter().map(|&(.., name)| name);
             if row.name.is_empty()
                 && let Some(name) = names.find(|s| !s.trim().is_empty())
             {
@@ -192,36 +197,57 @@ impl Editor {
         }
     }
 
-    fn deleted_region_names(&self, files: &mut Files, tracks: &mut HashMap<FileHash, TrackId>) {
-        let mut deleted = Vec::new();
+    /// For what no region plays any more: from the region that had it, or whose take it was.
+    fn past_names(&self, files: &mut Files, tracks: &mut HashMap<FileHash, TrackId>) {
+        let regions = self.past_regions();
+        let mut by_folder = HashMap::new();
+        let mut by_source = HashMap::new();
+        for region in &regions {
+            by_source.entry(region.source).or_insert(region);
+            if let Some(folder) = region.folder {
+                by_folder.entry(folder).or_insert(region);
+            } else if let Some(recording) = self.project.recording(region.source)
+                && let Some(row) = files.get_mut(&recording.file)
+            {
+                row.name_from_region(region.name, None, region.track, tracks);
+            }
+        }
+        for folder in self.project.members.keys() {
+            let takes = self.project.past_takes(*folder, &self.document);
+            // After Undo the region is there without its takes.
+            let had = || takes.iter().find_map(|take| by_source.get(&take.source));
+            let Some(region) = by_folder.get(folder).or_else(had) else {
+                continue;
+            };
+            for (file, take) in self.project.take_names(&takes) {
+                if let Some(row) = files.get_mut(&file) {
+                    row.name_from_region(region.name, take, region.track, tracks);
+                }
+            }
+        }
+    }
+
+    /// Those that are there, and then the deleted ones, the newest first.
+    fn past_regions(&self) -> Vec<PastRegion<'_>> {
+        let mut regions = Vec::new();
         for (id, record) in self.document.objects() {
             if matches!(record.birth(), Some(Birth::Clip))
                 && let Value::Placement(place) = record.raw(Field::PLACEMENT)
-                && (record.is_deleted() || self.project.track(place.track).is_none())
+                && let Some(source) = record.object(Field::SOURCE)
             {
-                deleted.push((record.created(), id, place.track, record));
+                let folder = record.object(Field::TAKE);
+                let region = PastRegion {
+                    name: record.text(Field::NAME),
+                    track: place.track,
+                    source: SourceId(source),
+                    folder: folder.and_then(|id| folder_of(id, &self.document)),
+                };
+                let is_there = self.project.clip(ClipId(id)).is_some();
+                regions.push(((is_there, record.created(), id), region));
             }
         }
-        deleted.sort_unstable_by_key(|&(made, id, ..)| Reverse((made, id)));
-        for (_, _, track, record) in deleted {
-            let name = record.text(Field::NAME);
-            let folder = record
-                .object(Field::TAKE)
-                .and_then(|id| folder_of(id, &self.document))
-                .and_then(|id| self.project.take_folder(id));
-            if let Some(folder) = folder {
-                for (file, take) in self.project.take_names(folder) {
-                    if let Some(row) = files.get_mut(&file) {
-                        row.name_from_region(name, take, track, tracks);
-                    }
-                }
-            } else if let Some(source) = record.object(Field::SOURCE)
-                && let Some(recording) = self.project.recording(SourceId(source))
-                && let Some(row) = files.get_mut(&recording.file)
-            {
-                row.name_from_region(name, None, track, tracks);
-            }
-        }
+        regions.sort_unstable_by_key(|(order, _)| Reverse(*order));
+        regions.into_iter().map(|(_, region)| region).collect()
     }
 }
 
@@ -251,7 +277,9 @@ impl Project {
                 .entry(clip.track)
                 .or_insert_with(Vec::new)
                 .push(clip);
-            let takes = self.takes_of(clip).map(|folder| self.take_names(folder));
+            let takes = self
+                .takes_of(clip)
+                .map(|folder| self.take_names(&folder.takes));
             for file in self.files_of(clip) {
                 if let Some(row) = files.get_mut(&file) {
                     row.regions.push(clip.id);
@@ -270,11 +298,11 @@ impl Project {
     }
 
     /// Only a file that belongs to exactly one of several takes gets its name.
-    fn take_names<'a>(&self, folder: &'a TakeFolder) -> HashMap<FileHash, Option<&'a str>> {
+    fn take_names<'a>(&self, takes: &'a [Take]) -> HashMap<FileHash, Option<&'a str>> {
         let mut names = HashMap::new();
-        for take in &folder.takes {
+        for take in takes {
             if let Some(recording) = self.recording(take.source) {
-                let name = (folder.takes.len() > 1).then_some(take.name.as_str());
+                let name = (takes.len() > 1).then_some(take.name.as_str());
                 names
                     .entry(recording.file)
                     .and_modify(|n| *n = None)
