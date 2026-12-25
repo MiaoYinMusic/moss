@@ -241,6 +241,11 @@ pub fn lanes(
             sound(t, w, &body, &piece(clip, &rest), 0, ink, p);
         }
 
+        let ink = if is_chosen {
+            theme::text()
+        } else {
+            theme::text_dim()
+        };
         let mut left = visible.left() + px(6.0);
         if let Some(button) = speaker(visible, lane.top()) {
             let ink = match audition {
@@ -249,17 +254,12 @@ pub fn lanes(
                     theme::on(theme::accent())
                 }
                 Some(_) => theme::accent(),
-                None => theme::text_dim(),
+                None => ink,
             };
             p.icon(Icon::Speaker, button.center(), 14.0, visible, ink);
             left = button.right() + px(2.0);
         }
         let author = (shows_people && take.author != w.me()).then(|| w.colour_of(take.author));
-        let ink = if is_chosen {
-            theme::text()
-        } else {
-            theme::text_dim()
-        };
         if let Some(Some(color)) = author
             && left + px(6.0) <= visible.right()
         {
