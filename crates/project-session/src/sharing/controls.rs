@@ -393,11 +393,14 @@ impl Session {
 
     /// Fetches this file that the song does not need, behind those that it needs, in place
     /// of the last one asked for. If nobody can send it now, it comes when somebody can.
-    /// `None` leaves only the one that an edit waits for.
     pub fn fetch_file(&mut self, file: Option<FileHash>) {
-        let file = file.or(self.sounds.requested_overview());
+        self.request_file(file, false);
+    }
+
+    /// The one that an edit waits for comes whatever the list asks for.
+    pub(crate) fn request_file(&mut self, file: Option<FileHash>, for_edit: bool) {
         let file = file.filter(|&file| self.sharing.is_shared() && !self.sounds.is_here(file));
-        self.sharing.files.request(&mut self.core, file);
+        self.sharing.files.request(&mut self.core, file, for_edit);
     }
 
     /// Whether it can be asked for. That its author still has it is a guess.

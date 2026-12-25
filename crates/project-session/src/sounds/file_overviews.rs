@@ -50,7 +50,7 @@ impl Session {
     pub fn request_file_overview(&mut self, file: FileHash) {
         self.sounds.overviews.requested = Some(file);
         if self.is_with_others(file) {
-            self.fetch_file(Some(file));
+            self.request_file(Some(file), true);
         }
     }
 
@@ -72,10 +72,6 @@ impl Session {
 }
 
 impl Sounds {
-    pub fn requested_overview(&self) -> Option<FileHash> {
-        self.overviews.requested
-    }
-
     pub(super) fn read_frames(&self, file: FileHash) -> Option<u64> {
         if let Some(sound) = self.files.sound(file) {
             return Some(sound.samples.len() as u64 / 2);

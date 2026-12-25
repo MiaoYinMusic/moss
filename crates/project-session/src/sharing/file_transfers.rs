@@ -78,8 +78,9 @@ pub(super) struct Files {
     wanted: Vec<FileHash>,
     /// What it does not need now, but should have before it leaves the server.
     wanted_too: BTreeSet<FileHash>,
-    /// What somebody wants to look at or hear, although the song does not need it.
-    requested: Option<FileHash>,
+    /// What the song does not need: first what an edit waits for, then what somebody
+    /// wants to look at or hear.
+    requested: [Option<FileHash>; 2],
     /// What the client has been told to fetch and the store does not have yet.
     asked: HashMap<FileHash, Asked>,
     receiving: Option<Transfer>,
@@ -113,11 +114,12 @@ impl Files {
     }
 
     /// Asked in every frame, so the same one again changes nothing.
-    pub fn request(&mut self, core: &mut Core, file: Option<FileHash>) {
-        if self.requested != file {
-            core.changed.files.extend(self.requested);
+    pub fn request(&mut self, core: &mut Core, file: Option<FileHash>, for_edit: bool) {
+        let requested = &mut self.requested[usize::from(!for_edit)];
+        if *requested != file {
+            core.changed.files.extend(*requested);
             core.changed.files.extend(file);
-            self.requested = file;
+            *requested = file;
             // Somebody can have taken it out of the folder since the last look.
             self.is_stale |= file.is_some();
         }
@@ -216,8 +218,10 @@ impl Files {
             self.wanted_too.retain(|file| !here.contains(file));
             self.asked.retain(|file, _| !here.contains(file));
             // It can also have been put there by hand, which nobody else has noticed.
-            self.arrived
-                .extend(self.requested.take_if(|file| here.contains(file)));
+            for requested in &mut self.requested {
+                self.arrived
+                    .extend(requested.take_if(|file| here.contains(file)));
+            }
         }
     }
 
@@ -365,7 +369,7 @@ impl Files {
             .chain(&self.wanted)
             .chain(&self.wanted_too)
             .copied()
-            .chain(self.requested)
+            .chain(self.requested.into_iter().flatten())
             .find(|file| {
                 !self.here.contains(file)
                     && !self.asked.contains_key(file)
@@ -551,9 +555,8 @@ impl Files {
             Some(Asked::Arrived) => Some(FileState::Downloading(1.0)),
             Some(Asked::Absent) if is_alone || !is_wanted => None,
             Some(_) => Some(FileState::Downloading(0.0)),
-            None => {
-                (is_wanted || self.requested == Some(file)).then_some(FileState::Downloading(0.0))
-            }
+            None => (is_wanted || self.requested.contains(&Some(file)))
+                .then_some(FileState::Downloading(0.0)),
         }
     }
 

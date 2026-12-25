@@ -1056,8 +1056,9 @@ fn only_the_requested_unused_recording_comes_after_a_reconnect() {
     assert!(!b.is_with_others(file));
     assert_same_file(&a, &b, file);
     assert_eq!(path_of(&b, other), None);
-    // Closing the list does not end what an edit waits for.
+    // Neither another selection in the list nor closing it ends what an edit waits for.
     b.request_file_overview(other);
+    b.fetch_file(Some(file));
     b.fetch_file(None);
     b.until("for the edit", |s| s.file_overview(other).is_some());
 }
