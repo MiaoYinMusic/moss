@@ -568,11 +568,11 @@ fn a_merged_comp_and_a_new_choice_do_not_mix() {
             let e = &mut band.editors[0];
             let track = e.project().clip(clip).unwrap().track;
             let folder = e.project().takes_of(e.project().clip(clip).unwrap());
-            let take = Some(folder.unwrap().takes[0].id);
+            let take = folder.unwrap().takes[0].id;
             let part = |start| Stroke {
                 start,
                 end: start + BEAT,
-                take,
+                take: Some(take),
             };
             e.comp(clip, &[part(BAR)]).unwrap();
             way.part(band);
@@ -590,8 +590,7 @@ fn a_merged_comp_and_a_new_choice_do_not_mix() {
             if paint {
                 e.comp(clip, &[part(BEAT)]).unwrap();
             } else {
-                e.choose_take(clip, crate::Choice::Take(take.unwrap()))
-                    .unwrap();
+                e.choose_take(clip, crate::Choice::Take(take)).unwrap();
             }
             let winner = &band.editors[way.order[0]];
             let expected = heard(winner, track);
