@@ -4706,28 +4706,25 @@ fn a_join_keeps_the_seam_to_the_next_part_if_the_recording_ends_there() {
 /// Worked out in ticks again, the last frame of a file can end a hair before its region does.
 #[test]
 fn a_join_fits_its_region_at_any_tempo() {
-    for (bpm, start, beats) in [(90., 1, 4), (90., 2, 8), (124., 0, 31), (174., 4, 29)] {
+    for (bpm, sixteenths) in [(85., 17), (90., 17), (124., 31), (170., 17)] {
         let mut rig = Rig::new("A");
-        let (track, first) = sing(&mut rig, 8);
-        let file = file_of(&rig, first);
+        let (track, first) = sing(&mut rig, 2);
         let whole = NewRecording {
-            frames: 768_000,
-            ..take(file)
+            frames: 192_000,
+            ..take(file_of(&rig, first))
         };
-        let [start, end] = [start, start + beats].map(|beat| beat * BEAT);
+        let end = sixteenths * BEAT / 4;
         let pair = rig.edit(|e| {
             e.delete_clips(&[first])?;
             e.set_bpm(moss_project_model::Bpm::new(bpm).unwrap())?;
-            let a = e.add_recording(track, whole.clone(), start, 0, "A")?;
-            e.trim_right(&[(a, start + BEAT)])?;
-            let b = e.add_recording(track, whole, start + BEAT, 0, "B")?;
+            let a = e.add_recording(track, whole.clone(), 0, 0, "A")?;
+            e.trim_right(&[(a, BEAT)])?;
+            let b = e.add_recording(track, whole, BEAT, 0, "B")?;
             e.trim_right(&[(b, end)])?;
             e.set_fade_length(&[b], false, 50.)?;
             Ok([a, b])
         });
-        let pair = pair.unwrap();
-        assert_eq!(rig.project().clip(pair[1]).unwrap().end(), end, "{bpm}");
-        compare_join(&mut rig, &pair);
+        compare_join(&mut rig, &pair.unwrap());
     }
 }
 

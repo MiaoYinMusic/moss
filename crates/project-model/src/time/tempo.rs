@@ -45,9 +45,10 @@ fn recording_end(start: f64, frames: u64, bpm: Bpm) -> f64 {
 impl TempoMap {
     /// The tick on which a recording ends on its own clock.
     pub fn recording_end(&self, frames: u64, beat_zero: i64) -> f64 {
+        let zero = beat_zero as f64;
         match self.constant() {
-            Some(bpm) => recording_end(self.tick_at(-beat_zero as f64), frames, bpm),
-            None => self.tick_at(frames as f64 - beat_zero as f64),
+            Some(bpm) => recording_end(self.tick_at(-zero), frames, bpm),
+            None => self.tick_at(frames as f64 - zero),
         }
     }
 
