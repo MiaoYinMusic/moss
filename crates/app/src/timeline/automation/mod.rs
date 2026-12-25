@@ -1319,11 +1319,12 @@ impl Timeline {
     }
 }
 
-/// A mute switches, and a level line has nothing to bend.
+/// A mute switches, and a level line or a jump has nothing to bend.
 fn is_bendable(lane: &Lane, curve: &Curve, line: [CurvePoint; 2]) -> bool {
+    let is_jump = line[1].tick - line[0].tick <= 1;
     let [from, to] = line.map(|point| lane.y_of(point.value));
     let is_level = (from - to).abs() < px(LEVEL);
-    lane.of.motion() != Motion::Step && !is_level && is_one_line(curve, line)
+    lane.of.motion() != Motion::Step && !is_jump && !is_level && is_one_line(curve, line)
 }
 
 /// Whether two neighbours are also neighbours in the curve that is heard. In regions that
