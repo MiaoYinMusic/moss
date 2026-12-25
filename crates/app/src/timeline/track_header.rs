@@ -385,7 +385,6 @@ impl Timeline {
     }
 
     pub fn add_track(&mut self, kind: TrackKind, cx: &mut Context<Self>) {
-        self.dialog = None;
         let after = self.document.read(cx).selection().track;
         let id = self
             .document
@@ -455,10 +454,10 @@ impl Timeline {
         });
     }
 
-    pub fn press_tools(&mut self, p: Pt, cx: &mut Context<Self>) {
+    pub fn press_tools(&mut self, p: Pt, window: &mut Window, cx: &mut Context<Self>) {
         let [new, duplicate, automation, globals] = tool_buttons(self);
         if new.contains(&p) {
-            self.new_tracks(cx);
+            self.new_tracks(window, cx);
         } else if duplicate.contains(&p) {
             self.duplicate_track(cx);
         } else if automation.contains(&p) {
@@ -721,6 +720,16 @@ pub fn tools(t: &Timeline, p: &mut Painter) {
     }
 }
 
+/// What stands for a track of this kind.
+pub fn icon_of(kind: TrackKind) -> Icon {
+    match kind {
+        TrackKind::Instrument => Icon::Keys,
+        TrackKind::Audio => Icon::Wave,
+        TrackKind::Folder => Icon::Folder,
+        TrackKind::Bus | TrackKind::Output => Icon::Mixer,
+    }
+}
+
 pub fn paint_header(
     t: &Timeline,
     index: usize,
@@ -815,12 +824,7 @@ pub fn paint_header(
     }
     let tile = layout.tile;
     let width = f32::from(tile.size.width);
-    let icon = match track.kind {
-        TrackKind::Instrument => Icon::Keys,
-        TrackKind::Audio => Icon::Wave,
-        TrackKind::Folder => Icon::Folder,
-        TrackKind::Bus | TrackKind::Output => Icon::Mixer,
-    };
+    let icon = icon_of(track.kind);
     let quiet = muted || state.silenced_by_solo;
     let back = if quiet { theme::control_hover() } else { color };
     p.rounded(tile, width * 0.25, back);

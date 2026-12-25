@@ -1645,6 +1645,7 @@ fn mixer(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Value {
     if t.kind == TrackKind::Audio {
         let input = s.track_input(t.id);
         value["input"] = json!({"first":input.first+1,"stereo":input.stereo});
+        value["monitoring"] = json!(s.track_state(t.id).monitoring);
     }
     value["heard"] = json!({
         "volume_db": s.value_of(Automated::Volume(t.id)),

@@ -2,7 +2,7 @@
 
 [English](../../en/features/instruments-and-routing.md)
 
-新建的软件乐器轨道是空的。点 Instrument 或 Audio FX 空槽搜索，已有插件左边是开关，中间打开窗口，右边换掉或移除。菜单先列[收藏和自己的分组](#收藏和插件分组)，再列 Moss 自带的插件和最近使用的，然后是类别和厂商。打字就搜索全部插件。同名插件有多种格式时才加 Audio Units、VST3 或 CLAP。扫描和停用在 Settings → Plug-ins 里。
+新建的软件乐器轨道是空的，除非在 [New Track](mixing.md#新建轨道) 里就选了乐器。点 Instrument 或 Audio FX 空槽搜索，已有插件左边是开关，中间打开窗口，右边换掉或移除。菜单先列[收藏和自己的分组](#收藏和插件分组)，再列 Moss 自带的插件和最近使用的，然后是类别和厂商。打字就搜索全部插件。同名插件有多种格式时才加 Audio Units、VST3 或 CLAP。扫描和停用在 Settings → Plug-ins 里。
 
 同名的不同格式不能共用设置，Take Over 要装同一格式。
 

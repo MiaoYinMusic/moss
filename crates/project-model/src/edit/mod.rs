@@ -24,7 +24,7 @@ mod timing;
 mod tracks;
 
 pub use audio_files::FilePlace;
-pub use automation::AutomationPass;
+pub use automation::{AutomationPass, RegionAutomation, Standing};
 pub use clips::{ClipTarget, NewRecording};
 pub use flex::NO_CUT;
 pub use midi_takes::{NewMidiTake, NoteCopies, OverlappingMidi, SavedMidiTake, begins_behind};

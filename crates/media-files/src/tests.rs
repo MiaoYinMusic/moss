@@ -451,6 +451,17 @@ fn store_hashes_exact_bytes_deduplicates_and_detects_corruption() {
 }
 
 #[test]
+fn an_existing_store_is_opened_without_making_one() {
+    let tmp = Temp::new();
+    let folder = tmp.path("store");
+    assert!(Store::existing(&folder).is_none());
+    assert!(!folder.exists());
+    let store = Store::open(&folder).unwrap();
+    let hash = store.put_bytes(b"abc", "wav").unwrap();
+    assert!(Store::existing(&folder).unwrap().path(&hash).is_some());
+}
+
+#[test]
 fn concurrent_publication_ignores_interrupted_copies() {
     const CHILD: &str = "MOSS_TEST_SHARED_FOLDER";
     let bytes = vec![37; 512 * 1024 + 3];

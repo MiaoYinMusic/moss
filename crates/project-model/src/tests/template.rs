@@ -210,9 +210,10 @@ fn a_new_project_has_the_song_but_not_its_past() {
         ] {
             assert!(!contains(&bytes, past), "{past} in {}", folder.display());
         }
-        let (changes, local) = ProjectFolder::read(&folder).unwrap();
+        let contents = ProjectFolder::read(&folder).unwrap();
+        let local = contents.local.unwrap();
         for who in [0, 1].map(|who| person(who).id) {
-            assert!(!is_in(who, &changes) && local.person != who);
+            assert!(!is_in(who, &contents.changes) && local.person != who);
             assert!(is_in(who, &band.server), "or this finds nobody");
         }
         assert!(contains(&bytes, "Verse"));

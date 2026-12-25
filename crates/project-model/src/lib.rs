@@ -17,6 +17,7 @@
 //! replicas can never disagree because of rounding. A clip shows a part of a
 //! [`Source`], in time of the source; see [`Clip`].
 
+mod alternatives;
 mod change;
 mod conflicts;
 pub mod demo;
@@ -40,6 +41,7 @@ pub use project::sampler_zones::{
     slice_set,
 };
 
+pub use alternatives::Alternative;
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT};
 pub use change_table::Document;
 pub use conflicts::{EditConflict, Outcome};
@@ -47,8 +49,8 @@ pub use edit::{
     Apart, AutomationPass, ClipTarget, FilePlace, MAX_SENDS, Moves, NO_CUT, NewControl,
     NewMidiTake, NewNote, NewRecording, NewTake, NewTakes, NewVersion, NoteCopies, OutOfStep,
     OverlappingAudio, OverlappingMidi, PITCH_VERSION, PitchEdit, PitchNote, PitchScale,
-    PitchTarget, QuantizeOptions, Retimed, Retiming, SavedMidiTake, Step, Stroke, begins_behind,
-    passed_controls,
+    PitchTarget, QuantizeOptions, RegionAutomation, Retimed, Retiming, SavedMidiTake, Standing,
+    Step, Stroke, begins_behind, passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};
@@ -80,7 +82,7 @@ pub use project::{
     MIN_VOLUME_DB, Note, Person, Project, Recording, RenderFingerprint, Slot, Source, SourceKind,
     TempoPoint, Track, Version,
 };
-pub use project_folder::{FolderError, InputChannels, Local, ProjectFolder};
+pub use project_folder::{FolderError, Glance, InputChannels, Local, ProjectFolder};
 pub use template::Snapshot;
 pub use time::bars::{Bar, Bars, Beat};
 pub use time::chord::{Chord, ChordKind, ChordSpan, Extension, Extensions};

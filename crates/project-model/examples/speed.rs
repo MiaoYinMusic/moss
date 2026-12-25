@@ -2,12 +2,13 @@
 //!
 //! `cargo run --release --offline -p moss-project-model --example speed`
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use moss_project_model::{
-    Bpm, ClipId, ClipTarget, Clock, Device, Editor, FileHash, NewNote, NewRecording, NoteId,
-    Person, PersonId, Plugin, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE, TrackId, TrackKind,
-    UndoScope,
+    Bpm, ChangeId, ClipId, ClipTarget, Clock, Device, Editor, FileHash, NewNote, NewRecording,
+    NoteId, Person, PersonId, Plugin, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE, TrackId,
+    TrackKind, UndoScope,
 };
 
 const CLIPS: i64 = 2_000;
@@ -16,6 +17,8 @@ fn main() {
     measure(50, true);
     measure(90, false);
     measure_audio_files();
+    measure_long_log(0);
+    measure_long_log(10);
 }
 
 fn measure_audio_files() {
@@ -40,6 +43,97 @@ fn measure_audio_files() {
         "{:40} {time:>10.1?}",
         "list 500 audio files in 5,000 regions"
     );
+}
+
+/// A shared song with 100 000 changes, half of them in Main and the others spread over so many
+/// alternatives.
+fn measure_long_log(alternatives: usize) {
+    const CHANGES: usize = 100_000;
+    let person = Person {
+        id: PersonId::from_raw(7),
+        name: "Anna".into(),
+        colour: None,
+    };
+    let path = std::env::temp_dir().join(format!("moss-speed-{}.moss", std::process::id()));
+    let mut editor = Editor::create(&path, person.clone()).expect("a new folder");
+    let (tracks, clips) = fill(&mut editor, 10);
+    // Each of them changes something, or it would not be stored.
+    let edit = |editor: &mut Editor, numbers: Range<usize>| {
+        for i in numbers {
+            let clip = clips[i % clips.len()];
+            let done = match i % 4 {
+                0 => editor.rename_clips(&[clip], &format!("Take {i}")),
+                1 => editor.set_volume(tracks[i % tracks.len()], (i % 5_000 + 1) as f64 / -100.0),
+                2 => {
+                    let clip = editor.project().clip(clip).expect("not deleted");
+                    let target = ClipTarget {
+                        clip: clip.id,
+                        track: clip.track,
+                        start: clip.start + TICKS_PER_QUARTER,
+                    };
+                    editor.move_clips(&[target])
+                }
+                _ => editor.set_clip_fades(&[clip], i as f64 / 1_000.0, 0.0),
+            };
+            done.expect("a valid edit");
+        }
+    };
+    let there = editor.history_len();
+    let in_main = if alternatives == 0 {
+        CHANGES
+    } else {
+        CHANGES / 2
+    };
+    edit(&mut editor, there..in_main);
+    for i in 0..alternatives {
+        editor
+            .open_alternative(ChangeId::MAIN)
+            .expect("it is there");
+        let name = format!("Version {i}");
+        editor.new_alternative(&name).expect("the disk has room");
+        let count = CHANGES / 2 / alternatives;
+        edit(&mut editor, in_main + i * count..in_main + (i + 1) * count);
+    }
+    let ids: Vec<_> = editor.unsent().map(|change| change.id).collect();
+    for (id, number) in ids.iter().zip(1..) {
+        editor.acknowledged(*id, number).expect("the disk has room");
+    }
+    println!("\n{} changes, {alternatives} alternatives", ids.len());
+    drop(editor);
+
+    let open = || Editor::open(&path, person.clone()).expect("it was just made");
+    let mut times: Vec<_> = (0..15).map(|_| timed(open).1).collect();
+    times.sort_unstable();
+    println!("{:40} {:>10.1?} median", "open the folder", times[7]);
+    let mut editor = open().0;
+    let ids: Vec<_> = editor.alternatives().iter().map(|it| it.id).collect();
+    if alternatives > 0 {
+        let mut switch = |name, ids: &[ChangeId]| {
+            let open = |id: &ChangeId| {
+                let (done, time) = timed(|| editor.open_alternative(*id));
+                done.expect("it is there");
+                time
+            };
+            let mut times: Vec<_> = ids.iter().map(open).collect();
+            times.sort_unstable();
+            println!("{name:40} {:>10.1?} median", times[times.len() / 2]);
+        };
+        switch("open another alternative", &ids[1..]);
+        switch("open Main", &ids[..1]);
+        let (done, time) = timed(|| editor.new_alternative("Another"));
+        done.expect("the disk has room");
+        println!("{:40} {time:>10.1?}", "begin an alternative");
+        let last = editor.unsent().last().expect("it was just made");
+        println!(
+            "{:40} {:>10}",
+            "bytes of its beginning",
+            last.to_bytes().len()
+        );
+    }
+    let (_, time) = timed(|| editor.unsent().count());
+    println!("{:40} {time:>10.1?}", "look for what is not sent");
+    drop(editor);
+    std::fs::remove_dir_all(path).expect("it was just made");
 }
 
 fn measure(notes_per_clip: i64, with_edits: bool) {

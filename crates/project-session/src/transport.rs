@@ -3,10 +3,10 @@
 //! When listening together, the room decides when it starts. `sharing` then does
 //! what the engine would be told here.
 
-use moss_project_model::Ticks;
+use moss_project_model::{ClipId, Ticks};
 
 use crate::state::Core;
-use crate::{Session, SessionError};
+use crate::{AgentEdit, Session, SessionError};
 
 /// What the control bar shows. The playhead is not in here, because it moves all
 /// the time: see [`Session::playhead`].
@@ -31,6 +31,17 @@ impl Transport {
 impl Core {
     /// Plays from `tick`, on this computer only.
     pub fn play_from(&mut self, tick: Ticks) {
+        self.begin_at(tick);
+        self.correct_playback(tick);
+    }
+
+    pub(crate) fn begin_at(&mut self, tick: Ticks) {
+        self.starts += 1;
+        self.started_at = tick.clamp(0, moss_project_model::MAX_TIME);
+    }
+
+    /// Keep playing with the room after drifting away.
+    pub fn correct_playback(&mut self, tick: Ticks) {
         self.stop_file();
         self.jumps += 1;
         self.engine.seek(tick);
@@ -49,6 +60,9 @@ impl Core {
 
     /// Moves the playhead, whether it plays or not.
     pub fn seek(&mut self, tick: Ticks) {
+        if self.transport.playing {
+            self.begin_at(tick);
+        }
         self.jumps += 1;
         self.engine.seek(tick);
     }
@@ -100,7 +114,10 @@ impl Session {
                 at.or_else(|| self.transport().active_cycle().map(|c| c.0))
                     .unwrap_or_else(|| self.playhead().max(0.) as Ticks),
             ),
-            Audition::Stop => self.core.stop_playing(),
+            Audition::Stop => {
+                self.recording.hear(&self.core);
+                self.core.stop_playing();
+            }
             Audition::Seek(at) => self.core.seek(at),
             Audition::Cycle(range) => self
                 .core
@@ -189,6 +206,39 @@ impl Session {
         self.core.changed.transport = true;
     }
 
+    /// Puts what was played since playback began into the project, as if it had been
+    /// recorded. Works also after Stop.
+    pub fn capture_midi(&mut self) -> Result<(), SessionError> {
+        self.capture_midi_for(None).map(|_| ())
+    }
+
+    /// Like [`Self::capture_midi`], with the author of the edit. Returns the regions.
+    pub fn capture_midi_for(&mut self, by: Option<AgentEdit>) -> Result<Vec<ClipId>, SessionError> {
+        self.recording.hear(&self.core);
+        if self.transport().recording {
+            return Err(SessionError::say("Recording is on. Press R to end it."));
+        }
+        self.check_last_recording()?;
+        let regions = self.recording.capture_midi(&mut self.core, by)?;
+        if self.transport().playing {
+            self.plan_capture(&regions);
+        }
+        Ok(regions)
+    }
+
+    fn check_last_recording(&self) -> Result<(), SessionError> {
+        if self.recording.is_refused() {
+            return Err(SessionError::say(
+                "The disk is full, so the last recording is not in the project yet. Free some \
+                 disk space, or save the project on another disk.",
+            ));
+        }
+        if self.recording.is_finishing() {
+            return Err(SessionError::say(crate::session::STILL_WRITING));
+        }
+        Ok(())
+    }
+
     /// The record button, and the key R. Records the armed audio tracks together
     /// with the armed or selected instrument, after the count-in. While something
     /// plays, the recording begins at once. During a recording, it ends that and
@@ -200,19 +250,10 @@ impl Session {
             return Ok(());
         }
         // The plan stands still during a recording, so it must be up to date.
+        self.hold_region_gains(Default::default());
         self.core.changed = self.tick();
         self.recording.forget_undone();
-        if self.recording.is_refused() {
-            return Err(SessionError::say(
-                "The disk is full, so the last recording is not in the project yet. Free some \
-                 disk space, or save the project on another disk.",
-            ));
-        }
-        if self.recording.is_finishing() {
-            return Err(SessionError::say(
-                "The last recording is still being written. Try again in a moment.",
-            ));
-        }
+        self.check_last_recording()?;
         // Recording is for oneself: what others do with the transport must not
         // touch it.
         self.sharing.leave_for_recording(&mut self.core);

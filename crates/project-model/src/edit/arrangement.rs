@@ -3,13 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::automation::Stretch;
 use super::midi_takes::NoteCopies;
 use super::{keys_between, title};
 use crate::project::arrangement::length_of;
 use crate::project::value::Birth;
 use crate::{
-    Automated, ChangeKind, Clip, ClipId, CompId, Curve, EditError, Editor, Field, Loop, MAX_TIME,
-    MarkerId, Motion, ObjectId, Placement, Point, SongSectionId, Ticks, TrackKind, Value,
+    Automated, ChangeKind, Clip, ClipId, CompId, EditError, Editor, Field, Loop, MAX_TIME,
+    MarkerId, ObjectId, Placement, Point, SongSectionId, Ticks, TrackKind, Value,
 };
 
 const MISSING_MARKER: EditError =
@@ -546,43 +547,30 @@ impl Editor {
         let lanes = self.project.points.clone();
         self.arrange_tempo(blocks)?;
         for (of, lane) in lanes {
-            for b in removed {
-                for p in b.points(&lane.list) {
-                    self.put(p.id, Field::DELETED, true);
-                }
-            }
             if of == Automated::Tempo {
+                for b in removed {
+                    for p in b.points(&lane.list) {
+                        self.put(p.id, Field::DELETED, true);
+                    }
+                }
                 continue;
             }
-            let mut edges = Vec::new();
+            let mut stretches = Vec::new();
             for b in blocks {
-                let inside = b.points(&lane.list);
-                border_points(&mut edges, *b, inside, &lane.curve);
-                for p in inside {
-                    self.translate_point(of, p, *b)?;
+                if let Some(last) = b.points(&lane.list).last() {
+                    within_song(last.tick + b.by)?;
                 }
+                stretches.push(Stretch {
+                    lane: lane.clone(),
+                    from: b.from,
+                    to: b.to,
+                    by: b.by,
+                    copy: b.copy,
+                });
             }
-            for edge in needed_edges(edges, of.motion()) {
-                self.put_point(of, edge.tick, edge.value)?;
-            }
+            self.write_stretches(of, &stretches)?;
         }
         Ok(())
-    }
-
-    fn translate_point(
-        &mut self,
-        of: Automated,
-        point: &Point,
-        b: Block,
-    ) -> Result<crate::PointId, EditError> {
-        let tick = within_song(point.tick + b.by)?;
-        if b.copy {
-            return self.put_point(of, tick, point.value);
-        }
-        if b.by != 0 {
-            self.put(point.id, Field::START, tick);
-        }
-        Ok(point.id)
     }
 
     fn arrange_tempo(&mut self, blocks: &[Block]) -> Result<(), EditError> {
@@ -679,70 +667,6 @@ impl Editor {
         }
         Ok(())
     }
-}
-
-/// Only the first and last real points of each block can be neighbours of
-/// a new point. Keep those as anchors when simplifying the joins.
-#[derive(Clone, Copy)]
-struct Edge {
-    tick: Ticks,
-    value: f64,
-    added: bool,
-}
-
-fn border_points(edges: &mut Vec<Edge>, b: Block, points: &[Point], curve: &Curve) {
-    let mut push = |tick, value, added| {
-        edges.push(Edge {
-            tick: tick + b.by,
-            value,
-            added,
-        })
-    };
-    if points.first().is_none_or(|p| p.tick != b.from) {
-        push(b.from, curve.at(b.from as f64), true);
-    }
-    if let Some(p) = points.first() {
-        push(p.tick, p.value, false);
-    }
-    if points.len() > 1
-        && let Some(p) = points.last()
-    {
-        push(p.tick, p.value, false);
-    }
-    if curve.motion() != Motion::Step
-        && b.to <= MAX_TIME
-        && b.to - 1 > b.from
-        && points.last().is_none_or(|p| p.tick != b.to - 1)
-    {
-        push(b.to - 1, curve.at((b.to - 1) as f64), true);
-    }
-}
-
-fn needed_edges(edges: Vec<Edge>, motion: Motion) -> impl Iterator<Item = Edge> {
-    let mut kept: Vec<Edge> = Vec::new();
-    for next in edges {
-        while let Some(mid) = kept.last().filter(|m| m.added) {
-            let expected = if kept.len() == 1 {
-                next.value
-            } else {
-                let prev = kept[kept.len() - 2];
-                let share = (mid.tick - prev.tick) as f64 / (next.tick - prev.tick) as f64;
-                motion.between(prev.value, next.value, share)
-            };
-            if (mid.value - expected).abs() > 1e-9 {
-                break;
-            }
-            kept.pop();
-        }
-        kept.push(next);
-    }
-    if let [.., prev, last] = kept.as_slice()
-        && last.added
-        && prev.value == last.value
-    {
-        kept.pop();
-    }
-    kept.into_iter().filter(|p| p.added)
 }
 
 #[derive(Default)]

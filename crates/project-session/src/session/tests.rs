@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use moss_project_model::{
-    Automated, Bpm, EditError, Editor, TICKS_PER_QUARTER, TrackKind, UndoScope,
+    Automated, Bpm, ClipId, EditError, Editor, TICKS_PER_QUARTER, TrackKind, UndoScope, gain_of,
 };
 
-use crate::support::{Rig, TempFolder, effect, instrument, peak};
+use crate::support::{Rig, TempFolder, difference, effect, instrument, peak};
 use crate::{Session, SessionError};
 
 const BAR: i64 = 4 * TICKS_PER_QUARTER;
@@ -205,6 +205,163 @@ fn a_fader_in_a_hand_stays_there_whatever_happens_around_it() {
     rig.release(volume).unwrap();
     rig.hold(volume, 0.0);
     assert!(rig.core.mix.held.is_empty() && rig.value_of(volume).is_none());
+}
+
+#[test]
+fn a_held_region_gain_changes_the_sound_without_an_edit_or_a_jump() {
+    let (mut rig, id) = recorded_region();
+    let project = rig.project().clone();
+    let history = rig.history();
+    let undo = rig.editor().undo_label(UndoScope::Edits).map(str::to_owned);
+    let unsent = rig.editor().unsent().count();
+    rig.play_from(0);
+    let mut heard = rig.advance(Duration::from_millis(50));
+    let step = |s: &[f32]| difference(&s[2..], &s[..s.len() - 2]);
+    let largest = step(&heard);
+    let at = heard.len();
+    let level = heard[at - 2];
+    assert!(level > 0.1);
+    let position = rig.playhead();
+    let jumps = rig.core.jumps;
+    let mut changed = Default::default();
+    // A quick hand: one step after the other.
+    for db in 1..=6 {
+        rig.hold_region_gains([(id, db.into())].into());
+        assert!(rig.core.editor.take_outgoing().is_empty());
+        changed = rig.tick();
+        let before = heard[heard.len() - 2];
+        heard.extend(rig.advance(Duration::from_millis(5)));
+        assert!(heard[heard.len() - 2] > 1.05 * before, "{db} dB");
+    }
+    let moved = heard.len();
+    heard.extend(rig.advance(Duration::from_millis(50)));
+    for sample in &heard[moved + 2 * 480..] {
+        let ratio = sample / level;
+        assert!((ratio - gain_of(6.)).abs() < 0.001, "{ratio}");
+    }
+    assert!(step(&heard[at - 2..]) <= largest);
+    assert!(rig.transport().playing && rig.playhead() > position);
+    assert!(rig.core.engine.heard_at(rig.host_time()).unwrap().playing);
+    assert_eq!(rig.core.jumps, jumps);
+    assert!(changed.region_gains && changed.project.is_empty());
+    assert_eq!(rig.project(), &project);
+    assert_eq!(rig.history(), history);
+    assert_eq!(rig.editor().undo_label(UndoScope::Edits), undo.as_deref());
+    assert_eq!(rig.editor().unsent().count(), unsent);
+    rig.hold_region_gains([(id, 6.)].into());
+    assert!(!rig.tick().region_gains);
+}
+
+fn recorded_region() -> (Rig, ClipId) {
+    use moss_media_files::{Format, write_wav};
+
+    let mut rig = Rig::new("A");
+    let path = rig.folder().join("Ramp.wav");
+    // A short rise to measure the largest step, then a steady level through the edit.
+    let frames: Vec<_> = (0..48_000)
+        .flat_map(|i| [((i - 512) as f32 / 256.).clamp(0., 0.125); 2])
+        .collect();
+    write_wav(&path, &frames, crate::SAMPLE_RATE, 2, Format::Float32).unwrap();
+    rig.import_audio(&path, None, 0).unwrap();
+    rig.until("the recording", |s| s.project().clips().len() == 1);
+    let id = rig.project().clips().next().unwrap().id;
+    (rig, id)
+}
+
+#[test]
+fn holding_the_second_half_of_a_split_sounds_like_the_edit() {
+    let (mut rig, left) = recorded_region();
+    let track = rig.project().clip(left).unwrap().track;
+    let right = rig
+        .edit(|e| e.split_clips(&[left], TICKS_PER_QUARTER))
+        .unwrap()[0];
+    rig.tick();
+    assert_eq!(rig.project().audio_spans(track).len(), 1);
+    let listen = |rig: &mut Rig| {
+        rig.tick();
+        rig.advance(Duration::from_millis(50));
+        rig.play_from(0);
+        let heard = rig.advance(Duration::from_millis(750));
+        rig.stop();
+        rig.advance(Duration::from_millis(50));
+        heard
+    };
+    rig.hold_region_gains([(right, 6.)].into());
+    let held = listen(&mut rig);
+    rig.hold_region_gains(Default::default());
+    rig.edit(|e| e.set_clip_gain(&[right], 6.)).unwrap();
+    let edited = listen(&mut rig);
+    assert!(peak(&edited[60_000..]) > 1.9 * peak(&edited[..40_000]));
+    assert_eq!(difference(&held, &edited), 0.);
+}
+
+fn level(rig: &mut Rig) -> f32 {
+    rig.tick();
+    *rig.advance(Duration::from_millis(50)).last().unwrap()
+}
+
+#[test]
+fn letting_go_restores_the_sound_even_if_a_held_region_disappears() {
+    let (mut rig, id) = recorded_region();
+    rig.play_from(0);
+    let original = level(&mut rig);
+    rig.hold_region_gains([(id, -6.)].into());
+    assert!(level(&mut rig) < 0.6 * original);
+    rig.hold_region_gains(Default::default());
+    assert_eq!(level(&mut rig), original);
+    rig.hold_region_gains([(id, 6.)].into());
+    assert!(level(&mut rig) > original);
+    rig.edit(|e| e.delete_clips(&[id])).unwrap();
+    assert_eq!(level(&mut rig), 0.);
+    rig.hold_region_gains(Default::default());
+    assert_eq!(level(&mut rig), 0.);
+}
+
+#[test]
+fn letting_go_of_a_gain_plans_the_side_chains_again() {
+    let (mut rig, id) = recorded_region();
+    let source = rig.project().clip(id).unwrap().track;
+    let listener = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "", None)?;
+            let compressor = crate::effects::device_of(moss_effects::Effect::Compressor);
+            let slot = e.add_slot(track, compressor, None, None)?;
+            e.set_side_chain(&[slot], Some(source))?;
+            Ok(track)
+        })
+        .unwrap();
+    rig.tick();
+    rig.hold_region_gains([(id, 6.)].into());
+    assert!(!rig.unplanned.1.tracks.contains(&listener));
+    rig.tick();
+    // Without an edit, nothing else tells it that its print fits again.
+    rig.hold_region_gains(Default::default());
+    assert!(rig.unplanned.1.tracks.contains(&listener));
+}
+
+#[test]
+fn recording_lets_go_of_region_gains_and_defers_new_ones() {
+    let (mut rig, id) = recorded_region();
+    let (keys, _) = rig.add_instrument("Keys");
+    rig.select_track(Some(keys));
+    rig.core.preferences.metronome_while_recording = false;
+    rig.edit(|e| e.set_clip_gain(&[id], -3.)).unwrap();
+    rig.play_from(0);
+    let original = level(&mut rig);
+    rig.hold_region_gains([(id, 6.)].into());
+    assert!(level(&mut rig) > original);
+    rig.record().unwrap();
+    assert_eq!(rig.region_gain(rig.project().clip(id).unwrap()), -3.);
+    assert_eq!(level(&mut rig), original);
+    rig.hold_region_gains([(id, -9.)].into());
+    // A mixer change still sends a plan during recording.
+    rig.set_master_volume(0.);
+    assert_eq!(level(&mut rig), original);
+    let track = rig.project().clip(id).unwrap().track;
+    assert!(rig.unplanned.1.tracks.contains(&track));
+    rig.record().unwrap();
+    let after = level(&mut rig) / original;
+    assert!((after - gain_of(-6.)).abs() < 0.001, "{after}");
 }
 
 #[test]

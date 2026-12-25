@@ -4,6 +4,8 @@ use moss_project_model::{Automated, SendId, SlotId, Tap};
 use moss_project_session::AutomationMode;
 
 use super::*;
+use crate::settings::MoveAutomation;
+use crate::settings_window;
 use crate::widgets::text_field::TextFieldEvent;
 
 // Nothing carries it out, so that its line is dimmed.
@@ -355,7 +357,7 @@ impl ProjectWindow {
                 w.edit(cx, |e| e.ignore_automation(&[track], !is_off));
             });
         });
-        vec![
+        let mut groups = vec![
             vec![
                 command::<Cut>(false),
                 command::<Copy>(false),
@@ -376,7 +378,28 @@ impl ProjectWindow {
                 ])
                 .collect(),
             vec![off, command::<ToggleAutomation>(t.automation.is_shown)],
-        ]
+        ];
+        if let Some(t) = project.track(track)
+            && t.kind.has_clips()
+            && of != Automated::Tempo
+            && !(t.kind == TrackKind::Instrument && matches!(of, Automated::Parameter(..)))
+        {
+            let current = settings_window::move_automation(cx);
+            let choices = MoveAutomation::ALL.map(|it| {
+                choice(it.label(), it == current, move |shell, cx| {
+                    shell
+                        .timeline
+                        .update(cx, |t, cx| t.set_move_automation(it, cx));
+                })
+            });
+            groups.push(
+                [heading("Move Track Automation with Regions")]
+                    .into_iter()
+                    .chain(choices)
+                    .collect(),
+            );
+        }
+        groups
     }
 
     /// The menu of a knob in the panel of one of Moss's own effects, or of a fader.

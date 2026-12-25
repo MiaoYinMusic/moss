@@ -2,7 +2,7 @@
 
 [中文](../../zh/features/instruments-and-routing.md)
 
-New software instrument tracks start empty. Click an empty Instrument or Audio FX slot to search. On an occupied slot, click the left side to switch the plug-in on or off, the middle to open its window or the right side to replace or remove it. The menu lists your [favorites and groups](#favorites-and-plug-in-groups) first, then Moss’s own plug-ins, recent choices, categories and manufacturers. Type to search all of them. Audio Units, VST3 or CLAP appears only when the same name has several formats. Scan or disable plug-ins in Settings → Plug-ins.
+New software instrument tracks start empty unless you choose an instrument in [New Track](mixing.md#add-tracks). Click an empty Instrument or Audio FX slot to search. On an occupied slot, click the left side to switch the plug-in on or off, the middle to open its window or the right side to replace or remove it. The menu lists your [favorites and groups](#favorites-and-plug-in-groups) first, then Moss’s own plug-ins, recent choices, categories and manufacturers. Type to search all of them. Audio Units, VST3 or CLAP appears only when the same name has several formats. Scan or disable plug-ins in Settings → Plug-ins.
 
 Different formats of the same plug-in cannot share settings. Take Over requires the same format.
 

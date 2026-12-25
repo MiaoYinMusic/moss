@@ -167,6 +167,60 @@ impl Editor {
         }
     }
 
+    /// A region cannot go back without the rides that it took along. Each action of a
+    /// request is looked at alone: another one may have written automation on that track.
+    fn rides_with_regions(&self, step: &Step) -> Vec<(ObjectId, Automated)> {
+        let change = &step.change;
+        let rides: HashSet<_> = change
+            .mix_edits()
+            .filter_map(|edit| match edit {
+                crate::change::MixEdit::Ride(of, _) => Some(of),
+                _ => None,
+            })
+            .collect();
+        if rides.is_empty() {
+            return Vec::new();
+        }
+        let track_of = |value: &Value| match value {
+            Value::Placement(placement) => Some(placement.track),
+            _ => None,
+        };
+        let before = change.writes.iter().zip(&step.before);
+        let mut was_on: HashMap<_, _> = before
+            .filter_map(|(w, before)| Some((w.object, track_of(&before.as_ref()?.value)?)))
+            .collect();
+        let actions = change.actions();
+        let mut parts: Vec<Vec<_>> = { actions.iter() }
+            .map(|action| action.writes(change).collect())
+            .collect();
+        if parts.is_empty() {
+            parts.push(change.writes.iter().collect());
+        }
+        let mut found = Vec::new();
+        for part in parts {
+            let mut moved = BTreeMap::<_, BTreeSet<_>>::new();
+            for w in &part {
+                if let Some(Birth::Point { of, .. }) = self.birth(w.object)
+                    && rides.contains(of)
+                    && let Some(track) = self.project.track_of(*of)
+                {
+                    moved.entry(track).or_default().insert(*of);
+                }
+            }
+            for w in part {
+                let Some(track) = track_of(&w.value) else {
+                    continue;
+                };
+                for track in [Some(track), was_on.insert(w.object, track)] {
+                    let rides = track.and_then(|track| moved.get(&track));
+                    let rides = rides.into_iter().flatten();
+                    found.extend(rides.map(|of| (w.object, *of)));
+                }
+            }
+        }
+        found
+    }
+
     /// The objects that some changes wrote to, by what would be cut in half if only one
     /// of them was undone.
     fn parts_of(&self, ids: &[ChangeId]) -> Vec<Vec<(ObjectId, Field)>> {
@@ -238,6 +292,19 @@ impl Editor {
                 };
                 if came_or_went.contains(&other) {
                     links.join(Object(write.object), Object(other));
+                }
+            }
+        }
+        for step in &steps {
+            // A redo does not know the rides of the steps that it does again.
+            let again = match step.change.kind {
+                ChangeKind::Redo(undo) => self.history.undone_by(undo),
+                _ => &[],
+            };
+            let again = again.iter().filter_map(|id| self.history.step(*id));
+            for step in again.chain([*step]) {
+                for (region, ride) in self.rides_with_regions(step) {
+                    links.join(Object(region), Curve(ride));
                 }
             }
         }

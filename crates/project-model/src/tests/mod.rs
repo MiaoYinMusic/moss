@@ -1,5 +1,6 @@
 //! What people do with projects, alone and together.
 
+mod alternatives;
 mod arrangement;
 mod audio_files;
 mod chords;
@@ -11,6 +12,8 @@ mod multitrack_takes;
 mod playback;
 mod project_folder;
 mod random;
+mod region_automation;
+mod region_automation_random;
 mod template;
 mod undo;
 

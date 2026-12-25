@@ -63,6 +63,8 @@ pub(crate) struct Step {
     pub former_number: Option<u64>,
     /// It came from the server, with its number.
     pub has_arrived: bool,
+    /// The change as it is stored and sent, if it was not made in Main.
+    pub packed: Option<Box<Change>>,
 }
 
 /// Objects named by a history request. A controller is shared by all
@@ -278,6 +280,22 @@ impl History {
         }
         self.places.insert(id, self.steps.len());
         self.steps.push(step);
+    }
+
+    /// Whether Redo can bring back a step that the others never get.
+    pub fn can_redo_alone(&self) -> bool {
+        let undos = self.redo.iter().filter_map(|id| self.step(*id));
+        let undone = undos.flat_map(|step| match &step.change.kind {
+            ChangeKind::Undo(ids) => ids.as_slice(),
+            _ => &[],
+        });
+        let mut undone = undone.filter_map(|id| self.step(*id));
+        undone.any(Step::is_only_here)
+    }
+
+    #[cfg(test)]
+    pub fn undo_and_redo(&self) -> [Vec<ChangeId>; 2] {
+        [self.undo.clone(), self.redo.clone()]
     }
 
     pub fn undone_by(&self, undo: ChangeId) -> &[ChangeId] {
@@ -604,7 +622,18 @@ impl Step {
             number: None,
             former_number: None,
             has_arrived: false,
+            packed: None,
         }
+    }
+
+    /// The change as it is stored and sent.
+    pub fn stored(&self) -> &Change {
+        self.packed.as_deref().unwrap_or(&self.change)
+    }
+
+    /// It is too large for the server, so the others never get it.
+    pub fn is_only_here(&self) -> bool {
+        self.number.is_none() && self.stored().is_too_large()
     }
 
     /// Objects that the change created.
@@ -1130,6 +1159,11 @@ impl Editor {
                 let Some(edit) = self.history.step(*id) else {
                     return Err(EditError::NothingToUndo);
                 };
+                // The redo only brought back what the edit had made.
+                let mut made = edit.born();
+                made.retain(|id| keep.contains(&(*id, Field::DELETED)));
+                let writes = edit.change.writes.iter().map(|w| (w.object, w.field));
+                skip.extend(writes.filter(|(id, _)| made.contains(id)));
                 if matches!(edit.change.kind, ChangeKind::Redo(_) | ChangeKind::Undo(_)) {
                     return Err(EditError::NothingToUndo);
                 }

@@ -295,9 +295,15 @@ impl Session {
         self.core.input_of(track)
     }
 
+    /// Finds the name of the input device and how many channels it has, without opening
+    /// it. macOS can take 200 ms to list all devices, so this is for the background.
+    pub fn find_input_device(&self) -> impl FnOnce() -> Option<(String, u16)> + Send + use<> {
+        self.recording.find_input_device(&self.core)
+    }
+
     /// How many channels the input device has, and 0 if there is none. Does not open it.
     pub fn input_channels(&self) -> u16 {
-        self.recording.input_channels(&self.core)
+        self.find_input_device()().map_or(0, |(_, channels)| channels)
     }
 
     /// Is kept with the project, and only on this computer: the others have other

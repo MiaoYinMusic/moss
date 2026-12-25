@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::project_file;
-use crate::{Change, ChangeError, ChangeId, EditError, PersonId, TrackId};
+use crate::{Change, ChangeError, ChangeId, Document, EditError, PersonId, Project, TrackId};
 
 pub(crate) const LOG: &str = "changes.log";
 const FILES: &str = "files";
@@ -58,6 +58,12 @@ impl InputChannels {
     /// 1 or 2.
     pub fn count(self) -> u16 {
         1 + u16::from(self.stereo)
+    }
+
+    /// How many tracks a device with so many channels can serve side by side, from this
+    /// input on.
+    pub fn room(self, channels: u16) -> u16 {
+        channels.saturating_sub(self.first) / self.count()
     }
 
     /// Everything that a device with so many channels offers: first each channel by
@@ -146,17 +152,24 @@ pub enum FolderError {
 }
 
 impl fmt::Display for FolderError {
+    /// Only an error of the system names the whole path. For the others, whoever reads it knows
+    /// which folder it is.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = |path: &Path| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let name = name.to_string_lossy();
+            format!("“{}”", name.strip_suffix(".moss").unwrap_or(&name))
+        };
         match self {
             Self::AlreadyExists(path) => {
-                write!(f, "{} exists already; choose another name", path.display())
+                write!(f, "{} exists already; choose another name", name(path))
             }
-            Self::NotAProject(path) => write!(f, "{} is not a Moss project", path.display()),
-            Self::Damaged(path) => write!(f, "{} is damaged", path.display()),
+            Self::NotAProject(path) => write!(f, "{} is not a Moss project", name(path)),
+            Self::Damaged(path) => write!(f, "{} is damaged", name(path)),
             Self::InUse(path) => write!(
                 f,
                 "{} is open in another copy of Moss; close it there first",
-                path.display()
+                name(path)
             ),
             Self::TooNew => ChangeError::TooNew.fmt(f),
             Self::Io(path, error) => write!(f, "cannot use {}: {error}", path.display()),
@@ -189,9 +202,39 @@ pub(crate) enum Logged {
     Number(ChangeId, u64),
     /// Local bookkeeping. Older versions skip these records.
     Here(u64),
-    Told(ChangeId),
+    /// In this alternative, everything through this change has been looked at.
+    Told(ChangeId, ChangeId),
     /// The project has left its server. The numbers so far mean nothing any more.
     Left,
+    /// This alternative was open from here on. Versions up to 0.2.11 skip this, too, and work
+    /// on in Main.
+    Open(ChangeId),
+}
+
+/// A project as it is in its folder, which nobody has to open.
+pub struct Glance {
+    pub project: Project,
+    /// Not there if it cannot be read.
+    pub local: Option<Local>,
+    /// The end cannot be read. The project is what comes before it, as when it is opened.
+    pub is_damaged: bool,
+}
+
+/// What can be read in a project folder.
+pub(crate) struct Contents {
+    pub changes: Vec<Change>,
+    pub local: Option<Local>,
+    pub is_damaged: bool,
+}
+
+impl Contents {
+    pub fn document(&self) -> Document {
+        let mut document = Document::default();
+        for change in &self.changes {
+            document.merge(change);
+        }
+        document
+    }
 }
 
 pub(crate) struct Opened {
@@ -290,9 +333,7 @@ impl ProjectFolder {
         Ok((folder, opened))
     }
 
-    /// The changes and the local settings of a project, without opening it: nothing is
-    /// written there, not even to repair it.
-    pub(crate) fn read(path: &Path) -> Result<(Vec<Change>, Local), FolderError> {
+    pub(crate) fn read(path: &Path) -> Result<Contents, FolderError> {
         let log_path = path.join(LOG);
         if !log_path.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Err(FolderError::NotAProject(path.to_owned()));
@@ -303,14 +344,30 @@ impl ProjectFolder {
             return Err(FolderError::NotAProject(path.to_owned()));
         }
         let (records, length) = read_log(&bytes)?;
-        let local = read_local(path).filter(|_| length == bytes.len());
-        let mut local = local.ok_or_else(|| FolderError::Damaged(path.to_owned()))?;
-        read_extra(path, &mut local);
+        let mut local = read_local(path);
+        if let Some(local) = &mut local {
+            read_extra(path, local);
+        }
         let changes = records.into_iter().filter_map(|record| match record {
             Logged::Change(change) => Some(change),
             _ => None,
         });
-        Ok((changes.collect(), local))
+        Ok(Contents {
+            changes: changes.collect(),
+            local,
+            is_damaged: length < bytes.len(),
+        })
+    }
+
+    /// The project in this folder, even while somebody has it open. Nothing is written there,
+    /// not even to repair it.
+    pub fn glance(path: &Path) -> Result<Glance, FolderError> {
+        let contents = Self::read(path)?;
+        Ok(Glance {
+            project: Project::of(&contents.document()),
+            local: contents.local,
+            is_damaged: contents.is_damaged,
+        })
     }
 
     /// Nobody can open the project before this is dropped. Fails if somebody has it open.
@@ -330,13 +387,14 @@ impl ProjectFolder {
         &self,
         path: &Path,
         changes: impl Iterator<Item = &'a Change>,
+        open: ChangeId,
     ) -> Result<Self, FolderError> {
         let mut copy = Self::create(path, self.local.person)?;
         let change = |local: &mut Local| local.set_settings(self.local.settings());
         let copied = copy_files(&self.files(), &copy.files())
             .and_then(|()| copy.update_local(change))
             .map_err(|error| FolderError::Io(path.to_owned(), error))
-            .and_then(|()| copy.with_changes(changes));
+            .and_then(|()| copy.with_changes(changes, open));
         if copied.is_err() {
             // Half a copy is of no use, and it would be in the way of the next
             // attempt. There was nothing here before.
@@ -347,13 +405,17 @@ impl ProjectFolder {
 
     pub(crate) fn with_changes<'a>(
         mut self,
-        changes: impl Iterator<Item = &'a Change>,
+        mut changes: impl Iterator<Item = &'a Change>,
+        open: ChangeId,
     ) -> Result<Self, FolderError> {
-        for change in changes {
-            let written = self.append(change, false);
-            written.map_err(|error| FolderError::Io(self.path.clone(), error))?;
+        let mut written = changes.try_for_each(|change| self.append(change, false));
+        if open != ChangeId::MAIN {
+            written = written.and_then(|()| self.append_open(open));
         }
-        Ok(self)
+        match written {
+            Ok(()) => Ok(self),
+            Err(error) => Err(FolderError::Io(self.path.clone(), error)),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -425,13 +487,36 @@ impl ProjectFolder {
         self.append_record(0, &change.to_bytes())
     }
 
-    pub(crate) fn told(&mut self, through: ChangeId) -> io::Result<()> {
-        self.append_record(3, &through.to_bytes())
+    /// Record 3 is about Main. Versions up to 0.2.11 believe it, so what was told elsewhere has
+    /// a record of its own.
+    pub(crate) fn told(&mut self, alternative: ChangeId, through: ChangeId) -> io::Result<()> {
+        let through = through.to_bytes();
+        match alternative {
+            ChangeId::MAIN => self.append_record(3, &through),
+            _ => self.append_record(6, &[alternative.to_bytes(), through].concat()),
+        }
     }
 
     /// The numbers so far are those of a server that the project has left.
     pub(crate) fn append_left(&mut self) -> io::Result<()> {
         self.append_record(4, &[])
+    }
+
+    pub(crate) fn append_open(&mut self, alternative: ChangeId) -> io::Result<()> {
+        self.append_record(5, &alternative.to_bytes())
+    }
+
+    /// The log again as it is now.
+    pub(crate) fn read_again(&self) -> io::Result<Vec<Logged>> {
+        use std::os::unix::fs::FileExt;
+        let mut bytes = vec![0; self.log_length as usize];
+        self.log.read_exact_at(&mut bytes, 0)?;
+        match read_log(&bytes) {
+            Ok((log, length)) if length == bytes.len() && bytes.starts_with(LOG_HEADER) => Ok(log),
+            _ => Err(io::Error::other(
+                "the project has been damaged since it was opened",
+            )),
+        }
     }
 
     pub(crate) fn append_number(&mut self, id: ChangeId, number: u64) -> io::Result<()> {
@@ -544,7 +629,7 @@ fn unused_name(path: &Path) -> PathBuf {
 }
 
 /// Everything that can be read, and where the first damage is.
-fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
+pub(crate) fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
     let mut records = Vec::new();
     let mut at = LOG_HEADER.len();
     while let Some(record) = bytes.get(at..).and_then(read_record) {
@@ -570,10 +655,23 @@ fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
             }
             [3, id @ ..] if id.len() == 16 => {
                 if let Ok(bytes) = id.try_into() {
-                    records.push(Logged::Told(ChangeId::from_bytes(bytes)));
+                    let through = ChangeId::from_bytes(bytes);
+                    records.push(Logged::Told(ChangeId::MAIN, through));
                 }
             }
             [4] => records.push(Logged::Left),
+            [5, id @ ..] if id.len() == 16 => {
+                if let Ok(bytes) = id.try_into() {
+                    records.push(Logged::Open(ChangeId::from_bytes(bytes)));
+                }
+            }
+            [6, ids @ ..] if ids.len() == 32 => {
+                if let ([alternative, through], []) = ids.as_chunks::<16>() {
+                    let [alternative, through] =
+                        [alternative, through].map(|id| ChangeId::from_bytes(*id));
+                    records.push(Logged::Told(alternative, through));
+                }
+            }
             // A kind of record that a newer version has added. It stays.
             _ => {}
         }

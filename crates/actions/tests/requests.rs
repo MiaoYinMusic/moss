@@ -463,15 +463,71 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
     assert!(organ.get("effective_volume_db").is_none());
 }
 
-fn examples() -> (ActionRunner, Rig) {
-    let (mut d, mut rig) = prepare();
-    let organ = rig
-        .project()
+fn organ_track(rig: &Rig) -> moss_project_model::TrackId {
+    rig.project()
         .strips_in_order()
         .into_iter()
         .find(|t| t.name == "Organ")
         .unwrap()
-        .id;
+        .id
+}
+
+fn play_organ(rig: &mut Rig) {
+    use moss_project_session::LiveEvent;
+
+    let track = organ_track(rig);
+    rig.disarm_tracks();
+    rig.select_track(Some(track));
+    rig.play_from(0);
+    rig.play_for(5 * support::TICK);
+    let key = 60;
+    rig.play_live(LiveEvent::NoteOn { key, velocity: 90 });
+    rig.play_for(10 * support::TICK);
+    rig.play_live(LiveEvent::NoteOff { key });
+    rig.stop();
+}
+
+#[test]
+fn capture_midi_is_one_step_even_with_a_full_job_queue() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = rig.add_instrument("Organ");
+    rig.until("live Organ", |s| {
+        s.plugin_parameters(slot).is_some() && s.project().slot(slot).unwrap().state.is_some()
+    });
+    let mut desk = ActionRunner::new("Band");
+    let capture = request(json!([{"do":"capture_midi"}]));
+    let why = perform(&mut desk, &mut rig, &capture).unwrap_err();
+    assert_eq!(
+        why.text,
+        "Nothing to capture. Play a software instrument while the song plays, then press ⇧R."
+    );
+
+    play_organ(&mut rig);
+    let together = request(json!([
+        {"do":"rename_song","name":"Keys"},
+        {"do":"capture_midi"}
+    ]));
+    let before = rig.project().clone();
+    let why = perform(&mut desk, &mut rig, &together).unwrap_err();
+    assert!(why.text.contains("capture_midi: send this action alone"));
+    assert_eq!(rig.project(), &before);
+
+    for _ in 0..32 {
+        desk.plugin_job(&rig, Default::default()).unwrap();
+    }
+    let answer = perform(&mut desk, &mut rig, &capture).unwrap();
+    assert!(answer.get("job").is_none());
+    assert_eq!(answer["done"][0]["regions"], json!(["r1"]));
+    let region = desk.read_region(&rig, "r1", 0).unwrap();
+    assert_eq!(region["events"][0][2], "C3");
+    let step = answer["step"].as_u64().unwrap();
+    desk.undo(&mut rig, step).unwrap();
+    same_song(&before, rig.project(), "capture_midi");
+}
+
+fn examples() -> (ActionRunner, Rig) {
+    let (mut d, mut rig) = prepare();
+    let organ = organ_track(&rig);
     let inst = rig.project().instrument(organ).unwrap().id;
     rig.edit(|e| {
         e.set_output_names(inst, &["Main".into(), "Room L/R".into(), "Close".into()])?;
@@ -552,6 +608,9 @@ fn run_every_example_twice_and_restore_the_song() {
         example["do"] = json!(action.name);
         let request = request(json!([example]));
         for _ in 0..2 {
+            if action.name == "capture_midi" {
+                play_organ(&mut rig);
+            }
             // Read the list used by this example on the new connection.
             d = ActionRunner::with_shared("Band", d.shared());
             let example = &request.actions[0];
@@ -684,7 +743,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "set_strip" => ("pan", json!(101)),
             "set_output" => ("to", json!("Missing")),
             "solo_tracks" => ("tracks", json!(["Stereo Out"])),
-            "arm_tracks" | "set_track_inputs" => ("tracks", json!(["Room"])),
+            "arm_tracks" | "monitor_tracks" | "set_track_inputs" => ("tracks", json!(["Room"])),
             "delete_track" | "duplicate_track" => ("track", json!("Stereo Out")),
             "flatten_track_stack" | "convert_folder_stack" => ("track", json!("Bass")),
             "create_track_stack" | "move_tracks" | "group_into_bus" | "duplicate_part" => {
@@ -741,6 +800,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "remove_effect" => ("slot", json!("s999")),
             "set_parameter" => ("value", json!(5)),
             "take_over" => ("slots", json!(["s3"])),
+            "capture_midi" => ("track", json!("Organ")),
             "write_automation" => ("line", json!([0, "25 dB"])),
             "delete_automation" => ("from", json!("1")),
             "thin_automation" => ("tolerance", json!(105)),

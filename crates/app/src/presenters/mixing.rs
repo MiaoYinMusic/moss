@@ -79,6 +79,7 @@ impl Mixing {
             || !changed.slots.is_empty();
         let regions = self.selection != selected
             || project
+            || changed.region_gains
             || !changed.files.is_empty()
             || !changed.slots.is_empty();
         if !tracks && !regions {
@@ -829,7 +830,7 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
         transpose: Some(clip.transpose),
         fine_tune: audio.then_some(clip.fine_tune),
         velocity: (!audio).then_some(0),
-        gain_db: Some(clip.gain_db as f32),
+        gain_db: Some(session.region_gain(clip) as f32),
         colour: clip.colour,
         reverse: clip.reverse,
         reverse_reason: if clip.chosen.is_some() {

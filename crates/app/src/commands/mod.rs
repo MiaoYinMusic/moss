@@ -36,9 +36,11 @@ actions!(
         ToggleMetronome,
         ToggleCountIn,
         Record,
+        CaptureRecording,
         DiscardRecording,
         New,
         Open,
+        JoinProject,
         CloseProject,
         Save,
         SaveAs,
@@ -253,9 +255,11 @@ pub const COMMANDS: &[Command] = &[
     command::<ToggleMetronome>("Metronome Click", "k"),
     command::<ToggleCountIn>("Count-in", "shift-k"),
     command::<Record>("Record", "r"),
+    command::<CaptureRecording>("Capture as Recording", "shift-r"),
     command::<DiscardRecording>("Discard Recording", "cmd-."),
     command::<New>("New…", "cmd-n"),
     command::<Open>("Open…", "cmd-o"),
+    command::<JoinProject>("Join Project…", ""),
     command::<CloseProject>("Close Project", "cmd-w"),
     command::<Save>("Save", "cmd-s"),
     command::<SaveAs>("Save As…", "cmd-shift-s"),
@@ -453,14 +457,14 @@ impl Command {
             .then(|| Keystroke::parse(self.key).expect("the keys in the list are valid"))
     }
 
-    /// Whether the key types a character, so that it must not be a key binding.
+    /// Whether the key types a character or is Return, so that it must not be a key binding.
     /// Those also fire when a held key repeats.
     fn is_plain(&self) -> bool {
         let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
             return false;
         };
         !(modifiers.platform || modifiers.control || modifiers.alt)
-            && (key == "space" || key.chars().count() == 1)
+            && (matches!(key.as_str(), "space" | "enter") || key.chars().count() == 1)
     }
 
     /// The key as menus write it, such as ⇧⌘Z.
@@ -514,7 +518,7 @@ pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
 /// The command of a key that a plugin did not want. Only those that one needs
 /// while turning knobs: a plugin may well pass on keys that it has used.
 pub fn from_plugin_window(press: &KeyPress) -> Option<&'static Command> {
-    const ALLOWED: [&str; 11] = [
+    const ALLOWED: [&str; 12] = [
         "space",
         "shift-space",
         "enter",
@@ -523,6 +527,7 @@ pub fn from_plugin_window(press: &KeyPress) -> Option<&'static Command> {
         "c",
         "k",
         "r",
+        "shift-r",
         "v",
         "cmd-s",
         "cmd-.",
@@ -569,6 +574,7 @@ pub fn listen(cx: &mut App) {
     // A key comes through its window, which cannot be closed before it is done.
     cx.on_action(|_: &New, cx| cx.defer(|cx| application::show_start(None, cx)));
     cx.on_action(|_: &Open, cx| cx.defer(|cx| application::perform(StartEvent::OpenPanel, cx)));
+    cx.on_action(|_: &JoinProject, cx| cx.defer(application::join_with_invite));
     cx.on_action(|action: &OpenRecent, cx| {
         let path = action.path.clone();
         cx.defer(|cx| application::perform(StartEvent::Open { path }, cx));
@@ -588,6 +594,8 @@ pub fn bind_keys(cx: &mut App) {
     let predicate = |text| Rc::new(KeyBindingContextPredicate::parse(text).expect("valid"));
     let in_window = predicate("Daw && !TextField");
     let tracks = predicate("Daw && !TextField && !PianoRoll && !AudioList");
+    // In an empty song these keys are for the cards of New Track.
+    let neighbours = predicate("Daw && !TextField && !PianoRoll && !AudioList && !FirstTrack");
     // Only tells the menus which key to show: nothing has this context.
     let in_menus = predicate("MenuHint");
     let bindings: Vec<_> = COMMANDS
@@ -597,6 +605,7 @@ pub fn bind_keys(cx: &mut App) {
             let context = match command.key {
                 "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" => None,
                 _ if command.is_plain() => Some(in_menus.clone()),
+                "left" | "right" | "down" => Some(neighbours.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
                 _ => Some(in_window.clone()),
             };
@@ -669,6 +678,7 @@ pub fn app_menus(
             item::<New>(),
             MenuItem::submenu(Menu::new("New from Template").items(from_template)),
             item::<Open>(),
+            item::<JoinProject>(),
             MenuItem::submenu(Menu::new("Open Recent").items(recent)),
             item::<CloseProject>(),
             line(),
@@ -771,6 +781,7 @@ pub fn app_menus(
         ]),
         Menu::new("Record").items([
             item::<Record>(),
+            item::<CaptureRecording>(),
             item::<DiscardRecording>(),
             line(),
             MenuItem::submenu(
@@ -976,6 +987,8 @@ mod tests {
         assert_eq!(label(" ", 1 << 17), Some("Play from Selection"));
         assert_eq!(label("\r", 0), Some("Go to Beginning"));
         assert_eq!(label("V", 0), Some("Show/Hide All Plug-in Windows"));
+        assert_eq!(label("r", 0), Some("Record"));
+        assert_eq!(label("R", 1 << 17), Some("Capture as Recording"));
         assert_eq!(label("s", command), Some("Save"));
         // These would change the project behind the back of the user.
         assert_eq!(label("s", 0), None);
@@ -1010,8 +1023,8 @@ mod tests {
         assert_eq!(label("space"), Some("Play or Stop"));
         assert_eq!(label("shift-space"), Some("Play from Selection"));
         assert_eq!(label("shift-c"), None);
-        // These are key bindings.
-        assert_eq!(label("enter"), None);
+        assert_eq!(label("enter"), Some("Go to Beginning"));
+        // This is a key binding.
         assert_eq!(label("backspace"), None);
     }
 
