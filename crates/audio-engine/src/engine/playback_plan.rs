@@ -311,6 +311,12 @@ impl Fade {
         self.cross != moss_project_model::FadeType::Out && self.frames > 0
     }
 
+    /// Whether the middle of a crossing lies at this edge. If it lies behind another cut,
+    /// only the rest of it is heard.
+    pub(crate) fn crosses_here(self) -> bool {
+        self.crossing() && !self.is_seam && self.beyond <= self.frames.div_ceil(2)
+    }
+
     pub fn over(frames: u32) -> Self {
         Self {
             frames,
@@ -400,6 +406,16 @@ pub(crate) struct Facts {
     pub cross_margin: i64,
 }
 
+pub(crate) fn cross_margin(clips: &[PlanClip]) -> i64 {
+    clips
+        .iter()
+        .flat_map(|c| [c.fade_in, c.fade_out])
+        .filter(|f| f.crossing())
+        .map(|f| i64::from(f.frames.div_ceil(2)))
+        .max()
+        .unwrap_or(0)
+}
+
 impl Facts {
     fn of(track: &PlanTrack) -> Self {
         let mut used = [false; CONTROLS];
@@ -409,14 +425,7 @@ impl Facts {
         let lengths = track.clips.iter().map(|clip| clip.end - clip.start);
         Self {
             controls_used: used.iter().filter(|used| **used).count(),
-            cross_margin: track
-                .clips
-                .iter()
-                .flat_map(|c| [c.fade_in, c.fade_out])
-                .filter(|f| f.crossing())
-                .map(|f| i64::from(f.frames.div_ceil(2)))
-                .max()
-                .unwrap_or(0),
+            cross_margin: cross_margin(&track.clips),
             longest_clip: lengths.max().unwrap_or(0),
         }
     }

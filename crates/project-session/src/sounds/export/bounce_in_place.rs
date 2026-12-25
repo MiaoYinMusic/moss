@@ -330,7 +330,7 @@ fn same_clip(before: &Project, now: &Project, clip: &Clip) -> bool {
             .all(|t| t.source == source || same_edits(t.source))
 }
 
-fn same_region(before: &Project, now: &Project, id: ClipId) -> bool {
+pub(super) fn same_region(before: &Project, now: &Project, id: ClipId) -> bool {
     now.clip(id).is_some_and(|c| {
         same_clip(before, now, c)
             && (c.kind != TrackKind::Instrument

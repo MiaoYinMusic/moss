@@ -6,7 +6,7 @@
 
 use moss_project_model::{SAMPLE_RATE, TempoMap, Ticks};
 
-use crate::engine::playback_plan::{Fade, PlanClip};
+use crate::engine::playback_plan::{Fade, PlanClip, cross_margin};
 use crate::renderer::mixer::ramp;
 
 /// Tolerance for comparing times, in frames. Positions are rounded numbers;
@@ -127,7 +127,7 @@ impl<'a> Placed<'a> {
         } else {
             (first, length - first)
         };
-        let pre = if clip.fade_in.crossing() && !clip.fade_in.is_seam {
+        let pre = if clip.fade_in.crosses_here() {
             i64::from((clip.fade_in.frames / 2).saturating_sub(clip.fade_in.hidden))
         } else {
             0
@@ -136,7 +136,7 @@ impl<'a> Placed<'a> {
         let runs_out = start.saturating_add(tail as i64);
         let silent_from = if end <= start {
             start
-        } else if clip.fade_out.crossing() && !clip.fade_out.is_seam {
+        } else if clip.fade_out.crosses_here() {
             let half = i64::from(clip.fade_out.frames.div_ceil(2));
             let heard = half - i64::from(clip.fade_out.hidden) + fades.cut;
             runs_out.min(end.saturating_add(heard.clamp(0, half)))
@@ -210,7 +210,7 @@ impl<'a> Placed<'a> {
             self.clip.first_frame > 0
         };
         self.clip.fade_in.is_seam
-            || (cut && self.clip.fade_in.is_cut() && !self.clip.fade_in.crossing())
+            || (cut && self.clip.fade_in.is_cut() && !self.clip.fade_in.crosses_here())
     }
 
     fn fade_at(&self, frame: i64) -> f32 {
@@ -240,7 +240,7 @@ impl<'a> Placed<'a> {
             let into = frame - self.start + i64::from(fade_in.beyond);
             gain *= crossing(into, i64::from(fade_in.frames), fade_in, true);
         }
-        if frame >= self.end && (fade_out.is_seam || !fade_out.crossing()) {
+        if frame >= self.end && !fade_out.crosses_here() {
             gain *= crossing(
                 frame - self.end + 1,
                 self.mix_out + 1,
@@ -268,7 +268,7 @@ impl<'a> Placed<'a> {
     /// channels that begin with `from`.
     fn add(&self, from: i64, until: i64, left: &mut [f32], right: &mut [f32]) {
         let steady = self.faded_in().clamp(from, until);
-        let fading = self.fades_out_from().clamp(steady, until);
+        let fading = self.fades_out_from().min(self.end).clamp(steady, until);
         for (range, is_steady) in [
             (from..steady, false),
             (steady..fading, true),
@@ -456,11 +456,13 @@ impl PlanClip {
         };
         let mut fades = Fades::new(SAMPLE_RATE);
         fades.open_start = true;
+        fades.margin = cross_margin(clips);
+        let margin = fades.seam.max(fades.margin);
         let length = stretch.frame_of(range.end as f64).max(0) as u64;
         let mut first = 0;
         for from in (0..length).step_by(1024) {
             while first < clips.len()
-                && stretch.frame_of(clips[first].end as f64) + fades.seam < from as i64
+                && stretch.frame_of(clips[first].end as f64) < from as i64 - margin
             {
                 first += 1;
             }
@@ -534,6 +536,70 @@ mod tests {
             assert!(out[100..1_100].iter().all(|s| *s == 1.0));
             assert!(out[1_100..].iter().all(|s| *s == 0.0));
         }
+    }
+
+    #[test]
+    fn visiting_a_region_keeps_both_sides_of_a_long_crossing() {
+        let stretch = Stretch {
+            origin: 0.,
+            tempo: moss_project_model::Bpm::new(187.5).unwrap().into(),
+            rate: SAMPLE_RATE,
+        };
+        let mut pair = [clip(0, 5000, 0), clip(5000, 10000, 2400)];
+        pair[0].samples = [1., 0.].repeat(7400).into();
+        pair[1].samples = [0., 1.].repeat(7400).into();
+        let fade = Fade {
+            cross: moss_project_model::FadeType::X,
+            beyond: 2400,
+            ..Fade::over(4800)
+        };
+        pair[0].fade_out = fade;
+        pair[1].fade_in = fade;
+        let mut fades = Fades::new(SAMPLE_RATE);
+        fades.margin = 2400;
+        fades.open_start = true;
+        let (mut left, mut right) = (vec![0.; 10000], vec![0.; 10000]);
+        add_clips(&pair, &stretch, 0, fades, &mut left, &mut right);
+        let mut at = 0;
+        PlanClip::visit_region(&pair, &stretch.tempo, 0..10000, |l, r| {
+            assert_eq!(l, &left[at..at + l.len()]);
+            assert_eq!(r, &right[at..at + r.len()]);
+            at += l.len();
+            true
+        });
+        assert_eq!(at, left.len());
+        assert!(left[6000] > 0. && right[6000] > 0.);
+    }
+
+    /// Half of a split region has only the rest of a crossing that began in the other half.
+    #[test]
+    fn a_crossing_behind_another_cut_does_not_reach_over_it() {
+        let rest = Fade {
+            cross: moss_project_model::FadeType::X,
+            beyond: 180,
+            ..Fade::over(200)
+        };
+        let mut half = clip(100, 500, 200);
+        (half.fade_in, half.fade_out) = (rest, rest);
+        let out = play(&[half], &STRETCH, 600, 512);
+        assert!(out[..100].iter().all(|s| *s == 0.));
+        assert!((out[100] - 0.9 / 11.).abs() < 1e-6);
+        assert!((out[110] - 0.95).abs() < 1e-6);
+        assert!((out[500] - 0.9 * 10. / 11.).abs() < 1e-6);
+        assert!(out[510..].iter().all(|s| *s == 0.));
+    }
+
+    #[test]
+    fn a_cut_shortly_before_a_fade_dies_away_at_once() {
+        let mut half = clip(100, 500, 200);
+        half.fade_out = Fade {
+            beyond: 205,
+            ..Fade::over(200)
+        };
+        let out = play(&[half], &STRETCH, 600, 512);
+        assert!((out[499] - 1.).abs() < 1e-6);
+        assert!((out[502] - 8. / 11.).abs() < 1e-6, "{}", out[502]);
+        assert!(out[510..].iter().all(|s| *s == 0.));
     }
 
     #[test]

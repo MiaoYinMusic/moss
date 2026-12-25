@@ -268,8 +268,27 @@ fn joining_cannot_silence_the_other_region() {
         &["unmute", "r2"],
     );
 }
+fn join_and_undo(d: &mut ActionRunner, r: &mut Rig) {
+    let request = serde_json::from_value(json!({
+        "label":"Join","actions":[{"do":"join_regions","regions":["r1","r2"]}]
+    }))
+    .unwrap();
+    let Outcome::Done(answer) = d.perform(r, &Pointing::default(), &request).unwrap() else {
+        panic!("the join should start at once")
+    };
+    let job = answer["job"].as_u64().unwrap();
+    support::wait_for_message([&mut *r], "join", |[r]| {
+        d.job(r, job).unwrap()["finished"] == true
+    });
+    let done = d.job(r, job).unwrap();
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(r.project().clips().len(), 1);
+    d.undo(r, done["result"]["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(r.project().clips().len(), 2);
+}
+
 #[test]
-fn audio_join_explains_the_mismatch() {
+fn audio_join_needs_a_job_for_different_gains_loops_or_gaps() {
     let (mut d, mut r) = audio();
     perform(
         &mut d,
@@ -277,31 +296,29 @@ fn audio_join_explains_the_mismatch() {
         json!([{"do":"split_regions","regions":"r1","at":["2"]}]),
     )
     .unwrap();
-    for (change, why) in [
-        (json!({"gain_db":-1}), "gain"),
-        (json!({"gain_db":0,"loop_until":"4"}), "loop"),
-        (json!({"loop_until":"off"}), "gap"),
+    for changes in [
+        json!([{"do":"set_region","regions":"r2","gain_db":-1}]),
+        json!([{"do":"set_region","regions":"r2","gain_db":0,"loop_until":"4"}]),
+        json!([
+            {"do":"set_region","regions":"r2","loop_until":"off"},
+            {"do":"move_regions","regions":"r2","by":"1 beat"}
+        ]),
     ] {
-        let mut set = json!({"do":"set_region","regions":"r2"});
-        set.as_object_mut()
-            .unwrap()
-            .extend(change.as_object().unwrap().clone());
-        perform(&mut d, &mut r, json!([set])).unwrap();
-        if why == "gap" {
-            perform(
-                &mut d,
-                &mut r,
-                json!([{"do":"move_regions","regions":"r2","by":"1 beat"}]),
-            )
-            .unwrap();
-        }
-        refused(
-            &mut d,
-            &mut r,
-            json!({"do":"join_regions","regions":["r1","r2"]}),
-            &[why, "r2"],
-        );
+        perform(&mut d, &mut r, changes).unwrap();
+        join_and_undo(&mut d, &mut r);
     }
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"move_regions","regions":"r2","by":"-1 beat"},
+            {"do":"join_regions","regions":["r1","r2"],"as":"joined"},
+            {"do":"set_region","regions":"joined","gain_db":-3}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r.project().clips().len(), 1);
+    assert_eq!(r.project().clips().next().unwrap().gain_db, -3.);
 }
 fn takes() -> (ActionRunner, Rig) {
     let mut r = Rig::new("Anna");
@@ -1839,7 +1856,7 @@ fn setting_flex_names_only_regions_that_change_direction() {
 }
 
 #[test]
-fn separate_flex_edits_and_an_ordinary_region_explain_the_refusal() {
+fn separate_flex_edits_need_a_new_recording_even_after_reset() {
     let (mut d, mut r) = audio();
     refused(
         &mut d,
@@ -1860,12 +1877,7 @@ fn separate_flex_edits_and_an_ordinary_region_explain_the_refusal() {
         if reset {
             perform(&mut d, &mut r, json!([{"do":"reset_flex","regions":"all"}])).unwrap();
         }
-        refused(
-            &mut d,
-            &mut r,
-            json!({"do":"join_regions","regions":["r1","r2"]}),
-            &["Flex", "Bounce in Place"],
-        );
+        join_and_undo(&mut d, &mut r);
     }
 }
 

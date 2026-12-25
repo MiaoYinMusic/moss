@@ -243,19 +243,26 @@ impl Workspace {
             crate::application::look_for_templates(cx);
             cx.notify();
         }
-        // Follow a replacement before refresh falls back to the first track.
+        // Refresh drops the old regions and falls back to the first track after a replacement.
         if changed.jobs {
             // The session reports normalization limits and failures as notices.
             drop(self.session_mut().take_levels());
             for (_, result) in self.session_mut().take_finished() {
-                if let Ok(result) = result
+                let (Ok(result), Some(selected)) = (result, self.selection.track) else {
+                    continue;
+                };
+                if self.project().track(selected).is_none()
                     && let Some(&track) = result.tracks.first()
-                    && self
-                        .selection
-                        .track
-                        .is_some_and(|id| self.project().track(id).is_none())
                 {
                     self.select(Some(track), result.regions, cx);
+                } else if !self.selection.regions.is_empty()
+                    && self
+                        .selected_regions()
+                        .all(|c| result.regions.contains(&c.id))
+                    && (result.tracks.iter())
+                        .any(|&t| [t, self.session().visible_parent(t, false)].contains(&selected))
+                {
+                    self.select(Some(selected), result.regions, cx);
                 }
             }
         }

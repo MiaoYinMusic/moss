@@ -138,6 +138,62 @@ fn a_take_that_is_deleted_or_undone_keeps_its_name() {
     assert_eq!(name(&e, 2), ("Lead Vocal, Take 2".into(), 0));
 }
 
+/// Flatten and Merge puts one new region in the place of the folder.
+#[test]
+fn the_files_of_a_merged_comp_keep_the_names_of_their_takes() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record_takes(track, &passes(1, 1), "Verse").unwrap()[0];
+    e.record_takes(track, &passes(2, 1), "Punch").unwrap();
+    let folder = e.project().takes_of(e.project().clip(clip).unwrap());
+    let stroke = Stroke {
+        start: 0,
+        end: BAR / 2,
+        take: Some(folder.unwrap().takes[0].id),
+    };
+    e.comp(clip, &[stroke]).unwrap();
+    let rows = |e: &Editor| {
+        let files = e.audio_files().into_iter();
+        let rows = files.map(|row| format!("{}: {}", row.name, row.uses()));
+        rows.collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&e), ["Verse, Take 2: 1", "Verse, Take 1: 1"]);
+    let new = crate::NewRecording {
+        frames: 96_001,
+        ..two_bars(3)
+    };
+    e.replace_with_recording(&[clip], new, BAR, "Verse")
+        .unwrap();
+    let merged = ["Verse: 1", "Verse, Take 2: 0", "Verse, Take 1: 0"];
+    assert_eq!(rows(&e), merged);
+    e.undo(UndoScope::Edits).unwrap();
+    let undone = ["Verse: 0", "Verse, Take 2: 1", "Verse, Take 1: 1"];
+    assert_eq!(rows(&e), undone);
+}
+
+/// After Flatten or Unpack, a region can get a name of its own before somebody deletes it.
+#[test]
+fn a_renamed_region_of_a_former_folder_names_its_file_after_it_is_deleted() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record_takes(track, &passes(1, 1), "Verse").unwrap()[0];
+    e.record_takes(track, &passes(2, 1), "Punch").unwrap();
+    let regions = e.unpack_takes(clip, false).unwrap();
+    for (region, name) in regions.iter().zip(["High", "Low"]) {
+        e.rename_clips(&[*region], name).unwrap();
+    }
+    let rows = |e: &Editor| {
+        let files = e.audio_files().into_iter();
+        let rows = files.map(|row| format!("{}: {}", row.name, row.uses()));
+        rows.collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&e), ["High: 1", "Low: 1"]);
+    e.delete_clips(&regions[..1]).unwrap();
+    assert_eq!(rows(&e), ["High: 0", "Low: 1"]);
+    e.delete_clips(&regions[1..]).unwrap();
+    assert_eq!(rows(&e), ["High: 0", "Low: 0"]);
+}
+
 #[test]
 fn an_unnamed_region_uses_the_track_name_even_on_a_deleted_track() {
     let mut e = editor(0);
