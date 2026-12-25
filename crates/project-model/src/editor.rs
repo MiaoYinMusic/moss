@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::alternatives::Alternatives;
 use crate::change::Write;
 use crate::change_table::Entry;
 use crate::conflicts::Looked;
@@ -36,6 +37,8 @@ pub struct Editor {
     pub(crate) document: Document,
     pub(crate) project: Project,
     pub(crate) history: History,
+    /// The document, the project and the history are those of the open one.
+    pub(crate) alternatives: Alternatives,
     combined_undo_limit: Option<usize>,
     folder: Option<ProjectFolder>,
     /// The change that is being made.
@@ -47,6 +50,8 @@ pub struct Editor {
     /// The same on the server before. The new one gives the changes the same numbers again,
     /// see [`Self::unsent`], but that takes a while.
     former_seen: u64,
+    /// The project itself has gone to another server, and is not a copy that Save As has made.
+    has_left_server: bool,
     /// Numbers that came before a smaller one was there.
     ahead: BTreeSet<u64>,
     pub(crate) looked: Looked,
@@ -72,6 +77,8 @@ struct Draft {
     actions: Vec<(String, usize)>,
     /// If it takes back only some actions of a step, see [`Change::undone_actions`].
     undone_actions: Vec<(ChangeId, Vec<usize>)>,
+    /// How many bytes more are stored and sent, see [`Alternatives::packing`].
+    packing: usize,
 }
 
 type Written = Vec<(Write, Option<Entry>)>;
@@ -111,6 +118,9 @@ const PREPARE_TAKES: &str = "Prepare MIDI Takes";
 /// About 2.5 MiB if each of them moves a knob of a plug-in.
 const WRITES_IN_A_PART: usize = 24_000;
 
+const NOT_SAVED: EditError =
+    EditError::Impossible("save the project first; it has nowhere to keep alternatives");
+
 impl Draft {
     /// The new sources of a recording of takes, or of a copy. That can come from a region
     /// without takes any more. Then what was held over an edge still says so.
@@ -143,7 +153,7 @@ impl Draft {
         for write in &mut redo.writes {
             write.origin.get_or_insert(of);
         }
-        redo.to_bytes().len()
+        redo.to_bytes().len() + self.packing
     }
 
     /// Whether the others could not get it, or its undo. What fits stays one step, so that the
@@ -154,8 +164,12 @@ impl Draft {
     }
 
     fn exceeds(&self, limit: usize) -> bool {
+        self.size() > limit || self.size_of_undo() > limit
+    }
+
+    fn size(&self) -> usize {
         // `finish` can add a byte.
-        self.change.to_bytes().len() + 1 > limit || self.size_of_undo() > limit
+        self.change.to_bytes().len() + 1 + self.packing
     }
 
     /// The name of each action and what it has written, as if it had been a change of its own.
@@ -218,7 +232,7 @@ impl Draft {
                 origin: Some(origin),
             }
         }));
-        undo.to_bytes().len()
+        undo.to_bytes().len() + self.packing
     }
 }
 
@@ -316,6 +330,8 @@ pub enum EditError {
     },
     /// The change could not be saved, and was not made.
     Disk(io::Error),
+    /// The project on the disk is not what was written there.
+    Unreadable(io::Error),
 }
 
 impl fmt::Display for EditError {
@@ -367,6 +383,12 @@ impl fmt::Display for EditError {
                 "the change could not be saved and was not made: {error}. \
                  Check that the disk is connected and has free space"
             ),
+            Self::Unreadable(error) => write!(
+                f,
+                "the project on the disk is damaged, or the disk cannot be read: {error}. \
+                 What is open here is still complete. Use Save As to keep it, before you close \
+                 the project"
+            ),
         }
     }
 }
@@ -374,7 +396,7 @@ impl fmt::Display for EditError {
 impl std::error::Error for EditError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Disk(error) => Some(error),
+            Self::Disk(error) | Self::Unreadable(error) => Some(error),
             _ => None,
         }
     }
@@ -407,6 +429,7 @@ impl Editor {
             document: Document::default(),
             project: Project::default(),
             history: History::default(),
+            alternatives: Alternatives::default(),
             combined_undo_limit: None,
             folder: None,
             draft: None,
@@ -415,6 +438,7 @@ impl Editor {
             outgoing: Vec::new(),
             seen: 0,
             former_seen: 0,
+            has_left_server: false,
             ahead: BTreeSet::new(),
             looked: Looked::default(),
             unset_copies: Vec::new(),
@@ -444,7 +468,16 @@ impl Editor {
     /// `me` is used if the folder does not say who works here, as when it came
     /// from another computer. Ask [`Self::me`] afterwards. The second value says
     /// what had to be repaired.
+    ///
+    /// This opens Main, because the app cannot show yet that another alternative is open. Until
+    /// it can, nobody could leave that again.
     pub fn open(path: &Path, me: Person) -> Result<(Self, Option<String>), FolderError> {
+        let main = Some(ChangeId::MAIN);
+        Self::open_in(path, me, random_session(), Clock::system(), main)
+    }
+
+    /// The same, but with the alternative that was open last.
+    pub fn open_as_left(path: &Path, me: Person) -> Result<(Self, Option<String>), FolderError> {
         Self::open_with(path, me, random_session(), Clock::system())
     }
 
@@ -454,54 +487,181 @@ impl Editor {
         session: u64,
         clock: Clock,
     ) -> Result<(Self, Option<String>), FolderError> {
-        let (folder, opened) = ProjectFolder::open(path, me.id)?;
+        Self::open_in(path, me, session, clock, None)
+    }
+
+    /// In this alternative, or else in the last one.
+    fn open_in(
+        path: &Path,
+        me: Person,
+        session: u64,
+        clock: Clock,
+        open: Option<ChangeId>,
+    ) -> Result<(Self, Option<String>), FolderError> {
+        let (mut folder, opened) = ProjectFolder::open(path, me.id)?;
+        let mut repaired = opened.repaired;
         let person = folder.local().person;
-        let mut editor = Self::empty(person, session, clock);
+        let read = |log, open| Self::read(person, session, clock.clone(), log, open);
+        let last = opened.log.iter().rev().find_map(|logged| match logged {
+            Logged::Open(id) => Some(*id),
+            _ => None,
+        });
+        let last = last.unwrap_or(ChangeId::MAIN);
+        let open = open.unwrap_or(last);
+        // If the disk refuses this, the last one is still the last one after the next start.
+        if open != last {
+            folder.append_open(open).ok();
+        }
+        let mut editor = match read(opened.log, open) {
+            Ok(editor) => editor,
+            Err(error) => {
+                let log = folder.read_again();
+                let log = log.map_err(|error| FolderError::Io(path.to_owned(), error))?;
+                folder.append_open(ChangeId::MAIN).ok();
+                let main = read(log, ChangeId::MAIN).map_err(FolderError::from_edit)?;
+                let name = main.alternatives.name(open);
+                let instead = format!("Moss opened Main instead of “{name}”: {error}");
+                repaired = Some(match repaired {
+                    Some(text) => format!("{text}\n{instead}"),
+                    None => instead,
+                });
+                main
+            }
+        };
+        editor.folder = Some(folder);
+        if editor.project.person(person).is_none() {
+            let me = Person { id: person, ..me };
+            editor.introduce(&me).map_err(FolderError::from_edit)?;
+        }
+        Ok((editor, repaired))
+    }
+
+    /// The project with this alternative open, as the log has it.
+    pub(crate) fn read(
+        me: PersonId,
+        session: u64,
+        clock: Clock,
+        log: Vec<Logged>,
+        open: ChangeId,
+    ) -> Result<Self, EditError> {
+        let mut editor = Self::empty(me, session, clock);
+        let changes = log.iter().filter_map(|logged| match logged {
+            Logged::Change(change) => Some(change),
+            _ => None,
+        });
+        editor.alternatives = Alternatives::new(open, changes)?;
         let mut newest = None;
         let mut here = None;
         let mut told_at = 0;
-        for logged in opened.log {
+        // As long as a parent had the same song, what I was told there I was told here, too. Not
+        // after that: what was taken back or made again there can be missing here.
+        let mut line = editor.alternatives.line();
+        for logged in log {
             match logged {
                 Logged::Here(session) => here = Some(session),
-                Logged::Told(id) => {
-                    if let Some(place) = editor.history.place(id) {
-                        editor.looked.told = place + 1;
+                Logged::Told(alternative, id) if line.contains(&(alternative, true)) => {
+                    let all = &editor.alternatives;
+                    let here = editor.history.place(id).map(|place| all.behind(place));
+                    if let Some(told) = here.or_else(|| all.behind_closed(id)) {
+                        editor.told_until(told);
                         told_at = editor.history.steps.len();
                     }
                 }
                 Logged::Change(change) => {
                     newest = Some(change.id);
+                    editor.alternatives.compare(&mut line, &change);
                     editor.load(change);
                 }
                 Logged::Number(id, number) => {
                     // What comes from the server is written down together with its number.
                     // Not so in a copy of a project, whose numbers are from another server.
                     if newest.take() == Some(id) && Some(id.session) != here {
-                        editor.history.arrived(id);
+                        editor.arrived(id);
                     }
                     editor.number(id, number);
                 }
                 Logged::Left => {
                     newest = None;
                     editor.forget_numbers();
+                    editor.has_left_server = true;
                 }
+                Logged::Told(..) | Logged::Open(_) => {}
             }
         }
+        editor.alternatives.check()?;
         editor.look_again(told_at);
         editor.project = Project::of(&editor.document);
-        editor.folder = Some(folder);
-        if editor.project.person(person).is_none() {
-            let me = Person { id: person, ..me };
-            editor.introduce(&me).map_err(FolderError::from_edit)?;
-        }
-        Ok((editor, opened.repaired))
+        Ok(editor)
     }
 
     /// Adds a change from the log. The project does not show it yet.
     fn load(&mut self, change: Change) {
-        if !self.history.contains(change.id) {
-            self.merge(change, &mut Vec::new());
+        if !self.has(change.id) {
+            self.add(change, &mut Vec::new());
         }
+    }
+
+    /// Another alternative as it is now, without going there.
+    pub(crate) fn look_into(&self, id: ChangeId) -> Result<Self, EditError> {
+        let folder = self.folder.as_ref().ok_or(NOT_SAVED)?;
+        let log = folder.read_again().map_err(EditError::Unreadable)?;
+        Self::read(self.me, self.session, self.clock.clone(), log, id)
+    }
+
+    /// Opens another alternative, as if the project had been closed in between. If that
+    /// fails, nothing has changed.
+    pub(crate) fn switch_to(&mut self, id: ChangeId) -> Result<(), EditError> {
+        let mut other = self.look_into(id)?;
+        self.saved()?.append_open(id).map_err(EditError::Disk)?;
+
+        let me = self.project.person(self.me).cloned();
+        other.next_number = self.next_number;
+        other.combined_undo_limit = self.combined_undo_limit;
+        let agent = self.agent.take();
+        other.folder = self.folder.take();
+        other.outgoing = std::mem::take(&mut self.outgoing);
+        other.dirty = std::mem::take(&mut self.dirty);
+        other.dirty.tracks.extend(self.project.tracks.keys());
+        *self = other;
+        self.everything_is_dirty();
+        if let Some(me) = me.filter(|me| self.project.person(me.id).is_none()) {
+            // Without it, the others do not see my name here. The next opening tries it again.
+            self.introduce(&me).ok();
+        }
+        self.agent = agent;
+        Ok(())
+    }
+
+    /// Alternatives are not a part of a gesture.
+    pub(crate) fn between_gestures(&self) -> Result<(), EditError> {
+        match self.draft.is_none() && self.gesture.is_none() {
+            true => Ok(()),
+            false => Err(EditError::Impossible("finish what you are doing first")),
+        }
+    }
+
+    fn saved(&mut self) -> Result<&mut ProjectFolder, EditError> {
+        self.folder.as_mut().ok_or(NOT_SAVED)
+    }
+
+    /// Goes on in this alternative, which has just begun with what is here. So all that I have
+    /// been told here is told there, too.
+    pub(crate) fn go_on_in(&mut self, id: ChangeId) {
+        if let Some(folder) = &mut self.folder {
+            // If the disk refuses this, the former one is open after the next start.
+            folder.append_open(id).ok();
+        }
+        self.alternatives.open = id;
+        self.write_told();
+    }
+
+    /// Stores a change to the list of alternatives. It is made in Main, whatever is open.
+    pub(crate) fn store_in_main(&mut self, change: &Change) -> Result<(), EditError> {
+        self.saved()?
+            .append(change, true)
+            .map_err(EditError::Disk)?;
+        self.outgoing.push(change.clone());
+        Ok(())
     }
 
     /// The project as it is now. Take it again after an edit; the reference does
@@ -572,6 +732,7 @@ impl Editor {
         self.draft.is_none()
             && self.gesture.is_none()
             && self.agent.is_none()
+            && self.alternatives.check().is_ok()
             && !self.folder().is_some_and(ProjectFolder::is_read_only)
     }
 
@@ -639,9 +800,8 @@ impl Editor {
         self.edit(ChangeKind::Edit, label, |editor| {
             let result = edits(editor)?;
             if let Some(draft) = &editor.draft {
-                // `finish` can add a byte, and the actions.
-                let size = draft.change.to_bytes().len() + 1;
-                if size.max(draft.size_of_undo()) + draft.size_of_notes() > limit {
+                // `finish` can add the actions.
+                if draft.size().max(draft.size_of_undo()) + draft.size_of_notes() > limit {
                     return Err(EditError::Impossible(
                         "this is too large to share as one change. Do it in several parts",
                     ));
@@ -680,24 +840,66 @@ impl Editor {
     }
 
     /// Goes on in a new folder, with the whole history and all files. The old
-    /// one stays as it is. The copy takes the new name and is not shared.
+    /// one stays as it is. The copy takes the new name in every alternative and is not shared.
     pub fn save_as(&mut self, path: &Path) -> Result<(), FolderError> {
-        let changes = self.history.steps.iter().map(|step| &step.change);
+        let failed = |error| FolderError::Io(path.to_owned(), io::Error::other(error));
+        self.between_gestures().map_err(failed)?;
+        let name = path.file_stem().and_then(|s| s.to_str());
+        let names = match name {
+            Some(name) => self.names_elsewhere(name).map_err(failed)?,
+            None => Vec::new(),
+        };
+        let all = self.alternatives.with(&self.history.steps);
+        let changes = all.map(|it| it.change).chain(&names);
+        let open = self.alternatives.open;
         let folder = match &self.folder {
-            Some(folder) => folder.copy_to(path, changes)?,
-            None => ProjectFolder::create(path, self.me)?.with_changes(changes)?,
+            Some(folder) => folder.copy_to(path, changes, open)?,
+            None => ProjectFolder::create(path, self.me)?.with_changes(changes, open)?,
         };
         let original = self.folder.replace(folder);
+        let count = self.alternatives.count();
+        let mut touched = Vec::new();
+        for change in names {
+            self.add(change, &mut touched);
+        }
+        self.show(touched, false);
         // The title belongs to the copy. Cmd-Z should still undo the last edit.
-        if let Some(name) = path.file_stem().and_then(|s| s.to_str())
+        if let Some(name) = name
             && name != self.project.name()
+            && self.alternatives.check().is_ok()
             && let Err(error) = self.edit(ChangeKind::Save, "Save As", |e| e.rename_project(name))
         {
             self.folder = original;
-            return Err(FolderError::Io(path.to_owned(), io::Error::other(error)));
+            self.alternatives.forget_after(count);
+            return Err(failed(error));
         }
         self.forget_numbers();
+        self.has_left_server = false;
         Ok(())
+    }
+
+    /// The same change as [`Self::save_as`] makes, for the alternatives that are not open. Also
+    /// for the open one if nobody can edit that.
+    fn names_elsewhere(&mut self, name: &str) -> Result<Vec<Change>, EditError> {
+        let is_locked = self.alternatives.check().is_err();
+        let others = self.alternatives.ids();
+        let others = others.filter(|id| is_locked || *id != self.alternatives.open);
+        let others: Vec<_> = others.collect();
+        let changes = others.into_iter().map(|made_in| {
+            let mut change = self.new_change(ChangeKind::Save, "Save As")?;
+            change.writes.push(Write {
+                object: ObjectId::PROJECT,
+                field: Field::NAME,
+                value: name.into(),
+                origin: None,
+            });
+            change.finish(self.knows_until(), &self.document);
+            Ok(match made_in {
+                ChangeId::MAIN => change,
+                _ => change.pack(made_in),
+            })
+        });
+        changes.collect()
     }
 
     /// The project goes to another server, which numbers the whole history again. The
@@ -714,12 +916,14 @@ impl Editor {
             written.map_err(EditError::Disk)?;
         }
         self.forget_numbers();
+        self.has_left_server = true;
         Ok(())
     }
 
     fn forget_numbers(&mut self) {
         self.outgoing.clear();
         self.history.forget_numbers();
+        self.alternatives.forget_numbers();
         self.former_seen = self.knows_until();
         self.seen = 0;
         self.ahead.clear();
@@ -727,23 +931,25 @@ impl Editor {
 
     // ---- sharing ---------------------------------------------------------
 
-    /// Changes that were made here since the last call, to be sent.
+    /// Changes that were made here since the last call, to be sent. They are as others get
+    /// them: what was made outside Main is packed, and says nothing of what it is. For that,
+    /// ask the history.
     pub fn take_outgoing(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.outgoing)
     }
 
     /// Changes without a number from the server, in the order in which they were
     /// made. Send these when a connection is there for the first time; they
-    /// include those of [`Self::take_outgoing`].
+    /// include those of [`Self::take_outgoing`], and are packed like these.
     ///
     /// Those that had a number on a server before come first, in the order of that server.
     /// Then each one gets the same number again, and what a change says about those that
     /// its author had seen is still right.
     pub fn unsent(&self) -> impl Iterator<Item = &Change> {
-        let unsent = self.history.steps.iter().filter(|s| s.number.is_none());
-        let mut unsent: Vec<_> = unsent.collect();
-        unsent.sort_by_key(|step| step.former_number.unwrap_or(u64::MAX));
-        unsent.into_iter().map(|step| &step.change)
+        let all = self.alternatives.with(&self.history.steps);
+        let mut unsent: Vec<_> = all.filter(|it| it.number.is_none()).collect();
+        unsent.sort_by_key(|it| it.former_number.unwrap_or(u64::MAX));
+        unsent.into_iter().map(|it| it.change)
     }
 
     /// All changes up to this number of the server are here. Not simply the
@@ -758,6 +964,11 @@ impl Editor {
     /// the new one has not numbered it yet.
     pub(crate) fn knows_until(&self) -> u64 {
         self.seen.max(self.former_seen)
+    }
+
+    /// Whether others have this project, or will get it from the next server.
+    pub(crate) fn is_shared(&self) -> bool {
+        self.seen > 0 || self.has_left_server
     }
 
     /// The new server has not given back all the numbers from the one before. If somebody
@@ -781,7 +992,7 @@ impl Editor {
         let mut result = Ok(());
         for (number, change) in changes {
             let id = change.id;
-            let is_new = !self.history.contains(id);
+            let is_new = !self.has(id);
             if let Some(folder) = &mut self.folder {
                 let written = match is_new {
                     true => folder.append(&change, false),
@@ -793,8 +1004,8 @@ impl Editor {
                 }
             }
             if is_new {
-                rebuild |= self.merge(change, &mut touched);
-                self.history.arrived(id);
+                rebuild |= self.add(change, &mut touched);
+                self.arrived(id);
             }
             self.number(id, number);
         }
@@ -808,6 +1019,7 @@ impl Editor {
         let mut rebuild = false;
         let mut result = Ok(());
         for change in changes {
+            let change = self.alternatives.pack(&change).map_or(change, |it| *it);
             if let Some(folder) = &mut self.folder
                 && let Err(error) = folder.append(&change, true)
             {
@@ -815,7 +1027,7 @@ impl Editor {
                 break;
             }
             self.outgoing.push(change.clone());
-            rebuild |= self.merge(change, &mut touched);
+            rebuild |= self.add(change, &mut touched);
         }
         self.show(touched, rebuild);
         result
@@ -828,14 +1040,18 @@ impl Editor {
             // alone cannot tell refresh which old indexes to clear.
             self.dirty.tracks.extend(self.project.tracks.keys());
             self.project = Project::of(&self.document);
-            self.dirty.tracks.extend(self.project.tracks.keys());
-            self.dirty.tracks.insert(TrackId::OUTPUT);
-            self.dirty.other = true;
-            self.dirty.time = true;
+            self.everything_is_dirty();
         } else if !touched.is_empty() {
             let dirty = self.project.refresh(&self.document, touched);
             self.dirty.add(dirty);
         }
+    }
+
+    fn everything_is_dirty(&mut self) {
+        self.dirty.tracks.extend(self.project.tracks.keys());
+        self.dirty.tracks.insert(TrackId::OUTPUT);
+        self.dirty.other = true;
+        self.dirty.time = true;
     }
 
     /// The server has stored a change that was made here.
@@ -848,12 +1064,14 @@ impl Editor {
     }
 
     fn number(&mut self, id: ChangeId, number: u64) {
-        let step = self.history.step(id);
-        if number <= self.former_seen && step.is_some_and(|it| it.former_number != Some(number)) {
+        let open = self.history.step(id).map(|it| it.former_number);
+        let former = open.or_else(|| self.alternatives.closed(id).map(|it| it.former_number));
+        if number <= self.former_seen && former.is_some_and(|it| it != Some(number)) {
             // Something else has got it, and nobody here has seen that before.
             self.former_seen = 0;
         }
         self.history.set_number(id, number);
+        self.alternatives.set_number(id, number);
         self.looked.has_news = true;
         if number > self.seen {
             self.ahead.insert(number);
@@ -861,6 +1079,35 @@ impl Editor {
         while self.ahead.remove(&(self.seen + 1)) {
             self.seen += 1;
         }
+    }
+
+    /// The change that was added last has come from the server.
+    fn arrived(&mut self, id: ChangeId) {
+        self.history.arrived(id);
+        self.alternatives.arrived(id);
+    }
+
+    fn has(&self, id: ChangeId) -> bool {
+        self.history.contains(id) || self.alternatives.closed(id).is_some()
+    }
+
+    /// Adds a change as it is stored and sent, to the open alternative if it belongs there.
+    /// Otherwise like [`Self::merge`].
+    pub(crate) fn add(&mut self, change: Change, touched: &mut Vec<ObjectId>) -> bool {
+        if self.alternatives.open == ChangeId::MAIN && change.is_plain() {
+            // Quicker, and all are like this in most songs.
+            return self.merge(change, touched);
+        }
+        self.clock.see(change.id.time);
+        let after = self.history.steps.len();
+        let Some((change, packed)) = self.alternatives.sort_in(change, after) else {
+            return false;
+        };
+        let rebuild = self.merge(change, touched);
+        if let Some(step) = self.history.steps.last_mut() {
+            step.packed = packed;
+        }
+        rebuild
     }
 
     /// Adds a change that exists already, without showing it yet.
@@ -900,24 +1147,9 @@ impl Editor {
             ));
         }
         if is_whole {
-            // A later time would make the log unreadable from this edit on.
-            if self.clock.last >= crate::change::LATEST {
-                return Err(EditError::Impossible(
-                    "the project clock has reached its limit. Restore a backup from before the invalid timestamp",
-                ));
-            }
-            let id = ChangeId {
-                time: self.clock.next(),
-                session: self.session,
-            };
-            let author = Author {
-                person: self.me,
-                agent: self.agent.clone(),
-            };
-            let mut change = Change::new(id, author, kind, label);
-            change.seen = self.knows_until();
+            self.alternatives.check()?;
             self.draft = Some(Draft {
-                change,
+                change: self.new_change(kind, label)?,
                 before: Vec::new(),
                 stale: Vec::new(),
                 needs_compaction: false,
@@ -927,6 +1159,7 @@ impl Editor {
                 original: None,
                 actions: Vec::new(),
                 undone_actions: Vec::new(),
+                packing: self.alternatives.packing(),
             });
         }
         let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
@@ -947,6 +1180,30 @@ impl Editor {
             self.finish()?;
         }
         result
+    }
+
+    pub(crate) fn new_change(
+        &mut self,
+        kind: ChangeKind,
+        label: &str,
+    ) -> Result<Change, EditError> {
+        // A later time would make the log unreadable from this edit on.
+        if self.clock.last >= crate::change::LATEST {
+            return Err(EditError::Impossible(
+                "the project clock has reached its limit. Restore a backup from before the invalid timestamp",
+            ));
+        }
+        let id = ChangeId {
+            time: self.clock.next(),
+            session: self.session,
+        };
+        let author = Author {
+            person: self.me,
+            agent: self.agent.clone(),
+        };
+        let mut change = Change::new(id, author, kind, label);
+        change.seen = self.knows_until();
+        Ok(change)
     }
 
     pub(crate) fn note_mix(&mut self, edit: crate::change::MixEdit) {
@@ -1133,9 +1390,10 @@ impl Editor {
         (draft.change.writes, draft.before) = writes.into_iter().unzip();
     }
 
-    fn store_change(&mut self, change: &Change) -> Result<(), EditError> {
+    /// `kind` is that of the change as it was made.
+    fn store_change(&mut self, kind: &ChangeKind, change: &Change) -> Result<(), EditError> {
         if let Some(limit) = self.combined_undo_limit
-            && let ChangeKind::Undo(ids) = &change.kind
+            && let ChangeKind::Undo(ids) = kind
             && ids.len() > 1
             && change.to_bytes().len() > limit
         {
@@ -1292,7 +1550,9 @@ impl Editor {
             change.note_undone_actions(undone_actions);
         }
 
-        if let Err(error) = self.store_change(&change) {
+        let packed = self.alternatives.pack(&change);
+        let stored = packed.as_deref().unwrap_or(&change).clone();
+        if let Err(error) = self.store_change(&change.kind, &stored) {
             for (write, before) in change.writes.iter().zip(before) {
                 self.document.restore(write.object, write.field, before);
             }
@@ -1300,8 +1560,12 @@ impl Editor {
             return Err(error);
         }
         self.dirty.add(dirty);
-        self.outgoing.push(change.clone());
-        self.history.push(Step::new(change, before), self.me);
+        self.outgoing.push(stored);
+        let step = Step {
+            packed,
+            ..Step::new(change, before)
+        };
+        self.history.push(step, self.me);
         self.keep_news();
         Ok(())
     }

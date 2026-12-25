@@ -5,6 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::alternatives::ListEdit;
 use crate::change_table::Entry;
 use crate::{ChangeId, Field, ObjectId, PersonId, Value};
 
@@ -120,6 +121,11 @@ pub(crate) enum MixEdit {
     /// Not about the mix: what a computer has only done again because of others, of the values
     /// that can hide a recording. See `Change::repeats`.
     Repeats(Repeats),
+    /// Not about the mix: the alternative in which a change was made, and that change as
+    /// bytes. See [`Change::pack`].
+    Packed(ChangeId, Vec<u8>),
+    /// Not about the mix, either: who has changed the list of alternatives, and how.
+    List(PersonId, ListEdit),
 }
 
 /// The actions of a request, by what they have written.
@@ -182,6 +188,8 @@ impl Change {
         }
         let rank = |edit: &MixEdit| match edit {
             MixEdit::Ride(..) | MixEdit::Print(_) => 0,
+            // Nothing else is in the same change.
+            MixEdit::Packed(..) | MixEdit::List(..) => 0,
             MixEdit::Repeats(_) => 1,
             MixEdit::UndoneActions(_) => 2,
             MixEdit::Actions(_) => 3,
@@ -536,6 +544,21 @@ impl Change {
             .expect("changes have no types that postcard lacks");
         bytes.extend_from_slice(&self.rest);
         bytes
+    }
+
+    /// No less than the length of [`Self::to_bytes`], but quick to know.
+    pub(crate) fn size_at_most(&self) -> usize {
+        // An id, or the length of something, has up to 20 bytes.
+        let (_, about) = self.kind.to_wire();
+        let agent = self.author.agent.as_ref();
+        let name = agent.map_or(0, |agent| agent.name.len());
+        let writes = self.writes.iter().map(|w| 60 + w.value.size_at_most());
+        200 + name + self.label.len() + 20 * about.len() + writes.sum::<usize>() + self.rest.len()
+    }
+
+    /// Whether it writes nothing, and is something of which every Moss makes nothing.
+    pub(crate) fn does_nothing(&self) -> bool {
+        self.writes.is_empty() && self.kind == ChangeKind::Automatic && self.format == ORIGINAL
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChangeError> {
