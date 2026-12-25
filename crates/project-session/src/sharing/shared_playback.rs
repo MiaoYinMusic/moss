@@ -305,23 +305,20 @@ impl SharedPlayback {
             core.seek(ticks(command.beat));
             return;
         }
-        let plays = core.transport.playing && self.start.is_none();
-        if plays
-            && ahead(
-                &command,
-                core.engine.playhead(),
-                now,
-                core.editor.project().tempo(),
-            )
-            .abs()
-                <= LIMIT
-        {
+        let start = self.start.take();
+        let plays = core.transport.playing && start.is_none_or(|start| start.is_correction);
+        let error = plays.then(|| {
+            let tempo = core.editor.project().tempo();
+            ahead(&command, core.engine.playhead(), now, tempo).abs()
+        });
+        if error.is_some_and(|error| error <= LIMIT) {
             return;
         }
         self.start = Some(Start {
             tick: ticks(command.beat),
             at: command.server_time_us,
-            is_correction: false,
+            // Somebody has only set another tempo or cycle, and this playback goes on.
+            is_correction: error.is_some_and(|error| error <= FAR),
         });
         core.transport.playing = true;
         core.changed.transport = true;
@@ -731,22 +728,26 @@ mod tests {
     #[test]
     fn a_small_step_of_the_room_is_no_new_playback() {
         for (late, is_new) in [(20_000, false), (100_000, false), (2 * SECOND, true)] {
-            let mut rig = crate::support::Rig::new("Keys");
-            let core = &mut rig.core;
-            let command = playing(None);
-            let now = command.server_time_us;
-            core.play_from(ticks(command.beat));
-            let mut room = SharedPlayback {
-                command: Some(Command {
-                    server_time_us: now - late,
-                    ..command
-                }),
-                ..SharedPlayback::default()
-            };
-            let starts = core.starts;
-            room.obey(core, now);
-            room.tick_at(core, now, None);
-            assert_eq!(core.starts > starts, is_new, "{late} us");
+            for corrects in [false, true] {
+                let mut rig = crate::support::Rig::new("Keys");
+                let core = &mut rig.core;
+                let command = playing(None);
+                let now = command.server_time_us;
+                core.play_from(ticks(command.beat));
+                let mut room = SharedPlayback {
+                    command: Some(Command {
+                        server_time_us: now - late,
+                        ..command
+                    }),
+                    start: corrects.then(|| next_seam(&command, core.editor.project(), now)),
+                    ..SharedPlayback::default()
+                };
+                let starts = core.starts;
+                room.obey(core, now);
+                room.tick_at(core, now, None);
+                assert_eq!(core.starts > starts, is_new, "{late} us, {corrects}");
+                assert_eq!(room.start, None);
+            }
         }
     }
 
