@@ -120,10 +120,23 @@
 - 发送按位置联动，和去哪个总线无关。`add_send` 给点名的每条通道条加一个发送，额外联动的只补同一位置的下一个空槽。
 - `set_send` 用 `send` 或 `sends` 指定发送，也可给 `send` 和 `tracks`，改这些轨道同一位置的发送。可改电平、总线、取样位置和旁通。`remove_send` 只给一个 `send`，联动的同一位置的发送一起移除。默认 `take_along:true`，给 `alone:true` 或 `take_along:false` 可以忽略组。
 - `moved_with` 列出实际跟着动的其他轨道，自动化接管的电平在 `left_out` 中说明。
-- `set_track_inputs` 和 `arm_tracks` 分别单独发，只改这台 Mac 的设置，没有共享历史或撤销编号。两者都给 `tracks`。`set_track_inputs` 的 `first` 从 1 起，按轨道顺序连续分配，`stereo:true` 时每轨两个声道。
-- `arm_tracks` 给 `on`，同样可以关闭联动。抢同一输入时，按给出的顺序，每个输入都优先给先点名的轨道。保存输入失败时，输入和启用状态都不变。
-- macOS 已拒绝麦克风权限时，若会启用实机音频输入，整次请求都不做，包括编组和轨道文件夹带上的轨道。结果和 `read strip` 可查实际录音启用状态和音频输入，`moved_with` 也说明哪条轨道被取消启用。这两项操作只准备录音。
-- `solo_tracks` 也单独发，只改本机。给 `tracks` 和 `on`，默认跟组联动，`alone:true` 单改。只给 `on:false` 清除全部独奏。`tracks` 和 `moved_with` 分别列出点名和联动中实际改变的轨道及其 `soloed` 状态。
+- `set_track_inputs`、`monitor_tracks` 和 `arm_tracks` 为录音做准备，只改这台 Mac 的设置，没有共享历史或撤销编号。三者都给 `tracks`。`set_track_inputs` 的 `first` 从 1 起，按轨道顺序连续分配，`stereo:true` 时每轨两个声道。`monitor_tracks` 就是音频轨道上的 I 按钮，让本人听到输入。它和 `arm_tracks` 都要给 `on`。`arm_tracks` 同样可以关闭联动。
+- 这三项可以单独发，也可以放在一次请求的最后，排在所有编辑后面。这样一次请求就能建好可以直接录音的轨道：
+
+```json
+{"label":"Two microphones","actions":[
+  {"do":"add_track","kind":"audio","name":"Left","as":"left"},
+  {"do":"add_track","kind":"audio","name":"Right","as":"right"},
+  {"do":"set_track_inputs","tracks":["left","right"],"first":1},
+  {"do":"monitor_tracks","tracks":["left","right"],"on":true},
+  {"do":"arm_tracks","tracks":["left","right"],"on":true}
+]}
+```
+
+- 放在最后的三项里有一项失败时，前面的编辑保留，`step` 也照样给出。失败的那项在 `done` 里带 `error`，它后面的都跳过。只把没做成的换新编号再发一次。单独发时，失败就是整次请求失败。
+- 抢同一输入时，`arm_tracks` 按给出的顺序，每个输入都优先给先点名的轨道。保存输入失败时，输入和启用状态都不变。
+- macOS 已拒绝麦克风权限时，`monitor_tracks` 不能打开监听，`arm_tracks` 若会启用实机音频输入也不能启用，包括编组和轨道文件夹带上的轨道。结果和 `read strip` 可查实际的输入、监听和录音启用状态，`moved_with` 也说明哪条轨道被取消启用。这几项操作只准备录音。
+- `solo_tracks` 总是单独发，只改本机。给 `tracks` 和 `on`，默认跟组联动，`alone:true` 单改。只给 `on:false` 清除全部独奏。`tracks` 和 `moved_with` 分别列出点名和联动中实际改变的轨道及其 `soloed` 状态。
 
 ## 混音组
 

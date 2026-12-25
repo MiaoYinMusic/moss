@@ -247,6 +247,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `midifx` | 甲插琶音器并选预设，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
+| `new-track` | 搜索乐器并一次建几条轨道、撤销、只在一台电脑上开的麦克风、选好的输出被别人删除、两人同时面对空歌的卡片、拖入文件，以及代理准备录音 | anna/search.png、details.png、microphones.png、no-output.png、empty.png、file.png |
 | `plugins` | 用指南的例子编译 CLAP，同意、检查、插入、换版、拒绝坏版本，比较双方导出 | agents.png、question.png、plugins.png |
 | `prints` | 只有甲装了效果器时，比较乙收到新声音前后的播放和并轨 | older.png、printed.png |
 | `regions` | 交叉渐变、曲线、倒放、拉伸和归一化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |

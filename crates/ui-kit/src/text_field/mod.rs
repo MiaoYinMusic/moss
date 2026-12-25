@@ -146,6 +146,8 @@ pub struct TextField {
     /// The text was refused.
     pub is_wrong: bool,
     masked: bool,
+    /// Whoever shows it draws the box around it, and chooses the size and colour of the text.
+    is_bare: bool,
     /// Keep readable text, such as an invitation, out of diagnostic dumps.
     sensitive: bool,
     tall: Option<f32>,
@@ -184,6 +186,7 @@ impl TextField {
             caret_visible: true,
             is_wrong: false,
             masked: false,
+            is_bare: false,
             sensitive: false,
             tall: None,
         }
@@ -195,6 +198,16 @@ impl TextField {
             value: Value::new(value, true),
             ..Self::new("", cx)
         }
+    }
+
+    /// Without a box of its own. It is as high as what it is in.
+    pub fn bare(mut self) -> Self {
+        self.is_bare = true;
+        self
+    }
+
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
+        self.placeholder = text.into();
     }
 
     pub fn set_masked(&mut self, masked: bool) {
@@ -603,14 +616,19 @@ impl Layout {
 impl TextField {
     fn layout(&self, bounds: Bounds<Pixels>, mut style: TextStyle, window: &Window) -> Layout {
         let focused = self.focus.is_focused(window);
+        if !self.is_bare {
+            style.color = theme::text();
+        }
         let text = if self.text().is_empty() {
-            style.color = theme::text_dim();
+            style.color = match self.is_bare {
+                true => gpui::rgb(0xafb3b5).into(),
+                false => theme::text_dim(),
+            };
             self.placeholder.clone()
         } else if self.masked {
             // Keep byte offsets identical for selection and scrolling.
             "*".repeat(self.text().len()).into()
         } else {
-            style.color = theme::text();
             self.text().to_owned().into()
         };
         let size = style.font_size.to_pixels(window.rem_size());
@@ -730,15 +748,19 @@ impl Render for TextField {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .min_w_0()
-            .h(px(26.))
-            .px_2()
+            .h_full()
             .flex()
             .items_center()
             .overflow_hidden()
-            .rounded_md()
-            .bg(theme::window())
-            .border_1()
-            .border_color(border)
+            .when(!self.is_bare, |field| {
+                field
+                    .h(px(26.))
+                    .px_2()
+                    .rounded_md()
+                    .bg(theme::window())
+                    .border_1()
+                    .border_color(border)
+            })
             .when_some(self.tall, |div, height| {
                 let glow = BoxShadow::new(px(0.), px(0.), border.opacity(0.15));
                 div.h(px(height))

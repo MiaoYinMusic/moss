@@ -451,14 +451,14 @@ impl Command {
             .then(|| Keystroke::parse(self.key).expect("the keys in the list are valid"))
     }
 
-    /// Whether the key types a character, so that it must not be a key binding.
+    /// Whether the key types a character or is Return, so that it must not be a key binding.
     /// Those also fire when a held key repeats.
     fn is_plain(&self) -> bool {
         let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
             return false;
         };
         !(modifiers.platform || modifiers.control || modifiers.alt)
-            && (key == "space" || key.chars().count() == 1)
+            && (matches!(key.as_str(), "space" | "enter") || key.chars().count() == 1)
     }
 
     /// The key as menus write it, such as ⇧⌘Z.
@@ -588,6 +588,8 @@ pub fn bind_keys(cx: &mut App) {
     let predicate = |text| Rc::new(KeyBindingContextPredicate::parse(text).expect("valid"));
     let in_window = predicate("Daw && !TextField");
     let tracks = predicate("Daw && !TextField && !PianoRoll");
+    // In an empty song these keys are for the cards of New Track.
+    let neighbours = predicate("Daw && !TextField && !PianoRoll && !FirstTrack");
     // Only tells the menus which key to show: nothing has this context.
     let in_menus = predicate("MenuHint");
     let bindings: Vec<_> = COMMANDS
@@ -597,6 +599,7 @@ pub fn bind_keys(cx: &mut App) {
             let context = match command.key {
                 "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" => None,
                 _ if command.is_plain() => Some(in_menus.clone()),
+                "left" | "right" | "down" => Some(neighbours.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
                 _ => Some(in_window.clone()),
             };
@@ -1010,8 +1013,8 @@ mod tests {
         assert_eq!(label("space"), Some("Play or Stop"));
         assert_eq!(label("shift-space"), Some("Play from Selection"));
         assert_eq!(label("shift-c"), None);
-        // These are key bindings.
-        assert_eq!(label("enter"), None);
+        assert_eq!(label("enter"), Some("Go to Beginning"));
+        // This is a key binding.
         assert_eq!(label("backspace"), None);
     }
 

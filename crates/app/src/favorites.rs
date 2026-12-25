@@ -80,6 +80,7 @@ pub fn star(
     name: &str,
     is_on: bool,
     is_marked: bool,
+    size: f32,
     line: SharedString,
     toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -98,7 +99,7 @@ pub fn star(
         .debug_selector(|| format!("star-{name}"))
         .relative()
         .flex_none()
-        .size(px(20.))
+        .size(px(size + 6.))
         .flex()
         .items_center()
         .justify_center()
@@ -114,7 +115,7 @@ pub fn star(
                 toggle(event, window, cx);
             }
         })
-        .child(icon(shape, 14., color));
+        .child(icon(shape, size, color));
     widgets::findable(star, "plugin-star", format!("Star {name}"))
 }
 

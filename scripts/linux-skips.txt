@@ -76,6 +76,11 @@ settings_window::tests::opens_and_searches_plugins
 settings_window::tests::plugins_are_starred_and_grouped
 settings_window::tests::the_menu_and_the_star_of_a_plugin_are_for_that_one
 ui_tests::favorites::the_rows_stay_under_the_pointer_in_a_long_menu
+ui_tests::new_track::a_plug_in_that_is_gone_is_said_and_makes_no_track
+ui_tests::new_track::an_instrument_is_chosen_without_a_slot
+ui_tests::new_track::the_browser_has_the_keys_for_itself
+ui_tests::new_track::the_browser_leaves_its_field_free
+ui_tests::new_track::the_browser_lists_each_instrument_once
 
 # The sound of a voice call.
 each_person_has_a_volume_here
@@ -105,6 +110,7 @@ groups
 instruments
 loops
 mixing
+new-track
 prints
 regions
 server

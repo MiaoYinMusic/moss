@@ -11,7 +11,7 @@ const REVERB: &str = "moss:3";
 impl Rig<'_> {
     /// The inspector shows the first track and the output, whose slots are found first.
     fn open_slot(&mut self, slot: &'static str) {
-        if !self.shows(slot) {
+        if !self.is_shown(slot) {
             self.cx.update(|window, _| window.activate_window());
             let at = self.at(TICKS_PER_QUARTER, 0);
             self.click(at);
@@ -20,10 +20,6 @@ impl Rig<'_> {
         }
         self.click_widget(slot);
         self.frames();
-    }
-
-    fn shows(&mut self, selector: &'static str) -> bool {
-        self.cx.debug_bounds(selector).is_some()
     }
 
     fn top(&mut self, selector: &'static str) -> f32 {
@@ -52,11 +48,6 @@ impl Rig<'_> {
         let at = self.center(row);
         self.right_click(at);
     }
-
-    fn click_and_draw(&mut self, selector: &'static str) {
-        self.click_widget(selector);
-        self.frames();
-    }
 }
 
 #[gpui::test]
@@ -64,7 +55,7 @@ fn a_star_only_changes_the_star_and_opens_the_favorites_next_time(cx: &mut TestA
     let mut r = Rig::new(cx);
     let effects = r.effects();
     r.open_slot("Audio FX");
-    assert!(!r.shows("menu-Favorites"));
+    assert!(!r.is_shown("menu-Favorites"));
     r.cx.simulate_keystrokes("down down");
     r.frames();
     let eq = r.top("menu-EQ");
@@ -73,13 +64,13 @@ fn a_star_only_changes_the_star_and_opens_the_favorites_next_time(cx: &mut TestA
         assert_eq!(r.favorites().is_starred(EQ), starred);
         assert_eq!(r.effects(), effects);
         // Nothing moves, so a second click takes it back.
-        assert!(!r.shows("menu-Favorites"));
+        assert!(!r.is_shown("menu-Favorites"));
         assert_eq!(r.top("menu-EQ"), eq);
     }
     // Still the third one.
     r.cx.simulate_keystrokes("enter");
     r.frames();
-    assert!(!r.shows("menu-Gain"));
+    assert!(!r.is_shown("menu-Gain"));
     assert_eq!(r.effects(), ["Compressor"]);
     r.tick();
 
@@ -111,7 +102,7 @@ fn starred_plug_ins_come_first_in_a_search_and_only_once(cx: &mut TestAppContext
     r.cx.simulate_keystrokes("cmd-a");
     r.cx.simulate_input("e");
     r.frames();
-    assert!(!r.shows("menu-Favorites"));
+    assert!(!r.is_shown("menu-Favorites"));
     assert!(r.top("menu-Reverb") < r.top("menu-Moss"));
     assert!(r.top("menu-Moss") < r.top("menu-EQ"));
     r.press("cmd-d", false);
@@ -145,7 +136,7 @@ fn the_rows_stay_under_the_pointer_in_a_long_menu(cx: &mut TestAppContext) {
     r.cx.simulate_keystrokes("enter");
     r.frames();
     assert_eq!(r.top("menu-Reverb"), before[0]);
-    assert!(!r.shows("menu-Rooms"));
+    assert!(!r.is_shown("menu-Rooms"));
     r.scroll(over, point(px(0.), px(500.)), Modifiers::default());
     r.frames();
     let order = ["menu-Favorites", "menu-Marimba", "menu-Rooms", "menu-Moss"];
@@ -162,18 +153,18 @@ fn a_group_is_made_opened_renamed_moved_and_deleted_in_the_menu(cx: &mut TestApp
     r.cx.simulate_input(" ");
     r.cx.simulate_keystrokes("enter");
     r.frames();
-    assert!(r.shows("favorites-problem"));
+    assert!(r.is_shown("favorites-problem"));
     r.cx.simulate_input("Vocals");
     r.cx.simulate_keystrokes("enter");
     r.frames();
     assert_eq!(r.group_names(), ["Vocals"]);
     assert!(r.favorites().groups()[0].contains(EQ));
-    assert!(!r.shows("new-plugin-group") && r.shows("menu-Vocals"));
+    assert!(!r.is_shown("new-plugin-group") && r.is_shown("menu-Vocals"));
 
     // The search field has the keys again.
     r.cx.simulate_input("rev");
     r.frames();
-    assert!(!r.shows("menu-EQ"));
+    assert!(!r.is_shown("menu-EQ"));
     r.context("menu-Reverb");
     r.click_and_draw("new-plugin-group");
     r.cx.simulate_input("Drums");
@@ -189,9 +180,9 @@ fn a_group_is_made_opened_renamed_moved_and_deleted_in_the_menu(cx: &mut TestApp
     r.cx.simulate_keystrokes("cmd-a backspace");
     r.frames();
     // An empty group has no line. The other one has only its plug-ins in it.
-    assert!(!r.shows("menu-Drums"));
+    assert!(!r.is_shown("menu-Drums"));
     r.click_and_draw("menu-Vocals");
-    assert!(r.shows("menu-EQ") && r.shows("menu-Reverb") && !r.shows("menu-Gain"));
+    assert!(r.is_shown("menu-EQ") && r.is_shown("menu-Reverb") && !r.is_shown("menu-Gain"));
     r.cx.simulate_keystrokes("left");
     r.frames();
     r.context("menu-EQ");
@@ -205,7 +196,7 @@ fn a_group_is_made_opened_renamed_moved_and_deleted_in_the_menu(cx: &mut TestApp
     r.cx.simulate_input("drums");
     r.cx.simulate_keystrokes("enter");
     r.frames();
-    assert!(r.shows("favorites-problem"));
+    assert!(r.is_shown("favorites-problem"));
     r.cx.simulate_keystrokes("cmd-a");
     r.cx.simulate_input("Voice");
     r.cx.simulate_keystrokes("enter");
@@ -214,7 +205,7 @@ fn a_group_is_made_opened_renamed_moved_and_deleted_in_the_menu(cx: &mut TestApp
     r.context("menu-Voice");
     r.click_and_draw("delete-plugin-group");
     assert_eq!(r.group_names(), ["Drums"]);
-    assert!(r.shows("menu-EQ") && !r.shows("menu-Voice"));
+    assert!(r.is_shown("menu-EQ") && !r.is_shown("menu-Voice"));
 }
 
 #[gpui::test]
@@ -231,8 +222,8 @@ fn escape_closes_one_thing_after_the_other(cx: &mut TestAppContext) {
     ] {
         r.cx.simulate_keystrokes("escape");
         r.frames();
-        assert!(gone == "text-field" || !r.shows(gone), "{gone}");
-        assert!(r.shows(left), "{left}");
+        assert!(gone == "text-field" || !r.is_shown(gone), "{gone}");
+        assert!(r.is_shown(left), "{left}");
     }
     assert!(r.group_names().is_empty());
     r.press("space", false);
@@ -252,7 +243,7 @@ fn a_click_beside_the_small_menu_leaves_the_slot_menu_open(cx: &mut TestAppConte
     r.context("menu-Limiter");
     r.click(gain);
     r.frames();
-    assert!(!r.shows("favorite") && r.shows("menu-Gain"));
+    assert!(!r.is_shown("favorite") && r.is_shown("menu-Gain"));
     assert_eq!(r.effects(), effects);
     // The highlight went to the row that the menu was about.
     r.cx.simulate_keystrokes("enter");
@@ -281,7 +272,7 @@ fn a_group_moves_past_the_next_one_that_the_menu_shows(cx: &mut TestAppContext) 
         .unwrap();
     r.cx.update(|_, cx| crate::favorites::refresh(cx));
     r.open_slot("Audio FX");
-    assert!(!r.shows("menu-Keys"));
+    assert!(!r.is_shown("menu-Keys"));
     r.context("menu-Drums");
     r.click_and_draw("plugin-group-up");
     assert_eq!(r.group_names(), ["Drums", "Vocals", "Keys", "Pads"]);
@@ -329,11 +320,11 @@ fn the_key_for_the_star_shows_a_favorite_that_is_scrolled_away(cx: &mut TestAppC
     let over = r.center("menu-Group 5");
     r.scroll(over, point(px(0.), px(-96.)), Modifiers::default());
     r.frames();
-    assert!(!r.shows("menu-Group 1"));
+    assert!(!r.is_shown("menu-Group 1"));
     r.press("cmd-d", false);
     r.frames();
     assert!(r.favorites().is_starred(EQ));
-    assert!(r.shows("menu-Group 1"));
+    assert!(r.is_shown("menu-Group 1"));
     r.press("cmd-d", false);
     assert!(!r.favorites().is_starred(EQ));
 }
@@ -355,11 +346,11 @@ fn a_slot_shows_only_what_fits_and_follows_an_agent(cx: &mut TestAppContext) {
     });
     r.tick();
     r.frames();
-    assert!(r.shows("menu-Vocals") && !r.shows("menu-Favorites"));
+    assert!(r.is_shown("menu-Vocals") && !r.is_shown("menu-Favorites"));
     r.cx.simulate_keystrokes("escape");
     r.frames();
     r.open_slot("Instrument");
-    assert!(r.shows("menu-Favorites") && !r.shows("menu-Vocals"));
+    assert!(r.is_shown("menu-Favorites") && !r.is_shown("menu-Vocals"));
 }
 
 #[gpui::test]
@@ -372,7 +363,7 @@ fn a_damaged_list_leaves_the_menu_as_it_was(cx: &mut TestAppContext) {
     let effects = r.effects().len();
     r.open_slot("Audio FX");
     r.click_and_draw("star-EQ");
-    assert!(r.shows("favorites-problem") && !r.shows("menu-Favorites"));
+    assert!(r.is_shown("favorites-problem") && !r.is_shown("menu-Favorites"));
     assert_eq!(std::fs::read(&path).unwrap(), b"?");
     r.click_and_draw("menu-Gain");
     assert_eq!(r.effects().len(), effects + 1);

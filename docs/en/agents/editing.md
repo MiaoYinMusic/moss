@@ -120,10 +120,23 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 - Sends link by position regardless of destination bus. `add_send` adds a send to every named channel strip. On other linked strips, it adds one only if the same position is the next free slot.
 - Give `set_send` a `send` or `sends`. Or give `send` and `tracks` to change sends at the same position on those tracks. You can change level, bus, tap position and bypass. `remove_send` takes one `send` and also removes the linked sends at the same position. The default is `take_along:true`. Use `alone:true` or `take_along:false` to ignore groups.
 - `moved_with` lists other tracks that actually followed the change. `left_out` explains which levels automation controls.
-- Send `set_track_inputs` and `arm_tracks` separately. They change only this Mac and have no shared history or undo number. Both take `tracks`. In `set_track_inputs`, `first` starts at 1. Moss assigns consecutive inputs in track order, two channels per track with `stereo:true`.
-- Give `arm_tracks` an `on` value. You can turn off linking here too. If tracks compete for an input, the first one you name gets it. If saving inputs fails, both input assignments and record enable states stay unchanged.
-- If macOS has denied microphone access, a request that would enable a hardware audio input fails in full. This includes tracks that follow through groups and track stacks. The result and `read strip` show actual record enable states and audio inputs. `moved_with` also identifies tracks that lost record enable. These two actions only prepare for recording.
-- Send `solo_tracks` separately too. It applies only to this Mac. Give `tracks` and `on`. Groups follow by default. Use `alone:true` to change only the named tracks. Send just `on:false` to clear all solos. The `tracks` and `moved_with` fields list named and linked tracks respectively that actually changed, with their `soloed` states.
+- `set_track_inputs`, `monitor_tracks` and `arm_tracks` prepare tracks for a recording. They change only this Mac and have no shared history or undo number. All three take `tracks`. In `set_track_inputs`, `first` starts at 1. Moss assigns consecutive inputs in track order, two channels per track with `stereo:true`. `monitor_tracks` is the I button of audio tracks, which lets the person hear the input. Give it and `arm_tracks` an `on` value. You can turn off linking in `arm_tracks` too.
+- Send these three alone or at the end of a request, after all edits. So one request makes new tracks that are ready for a recording:
+
+```json
+{"label":"Two microphones","actions":[
+  {"do":"add_track","kind":"audio","name":"Left","as":"left"},
+  {"do":"add_track","kind":"audio","name":"Right","as":"right"},
+  {"do":"set_track_inputs","tracks":["left","right"],"first":1},
+  {"do":"monitor_tracks","tracks":["left","right"],"on":true},
+  {"do":"arm_tracks","tracks":["left","right"],"on":true}
+]}
+```
+
+- If one of the three fails at the end of a request, the edits stay and keep their `step`. Its entry in `done` has an `error`, and Moss skips the ones after it. Send only those again, with a fresh ID. If you sent it alone, the request fails.
+- If tracks compete for an input, `arm_tracks` gives it to the first one you name. If saving inputs fails, both input assignments and record enable states stay unchanged.
+- If macOS has denied microphone access, `monitor_tracks` cannot turn on, and neither can `arm_tracks` if that would enable a hardware audio input. This includes tracks that follow through groups and track stacks. The result and `read strip` show the actual inputs, monitoring and record enable states. `moved_with` also identifies tracks that lost record enable. These actions only prepare for recording.
+- Always send `solo_tracks` alone. It applies only to this Mac. Give `tracks` and `on`. Groups follow by default. Use `alone:true` to change only the named tracks. Send just `on:false` to clear all solos. The `tracks` and `moved_with` fields list named and linked tracks respectively that actually changed, with their `soloed` states.
 
 ## Groups
 
