@@ -620,6 +620,10 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
             by(&after["tracks"], "id", &a["tracks"][0])["armed"],
             a["on"]
         ),
+        "monitor_tracks" => assert_eq!(
+            by(&after["tracks"], "id", &a["tracks"][0])["monitoring"],
+            a["on"]
+        ),
         "set_zone" => {
             let zone = tracks(after)
                 .iter()
@@ -909,7 +913,7 @@ fn order(r: &mut Random) -> Vec<&'static str> {
             "group_into_bus",
             "delete_track",
         ],
-        vec!["set_track_inputs", "arm_tracks"],
+        vec!["set_track_inputs", "monitor_tracks", "arm_tracks"],
         vec!["add_output_bus", "remove_output_bus"],
         vec![
             "add_effect",
@@ -1059,7 +1063,7 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
         "rename" => json!({"do":"set_strip","track":mic,"name":name}),
         "set_output" => json!({"do":op,"track":t,"to":bus}),
         "set_track_inputs" => json!({"do":op,"tracks":[mic],"first":1+r.next(3),"stereo":true}),
-        "arm_tracks" => json!({"do":op,"tracks":[mic],"on":true}),
+        "monitor_tracks" | "arm_tracks" => json!({"do":op,"tracks":[mic],"on":true}),
         "duplicate_track" => json!({"do":op,"track":t,"content":r.next(2)==1,"name":"Copy"}),
         "delete_track" => json!({"do":op,"track":named(v,"Copy")["id"]}),
         "move_tracks" => json!({"do":op,"tracks":[named(v,"Copy")["id"]],"before":t,"stack":null}),

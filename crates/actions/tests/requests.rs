@@ -679,7 +679,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "set_strip" => ("pan", json!(101)),
             "set_output" => ("to", json!("Missing")),
             "solo_tracks" => ("tracks", json!(["Stereo Out"])),
-            "arm_tracks" | "set_track_inputs" => ("tracks", json!(["Room"])),
+            "arm_tracks" | "monitor_tracks" | "set_track_inputs" => ("tracks", json!(["Room"])),
             "delete_track" | "duplicate_track" => ("track", json!("Stereo Out")),
             "flatten_track_stack" | "convert_folder_stack" => ("track", json!("Bass")),
             "create_track_stack" | "move_tracks" | "group_into_bus" | "duplicate_part" => {
