@@ -634,6 +634,8 @@ impl Editor {
         })
     }
 
+    /// Adds events as they are. Those of a plug-in parameter that has a course already go in
+    /// with [`Self::add_points`], which also cuts bent lines.
     pub fn add_controls(
         &mut self,
         source: SourceId,

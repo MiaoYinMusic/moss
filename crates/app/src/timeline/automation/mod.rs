@@ -200,17 +200,12 @@ impl CurveDrag {
     /// Whether somebody has taken away what is dragged, or has changed the line that is bent.
     pub fn is_gone(&self, project: &Project) -> bool {
         let points = project.points(self.lane.of);
-        let is_other = |[from, to]: [CurvePoint; 2]| {
-            // The bend of its right end is that of the next line.
-            let is_it = |it: &[CurvePoint]| {
-                it[0] == from
-                    && it[1]
-                        == CurvePoint {
-                            bend: it[1].bend,
-                            ..to
-                        }
-            };
-            !points.windows(2).any(is_it)
+        let is_other = |[from, mut to]: [CurvePoint; 2]| {
+            !points.windows(2).any(|it| {
+                // That of the next line.
+                to.bend = it[1].bend;
+                *it == [from, to]
+            })
         };
         project.track_of(self.lane.of) != Some(self.lane.track)
             || matches!(self.kind, Kind::Bend { line, .. } if is_other(line))
