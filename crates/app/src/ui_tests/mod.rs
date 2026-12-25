@@ -678,6 +678,44 @@ fn a_bad_saved_punch_is_ignored_and_the_ruler_follows_the_session(cx: &mut TestA
 }
 
 #[gpui::test]
+fn only_a_visible_punch_extends_the_timeline(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let end = r.timeline.update(r.cx, |t, cx| t.extent(cx).end);
+    for on in [false, true, false] {
+        r.document.update(r.cx, |w, _| {
+            w.session_mut()
+                .set_punch(Some((end, end + BAR)), on)
+                .unwrap();
+        });
+        r.tick();
+        r.frames();
+        let shown = r.timeline.update(r.cx, |t, cx| t.extent(cx).end);
+        assert_eq!(shown, if on { end + BAR } else { end });
+    }
+}
+
+#[gpui::test]
+fn undo_cancels_a_recording_waiting_for_punch_in(cx: &mut TestAppContext) {
+    let mut r = Rig::with_punch((BAR, 2 * BAR), cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(1);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.press("r", false);
+    r.tick();
+    r.frames();
+    assert!(r.transport().recording);
+    r.document.read_with(r.cx, |w, _| {
+        let session = w.session();
+        assert!(session.recording().is_empty());
+        let edits = moss_project_model::UndoScope::Edits;
+        assert!(session.editor().undo_label(edits).is_none());
+    });
+    r.press("cmd-z", false);
+    assert!(!r.transport().recording);
+}
+
+#[gpui::test]
 fn a_punch_drag_while_recording_is_refused_once(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.document.update(r.cx, |w, cx| {
@@ -858,6 +896,23 @@ fn dragging_each_cycle_edge_resizes_and_dragging_the_middle_keeps_its_length(
     let to = rig.in_cycle_strip(5 * BAR);
     rig.drag(middle, to);
     assert_eq!(rig.cycle(), (3 * BAR, 8 * BAR, true));
+}
+
+#[gpui::test]
+fn moving_a_cycle_keeps_a_length_changed_during_the_drag(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("c", false);
+    let middle = r.in_cycle_strip(2 * BAR);
+    let to = r.in_cycle_strip(3 * BAR);
+    let none = Modifiers::default();
+    r.cx.simulate_mouse_down(middle, MouseButton::Left, none);
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().set_cycle(Some((0, 5 * BAR)), true);
+    });
+    r.tick();
+    r.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert_eq!(r.cycle(), (BAR, 6 * BAR, true));
 }
 
 #[gpui::test]
@@ -2867,6 +2922,17 @@ fn pretend(rig: &mut Rig, people: &[&str], job: Option<JobKind>, has_dropouts: b
         cx.notify();
     });
     rig.frames();
+}
+
+#[gpui::test]
+fn the_control_bar_keeps_its_spacing_when_autopunch_fits(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for (width, gap) in [(1498., 6.), (1499., 10.)] {
+        r.cx.simulate_resize(size(px(width), px(860.)));
+        r.frames();
+        // Four pixels from the edge of the capsule to the first button.
+        assert_eq!(r.cx.debug_bounds("inspector").unwrap().left(), px(gap + 4.));
+    }
 }
 
 #[gpui::test]

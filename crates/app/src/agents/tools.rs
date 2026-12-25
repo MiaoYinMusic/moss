@@ -593,6 +593,9 @@ mod tests {
             assert_eq!(reply["punch_is_on"], on);
             assert_eq!(reply["punch_range"], range);
         }
+        ask(switch(false)).unwrap();
+        let reply = ask(json!({"action":"set_punch_range"})).unwrap();
+        assert_eq!(reply["punch_is_on"], true);
         let reply = ask(json!({"action":"cycle","from":"2","to":"6"})).unwrap();
         assert_eq!(reply["punch_range"], range);
         assert_eq!(reply["punch_is_on"], true);

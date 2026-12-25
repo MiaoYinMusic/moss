@@ -1404,12 +1404,11 @@ fn pointing_lists_only_local_held_keys_lowest_first() {
 fn look_and_pointing_keep_the_punch_range_while_it_is_off() {
     let mut rig = Rig::new("Keys");
     let mut desk = ActionRunner::new("Band");
-    let mut p = Pointing::default();
+    let p = Pointing::default();
     let empty = desk.look(&rig, &p);
     assert_eq!(empty["pointing"].get("punch_range"), Some(&Value::Null));
-    p.punch_range = Some((BEAT, 4 * BEAT));
     for on in [true, false] {
-        p.punch_is_on = on;
+        rig.set_punch(on.then_some((BEAT, 4 * BEAT)), on).unwrap();
         let look = desk.look(&rig, &p);
         let read = desk.read(&mut rig, &p, json!({"kind":"pointing"})).unwrap();
         for state in [&look["pointing"], &read] {

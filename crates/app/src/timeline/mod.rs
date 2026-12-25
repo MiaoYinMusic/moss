@@ -450,6 +450,7 @@ impl Timeline {
                 .end()
                 .max(self.end_of_globals(project))
                 .max(self.reached)
+                .max(if self.punch.is_on { self.punch.end } else { 0 })
                 .max(recording.iter().map(|r| r.end).max().unwrap_or(0)),
             tracks: self.document.read(cx).session().visible_tracks(false).len(),
             between: self.lanes_above(self.document.read(cx).session().visible_tracks(false).len()),
@@ -459,11 +460,7 @@ impl Timeline {
     /// Called once per frame, before painting.
     pub fn prepare_frame(&mut self, bounds: Bounds<Pixels>, playhead: f64, cx: &Context<Self>) {
         self.areas = Areas::split(bounds, self.globals.height(), self.punch.is_on);
-        self.reached = self
-            .reached
-            .max(playhead as Ticks)
-            .max(self.cycle.end)
-            .max(self.punch.end);
+        self.reached = self.reached.max(playhead as Ticks).max(self.cycle.end);
         let extent = self.extent(cx);
         if let Some(bench) = &mut self.bench {
             bench.animate(&mut self.viewport, extent);

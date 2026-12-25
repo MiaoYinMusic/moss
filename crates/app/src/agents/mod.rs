@@ -86,8 +86,6 @@ impl Agents {
             playhead: s.playhead().round() as i64,
             cycle: s.transport().cycle,
             cycle_is_on: s.transport().cycle_is_on,
-            punch_range: s.transport().punch,
-            punch_is_on: s.transport().punch_is_on,
             ..Default::default()
         };
         if let Some((roll, timeline)) = &self.views {

@@ -253,8 +253,8 @@ impl ActionRunner {
                 "cycle_is_on":pointing.cycle_is_on,
                 "playhead": place(pointing.playhead),
                 "cycle": pointing.cycle.map(range),
-                "punch_range": pointing.punch_range.map(range),
-                "punch_is_on": pointing.punch_is_on,
+                "punch_range": session.transport().punch.map(range),
+                "punch_is_on": session.transport().punch_is_on,
             },
         });
         if let Some(fields) = answer["pointing"].as_object_mut() {

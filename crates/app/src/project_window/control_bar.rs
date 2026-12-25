@@ -59,6 +59,8 @@ struct Room {
     load: bool,
     /// What must be said in words.
     status: bool,
+    /// The Autopunch button fits without narrower gaps.
+    wide: bool,
 }
 
 /// How the display makes place for something more important.
@@ -97,6 +99,7 @@ impl Room {
             key: take(KEY),
             // It takes the place of the ring.
             status: take(STATUS - job_progress::RING),
+            wide: take(widgets::BAR_BUTTON + 1.0),
         }
     }
 }
@@ -214,7 +217,11 @@ impl ProjectWindow {
             );
         // Leave the faces in People while the job needs this space.
         let compact = needs_place && !room.word;
-        let gap = px(if compact { 3.0 } else { 6.0 });
+        let gap = px(match (compact, room.wide) {
+            (true, _) => 3.0,
+            (_, true) => 10.0,
+            _ => 6.0,
+        });
         let share = self
             .people
             .share_button(room.word, compact)
@@ -1154,6 +1161,7 @@ mod tests {
             key: true,
             load: true,
             status: true,
+            wide: true,
         };
         assert_eq!(Room::of(1600.0, 0, 0.0), all);
         assert!(Room::of(1440.0, 0, 0.0).key);
@@ -1163,6 +1171,7 @@ mod tests {
             Room {
                 key: false,
                 status: false,
+                wide: false,
                 ..all
             }
         );

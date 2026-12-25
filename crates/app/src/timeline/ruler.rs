@@ -299,10 +299,10 @@ impl Timeline {
             return;
         }
         if let RangePart::Middle { grab } = drag.part {
-            let length = drag.shown.end - drag.shown.start;
+            let Locators { start, end, .. } = self.locators(drag.strip);
             let tick = self.tick_under(event.position) - grab;
             drag.shown.start = self.snapped(tick, event.modifiers, cx);
-            drag.shown.end = drag.shown.start + length;
+            drag.shown.end = drag.shown.start + (end - start);
         } else {
             drag.resize(self.snapped_tick_under(event.position, event.modifiers, cx));
         }

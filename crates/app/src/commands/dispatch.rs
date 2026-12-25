@@ -226,8 +226,9 @@ impl ProjectWindow {
         let w = self.document.read(cx);
         let session = w.session();
         let editor = session.editor();
-        let can_undo =
-            !session.recording().is_empty() || editor.undo_label(UndoScope::Edits).is_some();
+        let can_undo = session.transport().recording
+            || !session.recording().is_empty()
+            || editor.undo_label(UndoScope::Edits).is_some();
         let can_redo =
             session.can_redo_recording() || editor.redo_label(UndoScope::Edits).is_some();
         let root = root
