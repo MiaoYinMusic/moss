@@ -92,7 +92,7 @@ During MIDI recording, Moss remembers plug-in knob movements until the notes ent
 
 ### Bend a line
 
-Drag the dot in the middle of a line to bend it, for a swell or a filter that opens late. With ⌃⇧ you can drag the line anywhere. A label shows how far it is bent, up to 100 %. Double-click the dot to make the line straight again.
+Drag the dot in the middle of a line to bend it, for a swell or a filter that opens late. With ⌃⇧ you can drag the line anywhere. A label shows how far it is bent, up to 100%. Double-click the dot to make the line straight again.
 
 - The bend belongs to the line between two points. Move either point and it stays.
 - A new point on a bent line, or a new part of the curve, leaves the rest as it was.
