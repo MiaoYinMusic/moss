@@ -1500,6 +1500,7 @@ impl ProjectWindow {
     /// A command that comes while a menu is open is from the menu bar. As everywhere
     /// on the Mac, the menu closes. It would keep the keys from a dialog, too.
     pub fn close_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.audio_panel.update(cx, |p, cx| p.close_menu(cx));
         if !self.has_menu(cx) {
             return;
         }

@@ -420,6 +420,12 @@ impl AudioPanel {
         self.reveal(open);
     }
 
+    pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn sort_by(&mut self, order: Order, cx: &mut Context<Self>) {
         self.order = order;
         self.menu = None;

@@ -170,7 +170,8 @@ impl AudioPanel {
     pub(crate) fn nothing(&self, cx: &App) -> (&'static str, String) {
         let query = self.search.read(cx).text();
         if !query.is_empty() {
-            ("files-none", format!("No audio matches “{query}”"))
+            let unused = if self.unused { "unused " } else { "" };
+            ("files-none", format!("No {unused}audio matches “{query}”"))
         } else if self.rows.is_empty() {
             ("files-empty", NO_AUDIO.into())
         } else {

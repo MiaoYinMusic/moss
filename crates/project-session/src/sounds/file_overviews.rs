@@ -19,7 +19,6 @@ pub struct FileOverview {
 
 #[derive(Default)]
 pub(super) struct Overviews {
-    shown: Vec<FileHash>,
     requested: Option<FileHash>,
     /// One at a time. `None` if the file is not there any more.
     reading: Option<(FileHash, Task<Option<FileOverview>>)>,
@@ -42,8 +41,8 @@ impl Session {
         overviews
             .reading
             .take_if(|(file, _)| Some(*file) != overviews.requested && !files.contains(file));
-        overviews.shown.clear();
-        overviews.shown.extend_from_slice(files);
+        self.sounds.files.shown.clear();
+        self.sounds.files.shown.extend_from_slice(files);
     }
 
     /// For an edit that needs the length, independently of the rows in view.
@@ -94,7 +93,7 @@ impl Sounds {
             !self.overviews.ready.contains_key(file) && self.files.is_readable(**file)
         };
         let requested = self.overviews.requested.iter();
-        let Some(&file) = requested.chain(&self.overviews.shown).find(is_next) else {
+        let Some(&file) = requested.chain(&self.files.shown).find(is_next) else {
             return;
         };
         let (store, peaks) = (core.store.clone(), self.files.peaks(file));
@@ -213,7 +212,7 @@ mod tests {
         rig.until("both waveforms", |s| {
             s.file_overview(shown).is_some() && s.file_overview(file).is_some()
         });
-        assert_eq!(rig.sounds.overviews.shown, [shown]);
+        assert_eq!(rig.sounds.files.shown, [shown]);
         assert!(rig.frames(file).is_none());
         assert_eq!(rig.file_frames(file), Some(4800));
     }

@@ -184,6 +184,8 @@ pub(super) struct Files {
     here: BTreeSet<FileHash>,
     /// Of those, the ones that an overview could not be made of.
     unreadable: BTreeSet<FileHash>,
+    /// The rows in view and the selected file, in the order in which they are wanted.
+    pub shown: Vec<FileHash>,
     /// What the plan wants, the next to be heard first.
     wanted: Vec<FileHash>,
     /// What somebody listens to, if the song does not need it. Nothing waits for it.
@@ -263,7 +265,7 @@ impl Files {
             self.forget_unwanted();
         }
         self.look_for(arrived.iter().copied());
-        self.search(&core.store);
+        self.search(core);
         let mut come = self.collect(core);
         self.analyse_wanted();
         self.collect_analyses(core);
@@ -328,21 +330,26 @@ impl Files {
         }
     }
 
-    fn search(&mut self, store: &Store) {
+    /// Finds what was put into the folder by hand: what the song misses and the rows in view.
+    fn search(&mut self, core: &mut Core) {
         if let Some(search) = &self.search {
             if let Some(found) = search.poll() {
                 self.search = None;
-                self.look_for(found.unwrap_or_default().into_iter());
+                let found = found.unwrap_or_default();
+                core.changed.files.extend(&found);
+                self.look_for(found.into_iter());
             }
             return;
         }
         let now = Instant::now();
-        if self.missing().next().is_none() {
+        let is_gone = |file: &&FileHash| self.state(**file) == FileState::Missing;
+        let rows = self.shown.iter().filter(is_gone).copied();
+        let missing: BTreeSet<_> = self.missing().chain(rows).collect();
+        if missing.is_empty() {
             self.search_at = None;
         } else if *self.search_at.get_or_insert(now + LOOK_AGAIN) <= now {
             self.search_at = None;
-            let missing: BTreeSet<_> = self.missing().collect();
-            let store = store.clone();
+            let store = core.store.clone();
             self.search = Some(Task::start(move |_| {
                 let there = store.list()?.into_iter().map(file_hash);
                 Ok(there.filter(|file| missing.contains(file)).collect())
