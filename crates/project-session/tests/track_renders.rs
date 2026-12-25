@@ -1297,6 +1297,81 @@ fn a_comp_merges_into_one_region() {
     assert!(rig.project().clip(folder).unwrap().chosen.is_some());
 }
 
+/// Three parts of a comp, two of them joined. The third keeps its seam.
+#[test]
+fn a_join_keeps_the_seam_to_a_part_that_stays() {
+    for which in [0..2, 1..3] {
+        let mut rig = Rig::new("A");
+        let folder = take_folder(&mut rig);
+        let p = rig.project();
+        let first = p.takes_of(p.clip(folder).unwrap()).unwrap().takes[0].id;
+        let stroke = moss_project_model::Stroke {
+            start: BEAT,
+            end: 2 * BEAT + 7,
+            take: Some(first),
+        };
+        let parts = rig.edit(|e| {
+            e.comp(folder, &[stroke])?;
+            let parts = e.flatten_takes(&[folder])?;
+            e.set_clip_gain(&parts[1..2], -5.)?;
+            Ok(parts)
+        });
+        let parts = parts.unwrap();
+        assert_eq!(parts.len(), 3);
+        compare_join(&mut rig, &parts[which]);
+    }
+}
+
+#[test]
+fn everybody_hears_a_joined_region_after_one_change() {
+    let mut anna = Rig::new("Anna");
+    let ids = pair_to_join(&mut anna);
+    let mut ben = share(&mut anna);
+    let before = hear_the_same(&mut anna, &mut ben);
+    let steps = ben.editor().history().len();
+    let id = start_join(&mut anna, &ids);
+    let result = finish_join(&mut anna, id).unwrap();
+    let after = hear_the_same(&mut anna, &mut ben);
+    assert_every_sample(&before, &after);
+    assert_eq!(ben.editor().history().len(), steps + 1);
+    let clips: Vec<_> = ben.project().clips().map(|c| c.id).collect();
+    assert_eq!(clips, result.regions);
+}
+
+#[test]
+fn a_join_goes_on_in_the_copy_after_save_as() {
+    let mut rig = Rig::new("A");
+    let ids = pair_to_join(&mut rig);
+    let id = start_join(&mut rig, &ids);
+    rig.tick();
+    let copy = rig.folder().join("Copy.moss");
+    rig.save_as(&copy).unwrap();
+    let file = finish_join(&mut rig, id).unwrap().recordings[0];
+    let store = Store::open(copy.join("files")).unwrap();
+    assert!(store.contains(&moss_media_files::Hash(file.0)));
+}
+
+#[test]
+fn a_join_that_cannot_be_written_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = Rig::new("A");
+    let ids = pair_to_join(&mut rig);
+    let before = regions(&rig);
+    let files = rig.song().join("files");
+    let lock = |mode| {
+        std::fs::set_permissions(&files, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o500);
+    let id = start_join(&mut rig, &ids);
+    let result = finish_join(&mut rig, id);
+    lock(0o700);
+    let why = result.unwrap_err();
+    assert!(why.starts_with("The regions were not joined."), "{why}");
+    assert_eq!(regions(&rig), before);
+    let id = start_join(&mut rig, &ids);
+    finish_join(&mut rig, id).unwrap();
+}
+
 // ---- export and bounce in place --------------------------------------------
 
 fn done(rig: &mut Rig) {

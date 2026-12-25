@@ -1546,6 +1546,44 @@ fn takes_of_a_cycle_become_one_recording() {
     assert_eq!(singer.clips(), regions);
 }
 
+/// The plan waits for the end of a recording, and so does the joined region.
+#[test]
+fn regions_can_be_joined_while_another_track_records() {
+    let mut singer = Singer::new();
+    singer.rig.record().unwrap();
+    // A bar to count in.
+    singer.listen(BAR_TIME);
+    singer.sing(BAR_TIME, 0.2);
+    singer.rig.stop();
+    singer.wait();
+    let track = singer.track;
+    let first = only_clip(&singer.rig, track).id;
+    let pair = singer.rig.edit(|e| {
+        let second = e.split_clips(&[first], 2 * BEAT)?[0];
+        e.set_clip_gain(&[second], -6.)?;
+        Ok([first, second])
+    });
+    let pair = pair.unwrap();
+    let room = (singer.rig).edit(|e| e.add_track(TrackKind::Audio, "Room", None));
+    let room = room.unwrap();
+    singer.rig.arm_track(track, false);
+    singer.rig.arm_track(room, true);
+    singer.rig.tick();
+    singer.rig.seek(0);
+    singer.rig.record().unwrap();
+    singer.listen(BAR_TIME + BEAT_TIME);
+    singer.rig.join_regions(&pair, None).unwrap();
+    singer.listen(BAR_TIME);
+    singer.rig.stop();
+    singer.wait();
+    singer.rig.until("the regions are joined", |s| {
+        s.project().clips_on(track).count() == 1
+    });
+    let take = only_clip(&singer.rig, room);
+    assert_eq!(take.start, 0);
+    assert!(take.end() > BAR);
+}
+
 #[test]
 fn a_last_pass_of_a_bar_or_more_comes_first_and_the_one_before_fills_the_rest() {
     let mut singer = Singer::new();
