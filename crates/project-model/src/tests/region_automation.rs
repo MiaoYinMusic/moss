@@ -833,7 +833,7 @@ fn ten_thousand_points_go_along_in_one_small_step() {
 }
 
 #[test]
-fn a_ride_that_comes_back_has_the_points_it_had() {
+fn a_ride_that_comes_back_lies_there_as_before() {
     let mut e = editor(0);
     let track = e.synth_track("Keys");
     let clip = e.add_midi_clip(track, 1000, 1000, "").unwrap();
@@ -843,10 +843,10 @@ fn a_ride_that_comes_back_has_the_points_it_had() {
     for start in [3000, 5000, 1000] {
         move_with(&mut e, &[to(clip, track, start)]);
     }
-    let now: Vec<_> = (e.project().points(pan).iter())
-        .map(|p| (p.tick, p.value))
-        .collect();
-    assert_eq!(now, points);
+    let now = e.project().points(pan);
+    let there = now.iter().filter(|p| p.tick <= 2000);
+    let there: Vec<_> = there.map(|p| (p.tick, p.value)).collect();
+    assert_eq!(there, points);
 }
 
 #[test]
@@ -860,7 +860,10 @@ fn an_emptied_place_leaves_no_slope_behind() {
         .unwrap();
     let pan = Automated::Pan(other);
     assert_eq!(e.project().curve(pan).unwrap().at(1500.), 1.);
+    let last = e.project().points(pan).last().unwrap().id;
     e.delete_automation_range(pan, 1000..2000, 0.).unwrap();
+    // The point behind it belongs to the music that follows.
+    assert_eq!(e.project().points(pan).last().unwrap().id, last);
     let curve = e.project().curve(pan).unwrap();
     for tick in [0., 1000., 1500., 1999.5, 2000., 3000.] {
         close(curve.at(tick), 0., tick);

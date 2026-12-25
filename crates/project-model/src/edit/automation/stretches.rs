@@ -113,19 +113,8 @@ impl Editor {
             .map(|s| s.from)
             .collect();
         let mut samples = Vec::new();
-        let mut is_emptied = false;
         for s in stretches {
-            let first = samples.len();
             s.samples(&mut samples, !s.copy && !starts.contains(&s.to));
-            // A ride that goes takes the corner along that it made behind itself.
-            if is_emptied
-                && !s.copy
-                && let Some(p) = samples[first].point
-            {
-                samples[first].spare =
-                    self.came_with_ride(&p, |span| (span.start..=span.end).contains(&p.tick));
-            }
-            is_emptied = s.copy && s.lane.list.is_empty();
         }
         // A line through a vacated span may already be right. Its points
         // stay there, even if another stretch needs them elsewhere as well.

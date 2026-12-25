@@ -966,16 +966,9 @@ impl Editor {
         point: &crate::Point,
         range: &std::ops::Range<crate::Ticks>,
     ) -> bool {
-        (point.tick == range.start - 1 || point.tick == range.end)
-            && self.came_with_ride(point, |span| span == range)
-    }
-
-    /// Whether a ride over such a span has made this point, and nobody has changed it.
-    pub(crate) fn came_with_ride(
-        &self,
-        point: &crate::Point,
-        over: impl Fn(&std::ops::Range<crate::Ticks>) -> bool,
-    ) -> bool {
+        if point.tick != range.start - 1 && point.tick != range.end {
+            return false;
+        }
         let Some(record) = self.document.record(point.id.0) else {
             return false;
         };
@@ -995,7 +988,7 @@ impl Editor {
         change.is_some_and(|c| {
             c.mix_edits().any(|edit| {
                 matches!(edit, crate::change::MixEdit::Ride(target, span)
-                if target == *of && over(&span))
+                if target == *of && span == *range)
             })
         })
     }
