@@ -349,8 +349,6 @@ fn copies_are_bent_and_a_cut_region_keeps_its_course() {
     }
 }
 
-/// Automation that Moss has written goes with what it was written for. A line that
-/// somebody has bent since is his.
 /// Ben rides in the line while Anna does. Hers leaves out his ride, but not the point where
 /// the line begins, which his has bent.
 #[test]
@@ -374,6 +372,8 @@ fn a_ride_during_a_ride_of_somebody_else_is_still_on_the_line() {
     assert!(height(range.end) < height(4 * BAR) - 0.1);
 }
 
+/// Automation that Moss has written goes with what it was written for. A line that
+/// somebody has bent since is his.
 /// Its last guard can have a bend from the start, because the line that the ride cuts goes on
 /// from there.
 #[test]
@@ -397,6 +397,27 @@ fn a_guard_is_only_deleted_with_its_ride_if_nobody_has_bent_it_since() {
             bend(&mut e, of, i, 0.75);
         }
         assert_eq!(guards(&e), [false, false]);
+    }
+}
+
+/// Nobody sees or hears the bend of the last point. The hand that adds a point behind it sees
+/// a straight line, too.
+#[test]
+fn a_new_line_behind_the_last_point_is_straight() {
+    let mut e = editor(0);
+    for of in lanes(&mut e) {
+        bend(&mut e, of, 1, 0.5);
+        let last = e.project().points(of)[2];
+        e.delete_points(of, &[last.id]).unwrap();
+        assert_eq!(bends(&e, of).0, [0.0, 0.5]);
+        e.add_points(of, &[(last.tick + BEAT, last.value)]).unwrap();
+        assert_eq!(bends(&e, of).0, [0.0; 3]);
+        // What was there before is bent again.
+        for _ in 0..2 {
+            e.undo(UndoScope::Edits).unwrap();
+        }
+        assert_eq!(bends(&e, of).0, [0.0, 0.5, 0.0]);
+        check(&e);
     }
 }
 
