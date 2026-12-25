@@ -867,11 +867,12 @@ impl ProjectWindow {
 
     /// With the cycle on, playback starts at its beginning.
     pub fn play_or_stop(&mut self, cx: &mut Context<Self>) {
-        let was_playing = self.is_playing(cx);
+        let session = self.document.read(cx).session();
+        let ends = session.transport().playing || session.auditioned_take().is_some();
         self.document.update(cx, |w, cx| {
             w.with_session(cx, |session| session.play_or_stop());
         });
-        if !was_playing {
+        if !ends {
             self.timeline.update(cx, Timeline::show_playhead);
         }
     }
@@ -887,12 +888,14 @@ impl ProjectWindow {
 
     /// The first press stops. The next one goes back to the beginning.
     pub fn press_stop(&mut self, cx: &mut Context<Self>) {
-        let ends_file = self.document.read(cx).session().listening().is_some();
+        let session = self.document.read(cx).session();
+        let is_alone = !session.transport().playing
+            && (session.listening().is_some() || session.auditioned_take().is_some());
         self.document.update(cx, |w, cx| {
             w.with_session(cx, |session| session.stop());
         });
         // That has nothing to do with the playhead. Somebody may look at another place.
-        if !ends_file {
+        if !is_alone {
             self.timeline.update(cx, Timeline::show_playhead);
         }
     }

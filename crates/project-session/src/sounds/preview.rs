@@ -110,6 +110,7 @@ impl Session {
             return Err(SessionError::say(problem));
         }
         self.look_for_file(file)?;
+        self.end_audition();
         if self.transport().playing {
             self.recording.hear(&self.core);
             self.core.stop_playing();
