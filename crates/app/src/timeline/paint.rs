@@ -1105,8 +1105,8 @@ pub fn wave_span(
 ) -> impl Fn((f32, f32)) -> (Pixels, Pixels, bool) {
     let middle = body.center().y;
     let scale = body.size.height * 0.5 * gain * zoom;
-    // The peaks are rounded to 16 bits.
-    let full = 1. + gain / 32767.;
+    // The peaks are rounded to 16 bits, so they can be half a step too high.
+    let full = 1. + 0.5 * gain / 32767.;
     move |(min, max): (f32, f32)| {
         // What is wholly beyond an edge leaves a line there instead of a gap.
         let top = (middle - scale * max)
