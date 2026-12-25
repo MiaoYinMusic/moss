@@ -950,8 +950,12 @@ impl Editor {
     }
 
     pub(crate) fn note_mix(&mut self, edit: crate::change::MixEdit) {
+        self.note_mixes(&[edit]);
+    }
+
+    pub(crate) fn note_mixes(&mut self, edits: &[crate::change::MixEdit]) {
         if let Some(draft) = &mut self.draft {
-            draft.change.note_mix(edit);
+            draft.change.note_mix(edits);
         }
     }
 

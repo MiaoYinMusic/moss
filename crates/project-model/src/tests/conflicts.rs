@@ -3614,6 +3614,33 @@ fn a_ride_at_the_same_place_crosses_a_move_with_automation_whole() {
 }
 
 #[test]
+fn two_moves_over_a_straight_line_leave_one_ride_with_the_region() {
+    every_way(2, |band, way| {
+        let e = &mut band.editors[0];
+        let track = e.synth_track("Keys");
+        let clip = e.add_midi_clip(track, 10, 10, "").unwrap();
+        let of = Automated::Pan(track);
+        e.add_points(of, &[(0, -1.), (15, 0.), (30, 1.), (80, 1.)])
+            .unwrap();
+        way.part(band);
+        let starts = [40, 60];
+        for (e, start) in band.editors.iter_mut().zip(starts) {
+            move_with_automation(e, ClipTarget { clip, track, start });
+        }
+        let winner = way.order[0];
+        let told = way.settle(band);
+        for e in &band.editors {
+            assert_eq!(e.span(clip).0, starts[winner]);
+            let curve = e.project().curve(of).unwrap();
+            assert_eq!(curve.at((starts[winner] + 5) as f64), 0.);
+            assert_eq!(curve.at((starts[1 - winner] + 5) as f64), 1.);
+        }
+        assert!(told[winner].is_empty(), "{told:?}");
+        assert_eq!(outcomes(&told[1 - winner]), [Outcome::TakenBack]);
+    });
+}
+
+#[test]
 fn a_value_changed_under_a_region_goes_along_with_its_move() {
     every_way(2, |band, way| {
         let (target, of) = region_with_a_ride(&mut band.editors[0]);

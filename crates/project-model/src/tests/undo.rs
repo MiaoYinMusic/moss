@@ -830,6 +830,39 @@ fn printed_notes_stay_with_the_effect_that_was_switched_off() {
 }
 
 #[test]
+fn a_moved_region_stays_with_its_edited_ride_but_the_other_track_goes_back() {
+    use crate::HistoryObject::{Region, Track};
+    let mut e = editor(0);
+    let [a, b] = ["Keys", "Bass"].map(|name| e.synth_track(name));
+    let [first, second] = [a, b].map(|track| {
+        e.add_points(Automated::Pan(track), &[(10, 0.), (15, 1.), (20, 0.)])
+            .unwrap();
+        e.add_midi_clip(track, 10, 10, "").unwrap()
+    });
+    let original = e.project().points(Automated::Pan(b));
+    let targets = [to(first, a, 30), to(second, b, 30)];
+    let (ids, _) = as_agent(&mut e, |e| {
+        e.drag_regions_with_automation(&targets, false, false, crate::DragMode::Overlap, &|_| None)
+            .unwrap()
+    });
+    let pan = Automated::Pan(a);
+    let points = e.project().points(pan);
+    let mut peak = *points.iter().find(|p| p.tick == 35).unwrap();
+    peak.value = 0.5;
+    e.change_points(pan, &[peak], "Change Point").unwrap();
+    let edited = e.project().points(pan);
+
+    let left = undo_partly(&mut e, &ids).unwrap();
+    assert_eq!(e.span(first), (30, 40));
+    assert_eq!(e.project().points(pan), edited);
+    assert_eq!(e.span(second), (10, 20));
+    assert_eq!(e.project().points(Automated::Pan(b)), original);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].0, [Region(first), Track(a)].into());
+    assert!(left[0].1.contains("automation"), "{left:?}");
+}
+
+#[test]
 fn moved_sections_go_back_with_all_that_is_in_them_or_not_at_all() {
     let mut anna = editor(0);
     let track = anna.synth_track("Kontakt");

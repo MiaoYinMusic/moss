@@ -90,7 +90,16 @@ impl Control {
         })
     }
 
-    fn on(&self, p: &Project, track: TrackId) -> Option<Automated> {
+    /// The same control on this track, or the one like `was` on another.
+    fn on(&self, p: &Project, track: TrackId, was: Automated) -> Option<Automated> {
+        // Only a send can be pointed elsewhere and keep its id.
+        let is_same = match (self, was) {
+            (Self::Send(bus, _), Automated::Level(id)) => p.send(id).is_some_and(|s| s.to == *bus),
+            _ => true,
+        };
+        if is_same && p.track_of(was) == Some(track) {
+            return Some(was);
+        }
         Some(match *self {
             Self::Volume => Automated::Volume(track),
             Self::Pan => Automated::Pan(track),
@@ -275,10 +284,12 @@ impl RegionAutomation {
                 plan.skipped.push(lane.of);
             }
         }
-        plan.lanes.retain(|_, course| {
+        for course in plan.lanes.values_mut() {
             course.finish();
-            !course.changed.is_empty()
-        });
+        }
+        if plan.lanes.values().all(|course| course.put.is_empty()) {
+            plan.lanes.clear();
+        }
         plan
     }
 }
@@ -292,11 +303,7 @@ impl Plan {
         standing: &dyn Fn(Automated) -> Option<f64>,
     ) -> Option<(Automated, &mut Course)> {
         let p = editor.project();
-        let of = if track == lane.track && p.track_of(lane.of) == Some(track) {
-            lane.of
-        } else {
-            lane.control.on(p, track)?
-        };
+        let of = lane.control.on(p, track, lane.of)?;
         if !matches!(editor.check_automated(of), Ok(None)) {
             return None;
         }
@@ -358,12 +365,14 @@ impl Editor {
                 targets.push((target, c.repeats_until));
             }
             let plan = saved.plan(e, &targets, leaves, standing);
+            let mut rides = Vec::new();
             for (of, course) in plan.lanes {
-                e.write_stretches(of, &course.put)?;
-                for span in course.changed {
-                    e.note_mix(MixEdit::Ride(of, span));
+                if !course.put.is_empty() {
+                    e.write_stretches(of, &course.put)?;
                 }
+                rides.extend(course.rides.into_iter().map(|span| MixEdit::Ride(of, span)));
             }
+            e.note_mixes(&rides);
             Ok(plan.skipped)
         })
     }
@@ -377,7 +386,7 @@ struct Course {
     moved: Vec<(usize, Stretch)>,
     /// The whole new course, if something changes.
     put: Vec<Stretch>,
-    changed: Vec<Range<Ticks>>,
+    rides: Vec<Range<Ticks>>,
 }
 
 impl Course {
@@ -387,16 +396,17 @@ impl Course {
             empty: Vec::new(),
             moved: Vec::new(),
             put: Vec::new(),
-            changed: Vec::new(),
+            rides: Vec::new(),
         }
     }
 
     fn finish(&mut self) {
         let mut layers = self.bridges();
+        let bridges = layers.len();
         self.moved.sort_by_key(|(order, _)| *order);
         layers.extend(self.moved.drain(..).map(|(_, s)| s));
-        self.overlay(&layers);
-        if !self.changed.is_empty() {
+        self.overlay(&layers, bridges);
+        if !self.put.is_empty() {
             self.fill_gaps();
         }
     }
@@ -427,7 +437,7 @@ impl Course {
         layers
     }
 
-    fn overlay(&mut self, layers: &[Stretch]) {
+    fn overlay(&mut self, layers: &[Stretch], bridges: usize) {
         let old = &self.old.curve;
         // At each edge the last placement still playing wins. A shorter
         // repeat can uncover part of an earlier one again.
@@ -444,8 +454,12 @@ impl Course {
                 && let Some(&top) = playing.last()
             {
                 let s = &layers[top];
-                if changes(old, s, at..tick) {
-                    unite(&mut self.changed, at..tick);
+                let changed = changes(old, s, at..tick);
+                // Two moves compete for the same source even on a straight line.
+                if changed || playing.first().is_some_and(|&i| i < bridges) {
+                    unite(&mut self.rides, at..tick);
+                }
+                if changed {
                     self.put.push(Stretch {
                         from: at - s.by,
                         to: tick - s.by,

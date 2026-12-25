@@ -378,6 +378,40 @@ fn another_track() {
 }
 
 #[test]
+fn paste_keeps_the_send_if_it_still_goes_to_the_same_bus() {
+    for retarget in [true, false] {
+        let mut e = editor(0);
+        let track = e.synth_track("Keys");
+        let clip = e.add_midi_clip(track, 10, 10, "").unwrap();
+        let (first, room) = e.add_send_to_new_bus(track, "Room").unwrap();
+        let send = if retarget {
+            first
+        } else {
+            e.add_send(track, room).unwrap()
+        };
+        let lane = Automated::Level(send);
+        e.add_points(lane, &[(10, -18.), (15, -3.), (20, -18.)])
+            .unwrap();
+        let saved = e.project().region_automation(&[clip]);
+        if retarget {
+            let delay = e.add_track(TrackKind::Bus, "Delay", None).unwrap();
+            e.set_send_target(send, delay).unwrap();
+        } else {
+            e.remove_send(first).unwrap();
+        }
+        let new = Automated::Level(e.add_send(track, room).unwrap());
+        let copy = e.copy_clips(&[to(clip, track, 30)], false).unwrap()[0];
+        let skipped = e
+            .carry_automation(&saved, &[(clip, copy)], false, &|_| None)
+            .unwrap();
+        assert!(skipped.is_empty());
+        let (receives, stays) = if retarget { (new, lane) } else { (lane, new) };
+        close(e.project().curve(receives).unwrap().at(35.), -3., 35.);
+        assert!(e.project().points(stays).iter().all(|p| p.tick <= 20));
+    }
+}
+
+#[test]
 fn rounds_cover_each_other() {
     let mut e = editor(0);
     let track = e.synth_track("Keys");
@@ -490,6 +524,7 @@ fn cut_and_paste_twice() {
 
 #[test]
 fn a_lane_with_one_value() {
+    use crate::change::MixEdit;
     let mut e = editor(0);
     let track = e.synth_track("Keys");
     let other = e.synth_track("Bass");
@@ -503,8 +538,17 @@ fn a_lane_with_one_value() {
     assert!(!saved.goes_along(&e, &[here], true, &|_| None));
     assert!(!saved.goes_along(&e, &[], true, &|_| None));
     assert!(saved.goes_along(&e, &[there], false, &|_| None));
+    move_with(&mut e, &[there]);
+    let change = e.take_outgoing().pop().unwrap();
+    assert!(change.mix_edits().any(|edit| {
+        matches!(edit, MixEdit::Ride(of, span) if of == lane && span == (1000..2000))
+    }));
+    assert_eq!(old, e.project().points(lane));
+    e.undo(UndoScope::Edits).unwrap();
+    e.take_outgoing();
     move_with(&mut e, &[here]);
     assert_eq!(old, e.project().points(lane));
+    assert!(e.take_outgoing()[0].mix_edits().next().is_none());
     let id = e.copy_clips(&[there], false).unwrap()[0];
     e.carry_automation(&saved, &[(a, id)], false, &|_| None)
         .unwrap();
@@ -607,7 +651,7 @@ fn a_point_on_an_unchanged_line_stays_there() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(rides, [(lane, 4000..5000)]);
+    assert_eq!(rides, [(lane, 1000..2000), (lane, 4000..5000)]);
 }
 
 #[test]

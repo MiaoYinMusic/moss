@@ -228,16 +228,33 @@ impl Editor {
                 links.join(Object(id), Object(other));
             }
         }
-        for (write, before) in writes() {
-            for value in std::iter::once(&write.value).chain(before.iter().map(|e| &e.value)) {
-                let other = match value {
-                    Value::Object(other) => *other,
-                    Value::Placement(placement) => placement.track.0,
-                    Value::Strip(track, _) => track.0,
-                    _ => continue,
-                };
-                if came_or_went.contains(&other) {
-                    links.join(Object(write.object), Object(other));
+        for step in &steps {
+            // A region cannot go back without the rides it took along.
+            let mut rides = BTreeMap::<_, BTreeSet<_>>::new();
+            for edit in step.change.mix_edits() {
+                if let crate::change::MixEdit::Ride(of, _) = edit
+                    && let Some(track) = self.project.track_of(of)
+                {
+                    rides.entry(track).or_default().insert(of);
+                }
+            }
+            for (write, before) in step.change.writes.iter().zip(&step.before) {
+                let old = before.iter().map(|e| &e.value);
+                for value in std::iter::once(&write.value).chain(old) {
+                    let other = match value {
+                        Value::Object(other) => *other,
+                        Value::Placement(placement) => {
+                            for &of in rides.get(&placement.track).into_iter().flatten() {
+                                links.join(Object(write.object), Curve(of));
+                            }
+                            placement.track.0
+                        }
+                        Value::Strip(track, _) => track.0,
+                        _ => continue,
+                    };
+                    if came_or_went.contains(&other) {
+                        links.join(Object(write.object), Object(other));
+                    }
                 }
             }
         }
