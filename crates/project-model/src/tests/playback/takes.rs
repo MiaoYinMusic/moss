@@ -440,7 +440,7 @@ fn a_region_between_two_passes_is_left_alone() {
 fn what_cannot_hold_a_take_is_not_muted_between_two_passes() {
     type Change = fn(&mut Editor, ClipId);
     let ways: [Change; 2] = [
-        |e, id| e.loop_clips(&[id], Loop::Until(5 * BAR)).unwrap(),
+        |e, id| e.loop_clips(&[id], Loop::Until(6 * BAR)).unwrap(),
         |e, id| e.set_region_reverse(&[id], true).unwrap(),
     ];
     for record in [Editor::record, Editor::punch] {
@@ -449,6 +449,7 @@ fn what_cannot_hold_a_take_is_not_muted_between_two_passes() {
             let track = e.audio_track();
             let old = e.add_recording(track, two_bars(1), 4 * BAR, 4 * BAR, "");
             let old = old.unwrap();
+            e.trim_right(&[(old, 5 * BAR)]).unwrap();
             change(&mut e, old);
             let before = e.project().clip(old).cloned();
             record(&mut e, track, &passes(2, &[(6.0, 7.0), (2.0, 3.5)]));

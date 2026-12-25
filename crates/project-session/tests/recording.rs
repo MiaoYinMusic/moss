@@ -3794,6 +3794,7 @@ fn a_crash_offers_no_recording_in_which_nothing_was_played() {
             }
             rig.play_for(BAR_TIME);
             let logs = note_logs(&rig);
+            assert_eq!(logs.len(), 1);
             rig.cancel_recording();
             reopen_with_logs(&mut rig, logs);
             let found = rig.interrupted_recordings();
