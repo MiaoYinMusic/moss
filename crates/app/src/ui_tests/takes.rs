@@ -923,10 +923,11 @@ fn the_speaker_works_with_the_gain_tool_and_changes_no_gain(cx: &mut TestAppCont
         f.rig.cx.read(|cx| {
             let session = f.rig.document.read(cx).session();
             let clip = session.project().clip(DRUMS).unwrap();
-            (session.region_gain(clip), session.history().len())
+            let steps = session.history().len();
+            (session.region_gain(clip), clip.gain_db, steps)
         })
     };
-    let (gain, steps) = state(&f);
+    let (gain, _, steps) = state(&f);
     let at = f.speaker(2);
     // With ⌥, a click of this tool sets the gain to 0 dB.
     for alt in [false, true] {
@@ -944,10 +945,10 @@ fn the_speaker_works_with_the_gain_tool_and_changes_no_gain(cx: &mut TestAppCont
         assert!(f.audition().unwrap().is_held);
         f.rig.cx.simulate_mouse_up(away, MouseButton::Left, m);
         f.check_released();
-        assert_eq!(state(&f), (gain, steps));
+        assert_eq!(state(&f), (gain, gain, steps));
     }
 
-    // The release of a gain was missed. It is written before the take is heard.
+    // The release of a gain was missed. The press on the speaker writes it.
     let row = f.rig.project(|p| {
         let tracks = p.tracks_in_order();
         tracks.iter().position(|it| it.id == track).unwrap()
@@ -955,13 +956,13 @@ fn the_speaker_works_with_the_gain_tool_and_changes_no_gain(cx: &mut TestAppCont
     let from = f.rig.at(start + BEAT, row);
     let to = from - point(px(0.), px(9.2));
     f.rig.drag_moves(from, to, Modifiers::default());
-    assert_eq!(state(&f), (gain + 6., steps));
+    assert_eq!(state(&f), (gain + 6., gain, steps));
     f.hold_speaker(2);
-    assert_eq!(state(&f), (gain + 6., steps + 1));
+    assert_eq!(state(&f), (gain + 6., gain + 6., steps + 1));
     let none = Modifiers::default();
     f.rig.cx.simulate_mouse_up(at, MouseButton::Left, none);
     f.check_released();
-    assert_eq!(state(&f), (gain + 6., steps + 1));
+    assert_eq!(state(&f), (gain + 6., gain + 6., steps + 1));
 }
 
 #[gpui::test]

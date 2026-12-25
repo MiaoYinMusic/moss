@@ -1745,7 +1745,13 @@ fn a_take_held_during_playback_changes_no_capture_and_nothing_that_plays_after_i
 
 #[test]
 fn keys_and_pedals_held_over_an_audition_count_as_over_play_and_stop() {
-    let captured = |listens: bool, before: bool, pauses: bool| {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum First {
+        PlayAndStop,
+        ListenAndRelease,
+        ListenUntilPlay,
+    }
+    let captured = |first: First, before: bool| {
         let (mut rig, clip, id) = notes();
         let track = track_of(&rig, clip);
         rig.select_track(Some(track));
@@ -1757,24 +1763,23 @@ fn keys_and_pedals_held_over_an_audition_count_as_over_play_and_stop() {
             press(&mut rig);
         }
         pass(&mut rig, MOMENT);
-        match listens {
-            true => rig.audition_take(clip, id, None, true).unwrap(),
-            false => rig.play_from(0),
+        match first {
+            First::PlayAndStop => rig.play_from(0),
+            _ => rig.audition_take(clip, id, None, true).unwrap(),
         }
         pass(&mut rig, MOMENT);
         if !before {
             press(&mut rig);
         }
         pass(&mut rig, MOMENT);
-        if !listens {
-            rig.stop();
-        } else if pauses {
-            rig.end_audition();
+        match first {
+            First::PlayAndStop => rig.stop(),
+            First::ListenAndRelease => rig.end_audition(),
+            First::ListenUntilPlay => {}
         }
-        if pauses || !listens {
+        if first != First::ListenUntilPlay {
             pass(&mut rig, MOMENT);
         }
-        // This ends an audition, too.
         rig.play_from(2 * BAR);
         pass(&mut rig, MOMENT);
         key(&mut rig, 72, false);
@@ -1786,11 +1791,11 @@ fn keys_and_pedals_held_over_an_audition_count_as_over_play_and_stop() {
         rig.project().performance(track)
     };
     for before in [false, true] {
-        for pauses in [false, true] {
-            let played = captured(false, before, pauses);
-            let keys: Vec<_> = played.notes.iter().map(|n| n.key).collect();
-            assert_eq!(keys, [57, 57, 76]);
-            assert_eq!(captured(true, before, pauses), played, "{before}, {pauses}");
+        let played = captured(First::PlayAndStop, before);
+        let keys: Vec<_> = played.notes.iter().map(|n| n.key).collect();
+        assert_eq!(keys, [57, 57, 76]);
+        for first in [First::ListenAndRelease, First::ListenUntilPlay] {
+            assert_eq!(captured(first, before), played, "{before}, {first:?}");
         }
     }
 }
