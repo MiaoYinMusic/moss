@@ -371,6 +371,7 @@ impl Performance {
         self.chase = true;
     }
 
+    /// Pick up the notes and controllers of another take.
     pub fn change_take(&mut self) {
         self.chase_take = true;
     }
@@ -588,6 +589,8 @@ impl Performance {
         if let Some(window) = window {
             let mut chased = 0;
             if self.chase || self.chase_take {
+                // After a jump nothing of the old take is left.
+                self.chase_take &= !self.chase;
                 self.chase_controls(track, controls_used, window.from);
                 chased = self.chase_notes(track, notes_by_key, window.from);
                 self.chase = false;
@@ -684,7 +687,14 @@ impl Performance {
         for control in PEDALS.chain([PRESSURE, PITCH_BEND, 1]) {
             let is_live = self.live_controls[control];
             let is_set = self.controls[control].abs() > 0.0;
-            if is_set && (if is_live { live } else { plan && control != 1 }) {
+            // Up for a moment, so that no key of the old take stays in the pedal.
+            let is_old = self.chase_take && PEDALS.contains(&control);
+            let goes = if is_live {
+                live
+            } else {
+                is_old || plan && control != 1
+            };
+            if is_set && goes {
                 let source = if is_live { Source::Live } else { Source::Plan };
                 self.push_control(0, event_of(control, 0.0), source);
                 // So that chasing compares with what the instrument will have.
@@ -768,11 +778,7 @@ impl Performance {
             let note = &track.notes[i];
             let bit = 1u128 << (key & 127);
             let held = &mut self.held[usize::from(key & 127)];
-            let keep = if self.chase_take {
-                self.by_live & bit != 0 || held.is_some_and(|(_, end)| end as f64 > from)
-            } else {
-                held.is_some()
-            };
+            let keep = held.is_some_and(|(_, end)| !self.chase_take || end as f64 > from);
             if keep
                 || note.end as f64 <= from
                 || group
@@ -781,7 +787,13 @@ impl Performance {
             {
                 continue;
             }
-            if held.replace((note.start, note.end)).is_some() {
+            let before = held.replace((note.start, note.end));
+            if self.chase_take && self.by_live & bit != 0 {
+                // It sounds already, and goes on when the player lets go.
+                self.by_plan |= bit;
+                continue;
+            }
+            if before.is_some() {
                 self.push(event(0, key, NoteKind::Off), Source::Plan, Rank::Release);
             }
             chased |= bit;

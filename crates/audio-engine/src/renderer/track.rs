@@ -458,10 +458,7 @@ impl Track {
                 self.performance.change_score();
             } else if track.midi_fx.is_some() && !Arc::ptr_eq(&track.controls, &previous.controls) {
                 self.performance.chase();
-            } else if track.midi_fx.is_none()
-                && !track.is_one_shot
-                && track.performance != previous.performance
-            {
+            } else if track.midi_fx.is_none() && track.performance != previous.performance {
                 self.performance.change_take();
             }
             self.performance.follow(track);

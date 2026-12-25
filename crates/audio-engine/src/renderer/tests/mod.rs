@@ -687,15 +687,59 @@ fn another_take_is_picked_up_in_the_middle() {
         play(2, false),
         [
             (480, 62, NoteKind::Off),
-            (480, 0, NoteKind::PitchBend(0.25)),
             (480, 0, PEDAL_UP),
+            (480, 0, NoteKind::PitchBend(0.25)),
             (480, 0, wheel(0.)),
             (480, 62, strike),
             (480, 64, strike),
         ]
     );
     assert_eq!(play(1, false), [(480, 62, NoteKind::Off)]);
-    assert_eq!(play(2, true), [(480, 62, NoteKind::Off)]);
+    // A drum hit is not struck late, but it must not keep the wheel of the old take.
+    assert_eq!(
+        play(2, true),
+        [
+            (480, 62, NoteKind::Off),
+            (480, 0, PEDAL_UP),
+            (480, 0, NoteKind::PitchBend(0.25)),
+            (480, 0, wheel(0.)),
+        ]
+    );
+}
+
+#[test]
+fn another_take_lets_go_of_the_old_pedal_and_shares_a_key_that_is_played() {
+    let song = |performance, key, end| {
+        let mut track = instrument(&[(0, end, key)]);
+        track.performance = performance;
+        track.controls = [PlanControl {
+            tick: 0,
+            kind: PEDAL,
+        }]
+        .into();
+        plan(125., vec![track])
+    };
+    let mut rig = Rig::new(song(1, 60, BEAT));
+    rig.insert(0, Some(rig.recorder()));
+    rig.listen(&[TRACK]);
+    rig.send(Message::Play);
+    rig.play_live(HIT, 67);
+    rig.run(480, 120);
+    rig.take_events();
+    rig.set_plan(song(2, 67, 90 * T));
+    rig.run(480, 480);
+    assert_eq!(
+        rig.take_events(),
+        [
+            (480, 60, NoteKind::Off),
+            (480, 0, PEDAL_UP),
+            (480, 0, PEDAL),
+        ]
+    );
+    // The player lets go, and the take still holds the key.
+    rig.play_live(NoteKind::Off, 67);
+    rig.run(1_440, 120);
+    assert_eq!(rig.take_events(), [(90 * 24, 67, NoteKind::Off)]);
 }
 
 #[test]
