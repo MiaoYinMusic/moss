@@ -234,7 +234,7 @@ def return_visit(folder, address):
     add_track(ben, "Solo")
     assert '"Solo" Audio' not in anna.state()
     join_page(ben, [SONG, SECOND])
-    assert "On this Mac · Left" in controls(ben, "session-local")
+    assert "On this Mac · You left" in controls(ben, "session-local")
     ben.do(f'click "{SONG}"', 'wait-for "Rejoining will send"')
     assert controls(ben, "choose-project") == ["Rejoin"]
     picture(ben, "rejoin")
