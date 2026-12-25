@@ -186,7 +186,7 @@ impl Editor {
             _ => None,
         };
         let before = change.writes.iter().zip(&step.before);
-        let before: HashMap<_, _> = before
+        let mut was_on: HashMap<_, _> = before
             .filter_map(|(w, before)| Some((w.object, track_of(&before.as_ref()?.value)?)))
             .collect();
         let actions = change.actions();
@@ -211,8 +211,9 @@ impl Editor {
                 let Some(track) = track_of(&w.value) else {
                     continue;
                 };
-                for track in std::iter::once(&track).chain(before.get(&w.object)) {
-                    let rides = moved.get(track).into_iter().flatten();
+                for track in [Some(track), was_on.insert(w.object, track)] {
+                    let rides = track.and_then(|track| moved.get(&track));
+                    let rides = rides.into_iter().flatten();
                     found.extend(rides.map(|of| (w.object, *of)));
                 }
             }
@@ -295,8 +296,16 @@ impl Editor {
             }
         }
         for step in &steps {
-            for (region, ride) in self.rides_with_regions(step) {
-                links.join(Object(region), Curve(ride));
+            // A redo does not know the rides of the steps that it does again.
+            let again = match step.change.kind {
+                ChangeKind::Redo(undo) => self.history.undone_by(undo),
+                _ => &[],
+            };
+            let again = again.iter().filter_map(|id| self.history.step(*id));
+            for step in again.chain([*step]) {
+                for (region, ride) in self.rides_with_regions(step) {
+                    links.join(Object(region), Curve(ride));
+                }
             }
         }
 

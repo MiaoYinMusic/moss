@@ -924,6 +924,53 @@ fn a_region_stays_with_its_ride_after_another_action_was_undone() {
 }
 
 #[test]
+fn a_region_that_moved_twice_stays_with_the_ride_of_the_second_time() {
+    let mut e = editor(0);
+    let (target, _) = region_with_a_peak(&mut e);
+    let [b, c] = ["Bass", "Pad"].map(|name| e.synth_track(name));
+    let pan = Automated::Pan(b);
+    e.add_points(pan, &[(10, 0.), (15, 1.), (20, 0.)]).unwrap();
+    let (ids, _) = as_agent(&mut e, |e| {
+        e.group("Two moves", |e| {
+            e.begin_action("move_regions");
+            e.move_clips(&[to(target.clip, b, 10)])?;
+            e.begin_action("move_regions");
+            let second = [to(target.clip, c, 30)];
+            let mode = crate::DragMode::Overlap;
+            e.drag_regions_with_automation(&second, false, false, mode, &|_, _| None)
+        })
+        .unwrap();
+    });
+    change_peak(&mut e, Automated::Pan(c), 35);
+    let after = e.project().clone();
+    assert!(undo_partly(&mut e, &ids).is_err());
+    assert_eq!(e.project(), &after);
+}
+
+#[test]
+fn a_region_stays_with_its_ride_after_undo_and_redo() {
+    let mut e = editor(0);
+    let (target, pan) = region_with_a_peak(&mut e);
+    // With these no point comes or goes, which alone would hold everything back.
+    e.add_points(pan, &[(0, 0.), (40, 0.)]).unwrap();
+    let (ids, _) = as_agent(&mut e, |e| {
+        let mode = crate::DragMode::Overlap;
+        e.drag_regions_with_automation(&[target], false, false, mode, &|_, _| None)
+            .unwrap()
+    });
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    e.undo_agent_changes(&ids, agent(2), 1).unwrap();
+    let undo = last(&e);
+    e.undo_agent_changes(&[undo], agent(3), 2).unwrap();
+    let redo = last(&e);
+    change_peak(&mut e, pan, 35);
+    let after = e.project().clone();
+    let result = e.undo_agent_partly(&[redo], agent(4), 3, |_| Ok(()));
+    assert!(result.is_err());
+    assert_eq!(e.project(), &after);
+}
+
+#[test]
 fn moved_sections_go_back_with_all_that_is_in_them_or_not_at_all() {
     let mut anna = editor(0);
     let track = anna.synth_track("Kontakt");
