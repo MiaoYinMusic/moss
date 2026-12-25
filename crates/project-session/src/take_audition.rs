@@ -100,6 +100,11 @@ impl Session {
         Some(self.core.audition?.info)
     }
 
+    /// The playhead, or the place to which it returns after an audition from rest.
+    pub fn resting_playhead(&self) -> f64 {
+        self.core.shared_playhead()
+    }
+
     /// Listen in the current mix. From rest, play the range once and return.
     /// During playback a held take stays on until release, even across a cycle.
     pub fn audition_take(
