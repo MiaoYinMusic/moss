@@ -1149,19 +1149,25 @@ fn a_finger_that_is_on_the_knob_when_a_private_run_starts_writes_nothing() {
 
 #[test]
 fn a_late_move_of_the_first_of_two_private_runs_stays_private() {
-    let (mut rig, clip, id) = notes();
-    let track = rig.project().clip(clip).unwrap().track;
-    let source = rig.project().clip(clip).unwrap().source;
-    rig.set_automation_mode(&[track], AutomationMode::Touch);
-    rig.audition_take(clip, id, None, true).unwrap();
-    rig.play_for(MOMENT);
-    let first = nanos(&rig) - 50_000_000;
-    rig.audition_take(clip, id, None, true).unwrap();
-    rig.plugin().gesture(first, ParameterEdit::Moved(7, 0.5));
-    rig.plugin().gesture(first, ParameterEdit::Released(7));
-    rig.play_for(MOMENT);
-    rig.end_audition();
-    assert!(rig.project().controls(source).is_empty());
+    for pause in [false, true] {
+        let (mut rig, clip, id) = notes();
+        let track = rig.project().clip(clip).unwrap().track;
+        let source = rig.project().clip(clip).unwrap().source;
+        rig.set_automation_mode(&[track], AutomationMode::Touch);
+        rig.audition_take(clip, id, None, true).unwrap();
+        rig.play_for(MOMENT);
+        let first = nanos(&rig) - 50_000_000;
+        if pause {
+            rig.end_audition();
+            rig.advance(MOMENT);
+        }
+        rig.audition_take(clip, id, None, true).unwrap();
+        rig.plugin().gesture(first, ParameterEdit::Moved(7, 0.5));
+        rig.plugin().gesture(first, ParameterEdit::Released(7));
+        rig.play_for(MOMENT);
+        rig.end_audition();
+        assert!(rig.project().controls(source).is_empty(), "{pause}");
+    }
 }
 
 #[test]

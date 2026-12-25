@@ -91,7 +91,7 @@ impl Core {
     }
 
     pub fn private_at(&self, time: u64) -> bool {
-        self.private.contains(&time)
+        self.private.iter().any(|run| run.contains(&time))
     }
 }
 
@@ -277,7 +277,10 @@ impl Session {
             let output = core.engine.output();
             let half = 0.5 * f64::from(output.buffer_frames) / output.device_rate;
             let wait = (lead(core) as u64 + 1) * 1000 + (half * 1e9).ceil() as u64;
-            core.private.end = core.engine.host_time() + host_time_from_nanos(wait);
+            let end = core.engine.host_time() + host_time_from_nanos(wait);
+            if let Some(run) = core.private.last_mut() {
+                run.end = end;
+            }
         }
     }
 
@@ -352,11 +355,7 @@ impl Session {
         self.update_plan();
         if run.rest.is_some() {
             let core = &mut self.core;
-            let now = core.engine.host_time();
-            if !core.private_at(now) {
-                core.private.start = now;
-            }
-            core.private.end = u64::MAX;
+            core.private.push(core.engine.host_time()..u64::MAX);
             core.engine.set_loop(None);
             core.engine.seek(run.info.range.0);
             core.engine.play();

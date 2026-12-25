@@ -276,7 +276,7 @@ impl Session {
                 note_rides: Default::default(),
                 transport: Transport::default(),
                 audition: None,
-                private: 0..0,
+                private: Vec::new(),
                 mix: Mix {
                     is_new: true,
                     inputs,
