@@ -1260,7 +1260,11 @@ fn course(curve: &Curve, start: Ticks, end: Ticks) -> Vec<(Ticks, f64)> {
     let between = points[first..last.max(first)].iter();
     let between = between.map(|(tick, value)| (tick - start, *value));
     let ends = ((0, curve.at(from)), (end - start, curve.at(to)));
-    let course = std::iter::once(ends.0).chain(between);
+    // Nothing is added where there is no jump, so that older prints still fit.
+    let arrives = Some(curve.before(end))
+        .filter(|value| curve.motion() != Motion::Step && *value != ends.1.1)
+        .map(|value| (end - start, value));
+    let course = std::iter::once(ends.0).chain(between).chain(arrives);
     course.chain([ends.1]).collect()
 }
 
