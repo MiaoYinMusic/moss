@@ -8,10 +8,10 @@ use crate::conflicts::SPLIT;
 use crate::project::takes::SEAM_MS;
 use crate::project::value::{Birth, RecordingBirth};
 use crate::{
-    AudioSpan, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, FadeType, Field, FileHash, Loop,
-    MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId, Placement,
-    Project, SourceId, SourceKind, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId,
-    TrackKind, Value, VersionId,
+    AudioSpan, Automated, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, FadeType, Field,
+    FileHash, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId,
+    Placement, Project, SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK,
+    Ticks, TrackId, TrackKind, Value, VersionId,
 };
 
 /// Where a clip should go.
@@ -473,7 +473,38 @@ impl Editor {
         alias: bool,
         mode: crate::DragMode,
     ) -> Result<Vec<ClipId>, EditError> {
-        self.group(if copy { "Copy Regions" } else { "Move Regions" }, |e| {
+        self.drop_at(targets, copy, alias, mode, None)
+            .map(|(ids, _)| ids)
+    }
+
+    /// Like [`Self::drag_regions`], taking the track automation along before
+    /// the overlap preference cuts any regions.
+    pub fn drag_regions_with_automation(
+        &mut self,
+        targets: &[ClipTarget],
+        copy: bool,
+        alias: bool,
+        mode: crate::DragMode,
+        standing: &Standing,
+    ) -> Result<(Vec<ClipId>, Vec<Automated>), EditError> {
+        self.drop_at(targets, copy, alias, mode, Some(standing))
+    }
+
+    fn drop_at(
+        &mut self,
+        targets: &[ClipTarget],
+        copy: bool,
+        alias: bool,
+        mode: crate::DragMode,
+        standing: Option<&Standing>,
+    ) -> Result<(Vec<ClipId>, Vec<Automated>), EditError> {
+        let verb = if copy { "Copy" } else { "Move" };
+        self.group(&title(verb, targets.len(), "Region"), |e| {
+            e.settle();
+            let saved = standing.map(|standing| {
+                let clips = targets.iter().map(|t| t.clip).collect::<Vec<_>>();
+                (e.project.region_automation(&clips), standing)
+            });
             // Moving the incoming region can break a crossing before the
             // outgoing region is cut. Remember what actually played.
             let crossings = if mode == crate::DragMode::Overlap {
@@ -488,8 +519,18 @@ impl Editor {
                 e.move_clips(targets)?;
                 targets.iter().map(|t| t.clip).collect()
             };
+            let skipped = if let Some((saved, standing)) = saved {
+                let placed = targets
+                    .iter()
+                    .zip(&ids)
+                    .map(|(t, &id)| (t.clip, id))
+                    .collect::<Vec<_>>();
+                e.carry_automation(&saved, &placed, !copy, standing)?
+            } else {
+                Vec::new()
+            };
             e.drop_regions(&ids, &BTreeSet::new(), mode, &crossings)?;
-            Ok(ids)
+            Ok((ids, skipped))
         })
     }
 
@@ -1633,7 +1674,9 @@ impl Editor {
         // The other takes stay in step with the one that is heard.
         let c = &self.find_clip(c.id)?;
         if let Some(chosen) = c.chosen {
-            self.stretching_takes();
+            self.require_one_change(
+                "These takes are too large to stretch together. Flatten the take folder first.",
+            );
             let takes = self.project.takes_of_notes(chosen.folder, &self.document);
             let ranges = takes.filter_map(|(id, source)| {
                 let notes = self.project.notes(source);

@@ -23,6 +23,7 @@ mod effects;
 mod voice_chat;
 pub use effects::{
     midi_parameters, parameter as built_in_parameter, parameters as built_in_parameters,
+    standing_at,
 };
 pub use moss_project_model::MidiEffect;
 mod error;

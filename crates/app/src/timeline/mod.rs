@@ -7,6 +7,7 @@ pub(super) mod files;
 pub(super) mod global_tracks;
 pub(super) mod grid;
 pub(super) mod paint;
+pub(super) mod region_automation;
 pub(super) mod region_clipboard;
 pub(super) mod regions;
 pub(super) mod ruler;
@@ -143,7 +144,11 @@ impl EventEmitter<crate::project_window::control_bar_input::Subject> for Timelin
 /// The user wants to look into this region.
 pub struct OpenEditor(pub ClipId);
 
+/// The timeline's clipboard now takes precedence over the Piano Roll's.
+pub struct Copied;
+
 impl EventEmitter<OpenEditor> for Timeline {}
+impl EventEmitter<Copied> for Timeline {}
 impl EventEmitter<OpenMenu> for Timeline {}
 
 /// Where the parts of the timeline were last laid out, in window coordinates.
@@ -285,6 +290,7 @@ impl Timeline {
     fn sync_with_document(&mut self, cx: &mut Context<Self>) {
         let document = self.document.read(cx);
         if document.is_closed() {
+            self.dialog = None;
             self.clear_files(cx);
             return;
         }
@@ -335,7 +341,14 @@ impl Timeline {
         if !document.selection().regions.is_empty() {
             self.globals.selected = Selected::Nothing;
         }
-        if self.gesture.as_mut().is_some_and(is_gone) {
+        let gone = self.gesture.as_mut().is_some_and(is_gone);
+        if let Some(Dialog::Automation(placement, _)) = &self.dialog
+            && let Some(error) = placement.missing(project)
+        {
+            self.dialog = None;
+            self.complain(error, cx);
+        }
+        if gone {
             if let Some(Gesture::Header(drag)) = self.gesture {
                 self.cancel_header(drag, cx);
             }
