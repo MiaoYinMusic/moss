@@ -70,6 +70,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Open New Track / create an audio track / create a software instrument track |
 | New Track | S / A / B | Create a software instrument track / an audio track / a bus. A song without tracks shows the same cards in the Tracks area, and the keys work there too. While Musical Typing is open, its letters play notes |
 | New Track | ← / →, Return, Esc | Choose another card / create the track / close the dialog. A double-click on a card also creates the track |
+| New Track | ↓ / Tab / ⇧Tab | Open the Instrument, Input or Output of the chosen card / go to Name, Number of Tracks and back to the cards, or the other way round. Tab needs Details to be unfolded |
 | New Track, instrument list | Type / ← / → / ↑ / ↓ / ⌘D | Search / go through All, Favorites and your groups / highlight another instrument / star it. Return takes the highlighted one. Esc closes only the list |
 | New Track | Return / Esc in Name or Number of Tracks | Create the tracks / close the dialog. See [Add tracks](../features/mixing.md#add-tracks) |
 | Tracks | ⌘D / ⌘⌫ | Duplicate settings in order without regions. Moss selects the copies together below the last selected track. ⌘⌫ deletes selected tracks. For multiple tracks or tracks with regions, confirm the track and region counts once |

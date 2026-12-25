@@ -124,9 +124,9 @@ Jobs continue after an ordinary connection loss. An authorized agent with the sa
 ## Permission limits
 
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
-- Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone, send invitations or export audio to arbitrary directories.
+- Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone in a call, send invitations or export audio to arbitrary directories.
 - Agents work only in the open project. They cannot open another, or begin one from a template. `save_template` writes only into the folder for templates, under a name and not a path.
-- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `set_track_inputs` and `overlapping_audio` and `overlapping_midi` in `transport` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
+- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `monitor_tracks`, `set_track_inputs` and `overlapping_audio` and `overlapping_midi` in `transport` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 
