@@ -119,6 +119,10 @@ pub struct SavedWindow {
     pub view: View,
     pub cycle: Option<(Ticks, Ticks)>,
     pub cycle_is_on: bool,
+    #[serde(skip)]
+    pub punch: Option<(Ticks, Ticks)>,
+    #[serde(skip)]
+    pub punch_is_on: bool,
     pub metronome: bool,
     pub master_db: f64,
     pub track: Option<u128>,
@@ -136,13 +140,22 @@ impl SavedWindow {
     }
 
     pub fn with_extra(mut self, extra: &[u8]) -> Self {
-        if let Ok(((automation, globals), rest)) = postcard::take_from_bytes(extra) {
-            self.view.globals = globals;
-            if let Ok((stacks, tail)) = postcard::take_from_bytes(rest) {
-                self.stacks = stacks;
-                self.view.globals.chord = postcard::from_bytes(tail).unwrap_or(true);
-            }
-            self.view.shows_automation = automation;
+        let Ok(((automation, globals), rest)) = postcard::take_from_bytes(extra) else {
+            return self;
+        };
+        self.view.shows_automation = automation;
+        self.view.globals = globals;
+        let Ok((stacks, rest)) = postcard::take_from_bytes(rest) else {
+            return self;
+        };
+        self.stacks = stacks;
+        let Ok((chord, rest)) = postcard::take_from_bytes(rest) else {
+            return self;
+        };
+        self.view.globals.chord = chord;
+        if let Ok((range, on)) = postcard::from_bytes(rest) {
+            self.punch = range;
+            self.punch_is_on = on;
         }
         self
     }
@@ -159,8 +172,10 @@ impl SavedWindow {
             self.view.globals,
             &self.stacks,
             self.view.globals.chord,
+            self.punch,
+            self.punch_is_on,
         ))
-        .expect("only visibility flags")
+        .expect("plain values in memory")
     }
 }
 
@@ -213,6 +228,8 @@ mod tests {
     #[test]
     fn old_and_new_windows_agree_on_flags_and_stacks() {
         use crate::timeline::global_tracks::GlobalTrack::*;
+        use crate::timeline::global_tracks::Visible;
+        use moss_project_session::StackView;
         type Old = (
             bool,
             [bool; 4],
@@ -235,9 +252,27 @@ mod tests {
             [false, true, false, true, true]
         );
         saved.view.globals.chord = false;
+        let before = saved.clone();
+        saved.punch = Some((100, 500));
+        saved.punch_is_on = true;
+        assert_ne!(saved, before);
+        assert_eq!(saved.write(), before.write());
         let new = saved.write_extra();
         assert_eq!(postcard::from_bytes::<Old>(&new).unwrap(), old);
-        assert_eq!(SavedWindow::default().with_extra(&new), saved);
+
+        // The reader in 0.2.10 stops at chord.
+        let ((automation, mut globals), rest) =
+            postcard::take_from_bytes::<(bool, Visible)>(&new).unwrap();
+        let (stacks, tail) = postcard::take_from_bytes::<StackView>(rest).unwrap();
+        globals.chord = postcard::from_bytes::<bool>(tail).unwrap();
+        assert_eq!(automation, saved.view.shows_automation);
+        assert_eq!(globals, saved.view.globals);
+        assert_eq!(stacks, saved.stacks);
+
+        let read = |extra: &[u8]| SavedWindow::read(&saved.write()).unwrap().with_extra(extra);
+        assert_eq!(read(&new), saved);
+        assert_eq!(read(&new[..new.len() - tail.len() + 1]), before);
+        assert_eq!(read(&new[..new.len() - 1]), before);
     }
 
     #[test]

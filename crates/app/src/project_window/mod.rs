@@ -556,6 +556,8 @@ impl ProjectWindow {
             view: self.timeline.read(cx).view(),
             cycle: transport.cycle,
             cycle_is_on: transport.cycle_is_on,
+            punch: transport.punch,
+            punch_is_on: transport.punch_is_on,
             metronome: transport.metronome,
             master_db: w.session().master_volume(),
             track: w.selection().track.map(TrackId::raw),
@@ -1618,6 +1620,7 @@ fn restore(w: &mut Workspace, saved: &SavedWindow, cx: &mut Context<Workspace>) 
     if saved.cycle.is_some() {
         session.set_cycle(saved.cycle, saved.cycle_is_on);
     }
+    let _ = session.set_punch(saved.punch, saved.punch_is_on);
     session.set_metronome(saved.metronome);
     session.set_master_volume(saved.master_db);
     if let Some(track) = saved.track {

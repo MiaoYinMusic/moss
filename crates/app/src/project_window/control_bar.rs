@@ -12,9 +12,9 @@ use moss_project_model::{Bars, Bpm, MAX_TIME, OverlappingAudio, Ticks, TimeSigna
 use serde::{Deserialize, Serialize};
 
 use crate::commands::{
-    Command, Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleEditor,
-    ToggleInspector, ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, ToggleUndoHistory,
-    hint,
+    Command, Forward, PlayOrStop, Record, Rewind, ToggleAutopunch, ToggleCountIn, ToggleCycle,
+    ToggleEditor, ToggleInspector, ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople,
+    ToggleUndoHistory, hint,
 };
 use crate::menus::{OpenMenu, Popup};
 use crate::mixer::channel_strip::{db_text, decibels, fraction};
@@ -214,7 +214,7 @@ impl ProjectWindow {
             );
         // Leave the faces in People while the job needs this space.
         let compact = needs_place && !room.word;
-        let gap = px(if compact { 5.0 } else { 10.0 });
+        let gap = px(if compact { 3.0 } else { 6.0 });
         let share = self
             .people
             .share_button(room.word, compact)
@@ -434,6 +434,19 @@ impl ProjectWindow {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.timeline
                         .update(cx, |timeline, cx| timeline.toggle_cycle(cx));
+                })),
+            )
+            .child(
+                bar_icon(
+                    "autopunch",
+                    "Autopunch",
+                    Icon::Autopunch,
+                    transport.punch_is_on.then(theme::alarm),
+                )
+                .tooltip(widgets::tip(hint::<ToggleAutopunch>()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.timeline
+                        .update(cx, |timeline, cx| timeline.toggle_autopunch(cx));
                 })),
             )
     }

@@ -37,17 +37,14 @@ use crate::timeline::grid::Grid;
 use crate::timeline::paint::TimelineElement;
 use crate::timeline::region_clipboard::Clipboard;
 use crate::timeline::regions::{Band, Pasted, RegionDrag};
-use crate::timeline::ruler::{Cycle, CycleDrag, SignatureDrag};
+use crate::timeline::ruler::{Locators, RangeDrag, SignatureDrag, Strip};
 use crate::timeline::takes::{Swipe, Takes};
 use crate::timeline::track_header::HeaderDrag;
 use crate::timeline::viewport::{Extent, Viewport, ZoomLevels};
 use crate::widgets;
 
 pub const HEADER_WIDTH: f32 = 250.0;
-/// The upper part of the ruler, for the cycle range.
-const CYCLE_HEIGHT: f32 = 16.0;
-/// The lower part, for the playhead.
-const SEEK_HEIGHT: f32 = 22.0;
+const RULER_HEIGHT: f32 = 38.0;
 
 /// Things stay put until the pointer has moved this far, so that a click with
 /// an unsteady hand moves nothing.
@@ -91,7 +88,8 @@ pub struct Timeline {
     pub cursor: Option<CursorStyle>,
 
     /// As in the session, see [`Workspace::session`].
-    pub cycle: Cycle,
+    pub cycle: Locators,
+    pub punch: Locators,
     pub grid: Grid,
     /// Whether the view follows the playhead.
     pub catch: bool,
@@ -150,9 +148,9 @@ impl EventEmitter<OpenMenu> for Timeline {}
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Areas {
     pub headers: Bounds<Pixels>,
-    /// The upper half of the ruler.
     pub cycle: Bounds<Pixels>,
-    /// The lower half of the ruler.
+    /// Empty while Autopunch is off.
+    pub punch: Bounds<Pixels>,
     pub seek: Bounds<Pixels>,
     /// The global tracks. Empty if they are hidden.
     pub globals: Bounds<Pixels>,
@@ -160,7 +158,7 @@ pub struct Areas {
 }
 
 impl Areas {
-    fn split(bounds: Bounds<Pixels>, globals: f32) -> Self {
+    fn split(bounds: Bounds<Pixels>, globals: f32, autopunch: bool) -> Self {
         let left = px(HEADER_WIDTH);
         let width = (bounds.size.width - left).max(px(1.0));
         let mut top = px(0.0);
@@ -169,16 +167,30 @@ impl Areas {
             top += height;
             row
         };
-        let cycle = row(px(CYCLE_HEIGHT));
-        let seek = row(px(SEEK_HEIGHT));
+        let (cycle, punch) = if autopunch { (12., 10.) } else { (16., 0.) };
+        let seek = RULER_HEIGHT - cycle - punch;
+        let cycle = row(px(cycle));
+        let punch = row(px(punch));
+        let seek = row(px(seek));
         let globals = row(px(globals));
         let height = (bounds.bottom() - globals.bottom()).max(px(1.0));
         Self {
             headers: Bounds::new(point(bounds.left(), globals.bottom()), size(left, height)),
             cycle,
+            punch,
             seek,
             globals,
             lanes: row(height),
+        }
+    }
+
+    fn strip_at(&self, at: Point<Pixels>) -> Option<Strip> {
+        if self.cycle.contains(&at) {
+            Some(Strip::Cycle)
+        } else if self.punch.size.height > px(0.) && self.punch.contains(&at) {
+            Some(Strip::Punch)
+        } else {
+            None
         }
     }
 }
@@ -190,7 +202,7 @@ pub enum Gesture {
     Region(RegionDrag),
     Band(Band),
     Header(HeaderDrag),
-    Cycle(CycleDrag),
+    Range(RangeDrag),
     Signature(SignatureDrag),
     /// Of a marker or a section.
     Box(BoxDrag),
@@ -243,7 +255,8 @@ impl Timeline {
             hover: None,
             gesture: None,
             cursor: None,
-            cycle: Cycle::default(),
+            cycle: Locators::default(),
+            punch: Locators::default(),
             grid: Grid::default(),
             catch: true,
             globals: Globals::default(),
@@ -297,8 +310,15 @@ impl Timeline {
         let transport = document.session().transport();
         if let Some((start, end)) = transport.cycle {
             let is_on = transport.cycle_is_on;
-            self.cycle = Cycle { start, end, is_on };
+            self.cycle = Locators { start, end, is_on };
         }
+        let previous_punch = self.punch;
+        let (start, end) = transport.punch.unwrap_or_default();
+        self.punch = Locators {
+            start,
+            end,
+            is_on: transport.punch_is_on,
+        };
         self.catch |= transport.playing && !self.playing;
         self.playing = transport.playing;
         let project = document.project();
@@ -321,6 +341,7 @@ impl Timeline {
                 project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
             }
             Gesture::Header(drag) => !drag.ordering() && project.track(drag.track).is_none(),
+            Gesture::Range(drag) => drag.strip == Strip::Punch && self.punch != previous_punch,
             Gesture::Box(drag) => !drag.is_in(project),
             Gesture::Chord(drag) => !drag.refresh(project),
             Gesture::Signature(drag) => !drag.is_in(project),
@@ -437,8 +458,12 @@ impl Timeline {
 
     /// Called once per frame, before painting.
     pub fn prepare_frame(&mut self, bounds: Bounds<Pixels>, playhead: f64, cx: &Context<Self>) {
-        self.areas = Areas::split(bounds, self.globals.height());
-        self.reached = self.reached.max(playhead as Ticks).max(self.cycle.end);
+        self.areas = Areas::split(bounds, self.globals.height(), self.punch.is_on);
+        self.reached = self
+            .reached
+            .max(playhead as Ticks)
+            .max(self.cycle.end)
+            .max(self.punch.end);
         let extent = self.extent(cx);
         if let Some(bench) = &mut self.bench {
             bench.animate(&mut self.viewport, extent);
@@ -602,11 +627,18 @@ impl Timeline {
         self.hover = None;
         self.document.update(cx, Workspace::dismiss_notice);
         let position = event.position;
-        let tick = self.tick_under(position);
-        if self.areas.cycle.contains(&position) {
-            self.press_cycle(event, cx);
+        let strip = self.areas.strip_at(position);
+        let toggle = Modifiers {
+            alt: true,
+            platform: true,
+            ..Modifiers::default()
+        };
+        if event.modifiers == toggle && (strip.is_some() || self.areas.seek.contains(&position)) {
+            self.toggle_autopunch(cx);
+        } else if let Some(strip) = strip {
+            self.press_range(strip, event, cx);
         } else if self.areas.seek.contains(&position) {
-            let at = self.snapped(tick, event.modifiers, cx);
+            let at = self.snapped_tick_under(position, event.modifiers, cx);
             self.gesture = Some(Gesture::Playhead { at });
             self.seek(at, cx);
         } else if self.areas.globals.contains(&position) {
@@ -759,7 +791,7 @@ impl Timeline {
             }
             Gesture::Band(band) => Gesture::Band(self.move_band(band, event.position, cx)),
             Gesture::Header(drag) => Gesture::Header(self.move_header(drag, event.position, cx)),
-            Gesture::Cycle(drag) => Gesture::Cycle(self.move_cycle(drag, event, cx)),
+            Gesture::Range(drag) => return self.move_range(drag, event, cx),
             Gesture::Signature(drag) => Gesture::Signature(self.move_signature(drag, event, cx)),
             Gesture::Chord(drag) => Gesture::Chord(self.move_chord(drag, event, cx)),
             Gesture::Box(drag) => Gesture::Box(self.move_box(drag, event)),
@@ -778,8 +810,8 @@ impl Timeline {
     }
 
     pub fn cursor_over(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<CursorStyle> {
-        if self.areas.cycle.contains(&position) {
-            self.cycle_cursor(position)
+        if let Some(strip) = self.areas.strip_at(position) {
+            self.range_cursor(strip, position)
         } else if self.areas.globals.contains(&position) {
             self.global_cursor(position, cx)
         } else {
@@ -797,7 +829,7 @@ impl Timeline {
             }
             Some(Gesture::Band(band)) => self.release_band(band, cx),
             Some(Gesture::Header(drag)) => self.release_header(drag, cx),
-            Some(Gesture::Cycle(drag)) => self.release_cycle(drag, cx),
+            Some(Gesture::Range(drag)) => self.release_range(drag, cx),
             Some(Gesture::Signature(drag)) => self.release_signature(drag, cx),
             Some(Gesture::Chord(drag)) => self.release_chord(drag, cx),
             Some(Gesture::Box(drag)) => self.release_box(drag, cx),

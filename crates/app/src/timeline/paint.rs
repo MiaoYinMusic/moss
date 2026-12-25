@@ -26,6 +26,7 @@ use crate::project_window::workspace::Workspace;
 use crate::timeline::automation;
 use crate::timeline::global_tracks;
 use crate::timeline::grid::{Line, bars_between};
+use crate::timeline::ruler::Strip;
 use crate::timeline::takes;
 use crate::timeline::track_header;
 use crate::timeline::viewport::Viewport;
@@ -125,7 +126,7 @@ impl Element for TimelineElement {
                 Some(Gesture::Header(_) | Gesture::Signature(_)) => {
                     window.set_window_cursor_style(CursorStyle::ClosedHand);
                 }
-                Some(Gesture::Cycle(drag)) => window.set_window_cursor_style(drag.cursor()),
+                Some(Gesture::Range(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Swipe(swipe)) => window.set_window_cursor_style(swipe.cursor()),
                 Some(Gesture::Curve(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Tempo(drag)) => window.set_window_cursor_style(drag.cursor()),
@@ -1222,34 +1223,37 @@ impl Body<'_> {
 
 fn paint_ruler(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline>) {
     let viewport = &timeline.viewport;
-    let (cycle_area, seek_area) = (timeline.areas.cycle, timeline.areas.seek);
-    painter.rect(cycle_area, theme::bar());
-    painter.rect(seek_area, theme::bar());
-
-    let cycle = match timeline.gesture {
-        Some(Gesture::Cycle(drag)) => drag.shown,
-        _ => timeline.cycle,
-    };
-    let x_of = |tick: Ticks| cycle_area.left() + px(viewport.x_of(tick as f64));
-    let far = px(20.0);
-    let range = Bounds::from_corners(
-        point(
-            x_of(cycle.start).max(cycle_area.left() - far),
-            cycle_area.top() + px(2.0),
-        ),
-        point(
-            x_of(cycle.end).min(cycle_area.right() + far),
-            cycle_area.bottom() - px(2.0),
-        ),
-    );
-    if range.intersects(&cycle_area) {
-        let color = match cycle.is_on {
-            true => theme::cycle(),
-            false => theme::control(),
+    let seek_area = timeline.areas.seek;
+    let x_of = |tick: Ticks| seek_area.left() + px(viewport.x_of(tick as f64));
+    for (strip, area, color) in [
+        (Strip::Cycle, timeline.areas.cycle, theme::cycle()),
+        (Strip::Punch, timeline.areas.punch, theme::alarm()),
+    ] {
+        if area.size.height == px(0.) {
+            continue;
+        }
+        painter.rect(area, theme::bar());
+        let shown = match timeline.gesture {
+            Some(Gesture::Range(drag)) if drag.strip == strip => drag.shown,
+            _ => timeline.locators(strip),
         };
-        painter.clipped(cycle_area, |painter| painter.rounded(range, 4.0, color));
+        let far = px(20.0);
+        let range = Bounds::from_corners(
+            point(
+                x_of(shown.start).max(area.left() - far),
+                area.top() + px(2.0),
+            ),
+            point(
+                x_of(shown.end).min(area.right() + far),
+                area.bottom() - px(2.0),
+            ),
+        );
+        if range.intersects(&area) {
+            let color = if shown.is_on { color } else { theme::control() };
+            painter.clipped(area, |painter| painter.rounded(range, 4.0, color));
+        }
     }
-
+    painter.rect(seek_area, theme::bar());
     let bars = timeline.document.read(cx).project().bars();
     lines_on_screen(timeline, cx, |tick, line| {
         let x = x_of(tick);

@@ -81,6 +81,16 @@ impl ProjectWindow {
             .on_action(in_timeline::<Rewind>(cx, Timeline::go_to_previous_bar))
             .on_action(in_timeline::<Forward>(cx, Timeline::go_to_next_bar))
             .on_action(in_timeline::<ToggleCycle>(cx, Timeline::toggle_cycle))
+            .on_action(in_timeline::<ToggleAutopunch>(
+                cx,
+                Timeline::toggle_autopunch,
+            ))
+            .on_action(in_timeline::<SetPunchIn>(cx, |t, cx| {
+                t.set_punch_locator(true, cx);
+            }))
+            .on_action(in_timeline::<SetPunchOut>(cx, |t, cx| {
+                t.set_punch_locator(false, cx);
+            }))
             .when(
                 !self.document.read(cx).selection().regions.is_empty()
                     || self.timeline.read(cx).globals.has_boxes_selected(),

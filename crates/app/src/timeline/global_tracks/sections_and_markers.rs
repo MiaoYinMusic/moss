@@ -14,7 +14,7 @@ use super::{GlobalTrack, Pt, Selected};
 use crate::menus::Popup;
 use crate::project_window::track_dialogs::Dialog;
 use crate::timeline::grid::{Grid, Snap};
-use crate::timeline::ruler::Cycle;
+use crate::timeline::ruler::Locators;
 use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
 use crate::widgets;
 
@@ -703,7 +703,7 @@ impl Timeline {
 
     fn cycle_over(&mut self, it: &NameBox, is_on: bool, cx: &mut Context<Self>) {
         let (start, end) = (it.time.start, self.end_of_box(it, cx));
-        self.set_cycle(Cycle { start, end, is_on }, cx);
+        self.set_cycle(Locators { start, end, is_on }, cx);
     }
 
     pub(super) fn box_popup(&mut self, track: GlobalTrack, p: Pt, cx: &mut Context<Self>) -> Popup {
