@@ -4,12 +4,12 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use moss_project_model::{Clip, Editor, FileHash, Project, Ticks, TrackKind, ZoneId};
+use moss_project_model::{Clip, Editor, FileHash, Project, TakeId, Ticks, TrackKind, ZoneId};
 
 use super::{FileState, Sounds};
-use crate::playback_plan::{Material, awaited};
+use crate::playback_plan::{Material, RegionSound, awaited, region_sound};
 use crate::sharing::Sharing;
-use crate::{Instrument, Session};
+use crate::{Instrument, Session, SessionError};
 
 #[derive(Debug)]
 pub struct UnavailableAudio {
@@ -131,6 +131,41 @@ impl Session {
 }
 
 impl Sounds {
+    pub fn check_take(
+        &self,
+        project: &Project,
+        clip: &Clip,
+        take: TakeId,
+    ) -> Result<(), SessionError> {
+        let Some(take) = project.takes_of(clip).and_then(|f| f.take(take)) else {
+            return Err(SessionError::say("This take is gone. Choose another take."));
+        };
+        let name = &take.name;
+        match region_sound(project, self, clip, None) {
+            RegionSound::NoSound => {
+                return Err(SessionError::say("Nothing on this Mac can play this take."));
+            }
+            RegionSound::UpToDate if clip.kind == TrackKind::Audio => return Ok(()),
+            _ => {}
+        }
+        for file in unavailable(project, self, clip, clip.start..clip.repeats_until).keys() {
+            match self.file_state(*file) {
+                FileState::Ready | FileState::OnDisk | FileState::Loading(_) => continue,
+                FileState::Missing | FileState::Downloading(_) => {
+                    return Err(SessionError::say(format!(
+                        "“{name}” is not on this Mac yet. Try again when its file has arrived."
+                    )));
+                }
+                FileState::Damaged => {
+                    return Err(SessionError::say(format!(
+                        "The file for “{name}” is damaged. Restore it from a good copy."
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn with_progress(&self, sharing: &Sharing, file: FileHash) -> FileState {
         match self.file_state(file) {
             FileState::Missing => {

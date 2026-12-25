@@ -53,7 +53,7 @@ pub struct Session {
     overlay: Option<BTreeMap<TrackId, Overlay>>,
     /// Regions that are dragged louder or quieter. See
     /// [`hold_region_gains`](Self::hold_region_gains).
-    held_gains: BTreeMap<ClipId, f64>,
+    pub(crate) held_gains: BTreeMap<ClipId, f64>,
     /// Edits that `sounds` has not seen: it makes some itself.
     unseen: Dirty,
     /// What the plan does not contain yet. Grows during a recording.
@@ -73,6 +73,9 @@ pub struct Session {
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
 }
+
+pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is not in the \
+     project yet. Free some disk space, or save the project on another disk.";
 
 pub(crate) const STILL_WRITING: &str =
     "The last recording is still being written. Try again in a moment.";
@@ -297,6 +300,8 @@ impl Session {
                 preferences: setup.preferences,
                 note_rides: Default::default(),
                 transport: Transport::default(),
+                audition: None,
+                private: Vec::new(),
                 mix: Mix {
                     is_new: true,
                     inputs,
@@ -1589,6 +1594,10 @@ impl Session {
         self.recording.hear(core);
         self.sharing.receive(core);
         self.settle_crossings();
+        if self.core.transport.playing && self.core.is_heard_alone() {
+            // The room plays. Its first automation must not land where one listened alone.
+            self.end_audition();
+        }
         let core = &mut self.core;
         let mut arrived = self.sharing.take_arrived();
         self.recording.tick(core, &mut self.sounds);
@@ -1652,6 +1661,9 @@ impl Session {
         add(&mut self.unplanned.0, &dirty);
         self.unplanned.1.files.extend(&news.files);
         self.unplanned.1.tracks.extend(news.tracks);
+        let (edits, pending) = &self.unplanned;
+        let changed = !edits.is_empty() || !pending.files.is_empty() || !pending.tracks.is_empty();
+        self.check_audition(changed || !self.core.changed.files.is_empty());
         self.update_plan();
 
         // The plugins that come back close here, on the main thread.
@@ -1712,9 +1724,13 @@ impl Session {
         let (mix, overlay) = (&self.core.mix, self.overlay.as_ref());
         let plan = (self.planner).plan(project, &self.sounds, mix, overlay, is_held);
         self.core.engine.set_plan(plan);
+        self.update_needs();
+        self.core.mix.is_new = false;
+    }
+
+    pub(crate) fn update_needs(&mut self) {
         let playhead = self.core.engine.playhead() as Ticks;
         self.needs = (self.planner.needs(playhead), playhead);
-        self.core.mix.is_new = false;
     }
 
     /// Plays on for at least this long, in blocks of 256 frames, and returns what is

@@ -646,6 +646,245 @@ fn a_new_plan_keeps_notes_that_go_on_and_ends_those_that_are_gone() {
     );
 }
 
+fn take(id: u128, start: Ticks, end: Ticks) -> crate::PlanTake {
+    use moss_project_model::{Choice, TakeId};
+    crate::PlanTake {
+        choice: Choice::Take(TakeId::from_raw(id)),
+        is_live: true,
+        start,
+        end,
+    }
+}
+
+#[test]
+fn choosing_a_later_take_or_moving_a_folder_leaves_the_pedal_down() {
+    let pedal = PlanControl {
+        tick: 0,
+        kind: PEDAL,
+    };
+    let song_of = |key, controls: &[_], first, later| {
+        let mut track = instrument(&[(0, T, key)]);
+        track.performance = [first, later].into();
+        track.controls = controls.into();
+        plan(125., vec![track])
+    };
+    let song = |first, later| song_of(60, &[pedal], first, later);
+    let here = take(1, 0, BEAT);
+    let later = take(2, BEAT, 2 * BEAT);
+    let mut rig = fx_rig(song(here, later));
+    rig.send(Message::Play);
+    rig.run(480, 120);
+    assert_eq!(rig.take_log(), [(0, 60, ON), (24, 60, OFF)]);
+    let changed = take(3, BEAT, 2 * BEAT);
+    rig.set_plan(song(here, changed));
+    rig.run(120, 120);
+    assert!(rig.take_events().is_empty());
+    rig.set_plan(song(take(1, 2 * BEAT, 3 * BEAT), changed));
+    rig.run(120, 120);
+    assert!(rig.take_events().is_empty());
+    // A split leaves a new region here.
+    rig.set_plan(song(take(1, 0, 1), take(1, 1, BEAT)));
+    rig.run(120, 120);
+    assert!(rig.take_events().is_empty());
+    // A take that was punched in later has the same music up to there.
+    rig.set_plan(song(take(4, 0, BEAT), changed));
+    rig.run(120, 120);
+    assert!(rig.take_events().is_empty());
+    rig.set_plan(song_of(62, &[pedal], take(5, 0, BEAT), changed));
+    rig.run(120, 120);
+    assert_eq!(rig.take_events(), [(960, 0, PEDAL_UP), (960, 0, PEDAL)]);
+    // The pedal is deleted while it is down, and the next take never had one.
+    rig.set_plan(song_of(62, &[], take(5, 0, BEAT), changed));
+    rig.run(120, 120);
+    rig.set_plan(song_of(62, &[], take(6, 0, BEAT), changed));
+    rig.run(120, 120);
+    assert_eq!(rig.take_events(), [(1_200, 0, PEDAL_UP)]);
+}
+
+#[test]
+fn a_note_goes_on_when_the_other_half_of_its_split_region_has_another_take() {
+    let song = |left: u128, notes: &[_]| {
+        let mut track = instrument(notes);
+        track.performance = [take(left, 0, BEAT), take(1, BEAT, 4 * BEAT)].into();
+        plan(125., vec![track])
+    };
+    // With the same take in both halves, it is one long note.
+    let joined = song(1, &[(0, 4 * BEAT, 60)]);
+    let mut rig = fx_rig(song(2, &[(0, T, 62), (BEAT, 4 * BEAT, 60)]));
+    rig.send(Message::Play);
+    rig.run(FRAMES_PER_BEAT + 480, 480);
+    let beat = FRAMES_PER_BEAT as i64;
+    assert_eq!(rig.take_log(), [(0, 62, ON), (24, 62, OFF), (beat, 60, ON)]);
+    rig.set_plan(joined.clone());
+    rig.run(480, 480);
+    rig.set_plan(song(2, &[(0, T, 62), (BEAT, 4 * BEAT, 60)]));
+    rig.run(480, 480);
+    rig.set_plan(joined);
+    rig.run(480, 480);
+    // The other take has the same note, but a shorter one.
+    rig.set_plan(song(2, &[(0, T, 60), (BEAT, 4 * BEAT, 60)]));
+    rig.run(480, 480);
+    assert!(rig.take_log().is_empty());
+    rig.run(3 * FRAMES_PER_BEAT, 480);
+    assert_eq!(rig.take_log(), [(4 * beat, 60, OFF)]);
+}
+
+#[test]
+fn a_take_that_is_gone_leaves_no_pedal_behind() {
+    let song = |takes: &[crate::PlanTake], is_there: bool| {
+        let notes: &[_] = if is_there { &[(0, BEAT, 60)] } else { &[] };
+        let mut track = instrument(notes);
+        track.performance = takes.into();
+        let pedal = PlanControl {
+            tick: 0,
+            kind: PEDAL,
+        };
+        track.controls = is_there.then_some(pedal).into_iter().collect();
+        plan(125., vec![track])
+    };
+    let after = |next| {
+        let mut rig = fx_rig(song(&[take(2, 0, BEAT)], true));
+        rig.send(Message::Play);
+        rig.run(480, 120);
+        assert_eq!(rig.take_events().len(), 2);
+        rig.set_plan(next);
+        rig.run(120, 120);
+        rig.take_events()
+    };
+    let released = [(480, 60, NoteKind::Off), (480, 0, PEDAL_UP)];
+    // The region was deleted, or plays another take somewhere else.
+    assert_eq!(after(song(&[], false)), released);
+    let elsewhere = take(1, BEAT, 2 * BEAT);
+    assert_eq!(after(song(&[elsewhere], false)), released);
+    // It is the same take, and plays from a file again.
+    let pinned = crate::PlanTake {
+        is_live: false,
+        ..take(2, 0, BEAT)
+    };
+    assert_eq!(after(song(&[pinned], false)), released);
+    // Flattened or split, it goes on as it was.
+    assert_eq!(after(song(&[], true)), []);
+    let parts = [take(2, 0, T), take(2, T, BEAT)];
+    assert_eq!(after(song(&parts, true)), []);
+}
+
+#[test]
+fn a_take_that_is_gone_strikes_no_older_note_again() {
+    let song = |takes: &[crate::PlanTake], notes: &[_]| {
+        let mut track = instrument(notes);
+        track.performance = takes.into();
+        plan(125., vec![track])
+    };
+    // The short note of the take has cut off the long one of another region.
+    let notes = [(0, T, 60), (T, 2 * T, 60)];
+    let mut rig = fx_rig(song(&[take(1, T, BEAT)], &notes));
+    rig.send(Message::Play);
+    rig.run(480, 120);
+    assert_eq!(
+        rig.take_log(),
+        [(0, 60, ON), (24, 60, OFF), (24, 60, ON), (48, 60, OFF)]
+    );
+    rig.set_plan(song(&[], &[(0, BEAT, 60)]));
+    rig.run(480, 120);
+    assert_eq!(rig.take_events(), []);
+}
+
+#[test]
+fn another_take_is_picked_up_in_the_middle() {
+    let wheel = |value| NoteKind::Control {
+        controller: 1,
+        value,
+    };
+    let play = |performance, is_one_shot| {
+        let mut old = instrument(&[(0, BEAT, 60), (0, BEAT, 62)]);
+        old.performance = [take(1, 0, BEAT)].into();
+        old.is_one_shot = is_one_shot;
+        old.controls = [PEDAL, wheel(1.), NoteKind::PitchBend(-0.5)]
+            .map(|kind| PlanControl { tick: 0, kind })
+            .into();
+        let mut rig = Rig::new(plan(125., vec![old]));
+        rig.insert(0, Some(rig.recorder()));
+        rig.listen(&[TRACK]);
+        rig.send(Message::Play);
+        rig.play_live(HIT, 67);
+        rig.run(480, 120);
+        assert!(matches!(
+            rig.take_log().as_slice(),
+            [(0, 60, ON), (0, 62, ON), (_, 67, ON)]
+        ));
+
+        let mut new = instrument(&[(0, BEAT, 60), (T, BEAT, 62), (T, BEAT, 64), (T, BEAT, 67)]);
+        new.performance = [take(performance, 0, BEAT)].into();
+        new.is_one_shot = is_one_shot;
+        new.controls = [PlanControl {
+            tick: T,
+            kind: NoteKind::PitchBend(0.25),
+        }]
+        .into();
+        rig.set_plan(plan(125., vec![new]));
+        rig.run(120, 120);
+        rig.take_events()
+    };
+    let strike = NoteKind::On { velocity: 1. };
+    assert_eq!(
+        play(2, false),
+        [
+            (480, 62, NoteKind::Off),
+            (480, 0, PEDAL_UP),
+            (480, 0, NoteKind::PitchBend(0.25)),
+            (480, 0, wheel(0.)),
+            (480, 62, strike),
+            (480, 64, strike),
+        ]
+    );
+    assert_eq!(play(1, false), [(480, 62, NoteKind::Off)]);
+    // A drum hit is not struck late, but it must not keep the wheel of the old take.
+    assert_eq!(
+        play(2, true),
+        [
+            (480, 62, NoteKind::Off),
+            (480, 0, PEDAL_UP),
+            (480, 0, NoteKind::PitchBend(0.25)),
+            (480, 0, wheel(0.)),
+        ]
+    );
+}
+
+#[test]
+fn another_take_lets_go_of_the_old_pedal_and_shares_a_key_that_is_played() {
+    let song = |performance, key, end| {
+        let mut track = instrument(&[(0, end, key)]);
+        track.performance = [take(performance, 0, BEAT)].into();
+        track.controls = [PlanControl {
+            tick: 0,
+            kind: PEDAL,
+        }]
+        .into();
+        plan(125., vec![track])
+    };
+    let mut rig = Rig::new(song(1, 60, BEAT));
+    rig.insert(0, Some(rig.recorder()));
+    rig.listen(&[TRACK]);
+    rig.send(Message::Play);
+    rig.play_live(HIT, 67);
+    rig.run(480, 120);
+    rig.take_events();
+    rig.set_plan(song(2, 67, 90 * T));
+    rig.run(480, 480);
+    assert_eq!(
+        rig.take_events(),
+        [
+            (480, 60, NoteKind::Off),
+            (480, 0, PEDAL_UP),
+            (480, 0, PEDAL),
+        ]
+    );
+    // The player lets go, and the take still holds the key.
+    rig.play_live(NoteKind::Off, 67);
+    rig.run(1_440, 120);
+    assert_eq!(rig.take_events(), [(90 * 24, 67, NoteKind::Off)]);
+}
+
 #[test]
 fn a_new_plan_does_not_disturb_a_track_that_stays_the_same() {
     let sine: Arc<[f32]> = (0..200_000)
@@ -1973,6 +2212,8 @@ fn the_audio_thread_never_allocates() {
             let mut song = rig.renderer.plan.plan.clone();
             song.tracks[n].clips = [].into();
             song.tracks[20].notes = [].into();
+            song.tracks[21].performance = [take(n as u128 + 1, 0, BEAT)].into();
+            song.tracks[21].notes = notes(&[(0, BEAT, 90 + n as u8)]);
             song.tempo = Bpm::new(120.0 + n as f64 / 2.0).unwrap().into();
             Compiled::new(song, RATE)
         })
@@ -2673,6 +2914,38 @@ fn midi_fx_bounce_after_lead_in_starts_at_bar_33() {
         |_| true,
     );
     assert_eq!(count.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn velocity_releases_the_old_keys_before_the_new_pedal_goes_down() {
+    let song = |id, notes: &[_]| {
+        let mut plan = fx_plan(moss_project_model::MidiEffect::Velocity, &[], notes);
+        let track = &mut plan.tracks[0];
+        track.performance = [take(id, 0, BEAT)].into();
+        track.controls = [PlanControl {
+            tick: 0,
+            kind: PEDAL,
+        }]
+        .into();
+        plan
+    };
+    for (frames, block) in [(481, 120), (482, 1)] {
+        let mut rig = fx_rig(song(1, &[(0, T, 60), (0, BEAT, 62)]));
+        rig.send(Message::Play);
+        rig.run(frames, 120);
+        assert_eq!(rig.take_log(), [(0, 60, ON), (0, 62, ON), (24, 60, OFF)]);
+        rig.set_plan(song(2, &[]));
+        rig.run(120, block);
+        let events = rig.take_events();
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().any(|&(_, _, kind)| kind == PEDAL_UP));
+        assert!(
+            events
+                .iter()
+                .any(|&(_, k, kind)| k == 62 && kind == NoteKind::Off)
+        );
+        assert_eq!(events[2].2, PEDAL);
+    }
 }
 
 #[test]

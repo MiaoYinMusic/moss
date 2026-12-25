@@ -5,14 +5,11 @@ use moss_project_model::{Choice, Clip, Section, TakeFolder, Ticks, Track, gain_o
 
 use crate::project_window::workspace::Workspace;
 use crate::timeline::paint::{Body, Painter};
-use crate::timeline::takes::{Button, TAKE_HEIGHT, buttons, piece};
+use crate::timeline::takes::{Button, NAME_HEIGHT, TAKE_HEIGHT, buttons, piece, speaker};
 use crate::timeline::waveform::Waveform;
 use crate::timeline::{Gesture, Timeline};
 use crate::widgets::icons::Icon;
 use crate::widgets::theme::{self, TrackColors};
-
-/// For the name of a take, above its waveform.
-const NAME_HEIGHT: f32 = 13.0;
 
 /// What a region with takes plays: as it is, or as it would be after the drag that
 /// is going on.
@@ -165,6 +162,8 @@ pub fn lanes(
             continue;
         }
         p.rect(visible, theme::window());
+        let audition = w.session().auditioned_take();
+        let audition = audition.filter(|a| (a.clip, a.take) == (clip.id, take.id));
         let (first, last) = (
             take.start.max(clip.source_start),
             take.end.min(clip.source_end),
@@ -243,14 +242,28 @@ pub fn lanes(
             sound(t, w, &body, &piece(clip, &rest), 0, ink, p);
         }
 
-        let author = (shows_people && take.author != w.me()).then(|| w.colour_of(take.author));
         let ink = if is_chosen {
             theme::text()
         } else {
             theme::text_dim()
         };
         let mut left = visible.left() + px(6.0);
-        if let Some(Some(color)) = author {
+        if let Some(button) = speaker(visible, lane.top()) {
+            let ink = match audition {
+                Some(a) if a.is_playing => {
+                    p.rounded(button.intersect(&visible), 4.0, theme::accent());
+                    theme::on(theme::accent())
+                }
+                Some(_) => theme::accent(),
+                None => ink,
+            };
+            p.icon(Icon::Speaker, button.center(), 14.0, visible, ink);
+            left = button.right() + px(2.0);
+        }
+        let author = (shows_people && take.author != w.me()).then(|| w.colour_of(take.author));
+        if let Some(Some(color)) = author
+            && left + px(6.0) <= visible.right()
+        {
             let middle = lane.top() + px(NAME_HEIGHT / 2.0 + 1.0);
             p.rounded(
                 Bounds::new(point(left, middle - px(3.0)), size(px(6.0), px(6.0))),
@@ -270,5 +283,14 @@ pub fn lanes(
             visible.right(),
             theme::border(),
         );
+        if audition.is_some_and(|a| a.is_playing) {
+            let pixel = px(p.device_pixel);
+            for x in [visible.left(), visible.right() - pixel] {
+                p.vertical_line(x, visible.top(), visible.bottom(), theme::accent());
+            }
+            for y in [visible.top(), visible.bottom() - pixel] {
+                p.horizontal_line(y, visible.left(), visible.right(), theme::accent());
+            }
+        }
     }
 }

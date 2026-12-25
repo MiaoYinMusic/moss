@@ -175,7 +175,7 @@ impl People {
             recording: self.recording[0].or(self.recording[1]),
             is_playing: core.transport.playing,
             is_following,
-            playhead: core.engine.playhead(),
+            playhead: core.shared_playhead(),
             called_at: self.called_at,
             also_recording: self.recording[0].and(self.recording[1]),
             formats: moss_project_model::NEWEST_FORMAT,

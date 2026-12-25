@@ -29,7 +29,7 @@ If you try to **write MIDI on someone else’s instrument track**, Moss blocks t
 
 Move a region to a track with an instrument and that instrument plays it. If shared notes would have different owners, the moved region gets an independent copy. On an empty track, the borrowed instrument keeps playing. The inspector shows the instrument in use.
 
-Solo, headphone volume, audio device and record enable affect only your computer.
+Solo, take auditions, headphone volume, audio device and record enable affect only your computer.
 
 ## While you wait for a new sound
 

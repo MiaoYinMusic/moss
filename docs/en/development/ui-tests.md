@@ -234,6 +234,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | --- | --- | --- |
 | `agent` | MCP message length and errors, default off, denial, approval, cancellation, undo across connections with the same name, arranging, measurement, two bounces and disconnection | anna/agents.png, question.png, connected.png, working.png, clients.png |
 | `arrangement` | A records and picks takes. B draws a tempo ramp, sets markers and moves sections. Compare exports | ramp.png, moved.png |
+| `audition-takes` | Hold the speaker of a take, from rest and while the song plays. Compare before.txt with after.txt. Try a muted track and a take of notes | from-rest.png, released.png, while-playing.png, comp-again.png, muted.png, notes.png |
 | `au` | Search, the hidden editor and playback of DLSMusicDevice, and reopening its project | search.png, playing.png, reopened.png |
 | `automation-regions` | Drag, paste and repeat a region with a volume curve under it. Answer the question, have the answer remembered, and move to a track without the send. The story checks the points that go along and the places of the regions itself | question.png, moved.png, pasted.png, remember.png, repeated.png, menu.png, left-behind.png, settings.png |
 | `chain` | Import synthetic kick and bass. Compare bounces with No Output, side-chain compression, solo and Gate | menu.png, compressor.png, solo.png, gate.png |

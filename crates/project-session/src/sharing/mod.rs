@@ -46,6 +46,7 @@ use file_transfers::Files;
 use local_server::{Closed, LocalServer};
 use presence::People;
 use shared_playback::SharedPlayback;
+pub(crate) use shared_playback::lead;
 
 /// After an error that has ended the client.
 const RETRY: Duration = Duration::from_secs(5);
