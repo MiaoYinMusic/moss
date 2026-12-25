@@ -1,8 +1,8 @@
 //! Random performances with and without Record. Replay one with MOSS_SEEDS_FROM and
-//! MOSS_CAPTURE_SEEDS=1. Among a thousand, one or two differ and are right: a pedal can go
+//! MOSS_CAPTURE_SEEDS=1. Among a thousand, up to four differ and are right: a pedal can go
 //! up before the first note of a slower keyboard arrives, a wheel counts until the take ends,
-//! which Record lets end later, and a key struck in the tick in which Record ends is only in
-//! the capture.
+//! which Record lets end later, a held key can end at the edge of the region, and a key struck
+//! in the tick in which Record ends is only in the capture.
 
 use moss_midi_input::Message;
 use moss_project_model::{
