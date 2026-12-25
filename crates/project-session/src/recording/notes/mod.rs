@@ -172,7 +172,7 @@ pub(super) struct NoteTake {
     pub track_name: String,
     pub from: Ticks,
     pub punch: Option<Punch>,
-    /// Jumps before the first punch-in.
+    /// Engine jumps that did not reach the punch range.
     skipped: u32,
     engine_cycle: Option<(Ticks, Ticks)>,
     bars: Bars,
@@ -187,7 +187,7 @@ pub(super) struct NoteTake {
     /// The newest one, also if it is off now.
     cycle: Option<(Ticks, Ticks)>,
     is_cycling: bool,
-    /// Each time the cycle jumped back: from where, and to where.
+    /// The end of each recorded pass and the start of the next.
     jumps: Vec<(Ticks, Ticks)>,
     now: Place,
     strokes: Vec<Stroke>,
@@ -209,8 +209,8 @@ pub(super) struct Beginning {
     /// Where the engine was told to begin: earlier than `from` with a count-in.
     /// `None` if something plays already and goes on.
     pub starts_at: Option<Ticks>,
-    /// What is heard now.
-    pub heard: Option<Heard>,
+    pub first_pass: u32,
+    pub waits_for_old: bool,
     pub grid: Option<Ticks>,
     pub overlapping: OverlappingMidi,
 }
@@ -223,15 +223,11 @@ impl NoteTake {
             from,
             punch,
             starts_at,
-            heard,
+            first_pass,
+            waits_for_old,
             grid,
             overlapping,
         } = beginning;
-        let heard = heard.filter(|heard| heard.playing);
-        let first_pass = match starts_at {
-            None => heard.map_or(0, |heard| heard.pass),
-            Some(_) => 0,
-        };
         let mut take = Self {
             rides: None,
             track,
@@ -244,7 +240,7 @@ impl NoteTake {
             grid: grid.filter(|grid| *grid > 0),
             starts_at: starts_at.unwrap_or(from - EARLY),
             first_pass,
-            waits_for_old: starts_at.is_some() && heard.is_some(),
+            waits_for_old,
             has_begun: starts_at.is_none(),
             cycle: None,
             is_cycling: false,
@@ -278,9 +274,7 @@ impl NoteTake {
         // After a jump, the cycle is already the one that has caused it.
         let cycle = if let Some(punch) = self.punch {
             self.engine_cycle = cycle.filter(|&(_, end)| self.from < end);
-            self.engine_cycle
-                .map(|(start, end)| (start.max(punch.left), end.min(punch.right)))
-                .filter(|(start, end)| start < end)
+            self.engine_cycle.and_then(|c| punch.in_cycle(c))
         } else {
             cycle
         };
@@ -288,10 +282,10 @@ impl NoteTake {
         if let (Some((start, end)), is_on) = new
             && new != (self.cycle, self.is_cycling)
         {
+            self.set_cycle(start, end, is_on);
             let is_on = u8::from(is_on);
             (self.diary).add(format_args!("cycle = {start} {end} {is_on}"));
         }
-        (self.cycle, self.is_cycling) = new;
         let Some(heard) = heard.filter(|heard| heard.playing) else {
             return;
         };
@@ -303,13 +297,34 @@ impl NoteTake {
         }
     }
 
+    fn set_cycle(&mut self, start: Ticks, end: Ticks, is_on: bool) {
+        self.cycle = Some((start, end));
+        self.is_cycling = is_on;
+        // Punch-out already wrote the jump, but its destination can still move.
+        let pass = self.now.pass;
+        if self.punch.is_some() && pass > 0 && self.now.tick <= self.left(pass) {
+            self.jumps[pass - 1].1 = start;
+            self.now.tick = self.now.tick.min(start);
+        }
+    }
+
     /// Finds out about jumps on the way.
     fn place(&mut self, heard: &Heard) -> Place {
         let pass = heard.pass.saturating_sub(self.first_pass);
         let tick = heard.tick.round() as Ticks;
         let (pass, mut tick) = match self.punch {
-            Some(_) if pass < self.skipped && self.engine_cycle.is_none() => return BEFORE,
-            Some(punch) => punch.place(self.engine_cycle, self.skipped, pass, tick),
+            Some(punch) => {
+                if self.engine_cycle.is_none() {
+                    if pass < self.skipped {
+                        return BEFORE;
+                    }
+                    if self.now.tick <= self.left(self.now.pass) {
+                        let skipped = pass.saturating_sub(self.now.pass as u32);
+                        self.skipped = self.skipped.max(skipped);
+                    }
+                }
+                punch.place(self.engine_cycle, self.skipped, pass, tick)
+            }
             None => (pass as usize, tick),
         };
         while self.jumps.len() < pass {
@@ -444,7 +459,11 @@ impl NoteTake {
     /// The part of the timeline that has been recorded. Both are `from` before it
     /// has begun.
     pub fn range(&self) -> (Ticks, Ticks) {
-        let starts = self.jumps.iter().take(self.visible_pass()).map(|j| j.1);
+        let jumps = match self.punch {
+            Some(_) => &self.jumps[..self.visible_pass()],
+            None => &self.jumps[..],
+        };
+        let starts = jumps.iter().map(|j| j.1);
         let ends = self.jumps.iter().map(|(end, _)| *end);
         let start = starts.min().map_or(self.from, |start| start.min(self.from));
         let end = ends.max().unwrap_or(self.from);
@@ -592,7 +611,7 @@ impl NoteTake {
         })
     }
 
-    /// `None` if it belongs to the time before the recording.
+    /// `None` if it adds nothing to this pass.
     fn note(&self, stroke: &Stroke, pass: usize, now: Place) -> Option<(Place, RecordedNote)> {
         let released = stroke.end.unwrap_or(now);
         let mut start = stroke.start;
@@ -765,16 +784,18 @@ impl NoteTake {
     ///
     /// Of takes, nothing is heard again: not the passes before, and not the region.
     pub fn repeated(&self) -> Option<Unsaved> {
-        if self.overlapping == OverlappingMidi::TakeFolder {
-            let (start, end) = self.range();
-            // Behind the end of the cycle it does not jump any more.
-            let cycle = self
-                .cycle
-                .filter(|(_, end)| self.is_cycling && self.now.tick < *end);
-            let silences = match (self.punch, cycle) {
-                (Some(punch), _) => (punch.left, punch.right),
-                (_, Some((first, last))) => (start.min(first), end.max(last)),
-                _ => (start, MAX_TIME),
+        if self.makes_takes() {
+            let silences = if let Some(punch) = self.punch {
+                (punch.left, punch.right)
+            } else {
+                let (start, end) = self.range();
+                // Behind the end of the cycle it does not jump any more.
+                match self.cycle {
+                    Some((first, last)) if self.is_cycling && self.now.tick < last => {
+                        (start.min(first), end.max(last))
+                    }
+                    _ => (start, MAX_TIME),
+                }
             };
             return Some(Unsaved {
                 silences: Some(silences),
@@ -822,7 +843,7 @@ impl NoteTake {
         if self.is_empty() {
             return Ok(Vec::new());
         }
-        if self.overlapping == OverlappingMidi::TakeFolder {
+        if self.makes_takes() {
             return editor.group("Record", |editor| {
                 let track = self.usable_track(editor)?;
                 let regions = self.regions(editor, track).into_iter();

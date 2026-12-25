@@ -253,12 +253,13 @@ impl Session {
         // touch it.
         self.sharing.leave_for_recording(&mut self.core);
         let start = self.core.transport.active_cycle().map(|(start, _)| start);
-        let here = self.core.engine.playhead().max(0.0) as Ticks;
-        let from = match self.core.transport.playing {
-            true => here,
-            false => start.unwrap_or(here),
+        let (here, pass) = self.core.engine.playhead_and_pass();
+        let here = here.max(0.0) as Ticks;
+        let (from, pass) = match self.core.transport.playing {
+            true => (here, pass),
+            false => (start.unwrap_or(here), 0),
         };
-        match self.recording.prepare(&mut self.core, from) {
+        match self.recording.prepare(&mut self.core, from, pass) {
             Err(error) => {
                 self.sharing.come_back(&mut self.core);
                 return Err(error);

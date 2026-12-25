@@ -73,6 +73,12 @@ fn held_keys_follow_fingers_without_a_live_track() {
 #[test]
 fn a_keyboard_lets_go_of_its_own_keys_only() {
     let mut rig = Rig::new("Lee");
+    let (track, _) = rig.add_instrument("Keys");
+    rig.select_track(Some(track));
+    rig.set_cycle(Some((0, BAR)), true);
+    rig.set_punch(Some((BEAT, 2 * BEAT)), true).unwrap();
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME + TICK);
     let send = |rig: &Rig, source, message| {
         rig.keyboards.inject(MidiEvent {
             source,
@@ -100,6 +106,10 @@ fn a_keyboard_lets_go_of_its_own_keys_only() {
     send(&rig, 2, all_notes_off);
     rig.tick();
     assert!(rig.held_keys().next().is_none());
+    assert!(!rig.recording.hands[&track].held());
+    rig.play_for(2 * BAR_TIME);
+    rig.stop();
+    assert!(rig.project().clips_on(track).next().is_none());
 }
 
 #[test]
@@ -590,6 +600,34 @@ fn autopunch_switches_between_the_region_and_the_microphone_at_both_ends() {
 }
 
 #[test]
+fn an_older_reader_keeps_both_short_punches_after_a_crash_in_the_gap() {
+    let (mut rig, _, mut mic) = singer();
+    rig.set_cycle(Some((0, BAR)), true);
+    let range = (BEAT, 2 * BEAT);
+    rig.set_punch(Some(range), true).unwrap();
+    rig.record().unwrap();
+    sing(&mut rig, &mut mic, BAR_TIME * 11 / 4);
+    crate::support::wait_for_message([&mut rig], "both punches", |[rig]| {
+        let preview = &rig.recording()[0];
+        preview.first_frame > 24_000
+            && preview
+                .peaks
+                .as_ref()
+                .is_some_and(|peaks| peaks.frames() as u64 >= preview.first_frame + preview.frames)
+    });
+    let path = &rig.recording.running.audio[0].path;
+    let text = std::fs::read_to_string(audio_take::note_of(path)).unwrap();
+    let mut facts = Facts::parse(&text).unwrap();
+    facts.punch = None;
+    let frames = rig.recording()[0].peaks.as_ref().unwrap().frames();
+    let stretches = facts.stretches(frames as u64);
+    let kept = facts.without_remains(stretches, rig.project().bars());
+    assert_eq!(kept.len(), 2);
+    assert_eq!(facts.cycle, Some(range));
+    rig.cancel_recording();
+}
+
+#[test]
 fn recording_after_the_punch_waits_for_the_next_pass() {
     let (mut rig, track, mut microphone) = singer();
     rig.set_cycle(Some((0, BAR)), true);
@@ -620,6 +658,40 @@ fn recording_after_the_punch_waits_for_the_next_pass() {
 }
 
 #[test]
+fn opening_the_input_across_a_jump_keeps_the_pass_of_the_playhead() {
+    for punch in [false, true] {
+        let (mut rig, _, mut mic) = singer();
+        let (keys, _) = rig.add_instrument("Keys");
+        rig.arm_track(keys, true);
+        rig.set_cycle(Some((0, BAR)), true);
+        rig.set_punch(Some((BEAT, 2 * BEAT)), punch).unwrap();
+        rig.play();
+        sing(&mut rig, &mut mic, BAR_TIME * 7 / 4);
+        let (tick, pass) = rig.core.engine.playhead_and_pass();
+        assert_eq!(pass, 1);
+        sing(&mut rig, &mut mic, BAR_TIME / 3);
+        let session = &mut *rig;
+        let (recording, core) = (&mut session.recording, &mut session.core);
+        assert_eq!(core.engine.playhead_and_pass().1, 2);
+        recording.prepare(core, tick as Ticks, pass).unwrap();
+        let first = if punch { 2 } else { 1 };
+        assert_eq!(recording.running.audio[0].facts.first_pass, first);
+        recording.start(core, tick as Ticks);
+        sing(&mut rig, &mut mic, BAR_TIME / 3);
+        rig.tick();
+        let notes = &rig.recording.running.notes[0];
+        if punch {
+            assert_eq!(notes.range(), (BEAT, rig.playhead().round() as Ticks));
+        } else {
+            assert_eq!(notes.pass(), 1);
+        }
+        rig.cancel_recording();
+        rig.seek(BEAT);
+        assert_eq!(rig.core.engine.playhead_and_pass(), (BEAT as f64, 0));
+    }
+}
+
+#[test]
 fn an_input_problem_during_the_wait_has_its_own_notice() {
     let (mut rig, _, mut microphone) = singer();
     rig.set_punch(Some((BAR, 2 * BAR)), true).unwrap();
@@ -628,8 +700,12 @@ fn an_input_problem_during_the_wait_has_its_own_notice() {
     microphone.disconnect();
     rig.until("the microphone is gone", |s| !s.has_pending_recording());
     let notices = rig.notices();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("disconnected"));
+    assert_eq!(
+        notices,
+        [
+            "The input was disconnected before anything was recorded. Connect it again, then press R."
+        ]
+    );
     assert_eq!(rig.project().clips().count(), 0);
 }
 

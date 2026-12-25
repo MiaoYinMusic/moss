@@ -269,7 +269,19 @@ impl Recording {
             NoteKind::Control {
                 controller: 120 | 123..=127,
                 ..
-            } => self.down.retain(|(_, from)| *from != played.from),
+            } => {
+                let mut down = self.down.clone();
+                down.retain(|(_, from)| *from == played.from);
+                for (key, _) in down {
+                    let kind = NoteKind::Off;
+                    self.play(&Played {
+                        kind,
+                        key,
+                        ..*played
+                    });
+                }
+                return;
+            }
             _ => {}
         }
 
@@ -425,17 +437,21 @@ impl Recording {
         self.route(core);
     }
 
-    /// Gets everything ready for recording from `from` on: the files, and what the plan must
-    /// say. Returns whether the engine needs that plan before [`Self::start`], because old
-    /// regions must be silent from the first moment on.
-    pub fn prepare(&mut self, core: &mut Core, from: Ticks) -> Result<bool, SessionError> {
+    /// Gets the files and plan ready. The engine needs the plan before [`Self::start`]
+    /// if old regions must be silent or the punch gate must be in place.
+    pub fn prepare(
+        &mut self,
+        core: &mut Core,
+        from: Ticks,
+        pass: u32,
+    ) -> Result<bool, SessionError> {
         let cycle = core.transport.active_cycle();
         let (punch, jumps, entry) = if let Some((left, right)) = core.transport.active_punch() {
             let punch = Punch { left, right };
             let Some((jumps, entry)) = punch.first_entry(from, cycle) else {
                 return Err(SessionError::say(
-                    "Autopunch cannot record from here. Move the playhead before the punch range, \
-                     or turn Autopunch off.",
+                    "Playback can't reach the punch range from here. Start before it, \
+                     or turn off Cycle or Autopunch.",
                 ));
             };
             (Some(punch), jumps, entry)
@@ -473,15 +489,20 @@ impl Recording {
         };
         let is_playing = core.transport.playing;
         let count_in = core.preferences.count_in_bars;
-        let heard = core.engine.heard_at(core.engine.host_time());
-        let first_pass = heard
-            .filter(|h| h.playing && is_playing)
-            .map_or(0, |h| h.pass)
-            .saturating_add(jumps);
+        let first_pass = pass.saturating_add(jumps);
+        let waits_for_old = !is_playing
+            && core
+                .engine
+                .heard_at(core.engine.host_time())
+                .is_some_and(|h| h.playing);
 
         // Start the fallible writers before opening a recovery log or changing the mixer.
         let tracks = &core.mix.armed;
         if !tracks.is_empty() {
+            let cycle = match punch {
+                Some(punch) => cycle.and_then(|c| punch.in_cycle(c)),
+                None => cycle,
+            };
             let facts = tracks.iter().map(|track| Facts {
                 track: *track,
                 track_name: name(*track),
@@ -511,7 +532,8 @@ impl Recording {
                 from: entry,
                 punch: punch.map(|p| (p, jumps)),
                 starts_at: (!is_playing).then_some(from - Ticks::from(count_in) * bar),
-                heard,
+                first_pass: pass,
+                waits_for_old,
                 grid: core.preferences.input_quantize,
                 overlapping: core.preferences.overlapping_midi,
             };
@@ -575,29 +597,39 @@ impl Recording {
     }
 
     /// Whether playback has not come into the punch range yet.
-    fn waits_for_punch(&self, heard: Option<Heard>) -> bool {
-        self.punch_in.is_some_and(|(from, first)| {
-            place_of(heard).is_none_or(|(tick, pass)| (pass, tick) <= (first, from))
-        })
+    fn waits_for_punch(&mut self, core: &Core, heard: Option<Heard>) -> bool {
+        let Some((from, first)) = &mut self.punch_in else {
+            return false;
+        };
+        let Some((tick, pass)) = place_of(heard) else {
+            return true;
+        };
+        // Cycle can turn back before the entry any number of times.
+        let cycle = core.transport.active_cycle();
+        if cycle.is_none_or(|(_, end)| end as f64 <= *from) {
+            *first = (*first).max(pass);
+        }
+        (pass, tick) <= (*first, *from)
     }
 
     /// Freeze both at the same stop. Without audio, the edit can land at once.
     pub fn stop(&mut self, core: &mut Core) {
         self.hear(core);
         let heard = core.engine.heard_at(core.engine.host_time());
-        let mut failed = false;
-        for take in &mut self.running.audio {
-            if take.look() || take.is_unplugged() {
-                failed = true;
-            } else {
-                // A seek right after the start can come before anything is heard.
-                take.stop(place_of(heard).or(self.punch_in));
+        if self.waits_for_punch(core, heard) {
+            let takes = &mut self.running.audio;
+            if !takes.iter_mut().any(|t| t.look() || t.is_unplugged()) {
+                takes.iter_mut().for_each(|t| t.facts.until = self.punch_in);
+                core.notice(
+                    "Nothing was recorded, because playback did not reach the punch range.",
+                );
+                return self.cancel(core);
             }
-        }
-        if self.waits_for_punch(heard) {
             core.note_rides.clear();
-            if !failed {
-                core.notice("Nothing was recorded. Playback did not reach the punch range.");
+        }
+        for take in &mut self.running.audio {
+            if !take.look() && !take.is_unplugged() {
+                take.stop(place_of(heard));
             }
         }
         for notes in &mut self.running.notes {
@@ -825,7 +857,7 @@ impl Recording {
             }
         }
         clips.extend(audio.iter().flatten().flatten());
-        self.finish_audio(core, takes.audio, audio);
+        self.finish_audio(core, takes.audio, audio, !clips.is_empty());
         clips
     }
 
@@ -868,6 +900,7 @@ impl Recording {
         core: &mut Core,
         takes: Vec<AudioTake>,
         placements: Vec<Result<Vec<ClipId>, EditError>>,
+        recorded: bool,
     ) {
         let mut unplugged = false;
         let mut lost = 0.0_f64;
@@ -883,12 +916,14 @@ impl Recording {
                 (Err(error), _) => self.keep_after(core, &take.path, &error.into()),
                 (_, Some(Err(error))) => self.keep_after(core, &take.path, &error.into()),
                 (Ok(placed), Some(Ok(written))) => {
-                    unplugged |= written.was_unplugged;
                     lost = lost.max(written.lost as f64 / written.facts.rate);
                     let place = written.facts.without_place(written.frames);
                     match place.filter(|_| placed.is_empty()) {
                         Some(facts) => self.keep_without_place(core, &take.path, &facts),
-                        None => audio_take::remove(&take.path),
+                        None => {
+                            unplugged |= written.was_unplugged;
+                            audio_take::remove(&take.path);
+                        }
                     }
                 }
                 // On close a writer may still be working. Leave its file for recovery.
@@ -896,9 +931,12 @@ impl Recording {
             }
         }
         if unplugged {
-            core.notice(
-                "The input was disconnected. What was recorded until then is in the project.",
-            );
+            core.notice(if recorded {
+                "The input was disconnected. What was recorded until then is in the project."
+            } else {
+                "The input was disconnected before anything was recorded. Connect it again, \
+                 then press R."
+            });
         } else if lost > 0.0 {
             core.notice(format!(
                 "{lost:.2} seconds of the recording are silent, because the Mac was too busy. \
@@ -1035,14 +1073,14 @@ impl Recording {
     fn update_previews(&mut self, core: &mut Core) {
         let heard = core.engine.heard_at(core.engine.host_time());
         let heard = heard.filter(|heard| heard.playing);
+        if !self.waits_for_punch(core, heard) {
+            self.punch_in = None;
+        }
         let (takes, heard) = if self.is_finishing() {
             (&self.finishing, None)
         } else {
             (&self.running, heard)
         };
-        if !self.waits_for_punch(heard) {
-            self.punch_in = None;
-        }
         let mut new = Vec::new();
         if !self.is_undone && self.punch_in.is_none() {
             if self.is_finishing() && !self.waiting.is_empty() && !self.previews.is_empty() {
@@ -1624,18 +1662,18 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
     let heard = heard.filter(|&place| facts.punch.is_none() || facts.has_begun(place));
     let mut pass = heard.map_or(0, |(_, pass)| pass.saturating_sub(facts.first_pass));
     let start = match facts.cycle {
-        Some((start, _)) if pass > 0 => facts.punch.map_or(start, |p| start.max(p.left)),
+        Some((start, _)) if pass > 0 => start,
         _ => facts.from,
     };
     let mut end = heard.map_or(start, |(tick, _)| (tick.round() as Ticks).max(start));
-    if let Some(right) = facts.punch_end() {
-        end = end.min(right);
+    if let Some(punch) = facts.punch {
+        end = end.min(punch.right);
         // Keep the completed pass in sight until the next punch-in.
         if end <= start
             && let Some(last) = last.filter(|s| s.pass < pass)
         {
             pass = last.pass;
-            end = right;
+            end = last.end;
         }
     }
     let mut preview = RecordingPreview {
@@ -1657,7 +1695,6 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
     preview.previous = stretches.pop().map(|stretch| {
         // Also what is not in the file yet.
         let end = facts.cycle.map_or(stretch.end, |(_, end)| end);
-        let end = facts.punch_end().unwrap_or(end);
         PreviousPass {
             start: stretch.start,
             end,

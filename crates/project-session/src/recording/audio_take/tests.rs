@@ -129,6 +129,24 @@ fn the_punch_end_is_deliberate_even_just_inside_the_next_region() {
 }
 
 #[test]
+fn a_cycle_jump_inside_the_punch_also_sets_an_exact_end() {
+    let (mut editor, track) = editor();
+    add_old(&mut editor, track, BAR, 2);
+    let end = BAR + BAR / 4;
+    let mut take = written(track, 0, BAR_FRAMES * 5 / 4);
+    take.facts.cycle = Some((0, end));
+    take.facts.punch = Some(Punch {
+        left: 0,
+        right: 2 * BAR,
+    });
+    land(&mut editor, &take).unwrap();
+    assert_eq!(
+        heard(&editor, track),
+        [(0, end, true), (end, 3 * BAR, false)]
+    );
+}
+
+#[test]
 fn only_the_punch_and_its_crossfades_go_into_the_file() {
     let punch = Punch {
         left: 30,
@@ -147,6 +165,10 @@ fn only_the_punch_and_its_crossfades_go_into_the_file() {
         ticks_per_frame: 0.0,
         ..segment(45, 35.0, 0)
     };
+    let tail = |frame, pass| Segment {
+        ticks_per_frame: 1e-9,
+        ..segment(frame, 20.0, pass)
+    };
     // At 100 Hz there are two frames on each side.
     for (segments, raw, expected) in [
         (vec![], 0..50, vec![]),
@@ -158,6 +180,17 @@ fn only_the_punch_and_its_crossfades_go_into_the_file() {
         ),
         (vec![first], 35..50, vec![(35..42, None)]),
         (vec![first], 42..50, vec![]),
+        // The tail and the lead-in touch, or overlap.
+        (
+            vec![first, segment(40, 26.0, 1)],
+            40..60,
+            vec![(40..56, Some(segment(7, 26.0, 1)))],
+        ),
+        (
+            vec![first, segment(40, 27.0, 1)],
+            40..60,
+            vec![(40..55, Some(segment(7, 27.0, 1)))],
+        ),
         (vec![segment(12, 35.0, 0)], 0..10, vec![]),
         (
             vec![segment(12, 35.0, 0)],
@@ -176,11 +209,28 @@ fn only_the_punch_and_its_crossfades_go_into_the_file() {
             vec![
                 (28..32, Some(segment(7, 28.25, 0))),
                 (32..43, Some(segment(11, 31.5, 0))),
-                (78..90, Some(segment(22, 28.0, 2))),
+                (70..72, Some(tail(22, 2))),
+                (78..90, Some(segment(24, 28.0, 2))),
             ],
         ),
     ] {
-        assert_eq!(parts(&segments, raw, 7, punch, &facts), expected);
+        assert_eq!(parts(&segments, raw.clone(), 7, punch, &facts), expected);
+        let mut file = 7;
+        for frame in raw {
+            let one = parts(&segments, frame..frame + 1, file, punch, &facts);
+            let kept = expected.iter().find(|(range, _)| range.contains(&frame));
+            if let Some((range, beginning)) = kept {
+                let start = if frame == range.start {
+                    *beginning
+                } else {
+                    None
+                };
+                assert_eq!(one, [(frame..frame + 1, start)]);
+                file += 1;
+            } else {
+                assert!(one.is_empty());
+            }
+        }
     }
 }
 

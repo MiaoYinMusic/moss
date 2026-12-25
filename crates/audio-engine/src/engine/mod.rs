@@ -736,15 +736,23 @@ impl Engine {
     /// destination, until that is heard, so that two quick steps add up. Negative
     /// during a count-in before the first bar.
     pub fn playhead(&self) -> f64 {
+        self.playhead_and_pass().0
+    }
+
+    /// The playhead and its cycle pass, read together even at a jump.
+    pub fn playhead_and_pass(&self) -> (f64, u32) {
         let now = self.now();
         if let Some(anchor) = self.shared.playhead.anchor_at(now)
             && anchor.run.seeks == self.seeks
         {
-            self.last_playhead.set(anchor.heard_at(now).tick);
-        } else if self.seeks > 0 {
+            let heard = anchor.heard_at(now);
+            self.last_playhead.set(heard.tick);
+            return (heard.tick, heard.pass);
+        }
+        if self.seeks > 0 {
             self.last_playhead.set(self.sought as f64);
         }
-        self.last_playhead.get()
+        (self.last_playhead.get(), 0)
     }
 
     /// What was heard at a moment in the past few seconds, see

@@ -52,13 +52,6 @@ pub(super) struct Stretch {
 }
 
 impl Facts {
-    /// Starting beyond the cycle plays straight on.
-    pub fn punch_end(&self) -> Option<Ticks> {
-        let punch = self.punch?;
-        let turn = self.cycle.filter(|&(_, end)| self.from < end);
-        Some(turn.map_or(punch.right, |(_, end)| end.min(punch.right)))
-    }
-
     /// One for each pass of the cycle, and more if there were dropouts. `frames` is
     /// the length of the file. Empty if nothing but the count-in was recorded.
     pub fn stretches(&self, frames: u64) -> Vec<Stretch> {
@@ -81,7 +74,7 @@ impl Facts {
                 _ => end,
             };
             let end = self.snapped(end, segment);
-            let end = self.punch_end().map_or(end, |right| end.min(right));
+            let end = self.punch.map_or(end, |p| end.min(p.right));
 
             let pass = segment.pass.saturating_sub(self.first_pass);
             if let Some(last) = found.last_mut()
@@ -108,9 +101,8 @@ impl Facts {
                 Some(punch) => start.max(punch.left),
                 None => start,
             };
-            if let Some(frame) = segment.frame_at(start as f64)
-                // A region cannot be shorter.
-                && start + TICKS_PER_SHOWN_TICK <= end
+            if start < end
+                && let Some(frame) = segment.frame_at(start as f64)
             {
                 found.push(Stretch {
                     start,
@@ -120,6 +112,8 @@ impl Facts {
                 });
             }
         }
+        // A tempo change can divide even the shortest region.
+        found.retain(|s| s.end - s.start >= TICKS_PER_SHOWN_TICK);
         found
     }
 
@@ -496,21 +490,42 @@ mod tests {
     }
 
     #[test]
-    fn seeking_into_the_punch_stops_before_the_destination() {
+    fn a_short_punch_can_straddle_a_tempo_change() {
         let left = 2 * BAR;
+        let right = left + TICKS_PER_SHOWN_TICK;
         let mut facts = facts(&[
-            segment(0, left as f64 - 960.0 * PER_FRAME, 0),
-            segment(480, 2.5 * BAR as f64, 0),
-            segment(960, left as f64, 1),
+            segment(0, left as f64, 0),
+            Segment {
+                ticks_per_frame: 0.5,
+                ..segment(12, left as f64 + 12.0 * PER_FRAME, 0)
+            },
         ]);
-        facts.punch = Some(Punch {
-            left,
-            right: 3 * BAR,
-        });
-        assert!(!facts.stretches(1_440).is_empty());
-        // The last buffer can include the destination in this pass or the next.
-        facts.until = Some((left as f64 - 480.0 * PER_FRAME, 0));
-        assert!(facts.stretches(1_440).is_empty());
+        facts.punch = Some(Punch { left, right });
+        assert!(facts.stretches(20).is_empty());
+        assert_eq!(places(&facts, 32), [(left, right, 0, 0)]);
+    }
+
+    #[test]
+    fn the_fade_after_a_jump_makes_no_region_even_for_an_older_reader() {
+        let left = 2 * BAR;
+        let right = left + BAR / 4;
+        let tail = Segment {
+            ticks_per_frame: 1e-9,
+            ..segment(24_000, BAR as f64, 1)
+        };
+        let mut plain = facts(&[segment(0, left as f64, 0), segment(24_000, left as f64, 1)]);
+        plain.cycle = Some((left, right));
+        for punch in [Some(Punch { left, right }), None] {
+            plain.punch = punch;
+            let mut padded = plain.clone();
+            padded.segments[1].frame += 960;
+            padded.segments.insert(1, tail);
+            assert_eq!(Facts::parse(&padded.encode()), Some(padded.clone()));
+            let mut expected = plain.stretches(48_000);
+            expected[1].frame += 960.;
+            assert_eq!(padded.stretches(48_960), expected);
+            assert_eq!(padded.stretches(24_500), expected[..1]);
+        }
     }
 
     #[test]

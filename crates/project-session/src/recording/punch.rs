@@ -7,6 +7,12 @@ pub(super) struct Punch {
 }
 
 impl Punch {
+    pub fn in_cycle(self, (start, end): (Ticks, Ticks)) -> Option<(Ticks, Ticks)> {
+        let start = start.max(self.left);
+        let end = end.min(self.right);
+        (start < end).then_some((start, end))
+    }
+
     /// A gap is time before the next entry. Keep its real length for early keys.
     pub fn place(
         self,
@@ -15,7 +21,7 @@ impl Punch {
         pass: u32,
         tick: Ticks,
     ) -> (usize, Ticks) {
-        let Some((start, end)) = cycle.filter(|&(_, end)| end > self.left) else {
+        let Some((start, end)) = cycle else {
             return (pass.saturating_sub(first) as usize, tick.min(self.right));
         };
         if start >= self.right {
@@ -108,7 +114,6 @@ fn the_gap_belongs_to_the_next_pass_at_its_true_distance() {
         (Some((50, 200)), 0, 2, 200, (3, 50)),
         (Some((100, 200)), 0, 1, 200, (2, 100)),
         (Some((200, 300)), 0, 1, 250, (0, 200)),
-        (Some((0, 100)), 0, 0, 150, (0, 150)),
     ] {
         assert_eq!(
             punch.place(cycle, first, pass, tick),

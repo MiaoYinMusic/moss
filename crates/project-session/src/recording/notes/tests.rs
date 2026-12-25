@@ -50,7 +50,12 @@ impl Player {
             from,
             punch: None,
             starts_at: counts_in.then_some(from - BAR),
-            heard: now,
+            first_pass: if counts_in {
+                0
+            } else {
+                now.map_or(0, |h| h.pass)
+            },
+            waits_for_old: counts_in && now.is_some_and(|h| h.playing),
             grid: None,
             overlapping: OverlappingMidi::Merge,
         };
@@ -3029,6 +3034,20 @@ fn autopunch_keeps_the_early_stroke_and_cuts_the_held_keys_and_pedal() {
 }
 
 #[test]
+fn a_wheel_after_punch_out_makes_no_take_for_an_older_reader() {
+    let mut p = punching(OverlappingMidi::TakeFolder, BEAT, 2 * BEAT);
+    let folder = crate::support::TempFolder::new("diary");
+    p.take.write_to(folder.path()).unwrap();
+    p.play(NoteKind::PitchBend(0.5), 0, heard(0, 2 * BEAT));
+    p.play(PEDAL_DOWN, 0, heard(0, BAR));
+    p.take.save().unwrap();
+    let path = p.take.path().unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    std::fs::write(path, text.replace("punch", "unknown")).unwrap();
+    assert!(read(path, &p.editor).unwrap().is_empty());
+}
+
+#[test]
 fn the_grid_cannot_move_an_attack_out_of_the_punch() {
     let (left, right) = (BEAT + EARLY, 3 * BEAT - EARLY);
     for mode in OverlappingMidi::ALL {
@@ -3110,6 +3129,24 @@ fn each_punch_begins_with_what_is_still_down_and_ends_before_the_gap() {
             assert_eq!(p.takes(), [(keys, "Take 3".into())]);
         }
     }
+}
+
+#[test]
+fn moving_the_cycle_in_the_gap_moves_the_next_entry_in_the_log_too() {
+    let mut p = punching(OverlappingMidi::TakeFolder, BEAT, 3 * BEAT);
+    p.cycle = Some((2 * BEAT, BAR));
+    let folder = crate::support::TempFolder::new("diary");
+    p.take.write_to(folder.path()).unwrap();
+    p.tap(60, 0, 2 * BEAT);
+    p.take.look(heard(0, 3 * BEAT), 0., p.cycle);
+    p.take.save().unwrap();
+    p.cycle = Some((0, BAR));
+    p.tap(62, 1, BEAT);
+    p.take.save().unwrap();
+    let recovered = read(p.take.path().unwrap(), &p.editor).unwrap();
+    assert_eq!(p.take.notes().len(), 2);
+    assert_eq!(recovered.notes(), p.take.notes());
+    assert_eq!(recovered.now, p.take.now);
 }
 
 #[test]

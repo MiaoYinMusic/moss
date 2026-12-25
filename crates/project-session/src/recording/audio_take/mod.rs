@@ -5,11 +5,8 @@ use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{
-    AtomicBool, AtomicU64,
-    Ordering::{Acquire, Relaxed, Release},
-};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use moss_audio_engine::{EngineError, Segment, Take, TakeHandle, TakeStatus, host_time_from_nanos};
@@ -66,7 +63,8 @@ pub(super) struct AudioTake {
     result: Option<Result<Written, MediaError>>,
     /// `None` for a file that was complete before.
     handle: Option<TakeHandle>,
-    is_unwanted: Arc<AtomicBool>,
+    /// Set when nobody wants it, with [`Facts::until`].
+    unwanted: Arc<OnceLock<Option<(f64, u32)>>>,
     /// The length of the take when it has last become longer, and when that was.
     heard: Option<(u64, u64)>,
     /// The user knows that the input says nothing.
@@ -115,7 +113,7 @@ impl AudioTake {
         let recorder = Recorder::create(path, take.sample_rate(), take.channels().into())?;
         let handle = take.handle();
         let (done_in, done) = mpsc::channel();
-        let is_unwanted = Arc::<AtomicBool>::default();
+        let unwanted = Arc::new(OnceLock::new());
         let preview = Arc::<Preview>::default();
         let writer = Writer {
             take,
@@ -125,7 +123,7 @@ impl AudioTake {
             store,
             preview: preview.clone(),
             done: done_in,
-            is_unwanted: is_unwanted.clone(),
+            unwanted: unwanted.clone(),
         };
         std::thread::Builder::new()
             .name("moss recording".into())
@@ -140,7 +138,7 @@ impl AudioTake {
             done,
             result: None,
             handle: Some(handle),
-            is_unwanted,
+            unwanted,
             heard: None,
             is_known_to_be_silent: false,
         })
@@ -176,7 +174,7 @@ impl AudioTake {
             done,
             result: None,
             handle: None,
-            is_unwanted: Arc::default(),
+            unwanted: Arc::default(),
             heard: None,
             is_known_to_be_silent: false,
         })
@@ -268,7 +266,7 @@ impl AudioTake {
     /// [`recovery::discard`] puts it. Keep this until it
     /// [is there](Self::is_put_away).
     pub fn throw_away(&self) {
-        self.is_unwanted.store(true, Release);
+        let _ = self.unwanted.set(self.facts.until);
         if let Some(handle) = &self.handle {
             handle.stop();
         }
@@ -301,7 +299,7 @@ struct Writer {
     store: Store,
     preview: Arc<Preview>,
     done: mpsc::Sender<Result<Written, MediaError>>,
-    is_unwanted: Arc<AtomicBool>,
+    unwanted: Arc<OnceLock<Option<(f64, u32)>>>,
 }
 
 /// The raw frames to append, and where each new part begins in the file.
@@ -335,19 +333,43 @@ fn parts(
         ) else {
             continue;
         };
-        let start = segment.frame.max((left - padding).ceil() as u64);
-        let next = segments.get(i + 1).map_or(raw.end, |s| s.frame);
-        let end = next.min(raw.end).min((right + padding).ceil() as u64);
-        let kept = start.max(raw.start)..end;
-        if !kept.is_empty() {
-            let beginning = (start >= raw.start).then(|| Segment {
-                frame: file,
-                tick: segment.tick_at(start),
-                ..*segment
-            });
-            file += kept.end - kept.start;
-            parts.push((kept, beginning));
+        let next = segments
+            .get(i + 1)
+            .map_or(raw.end, |s| s.frame)
+            .min(raw.end);
+        let mut keep = |piece: Range<u64>, beginning: Segment| {
+            let kept = piece.start.max(raw.start)..piece.end.min(next);
+            if !kept.is_empty() {
+                let beginning = Segment {
+                    frame: file,
+                    ..beginning
+                };
+                file += kept.end - kept.start;
+                parts.push((kept, (piece.start >= raw.start).then_some(beginning)));
+            }
+        };
+        let mut start = segment.frame.max((left - padding).ceil() as u64);
+        // The last pass fades out with what was played behind the jump.
+        let tail = segment.frame..segment.frame + padding.ceil() as u64;
+        let has_jumped = i == 0 || segments[i - 1].pass < segment.pass;
+        if segment.pass > facts.first_pass && has_jumped {
+            if start <= tail.end {
+                start = tail.start;
+            } else {
+                // It stands still, so that it makes no region. At zero, 0.2.10 would
+                // stop reading.
+                let still = Segment {
+                    ticks_per_frame: 1e-9,
+                    ..*segment
+                };
+                keep(tail, still);
+            }
         }
+        let beginning = Segment {
+            tick: segment.tick_at(start),
+            ..*segment
+        };
+        keep(start..(right + padding).ceil() as u64, beginning);
     }
     parts
 }
@@ -359,13 +381,15 @@ impl Writer {
         let Self {
             recorder,
             path,
-            facts,
+            mut facts,
             store,
             done,
-            is_unwanted,
+            unwanted,
             ..
         } = self;
-        if is_unwanted.load(Relaxed) {
+        if let Some(&until) = unwanted.get() {
+            // The end of the file can already be where the playhead went.
+            facts.until = until;
             return put_away(recorder, &path, &facts, copied);
         }
         // After an error, what is in the file can be recovered later.
@@ -394,8 +418,7 @@ impl Writer {
         let mut shown = (0, Instant::now());
         loop {
             // Before reading: what comes after that is not read any more.
-            let is_over =
-                self.is_unwanted.load(Acquire) || handle.status() != TakeStatus::Recording;
+            let is_over = self.unwanted.get().is_some() || handle.status() != TakeStatus::Recording;
             let count = self.take.read(&mut samples);
             if self.facts.punch.is_none() {
                 self.follow_transport()?;
@@ -552,9 +575,11 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());
-        let fixed = facts
-            .punch_end()
-            .is_some_and(|end| stretches.iter().any(|s| s.end == end));
+        let fixed = facts.punch.is_some_and(|punch| {
+            stretches
+                .iter()
+                .any(|s| s.end == punch.right || facts.cycle.is_some_and(|(_, end)| s.end == end))
+        });
         editor.place_recording(track, &new, &name, &facts.tempo, facts.overlapping, fixed)
     })
 }

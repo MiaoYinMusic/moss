@@ -3,15 +3,20 @@
 //! each line says what has happened next.
 //!
 //! ```text
-//! track = 0123…            where it belongs
+//! track = 00000000000000000000000000000011
+//! name = Keys
 //! from = 61440
+//! starts = 0
+//! pass = 0
+//! takes = 0 0              each pass is a take
 //! punch = 0 0 61440 90000  the two locators, after a pass and tick for older readers
-//! takes = 0 0              each pass is a take; an older Moss skips this line
+//! cycle = 61440 90000 1
+//! now = 0 -2305843009213693952
+//! jump = 90000 61440       the end of the first pass and the start of the next
+//! ride = 1 65000 …         new points of a plug-in gesture
 //! on = 0 62000 60 100      a key: pass, tick, key, velocity
 //! off = 0 70000 60
 //! move = 0 70100 64 1      a pedal or a wheel
-//! ride = 0 70100 …         new points of a plug-in gesture
-//! jump = 122880 61440      the cycle has jumped back
 //! now = 1 65000            until here
 //! ```
 
@@ -22,7 +27,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use moss_audio_engine::host_time_from_nanos;
-use moss_project_model::{ControlKind, Editor, OverlappingMidi, SourceId, TrackId};
+use moss_project_model::{ControlKind, Editor, OverlappingMidi, SourceId, Ticks, TrackId};
 
 use super::{BEFORE, Beginning, HeldMidiInput, Move, NoteTake, Place, Punch, SHORTEST};
 use crate::recording::audio_take::new_name;
@@ -79,7 +84,7 @@ impl NoteTake {
         for source in &self.shared {
             let _ = writeln!(text, "alias = {:032x}", source.raw());
         }
-        if self.overlapping == OverlappingMidi::TakeFolder {
+        if self.makes_takes() {
             // The numbers mean nothing. Without them, Moss 0.2.8 would stop reading here.
             text += "takes = 0 0\n";
         }
@@ -136,7 +141,7 @@ impl NoteTake {
 
     /// Wait for the left edge before writing a key. Even a reader without
     /// Autopunch then sees just the strokes that made it into each pass.
-    fn write_keys(&mut self) {
+    fn write_keys(&mut self, right: Ticks) {
         let mut pending = std::mem::take(&mut self.diary.pending);
         let new = self.strokes.iter().enumerate().skip(self.diary.strokes);
         pending.extend(new.map(|(i, stroke)| (i, stroke.start.pass, false)));
@@ -149,7 +154,9 @@ impl NoteTake {
                 let open = pass == self.now.pass;
                 let Some((_, note)) = note else {
                     let start = stroke.start.tick.max(self.left(pass));
-                    if open && (stroke.end.is_none() || self.now.tick < start + SHORTEST) {
+                    let shortest = start + SHORTEST;
+                    let waits = self.now.tick < shortest && shortest <= right;
+                    if open && (stroke.end.is_none() || waits) {
                         self.diary.pending.push((i, pass, false));
                     }
                     continue;
@@ -162,7 +169,7 @@ impl NoteTake {
                         .add(format_args!("on = {pass} {start} {key} {velocity}"));
                 }
                 let end = start + note.played.length;
-                let early = stroke.start.tick < start && end == self.now.tick;
+                let early = stroke.start.tick < start && end == self.now.tick && end < right;
                 if open && (stroke.end.is_none() || early) {
                     self.diary.pending.push((i, pass, true));
                 } else {
@@ -174,12 +181,16 @@ impl NoteTake {
 
     /// Older readers play every move after a jump. Give them the value at
     /// entry, and keep the earlier tick so it still counts as held, not played.
-    fn write_moves(&mut self) {
+    fn write_moves(&mut self, right: Ticks) {
         for m in &self.moves[self.diary.moves..] {
             let Place { pass, tick } = m.place;
             let left = self.left(pass);
             if pass == self.now.pass && self.now.tick <= left {
                 break;
+            }
+            self.diary.moves += 1;
+            if tick >= right {
+                continue;
             }
             let kind = KindText::of(m.kind).unwrap();
             let amount = m.amount;
@@ -190,15 +201,14 @@ impl NoteTake {
                 self.diary
                     .add(format_args!("move = {pass} {tick} {kind} {amount}"));
             }
-            self.diary.moves += 1;
         }
     }
 
     /// Writes down everything until now.
     pub fn save(&mut self) -> io::Result<()> {
-        if self.punch.is_some() {
-            self.write_keys();
-            self.write_moves();
+        if let Some(punch) = self.punch {
+            self.write_keys(punch.right);
+            self.write_moves(punch.right);
         }
         let Place { pass, mut tick } = self.now;
         if self.punch.is_some() && pass > 0 {
@@ -250,6 +260,42 @@ pub(in crate::recording) fn read(path: &Path, editor: &Editor) -> io::Result<Not
 }
 
 #[test]
+fn a_torn_now_after_a_jump_keeps_the_start_of_the_cycle_in_merge() {
+    let mut rig = crate::support::Rig::new("Player");
+    let (track, _) = rig.add_instrument("Keys");
+    let text = format!(
+        "track = {:032x}\nname = Keys\nfrom = 61440\nstarts = 0\npass = 0\n\
+         cycle = 0 122880 1\non = 0 61440 60 95\noff = 0 70000 60\n\
+         jump = 122880 0\nnow = 1 ",
+        track.raw()
+    );
+    let take = parse(&text, rig.editor()).unwrap();
+    rig.edit(|editor| take.land(editor)).unwrap();
+    assert_eq!(rig.project().clips_on(track).next().unwrap().start, 0);
+}
+
+#[test]
+fn only_keys_that_can_still_make_a_note_wait_for_the_next_save() {
+    let rig = crate::support::Rig::new("Player");
+    let text = "track = 11\nname = Keys\nfrom = 100\nstarts = 0\npass = 0\n\
+                punch = 0 0 100 200\n";
+    let mut take = parse(text, rig.editor()).unwrap();
+    take.now = Place { pass: 0, tick: 180 };
+    take.press(60, 90, take.now);
+    take.release(60, take.now);
+    take.write_keys(200);
+    assert_eq!(take.diary.pending.len(), 1);
+    take.now.tick = 200;
+    for tick in [199, 200] {
+        take.press(62, 90, Place { pass: 0, tick });
+        take.release(62, take.now);
+    }
+    take.write_keys(200);
+    assert!(take.diary.pending.is_empty());
+    assert!(take.diary.news.contains("on = 0 180 60 90"));
+}
+
+#[test]
 fn recovery_reads_older_diaries_and_shared_sources() {
     let rig = crate::support::Rig::new("Player");
     let header = "track = 11\nname = Pad\nfrom = 0\nstarts = 0\npass = 0\n";
@@ -284,7 +330,8 @@ fn an_older_moss_reads_on_after_the_line_about_takes() {
             from: 0,
             punch: None,
             starts_at: Some(0),
-            heard: None,
+            first_pass: 0,
+            waits_for_old: false,
             grid: Some(960),
             overlapping,
         };
@@ -332,12 +379,12 @@ fn parse(text: &str, editor: &Editor) -> Option<NoteTake> {
         from,
         punch: None,
         starts_at: Some(starts_at),
-        heard: None,
+        first_pass,
+        waits_for_old: false,
         grid,
         overlapping: OverlappingMidi::Merge,
     };
     let mut take = NoteTake::new(beginning, bars.clone(), &HeldMidiInput::default());
-    take.first_pass = first_pass;
     while let Some(alias) = field("alias") {
         take.shared
             .insert(SourceId::from_raw(u128::from_str_radix(alias, 16).ok()?));
@@ -374,8 +421,7 @@ impl NoteTake {
             return Some(());
         }
         if what == "cycle" {
-            self.cycle = Some((number()?, number()?));
-            self.is_cycling = number()? == 1;
+            self.set_cycle(number()?, number()?, number()? == 1);
             return Some(());
         }
         let place = Place {
