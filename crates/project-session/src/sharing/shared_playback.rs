@@ -573,6 +573,13 @@ mod tests {
         }
     }
 
+    fn playing_at(beat: f64) -> Command {
+        Command {
+            beat,
+            ..playing(None)
+        }
+    }
+
     fn beat_at(command: &Command, second: f64) -> f64 {
         position(command, (second * 1e6) as i64, &TempoMap::default()) / BEAT
     }
@@ -679,6 +686,100 @@ mod tests {
         assert!(session.auditioned_take().is_none() && session.transport().playing);
         let error = session.capture_midi().unwrap_err().to_string();
         assert!(error.starts_with("Nothing to capture."), "{error}");
+    }
+
+    #[test]
+    fn a_punch_is_the_same_whatever_the_room_does() {
+        use crate::LiveEvent;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Before {
+            Rest,
+            /// R comes before the room has answered to Play.
+            Asked,
+            /// R comes when everybody is to begin in a moment.
+            Soon,
+        }
+        let performed = |before: Before, shared: bool| {
+            let mut rig = crate::support::Rig::new("Ben");
+            let (track, _) = rig.add_instrument("Keys");
+            rig.select_track(Some(track));
+            rig.core.preferences.count_in_bars = 0;
+            rig.set_punch(Some((ticks(2.), ticks(4.))), true).unwrap();
+            if shared {
+                rig.share().unwrap();
+                rig.follow(true);
+            }
+            rig.tick();
+            rig.advance(Duration::from_millis(10));
+            let tell = |session: &mut crate::Session, command| {
+                let client = session.sharing.client.as_ref().unwrap();
+                let command = Command {
+                    server_time_us: client.server_time_us() + AHEAD,
+                    ..command
+                };
+                (session.sharing.room).handle(&mut session.core, client, command);
+                assert_eq!(session.sharing.room.command, Some(command));
+            };
+            match before {
+                Before::Rest => {}
+                Before::Soon if shared => {
+                    tell(&mut rig, playing_at(0.));
+                    assert!(rig.sharing.room.start.is_some());
+                }
+                _ => {
+                    rig.play();
+                    assert_eq!(rig.sharing.room.pending.is_some(), shared);
+                }
+            }
+            rig.record().unwrap();
+            let mut heard = Vec::new();
+            let mut strokes = [0.5, 1.5, 2.5, 3.5, 4.5].into_iter().peekable();
+            // While it waits, in the range and behind it.
+            let mut told = [0.25, 1., 2.25, 3., 4.25].into_iter().peekable();
+            while rig.playhead() < 5. * BEAT {
+                let beat = rig.playhead() / BEAT;
+                if told.next_if(|at| beat >= *at).is_some() && shared {
+                    let count = told.clone().count();
+                    let beat = 30. + count as f64;
+                    let command = Command {
+                        playing: count % 2 == 0,
+                        bpm: 90.,
+                        cycle: Some((beat, beat + 1.)),
+                        ..playing_at(beat)
+                    };
+                    tell(&mut rig, command);
+                }
+                let stroke = strokes.next_if(|at| beat >= *at).is_some();
+                let key = 60 + strokes.clone().count() as u8;
+                if stroke {
+                    rig.play_live(LiveEvent::NoteOn { key, velocity: 90 });
+                }
+                rig.tick();
+                heard.extend(rig.advance(Duration::from_millis(10)));
+                if stroke {
+                    rig.play_live(LiveEvent::NoteOff { key });
+                }
+                assert!(rig.transport().recording && !rig.sharing.room.is_following());
+            }
+            rig.stop();
+            rig.advance(Duration::from_millis(10));
+            rig.until("the recording is over", |s| !s.has_pending_recording());
+            assert!(!rig.transport().playing);
+            assert_eq!(rig.sharing.room.is_following(), shared);
+            let recorded = rig.project().performance(track);
+            rig.capture_midi().unwrap();
+            let with_the_rest = rig.project().performance(track);
+            (heard, recorded, with_the_rest, rig.transport().cycle)
+        };
+        let keys = |played: &moss_project_model::Performance| {
+            played.notes.iter().map(|n| n.key).collect::<Vec<_>>()
+        };
+        for before in [Before::Rest, Before::Asked, Before::Soon] {
+            let alone = performed(before, false);
+            assert_eq!(keys(&alone.1), [62, 61]);
+            assert_eq!(keys(&alone.2), [64, 63, 62, 61, 60]);
+            assert!(performed(before, true) == alone, "{before:?}");
+        }
     }
 
     #[test]

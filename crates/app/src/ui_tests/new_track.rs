@@ -1672,6 +1672,57 @@ fn the_cards_have_room_beside_all_global_tracks(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_cards_and_the_punch_range_share_an_empty_song(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_cards(Place::EmptySong);
+    let cards = r.bounds("first-track");
+    r.press("ctrl-alt-cmd-p", false);
+    r.frames();
+    assert!(r.transport().punch_is_on);
+    assert_eq!(r.bounds("first-track"), cards);
+    for (globals, is_low) in [(false, false), (true, false), (true, true)] {
+        if is_low {
+            r.cx.simulate_resize(size(px(1120.0), px(480.0)));
+            r.click_and_draw("mixer-toggle");
+        }
+        r.timeline.update(r.cx, |t, cx| {
+            t.globals.is_shown = globals;
+            cx.notify();
+        });
+        r.frames();
+        let areas = r.timeline(|t| t.areas);
+        assert!(areas.punch.size.height > px(0.0));
+        assert!(areas.punch.bottom() <= areas.seek.top());
+        assert!(areas.seek.bottom() <= r.bounds("first-track").top());
+        (r.document)
+            .update(r.cx, |w, _| w.session_mut().set_punch(Some((0, BAR)), true))
+            .unwrap();
+        r.tick();
+        r.frames();
+        let (from, to) = (r.in_punch_strip(2 * BAR), r.in_punch_strip(3 * BAR));
+        r.drag(from, to);
+        assert_eq!(r.transport().active_punch(), Some((2 * BAR, 3 * BAR)));
+        let away = r.in_punch_strip(4 * BAR);
+        r.drag(to - point(px(1.0), px(0.0)), away);
+        assert_eq!(r.transport().active_punch(), Some((2 * BAR, 4 * BAR)));
+        assert!(r.is_shown("create-track"));
+    }
+
+    // There is nothing to record on yet, and the keys are still for the cards.
+    r.makes_none(|r| r.press("r", false));
+    assert!(!r.transport().recording);
+    r.makes_none(|r| r.press("right", false));
+    assert_eq!(r.chosen_card(), Some(1));
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(r.kind(new), TrackKind::Audio);
+    assert_eq!(r.transport().active_punch(), Some((2 * BAR, 4 * BAR)));
+    r.press("cmd-z", false);
+    r.frames();
+    assert!(r.all_tracks().is_empty() && r.is_shown("create-track"));
+    assert_eq!(r.transport().active_punch(), Some((2 * BAR, 4 * BAR)));
+}
+
+#[gpui::test]
 fn the_cards_make_room_for_a_file(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.open_cards(Place::EmptySong);

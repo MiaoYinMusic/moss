@@ -1954,6 +1954,9 @@ fn autopunch_changes_nothing_about_listening_to_a_take() {
                 assert_eq!(state, InputMonitoring::Playback);
                 heard.extend(sing(rig, &mut microphone, MOMENT));
                 assert!(!rig.transport().recording);
+                // An agent may set the range meanwhile. The take goes on.
+                rig.local_transport(Audition::Punch(PUNCH, punch)).unwrap();
+                assert!(rig.auditioned_take().unwrap().is_held);
                 assert!(rig.recording().is_empty() && !rig.has_pending_recording());
             }
             assert!(rig.playhead() > (PUNCH.1 + Q / 2) as f64);
