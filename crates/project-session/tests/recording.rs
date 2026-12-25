@@ -3875,3 +3875,34 @@ fn a_crash_in_the_wait_offers_nothing_and_two_punches_recover_as_played() {
         }
     }
 }
+
+#[test]
+fn stop_play_and_r_at_once_keep_the_recording_while_the_old_pass_is_still_heard() {
+    for punch in [None, Some((BEAT, 2 * BEAT))] {
+        let (mut singer, keys) = duet();
+        singer.rig.set_cycle(Some((0, BAR)), true);
+        if punch.is_some() {
+            singer.rig.set_punch(punch, true).unwrap();
+        }
+        singer.rig.play();
+        singer.listen(BAR_TIME * 5 / 2);
+        // No time passes in between, as with a slow output or plug-ins with latency.
+        singer.rig.stop();
+        singer.rig.play();
+        singer.rig.record().unwrap();
+        singer.sing(BEAT_TIME * 5 / 4, 0.2);
+        verse(&mut singer, 60);
+        singer.sing(BEAT_TIME, 0.2);
+        let here = singer.rig.playhead() as Ticks;
+        singer.rig.stop();
+        singer.wait();
+        assert_eq!(singer.rig.notices(), [""; 0]);
+        let place = |clip: &Clip| (clip.start, clip.end());
+        let voice: Vec<_> = singer.clips().iter().map(place).collect();
+        assert_eq!(voice, [punch.unwrap_or((0, here))]);
+        let regions = clips(&singer.rig, keys);
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].start, punch.map_or(0, |(left, _)| left));
+        assert_eq!(played(&singer.rig, keys).len(), 1);
+    }
+}
