@@ -49,7 +49,8 @@ pub use edit::{
     Apart, AutomationPass, ClipTarget, MAX_SENDS, Moves, NO_CUT, NewControl, NewMidiTake, NewNote,
     NewRecording, NewTake, NewTakes, NewVersion, NoteCopies, OutOfStep, OverlappingAudio,
     OverlappingMidi, PITCH_VERSION, PitchEdit, PitchNote, PitchScale, PitchTarget, QuantizeOptions,
-    Retimed, Retiming, SavedMidiTake, Step, Stroke, begins_behind, passed_controls,
+    RegionAutomation, Retimed, Retiming, SavedMidiTake, Standing, Step, Stroke, begins_behind,
+    passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};

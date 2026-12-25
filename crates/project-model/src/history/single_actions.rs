@@ -616,9 +616,15 @@ impl Editor {
                 origin: write.origin.map(|id| origin_of(write, id)),
                 ..write.clone()
             };
+            // A region does not go back without the ride that it took along.
+            let rides = change.mix_edits();
+            let rides: Vec<_> = { rides }
+                .filter(|edit| matches!(edit, MixEdit::Ride(..)))
+                .collect();
             let new = |id: ChangeId, writes: Vec<Write>| {
                 let mut new = Change::new(id, change.author.clone(), kind.clone(), &label);
                 (new.seen, new.writes) = (change.seen, writes);
+                new.notes(&rides);
                 new
             };
             let mut changes = Vec::new();
@@ -635,8 +641,9 @@ impl Editor {
             } else {
                 let writes = change.writes.iter().map(write_there).collect();
                 let mut whole = new(apart.there(change.id), writes);
-                // A section moves only what came with it in the same action.
-                if change.writes.iter().any(|w| self.is_section(w.object))
+                // A section or region moves only what came with it in the same action.
+                let sections = || change.writes.iter().any(|w| self.is_section(w.object));
+                if (!rides.is_empty() || sections())
                     && let Some(note) = change
                         .mix_edits()
                         .find(|m| matches!(m, MixEdit::Actions(_)))
