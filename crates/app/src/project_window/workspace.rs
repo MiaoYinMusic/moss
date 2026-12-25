@@ -582,6 +582,7 @@ impl Workspace {
     /// The record button and the key R.
     pub fn record(&mut self, cx: &mut Context<Self>) {
         if !self.session().transport().recording {
+            self.session_mut().end_audition();
             self.before_recording = self.playhead() as Ticks;
         }
         let selected = (self.selection.track).and_then(|id| self.project().track(id));

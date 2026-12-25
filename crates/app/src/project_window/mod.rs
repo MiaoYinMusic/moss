@@ -67,7 +67,7 @@ use crate::project_window::template_dialog::TemplateDialog;
 use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
-use crate::timeline::{Copied, OpenEditor, Timeline};
+use crate::timeline::{Copied, Gesture, OpenEditor, Timeline};
 use crate::widgets::{Floating, Menus};
 use crate::{application, file_dialogs, widgets, widgets::theme};
 
@@ -184,9 +184,11 @@ impl ProjectWindow {
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
 
-        cx.observe_window_activation(window, |_, window, cx| {
+        cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 crate::application::look_for_templates(cx);
+            } else if matches!(this.timeline.read(cx).gesture, Some(Gesture::Listen(_))) {
+                this.timeline.update(cx, Timeline::released);
             }
         })
         .detach();
@@ -366,7 +368,13 @@ impl ProjectWindow {
         if self.document.read(cx).is_closed() {
             return;
         }
-        let changed = self.document.update(cx, Workspace::tick);
+        let listening = matches!(self.timeline.read(cx).gesture, Some(Gesture::Listen(_)));
+        let changed = self.document.update(cx, |w, cx| {
+            if !listening && w.session().auditioned_take().is_some_and(|a| a.is_held) {
+                w.session_mut().end_audition();
+            }
+            w.tick(cx)
+        });
         crate::favorites::refresh(cx);
         // The session has now posted the omissions from successful imports.
         if !self.import_errors.is_empty() {
@@ -563,7 +571,7 @@ impl ProjectWindow {
         let Bounds { origin, size } = window.window_bounds().get_bounds();
         let state = SavedWindow {
             stacks: w.session().stack_view.clone(),
-            playhead: w.playhead() as Ticks,
+            playhead: w.session().resting_playhead() as Ticks,
             layout: self.layout.clone(),
             view: self.timeline.read(cx).view(),
             cycle: transport.cycle,
@@ -847,7 +855,10 @@ impl ProjectWindow {
 
     pub fn press_play(&mut self, cx: &mut Context<Self>) {
         if !self.is_playing(cx) {
-            self.play_or_stop(cx);
+            self.document.update(cx, |w, cx| {
+                w.with_session(cx, |session| session.play());
+            });
+            self.timeline.update(cx, Timeline::show_playhead);
         }
     }
 

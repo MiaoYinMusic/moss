@@ -229,6 +229,10 @@ impl Sounds {
         }
     }
 
+    pub fn is_settled(&self, needs: &[Need]) -> Result<bool, SessionError> {
+        self.files.is_settled(needs)
+    }
+
     /// Files that the project needs and the store does not have, the most urgent
     /// first. The other part downloads them.
     pub fn missing(&self) -> Vec<FileHash> {

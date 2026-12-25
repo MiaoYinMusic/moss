@@ -128,6 +128,9 @@ impl Element for TimelineElement {
                 }
                 Some(Gesture::Cycle(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Swipe(swipe)) => window.set_window_cursor_style(swipe.cursor()),
+                Some(Gesture::Listen(_)) => {
+                    window.set_window_cursor_style(CursorStyle::PointingHand);
+                }
                 Some(Gesture::Curve(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Tempo(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Chord(drag)) => window.set_window_cursor_style(drag.cursor()),

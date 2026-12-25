@@ -945,7 +945,8 @@ impl Recording {
                 }
                 Ok(())
             })
-            .ok();
+            .ok()
+            .map(|(project, _)| project);
     }
 
     /// What the playback plan is made of.

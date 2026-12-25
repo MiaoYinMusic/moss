@@ -405,6 +405,7 @@ impl Session {
     /// something alone at the moment. Each of them can leave again. A recording is
     /// for oneself, and after it, this goes on.
     pub fn follow(&mut self, on: bool) {
+        self.end_audition();
         self.sharing.follow(&mut self.core, on);
     }
 
