@@ -130,6 +130,12 @@ struct MadeTake {
 }
 
 impl Clip {
+    /// A fresh take must run forwards at recorded speed. Like a loop, a region with a
+    /// different clock cannot host that take.
+    fn can_hold_takes(&self) -> bool {
+        self.looped == Loop::Off && !self.reverse && self.stretch == 1.
+    }
+
     /// A take folder has one set of playback settings for all recordings.
     /// Compare before moving parallel recordings onto their common track.
     pub fn check_take_settings(&self, base: &Clip) -> Result<(), EditError> {
@@ -240,7 +246,9 @@ impl Editor {
                 ));
             }
             let end = end.min(MAX_TIME);
-            if overlapping == OverlappingAudio::NewRegion {
+            if overlapping == OverlappingAudio::NewRegion
+                || fixed_end && editor.punch_has_no_host(track, start, end)
+            {
                 let others = editor.project.clips_on(track).filter(|clip| !clip.muted);
                 let starts: BTreeSet<_> = others.map(|clip| clip.start).collect();
                 let mut clips = Vec::new();
@@ -396,6 +404,18 @@ impl Editor {
         Ok(clip)
     }
 
+    /// Whether a region that begins in this range and goes on behind it cannot hold a take.
+    /// It would have to be muted as a whole, and nothing outside of a punch may change.
+    fn punch_has_no_host(&self, track: TrackId, start: Ticks, end: Ticks) -> bool {
+        self.project.clips_on(track).any(|clip| {
+            !clip.muted
+                && !clip.can_hold_takes()
+                && start < clip.start
+                && end - clip.start >= TICKS_PER_SHOWN_TICK
+                && clip.repeats_until - end > TICKS_PER_SHOWN_TICK
+        })
+    }
+
     /// Which regions get a recording that goes from `start` to `end`: all that it overlaps,
     /// but for one that has just begun when it stops. Together they cover all of it. A
     /// region of something else that is in its way is muted.
@@ -421,19 +441,13 @@ impl Editor {
         for clip in under {
             let bar = self.project.bars().at(clip.start).signature.bar_length();
             let goes_on = clip.repeats_until - end > TICKS_PER_SHOWN_TICK;
-            // A fresh take must run forwards at recorded speed. Like a
-            // loop, a region with a different clock cannot host that take.
-            let separate = clip.looped != Loop::Off || clip.reverse || clip.stretch != 1.;
+            let separate = !clip.can_hold_takes();
             // Rounding can put its beginning a little behind that of the recording.
             let least = if separate { 1 } else { TICKS_PER_SHOWN_TICK };
             // Somebody who stops shortly after the next region has begun does not
             // want to lose its beginning. A take would also bring the fades and the
             // sound of that region to all that was recorded before it.
-            if (!fixed_end || separate)
-                && clip.start - start >= least
-                && goes_on
-                && end - clip.start < bar
-            {
+            if !fixed_end && clip.start - start >= least && goes_on && end - clip.start < bar {
                 continue;
             }
             if separate && clip.start > start {
