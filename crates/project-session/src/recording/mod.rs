@@ -1637,6 +1637,8 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
 }
 
 #[cfg(test)]
+mod capture_random_tests;
+#[cfg(test)]
 mod capture_tests;
 #[cfg(test)]
 mod tests;

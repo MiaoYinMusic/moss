@@ -475,10 +475,15 @@ impl NoteTake {
             return false;
         }
         let mut struck = false;
-        for (_, note) in self.notes_at(self.now) {
+        for stroke in &self.strokes {
+            let Some((_, note)) = self.note(stroke, self.now) else {
+                continue;
+            };
             if note.played_in == pass && note.played.start <= bar {
                 let early = bar - note.played.start;
-                if early > DOWNBEAT || note.played.length <= early {
+                // A key that was down before is no stroke, however late playback began.
+                let is_held = stroke.start == BEFORE;
+                if is_held || early > DOWNBEAT || note.played.length <= early {
                     return false;
                 }
                 struck = true;
@@ -695,6 +700,9 @@ impl NoteTake {
             pass: 0,
             tick: self.from,
         };
+        // The grid can put the first notes before it.
+        let notes = (self.grid.iter()).flat_map(|_| self.notes_at(now));
+        let beginning = notes.map(|(place, _)| place).fold(first, Ord::min);
         let mut has_begun = false;
         let moves = self
             .moves
@@ -704,7 +712,7 @@ impl NoteTake {
             if !has_begun && place >= first {
                 // What was down before counts from the beginning on.
                 has_begun = true;
-                controls.set_all(first);
+                controls.set_all(beginning);
             }
             while has_begun && controls.pass < place.pass {
                 let (end, start) = self.jumps[controls.pass];
@@ -793,7 +801,8 @@ impl NoteTake {
         }
         let notes = self.notes_at(self.now).collect();
         let (start, end) = self.range();
-        let end = end.max(self.from + 1);
+        let moved = self.played_moves().map(|m| m.place.tick + 1);
+        let end = moved.fold(end.max(self.from + 1), Ticks::max);
         let controls = self.controls_at(self.now, true);
         let is_before = |place: &Place| place.pass > 0 && place.tick < self.from;
         let (notes_before, notes) = part(notes, is_before);

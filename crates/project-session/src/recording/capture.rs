@@ -10,7 +10,9 @@ use crate::session::job_edit;
 use crate::state::Core;
 use crate::{AgentEdit, SessionError};
 
-const LIMIT: usize = 200_000;
+/// In a shared song one track of this must fit into [`moss_sharing::MAX_CHANGE`], also if
+/// it is all pitch bend.
+pub(super) const LIMIT: usize = 100_000;
 
 type Cycle = Option<(Ticks, Ticks)>;
 
@@ -196,10 +198,9 @@ impl Capture {
                 self.position(core, *heard);
             }
             heard.pass += self.extra - u32::from(heard.seeks < self.last_jump);
-            // The first key can have waited in the queue across a jump.
-            if self.log.is_empty()
-                && (heard.pass, heard.tick) < (self.starts_at.pass, self.starts_at.tick)
-            {
+            // A key can have waited in the queue across a jump or behind another keyboard,
+            // and the room can step back.
+            if (heard.pass, heard.tick) < (self.starts_at.pass, self.starts_at.tick) {
                 self.starts_at = *heard;
             }
         } else if self.ends_at.playing {
@@ -283,7 +284,7 @@ impl Capture {
         });
         self.replay(&mut take, pass, through);
         take.ended_at(self.ends_at, self.cycle.is_some());
-        Some(take)
+        (!take.is_empty()).then_some(take)
     }
 
     /// Returns how much of the log this track needs. Releases for other instruments
