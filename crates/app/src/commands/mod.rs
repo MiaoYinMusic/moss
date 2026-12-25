@@ -40,6 +40,7 @@ actions!(
         DiscardRecording,
         New,
         Open,
+        JoinProject,
         CloseProject,
         Save,
         SaveAs,
@@ -255,6 +256,7 @@ pub const COMMANDS: &[Command] = &[
     command::<DiscardRecording>("Discard Recording", "cmd-."),
     command::<New>("New…", "cmd-n"),
     command::<Open>("Open…", "cmd-o"),
+    command::<JoinProject>("Join Project…", ""),
     command::<CloseProject>("Close Project", "cmd-w"),
     command::<Save>("Save", "cmd-s"),
     command::<SaveAs>("Save As…", "cmd-shift-s"),
@@ -566,6 +568,7 @@ pub fn listen(cx: &mut App) {
     // A key comes through its window, which cannot be closed before it is done.
     cx.on_action(|_: &New, cx| cx.defer(|cx| application::show_start(None, cx)));
     cx.on_action(|_: &Open, cx| cx.defer(|cx| application::perform(StartEvent::OpenPanel, cx)));
+    cx.on_action(|_: &JoinProject, cx| cx.defer(application::join_with_invite));
     cx.on_action(|action: &OpenRecent, cx| {
         let path = action.path.clone();
         cx.defer(|cx| application::perform(StartEvent::Open { path }, cx));
@@ -665,6 +668,7 @@ pub fn app_menus(
             item::<New>(),
             MenuItem::submenu(Menu::new("New from Template").items(from_template)),
             item::<Open>(),
+            item::<JoinProject>(),
             MenuItem::submenu(Menu::new("Open Recent").items(recent)),
             item::<CloseProject>(),
             line(),

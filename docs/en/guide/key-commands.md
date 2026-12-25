@@ -63,6 +63,10 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Area | Key or gesture | Result |
 | --- | --- | --- |
 | Project | ⌘N / ⌘O / ⌘W | Open the start window / open a project / close the project |
+| Start window | Return / ⌘Return | Create a project with the name in the field / open the project at the top. The button that Return presses now shows ↩ |
+| Start window | ↑ / ↓ | Go through the templates and on to the recent projects. There, Return opens the marked one |
+| Start window | Tab / Home, End, Page Up, Page Down | Change between the field and the list / go to an end of the list or on by a page |
+| Start window | ⌘J / Escape | Join a project / go back one step. **File → Join Project…** does the same from an open project |
 | Project | ⌘S / ⇧⌘S | Add a marker in History / save a separate copy |
 | Project | File → Save as Template… / New from Template | Keep the project as a starting point / begin a new project from one. See [Templates](#templates) |
 | Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
@@ -79,6 +83,13 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Track headers and channel strip names | Hold ⌥ with the selection gestures above | Keep the region selection. Otherwise Moss selects the tracks’ regions and matching regions in their groups |
 | Track headers | Click a selected track’s number / drag selected tracks / click without dragging | Change focus only / move together in order / select one on release |
 | Track headers | Double-click a name / right-click → Track Color… | Rename / choose a color. Drag volume or pan to adjust. ⌥-click to reset |
+
+### Start window
+
+- **At the top** is the project that you opened last, with its regions and its playhead. Click another one in the list to see that one there. A double-click opens it. A project opens where its playhead stopped, or at the first bar if it has no regions.
+- **A green dot** on a badge says that this person is in the project now. While the start window is in front, Moss asks the servers of these projects every ten seconds. It does not ask for projects that you left or for which you chose **Stay Offline**. Dots need a project in the session list of a server in **Settings → Sharing**. A project that you only joined by invitation has none.
+- **Join** takes an invitation, which opens one project, or a server link, which shows all listed projects of a server. At the top you see who is in the chosen session, or the regions of your copy if you have one. A copy gets the name of its session if that is in the list. If you left a project, the first click on **Rejoin** says what will be sent, and the second one rejoins.
+- **Reopen Last Project** skips the start window the next time that you open Moss.
 
 ### Templates
 

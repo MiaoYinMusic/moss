@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::{EditError, FolderError, InputChannels, UndoScope};
+use crate::{EditError, FolderError, InputChannels, ProjectFolder, Snapshot, UndoScope};
 
 /// A folder of its own for each test, removed at the end.
 pub(super) struct Scratch(pub PathBuf);
@@ -181,6 +181,73 @@ fn a_damaged_end_is_cut_off_and_kept() {
         drop(e);
         assert_eq!(open(&path).project().name(), "D");
     }
+}
+
+/// Names, lengths and times.
+fn listing(folder: &Path) -> Vec<(std::ffi::OsString, u64, std::time::SystemTime)> {
+    let entry = |entry: std::io::Result<fs::DirEntry>| {
+        let entry = entry.unwrap();
+        let meta = entry.metadata().unwrap();
+        (entry.file_name(), meta.len(), meta.modified().unwrap())
+    };
+    let mut all: Vec<_> = fs::read_dir(folder).unwrap().map(entry).collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn a_glance_leaves_a_project_as_it_is() {
+    let scratch = Scratch::new("glance");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let track = e.synth_track("Organ");
+    e.chords(track, BAR, BAR);
+    e.save().unwrap();
+    // While somebody has it open.
+    let glance = ProjectFolder::glance(&path).unwrap();
+    assert_eq!(&glance.project, e.project());
+    assert_eq!(glance.local.unwrap().person, person(0).id);
+    assert!(!glance.is_damaged);
+    let project = e.project().clone();
+    drop(e);
+    fs::remove_file(path.join("lock")).unwrap();
+    let before = listing(&path);
+    assert_eq!(ProjectFolder::glance(&path).unwrap().project, project);
+    assert_eq!(
+        listing(&path),
+        before,
+        "nothing is written, not even a lock"
+    );
+
+    // As after a crash. What comes before it is what opening it would keep.
+    let log = path.join("changes.log");
+    let whole = fs::read(&log).unwrap();
+    fs::write(&log, &whole[..whole.len() - 5]).unwrap();
+    let before = listing(&path);
+    let glance = ProjectFolder::glance(&path).unwrap();
+    assert_eq!(listing(&path), before, "it is not repaired");
+    assert!(glance.is_damaged);
+    let refused = Snapshot::read(&path, person(1).id).map(drop);
+    assert!(matches!(refused, Err(FolderError::Damaged(_))));
+    let (e, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert!(repaired.is_some());
+    assert_eq!(&glance.project, e.project());
+    drop(e);
+
+    // Settings that cannot be read say nothing about the song.
+    fs::write(path.join("local"), b"?").unwrap();
+    let glance = ProjectFolder::glance(&path).unwrap();
+    assert!(glance.local.is_none() && !glance.is_damaged);
+
+    // A Moss that does not exist yet has written the last change.
+    let (mut e, _) = Editor::open(&path, person(0)).unwrap();
+    e.folder_mut()
+        .unwrap()
+        .append_raw(&[crate::NEWEST_FORMAT + 1, 1]);
+    let newer = ProjectFolder::glance(&path).map(drop);
+    assert!(matches!(newer, Err(FolderError::TooNew)));
+    let nothing = ProjectFolder::glance(&scratch.0).map(drop);
+    assert!(matches!(nothing, Err(FolderError::NotAProject(_))));
 }
 
 #[test]

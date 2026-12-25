@@ -58,6 +58,13 @@ impl Store {
         })
     }
 
+    /// Makes nothing. `None` if there is no such folder.
+    pub fn existing(folder: &Path) -> Option<Self> {
+        folder.is_dir().then(|| Self {
+            folder: folder.to_owned(),
+        })
+    }
+
     fn entries(&self) -> io::Result<impl Iterator<Item = io::Result<(Hash, PathBuf)>>> {
         Ok(fs::read_dir(&self.folder)?.filter_map(|entry| {
             let entry = match entry {

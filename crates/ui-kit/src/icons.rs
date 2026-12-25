@@ -89,6 +89,10 @@ icons! {
     Chevron = r##"<path stroke-width="2.2" d="M7.5 10l4.5 4.5 4.5-4.5"/>"##;
     Close = r##"<path stroke-width="2" d="M7 7l10 10M17 7L7 17"/>"##;
     Folder = r##"<path d="M3 7V5h7l2 3h9v11H3V7zm0 4h18"/>"##;
+    Back = r##"<path d="M14 5l-7 7 7 7"/>"##;
+    Clock = r##"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"##;
+    Download = r##"<path d="M12 3v12M7 10l5 5 5-5M4 16v4h16v-4"/>"##;
+    Tracks = r##"<path fill="#000" stroke-width="1" d="M3 5h11v2H3zM7 11h14v2H7zM3 17h13v2H3z"/>"##;
     TriangleRight = r##"<path fill="#000" stroke-width="2" d="M8.5 5.5v13l9-6.5z"/>"##;
     TriangleDown = r##"<path fill="#000" stroke-width="2" d="M5.5 8.5h13l-6.5 9z"/>"##;
     // Calls.
@@ -101,6 +105,9 @@ icons! {
     Check = r##"<path stroke-width="2.4" d="M5.5 12.5l4.3 4.3L18.5 8"/>"##;
     Power = r##"<path stroke-width="2.2" d="M12 4v7.5M7.3 7a7 7 0 1 0 9.4 0"/>"##;
     Alias = r##"<path stroke-width="2.4" d="M7 17L17 7M9.5 7H17v7.5"/>"##;
+    Mac = r##"<path d="M3 4h18v13H3zM8 21h8M12 17v4"/>"##;
+    MissingFile = r##"<path d="M13 20H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l6 6v3M13 3v6h6M16 16l5 5M21 16l-5 5"/>"##;
+    Warning = r##"<path d="M12 4.2l8.8 15.3H3.2zM12 10v4.2"/><path stroke-width="2.4" d="M12 17v.01"/>"##;
     Help = r##"<circle cx="12" cy="12" r="8.8"/><path d="M9.4 9.5a2.7 2.7 0 1 1 3.9 2.4c-.9.5-1.3 1-1.3 2"/><path stroke-width="2.4" d="M12 17v.01"/>"##;
     Star = r##"<path d="M12 3.6l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/>"##;
     StarFilled = r##"<path fill="#000" d="M12 3.6l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/>"##;
