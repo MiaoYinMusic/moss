@@ -1,6 +1,8 @@
 //! Two people put their own plug-ins on the same tracks. Both hear everything,
 //! although each of them has only half of it.
 
+#[path = "track_renders/random_freezes.rs"]
+mod random_freezes;
 #[path = "track_renders/random_joins.rs"]
 mod random_joins;
 mod support;
