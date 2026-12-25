@@ -110,6 +110,7 @@ groups
 instruments
 loops
 mixing
+new-track
 prints
 regions
 server
