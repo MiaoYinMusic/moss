@@ -11,6 +11,7 @@
 //!   and `plugins/state_saver.rs` puts its settings into the project.
 //! * `plugins/built_in_effects.rs`: Moss's own effects, which need no plugin.
 //! * `audio_cache.rs`: audio files, from the disk into memory.
+//! * `file_overviews.rs`: waveforms and facts for the files in view.
 //! * `shared_renders.rs` makes files for collaborators. `export/mod.rs` queues mixes, stems
 //!   and in-place audio for `export/bounce.rs`. Both use copies from `export/offline_plugins.rs`.
 //! * `import.rs`: audio files, from anywhere into the project.
@@ -22,8 +23,10 @@ pub(crate) use background_task::Task;
 pub(crate) use export::bounce::remove_old_measurements;
 mod audio_cache;
 mod export;
+mod file_overviews;
 mod import;
 mod plugins;
+mod preview;
 mod sampler;
 mod shared_renders;
 pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
@@ -40,9 +43,13 @@ use moss_project_model::{Dirty, FileHash, PersonId, Project, Slot, SlotId, Track
 
 pub use audio_cache::{Analysis, Pitches};
 pub use controls::{BounceRange, FileState, SlotState, SlotStatus};
+pub use export::join::Joined;
 pub use export::levels::*;
+pub use file_overviews::FileOverview;
 pub(crate) use plugins::parameter_recording::RecordedAutomation;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
+pub use preview::Listening;
+pub(crate) use preview::Preview;
 
 use crate::playback_plan::{Material, Need, Samples, Shape};
 use crate::state::Core;
@@ -63,7 +70,7 @@ pub(crate) struct Surroundings<'a> {
     pub dirty: &'a Dirty,
     /// The files that the plan uses, those that are heard next first.
     pub needs: &'a [Need],
-    /// Files that have just arrived from the others and are in the store.
+    /// Files just downloaded or recorded into the store.
     pub arrived: &'a [FileHash],
     /// Render for the others only if there are others.
     pub is_shared: bool,
@@ -85,6 +92,7 @@ pub(crate) struct News {
 #[derive(Default)]
 pub(crate) struct Sounds {
     files: Files,
+    overviews: file_overviews::Overviews,
     slots: Slots,
     last_touched: Option<(SlotId, u32)>,
     renders: Renders,
@@ -93,9 +101,9 @@ pub(crate) struct Sounds {
     was_refused: bool,
     next_job: u64,
     measurements: export::levels::Measurements,
+    joins: export::join::Joins,
     finished: Vec<(JobId, Result<BounceResult, String>)>,
     imports: Imports,
-    preview: Option<sampler::Preview>,
     /// What the window was told.
     shown: Vec<Job>,
 }
@@ -126,14 +134,7 @@ impl Sounds {
     /// done. The engine is told about processors here; `Session::tick` sends the
     /// plan afterwards.
     pub fn tick(&mut self, core: &mut Core, around: &Surroundings) -> News {
-        if self
-            .preview
-            .as_ref()
-            .is_some_and(|p| !p.playing() || core.editor.project().zone(p.id).is_none())
-        {
-            self.preview = None;
-            core.engine.preview(None);
-        }
+        core.tick_preview();
         let has_edits = !around.dirty.tracks.is_empty();
 
         let project = core.editor.project();
@@ -161,8 +162,11 @@ impl Sounds {
         let needs = needs
             .chain(self.renders.needs())
             .chain(self.measurements.needs())
+            .chain(self.joins.needs())
             .cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
+        self.start_file(core);
+        self.tick_overviews(core, has_edits);
 
         let changed = self.slots.revision != core.plugins.revision();
         if changed {
@@ -213,6 +217,7 @@ impl Sounds {
             }
         }
         self.tick_levels(core, around.sharing);
+        self.tick_joins(core, around.sharing, &mut files);
         self.tell_jobs(core);
         News { files, tracks }
     }
@@ -354,6 +359,9 @@ impl Sounds {
     }
 
     fn cancel(&mut self, core: &mut Core, id: JobId) -> bool {
+        if self.cancel_join(core, id) {
+            return true;
+        }
         if self.measurements.cancel(id) {
             core.changed.jobs = true;
             return true;
@@ -374,6 +382,7 @@ impl Sounds {
     pub fn jobs(&self, project: &Project) -> Vec<Job> {
         let mut jobs: Vec<_> = self.bouncing.iter().map(Bouncing::job).collect();
         jobs.extend(self.measurements.jobs());
+        jobs.extend(self.joins.jobs());
         jobs.extend(self.imports.jobs());
         jobs.extend(self.renders.jobs(project));
         jobs.extend(self.files.jobs());
@@ -383,10 +392,12 @@ impl Sounds {
     /// The project goes on in another folder, with copies of all files that were
     /// complete. What is under way has to come into that one.
     pub fn store_changed(&mut self, core: &Core) {
+        self.overviews.store_changed();
         self.files.store_changed(&core.store);
         self.slots.store_changed();
         self.renders.store_changed();
         self.imports.store_changed(core);
+        self.joins.store_changed();
         for bounce in &mut self.bouncing {
             bounce.store_changed(core);
         }
@@ -399,8 +410,10 @@ impl crate::Session {
     /// not be imported any more, nor be kept for the next time.
     pub(crate) fn close_sounds(&mut self) -> Vec<String> {
         self.sounds.bouncing.clear();
+        self.sounds.joins = Default::default();
         self.sounds.tick_parameters(&mut self.core, true);
         self.sounds.renders = Renders::default();
+        self.sounds.overviews = Default::default();
         self.sounds.files = Files::default();
         self.finish_settings(true);
         self.sounds.slots.save_stats(&self.core);

@@ -626,13 +626,16 @@ impl Timeline {
         let between = self.lanes_above(rows.start)..self.lanes_above(rows.end);
         self.viewport.fit(time, rows, between, extent);
         self.fitted = Some((before, self.viewport));
-        // Otherwise the view would go back to the playhead at once.
+        self.leave_playhead(cx);
+        cx.notify();
+    }
+
+    /// Otherwise the view would go back to the playhead at once.
+    pub fn leave_playhead(&mut self, cx: &Context<Self>) {
         let playhead = self.document.read(cx).playhead();
-        let x = self.viewport.x_of(playhead);
-        if self.playing && !(0.0..extent.width).contains(&x) {
+        if self.playing && self.viewport.turns_at(playhead, self.extent(cx)) {
             self.catch = false;
         }
-        cx.notify();
     }
 
     pub fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {

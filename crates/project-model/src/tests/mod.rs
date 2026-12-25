@@ -2,6 +2,7 @@
 
 mod alternatives;
 mod arrangement;
+mod audio_files;
 mod bent_lines;
 mod chords;
 mod concurrent_edits;

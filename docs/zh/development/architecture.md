@@ -111,7 +111,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
         ├ workspace     Session + 选择、按轨道和时间排好的索引、提示
         ├ timeline      轨道区
         ├ presenters/*      把 Session 的内容变成视图的数据，把视图的事件变成 Session 的调用
-        └ 混音台、inspector、钢琴卷帘、音频编辑器、人员、历史、Share……（只认识自己的数据）
+        └ 混音台、inspector、钢琴卷帘、音频编辑器、工程音频、人员、历史、Share……（只认识自己的数据）
 ```
 
 - **`application`** 同时只打开一个工程。换工程时先关旧的，再开新的，因为键盘、声卡和文件夹的锁一次只能归一个。启动时指定的工程、`File` 菜单、Finder 里双击都走 `application::perform`。启动时没有指定工程，就由 `projects::startup` 打开上次的工程或启动窗口。
@@ -179,7 +179,9 @@ cargo run --release -p moss --features offscreen -- --bench-offscreen --clips 10
 
 `ActionRunner::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。
 
-并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `ActionRunner::job` 查询。没有连接在查的由 `SharedRunnerState::collect` 继续收取。用 `ActionRunner::cancel` 取消。
+并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发。`flatten_takes` 带 `merge:true` 时和 `join_regions` 需要新录音时也单独发。接合有自己的队列。`Session::join_progress` 给出进度，`take_finished_job` 返回的结果类型与并轨相同。
+
+拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `ActionRunner::job` 查询。没有连接在查的由 `SharedRunnerState::collect` 继续收取。用 `ActionRunner::cancel` 取消。
 
 ### 给 Moss 加操作时要满足什么
 

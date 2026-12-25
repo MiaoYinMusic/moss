@@ -2173,6 +2173,102 @@ fn sound(e: &Editor, track: TrackId) -> Vec<String> {
 }
 
 #[test]
+fn halves_of_a_folder_join_at_once_only_where_the_sound_goes_on() {
+    let cross = |e: &mut Editor, clip| {
+        e.set_fade_length(&[clip], false, 100.).unwrap();
+        e.set_fade_type(&[clip], crate::FadeType::X).unwrap();
+    };
+    // The same take before and after a gap, or on both sides of the cut.
+    for (silent_until, at_once) in [(1.5, false), (1., true)] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let folder = e.record(track, &passes(1, &[(0., 2.); 2]))[0];
+        if silent_until > 1. {
+            e.comp(folder, &[stroke(1., silent_until, None)]).unwrap();
+        }
+        let right = e.split_clips(&[folder], BAR).unwrap()[0];
+        cross(&mut e, folder);
+        assert_eq!(e.joins_at_once(&[folder, right]).unwrap(), at_once);
+    }
+    // Two takes that are one recording.
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let b = e.split_clips(&[a], BAR).unwrap()[0];
+    let folder = e.pack_takes(&[a, b]).unwrap();
+    let right = e.split_clips(&[folder], BAR).unwrap()[0];
+    cross(&mut e, folder);
+    assert_eq!(e.project().audio_spans(track).len(), 1);
+    assert!(e.joins_at_once(&[folder, right]).unwrap());
+}
+
+/// Nothing is heard of the folder, but it lies over what is behind the first half.
+#[test]
+fn a_join_does_not_hide_a_region_under_a_silent_folder() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let b = e.split_clips(&[a], BAR).unwrap()[0];
+    let half = BAR / 2;
+    let takes = [2, 3].map(|file| {
+        e.add_recording(track, two_bars(file), half, half, "")
+            .unwrap()
+    });
+    let folder = e.pack_takes(&takes).unwrap();
+    let c = e.project().clip(folder).unwrap();
+    let silence = Stroke {
+        start: c.source_start,
+        end: c.source_end,
+        take: None,
+    };
+    e.comp(folder, &[silence]).unwrap();
+    assert_eq!(e.heard(track), [(0., 0.5, 1, 0.), (1., 2., 1, 1.)]);
+    let before = e.project().clone();
+    let at_once = e.join_clips(&[a, b]);
+    assert!(matches!(at_once, Err(crate::EditError::NeedsRecording)));
+    let recorded = e.replace_with_recording(&[a, b], two_bars(3), 2 * BAR, "Pair");
+    assert!(
+        matches!(recorded, Err(crate::EditError::Impossible(why)) if why.starts_with("Another region"))
+    );
+    assert_eq!(*e.project(), before);
+}
+
+/// Playback remembers where something underneath was cut. Nobody hears that.
+#[test]
+fn two_halves_under_another_region_join_again() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let under = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let over = e.add_recording(track, two_bars(2), 0, 0, "").unwrap();
+    e.trim_right(&[(over, BAR + BEAT)]).unwrap();
+    e.set_fade_length(&[over], false, 100.).unwrap();
+    e.set_fade_curve(&[over], false, 42).unwrap();
+    let right = e.split_clips(&[under], BAR).unwrap()[0];
+    assert_eq!(e.join_clips(&[under, right]).unwrap(), under);
+}
+
+#[test]
+fn joining_two_of_three_flattened_takes_keeps_the_next_seam() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let folder = e.record(track, &passes(1, &[(0., 3.); 2]))[0];
+    let take = Some(e.take(folder, 0));
+    e.comp(folder, &[stroke(0., 1., take), stroke(2., 3., take)])
+        .unwrap();
+    let parts = e.flatten_takes(&[folder]).unwrap();
+    assert_eq!(parts.len(), 3);
+    let before = e.project().audio_spans(track);
+    // The seam needs some sound behind the end.
+    let mut new = two_bars(2);
+    new.frames += 480;
+    e.replace_with_recording(&parts[..2], new, 2 * BAR, "Voice")
+        .unwrap();
+    let after = e.project().audio_spans(track);
+    assert!(after[0].seam_after && after[1].seam_before);
+    assert_eq!(after[1], before[2]);
+}
+
+#[test]
 fn cuts_joins_and_flattening_are_not_heard() {
     use crate::FadeType::{EqP, Out, X, XS};
     let seeds = std::env::var("MOSS_SEEDS").ok();

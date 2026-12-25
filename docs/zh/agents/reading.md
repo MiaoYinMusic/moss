@@ -9,6 +9,7 @@
 | 工程 | 名字、速度、拍号、调号（定过才有）、和弦数、段落、标记、轨道（谁的、什么乐器、推子）、每条轨道有哪些片段 |
 | 片段 | 音符、弯音、踏板、修剪、增益和渐变。录音按实际播放顺序列出起音的位置和强弱。倒放时位置也跟着变。关闭 Flex 后显示原来的位置。只固定边缘的标记不算起音 |
 | 混音 | 通道条、发送、效果器和每个旋钮现在的值、范围、单位。自动化曲线 |
+| 工程里的音频文件 | 录音和采样，也包括歌里已经不用的文件 |
 | 听 | 某条轨道或整首歌某一段的峰值、响度、频谱，改之前和改之后可以比 |
 | 选中的 | 人现在选中了什么、播放头和循环在哪里。这样人可以在 Moss 里指，再对智能体说“这里” |
 | 历史 | 最近谁改了什么 |
@@ -27,11 +28,20 @@
 | `automation` | 不给 `track` 时按曲线分页，每项有通道条 `track`、控件（`control`、`send` 或插槽和旋钮、参数）、点数 `points`、首尾位置 `from` 和 `to`。给了 `track` 就逐点列出，[通往下一点的线弯曲](editing.md#自动化)时带 `bend`，下一点删掉后仍保留。速度另读 `tempo` |
 | `strip` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。在本机运行的插件有音符输入时给 `takes_notes`，有音符输出时给 `sends_notes`，见[给第三方效果器的音符](../features/instruments-and-routing.md#给第三方效果器的音符)。Drums 的 `pads` 把鼓名映射到音名 |
 | `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。`knobs` 和 `presets` 也可在插入前给自带效果器或乐器名，例如 `{"kind":"knobs","slot":"EQ"}`。每行依次是旋钮名、范围或选项、默认值、数值的单位。Limiter 另有 `ceiling` 说明真峰值余量。Chord 的 `voice_off` 说明 `25 st` 关闭该声部，已插入的 Chord 另列逐键和弦。AU、VST3 和 CLAP 的参数值来自运行中的实例。只有共享的自动化参数名可用时，列出编号和名字。`knobs` 和 `parameters` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文 |
+| `audio` | [工程里的音频文件](#工程里的音频文件)，每个文件一行，新的在前。只看没用到的文件，给 `{"kind":"audio","unused":true}` |
 | `zones` | Sampler 的 `slot`。列出源录音的编号 `recording`、文件名（无原文件名时用片段名或 `recording`）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、互斥组和倒放 |
 | `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，片段移调前的值。给 `take` 只看那一遍，不切换播放。合成省略 `take` 按听到的顺序列，位置和长度截在合成的切口。每行的 `take` 和该遍里的 `number` 可一起用来改音 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"`。`details` 也能用和 `region` 一样的 `regions`，每页最多 100 个片段，按 `more` 和 `skip` 续读，省略的字段同样列在 `defaults`。把 `read takes` 里的序号交给 [`audition_take`](mcp.md#本机走带)，让用户试听这个分段 |
 
 [轨道文件夹](editing.md#同时改几条通道条)的主轨和子轨可用 `read project` 查看。每条轨道有 `stack`，主轨有 `stack_kind` 和 `subtracks`，Folder 里的轨道另给 `effective_volume_db`。
+
+## 工程里的音频文件
+
+`read audio` 的 `items` 每页最多 100 个文件。`more` 大于 0 时，用返回的 `skip` 续读。每行有和 `details`、`zones` 一样的录音编号 `recording`、名字 `name`，还有和历史里一样的 `person` 和 `unix_ms`。
+
+- `uses` 是用到这个文件的片段 `regions` 和 Sampler 采样区 `zones` 的总数。这两项和轨道 `tracks` 都列短编号。一个分段文件夹里，同一文件只算一次。没选来听的那一遍也算。
+- `seconds` 是整个文件的秒数。只知道采样区的起止位置时为 `null`。Moss 读过文件概况后，还列出格式 `format`、采样率 `sample_rate`（Hz）、位深 `bits`（已知时）、声道数 `channels` 和字节数 `bytes`。
+- 没用到的文件在本机磁盘上，`state` 也是 `ready`。其他状态有 `loading`、`downloading`（这两种都给进度 `percent`）、`damaged`、`missing` 和 `with others`。最后一种表示别人可能有这个文件。读清单不会下载。用 [`add_audio`](editing.md#写入片段) 把它加到歌里就会取回来。
 
 ## 收藏和插件分组
 

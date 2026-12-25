@@ -12,7 +12,7 @@ use moss_project_model::{
     Project, Slot, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    Changed, FinishedRecording, RecordingPreview, RegionSound, Session, SessionError,
+    Changed, FileState, FinishedRecording, RecordingPreview, RegionSound, Session, SessionError,
 };
 
 use crate::macos::{self, MicrophoneAccess};
@@ -94,6 +94,9 @@ pub struct Workspace {
     /// For pictures and tests without a microphone.
     #[cfg(any(test, feature = "capture"))]
     pub example_recording: Option<RecordingPreview>,
+    /// The state of a file, and whether somebody else may have it.
+    #[cfg(any(test, feature = "capture"))]
+    pub example_files: HashMap<FileHash, (FileState, bool)>,
 }
 
 /// Sorted by start. The running end also finds regions that began off screen.
@@ -169,6 +172,8 @@ impl Workspace {
             demo_peaks: HashMap::new(),
             #[cfg(any(test, feature = "capture"))]
             example_recording: None,
+            #[cfg(any(test, feature = "capture"))]
+            example_files: HashMap::new(),
         };
         this.refresh();
         this
@@ -238,19 +243,26 @@ impl Workspace {
             crate::application::look_for_templates(cx);
             cx.notify();
         }
-        // Follow a replacement before refresh falls back to the first track.
+        // Refresh drops the old regions and falls back to the first track after a replacement.
         if changed.jobs {
             // The session reports normalization limits and failures as notices.
             drop(self.session_mut().take_levels());
             for (_, result) in self.session_mut().take_finished() {
-                if let Ok(result) = result
+                let (Ok(result), Some(selected)) = (result, self.selection.track) else {
+                    continue;
+                };
+                if self.project().track(selected).is_none()
                     && let Some(&track) = result.tracks.first()
-                    && self
-                        .selection
-                        .track
-                        .is_some_and(|id| self.project().track(id).is_none())
                 {
                     self.select(Some(track), result.regions, cx);
+                } else if !self.selection.regions.is_empty()
+                    && self
+                        .selected_regions()
+                        .all(|c| result.regions.contains(&c.id))
+                    && (result.tracks.iter())
+                        .any(|&t| [t, self.session().visible_parent(t, false)].contains(&selected))
+                {
+                    self.select(Some(selected), result.regions, cx);
                 }
             }
         }
@@ -492,6 +504,26 @@ impl Workspace {
     pub fn peaks(&self, file: FileHash) -> Option<Arc<Peaks>> {
         let demo = || self.demo_peaks.get(&file).cloned();
         self.session().peaks(file).or_else(demo)
+    }
+
+    /// The recordings of the demo are never missing.
+    pub fn file_state(&self, file: FileHash) -> FileState {
+        #[cfg(any(test, feature = "capture"))]
+        if let Some(&(state, _)) = self.example_files.get(&file) {
+            return state;
+        }
+        match self.demo_peaks.contains_key(&file) {
+            true => FileState::Ready,
+            false => self.session().file_state(file),
+        }
+    }
+
+    pub fn is_with_others(&self, file: FileHash) -> bool {
+        #[cfg(any(test, feature = "capture"))]
+        if let Some(&(_, with_others)) = self.example_files.get(&file) {
+            return with_others;
+        }
+        self.session().is_with_others(file)
     }
 
     /// The audible position, in ticks.

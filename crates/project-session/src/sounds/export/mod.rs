@@ -4,6 +4,7 @@
 pub(super) mod bounce;
 pub(super) mod bounce_in_place;
 pub(super) mod bounce_plan;
+pub(super) mod join;
 pub(super) mod levels;
 pub(super) mod offline_plugins;
 pub(super) mod true_peak;

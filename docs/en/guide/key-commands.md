@@ -71,6 +71,11 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Project | File → Save as Template… / New from Template | Keep the project as a starting point / begin a new project from one. See [Templates](#templates) |
 | Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
 | Window | ⌘, / ⌘Q | Open Settings / quit. In Settings, ⌘W closes Settings. ⌘， also opens Settings |
+| Project Audio | F / ⌘F | Show or hide the file list / open it and select the search text. Search for words in the file name or the person’s name. Unused shows files with no regions or Sampler zones |
+| Project Audio | ↑ / ↓, ← / → | Select a file, collapse or expand its uses and takes. Click a region to find it in the song. Selecting a region in the song also selects its file. While the list has the focus, keys such as Delete, ⌘Delete and ⌘R leave regions and tracks alone |
+| Project Audio | ⌥Space / click the large waveform | Play or stop the selected file / listen from that point. A take’s button starts at that take and plays through to the end of the file. Space still controls the song |
+| Project Audio | ⌘Return in the list / Add at Playhead | Place the file on the selected audio track. If it won’t fit or you selected another kind of track, Moss creates a track below it. ⌘Z undoes both steps |
+| Project Audio | Drag a file to the Tracks area / + | Reuse the file at the snapped position on an audio track or on a new track at the bottom. As with files from the Finder, you can also drop it on a Sampler, an empty instrument track header or empty space below the headers / import an audio file. You can also drop files from the Finder on the list to import them at the playhead |
 | Window | I / X / P or E | Toggle the inspector / mixer / editor. P and E open the same pane. MIDI selections show the Piano Roll and audio selections show the Audio Editor |
 | Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Open New Track / create an audio track / create a software instrument track |
 | New Track | S / A / B | Create a software instrument track / an audio track / a bus. A song without tracks shows the same cards in the Tracks area, and the keys work there too. While Musical Typing is open, its letters play notes |
@@ -117,7 +122,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Regions | Drag the lower half of either edge / upper half of the right edge | Trim / loop. Hover for the loop symbol. Drag right to repeat and see the count. The drag snaps to whole passes and stops at the next region on the track. Selected regions loop together. Regions already looping to another position stay unchanged. Drag the right edge of the last pass to change the count or drag back to the first pass to turn looping off |
 | Regions | ⌃M / ⌃L / ⌘R | Mute / loop to the next region or project end / repeat |
 | Regions | ⌘A / ⌘C / ⌘X / ⌘V | Select all / copy / cut / paste on the selected track at the playhead. Repeated pastes follow one another. When stopped, the playhead moves past the pasted material. If it sits inside the original or a copy, the paste follows that region to avoid overlap |
-| Regions | ⌘T / ⌘J | Split at the playhead / join regions on one track. With no selection, split all regions crossing the playhead. For audio, you can only rejoin pieces you split earlier |
+| Regions | ⌘T / ⌘J | Split at the playhead / join selected regions on each track. With no selection, ⌘T splits all regions crossing the playhead |
 | Tracks area | Click Scissors in the toolbar, then click a region | Split at the pointer. Click the arrow next to Scissors to return to the Pointer tool |
 | Regions | Semicolon | Move the start of the selection to the playhead |
 | Regions and notes | ⌫ or Delete / ⌥← / ⌥→ | Delete selection / nudge left / nudge right |
@@ -126,6 +131,16 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | MIDI region inspector | Apply MIDI Effects to Region | Write the result to selected regions, remove sustain events used by the arpeggiator, keep other controllers and bypass MIDI effects on the same track. ⌘Z restores everything in one step |
 | More in the region inspector, Piano Roll toolbar | Q-Swing, Q-Strength, Q-Range | Set swing, strength and distance from the grid, then use Quantize |
 | MIDI and audio | Q | Quantize selected regions, including mixed MIDI and audio selections, in one undoable step. The Tracks area uses the LCD division. Editors use their own grids, except Smart in the Audio Editor also uses the LCD division. Moss enables Flex on audio tracks as needed. If audio has yet to download to this Mac, only MIDI gets quantized |
+
+### Join regions
+
+Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them, select it too or move it away. Unmute muted regions or leave them out.
+
+Consecutive pieces of one recording fit back together without a new file if their settings still match and you hear no fade between them. For other audio, Moss makes a new recording on the same track. It sounds the same. The file includes region gains, fades, crossfades, silence in gaps, Flex and pitch edits, Transpose, Reverse, Stretch and every loop pass.
+
+Moss records the sound before the track’s plug-ins, fader, sends and automation. They still work on the new region. Follow Tempo is on if any of the original regions had it on.
+
+Press ⌘Z to restore the original regions on all tracks in one step. This lets you change the individual parts and fades again. Moss keeps the old files.
 
 ## Piano Roll and Musical Typing
 
@@ -174,8 +189,10 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Take folder | Click an unused passage / ⇧-click a chosen passage | Use that take here, or the whole take if there is no comp / replace with silence |
 | Take folder | ⌥Q or the switch to the right of the title | Toggle Quick Swipe Comping. With it off, one click selects a whole take |
 | Take folder | ⇧⌘↑ / ⇧⌘↓ | Select the previous / next take or comp |
-| Take folder | Arrow right of title or right-click a take | Choose a take or comp, create a comp, rename, delete, flatten or unpack |
+| Take folder | Arrow right of title or right-click a take | Choose a take or comp, create a comp, rename, delete, flatten, **Flatten and Merge** or unpack |
 | Take folder | ⌃⌘F / ⌃⌘U / ⌃⇧⌘U | Pack selected audio regions into a take folder / unpack with unused takes muted / unpack to new tracks |
+
+**Flatten Take Folder** gives you a region for each part of the comp. **Flatten and Merge** makes one new recording of the comp and gives the region the folder’s name. A folder playing one whole take needs no new file. Press ⌘Z to edit the takes again.
 
 ### What becomes a take
 
@@ -219,7 +236,7 @@ The waveform is as high as the region’s Gain makes it. A red line along its lo
 | Audio | ⌥-click with Gain | Reset selected audio regions to 0 dB |
 | Audio | Escape | Cancel the Gain drag and return to the Pointer tool |
 | Audio | ⌃⌥G | Normalize Region Gain sets gain by true peak (dBTP) or integrated loudness (LUFS). Measure together, by track or by region. Loudness needs at least 400 ms. If a group has measurable loudness, shorter regions get the same gain. Moss skips silent files and limits gain to ±30 dB |
-| Audio | Inspector → More → Reverse | Play the trimmed passage backward from its end at the left edge. Flex Time suspends reverse. Flex Pitch allows reverse without moving the region. Flatten take folders first so each region has one recording |
+| Audio | Inspector → More → Reverse | Play the trimmed passage backward from its end at the left edge. Flex Time suspends reverse. Flex Pitch allows reverse without moving the region. Flatten a take folder first. Use Flatten and Merge to reverse the whole comp as one region |
 | Regions | ⌥-drag the lower-right corner, or either lower corner for MIDI | Stretch selected regions by the same ratio. MIDI and tempo-following audio use beats. Other audio uses seconds. Audio keeps its pitch. For audio regions, you can also double-click Stretch in the inspector and enter 25 to 400. Use 100 to reset. Moss makes MIDI aliases independent before changing notes and controllers |
 | Audio | ⌃F | Toggle Flex on selected audio tracks. On first use Moss analyzes the sound. Clear drum hits get Slicing and other audio gets Polyphonic. Turning Flex off and on keeps the algorithm |
 | Audio | Track header or Audio Editor → Flex Pitch | See notes and curves for a solo voice or instrument. Drag vertically to transpose, ⌥⇧-drag to fine-tune, drag horizontally to move or drag edges to resize. Tall tracks also allow vertical dragging |
@@ -323,6 +340,6 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Audio Editor and Drag | File and tempo tabs, separate waveforms for stereo channels, automatic page scrolling during playback, Shuffle L and Shuffle R |
 | Plug-ins and track stacks | Audio Units side chain inputs, Patch and Smart Controls |
 | MIDI | Activity display in the control bar (see MIDI settings for now), importing program changes, polyphonic key pressure and system exclusive messages |
-| Export | Filename templates, Project Audio Browser, option to write tempo information to WAV files |
+| Export | Filename templates, option to write tempo information to WAV files |
 
 The team **does not plan to add** Dolby Atmos, a sound library, virtual session players, stem separation, a built-in AI assistant and Logic Remote.

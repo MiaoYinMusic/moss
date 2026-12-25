@@ -57,10 +57,11 @@ pub use sharing::{
 };
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
-    FileImport, FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions,
-    JobId, Late, LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, Pitches, PluginHost,
-    RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus,
-    SourceAction, SystemPlugins, UnavailableAudio, has_regions, recorded_tempos, slice_tempo,
+    FileImport, FileOverview, FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget,
+    InPlaceOptions, JobId, Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter,
+    Normalize, Pitches, PluginHost, RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt,
+    SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins, UnavailableAudio, has_regions,
+    recorded_tempos, slice_tempo,
 };
 pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Output,
@@ -78,7 +79,7 @@ pub use moss_audio_engine::{
 pub use moss_effects::{
     Effect, Kind, Meters as EffectMeters, Parameter, Unit, compressor_curve, eq_response,
 };
-pub use moss_media_files::{Format, Peaks};
+pub use moss_media_files::{FileFacts, Format, Peaks};
 pub use moss_midi_input::{InputId, InputInfo, MidiEvent};
 pub use moss_plugin_host::{
     AudioConfig, Health, KeyPress, ParameterEdit, ParameterInfo, PluginError, PluginInfo, TimedEdit,

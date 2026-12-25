@@ -34,7 +34,7 @@ impl Rig<'_> {
         assert_eq!(self.has_dialog(), place == Place::Dialog);
     }
 
-    fn delete_all_tracks(&mut self) {
+    pub(super) fn delete_all_tracks(&mut self) {
         let all = self.all_tracks();
         if !all.is_empty() {
             let delete = |e: &mut moss_project_model::Editor| e.delete_tracks(&all);
@@ -47,7 +47,7 @@ impl Rig<'_> {
         self.frames();
     }
 
-    fn all_tracks(&mut self) -> Vec<TrackId> {
+    pub(super) fn all_tracks(&mut self) -> Vec<TrackId> {
         self.project(|p| p.tracks_in_order().iter().map(|t| t.id).collect())
     }
 
@@ -56,7 +56,7 @@ impl Rig<'_> {
     }
 
     /// The one with the green edge.
-    fn chosen_card(&mut self) -> Option<usize> {
+    pub(super) fn chosen_card(&mut self) -> Option<usize> {
         let edge = self.cx.debug_bounds("chosen-card")?.center();
         CARDS.iter().position(|(_, id, _)| {
             let card = self.cx.debug_bounds(id).unwrap();

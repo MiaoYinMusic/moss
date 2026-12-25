@@ -160,6 +160,13 @@ The source window in `Clip` always runs from low to high. Reverse playback reads
 
 Crossfades use recorded material beyond both edges. Missing material contributes silence. Exporting one side alone keeps only its contribution to the crossfade. For a reversed `PlanClip`, `first_frame` is the exclusive upper bound. The callback evaluates a rational curve per frame and takes its square root for equal-power fades.
 
+**Join Regions and Flatten and Merge.** Nothing predicts what playback will do. Moss makes the edit on a trial copy (`Editor::preview`), lets playback work out the whole track before and after, and compares the two (`playback/heard.rs`). Each piece has its file, its place in that file and all that moves its level: fades, crossfades, comp seams and the short fades of the engine at a cut. A difference of less than 0.1% of full level counts as none.
+
+- **At once.** Pieces of one recording that somebody split fit back together if the whole track sounds the same. So does a take folder that plays one whole take. Otherwise Moss makes a new recording.
+- **With a new recording.** Everything outside the new region must sound the same, and playback must give the new region at least the level of the old ones wherever they are heard. Otherwise Moss refuses the join. This happens, for example, if a fade runs on into the half of a split region that isn’t selected. It also refuses if another region is heard between the first and the last one.
+
+A worker cuts the selected pieces out of the sounds that playback uses, so nothing is stretched a second time. It renders them before track processing, with their gains and their part of each fade. It divides the result by the level that playback gives the new region in the trial copy, so a crossfade with a neighbor isn’t applied twice. The file keeps extra audio in front and behind for such edges, and `beat_zero` marks the region’s start. The worker counts whole frames from the start of the song, one tick per frame. Playback counts from where it starts, so a cut inside the file can lie one frame from where it was heard before. Before committing all tracks in one step, Moss checks the regions, playback spans and tempo against the original request and compares once more.
+
 ## How Moss stretches audio
 
 Region `stretch` is a duration multiplier. A value of 1 preserves the original length. With Follow Tempo on, Moss multiplies the two ratios. At tempo changes it maps source and project time through Flex.

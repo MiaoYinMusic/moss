@@ -12,6 +12,7 @@ mod global_tracks;
 mod loops;
 mod menus;
 mod new_track;
+mod project_audio;
 mod stacks;
 mod takes;
 
@@ -2682,7 +2683,7 @@ fn lie_apart(rig: &mut Rig, width: f32, selectors: &[&'static str]) {
     }
 }
 
-const CONTROL_BAR: [&str; 14] = [
+const CONTROL_BAR: [&str; 15] = [
     "inspector",
     "mixer-toggle",
     "editor-toggle",
@@ -2694,6 +2695,7 @@ const CONTROL_BAR: [&str; 14] = [
     "count-in",
     "metronome",
     "show-share",
+    "side-audio",
     "side-people",
     "side-history",
     "side-messages",

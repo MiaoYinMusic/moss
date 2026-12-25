@@ -590,6 +590,10 @@ fn run_every_example_twice_and_restore_the_song() {
         if action.name == "import_audio" {
             example["path"] = json!(rig.folder().join("Clicks.wav"));
         }
+        if action.name == "add_audio" {
+            let audio = read(&mut d, &mut rig, json!({"kind":"audio"}));
+            example["recording"] = audio["items"][0]["recording"].clone();
+        }
         if action.name == "import_midi" {
             let path = rig.folder().join("Keys.mid");
             let clip = rig
@@ -657,7 +661,7 @@ fn run_every_example_twice_and_restore_the_song() {
                         std::fs::remove_dir_all(template.path).unwrap();
                     }
                     "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi"
-                    | "slice_region" => {
+                    | "slice_region" | "join_regions" | "flatten_takes" => {
                         if action.name != "normalize_regions" {
                             assert_eq!(output["regions"].as_array().unwrap().len(), 1);
                         }
@@ -722,6 +726,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "add_group" => ("tracks", json!(["Bass", "Missing"])),
             "remove_group" | "set_group" => ("group", json!("g999")),
             "add_zone" => ("region", json!("r1")),
+            "add_audio" => ("recording", json!("unknown")),
             "set_zone" => ("keys", json!(["C4", "C2"])),
             "remove_zone" => ("zone", json!("z999")),
             "map_zones" => ("first", json!(128)),
@@ -846,6 +851,8 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("borrow that groove", "apply_groove"),
         ("less robotic and more natural", "humanize"),
         ("glue these regions together", "join_regions"),
+        ("consolidate regions into one file", "join_regions"),
+        ("flatten and merge a comp", "flatten_takes"),
         ("chop at transients", "slice_at_hits"),
         ("cut the region in two", "split_regions"),
         ("nudge it earlier", "move_regions"),
@@ -1355,6 +1362,147 @@ fn reading_installed_plugins_does_not_start_them_and_undo_is_per_agent() {
     desk.undo(&mut rig, step).unwrap();
 }
 
+fn comp_from_two_passes() -> (ActionRunner, Rig) {
+    let (mut desk, mut rig) = prepare();
+    let comp = request(json!([
+        {"do":"comp","region":"r4","parts":[["1","1.3",2],["1.3","2",1]]}
+    ]));
+    perform(&mut desk, &mut rig, &comp).unwrap();
+    (desk, rig)
+}
+
+#[test]
+fn joining_two_passes_returns_the_region_in_the_job() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let flatten = request(json!([{"do":"flatten_takes","regions":"r4"}]));
+    let flat = perform(&mut desk, &mut rig, &flatten).unwrap();
+    let parts = &flat["done"][0]["regions"];
+    assert_eq!(parts.as_array().unwrap().len(), 2);
+    let before = rig.project().clone();
+    let named = request(json!([{"do":"join_regions","regions":parts,"as":"voice"}]));
+    let error = perform(&mut desk, &mut rig, &named).unwrap_err();
+    assert!(error.text.contains("new recording") && error.text.contains("job"));
+    assert!(error.text.contains("“as”"));
+    let together = request(json!([
+        {"do":"join_regions","regions":parts},
+        {"do":"set_region","regions":"r3","mute":true}
+    ]));
+    let error = perform(&mut desk, &mut rig, &together).unwrap_err();
+    assert!(error.text.contains("alone"));
+    let join = request(json!([{"do":"join_regions","regions":parts}]));
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let job = answer["job"].as_u64().unwrap();
+    assert!(answer["step"].is_null());
+    assert!(desk.job(&mut rig, job).unwrap()["progress"].is_number());
+    assert_eq!(rig.project(), &before);
+    let done = finish(&mut desk, &mut rig, job);
+    assert!(done["error"].is_null(), "{done}");
+    let result = &done["result"];
+    assert_eq!(result["regions"].as_array().unwrap().len(), 1);
+    assert_eq!(result["recordings"].as_array().unwrap().len(), 1);
+    let region = &result["regions"][0];
+    let details = read(
+        &mut desk,
+        &mut rig,
+        json!({"kind":"details","region":region}),
+    );
+    assert_eq!(details["track"], result["tracks"][0]);
+    assert_eq!(details["end"], "2");
+    desk.undo(&mut rig, result["step"].as_u64().unwrap())
+        .unwrap();
+    same_song(&before, rig.project(), "join_regions");
+}
+
+#[test]
+fn flatten_and_merge_returns_one_region_named_after_the_folder() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let merge = json!({"do":"flatten_takes","regions":"r4","merge":true});
+    let together = request(json!([merge, {"do":"set_region","regions":"r3","mute":true}]));
+    let error = perform(&mut desk, &mut rig, &together).unwrap_err();
+    assert!(error.text.contains("alone"));
+    let before = rig.project().clone();
+    let answer = perform(&mut desk, &mut rig, &request(json!([merge]))).unwrap();
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    let result = &done["result"];
+    let view = desk.look(&rig, &Pointing::default());
+    let takes = view["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Takes")
+        .unwrap();
+    let regions = takes["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 1);
+    assert_eq!(result["regions"], json!([regions[0]["id"]]));
+    assert_eq!(regions[0]["name"], "Voice");
+    assert!(regions[0]["takes"].is_null());
+    desk.undo(&mut rig, result["step"].as_u64().unwrap())
+        .unwrap();
+    same_song(&before, rig.project(), "flatten_takes");
+}
+
+#[test]
+fn flatten_and_merge_of_a_whole_take_finishes_at_once() {
+    let (mut desk, mut rig) = prepare();
+    let choose = request(json!([{"do":"choose_take","region":"r4","take":1}]));
+    perform(&mut desk, &mut rig, &choose).unwrap();
+    let merge = request(json!([{"do":"flatten_takes","regions":"r4","merge":true}]));
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert!(answer["job"].is_null() && answer["step"].is_u64());
+    assert!(answer["done"][0]["queued"].is_null());
+    assert_eq!(answer["done"][0]["regions"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn flatten_and_merge_of_all_regions_leaves_out_what_is_no_folder() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let merge = request(json!([{"do":"flatten_takes","regions":"all","merge":true}]));
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    let left_out = answer["done"][0]["left_out"].as_array().unwrap();
+    let ids: Vec<_> = left_out.iter().map(|row| &row["region"]).collect();
+    assert_eq!(ids, ["r3", "r1", "r2"]);
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 1);
+    let nothing_left = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert!(nothing_left["job"].is_null(), "{nothing_left}");
+    assert_eq!(nothing_left["done"][0]["regions"], json!([]));
+}
+
+#[test]
+fn cancelling_a_join_leaves_both_tracks_untouched() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let setup = request(json!([
+        {"do":"flatten_takes","regions":"r4"},
+        {"do":"split_regions","regions":"r3","at":["2"]}
+    ]));
+    let made = perform(&mut desk, &mut rig, &setup).unwrap();
+    let before = rig.editor().document().clone();
+    let mixed = request(json!([{"do":"join_regions","regions":"all"}]));
+    let error = perform(&mut desk, &mut rig, &mixed).unwrap_err();
+    assert!(error.text.contains("MIDI") && error.text.contains("separately"));
+    let mut ids = made["done"][0]["regions"].as_array().unwrap().clone();
+    ids.extend_from_slice(made["done"][1]["regions"].as_array().unwrap());
+    let join = request(json!([{"do":"join_regions","regions":ids}]));
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let job = answer["job"].as_u64().unwrap();
+    assert!(desk.cancel(&mut rig, job));
+    let done = finish(&mut desk, &mut rig, job);
+    assert!(done["error"].as_str().unwrap().contains("r3"), "{done}");
+    assert!(done["result"].is_null());
+    assert_eq!(rig.editor().document(), &before);
+
+    let original = rig.project().clone();
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 2);
+    desk.undo(&mut rig, done["result"]["step"].as_u64().unwrap())
+        .unwrap();
+    same_song(&original, rig.project(), "join_regions");
+}
+
 #[test]
 fn joining_a_selection_by_track_leaves_out_unrelated_recordings() {
     let (mut desk, mut rig) = prepare();
@@ -1373,6 +1521,30 @@ fn joining_a_selection_by_track_leaves_out_unrelated_recordings() {
         .unwrap();
     assert_eq!(joined["events"].as_array().unwrap().len(), 4);
     desk.undo(&mut rig, answer["step"].as_u64().unwrap())
+        .unwrap();
+    same_song(&before, rig.project(), "join_regions");
+}
+
+/// One track needs a new recording, and the other one has only one region.
+#[test]
+fn joining_all_regions_in_a_job_leaves_out_a_track_with_one() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let setup = request(json!([
+        {"do":"flatten_takes","regions":"r4"},
+        {"do":"delete_regions","regions":["r1","r2"]}
+    ]));
+    perform(&mut desk, &mut rig, &setup).unwrap();
+    let before = rig.project().clone();
+    let join = request(json!([{"do":"join_regions","regions":"all"}]));
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let left_out = answer["done"][0]["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert_eq!(left_out[0]["region"], "r3");
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 1);
+    assert_eq!(rig.project().clips().count(), 2);
+    desk.undo(&mut rig, done["result"]["step"].as_u64().unwrap())
         .unwrap();
     same_song(&before, rig.project(), "join_regions");
 }
@@ -2265,6 +2437,11 @@ fn damaged_audio_is_not_pending_analysis() {
                 .contains("damaged")
         );
     }
+    let list = read(&mut desk, &mut rig, json!({"kind":"audio"}));
+    let recording = &list["items"][0]["recording"];
+    let add = request(json!([{"do":"add_audio","recording":recording,"at":"9"}]));
+    let error = perform(&mut desk, &mut rig, &add).unwrap_err();
+    assert!(error.text.contains("damaged"), "{error}");
 }
 
 #[test]
@@ -2464,6 +2641,206 @@ fn all_drum_pad_names_play_the_keys_in_read_strip() {
         assert_eq!(part["events"][i][4], name);
         assert_eq!(part["events"][i][2], kit["pads"][&name]);
     }
+}
+
+#[test]
+fn audio_lists_unused_recordings_and_adds_them_without_covering_a_region() {
+    let mut rig = Rig::new("Test");
+    let mut d = ActionRunner::new("Band");
+    let clip = import_clicks(&mut rig);
+    rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+    rig.open();
+    let unused = json!({"kind":"audio","unused":true});
+    let list = read(&mut d, &mut rig, unused.clone());
+    let row = &list["items"][0];
+    assert_eq!(row["person"], "Test");
+    assert!(row["unix_ms"].is_u64());
+    assert_eq!(row["name"], "Clicks.wav");
+    assert_eq!(row["state"], "ready");
+    assert_eq!(row["seconds"], 4.);
+    assert_eq!(row["uses"], 0);
+    let add = request(json!([{
+        "do":"add_audio","recording":row["recording"],"track":"Clicks","at":"2"
+    }]));
+    let first = perform(&mut d, &mut rig, &add).unwrap();
+    let done = &first["done"][0];
+    assert_eq!(done["new_track"], false);
+    assert_eq!(done["start"], "2");
+    assert_eq!(done["end"], "4");
+    assert_eq!(read(&mut d, &mut rig, unused)["items"], json!([]));
+    let used = read(&mut d, &mut rig, json!({"kind":"audio"}));
+    let file = &used["items"][0];
+    assert_eq!(file["recording"], row["recording"]);
+    assert_eq!(file["regions"], json!([done["region"]]));
+    assert_eq!(file["tracks"], json!([done["track"]]));
+    let second = perform(&mut d, &mut rig, &add).unwrap();
+    assert_eq!(second["done"][0]["new_track"], true);
+    assert_ne!(second["done"][0]["track"], done["track"]);
+    d.undo(&mut rig, second["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(rig.project().clips().len(), 1);
+    assert_eq!(rig.project().tracks_in_order().len(), 1);
+}
+
+#[test]
+fn the_hits_of_a_recording_that_was_just_added_are_waited_for() {
+    let mut rig = Rig::new("Test");
+    let mut d = ActionRunner::new("Band");
+    let clip = import_clicks(&mut rig);
+    rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+    rig.open();
+    let list = read(&mut d, &mut rig, json!({"kind":"audio"}));
+    let add = json!({"do":"add_audio","recording":list["items"][0]["recording"],"at":"1"});
+    let done = perform(&mut d, &mut rig, &request(json!([add]))).unwrap();
+    let measure = json!({"do":"measure","region":done["done"][0]["region"],"each":"hit"});
+    // No tick since then, so nothing has begun to read the file.
+    let job = perform(&mut d, &mut rig, &request(json!([measure]))).unwrap();
+    let result = finish(&mut d, &mut rig, job["job"].as_u64().unwrap());
+    assert!(!result["result"]["rows"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn audio_reads_the_whole_sample_after_its_trimmed_zone_is_gone() {
+    let mut rig = Rig::new("Test");
+    let mut d = ActionRunner::new("Band");
+    let path = rig.folder().join("Bell.wav");
+    moss_media_files::write_wav(&path, &[0.; 48_000], 48_000., 1, Format::Pcm24).unwrap();
+    let sampler = json!({"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Kit"});
+    perform(&mut d, &mut rig, &request(json!([sampler]))).unwrap();
+    let job = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"add_zone","slot":"s1","path":path}])),
+    )
+    .unwrap();
+    finish(&mut d, &mut rig, job["job"].as_u64().unwrap());
+    let trim = json!({"do":"set_zone","zone":"z1","end_seconds":0.25});
+    perform(&mut d, &mut rig, &request(json!([trim]))).unwrap();
+    let audio = json!({"kind":"audio"});
+    let list = read(&mut d, &mut rig, audio.clone());
+    let row = &list["items"][0];
+    assert_eq!(row["zones"], json!(["z1"]));
+    assert_eq!(row["uses"], 1);
+    assert_eq!(row["seconds"], 1.);
+    let remove = json!({"do":"remove_zone","zone":"z1"});
+    perform(&mut d, &mut rig, &request(json!([remove]))).unwrap();
+    rig.open();
+    let unread = read(&mut d, &mut rig, audio.clone());
+    assert_eq!(unread["items"][0]["uses"], 0);
+    assert!(unread["items"][0]["seconds"].is_null());
+    let add = request(json!([{"do":"add_audio","recording":row["recording"],"at":"1"}]));
+    let before = rig.editor().document().clone();
+    let wait = d.perform(&mut rig, &Pointing::default(), &add).unwrap();
+    assert!(matches!(wait, Outcome::NotYet(_)));
+    assert_eq!(rig.editor().document(), &before);
+    rig.show_files(&[]);
+    let done = perform(&mut d, &mut rig, &add).unwrap();
+    assert_eq!(done["done"][0]["end"], "1.3");
+    let after = read(&mut d, &mut rig, audio);
+    let file = &after["items"][0];
+    assert_eq!(file["seconds"], 1.);
+    assert!(file["format"].is_string());
+    assert_eq!(file["sample_rate"], 48_000.);
+    assert_eq!(file["bits"], 24);
+    assert_eq!(file["channels"], 1);
+    assert!(file["bytes"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn audio_with_others_is_requested_when_a_region_needs_it() {
+    use moss_project_model::{FileHash, NewRecording, TrackKind};
+    use moss_project_session::FileState;
+
+    let (mut host, mut guest) = together();
+    let file = FileHash([73; 32]);
+    let recording = NewRecording {
+        file,
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    host.edit(|e| {
+        e.group("Record", |e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let id = e.add_recording(track, recording, 0, 0, "Solo")?;
+            e.delete_clips(&[id])
+        })
+    })
+    .unwrap();
+    agree(&mut host, &mut guest);
+    let mut d = ActionRunner::new("Band");
+    let audio = json!({"kind":"audio"});
+    let list = read(&mut d, &mut guest, audio.clone());
+    let row = &list["items"][0];
+    assert_eq!(row["state"], "with others");
+    assert_eq!(row["uses"], 0);
+    assert!(guest.is_with_others(file));
+    let add = json!({"do":"add_audio","recording":row["recording"],"at":"1"});
+    perform(&mut d, &mut guest, &request(json!([add]))).unwrap();
+    guest.until("waiting for the recording", |s| {
+        matches!(s.file_state(file), FileState::Downloading(_))
+    });
+    let fetching = read(&mut d, &mut guest, audio);
+    assert_eq!(fetching["items"][0]["state"], "downloading");
+    assert_eq!(fetching["items"][0]["percent"], 0);
+}
+
+#[test]
+fn audio_that_nobody_has_or_during_a_recording_is_not_added() {
+    use moss_project_model::{FileHash, NewRecording, TrackKind};
+
+    let mut rig = Rig::new("Test");
+    let recording = NewRecording {
+        file: FileHash([73; 32]),
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    rig.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+        e.add_recording(track, recording, 0, 0, "Solo")
+    })
+    .unwrap();
+    let mut d = ActionRunner::new("Band");
+    let list = read(&mut d, &mut rig, json!({"kind":"audio"}));
+    let row = &list["items"][0];
+    assert_eq!(row["state"], "missing");
+    let add = request(json!([{"do":"add_audio","recording":row["recording"],"at":"9"}]));
+    let (keys, _) = rig.add_instrument("Keys");
+    rig.arm_track(keys, true);
+    let before = rig.editor().document().clone();
+    let error = perform(&mut d, &mut rig, &add).unwrap_err();
+    assert!(error.text.contains("Nobody"), "{error}");
+    rig.record().unwrap();
+    let result = perform(&mut d, &mut rig, &add);
+    rig.cancel_recording();
+    let error = result.unwrap_err();
+    assert!(error.text.contains("Stop recording"), "{error}");
+    assert_eq!(rig.editor().document(), &before);
+}
+
+#[test]
+fn an_unknown_recording_or_track_leaves_the_song_alone() {
+    let mut rig = Rig::new("Test");
+    let mut d = ActionRunner::new("Band");
+    let before = rig.editor().document().clone();
+    for (bad, word) in [
+        (
+            json!({"do":"add_audio","recording":"unknown","at":"1"}),
+            "read audio",
+        ),
+        (
+            json!({"do":"add_audio","recording":"unknown","at":"1","track":"Lost"}),
+            "Lost",
+        ),
+    ] {
+        let error = perform(&mut d, &mut rig, &request(json!([bad]))).unwrap_err();
+        assert!(error.text.contains(word), "{error}");
+    }
+    assert_eq!(rig.editor().document(), &before);
+    let bad = json!({"kind":"tempo","unused":true});
+    assert!(d.read(&mut rig, &Pointing::default(), bad).is_err());
 }
 
 #[test]

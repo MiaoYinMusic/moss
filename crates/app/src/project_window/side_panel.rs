@@ -1,11 +1,11 @@
-//! The panels on the right: what Logic does not have. People and history are views
-//! of their own; the messages are drawn here.
+//! The panels on the right. Only messages are drawn here.
 
 use gpui::{Context, Div, StyleRefinement, div, prelude::*, px};
 
-use crate::project_window::ProjectWindow;
+use crate::file_dialogs::Wanted;
 use crate::project_window::history_panel::local_time;
-use crate::project_window::layout::{SIDE_WIDTH, Side};
+use crate::project_window::layout::Side;
+use crate::project_window::{ImportFrom, ProjectWindow};
 use crate::{widgets, widgets::theme};
 
 impl ProjectWindow {
@@ -16,6 +16,11 @@ impl ProjectWindow {
         }
         let full = StyleRefinement::default().size_full();
         let panel = match side {
+            Side::Audio => div()
+                .on_drop(cx.listener(|this, files: &gpui::ExternalPaths, _, cx| {
+                    this.import(files.paths(), ImportFrom::Panel(Wanted::Audio), cx);
+                }))
+                .child(self.audio_panel.clone().cached(full)),
             Side::People => div().child(self.people_panel.clone().cached(full)),
             Side::History => div().child(self.history.clone().cached(full)),
             Side::Messages => self.render_messages(cx),
@@ -23,7 +28,7 @@ impl ProjectWindow {
         div()
             .debug_selector(|| "side".into())
             .flex_none()
-            .w(px(SIDE_WIDTH))
+            .w(px(side.width()))
             .h_full()
             .flex()
             .flex_col()

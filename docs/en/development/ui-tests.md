@@ -102,7 +102,7 @@ Use UTF-8 and end each command with a newline. Moss skips blank lines and commen
 
   For two copies of the same project, only fields marked `here` can differ in the first part.
 - `clock file` writes local monotonic time in nanoseconds, the playhead position in ticks and playback status. `quit` exits directly. Use `key cmd-q` to see any prompts before quitting.
-- To check a narrow panel on its own, run `target/release/moss --mute --show controls --capture controls.png 0`.
+- To check a narrow panel on its own, run `target/release/moss --mute --show controls --capture controls.png 0`. `--show audio` draws Project Audio with an invented file in every state, such as on its way or missing. `audio-open`, `audio-unused` and `audio-small` draw it expanded, filtered and in the smallest window with long names.
 
 ## Two people
 
@@ -245,6 +245,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `flexpitch` | Synthesize a monophonic melody. Edit pitch and gain together. Test undo, six handles, moves, trims, split and join, correction, MIDI conversion and whole-region transposition. Compare sample by sample | Both editor.png files for selection and handles, anna/menu.png for the context menu, anna/tracks.png for taller tracks and the region inspector |
 | `groups` | A selects a range, creates and renames a group and adds a member while B drags a fader. Check linked region selection and ⇧G, then compare synthetic tones sample by sample | settings.png, membership.png, drag.png, suspended.png |
 | `instruments` | A imports MIDI, opens all three instruments and drags a region to a track header. B edits a filter and adds notes. Both shared.wav files contain sound and match sample by sample | anna/Synth.png, anna/Drums.png, anna/Sampler.png, ben/notes.png |
+| `join` | Record takes, make a comp, flatten and join it, then use Flatten and Merge. Each result is one region “Vocals” with a new file, and Undo returns the parts. Project Audio lists the new file as used and the takes under Unused, and Undo swaps them | menu.png, flat.png, joined.png, merged.png, files.png, unused.png, files-small.png, undone.png |
 | `loops` | Drag a region edge to loop it while the collaborator pastes repeatedly | handle.png, looped.png, pasted.png |
 | `midifx` | A inserts an arpeggiator and selects a preset. B changes rate and adds notes. Start inside a chord, check middle.txt and compare bounces sample by sample. After applying effects, check timing, length, key and velocity of 16 notes, compare shared.wav and written.wav, then undo | anna/Arpeggiator.png, Chord.png, mixer.png, chain.png, inspector.png, ben/notes.png |
 | `mixing` | Buses, sends, effects, solo and automation curves | eq.png, reverb.png, solo.png, curve.png |
@@ -252,6 +253,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `new-track` | Several tracks with a searched instrument, undo, microphones on one computer only, an output that somebody else deletes, both at the cards of an empty song, a dropped file and an agent that prepares a recording | anna/search.png, details.png, microphones.png, no-output.png, empty.png, file.png |
 | `plugins` | Build the guide’s CLAP example, approve, check, insert, replace, reject a bad build and compare exports | agents.png, question.png, plugins.png |
 | `prints` | Only A has the effect. Compare playback and bounces before and after B receives the new sound | older.png, printed.png |
+| `project-audio` | Record cycle passes, count uses, preview an unused file, add and undo, search, expand and drag it into the song | empty.png, files.png, takes.png, copies.png, unused.png, playing.png, added.png, undone.png, search.png, open.png, dragged.png, small.png |
 | `regions` | Crossfades, curves, reverse, stretch and normalization | cross.png, curve.png, reverse.png, stretch.png, normalize.png |
 | `server` | Local server key validation, joining, calls, muting, reconnection and migration | settings-sharing.png, join.png, call.png, silenced.png, rejoin.png, moved.png |
 | `song` | Only A has the instrument. Import MIDI and check pitch bend, pedal and simultaneous instrument and vocal recording | imported.png, bend.png, playing.png, watching.png |

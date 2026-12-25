@@ -1,6 +1,7 @@
 //! What is heard when: the notes and the audio of a track, with regions, loops
 //! and overlaps worked out.
 
+pub(crate) mod heard;
 pub(super) mod instrument_renders;
 pub(super) mod track_renders;
 
@@ -758,23 +759,8 @@ impl Project {
         if !incoming && !outgoing {
             return range;
         }
-        let Some(recording) = self.recording(s.source) else {
+        let Some((head, tail)) = self.material(s) else {
             return range;
-        };
-        let output = |frame: u64| {
-            let frame = frame as f64;
-            (s.flex
-                .as_ref()
-                .map_or(frame, |(_, m)| m.output_frame(frame))
-                / s.speed)
-                .round()
-        };
-        let first = output(s.start_frame());
-        let length = output(recording.frames);
-        let (head, tail) = if s.reversed {
-            (length - first, first)
-        } else {
-            (first, length - first)
         };
         if incoming {
             let frames = (s.fade_in_frames() / 2).min(s.handle_frames(true));
@@ -788,6 +774,26 @@ impl Project {
             range.1 += self.tempo.after_frames(s.end, frames).ceil() as Ticks;
         }
         range
+    }
+
+    /// How many frames of its file it could play before its left edge, and from there on.
+    fn material(&self, s: &AudioSpan) -> Option<(f64, f64)> {
+        let recording = self.recording(s.source)?;
+        let output = |frame: u64| {
+            let frame = frame as f64;
+            (s.flex
+                .as_ref()
+                .map_or(frame, |(_, m)| m.output_frame(frame))
+                / s.speed)
+                .round()
+        };
+        let first = output(s.start_frame());
+        let length = output(recording.frames);
+        Some(if s.reversed {
+            (length - first, first)
+        } else {
+            (first, length - first)
+        })
     }
 
     /// Raw material for metering, independent of mute, overlap and neighbours.
@@ -818,12 +824,17 @@ impl Project {
         track: TrackId,
         is_there: impl Fn(&Clip) -> bool,
     ) -> Vec<AudioSpan> {
-        self.spans(track, is_there, |_| true)
+        self.solve(
+            self.clips_on(track),
+            |c| !c.muted && is_there(c),
+            |_| true,
+            |_| {},
+        )
     }
 
     /// Only the parts of the selected regions that can be heard in the song.
     pub fn heard_spans(&self, track: TrackId, selected: impl Fn(&Clip) -> bool) -> Vec<AudioSpan> {
-        self.spans(track, |_| true, selected)
+        self.solve(self.clips_on(track), |c| !c.muted, selected, |_| {})
     }
 
     /// Render just the selected contributions, retaining their share of each
@@ -889,14 +900,17 @@ impl Project {
         result
     }
 
-    fn spans(
+    /// Works out one track, whose regions the caller may already have. `window` gets each
+    /// part of a region that is heard, before those that play on without a seam become one.
+    pub(crate) fn solve<'a>(
         &self,
-        track: TrackId,
+        clips: impl Iterator<Item = &'a Clip>,
         is_there: impl Fn(&Clip) -> bool,
         selected: impl Fn(&Clip) -> bool,
+        mut window: impl FnMut(&AudioSpan),
     ) -> Vec<AudioSpan> {
-        let clips: Vec<_> = (self.clips_on(track))
-            .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio && is_there(clip))
+        let clips: Vec<_> = clips
+            .filter(|clip| clip.kind == TrackKind::Audio && is_there(clip))
             .map(|clip| (clip, self.sections(clip)))
             .collect();
         let mut passes: Vec<_> = clips
@@ -949,6 +963,7 @@ impl Project {
             if until > now && selected(clip) {
                 let parts = sections.iter();
                 for span in parts.filter_map(|s| self.audio_span(clip, s, from, (now, until))) {
+                    window(&span);
                     if let (Some(last), Some(id)) = (spans.last_mut(), lasts.last_mut())
                         && last.adjoins(&span, self.crosses(last, &span))
                     {

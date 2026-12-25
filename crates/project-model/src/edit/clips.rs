@@ -5,12 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::midi_takes::NoteCopies;
 use super::{Made, check_kind, check_range, finite, title};
 use crate::conflicts::SPLIT;
+use crate::playback::heard::{can_replace, same_sound};
+use crate::project::takes::SEAM_MS;
 use crate::project::value::{Birth, RecordingBirth};
 use crate::{
-    Automated, Bend, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, Field, FileHash, Loop,
-    MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId, Placement,
-    SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId,
-    TrackKind, Value, VersionId,
+    AudioSpan, Automated, Bend, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, FadeType, Field,
+    FileHash, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId,
+    Placement, SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks,
+    TrackId, TrackKind, Value, VersionId,
 };
 
 /// Where a clip should go.
@@ -361,18 +363,7 @@ impl Editor {
                     "audio cannot lie outside of the project",
                 ));
             }
-            // With a pickup in another tempo, this is the one before all changes.
-            let bpm = tempo.first();
-            let source = SourceId(editor.new_id());
-            let birth = Birth::Recording(Box::new(RecordingBirth {
-                file: recording.file,
-                frames: recording.frames,
-                beat_zero: recording.beat_zero,
-                bpm: bpm.get(),
-                author: editor.me,
-            }));
-            editor.put(source, Field::BIRTH, birth);
-            editor.put_tempo(source, tempo);
+            let source = editor.recording_source(&recording, tempo);
             let placement = Placement {
                 track,
                 sound_from: track,
@@ -392,6 +383,20 @@ impl Editor {
             editor.cut_left(&shown, shown.to_source(from.max(shown.start)));
             Ok(clip)
         })
+    }
+
+    fn recording_source(&mut self, recording: &NewRecording, tempo: &crate::TempoMap) -> SourceId {
+        let source = SourceId(self.new_id());
+        let birth = RecordingBirth {
+            file: recording.file,
+            frames: recording.frames,
+            beat_zero: recording.beat_zero,
+            bpm: tempo.first().get(),
+            author: self.me,
+        };
+        self.put(source, Field::BIRTH, Birth::Recording(Box::new(birth)));
+        self.put_tempo(source, tempo);
+        source
     }
 
     // ---- moving and copying ----------------------------------------------
@@ -1061,107 +1066,71 @@ impl Editor {
         right
     }
 
+    /// At least two on one track, in the order of time.
+    fn clips_to_join(&self, ids: &[ClipId]) -> Result<Vec<Clip>, EditError> {
+        let mut clips = self.find_clips(ids)?;
+        clips.sort_by_key(|c| (c.start, c.id));
+        clips.dedup_by_key(|c| c.id);
+        let [first, .., _] = clips.as_slice() else {
+            return Err(EditError::Impossible("select at least two regions to join"));
+        };
+        if clips.iter().any(|c| c.track != first.track) {
+            return Err(EditError::Impossible(
+                "only regions on the same track can be joined",
+            ));
+        }
+        if clips.iter().any(|c| c.muted != first.muted) {
+            return Err(EditError::Impossible(UNMUTE));
+        }
+        Ok(clips)
+    }
+
+    /// Whether [`Self::join_clips`] can do it, or a new recording is needed. Nothing is
+    /// changed.
+    pub fn joins_at_once(&mut self, clips: &[ClipId]) -> Result<bool, EditError> {
+        if self.clips_to_join(clips)?[0].kind == TrackKind::Instrument {
+            return Ok(true);
+        }
+        match self.preview(|e| e.join_clips(clips).map(drop)) {
+            Ok(_) => Ok(true),
+            Err(EditError::NeedsRecording) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Makes an edit of these regions, which are on one track, if nobody hears it.
+    fn unheard<R>(
+        &mut self,
+        clips: &[Clip],
+        edit: impl FnOnce(&mut Self) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        let (track, muted) = (clips[0].track, clips[0].muted);
+        // Muted ones are compared as they would be heard.
+        let is_there = |c: &Clip| match muted {
+            true => clips.iter().any(|it| it.id == c.id),
+            false => !c.muted,
+        };
+        let before = self.project.heard(track, is_there, |_| true);
+        let result = edit(self)?;
+        self.settle();
+        if same_sound(&before, &self.project.heard(track, is_there, |_| true)) {
+            return Ok(result);
+        }
+        Err(needs_recording(muted))
+    }
+
     /// Makes one region of several on the same track. Notes that were cut off at
-    /// an edge stay cut off, and loops become real notes.
+    /// an edge stay cut off, and loops become real notes. Audio needs a new recording if
+    /// one could hear the difference.
     pub fn join_clips(&mut self, clips: &[ClipId]) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Join Regions", |editor| {
-            let mut clips = editor.find_clips(clips)?;
-            clips.sort_by_key(|clip| (clip.start, clip.id));
-            clips.dedup_by_key(|clip| clip.id);
-            let [first, others @ ..] = clips.as_slice() else {
-                return Err(EditError::Impossible("select at least two regions to join"));
-            };
-            let Some(last) = others.last() else {
-                return Err(EditError::Impossible("select at least two regions to join"));
-            };
-            if others.iter().any(|clip| clip.track != first.track) {
-                return Err(EditError::Impossible(
-                    "only regions on the same track can be joined",
-                ));
-            }
-            if others.iter().any(|c| c.muted != first.muted) {
-                return Err(EditError::Impossible(
-                    "Unmute the muted regions or leave them out before joining.",
-                ));
-            }
-            if first.kind == TrackKind::Audio
-                && others
-                    .iter()
-                    .any(|c| (c.transpose, c.fine_tune) != (first.transpose, first.fine_tune))
-            {
-                return Err(EditError::Impossible(
-                    "match Transpose and Fine Tune before joining, or use Bounce in Place",
-                ));
-            }
-            let continues = |pair: &[Clip]| {
-                (pair[0].source, pair[0].chosen) == (pair[1].source, pair[1].chosen)
-                    && pair[0].sound_from == pair[1].sound_from
-                    && pair[0].looped == Loop::Off
-                    && pair[0].follow_tempo == pair[1].follow_tempo
-                    && pair[0].reverse == pair[1].reverse
-                    && pair[0].stretch == pair[1].stretch
-                    && pair[0].gain_db == pair[1].gain_db
-                    && (if pair[0].reversed {
-                        pair[0].source_start == pair[1].source_end
-                    } else {
-                        pair[0].source_end == pair[1].source_start
-                    })
-                    && pair[0].end() == pair[1].start
-            };
-            if clips.windows(2).all(continues) && last.looped == Loop::Off {
-                // They were split before.
-                if first.reversed {
-                    editor.put(first.id, Field::LEFT, last.source_start);
-                } else {
-                    editor.put(
-                        first.id,
-                        Field::RIGHT,
-                        written_value(editor, last.id, Field::RIGHT),
-                    );
-                }
-                for field in [
-                    Field::FADE_OUT,
-                    Field::FADE_OUT_CURVE,
-                    Field::FADE_TYPE,
-                    Field::COMP_SEAM,
-                    Field::CROSS_LENGTH,
-                    Field::FADE_OUT_AFTER,
-                ] {
-                    editor.put(first.id, field, written_value(editor, last.id, field));
-                }
-                for clip in others {
-                    editor.put(clip.id, Field::DELETED, true);
-                }
-                return Ok(first.id);
+            let clips = editor.clips_to_join(clips)?;
+            let (first, others) = (&clips[0], &clips[1..]);
+            if clips.windows(2).all(|pair| continues(&pair[0], &pair[1])) {
+                return editor.unheard(&clips, |e| Ok(e.reunite(&clips)));
             }
             if first.kind == TrackKind::Audio {
-                let why = if clips.iter().any(|c| c.looped != Loop::Off) {
-                    "Turn off looping before joining these recordings."
-                } else if others.iter().any(|c| c.gain_db != first.gain_db) {
-                    "Match the region gains before joining, or use Bounce in Place."
-                } else if clips.windows(2).any(|p| p[0].end() < p[1].start) {
-                    "Close the gap between the regions before joining."
-                } else if clips.windows(2).any(|p| p[0].end() > p[1].start) {
-                    "Remove the overlap between the regions before joining."
-                } else if others
-                    .iter()
-                    .any(|c| (c.source, c.chosen) != (first.source, first.chosen))
-                {
-                    let file = |c: &Clip| editor.project.recording(c.source).map(|r| r.file);
-                    if others.iter().all(|c| file(c) == file(first)) {
-                        "These parts of the same file now have separate recordings for Flex or pitch edits. Undo those edits before joining, or use Bounce in Place."
-                    } else {
-                        "Choose parts of the same recording or use Bounce in Place."
-                    }
-                } else if others.iter().any(|c| {
-                    (c.follow_tempo, c.reverse, c.stretch)
-                        != (first.follow_tempo, first.reverse, first.stretch)
-                }) {
-                    "Match Follow Tempo, Reverse and Stretch before joining."
-                } else {
-                    "Choose consecutive parts of the source recording or use Bounce in Place."
-                };
-                return Err(EditError::Impossible(why));
+                return Err(needs_recording(first.muted));
             }
             if clips.iter().any(|clip| clip.chosen.is_some()) {
                 return Err(EditError::Impossible(
@@ -1179,6 +1148,160 @@ impl Editor {
 
             editor.join_midi_clips(&clips)
         })
+    }
+
+    /// Puts what was split before together again.
+    fn reunite(&mut self, clips: &[Clip]) -> ClipId {
+        let (first, last) = (&clips[0], &clips[clips.len() - 1]);
+        if first.reversed {
+            self.put(first.id, Field::LEFT, last.source_start);
+        } else {
+            self.put(
+                first.id,
+                Field::RIGHT,
+                written_value(self, last.id, Field::RIGHT),
+            );
+        }
+        for field in [
+            Field::FADE_OUT,
+            Field::FADE_OUT_CURVE,
+            Field::FADE_TYPE,
+            Field::COMP_SEAM,
+            Field::CROSS_LENGTH,
+            Field::FADE_OUT_AFTER,
+        ] {
+            self.put(first.id, field, written_value(self, last.id, field));
+        }
+        for clip in &clips[1..] {
+            self.put(clip.id, Field::DELETED, true);
+        }
+        first.id
+    }
+
+    /// Makes one region of a take folder that plays one take from its beginning to its
+    /// end. A comp needs a new recording.
+    pub fn merge_takes(&mut self, clip: ClipId) -> Result<ClipId, EditError> {
+        self.edit(ChangeKind::Edit, "Flatten and Merge", |editor| {
+            let old = editor.find_clip(clip)?;
+            editor.unheard(std::slice::from_ref(&old), |e| {
+                let parts = e.flatten_takes(&[clip]);
+                parts.map_err(|error| match error {
+                    EditError::Impossible(_) if old.kind == TrackKind::Audio => {
+                        needs_recording(old.muted)
+                    }
+                    error => error,
+                })?;
+                e.rename_clips(&[clip], &old.name)
+            })?;
+            let new = editor.find_clip(clip)?;
+            // Of several parts, this is the first one.
+            if (new.start, new.length) != (old.start, old.length) {
+                return Err(needs_recording(old.muted));
+            }
+            Ok(clip)
+        })
+    }
+
+    /// Puts one region in the place of these. `recording` has what
+    /// [`sound_to_join`](crate::Project::sound_to_join) gives for them. It fails if one
+    /// could hear a difference.
+    pub fn replace_with_recording(
+        &mut self,
+        clips: &[ClipId],
+        recording: NewRecording,
+        end: Ticks,
+        name: &str,
+    ) -> Result<ClipId, EditError> {
+        self.group("Join Regions", |e| {
+            let ids: BTreeSet<_> = clips.iter().copied().collect();
+            let old = ids.iter().map(|&id| e.find_clip(id));
+            let old = old.collect::<Result<Vec<_>, _>>()?;
+            let Some(first) = old.iter().min_by_key(|c| (c.start, c.id)) else {
+                return Err(EditError::Impossible("Select audio regions to join."));
+            };
+            let (track, start) = (first.track, first.start);
+            if first.kind != TrackKind::Audio || old.iter().any(|c| c.track != track) {
+                return Err(EditError::Impossible("Select regions on one audio track."));
+            }
+            if recording.frames == 0 {
+                return Err(EditError::OutOfRange("the recording is empty"));
+            }
+            check_range(start, end.saturating_sub(start))?;
+            let before = (e.project).heard(track, |c| !c.muted, |c| ids.contains(&c.id));
+            // It would hide a part of the new region, and the file has nothing there.
+            if (before.iter()).any(|h| !h.is_selected && h.span.start < end && h.span.end > start) {
+                return Err(EditError::Impossible(AMONG));
+            }
+            let joined = e.joined_recording(first, &recording, end, name);
+            e.put(
+                joined,
+                Field::FOLLOW_TEMPO,
+                old.iter().any(|c| c.follow_tempo),
+            );
+            if let Some(last) = before.iter().find(|h| h.is_selected && h.span.end == end) {
+                e.keep_join_edge(joined, &last.span);
+            }
+            for clip in &old {
+                e.note_bounce_source(clip.id);
+                if clip.chosen.is_some() {
+                    // What Flatten writes, so that a choice made meanwhile is a conflict.
+                    e.put(clip.id, Field::TAKE, Value::Unset);
+                }
+                e.put(clip.id, Field::DELETED, true);
+            }
+            e.drop_copied_comps(&old);
+            e.settle();
+            let shown = e.find_clip(joined)?;
+            if (shown.start, shown.end()) != (start, end) {
+                return Err(EditError::Impossible(
+                    "The recording does not fit. Check the region ends.",
+                ));
+            }
+            let after = e.project.heard(track, |c| !c.muted, |c| c.id == joined);
+            let [(gone, rest), (new, others)] =
+                [&before, &after].map(|all| all.iter().partition::<Vec<_>, _>(|h| h.is_selected));
+            if !same_sound(rest, others) || !can_replace(&new, &gone) {
+                return Err(EditError::Impossible(NEXT));
+            }
+            Ok(joined)
+        })
+    }
+
+    fn joined_recording(
+        &mut self,
+        first: &Clip,
+        recording: &NewRecording,
+        end: Ticks,
+        name: &str,
+    ) -> ClipId {
+        let tempo = self.project.tempo().from(first.start, MAX_TIME);
+        let source = self.recording_source(recording, &tempo);
+        let placement = Placement {
+            track: first.track,
+            sound_from: first.track,
+            source_tick: 0,
+            at: first.start,
+            layer: first.layer,
+        };
+        let id = self.new_clip(source, placement, name);
+        for field in [Field::COLOUR, Field::LAYER_OFFSET] {
+            self.put(id, field, written_value(self, first.id, field));
+        }
+        self.put(id, Field::LEFT, 0_i64);
+        self.put(id, Field::RIGHT, end - first.start);
+        id
+    }
+
+    fn keep_join_edge(&mut self, id: ClipId, span: &AudioSpan) {
+        if span.seam_after {
+            self.put(id, Field::COMP_SEAM, true);
+            self.put(id, Field::FADE_TYPE, FadeType::X as i64);
+            self.put(id, Field::FADE_OUT, SEAM_MS);
+        } else if span.cross_out != FadeType::Out {
+            self.put(id, Field::FADE_OUT, span.fade_out_ms);
+            self.put(id, Field::FADE_OUT_CURVE, i64::from(span.fade_out_curve));
+            self.put(id, Field::FADE_TYPE, span.cross_out as i64);
+        }
     }
 
     /// Joins the notes of regions in timeline order.
@@ -1720,4 +1843,35 @@ pub(super) fn in_source_time(
 /// The value as it is written, which the project may show differently.
 fn written_value(editor: &Editor, clip: ClipId, field: Field) -> Value {
     editor.document.value(ObjectId::from(clip), field).clone()
+}
+
+const AMONG: &str = "Another region lies among these. Select it too, or move it away.";
+const NEXT: &str = "Another region would sound different. Select it too, or move it away.";
+const UNMUTE: &str = "Unmute the muted regions or leave them out before joining.";
+
+/// Nobody could hear what is in it if the regions are muted.
+fn needs_recording(muted: bool) -> EditError {
+    match muted {
+        true => EditError::Impossible(UNMUTE),
+        false => EditError::NeedsRecording,
+    }
+}
+
+/// Whether they were one region before somebody split it.
+fn continues(a: &Clip, b: &Clip) -> bool {
+    (a.source, a.chosen) == (b.source, b.chosen)
+        && a.sound_from == b.sound_from
+        && a.looped == Loop::Off
+        && b.looped == Loop::Off
+        && a.follow_tempo == b.follow_tempo
+        && a.reverse == b.reverse
+        && a.stretch == b.stretch
+        && a.gain_db == b.gain_db
+        && (a.kind != TrackKind::Audio || (a.transpose, a.fine_tune) == (b.transpose, b.fine_tune))
+        && (if a.reversed {
+            a.source_start == b.source_end
+        } else {
+            a.source_end == b.source_start
+        })
+        && a.end() == b.start
 }

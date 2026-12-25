@@ -263,13 +263,13 @@ fn related(action: &str) -> &'static str {
         "change_speed" => "twice faster slower half double time",
         "write_controller" => "bend sustain pedal modulation wheel",
         "split_regions" => "cut scissors divide",
-        "join_regions" => "glue merge combine",
+        "join_regions" => "glue merge combine bounce consolidate one file new recording",
         "set_region" => {
             "transpose audio fine tune cents fade gain loop colour mute rename curve curves reverse stretch crossfades"
         }
         "move_regions" => "nudge shift slide earlier later",
         "slice_at_hits" => "chop transient slice",
-        "flatten_takes" => "commit comp",
+        "flatten_takes" => "commit comp merge bounce consolidate one file new recording",
         "set_signature" => "meter waltz",
         "set_key" => "signature tonality transpose major minor scale 调号 调性",
         "write_chords" => "harmony progression 和弦",

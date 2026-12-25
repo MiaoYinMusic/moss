@@ -1130,6 +1130,29 @@ fn the_play_button_plays_the_song_after_an_audition_from_rest(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn ending_an_audition_from_rest_leaves_the_view(cx: &mut TestAppContext) {
+    type End = fn(&mut Rig);
+    let ends: [End; 2] = [
+        |r| r.press("space", false),
+        |r| r.shell.update(r.cx, |s, cx| s.press_stop(cx)),
+    ];
+    let mut f = Folder::with_synth(cx);
+    for end in ends {
+        f.listen_from_rest(40 * BAR);
+        f.rig.timeline.update(f.rig.cx, |t, _| t.catch = false);
+        f.rig.frames();
+        let before = f.rig.timeline(|t| t.viewport);
+        end(&mut f.rig);
+        f.rig.tick();
+        f.rig.frames();
+        assert!(f.audition().is_none());
+        assert_eq!(f.rig.playhead(), (40 * BAR) as f64);
+        assert!(!f.rig.timeline(|t| t.catch));
+        assert_eq!(f.rig.timeline(|t| t.viewport), before);
+    }
+}
+
+#[gpui::test]
 fn a_song_closed_while_a_take_plays_from_rest_keeps_the_playhead(cx: &mut TestAppContext) {
     use crate::project_window::layout::SavedWindow;
     let parts = support::Rig::without_project("window");
@@ -1238,7 +1261,8 @@ fn the_menus_offer_for_takes_of_notes_only_what_they_can_do(cx: &mut TestAppCont
     for menu in menus {
         let labels = shell.update_in(rig.cx, |s, window, cx| s.labels(menu, window, cx));
         let has = |label: &str| labels.iter().any(|it| it.contains(label));
-        assert!(has("Flatten") && has("Unpack"), "{labels:?}");
+        assert!(has("Flatten Take Folder") && has("Unpack"), "{labels:?}");
+        assert!(has("Flatten and Merge"), "{labels:?}");
         for wrong in ["New Comp", "New Tracks", "Quick Swipe"] {
             assert!(!has(wrong), "{wrong} in {labels:?}");
         }
@@ -1421,6 +1445,259 @@ fn the_menu_of_a_take_folder_chooses_renames_and_deletes(cx: &mut TestAppContext
     assert!(f.rig.project(plain));
 }
 
+pub(super) fn record_after_drums(cx: &mut TestAppContext, bars: f64) -> (Rig<'_>, ClipId) {
+    let (mut r, drums) = audio::drums(cx);
+    let track = r.clip(drums).0;
+    let cycle = (2 * BAR, 3 * BAR);
+    let (mut input, _) = sing_round(&mut r, track, cycle, OverlappingAudio::TakeFolder, bars);
+    r.press("space", false);
+    sing_until(&mut r, &mut input, |w| w.recording().is_empty());
+    (r, drums)
+}
+
+fn recorded_comp(cx: &mut TestAppContext) -> (Folder<'_>, ClipId) {
+    let (mut r, drums) = record_after_drums(cx, 2.1);
+    let track = r.clip(drums).0;
+    let mut f = Folder::selected(r, track, 2 * BAR);
+    f.swipe(1, 2.0, 4.0);
+    assert_eq!(f.played(), [(0, 2, 2), (2, 4, 1)]);
+    (f, drums)
+}
+
+pub(super) fn finish_join(r: &mut Rig) {
+    let joining = |w: &Workspace, _: &gpui::App| {
+        w.session()
+            .jobs()
+            .iter()
+            .any(|job| job.kind == JobKind::Rendering && job.name == "Joined Regions")
+    };
+    assert!(r.document.read_with(r.cx, joining));
+    let start = std::time::Instant::now();
+    while r.document.read_with(r.cx, joining) {
+        assert!(start.elapsed() < support::LIMIT);
+        std::thread::sleep(Duration::from_millis(2));
+        r.tick();
+    }
+}
+
+#[gpui::test]
+fn joining_two_recordings_selects_the_new_region(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let track = r.clip(drums).0;
+    r.press("cmd-a", false);
+    r.frames();
+    let old = r.selected();
+    assert_eq!(old.len(), 2);
+    r.press("cmd-j", false);
+    assert_eq!(r.selected(), old);
+    finish_join(&mut r);
+    let [joined] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_eq!(r.clip(joined), (track, 0));
+    assert!(r.project(|p| old.iter().all(|&id| p.clip(id).is_none())));
+}
+
+/// Selects two recordings and, on a track below, two halves that need no file.
+fn select_on_two_tracks(r: &mut Rig, drums: ClipId) -> [ClipId; 2] {
+    let track = r.clip(drums).0;
+    r.press("cmd-a", false);
+    r.document.update(r.cx, |w, cx| {
+        let mut ids = w.selection().regions.clone();
+        assert_eq!(ids.len(), 2);
+        let length = w.project().clip(drums).unwrap().length;
+        let halves = w.edit(cx, |e| {
+            let track = e.add_track(TrackKind::Audio, "Room", None)?;
+            let target = moss_project_model::ClipTarget {
+                clip: drums,
+                track,
+                start: 0,
+            };
+            let left = e.copy_clips(&[target], false)?[0];
+            Ok([left, e.split_clips(&[left], length / 2)?[0]])
+        });
+        let halves = halves.unwrap();
+        ids.extend(halves);
+        w.select(Some(track), ids, cx);
+        halves
+    })
+}
+
+/// One track needs no file and keeps its first region, the other one gets a new region.
+#[gpui::test]
+fn joining_on_two_tracks_selects_both_results(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let track = r.clip(drums).0;
+    let [other, _] = select_on_two_tracks(&mut r, drums);
+    r.press("cmd-j", false);
+    finish_join(&mut r);
+    let selected = r.selected();
+    assert_eq!(selected.len(), 2);
+    assert!(selected.contains(&other));
+    assert!(selected.iter().any(|&id| r.clip(id).0 == track));
+}
+
+#[gpui::test]
+fn joining_in_a_closed_stack_selects_the_new_region(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let track = r.clip(drums).0;
+    r.press("cmd-a", false);
+    r.document.update(r.cx, |w, cx| {
+        let mut ids = w.selection().regions.clone();
+        ids.retain(|&id| w.project().clip(id).is_some_and(|c| c.track == track));
+        let folder = moss_project_model::StackKind::Folder;
+        let main = w.change(cx, |s| s.create_track_stack(&[track], folder, ""));
+        let main = main.unwrap();
+        w.toggle_stack(main, false, false, cx);
+        assert!(w.session().closed(main, false));
+        w.select(Some(main), ids, cx);
+    });
+    r.press("cmd-j", false);
+    finish_join(&mut r);
+    let [joined] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_eq!(r.clip(joined), (track, 0));
+}
+
+#[gpui::test]
+fn flatten_and_merge_keeps_the_folder_name(cx: &mut TestAppContext) {
+    let (mut f, _) = recorded_comp(cx);
+    f.rig.press("alt-shift-r", false);
+    f.rig.enter_text("Chorus");
+    f.click_button(Button::Menu);
+    f.rig.click_widget("Flatten and Merge");
+    finish_join(&mut f.rig);
+    let [joined] = f.rig.selected()[..] else {
+        panic!("{:?}", f.rig.selected())
+    };
+    f.rig.project(|p| {
+        let clip = p.clip(joined).unwrap();
+        assert!(clip.chosen.is_none());
+        assert_eq!(clip.name, "Chorus");
+    });
+}
+
+#[gpui::test]
+fn joining_two_takes_leaves_a_later_selection_alone(cx: &mut TestAppContext) {
+    let (mut f, drums) = recorded_comp(cx);
+    f.click_button(Button::Menu);
+    f.rig.click_widget("Flatten Take Folder");
+    let mut r = f.rig;
+    r.frames();
+    let pieces = r.selected();
+    assert_eq!(pieces.len(), 2);
+    r.press("cmd-j", false);
+    r.document.update(r.cx, |w, cx| {
+        w.select(w.selection().track, vec![drums], cx);
+    });
+    finish_join(&mut r);
+    assert!(r.project(|p| pieces.iter().all(|&id| p.clip(id).is_none())));
+    assert_eq!(r.selected(), [drums]);
+}
+
+/// The mouse button is still down when the region that it holds is gone.
+#[gpui::test]
+fn a_gain_in_the_hand_ends_with_its_region_when_the_join_arrives(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    r.press("cmd-a", false);
+    r.press("cmd-j", false);
+    r.click_widget("tool-gain");
+    let from = r.at(BEAT, 0);
+    let to = from - point(px(0.), px(9.2));
+    r.drag_moves(from, to, Modifiers::default());
+    let state = |r: &Rig, clip: ClipId| {
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            let clip = session.project().clip(clip).unwrap();
+            let steps = session.editor().history().len();
+            (session.region_gain(clip), clip.gain_db, steps)
+        })
+    };
+    let (held, written, steps) = state(&r, drums);
+    assert!(held > 5. && written == 0., "{held}, {written}");
+    finish_join(&mut r);
+    let [joined] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_eq!(state(&r, joined), (0., 0., steps + 1));
+    r.cx.simulate_mouse_move(from, MouseButton::Left, Modifiers::default());
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    r.tick();
+    r.frames();
+    assert!(r.timeline(|t| t.gesture.is_none()));
+    assert_eq!(state(&r, joined), (0., 0., steps + 1));
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(state(&r, drums).0, 0.);
+}
+
+/// This track needs no file, so its first region stays. As if the join had been done at once,
+/// the gain is that of the whole region.
+#[gpui::test]
+fn a_gain_in_the_hand_goes_on_with_the_region_that_a_join_lengthens(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let [left, right] = select_on_two_tracks(&mut r, drums);
+    r.press("cmd-j", false);
+    r.document.update(r.cx, |w, cx| {
+        w.select(w.selection().track, vec![left], cx);
+    });
+    r.frames();
+    r.click_widget("tool-gain");
+    let from = r.at(BEAT / 2, 1);
+    let to = from - point(px(0.), px(9.2));
+    r.drag_moves(from, to, Modifiers::default());
+    let gain = |r: &Rig| {
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            let clip = session.project().clip(left).unwrap();
+            (session.region_gain(clip), clip.gain_db)
+        })
+    };
+    assert_eq!(gain(&r), (6., 0.));
+    finish_join(&mut r);
+    assert!(r.project(|p| p.clip(right).is_none()));
+    assert_eq!(gain(&r), (6., 0.));
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    r.tick();
+    assert_eq!(gain(&r), (6., 6.));
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(gain(&r), (0., 0.));
+    assert!(r.project(|p| p.clip(right).is_none()));
+}
+
+/// The speaker of a take is still held down when the merged region takes the place of the
+/// folder.
+#[gpui::test]
+fn a_held_speaker_is_silent_when_the_merged_region_arrives(cx: &mut TestAppContext) {
+    let (mut f, _) = recorded_comp(cx);
+    let clip = f.clip;
+    f.click_button(Button::Menu);
+    f.rig.click_widget("Flatten and Merge");
+    f.hold_speaker(1);
+    let at = f.speaker(1);
+    let rest = f
+        .rig
+        .cx
+        .read(|cx| f.rig.document.read(cx).session().resting_playhead());
+    finish_join(&mut f.rig);
+    assert!(f.audition().is_none());
+    let r = &mut f.rig;
+    assert!(r.project(|p| p.clip(clip).is_none()));
+    assert_eq!(r.playhead(), rest);
+    assert!(!r.is_playing());
+    r.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    r.press("cmd-z", false);
+    r.frames();
+    f.check_released();
+    assert!(f.rig.project(|p| p.clip(clip).unwrap().chosen.is_some()));
+    assert!(!f.rig.is_playing());
+    let heard = f.rig.advance(200);
+    assert!(heard[heard.len() / 2..].iter().all(|x| x.abs() < 0.001));
+}
+
 #[gpui::test]
 fn the_lanes_of_takes_push_the_other_tracks_down(cx: &mut TestAppContext) {
     let mut f = Folder::new(cx);
@@ -1534,6 +1811,25 @@ fn a_take_folder_can_be_copied_cut_and_split(cx: &mut TestAppContext) {
             .iter()
             .all(|id| f.rig.timeline(|t| t.shows_takes(*id)))
     );
+}
+
+#[gpui::test]
+fn join_needs_two_regions_per_track_and_pack_needs_one_track(cx: &mut TestAppContext) {
+    use crate::commands::{Join, PackTakes};
+
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let ids = [0x1001, 0x1009, 0x1002, 0x100a].map(ClipId::from_raw);
+    for (count, join, pack) in [(2, true, true), (3, false, false), (4, true, false)] {
+        r.document.update(r.cx, |w, cx| {
+            w.select(Some(track), ids[..count].to_vec(), cx);
+        });
+        r.frames();
+        r.cx.update(|window, cx| {
+            assert_eq!(window.is_action_available(&Join, cx), join);
+            assert_eq!(window.is_action_available(&PackTakes, cx), pack);
+        });
+    }
 }
 
 #[gpui::test]
