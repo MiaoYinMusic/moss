@@ -863,6 +863,66 @@ fn a_moved_region_stays_with_its_edited_ride_but_the_other_track_goes_back() {
     assert!(left[0].1.contains("automation"), "{left:?}");
 }
 
+/// A region at 10 with a peak in the pan under it, which an agent moves to 30.
+fn region_with_a_peak(e: &mut Editor) -> (ClipTarget, Automated) {
+    let track = e.synth_track("Keys");
+    let pan = Automated::Pan(track);
+    e.add_points(pan, &[(10, 0.), (15, 1.), (20, 0.)]).unwrap();
+    let clip = e.add_midi_clip(track, 10, 10, "").unwrap();
+    (to(clip, track, 30), pan)
+}
+
+fn change_peak(e: &mut Editor, pan: Automated, tick: Ticks) {
+    let points = e.project().points(pan);
+    let mut peak = *points.iter().find(|p| p.tick == tick).unwrap();
+    peak.value = 0.5;
+    e.change_points(pan, &[peak], "Change Point").unwrap();
+}
+
+#[test]
+fn a_ride_written_elsewhere_in_the_same_request_does_not_hold_a_region() {
+    let mut e = editor(0);
+    let (target, pan) = region_with_a_peak(&mut e);
+    let (ids, _) = as_agent(&mut e, |e| {
+        e.group("Two things", |e| {
+            e.begin_action("move_regions");
+            e.move_clips(&[target])?;
+            e.begin_action("write_automation");
+            e.write_automation(pan, 100..110, &[(100, 1.), (109, 1.)], 0.)
+        })
+        .unwrap();
+    });
+    change_peak(&mut e, pan, 100);
+    let left = undo_partly(&mut e, &ids).unwrap();
+    assert_eq!(e.span(target.clip), (10, 20));
+    assert_eq!(e.project().curve(pan).unwrap().at(100.), 0.5);
+    assert_eq!(left.len(), 1);
+}
+
+#[test]
+fn a_region_stays_with_its_ride_after_another_action_was_undone() {
+    let mut e = editor(0);
+    let (target, pan) = region_with_a_peak(&mut e);
+    let (ids, _) = as_agent(&mut e, |e| {
+        e.group("Two things", |e| {
+            e.begin_action("move_regions");
+            let mode = crate::DragMode::Overlap;
+            e.drag_regions_with_automation(&[target], false, false, mode, &|_, _| None)?;
+            e.begin_action("add_marker");
+            e.add_marker(0, "Start")
+        })
+        .unwrap();
+    });
+    e.undo_agent_actions(&ids, agent(2), &[1], &[2], |_| Ok(()))
+        .unwrap();
+    assert!(e.project().markers().is_empty());
+    change_peak(&mut e, pan, 35);
+    let edited = e.project().points(pan);
+    assert!(undo_partly(&mut e, &ids).is_err());
+    assert_eq!(e.span(target.clip), (30, 40));
+    assert_eq!(e.project().points(pan), edited);
+}
+
 #[test]
 fn moved_sections_go_back_with_all_that_is_in_them_or_not_at_all() {
     let mut anna = editor(0);

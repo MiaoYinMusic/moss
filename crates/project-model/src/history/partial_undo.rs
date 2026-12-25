@@ -167,6 +167,59 @@ impl Editor {
         }
     }
 
+    /// A region cannot go back without the rides that it took along. Each action of a
+    /// request is looked at alone: another one may have written automation on that track.
+    fn rides_with_regions(&self, step: &Step) -> Vec<(ObjectId, Automated)> {
+        let change = &step.change;
+        let rides: HashSet<_> = change
+            .mix_edits()
+            .filter_map(|edit| match edit {
+                crate::change::MixEdit::Ride(of, _) => Some(of),
+                _ => None,
+            })
+            .collect();
+        if rides.is_empty() {
+            return Vec::new();
+        }
+        let track_of = |value: &Value| match value {
+            Value::Placement(placement) => Some(placement.track),
+            _ => None,
+        };
+        let before = change.writes.iter().zip(&step.before);
+        let before: HashMap<_, _> = before
+            .filter_map(|(w, before)| Some((w.object, track_of(&before.as_ref()?.value)?)))
+            .collect();
+        let actions = change.actions();
+        let mut parts: Vec<Vec<_>> = { actions.iter() }
+            .map(|action| action.writes(change).collect())
+            .collect();
+        if parts.is_empty() {
+            parts.push(change.writes.iter().collect());
+        }
+        let mut found = Vec::new();
+        for part in parts {
+            let mut moved = BTreeMap::<_, BTreeSet<_>>::new();
+            for w in &part {
+                if let Some(Birth::Point { of, .. }) = self.birth(w.object)
+                    && rides.contains(of)
+                    && let Some(track) = self.project.track_of(*of)
+                {
+                    moved.entry(track).or_default().insert(*of);
+                }
+            }
+            for w in part {
+                let Some(track) = track_of(&w.value) else {
+                    continue;
+                };
+                for track in std::iter::once(&track).chain(before.get(&w.object)) {
+                    let rides = moved.get(track).into_iter().flatten();
+                    found.extend(rides.map(|of| (w.object, *of)));
+                }
+            }
+        }
+        found
+    }
+
     /// The objects that some changes wrote to, by what would be cut in half if only one
     /// of them was undone.
     fn parts_of(&self, ids: &[ChangeId]) -> Vec<Vec<(ObjectId, Field)>> {
@@ -228,34 +281,22 @@ impl Editor {
                 links.join(Object(id), Object(other));
             }
         }
-        for step in &steps {
-            // A region cannot go back without the rides it took along.
-            let mut rides = BTreeMap::<_, BTreeSet<_>>::new();
-            for edit in step.change.mix_edits() {
-                if let crate::change::MixEdit::Ride(of, _) = edit
-                    && let Some(track) = self.project.track_of(of)
-                {
-                    rides.entry(track).or_default().insert(of);
+        for (write, before) in writes() {
+            for value in std::iter::once(&write.value).chain(before.iter().map(|e| &e.value)) {
+                let other = match value {
+                    Value::Object(other) => *other,
+                    Value::Placement(placement) => placement.track.0,
+                    Value::Strip(track, _) => track.0,
+                    _ => continue,
+                };
+                if came_or_went.contains(&other) {
+                    links.join(Object(write.object), Object(other));
                 }
             }
-            for (write, before) in step.change.writes.iter().zip(&step.before) {
-                let old = before.iter().map(|e| &e.value);
-                for value in std::iter::once(&write.value).chain(old) {
-                    let other = match value {
-                        Value::Object(other) => *other,
-                        Value::Placement(placement) => {
-                            for &of in rides.get(&placement.track).into_iter().flatten() {
-                                links.join(Object(write.object), Curve(of));
-                            }
-                            placement.track.0
-                        }
-                        Value::Strip(track, _) => track.0,
-                        _ => continue,
-                    };
-                    if came_or_went.contains(&other) {
-                        links.join(Object(write.object), Object(other));
-                    }
-                }
+        }
+        for step in &steps {
+            for (region, ride) in self.rides_with_regions(step) {
+                links.join(Object(region), Curve(ride));
             }
         }
 

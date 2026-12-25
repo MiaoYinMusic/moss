@@ -182,7 +182,11 @@ impl Change {
         self.notes(std::slice::from_ref(edit));
     }
 
-    fn notes(&mut self, edits: &[MixEdit]) {
+    /// The edits have one kind.
+    pub(crate) fn notes(&mut self, edits: &[MixEdit]) {
+        if edits.is_empty() {
+            return;
+        }
         if self.rest.is_empty() {
             self.rest.push(NOT_LOOKED_AFTER);
         }
