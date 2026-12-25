@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::project_file;
-use crate::{Change, ChangeError, ChangeId, EditError, PersonId, TrackId};
+use crate::{Change, ChangeError, ChangeId, Document, EditError, PersonId, Project, TrackId};
 
 pub(crate) const LOG: &str = "changes.log";
 const FILES: &str = "files";
@@ -152,17 +152,24 @@ pub enum FolderError {
 }
 
 impl fmt::Display for FolderError {
+    /// Only an error of the system names the whole path. For the others, whoever reads it knows
+    /// which folder it is.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = |path: &Path| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let name = name.to_string_lossy();
+            format!("“{}”", name.strip_suffix(".moss").unwrap_or(&name))
+        };
         match self {
             Self::AlreadyExists(path) => {
-                write!(f, "{} exists already; choose another name", path.display())
+                write!(f, "{} exists already; choose another name", name(path))
             }
-            Self::NotAProject(path) => write!(f, "{} is not a Moss project", path.display()),
-            Self::Damaged(path) => write!(f, "{} is damaged", path.display()),
+            Self::NotAProject(path) => write!(f, "{} is not a Moss project", name(path)),
+            Self::Damaged(path) => write!(f, "{} is damaged", name(path)),
             Self::InUse(path) => write!(
                 f,
                 "{} is open in another copy of Moss; close it there first",
-                path.display()
+                name(path)
             ),
             Self::TooNew => ChangeError::TooNew.fmt(f),
             Self::Io(path, error) => write!(f, "cannot use {}: {error}", path.display()),
@@ -202,6 +209,32 @@ pub(crate) enum Logged {
     /// This alternative was open from here on. Versions up to 0.2.11 skip this, too, and work
     /// on in Main.
     Open(ChangeId),
+}
+
+/// A project as it is in its folder, which nobody has to open.
+pub struct Glance {
+    pub project: Project,
+    /// Not there if it cannot be read.
+    pub local: Option<Local>,
+    /// The end cannot be read. The project is what comes before it, as when it is opened.
+    pub is_damaged: bool,
+}
+
+/// What can be read in a project folder.
+pub(crate) struct Contents {
+    pub changes: Vec<Change>,
+    pub local: Option<Local>,
+    pub is_damaged: bool,
+}
+
+impl Contents {
+    pub fn document(&self) -> Document {
+        let mut document = Document::default();
+        for change in &self.changes {
+            document.merge(change);
+        }
+        document
+    }
 }
 
 pub(crate) struct Opened {
@@ -300,9 +333,7 @@ impl ProjectFolder {
         Ok((folder, opened))
     }
 
-    /// The changes and the local settings of a project, without opening it: nothing is
-    /// written there, not even to repair it.
-    pub(crate) fn read(path: &Path) -> Result<(Vec<Change>, Local), FolderError> {
+    pub(crate) fn read(path: &Path) -> Result<Contents, FolderError> {
         let log_path = path.join(LOG);
         if !log_path.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Err(FolderError::NotAProject(path.to_owned()));
@@ -313,14 +344,30 @@ impl ProjectFolder {
             return Err(FolderError::NotAProject(path.to_owned()));
         }
         let (records, length) = read_log(&bytes)?;
-        let local = read_local(path).filter(|_| length == bytes.len());
-        let mut local = local.ok_or_else(|| FolderError::Damaged(path.to_owned()))?;
-        read_extra(path, &mut local);
+        let mut local = read_local(path);
+        if let Some(local) = &mut local {
+            read_extra(path, local);
+        }
         let changes = records.into_iter().filter_map(|record| match record {
             Logged::Change(change) => Some(change),
             _ => None,
         });
-        Ok((changes.collect(), local))
+        Ok(Contents {
+            changes: changes.collect(),
+            local,
+            is_damaged: length < bytes.len(),
+        })
+    }
+
+    /// The project in this folder, even while somebody has it open. Nothing is written there,
+    /// not even to repair it.
+    pub fn glance(path: &Path) -> Result<Glance, FolderError> {
+        let contents = Self::read(path)?;
+        Ok(Glance {
+            project: Project::of(&contents.document()),
+            local: contents.local,
+            is_damaged: contents.is_damaged,
+        })
     }
 
     /// Nobody can open the project before this is dropped. Fails if somebody has it open.

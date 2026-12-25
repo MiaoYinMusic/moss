@@ -187,6 +187,7 @@ pub(super) fn shared_project(path: &Path) -> Option<super::SharedCopy> {
     Some(super::SharedCopy {
         server: invite.address.to_string().to_ascii_lowercase(),
         project: invite.project,
+        person: local.person,
         left,
     })
 }

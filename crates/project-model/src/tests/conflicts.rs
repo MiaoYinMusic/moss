@@ -3548,6 +3548,125 @@ fn overlapping_rides_stand_or_go_as_one_write() {
     }
 }
 
+/// A region from bar 1 to 5 with a ride under it, and where both go: to bar 7.
+fn region_with_a_ride(e: &mut Editor) -> (ClipTarget, Automated) {
+    let (track, clip) = region(e, 0);
+    e.move_clips(&[ClipTarget {
+        clip,
+        track,
+        start: BAR,
+    }])
+    .unwrap();
+    let of = Automated::Volume(track);
+    let end = e.span(clip).1;
+    e.add_points(of, &[(BAR, -12.), (BAR + BEAT, -3.), (end, -12.)])
+        .unwrap();
+    let start = 7 * BAR;
+    (ClipTarget { clip, track, start }, of)
+}
+
+fn move_with_automation(e: &mut Editor, target: ClipTarget) {
+    let mode = crate::DragMode::Overlap;
+    e.drag_regions_with_automation(&[target], false, false, mode, &|_, _| None)
+        .unwrap();
+}
+
+#[test]
+fn a_ride_at_the_same_place_crosses_a_move_with_automation_whole() {
+    // Under the old place, under the new one, and at neither.
+    for (bar, fits) in [(1, false), (7, false), (13, true)] {
+        every_way(2, |band, way| {
+            let (target, of) = region_with_a_ride(&mut band.editors[0]);
+            let from = band.editors[0].span(target.clip).0;
+            way.part(band);
+            move_with_automation(&mut band.editors[0], target);
+            band.editors[1]
+                .write_automation(
+                    of,
+                    bar * BAR..bar * BAR + BEAT,
+                    &[(bar * BAR, -30.), (bar * BAR + BEAT - 1, -30.)],
+                    0.,
+                )
+                .unwrap();
+            let winner = way.order[0];
+            let expected = band.editors[winner].project().points(of);
+            let told = way.settle(band);
+            assert!(told[winner].is_empty(), "{told:?}");
+            if fits {
+                assert!(told[1 - winner].is_empty(), "{told:?}");
+            } else {
+                assert_eq!(told[1 - winner][0].outcome, Outcome::TakenBack);
+            }
+            for e in &band.editors {
+                let moved = fits || winner == 0;
+                let start = if moved { target.start } else { from };
+                assert_eq!(e.span(target.clip).0, start);
+                if fits {
+                    let curve = e.project().curve(of).unwrap();
+                    assert_eq!(curve.at((7 * BAR + BEAT) as f64), -3.);
+                    assert_eq!(curve.at((13 * BAR) as f64), -30.);
+                } else {
+                    assert_eq!(e.project().points(of), expected);
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn two_moves_over_a_straight_line_leave_one_ride_with_the_region() {
+    every_way(2, |band, way| {
+        let e = &mut band.editors[0];
+        let track = e.synth_track("Keys");
+        let clip = e.add_midi_clip(track, 10, 10, "").unwrap();
+        let of = Automated::Pan(track);
+        e.add_points(of, &[(0, -1.), (15, 0.), (30, 1.), (80, 1.)])
+            .unwrap();
+        way.part(band);
+        let starts = [40, 60];
+        for (e, start) in band.editors.iter_mut().zip(starts) {
+            move_with_automation(e, ClipTarget { clip, track, start });
+        }
+        let winner = way.order[0];
+        let told = way.settle(band);
+        for e in &band.editors {
+            assert_eq!(e.span(clip).0, starts[winner]);
+            let curve = e.project().curve(of).unwrap();
+            assert_eq!(curve.at((starts[winner] + 5) as f64), 0.);
+            assert_eq!(curve.at((starts[1 - winner] + 5) as f64), 1.);
+        }
+        assert!(told[winner].is_empty(), "{told:?}");
+        assert_eq!(outcomes(&told[1 - winner]), [Outcome::TakenBack]);
+    });
+}
+
+#[test]
+fn a_value_changed_under_a_region_goes_along_with_its_move() {
+    every_way(2, |band, way| {
+        let (target, of) = region_with_a_ride(&mut band.editors[0]);
+        let point = band.editors[0].project().points(of)[1];
+        way.part(band);
+        move_with_automation(&mut band.editors[0], target);
+        band.editors[1]
+            .change_points(
+                of,
+                &[crate::Point {
+                    value: -6.,
+                    ..point
+                }],
+                "Change Point",
+            )
+            .unwrap();
+        let told = way.settle(band);
+        assert!(told.iter().all(Vec::is_empty), "{told:?}");
+        for e in &band.editors {
+            let points = e.project().points(of);
+            let moved = points.iter().find(|p| p.id == point.id).unwrap();
+            assert_eq!((moved.tick, moved.value), (point.tick + 6 * BAR, -6.));
+        }
+    });
+}
+
 #[test]
 fn what_is_held_cut_cleared_or_pasted_crosses_a_ride_like_another_one() {
     type Write = fn(&mut Editor, Automated) -> Result<(), EditError>;

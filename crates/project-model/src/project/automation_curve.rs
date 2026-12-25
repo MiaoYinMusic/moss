@@ -60,6 +60,22 @@ impl Curve {
         self.motion.between(before, after, share)
     }
 
+    /// The value approaching a tick from the left, before any jump there.
+    pub(crate) fn before(&self, tick: Ticks) -> f64 {
+        let i = self.points.partition_point(|&(at, _)| at < tick);
+        if i == 0 {
+            self.points[0].1
+        } else if self.motion == Motion::Step {
+            self.points[i - 1].1
+        } else if let Some(&(at, value)) = self.points.get(i)
+            && at == tick
+        {
+            value
+        } else {
+            self.at(tick as f64)
+        }
+    }
+
     /// Whether it has the same value during all of this time, ends included.
     pub fn is_level(&self, from: f64, to: f64) -> bool {
         let first = self.points.partition_point(|(at, _)| *at as f64 <= from);

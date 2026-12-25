@@ -33,7 +33,7 @@ use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
 };
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
@@ -67,7 +67,7 @@ use crate::project_window::template_dialog::TemplateDialog;
 use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
-use crate::timeline::{OpenEditor, Timeline};
+use crate::timeline::{Copied, OpenEditor, Timeline};
 use crate::widgets::{Floating, Menus};
 use crate::{application, file_dialogs, widgets, widgets::theme};
 
@@ -236,6 +236,11 @@ impl ProjectWindow {
         .detach();
         cx.subscribe(&timeline, |this, _, event: &StripEvent, cx| {
             this.strip_event(event, cx);
+        })
+        .detach();
+        cx.subscribe(&timeline, |this, _, _: &Copied, cx| {
+            this.roll
+                .update(cx, crate::piano_roll::PianoRoll::clear_clipboard);
         })
         .detach();
         cx.subscribe_in(&audio, window, |this, _, menu: &OpenMenu, window, cx| {
@@ -558,6 +563,7 @@ impl ProjectWindow {
         let Bounds { origin, size } = window.window_bounds().get_bounds();
         let state = SavedWindow {
             stacks: w.session().stack_view.clone(),
+            playhead: w.playhead() as Ticks,
             layout: self.layout.clone(),
             view: self.timeline.read(cx).view(),
             cycle: transport.cycle,
@@ -874,6 +880,12 @@ impl ProjectWindow {
 
     pub fn record(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, Workspace::record);
+    }
+
+    pub fn capture_recording(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            w.change(cx, Session::capture_midi);
+        });
     }
 
     pub fn discard_recording(&mut self, cx: &mut Context<Self>) {
@@ -1490,9 +1502,24 @@ impl ProjectWindow {
         }
     }
 
-    /// Such a menu gets the keys before whatever has the focus. The focus stays
-    /// where it is, because it decides what the commands in the menu are about.
-    fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// A question or menu gets the keys before whatever has the focus. The
+    /// focus decides what the commands in a menu are about.
+    fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.timeline.read(cx).dialog,
+            Some(track_dialogs::Dialog::Automation(..))
+        ) {
+            match event.keystroke.key.as_str() {
+                "enter" if !event.is_held && !event.keystroke.modifiers.modified() => {
+                    self.timeline.update(cx, |t, cx| {
+                        t.answer_automation(crate::settings::MoveAutomation::Always, cx);
+                    })
+                }
+                "escape" => self.timeline.update(cx, Timeline::cancel),
+                _ => {}
+            }
+            return cx.stop_propagation();
+        }
         let is_taken = self.popup_key(event, window, cx)
             || (self.effects.panels).update(cx, |p, cx| p.menu_key(event, window, cx))
             || self.layout.inspector
@@ -1668,6 +1695,9 @@ fn restore(w: &mut Workspace, saved: &SavedWindow, cx: &mut Context<Workspace>) 
     }
     session.set_metronome(saved.metronome);
     session.set_master_volume(saved.master_db);
+    // Unlike `Session::seek`, it does not move the others.
+    let playhead = saved.playhead_in(session.project());
+    let _ = session.local_transport(Audition::Seek(playhead));
     if let Some(track) = saved.track {
         w.select(Some(TrackId::from_raw(track)), Vec::new(), cx);
     }
@@ -1832,7 +1862,7 @@ impl Render for ProjectWindow {
                     this.timeline.update(cx, |_, cx| cx.notify());
                 }
             }))
-            .capture_key_down(cx.listener(Self::menu_key))
+            .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 this.typing_key(event, cx);

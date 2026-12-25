@@ -720,6 +720,16 @@ pub fn tools(t: &Timeline, p: &mut Painter) {
     }
 }
 
+/// What stands for a track of this kind.
+pub fn icon_of(kind: TrackKind) -> Icon {
+    match kind {
+        TrackKind::Instrument => Icon::Keys,
+        TrackKind::Audio => Icon::Wave,
+        TrackKind::Folder => Icon::Folder,
+        TrackKind::Bus | TrackKind::Output => Icon::Mixer,
+    }
+}
+
 pub fn paint_header(
     t: &Timeline,
     index: usize,
@@ -814,12 +824,7 @@ pub fn paint_header(
     }
     let tile = layout.tile;
     let width = f32::from(tile.size.width);
-    let icon = match track.kind {
-        TrackKind::Instrument => Icon::Keys,
-        TrackKind::Audio => Icon::Wave,
-        TrackKind::Folder => Icon::Folder,
-        TrackKind::Bus | TrackKind::Output => Icon::Mixer,
-    };
+    let icon = icon_of(track.kind);
     let quiet = muted || state.silenced_by_solo;
     let back = if quiet { theme::control_hover() } else { color };
     p.rounded(tile, width * 0.25, back);

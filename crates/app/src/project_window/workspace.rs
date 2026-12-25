@@ -1115,15 +1115,21 @@ pub fn person_colour(project: &Project, id: PersonId, chosen: Option<u32>) -> Hs
     if let Some(colour) = chosen {
         return rgb(colour).into();
     }
+    let people: Vec<_> = project.people().map(|p| (p.id, p.colour)).collect();
+    free_colour(&people, id)
+}
+
+/// Of one of the `people` who has chosen none. They are in the order of their ids.
+pub fn free_colour(people: &[(PersonId, Option<u32>)], id: PersonId) -> Hsla {
     const COLOURS: usize = theme::TRACK_COLOURS;
     let wish = |id: PersonId| id.raw() as usize % COLOURS;
-    let is_chosen = |i| project.people().any(|p| p.colour == Some(theme::person(i)));
+    let is_chosen = |i| people.iter().any(|p| p.1 == Some(theme::person(i)));
     let mut taken: [bool; COLOURS] = std::array::from_fn(is_chosen);
-    for person in project.people().filter(|p| p.colour.is_none()) {
-        let wish = wish(person.id);
+    for (person, _) in people.iter().filter(|p| p.1.is_none()) {
+        let wish = wish(*person);
         let free = (wish..wish + COLOURS).find(|i| !taken[i % COLOURS]);
         let index = free.unwrap_or(wish) % COLOURS;
-        if person.id == id {
+        if *person == id {
             return theme::track(index).wave;
         }
         taken[index] = true;

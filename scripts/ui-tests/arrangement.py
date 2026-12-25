@@ -151,5 +151,5 @@ assert [line.split('"')[1] for line in starting(project, "section")] == ["Chorus
 places = {start for start, _ in regions(project)}
 assert places & {BAR, 13 * BAR, 14 * BAR}, places
 if places == {BAR}:
-    ben.until("at the same moment as your “Move Regions”")
+    ben.until("at the same moment as your “Move Region”")
 bounce("both.wav")

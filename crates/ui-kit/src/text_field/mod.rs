@@ -4,7 +4,7 @@
 use std::{ops::Range, time::Duration};
 
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
+    App, Bounds, BoxShadow, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global, KeyBinding, KeyDownEvent,
     Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Render, ShapedLine, SharedString, Task,
     TextAlign, TextStyle, UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*,
@@ -150,6 +150,7 @@ pub struct TextField {
     is_bare: bool,
     /// Keep readable text, such as an invitation, out of diagnostic dumps.
     sensitive: bool,
+    tall: Option<f32>,
 }
 
 #[derive(Clone)]
@@ -187,6 +188,7 @@ impl TextField {
             masked: false,
             is_bare: false,
             sensitive: false,
+            tall: None,
         }
     }
 
@@ -221,8 +223,18 @@ impl TextField {
         self.sensitive = sensitive;
     }
 
+    /// For a field that a window is about, and not one among many settings.
+    pub fn set_tall(&mut self, height: f32) {
+        self.tall = Some(height);
+    }
+
     pub fn is_sensitive(&self) -> bool {
         self.masked || self.sensitive
+    }
+
+    /// The input method is still at work, and the keys are for it.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
     }
 
     pub fn text(&self) -> &str {
@@ -753,6 +765,14 @@ impl Render for TextField {
                     .bg(theme::window())
                     .border_1()
                     .border_color(border)
+            })
+            .when_some(self.tall, |div, height| {
+                let glow = BoxShadow::new(px(0.), px(0.), border.opacity(0.15));
+                div.h(px(height))
+                    .px(px(10.))
+                    .rounded(px(7.))
+                    .bg(theme::lcd())
+                    .when(focused, |div| div.shadow(vec![glow.spread_radius(px(2.))]))
             })
             .on_action(|_: &ConsumeKey, _, _| {})
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.history(false, window, cx)))

@@ -793,5 +793,13 @@ mod tests {
         let args = json!({"words": names[..31].join(", ")});
         let error = client.execute(&mut rig, &Pointing::default(), "find_actions", &args);
         assert!(error.unwrap_err().text.contains("30"));
+
+        let args = json!({"words":"capture_midi"});
+        let found = client
+            .execute(&mut rig, &Pointing::default(), "find_actions", &args)
+            .unwrap();
+        let capture = &found["actions"][0];
+        assert_eq!(capture["schema"]["properties"], json!({}));
+        assert_eq!(capture["example"], json!({"do":"capture_midi"}));
     }
 }

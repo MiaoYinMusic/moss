@@ -41,6 +41,34 @@ impl Default for AudioSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MoveAutomation {
+    Never,
+    Always,
+    #[default]
+    Ask,
+}
+
+impl MoveAutomation {
+    pub const ALL: [Self; 3] = [Self::Never, Self::Always, Self::Ask];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Never => "Never",
+            Self::Always => "Always",
+            Self::Ask => "Ask",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Always => "always",
+            Self::Ask => "ask",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub audio: AudioSettings,
@@ -50,6 +78,7 @@ pub struct Settings {
     pub input_quantize: Option<moss_project_model::Ticks>,
     pub overlapping_audio: OverlappingAudio,
     pub overlapping_midi: OverlappingMidi,
+    pub move_automation: MoveAutomation,
     pub metronome_while_recording: bool,
     /// Samples, signed.
     pub recording_delay: i32,
@@ -81,6 +110,7 @@ impl Default for Settings {
             input_quantize: None,
             overlapping_audio: OverlappingAudio::default(),
             overlapping_midi: OverlappingMidi::default(),
+            move_automation: MoveAutomation::default(),
             metronome_while_recording: true,
             recording_delay: 0,
             disabled_midi: BTreeMap::new(),
@@ -228,6 +258,10 @@ impl Settings {
             ),
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
+            format!(
+                "automation.move_with_regions = {}",
+                self.move_automation.name()
+            ),
             format!("midi.keyboard_transpose = {}", self.keyboard_transpose),
             format!("call.hear = {}", self.hears_call),
             format!("me.name = {}", quote(&self.name)),
@@ -292,6 +326,12 @@ impl Settings {
                 }
                 "recording.overlapping_midi" => {
                     settings.overlapping_midi = OverlappingMidi::named(value).unwrap_or_default();
+                }
+                "automation.move_with_regions" => {
+                    settings.move_automation = MoveAutomation::ALL
+                        .into_iter()
+                        .find(|it| it.name() == value)
+                        .unwrap_or_default();
                 }
                 "midi.keyboard_transpose" => {
                     let semitones = value.parse().ok();
@@ -412,6 +452,30 @@ call.hear = false",
         assert_eq!(settings.overlapping_audio, OverlappingAudio::TakeFolder);
         let settings = Settings::parse("recording.overlapping_midi = tracks").unwrap();
         assert_eq!(settings.overlapping_midi, OverlappingMidi::Merge);
+    }
+
+    #[test]
+    fn moving_automation_asks_until_a_choice_is_known() {
+        for text in [
+            "recording.count_in_bars = 1",
+            "automation.move_with_regions = future",
+        ] {
+            let settings = Settings::parse(text).unwrap();
+            assert_eq!(settings.move_automation, MoveAutomation::Ask);
+            assert_eq!(Settings::parse(&settings.encode()), Some(settings));
+        }
+        for (name, choice) in [
+            ("never", MoveAutomation::Never),
+            ("always", MoveAutomation::Always),
+            ("ask", MoveAutomation::Ask),
+        ] {
+            let line = format!("automation.move_with_regions = {name}");
+            let settings = Settings::parse(&line).unwrap();
+            assert_eq!(settings.move_automation, choice);
+            let saved = settings.encode();
+            assert!(saved.lines().any(|it| it == line));
+            assert_eq!(Settings::parse(&saved), Some(settings));
+        }
     }
 
     #[test]

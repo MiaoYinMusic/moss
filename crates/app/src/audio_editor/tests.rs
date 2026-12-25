@@ -365,6 +365,39 @@ fn a_close_look_reads_the_file_itself(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn adjacent_peaks_over_full_scale_share_one_red_line_even_when_zoomed(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let mut peaks = Peaks::new();
+    for level in [0.75, 0.375, -0.75] {
+        peaks.append(&[level; 512]).unwrap();
+    }
+    rig.editor.update(rig.cx, |editor, cx| {
+        let region = &mut editor.content.as_mut().unwrap().regions[0];
+        region.peaks = Some(Arc::new(peaks));
+        region.clip.gain_db = 6.0206;
+        editor.wave_zoom = 4.;
+        cx.notify();
+    });
+    rig.cx.run_until_parked();
+    let (waves, ink) = rig.read(|e| (e.waves(), e.regions()[0].colors.wave));
+    rig.cx.update(|window, _| {
+        let quads = window.painted_quads();
+        let of = |color| {
+            let quads = quads.iter();
+            let quads = quads.filter(move |q| q.background.as_solid() == Some(color));
+            quads.map(|q| q.bounds.map(|v| px(v.0 / window.scale_factor())))
+        };
+        let marks = of(crate::widgets::theme::alarm());
+        let marks = marks.filter(|b| b.bottom() == waves.bottom() && b.size.width > px(1.));
+        assert_eq!(marks.count(), 2);
+        // These peaks lie wholly beyond the edges, where a line remains of them.
+        let lines: Vec<_> = of(ink).filter(|b| b.size.height < px(2.)).collect();
+        assert!(lines.iter().any(|b| b.top() == waves.top()));
+        assert!(lines.iter().any(|b| b.bottom() == waves.bottom()));
+    });
+}
+
+#[gpui::test]
 fn a_piece_of_a_region_shows_only_what_is_in_it(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let held = |frame: i64| FlexPoint::new(frame, frame);

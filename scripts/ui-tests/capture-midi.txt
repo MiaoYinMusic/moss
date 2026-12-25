@@ -1,0 +1,85 @@
+# scripts/ui-tests/run-one-window.sh target/capture-midi scripts/ui-tests/capture-midi.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+# Nobody has played yet. A notice says so, no dialog.
+key shift-r
+wait-state "Nothing to capture."
+shot nothing.png
+key alt-cmd-s
+wait-idle
+click #instrument-slot
+type Synth
+key enter
+wait-idle
+# Close its panel.
+click 1148,207
+key cmd-k
+key enter
+key space
+# Listen for two bars, then play in the third one. R is never pressed.
+wait 4.2
+keydown a
+wait 0.5
+keyup a
+wait 0.2
+keydown d
+wait 0.6
+keyup d
+wait 0.3
+key shift-r
+wait-state "    note "
+# It goes on playing, and the same notes are not captured again.
+shot playing.png
+state playing.txt
+key shift-r
+wait-for "Nothing to capture."
+state again.txt
+key space
+key cmd-z
+wait-idle
+state undone.txt
+# Now round a cycle of two bars, with a take for each pass. C is a key of Musical Typing.
+key cmd-k
+drag 953,100 715,100
+wait-idle
+key c
+right #record
+wait-for "Overlapping MIDI Recordings"
+shot menu.png
+# The group for audio has an item with the same name.
+click "Merge"+0,-24
+wait-gone "Overlapping MIDI Recordings"
+key cmd-k
+key enter
+key space
+wait 1
+keydown a
+wait 0.5
+keyup a
+wait 3.5
+keydown d
+wait 0.5
+keyup d
+wait 3.5
+keydown g
+wait 0.5
+keyup g
+# Less than a bar would leave the second one playing.
+wait 1.8
+key space
+wait 1
+right #record
+wait-for "Capture as Recording"
+click "Capture as Recording"
+wait-state 3 "    take "
+wait-state 3 " with 1 notes"
+wait-state 3 "Take 3"
+key cmd-k
+wait-idle
+shot takes.png
+state takes.txt
+key cmd-z
+wait-idle
+state end.txt
+quit

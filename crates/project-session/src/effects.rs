@@ -78,7 +78,7 @@ pub(crate) fn knobs_of(slot: &Slot) -> Vec<(u16, f64)> {
 
 /// Where a fader, a knob or a switch stands while no curve moves it, in the units
 /// of [`Automated`]. `None` for what is not there.
-pub(crate) fn standing_at(project: &Project, of: Automated) -> Option<f64> {
+pub fn standing_at(project: &Project, of: Automated) -> Option<f64> {
     let Automated::Knob(slot, id) = of else {
         return project.fixed_value(of);
     };

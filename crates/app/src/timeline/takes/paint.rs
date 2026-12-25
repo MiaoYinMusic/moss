@@ -1,7 +1,7 @@
 //! Draws take folders: what a comp is made of, and a lane for each take.
 
 use gpui::{Bounds, Hsla, Pixels, point, px, size};
-use moss_project_model::{Choice, Clip, Section, TakeFolder, Ticks, Track};
+use moss_project_model::{Choice, Clip, Section, TakeFolder, Ticks, Track, gain_of};
 
 use crate::project_window::workspace::Workspace;
 use crate::timeline::paint::{Body, Painter};
@@ -76,12 +76,13 @@ fn sound(
     let columns = p.column_ticks(t);
     let wave = Waveform::recording(&peaks, recording, piece, flex.as_ref(), columns);
     let (start, end) = (piece.start + shift, piece.end() + shift);
+    let gain = gain_of(w.session().region_gain(piece));
     Body {
         bounds,
         ink,
         ..*body
     }
-    .wave(wave.at_pass(start), start, end, p);
+    .wave(wave.at_pass(start), start, end, gain, p);
 }
 
 /// The waveforms of all parts in one pass of a region, with the seams between them.

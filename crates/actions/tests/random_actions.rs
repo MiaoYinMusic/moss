@@ -1329,9 +1329,11 @@ fn round(seed: u64) -> Counts {
 
 // These requests need a running plug-in. The parameter snapshots arrive on later ticks.
 fn plugin_requests(seed: u64, counts: &mut Counts) {
+    use moss_project_session::LiveEvent;
+
     let mut r = Random(seed);
     let mut rig = Rig::new("Band");
-    let (_, slot) = rig.add_instrument("Keys");
+    let (track, slot) = rig.add_instrument("Keys");
     rig.edit(|e| e.hand_over_slot(slot, PersonId::from_raw(123)))
         .unwrap();
     let mut desk = ActionRunner::new("Band");
@@ -1357,6 +1359,17 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
     rig.until("first settings", |s| {
         s.plugin_parameters(slot).is_some() && s.project().slot(slot).unwrap().state.is_some()
     });
+    rig.select_track(Some(track));
+    rig.play_from(0);
+    rig.play_for(5 * support::TICK);
+    let key = 48 + (seed % 24) as u8;
+    rig.play_live(LiveEvent::NoteOn { key, velocity: 90 });
+    rig.play_for(10 * support::TICK);
+    rig.play_live(LiveEvent::NoteOff { key });
+    let capture = send(&mut desk, &mut rig, json!({"do":"capture_midi"}));
+    rig.stop();
+    let step = capture["step"].as_u64().unwrap();
+    desk.undo(&mut rig, step).unwrap();
     let before = rig.project().slot(slot).unwrap().state;
     let plugin = rig.plugin();
     let first = rig.plugin_parameters(slot).unwrap()[0].clone();
