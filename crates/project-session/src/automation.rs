@@ -307,7 +307,7 @@ impl Automation {
 }
 
 /// 10 ms at a usual tempo.
-const TINY: Ticks = 200;
+pub(crate) const TINY: Ticks = 200;
 /// A hand that moves does not rest for this long.
 const STILL: Ticks = 10 * TINY;
 
@@ -342,7 +342,7 @@ fn commit(
         }
         if project.heard_curve(of).is_none() {
             fixed.push((of, value));
-        } else if core.mix.writes(project, of) {
+        } else if core.mix.writes(project, of) && !core.private_at(core.engine.host_time()) {
             points.push((of, value));
         }
     }

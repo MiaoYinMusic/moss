@@ -71,6 +71,9 @@ pub struct Session {
     is_closed: bool,
 }
 
+pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is not in the \
+     project yet. Free some disk space, or save the project on another disk.";
+
 pub(crate) const STILL_WRITING: &str =
     "The last recording is still being written. Try again in a moment.";
 
@@ -273,7 +276,7 @@ impl Session {
                 note_rides: Default::default(),
                 transport: Transport::default(),
                 audition: None,
-                private_until: None,
+                private: 0..0,
                 mix: Mix {
                     is_new: true,
                     inputs,
@@ -1481,6 +1484,10 @@ impl Session {
         self.recording.hear(core);
         self.sharing.receive(core);
         self.settle_crossings();
+        if self.core.transport.playing && self.core.is_heard_alone() {
+            // The room plays. Its first automation must not land where one listened alone.
+            self.end_audition();
+        }
         let core = &mut self.core;
         let arrived = self.sharing.take_arrived();
         self.recording.tick(core, &mut self.sounds);

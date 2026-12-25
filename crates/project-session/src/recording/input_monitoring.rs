@@ -154,6 +154,12 @@ impl Recording {
         self.monitor.explicit.contains(&track)
     }
 
+    /// Whether the input is heard instead of the regions, also during playback.
+    pub fn replaces_regions(&self, track: TrackId) -> bool {
+        let route = self.monitor.routed.get(&track);
+        route.is_some_and(|(_, automatic)| !automatic)
+    }
+
     fn wanted(&self, core: &Core, track: TrackId) -> bool {
         self.explicit(track)
             || (core.preferences.software_monitoring

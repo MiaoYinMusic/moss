@@ -127,8 +127,7 @@ impl Sounds {
         clip: &Clip,
         take: TakeId,
     ) -> Result<(), SessionError> {
-        let folder = clip.chosen.and_then(|c| project.take_folder(c.folder));
-        let Some(take) = folder.and_then(|f| f.take(take)) else {
+        let Some(take) = project.takes_of(clip).and_then(|f| f.take(take)) else {
             return Err(SessionError::say("This take is gone. Choose another take."));
         };
         let name = &take.name;

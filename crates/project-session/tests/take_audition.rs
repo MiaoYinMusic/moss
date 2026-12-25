@@ -11,8 +11,8 @@ use moss_project_model::{
     UndoScope,
 };
 use moss_project_session::{
-    Audition, AutomationMode, BounceRange, FileState, Format, ParameterEdit, Preferences,
-    SAMPLE_RATE, Session, SharingStatus, SlotStatus,
+    Audition, AutomationMode, BounceRange, FileState, Format, LiveEvent, ParameterEdit,
+    Preferences, SAMPLE_RATE, Session, SharingStatus, SlotStatus,
 };
 use support::{Rig, TICK, peak, until};
 
@@ -235,6 +235,36 @@ fn a_locked_microphone_follows_the_take_only_with_groups_on() {
     rig.end_audition();
     let heard = rig.play_for(MOMENT);
     assert_eq!(&heard[heard.len() - 2..], &[0.375, 0.5]);
+
+    // Without the file of the other microphone, one would hear half of the take.
+    rig.edit(|e| {
+        let new = NewTakes {
+            file: FileHash([9; 32]),
+            frames: 96_000,
+            bpm: e.project().bpm(),
+            takes: vec![NewTake {
+                start: Q,
+                end: Q + BAR,
+                frame: 0.,
+            }],
+        };
+        e.record_takes(other, &new, "")
+    })
+    .unwrap();
+    let file = recording(&rig, "third.wav", [0.25, 0.]);
+    put(&mut rig, voice, file, Q, Q + BAR);
+    for (track, index) in [(voice, 1), (other, 1)] {
+        let region = rig.project().clips_on(track).next().unwrap().id;
+        let id = take(&rig, region, index);
+        rig.edit(|e| e.choose_take(region, Choice::Take(id)))
+            .unwrap();
+    }
+    rig.until("the third take", |s| s.file_state(file) == FileState::Ready);
+    let third = take(&rig, clip, 2);
+    rig.audition_take(clip, third, None, true).unwrap();
+    rig.set_groups_active(true);
+    let error = rig.audition_take(clip, third, None, true).unwrap_err();
+    assert!(error.to_string().contains("not on this Mac"), "{error}");
 }
 
 #[test]
@@ -349,6 +379,14 @@ fn a_short_take_starts_and_ends_inside_the_folder() {
     rig.play_for(5 * MOMENT);
     assert!(rig.auditioned_take().is_none());
     assert_eq!(rig.playhead(), 0.);
+    rig.audition_take(clip, id, Some((Q, 5 * Q / 2)), false)
+        .unwrap();
+    assert_eq!(rig.auditioned_take().unwrap().range, (2 * Q, 5 * Q / 2));
+    let error = rig.audition_take(clip, id, Some((Q, 2 * Q)), false);
+    assert_eq!(
+        error.unwrap_err().to_string(),
+        "The take is not in this range. Choose a range inside the take."
+    );
 }
 
 #[test]
@@ -544,6 +582,25 @@ fn the_reason_for_silence_is_given_and_a_refused_take_ends_the_previous_one() {
 }
 
 #[test]
+fn a_track_that_plays_its_input_cannot_play_a_take() {
+    let (mut rig, clip, id) = audio();
+    let track = rig.project().clip(clip).unwrap().track;
+    let _microphone = rig.use_offline_input(1);
+    rig.set_monitoring(track, true).unwrap();
+    rig.tick();
+    let error = rig.audition_take(clip, id, None, true).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "“Voice” plays its input. Turn off its input monitoring to hear the take."
+    );
+    rig.set_monitoring(track, false).unwrap();
+    // Record enable alone lets the regions play.
+    rig.arm_track(track, true);
+    rig.tick();
+    rig.audition_take(clip, id, None, true).unwrap();
+}
+
+#[test]
 fn a_private_run_does_not_write_faders_or_late_plugin_moves() {
     let (mut rig, clip, id) = notes();
     let region = rig.project().clip(clip).unwrap();
@@ -560,6 +617,9 @@ fn a_private_run_does_not_write_faders_or_late_plugin_moves() {
     let start = rig.host_time() * 1_000_000_000 / second;
     rig.audition_take(clip, id, None, true).unwrap();
     rig.play_for(MOMENT);
+    rig.hold(volume, -3.);
+    rig.play_for(MOMENT / 2);
+    rig.release(volume).unwrap();
     plugin.gesture(start + 50_000_000, ParameterEdit::Moved(7, 0.25));
     plugin.gesture(start + 60_000_000, ParameterEdit::Released(7));
     rig.play_for(MOMENT);
@@ -620,6 +680,31 @@ fn a_stretched_take_waits_while_the_comp_plays() {
 }
 
 #[test]
+fn a_take_that_cannot_be_stretched_is_refused_with_the_reason() {
+    let mut rig = Rig::new("Local");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "", None))
+        .unwrap();
+    let file = recording(&rig, "slow.wav", [0.125, 0.]);
+    rig.edit(|e| e.set_tempo_at(0, Bpm::new(40.).unwrap()))
+        .unwrap();
+    let clip = put(&mut rig, track, file, 0, BAR);
+    put(&mut rig, track, file, 0, BAR);
+    rig.edit(|e| e.set_follow_tempo(&[clip], true)).unwrap();
+    rig.edit(|e| e.set_tempo_at(0, Bpm::new(400.).unwrap()))
+        .unwrap();
+    let id = take(&rig, clip, 0);
+    rig.until("the original is ready", |s| {
+        s.file_state(file) == FileState::Ready
+    });
+    support::wait_for_message([&mut rig], "the reason", |[s]| {
+        let error = s.audition_take(clip, id, None, true).err();
+        error.is_some_and(|e| e.to_string().contains("could not stretch"))
+    });
+    assert!(rig.auditioned_take().is_none());
+}
+
+#[test]
 fn a_private_run_keeps_the_old_position_in_the_room_and_yields_to_play() {
     let (mut local, clip, id) = notes();
     let mut remote = Rig::without_project("Remote");
@@ -657,7 +742,22 @@ fn a_private_run_keeps_the_old_position_in_the_room_and_yields_to_play() {
     assert_eq!(local.playhead(), BAR as f64);
     local.audition_take(clip, id, None, true).unwrap();
     local.play_for(MOMENT);
+    let volume = Automated::Volume(track);
+    let curve = [(0, -12.), (BAR, 0.)];
+    local.edit(|e| e.add_points(volume, &curve)).unwrap();
+    local.set_automation_mode(&[track], AutomationMode::Write);
+    let before = |s: &Session| {
+        let mut points = s.project().points(volume).to_vec();
+        points.retain(|point| point.tick < 2 * Q);
+        points
+    };
+    let points = before(&local);
     remote.play_from(3 * BAR);
+    until([&mut local, &mut remote], "the room begins", |[a, _]| {
+        a.transport().playing
+    });
+    let here = local.playhead();
+    assert!(here == BAR as f64 || here >= (3 * BAR) as f64, "{here}");
     until([&mut local, &mut remote], "the room plays", |[a, b]| {
         a.transport().playing && b.transport().playing && a.playhead() > (3 * BAR) as f64
     });
@@ -665,4 +765,71 @@ fn a_private_run_keeps_the_old_position_in_the_room_and_yields_to_play() {
     let here = local.playhead();
     local.play_for(MOMENT);
     assert!(local.playhead() > here);
+    local.stop();
+    local.tick();
+    assert_eq!(before(&local), points);
+}
+
+#[test]
+fn a_plugin_move_from_before_the_audition_is_kept() {
+    let edited = |listens: bool| {
+        let (mut rig, clip, id) = notes();
+        let track = rig.project().clip(clip).unwrap().track;
+        let slot = rig.project().instrument(track).unwrap().id;
+        let parameter = Automated::Parameter(slot, 7);
+        rig.edit(|e| e.add_points(parameter, &[(0, 0.1), (Q, 0.9)]))
+            .unwrap();
+        rig.set_automation_mode(&[track], AutomationMode::Touch);
+        rig.tick();
+        let plugin = rig.plugin();
+        let second = moss_audio_engine::host_time_from_nanos(1_000_000_000);
+        let now = rig.host_time() * 1_000_000_000 / second;
+        rig.advance(MOMENT);
+        if listens {
+            rig.audition_take(clip, id, None, true).unwrap();
+        }
+        plugin.gesture(now, ParameterEdit::Moved(7, 0.5));
+        plugin.gesture(now, ParameterEdit::Released(7));
+        rig.tick();
+        rig.end_audition();
+        rig.tick();
+        let points = rig.project().points(parameter);
+        points.iter().map(|p| (p.tick, p.value)).collect::<Vec<_>>()
+    };
+    let alone = edited(false);
+    assert_eq!(alone[0], (0, 0.5));
+    assert_eq!(edited(true), alone);
+}
+
+#[test]
+fn a_key_held_to_the_end_of_an_audition_is_not_recorded_afterwards() {
+    let (mut rig, clip, id) = notes();
+    let track = rig.project().clip(clip).unwrap().track;
+    rig.select_track(Some(track));
+    rig.set_preferences(Preferences {
+        count_in_bars: 0,
+        ..Preferences::default()
+    })
+    .unwrap();
+    rig.tick();
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    rig.play_live(LiveEvent::NoteOn {
+        key: 72,
+        velocity: 100,
+    });
+    rig.play_for(MOMENT);
+    rig.end_audition();
+    rig.seek(8 * BAR);
+    rig.record().unwrap();
+    rig.play_for(3 * MOMENT);
+    rig.stop();
+    rig.until("the recording is over", |s| !s.has_pending_recording());
+    let project = rig.project();
+    let played = |clip: &moss_project_model::Clip| !project.notes(clip.source).is_empty();
+    assert!(
+        !project
+            .clips_on(track)
+            .any(|clip| clip.start >= 8 * BAR && played(clip))
+    );
 }

@@ -5,6 +5,7 @@
 
 use moss_project_model::{ClipId, TakeId, Ticks};
 
+use crate::session::DISK_FULL;
 use crate::state::Core;
 use crate::{Session, SessionError};
 
@@ -221,10 +222,7 @@ impl Session {
         self.core.changed = self.tick();
         self.recording.forget_undone();
         if self.recording.is_refused() {
-            return Err(SessionError::say(
-                "The disk is full, so the last recording is not in the project yet. Free some \
-                 disk space, or save the project on another disk.",
-            ));
+            return Err(SessionError::say(DISK_FULL));
         }
         if self.recording.is_finishing() {
             return Err(SessionError::say(

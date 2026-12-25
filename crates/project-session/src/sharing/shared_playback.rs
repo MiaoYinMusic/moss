@@ -433,7 +433,7 @@ impl SharedPlayback {
 }
 
 /// From `play` until it is heard, in microseconds.
-fn lead(core: &Core) -> i64 {
+pub(crate) fn lead(core: &Core) -> i64 {
     let output = core.engine.output();
     // The next callback comes after half a buffer, on average.
     let wait = 0.5 * f64::from(output.buffer_frames) / output.device_rate;

@@ -289,7 +289,9 @@ impl Planner {
                 .get(&id)
                 .is_some_and(|plan| plan.borrowed.iter().any(|t| dirty.tracks.contains(t)));
             if track.kind.has_clips() && (dirty.tracks.contains(&id) || borrowed) {
-                let planned = Planned::new(project, material, id, track.kind, false);
+                let mut planned = Planned::new(project, material, id, track.kind, false);
+                // Listening must not download anything.
+                planned.needs.retain(|need| material.is_here(need.file));
                 self.instead.insert(id, planned);
             }
         }
@@ -300,11 +302,10 @@ impl Planner {
         self.instead.clear();
     }
 
-    pub fn audition_needs(&self, (start, end): (Ticks, Ticks)) -> impl Iterator<Item = &Need> {
-        self.instead
-            .values()
-            .flat_map(|t| &t.needs)
-            .filter(move |need| need.start < end && need.end > start)
+    pub fn audition_needs(&self, (start, end): (Ticks, Ticks)) -> Vec<Need> {
+        let needs = self.instead.values().flat_map(|t| &t.needs);
+        let needs = needs.filter(|need| need.start < end && need.end > start);
+        needs.cloned().collect()
     }
 
     pub fn for_bounce() -> Self {

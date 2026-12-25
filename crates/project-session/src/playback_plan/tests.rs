@@ -326,6 +326,22 @@ fn the_old_file_plays_until_the_new_one_is_here() {
     assert_eq!(found, (new.clone(), new, RegionSound::UpToDate));
 }
 
+#[test]
+fn listening_to_a_take_downloads_nothing() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let file = publish(&mut editor, track, &clip);
+    let mut material = Fake::default();
+    let mut planner = Planner::default();
+    let mut dirty = Dirty::default();
+    dirty.tracks.insert(track);
+    planner.try_take(editor.project(), &dirty, &material);
+    assert!(planner.needs(0).is_empty());
+    material.here.insert(file);
+    planner.try_take(editor.project(), &dirty, &material);
+    assert_eq!(planner.needs(0).len(), 1);
+}
+
 /// The last pass of a loop stops in the middle of a note, and has its own file.
 #[test]
 fn only_the_files_of_the_passes_in_a_range_are_awaited() {
