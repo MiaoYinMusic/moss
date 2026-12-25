@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
-use moss_project_model::{PersonId, TrackId};
+use moss_project_model::{FileHash, PersonId, TrackId};
 
-use crate::{Session, SessionError, Setup};
+use crate::playback_plan::Material;
+use crate::{FileState, Session, SessionError, Setup};
 
 use super::{RECORDING, invite};
 
@@ -388,6 +389,20 @@ impl Session {
 
     pub fn sharing(&self) -> &SharingState {
         self.sharing.state()
+    }
+
+    /// Fetches this file that the song does not need, behind those that it needs, in place
+    /// of the last one asked for. If nobody can send it now, it comes when somebody can.
+    pub fn fetch_file(&mut self, file: Option<FileHash>) {
+        let file = file.filter(|&file| self.sharing.is_shared() && !self.sounds.is_here(file));
+        self.sharing.files.request(&mut self.core, file);
+    }
+
+    /// Whether it can be asked for. That its author still has it is a guess.
+    pub fn is_with_others(&self, file: FileHash) -> bool {
+        self.sharing.is_shared()
+            && self.file_state(file) == FileState::Missing
+            && !self.sharing.files.is_absent(file)
     }
 
     /// Everybody who has ever worked on the project, me first, then those who are

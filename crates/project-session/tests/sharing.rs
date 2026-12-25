@@ -99,18 +99,21 @@ fn record(rig: &mut Rig, seed: u64, frames: u64) -> FileHash {
     file
 }
 
-fn add_region(rig: &mut Rig, file: FileHash, frames: u64) {
-    let recording = NewRecording {
+fn recording(file: FileHash, frames: u64) -> NewRecording {
+    NewRecording {
         file,
         frames,
         beat_zero: 0,
         bpm: None,
         follow_tempo: false,
-    };
+    }
+}
+
+fn add_region(rig: &mut Rig, file: FileHash, frames: u64) {
     rig.edit(|editor| {
         editor.group("Record", |editor| {
             let track = editor.add_track(TrackKind::Audio, "Voice", None)?;
-            editor.add_recording(track, recording, 0, 0, "Take")
+            editor.add_recording(track, recording(file, frames), 0, 0, "Take")
         })
     })
     .unwrap();
@@ -1002,6 +1005,71 @@ fn only_a_project_on_disk_can_be_shared() {
 }
 
 // ---- files ------------------------------------------------------------------------
+
+#[test]
+fn only_the_requested_unused_recording_comes_after_a_reconnect() {
+    let mut a = Rig::new("Host");
+    let [file, other] = [1, 2].map(|seed| add_file(&mut a, seed, 1_000));
+    // In one change, or somebody who joins needs them until the deletion arrives, too.
+    a.edit(|editor| {
+        editor.group("Record", |editor| {
+            let track = editor.add_track(TrackKind::Audio, "Voice", None)?;
+            for file in [file, other] {
+                let clip = editor.add_recording(track, recording(file, 1_000), 0, 0, "Take")?;
+                editor.delete_clips(&[clip])?;
+            }
+            Ok(())
+        })
+    })
+    .unwrap();
+    a.share().unwrap();
+    a.until("both files on the server", |s| {
+        s.sharing().uploads == Some(0) && s.sharing().unsent == 0
+    });
+    let mut b = Rig::without_project("Guest");
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    assert!(b.is_with_others(file) && b.is_with_others(other));
+    assert_eq!(path_of(&b, file), None);
+
+    b.fetch_file(Some(other));
+    b.fetch_file(Some(file));
+    assert!(b.is_with_others(other) && !b.is_with_others(file));
+    assert_eq!(b.file_state(file), FileState::Downloading(0.0));
+    assert_eq!(b.files_missing_to_move(), 0);
+    a.close();
+    b.until("offline", is_offline);
+    assert!(b.is_with_others(file));
+    a.open();
+    b.begin_share().unwrap();
+    b.until("receiving the deleted take", |s| {
+        s.jobs()
+            .iter()
+            .any(|job| job.kind == JobKind::Receiving && job.name == "Take")
+    });
+    b.until("on disk", |s| s.file_state(file) == FileState::OnDisk);
+    assert!(b.changes.last().unwrap().files.contains(&file));
+    assert!(b.frames(file).is_none());
+    assert!(!b.is_with_others(file));
+    assert_same_file(&a, &b, file);
+    assert_eq!(path_of(&b, other), None);
+}
+
+#[test]
+fn a_file_that_nobody_has_is_missing_until_somebody_brings_it() {
+    let (mut a, mut b) = together();
+    let file = add_file(&mut Rig::new("Cem"), 7, 1_000);
+    assert!(b.is_with_others(file));
+    b.fetch_file(Some(file));
+    b.until("the server has no copy", |s| {
+        s.file_state(file) == FileState::Missing
+    });
+    assert!(!b.is_with_others(file));
+    assert_eq!(add_file(&mut a, 7, 1_000), file);
+    add_track(&mut a, "Voice");
+    a.until("uploaded", |s| s.sharing().uploads == Some(0));
+    b.until("received", |s| s.file_state(file) == FileState::OnDisk);
+}
 
 #[test]
 fn files_go_both_ways() {

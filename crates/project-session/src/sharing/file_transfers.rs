@@ -1,5 +1,5 @@
 //! Files on their way: to the server whatever this computer has, and from there
-//! what the project needs.
+//! what the project needs and the file somebody asked for.
 //!
 //! The client of `moss-sharing` sends and fetches them, one after the other. So it
 //! only gets one of each kind at a time, and what is needed soon never waits behind
@@ -78,6 +78,8 @@ pub(super) struct Files {
     wanted: Vec<FileHash>,
     /// What it does not need now, but should have before it leaves the server.
     wanted_too: BTreeSet<FileHash>,
+    /// What somebody wants to look at or hear, although the song does not need it.
+    requested: Option<FileHash>,
     /// What the client has been told to fetch and the store does not have yet.
     asked: HashMap<FileHash, Asked>,
     receiving: Option<Transfer>,
@@ -108,6 +110,20 @@ impl Files {
 
     pub fn project_changed(&mut self) {
         self.needs_downloads = true;
+    }
+
+    /// Asked in every frame, so the same one again changes nothing.
+    pub fn request(&mut self, core: &mut Core, file: Option<FileHash>) {
+        if self.requested != file {
+            core.changed.files.extend(self.requested);
+            core.changed.files.extend(file);
+            self.requested = file;
+        }
+    }
+
+    /// Whether the server has said that it does not have it.
+    pub fn is_absent(&self, file: FileHash) -> bool {
+        matches!(self.asked.get(&file), Some(Asked::Absent))
     }
 
     /// The server has them. They come after what the project needs.
@@ -197,6 +213,7 @@ impl Files {
             self.wanted.retain(|file| !here.contains(file));
             self.wanted_too.retain(|file| !here.contains(file));
             self.asked.retain(|file, _| !here.contains(file));
+            self.requested.take_if(|file| here.contains(file));
         }
     }
 
@@ -294,10 +311,6 @@ impl Files {
         if self.scan_error.is_some() {
             return;
         }
-        let can_try = |file: &FileHash| {
-            let failed = self.failed.get(file);
-            failed.is_none_or(|at| at.elapsed() > RETRY)
-        };
         if self.sending.is_none()
             && let Some((file, path)) = self
                 .to_send
@@ -325,23 +338,35 @@ impl Files {
         let Some(missing) = missing else { return };
         // Until the folder has been read, a new file of this computer looks like one
         // that is missing.
-        if self.receiving.is_none() && !self.is_stale && !self.is_looking {
-            let wanted = missing.iter().chain(&self.wanted).chain(&self.wanted_too);
-            let next = { wanted }.find(|file| {
-                !self.here.contains(file) && !self.asked.contains_key(file) && can_try(file)
-            });
-            if let Some(&file) = next {
-                if let Err(error) = moss_project_model::project_file::directory(&incoming) {
-                    self.has_failed(core, file, &format!("Cannot receive this file. {error}"));
-                    return;
-                }
-                client.download(file.0, incoming);
-                self.asked.insert(file, Asked::Coming);
-                self.receiving = Some(Transfer::new(&core.editor, file));
-                core.changed.jobs = true;
-                core.changed.files.insert(file);
+        if self.receiving.is_none()
+            && !self.is_stale
+            && !self.is_looking
+            && let Some(file) = self.next_download(missing)
+        {
+            if let Err(error) = moss_project_model::project_file::directory(&incoming) {
+                self.has_failed(core, file, &format!("Cannot receive this file. {error}"));
+                return;
             }
+            client.download(file.0, incoming);
+            self.asked.insert(file, Asked::Coming);
+            self.receiving = Some(Transfer::new(&core.editor, file));
+            core.changed.jobs = true;
+            core.changed.files.insert(file);
         }
+    }
+
+    fn next_download(&self, missing: &[FileHash]) -> Option<FileHash> {
+        missing
+            .iter()
+            .chain(&self.wanted)
+            .chain(&self.wanted_too)
+            .copied()
+            .chain(self.requested)
+            .find(|file| {
+                !self.here.contains(file)
+                    && !self.asked.contains_key(file)
+                    && self.failed.get(file).is_none_or(|at| at.elapsed() > RETRY)
+            })
     }
 
     /// What the client says about files.
@@ -371,6 +396,8 @@ impl Files {
                     transfer.fraction = done as f32 / total.max(1) as f32;
                 }
                 if !uploading {
+                    // The server may have found one it reported missing.
+                    self.asked.insert(file, Asked::Coming);
                     core.changed.files.insert(file);
                 }
             }
@@ -502,6 +529,7 @@ impl Files {
     /// Tries again later, and says it only once.
     fn has_failed(&mut self, core: &mut Core, file: FileHash, text: &str) {
         self.asked.remove(&file);
+        core.changed.files.insert(file);
         self.is_stale = true;
         if self.failed.insert(file, Instant::now()).is_none() {
             core.notice(text);
@@ -515,9 +543,10 @@ impl Files {
         }
         match self.asked.get(&file) {
             Some(Asked::Arrived) => Some(FileState::Downloading(1.0)),
-            Some(Asked::Absent) if is_alone => None,
+            Some(Asked::Absent) if is_alone || !self.wanted.contains(&file) => None,
             Some(_) => Some(FileState::Downloading(0.0)),
-            None => (self.wanted.contains(&file)).then_some(FileState::Downloading(0.0)),
+            None => (self.requested == Some(file) || self.wanted.contains(&file))
+                .then_some(FileState::Downloading(0.0)),
         }
     }
 
@@ -567,9 +596,16 @@ impl Transfer {
     }
 
     fn new(editor: &Editor, file: FileHash) -> Self {
+        let name = name_of(editor, file).or_else(|| {
+            editor
+                .audio_files()
+                .into_iter()
+                .find(|row| row.file == file)
+                .map(|row| row.name)
+        });
         Self {
             file,
-            name: name_of(editor, file).unwrap_or_else(|| "A file".into()),
+            name: name.unwrap_or_else(|| "A file".into()),
             fraction: 0.0,
         }
     }
