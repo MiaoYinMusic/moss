@@ -1014,7 +1014,7 @@ impl Session {
                     );
                 }
                 assert_eq!(curve.motion(), crate::Motion::Straight);
-                assert!(curve.points().iter().all(|(_, v)| (0.0..=1.0).contains(v)));
+                assert!(curve.points().iter().all(|p| (0.0..=1.0).contains(&p.1)));
             }
             let notes = performance.notes;
             let mut ends = BTreeMap::new();

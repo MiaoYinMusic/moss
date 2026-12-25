@@ -1250,7 +1250,7 @@ impl Editor {
             controls.map(|event| control(event.tick, event.kind, event.amount, event.hold));
         let parameters = played.parameters.iter().flat_map(|(kind, curve)| {
             let points = curve.points().iter();
-            points.map(|(tick, value)| control(*tick, *kind, *value as f32, Default::default()))
+            points.map(|(tick, value, _)| control(*tick, *kind, *value as f32, Default::default()))
         });
         (notes.collect(), controls.chain(parameters).collect())
     }

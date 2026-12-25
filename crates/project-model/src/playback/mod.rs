@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
 use crate::{
-    Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Hold, Motion, Project,
+    Bend, Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Hold, Motion, Project,
     SAMPLE_RATE, Section, SourceId, TakeId, Ticks, TrackId, TrackKind,
 };
 
@@ -1472,22 +1472,19 @@ fn parameter_lane(lane: &mut [(Window, Curve)]) -> Option<Curve> {
         if end < from {
             continue;
         }
-        let at = |tick: Ticks| curve.at((tick - zero) as f64);
-        points.push((from, at(from)));
-        if end > from {
-            let all = curve.points();
-            let first = all.partition_point(|p| p.0 + zero <= from);
-            let last = all.partition_point(|p| p.0 + zero < end);
-            points.extend(all[first..last].iter().map(|(t, v)| (t + zero, *v)));
-            points.push((end, at(end)));
-        }
+        let mut part = curve.cut(from - zero, end - zero);
+        // Of several events at its end, a region has only ever played the last.
+        part.retain(|p| p.0 + zero < end);
+        points.extend(part.iter().map(|&(t, v, bend)| (t + zero, v, bend)));
+        let last = curve.at((end - zero) as f64);
+        points.push((end, last, Bend::STRAIGHT));
         if let Some(start) = next
             && start - 1 > end
         {
-            points.push((start - 1, at(end)));
+            points.push((start - 1, last, Bend::STRAIGHT));
         }
     }
-    Curve::new(Motion::Straight, points)
+    Curve::bent(Motion::Straight, points)
 }
 
 /// An instrument has one of each key. If regions on top of each other ask for

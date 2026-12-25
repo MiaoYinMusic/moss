@@ -344,17 +344,8 @@ struct Window {
 
 impl Window {
     fn points(&self, curve: &Curve) -> Vec<(Ticks, f64)> {
-        let sample = |tick: Ticks| (tick - self.zero, curve.at(tick as f64));
-        let mut points = vec![sample(self.first)];
-        if self.last > self.first {
-            let all = curve.points();
-            let first = all.partition_point(|p| p.0 <= self.first);
-            let last = all.partition_point(|p| p.0 <= self.last);
-            points.extend(all[first..last].iter().map(|p| (p.0 - self.zero, p.1)));
-            if points.last().is_none_or(|p| p.0 != self.last - self.zero) {
-                points.push(sample(self.last));
-            }
-        }
+        let part = curve.cut(self.first, self.last);
+        let mut points: Vec<_> = part.iter().map(|p| (p.0 - self.zero, p.1)).collect();
         // A source stores one value per tick when writing controls.
         // Put the incoming side of a jump on the tick just before it.
         for i in 1..points.len() {

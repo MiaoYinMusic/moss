@@ -326,7 +326,7 @@ fn parameter_windows_chase_repeat_and_keep_their_value_across_silence() {
     assert_eq!(played, e.project().performance(track));
     e.join_clips(&[clip, right, alias]).unwrap();
     let joined = e.project().performance(track);
-    for &(t, v) in curve.points() {
+    for &(t, v, _) in curve.points() {
         assert!((joined.parameters[&KNOB].at(t as f64) - v).abs() < 1e-6);
     }
     e.undo(crate::UndoScope::Edits).unwrap();

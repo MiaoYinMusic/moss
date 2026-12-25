@@ -533,7 +533,7 @@ fn changes(old: &Curve, s: &Stretch, span: Range<Ticks>) -> bool {
     for (curve, by) in [(old, 0), (new, s.by)] {
         let points = curve.points();
         let start = points.partition_point(|p| p.0 + by <= span.start);
-        for &(tick, _) in &points[start..] {
+        for &(tick, ..) in &points[start..] {
             let at = tick + by;
             if at >= span.end {
                 break;

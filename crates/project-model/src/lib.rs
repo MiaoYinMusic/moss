@@ -61,7 +61,7 @@ pub use playback::track_renders::{
 pub use playback::{AudioSpan, Performance, PlayControl, PlayNote};
 pub use project::arrangement::{Marker, SongSection};
 pub use project::automation_curve::{
-    Curve, Motion, fader_decibels, fader_position, gain_of, thinned,
+    Bend, Curve, Motion, fader_decibels, fader_position, gain_of, thinned,
 };
 pub use project::flex::{FlexMap, FlexMode, FlexPoint, RegionPitch, SAME_HIT, flex_room};
 pub use project::id::{

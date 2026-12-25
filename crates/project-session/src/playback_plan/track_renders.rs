@@ -531,11 +531,11 @@ impl PrintPlan {
                 let index = own.iter().position(|own| *own == slot)?;
                 let curve = project.heard_curve(of)?;
                 let points = curve.points().iter();
-                let points = points.map(|(tick, value)| (tick - first.start, *value));
+                let points = points.map(|(tick, value, bend)| (tick - first.start, *value, *bend));
                 Some(PlanParameter {
                     slot: index + first_place,
                     parameter,
-                    curve: Curve::new(curve.motion(), points)?,
+                    curve: Curve::bent(curve.motion(), points)?,
                 })
             });
         let mut parameters: Vec<_> = parameters.collect();

@@ -734,8 +734,8 @@ fn stays(p: &Project, of: Automated, fixed: bool, time: (Ticks, Ticks), down: f6
     is_down(curve.at(from as f64))
         && is_down(curve.at((to - 1) as f64))
         && (curve.points().iter())
-            .filter(|(t, _)| (from + 1..to).contains(t))
-            .all(|(_, v)| is_down(*v))
+            .filter(|p| (from + 1..to).contains(&p.0))
+            .all(|p| is_down(p.1))
 }
 
 impl Project {

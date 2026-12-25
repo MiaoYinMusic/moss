@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::playback::instrument_renders::hash_of;
 use crate::project::value::{PrintBirth, PrintPiece};
 use crate::{
-    AudioSpan, Automated, Bpm, ChangeId, Clip, ClipId, Curve, Device, FileHash, Fit, Motion,
+    AudioSpan, Automated, Bend, Bpm, ChangeId, Clip, ClipId, Curve, Device, FileHash, Fit, Motion,
     PersonId, PrintId, Project, SAMPLE_RATE, Slot, SlotId, Ticks, TrackId, TrackKind, VersionId,
 };
 
@@ -1254,22 +1254,19 @@ fn course(curve: &Curve, start: Ticks, end: Ticks) -> Vec<(Ticks, f64)> {
     if curve.is_level(from, to) {
         return vec![(0, curve.at(from))];
     }
-    let points = curve.points();
-    let first = points.partition_point(|(tick, _)| *tick <= start);
-    let last = points.partition_point(|(tick, _)| *tick < end);
-    let between = points[first..last.max(first)].iter();
-    let between = between.map(|(tick, value)| (tick - start, *value));
-    let ends = ((0, curve.at(from)), (end - start, curve.at(to)));
+    let part = curve.cut(start, end);
+    let (before, at_end) = part.split_at(part.partition_point(|p| p.0 < end));
+    let mut points = before.to_vec();
     // Nothing is added where there is no jump, so that older prints still fit.
-    let at_end = points.partition_point(|(tick, _)| *tick <= end);
-    let arrives = match &points[last..at_end] {
-        [first, .., last] if curve.motion() != Motion::Step && first.1 != last.1 => {
-            Some((end - start, first.1))
-        }
-        _ => None,
-    };
-    let course = std::iter::once(ends.0).chain(between).chain(arrives);
-    course.chain([ends.1]).collect()
+    if let [first, .., last] = at_end
+        && curve.motion() != Motion::Step
+        && first.1 != last.1
+    {
+        points.push(*first);
+    }
+    // Older prints have the end with the rounding of a fader.
+    points.push((end, curve.at(to), Bend::STRAIGHT));
+    points.iter().map(|p| (p.0 - start, p.1)).collect()
 }
 
 fn motion_number(motion: Motion) -> u8 {
