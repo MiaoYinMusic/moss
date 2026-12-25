@@ -1582,13 +1582,11 @@ fn a_recording_over_regions_that_are_joined_meanwhile_is_kept() {
             let project = singer.rig.project();
             match overlapping {
                 OverlappingAudio::TakeFolder => {
-                    // The recording made a folder of a region, so its join stops.
                     assert_eq!(clips.len(), if result.is_ok() { 1 } else { 2 });
                     assert_eq!(project.takes_of(last).unwrap().takes.len(), 2);
                 }
                 OverlappingAudio::NewRegion => {
-                    assert_eq!(clips.len(), 2);
-                    assert_eq!(result.unwrap().regions, [clips[0].id]);
+                    assert_eq!(clips.len(), if result.is_ok() { 2 } else { 3 });
                 }
             }
             // What was sung last is heard.
@@ -1596,6 +1594,10 @@ fn a_recording_over_regions_that_are_joined_meanwhile_is_kept() {
             let heard = spans.last().unwrap();
             assert_eq!((heard.start, heard.clip), (BAR + BAR / 2, last.id));
             assert_eq!(spans[0].start, 0);
+            // The old regions have a level of 0.2 at most.
+            let sound = &singer.file(heard.file)[heard.first_frame as usize..][..90_000];
+            let mean = sound.iter().sum::<f32>() / 90_000.;
+            assert!(mean > 0.3, "{mean}");
         }
     }
 }

@@ -2161,6 +2161,39 @@ fn halves_of_a_folder_join_at_once_only_where_the_sound_goes_on() {
     assert!(e.joins_at_once(&[folder, right]).unwrap());
 }
 
+/// Nothing is heard of the folder, but it lies over what is behind the first half.
+#[test]
+fn a_join_does_not_hide_a_region_under_a_silent_folder() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let b = e.split_clips(&[a], BAR).unwrap()[0];
+    let half = BAR / 2;
+    let takes = [2, 3].map(|file| {
+        e.add_recording(track, two_bars(file), half, half, "")
+            .unwrap()
+    });
+    let folder = e.pack_takes(&takes).unwrap();
+    let c = e.project().clip(folder).unwrap();
+    let silence = Stroke {
+        start: c.source_start,
+        end: c.source_end,
+        take: None,
+    };
+    e.comp(folder, &[silence]).unwrap();
+    assert_eq!(e.heard(track), [(0., 0.5, 1, 0.), (1., 2., 1, 1.)]);
+    let before = e.project().clone();
+    let at_once = e.join_clips(&[a, b]);
+    let recorded = e.replace_with_recording(&[a, b], two_bars(3), 2 * BAR, "Pair");
+    for result in [at_once, recorded] {
+        let Err(crate::EditError::Impossible(why)) = result else {
+            panic!("{:?}", e.heard(track))
+        };
+        assert!(why.starts_with("Another region lies among these."));
+    }
+    assert_eq!(*e.project(), before);
+}
+
 /// Playback remembers where something underneath was cut. Nobody hears that.
 #[test]
 fn two_halves_under_another_region_join_again() {
