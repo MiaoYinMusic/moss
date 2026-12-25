@@ -664,7 +664,9 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             match result {
                 Ok(()) => live.saved(settings),
                 Err(error @ EditError::Disk(_)) => {
-                    core.notice(SessionError::from(error).to_string())
+                    if live.not_saved(Instant::now()) {
+                        core.notice(SessionError::from(error).to_string());
+                    }
                 }
                 // It was removed, or is not mine any more.
                 Err(_) => {}
