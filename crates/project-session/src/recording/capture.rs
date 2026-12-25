@@ -41,6 +41,8 @@ pub(super) struct Capture {
     extra: u32,
     last_jump: u64,
     is_cut: bool,
+    /// Whether a recording has begun this playback, so that it can still count in.
+    pub(super) after_count_in: bool,
     #[cfg(test)]
     pub(super) limit: Option<usize>,
 }
@@ -88,6 +90,7 @@ impl Capture {
             return;
         }
         if self.starts != core.starts {
+            self.after_count_in = false;
             self.begin(core, hands);
             for (&track, held) in &mut self.before {
                 if auditioned == Some(track) || !live_tracks.contains(&track) {
@@ -112,12 +115,13 @@ impl Capture {
         self.position(core, heard);
     }
 
-    /// It goes on when a recording ends before its beginning. Behind a jump, a place
-    /// before the start is none.
+    /// The count-in goes on when a recording ends during it. What was played there is
+    /// treated like what came before Play.
     fn in_count_in(&self, core: &Core, heard: Heard) -> bool {
-        heard.seeks == self.seeks
+        self.after_count_in
+            && heard.seeks == self.seeks
             && heard.pass == 0
-            && heard.tick < (core.started_at - notes::EARLY) as f64
+            && heard.tick < core.started_at as f64
     }
 
     fn position(&mut self, core: &Core, mut heard: Heard) {
@@ -361,7 +365,10 @@ impl Recording {
             None => core.editor.group("Record", land),
         }?;
         // The player may have switched instruments since the last note.
-        for &track in &self.live_tracks {
+        let is_live = |id| self.live_tracks.contains(&id);
+        let project = core.editor.project();
+        let stack = (core.mix.selected).filter(|&id| project.descendants(id).any(is_live));
+        for track in self.live_tracks.iter().copied().chain(stack) {
             if !tracks.contains(&track) {
                 tracks.push(track);
             }
@@ -370,6 +377,7 @@ impl Recording {
         if self.capture.is_cut {
             core.notice("You played for so long that only the newest part was captured.");
         }
+        self.capture.after_count_in = false;
         self.capture.reset(core, &self.hands);
         Ok(clips)
     }

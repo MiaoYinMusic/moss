@@ -530,13 +530,14 @@ impl Recording {
     /// Records from `from` on, with a count-in if nothing plays yet. Sets
     /// `core.transport` and tells the engine.
     pub fn start(&mut self, core: &mut Core, from: Ticks) {
+        self.capture = capture::Capture::default();
         if !core.transport.playing {
+            self.capture.after_count_in = true;
             core.begin_at(from);
             core.engine.record(from, core.preferences.count_in_bars);
         }
         core.transport.playing = true;
         core.transport.recording = true;
-        self.capture = Default::default();
         core.changed.transport = true;
         core.update_metronome();
         self.update_previews(core);

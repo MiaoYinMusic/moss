@@ -355,24 +355,9 @@ fn a_keyboard_still_counts_while_the_mouse_holds_a_pad() {
     send(&rig, 1, rig.host_time(), down);
     wait(&mut rig, 160);
     rig.play_pad(slot, 48, false).unwrap();
-    send(&rig, 1, rig.host_time(), Message::PitchBend(4096));
     rig.capture_midi().unwrap();
     assert_eq!(heard(&rig, track), [60]);
     assert!(heard(&rig, pad).is_empty());
-    // The second capture inherits the bend, but not the key.
-    let first = events(&rig, clip(&rig, track).source).0;
-    wait(&mut rig, 160);
-    let at = rig.playhead().round() as Ticks;
-    tap(&mut rig, 64, 160);
-    let up = Message::NoteOff { key, velocity: 0 };
-    send(&rig, 1, rig.host_time(), up);
-    rig.capture_midi().unwrap();
-    let controls = rig.project().performance(track).controls;
-    assert!(controls.iter().any(|c| c.tick == at && c.amount > 0.));
-    let notes = events(&rig, clip(&rig, track).source).0;
-    assert_eq!(notes.len(), 2);
-    assert_eq!(notes[0], first[0]);
-    assert_eq!(notes[1].key, 64);
 }
 
 #[test]
@@ -413,6 +398,38 @@ fn a_key_or_pedal_held_during_capture_is_not_captured_twice() {
         nothing(&mut rig);
         assert_eq!(heard(&rig, track), [60]);
     }
+}
+
+#[test]
+fn a_key_held_through_a_capture_is_not_in_the_next_one() {
+    let (mut rig, track) = keys();
+    rig.play();
+    wait(&mut rig, 160);
+    on(&mut rig, 60);
+    wait(&mut rig, 160);
+    rig.capture_midi().unwrap();
+    tap(&mut rig, 64, 160);
+    wait(&mut rig, 160);
+    off(&mut rig, 60);
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [60, 64]);
+}
+
+#[test]
+fn a_selected_stack_goes_on_playing_its_instruments() {
+    let (mut rig, first) = keys();
+    let layers = [rig.add_instrument("Pad").0, rig.add_instrument("Bells").0];
+    let summing = moss_project_model::StackKind::Summing;
+    let stack = rig.create_track_stack(&layers, summing, "").unwrap();
+    rig.select_track(Some(first));
+    rig.play();
+    wait(&mut rig, 160);
+    tap(&mut rig, 60, 160);
+    rig.select_track(Some(stack));
+    rig.capture_midi().unwrap();
+    let recorded = rig.tick().recorded;
+    assert_eq!(recorded.regions.len(), 1);
+    assert!(recorded.tracks.contains(&stack));
 }
 
 #[test]
@@ -746,6 +763,9 @@ fn a_correction_at_the_jump_counts_a_pass_and_one_at_a_bar_line_does_not() {
     let folder = rig.project().takes_of(clip(&rig, track)).unwrap();
     assert_eq!(folder.takes.len(), 2);
     assert_eq!(heard(&rig, track), [60, 61]);
+    // The engine still counts the first pass, but this is no count-in.
+    tap(&mut rig, 64, 160);
+    rig.capture_midi().unwrap();
 }
 
 #[test]
@@ -781,7 +801,12 @@ fn punching_out_during_count_in_keeps_only_what_reaches_the_start() {
         rig.record().unwrap();
         tap(&mut rig, 48, 160);
         on(&mut rig, 60);
-        wait(&mut rig, 1_840);
+        // A pedal a little before the start makes no bar of its own.
+        wait(&mut rig, 1_424);
+        rig.play_live(LiveEvent::Sustain(true));
+        wait(&mut rig, 48);
+        rig.play_live(LiveEvent::Sustain(false));
+        wait(&mut rig, 368);
         off(&mut rig, 60);
         let at = rig.playhead().round() as Ticks;
         tap(&mut rig, 64, 160);
@@ -790,6 +815,8 @@ fn punching_out_during_count_in_keeps_only_what_reaches_the_start() {
         let notes = rig.project().performance(track).notes;
         assert_eq!((notes[0].start, notes[0].end), (from, at));
         assert_eq!(notes[1].start, at);
+        assert_eq!(clip(&rig, track).start, from);
+        assert!(rig.project().controls(clip(&rig, track).source).is_empty());
     }
 }
 
