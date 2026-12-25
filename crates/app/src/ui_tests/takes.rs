@@ -5,7 +5,7 @@ use moss_project_model::{
     OverlappingMidi, TakeId,
 };
 
-use moss_project_session::OfflineInput;
+use moss_project_session::{AuditionedTake, Instrument, OfflineInput};
 
 use super::*;
 use crate::commands::{
@@ -109,6 +109,66 @@ impl<'a> Folder<'a> {
         folder.rig.press("alt-f", false);
         assert!(folder.is_open());
         folder
+    }
+
+    fn with_synth(cx: &'a mut TestAppContext) -> Self {
+        let mut f = Self::of_notes(cx);
+        let track = f.rig.clip(f.clip).0;
+        f.rig.document.update(f.rig.cx, |w, cx| {
+            w.change(cx, |s| s.insert_instrument(track, Instrument::Synth))
+                .unwrap();
+        });
+        f.rig.press("alt-f", false);
+        f.rig.tick();
+        assert!(f.is_open());
+        f
+    }
+
+    fn speaker(&mut self, take: usize) -> Point<Pixels> {
+        let mut at = self.in_lane(take, 0.);
+        at.x = at.x.max(self.rig.timeline(|t| t.areas.lanes.left())) + px(10.);
+        at.y -= px(TAKE_HEIGHT / 2. - 8.);
+        at
+    }
+
+    fn audition(&self) -> Option<AuditionedTake> {
+        self.rig
+            .cx
+            .read(|cx| self.rig.document.read(cx).session().auditioned_take())
+    }
+
+    fn listen_from_rest(&mut self, at: Ticks) {
+        let take = self.take_ids()[1];
+        self.rig
+            .document
+            .update(self.rig.cx, |w, _| w.session_mut().seek(at));
+        self.rig.tick();
+        self.rig.document.update(self.rig.cx, |w, _| {
+            w.session_mut()
+                .audition_take(self.clip, take, None, false)
+                .unwrap();
+        });
+        self.rig.tick();
+        let a = self.audition().unwrap();
+        assert!(a.is_playing && !a.is_held);
+        assert_ne!(self.rig.playhead() as Ticks, at);
+    }
+
+    fn hold_speaker(&mut self, take: usize) {
+        let at = self.speaker(take);
+        self.rig
+            .cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        self.rig.tick();
+        let a = self.audition().unwrap();
+        assert!(a.is_held);
+        assert_eq!((a.clip, a.take), (self.clip, self.take_ids()[take - 1]));
+    }
+
+    fn check_released(&mut self) {
+        self.rig.tick();
+        assert!(self.audition().is_none());
+        assert!(self.rig.timeline(|t| t.gesture.is_none()));
     }
 
     fn is_open(&mut self) -> bool {
@@ -628,6 +688,199 @@ fn playing_round_a_cycle_opens_a_folder_with_the_takes(cx: &mut TestAppContext) 
     });
     assert_eq!(takes, 2);
     assert!(r.timeline(|t| t.shows_takes(clip)));
+}
+
+#[gpui::test]
+fn listening_to_another_take_changes_neither_the_song_nor_the_selection(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    let track = f.rig.clip(DRUMS).0;
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.select(Some(track), vec![DRUMS], cx);
+    });
+    let snapshot = |f: &Folder| {
+        f.rig.cx.read(|cx| {
+            let w = f.rig.document.read(cx);
+            let clip = w.project().clip(f.clip).unwrap();
+            (
+                clip.clone(),
+                w.project().takes_of(clip).unwrap().clone(),
+                w.selection().track,
+                w.selection().regions.clone(),
+                w.session().history().len(),
+            )
+        })
+    };
+    let before = snapshot(&f);
+    let drag = f.rig.timeline(|t| t.before_drag.clone());
+    let away = f.in_lane(3, 5.);
+    f.hold_speaker(2);
+    assert!(f.rig.timeline(|t| t.before_drag == drag));
+    let none = Modifiers::default();
+    f.rig.cx.simulate_mouse_move(away, MouseButton::Left, none);
+    f.rig.tick();
+    assert!(f.audition().unwrap().is_held);
+    assert_eq!(snapshot(&f), before);
+    f.rig.cx.simulate_mouse_up(away, MouseButton::Left, none);
+    f.check_released();
+    assert_eq!(snapshot(&f), before);
+}
+
+#[gpui::test]
+fn the_speaker_lets_go_even_if_the_release_was_missed(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    f.rig.click_widget("tool-scissors");
+    let at = f.speaker(3);
+    f.rig.cx.simulate_mouse_move(at, None, Modifiers::default());
+    let cursor = f.rig.timeline(|t| t.cursor);
+    assert_eq!(cursor, Some(gpui::CursorStyle::PointingHand));
+    f.hold_speaker(3);
+    f.rig.cx.simulate_mouse_move(at, None, Modifiers::default());
+    f.check_released();
+}
+
+#[gpui::test]
+fn whatever_takes_the_speaker_away_ends_listening(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    f.hold_speaker(1);
+    f.rig.press("escape", false);
+    f.check_released();
+    assert_eq!(f.rig.selected(), [f.clip]);
+
+    f.rig.cx.update(|window, _| window.activate_window());
+    f.hold_speaker(1);
+    f.rig.cx.deactivate_window();
+    f.check_released();
+
+    f.hold_speaker(1);
+    f.rig.press("alt-f", false);
+    assert!(!f.is_open());
+    f.check_released();
+
+    f.rig.press("alt-f", false);
+    f.hold_speaker(1);
+    f.rig.press("cmd-z", false);
+    f.check_released();
+}
+
+#[gpui::test]
+fn a_double_click_on_the_speaker_leaves_the_roll_closed(cx: &mut TestAppContext) {
+    let mut f = Folder::with_synth(cx);
+    let at = f.speaker(2);
+    f.rig.double_click(at);
+    f.check_released();
+    assert!(f.rig.shell(|s| s.layout.lower.is_none()));
+    assert_eq!(f.name(), "Take 3");
+    f.rig.right_click(at);
+    let take = Some(f.take_ids()[1]);
+    let menu = Popup::Takes { clip: f.clip, take };
+    assert_eq!(f.rig.shell(|s| s.open_popup), Some(menu));
+}
+
+#[gpui::test]
+fn a_missing_take_explains_why_it_cannot_be_heard(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.swipe(1, 2., 5.);
+    let before = f.played();
+    let at = f.speaker(2);
+    f.rig
+        .cx
+        .simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    assert!(f.audition().is_none());
+    assert!(f.rig.timeline(|t| t.gesture.is_none()));
+    f.rig.cx.read(|cx| {
+        let notice = f.rig.document.read(cx).notices.banner().unwrap();
+        assert!(notice.is_problem);
+        assert_eq!(
+            &*notice.text,
+            "“Take 2” has not arrived yet from the others. Try again when its file is here."
+        );
+    });
+    f.rig
+        .cx
+        .simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    assert_eq!(f.played(), before);
+}
+
+#[gpui::test]
+fn the_speaker_stays_at_the_visible_edge_even_before_a_late_take(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let track = f.rig.clip(f.clip).0;
+    let new = NewTakes {
+        file: FileHash([78; 32]),
+        frames: 4 * 48_000,
+        bpm: f.rig.project(Project::bpm),
+        takes: vec![NewTake {
+            start: f.start + BAR,
+            end: f.start + 2 * BAR,
+            frame: 0.,
+        }],
+    };
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.record_takes(track, &new, "")).unwrap();
+    });
+    f.rig.timeline.update(f.rig.cx, |t, cx| {
+        let extent = t.extent(cx);
+        t.viewport.zoom_at(0., 4., extent);
+        let x = t.viewport.x_of((f.start + BEAT) as f64);
+        t.viewport.pan(-x, 0., extent);
+        cx.notify();
+    });
+    f.rig.frames();
+    let at = f.speaker(4);
+    assert!(f.rig.at(f.start, f.row).x < f.rig.timeline(|t| t.areas.lanes.left()));
+    assert!(f.rig.tick_at(at) < (f.start + BAR) as f64);
+    f.rig.click(at);
+    f.rig.cx.read(|cx| {
+        let notice = f.rig.document.read(cx).notices.banner().unwrap();
+        assert_eq!(
+            &*notice.text,
+            "“Take 4” has not arrived yet from the others. Try again when its file is here."
+        );
+    });
+}
+
+#[gpui::test]
+fn a_swipe_can_start_just_below_the_speaker(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let at = f.speaker(1);
+    f.rig.cx.simulate_mouse_move(at, None, Modifiers::default());
+    let cursor = f.rig.timeline(|t| t.cursor);
+    assert_eq!(cursor, Some(gpui::CursorStyle::PointingHand));
+    let from = f.in_lane(1, 0.) + point(px(5.), px(0.));
+    let to = f.in_lane(1, 3.);
+    f.rig.drag(from, to);
+    assert_eq!(f.played(), [(0, 3, 1), (3, 8, 3)]);
+}
+
+#[gpui::test]
+fn a_lane_too_narrow_for_the_speaker_still_chooses_the_take(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let at = f.speaker(1);
+    f.rig.cx.simulate_mouse_move(at, None, Modifiers::default());
+    let cursor = f.rig.timeline(|t| t.cursor);
+    assert_eq!(cursor, Some(gpui::CursorStyle::PointingHand));
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.trim_right(&[(f.clip, f.start + BEAT / 2)]))
+            .unwrap();
+    });
+    f.rig.frames();
+    let at = f.speaker(1);
+    f.rig.click(at);
+    assert_eq!(f.name(), "Take 1");
+}
+
+#[gpui::test]
+fn discarding_a_recording_returns_to_where_the_playhead_stood_before_listening(
+    cx: &mut TestAppContext,
+) {
+    let mut f = Folder::with_synth(cx);
+    f.listen_from_rest(BAR);
+    f.rig.press("r", false);
+    assert!(f.rig.transport().recording);
+    f.rig
+        .document
+        .update(f.rig.cx, Workspace::discard_recording);
+    assert_eq!(f.rig.playhead() as Ticks, BAR);
 }
 
 #[gpui::test]

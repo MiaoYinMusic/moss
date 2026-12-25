@@ -197,6 +197,7 @@ pub enum Gesture {
     Chord(ChordDrag),
     Tempo(TempoDrag),
     Swipe(Swipe),
+    Listen(ClipId),
     Curve(CurveDrag),
     Playhead {
         at: Ticks,
@@ -699,6 +700,7 @@ impl Timeline {
         match self.gesture {
             Some(
                 Gesture::Curve(_)
+                | Gesture::Listen(_)
                 | Gesture::Header(_)
                 | Gesture::Tempo(_)
                 | Gesture::Box(_)
@@ -765,6 +767,7 @@ impl Timeline {
             Gesture::Box(drag) => Gesture::Box(self.move_box(drag, event)),
             Gesture::Tempo(drag) => Gesture::Tempo(self.move_tempo(drag, event)),
             Gesture::Swipe(swipe) => Gesture::Swipe(self.move_swipe(swipe, event)),
+            Gesture::Listen(_) => return,
             Gesture::Curve(drag) => Gesture::Curve(self.move_curve(drag, event, cx)),
             Gesture::Playhead { at } => {
                 let to = self.snapped_tick_under(event.position, event.modifiers, cx);
@@ -804,7 +807,7 @@ impl Timeline {
             Some(Gesture::Tempo(drag)) => self.release_tempo(drag, cx),
             Some(Gesture::Swipe(swipe)) => self.release_swipe(swipe, cx),
             Some(Gesture::Curve(drag)) => self.release_curve(drag, cx),
-            Some(Gesture::Playhead { .. }) => {}
+            Some(Gesture::Playhead { .. } | Gesture::Listen(_)) => {}
             None => return,
         }
         cx.notify();

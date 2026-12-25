@@ -23,6 +23,8 @@ type Pt = Point<Pixels>;
 
 /// The lane of a take. It does not grow with the tracks, so that many of them fit.
 pub const TAKE_HEIGHT: f32 = 40.0;
+/// For the name of a take, above its waveform.
+const NAME_HEIGHT: f32 = 13.0;
 /// So close to an edge, it is the edge that is dragged, and other edges attract it.
 const REACH: f32 = 6.0;
 /// Of the buttons in the title of a take folder.
@@ -53,6 +55,16 @@ impl Default for Takes {
             quick_swipe: true,
         }
     }
+}
+
+fn speaker(visible: Bounds<Pixels>, top: Pixels) -> Option<Bounds<Pixels>> {
+    let width = px(18.0);
+    (visible.size.width >= width + px(6.0)).then(|| {
+        Bounds::new(
+            point(visible.left() + px(2.0), top),
+            size(width, px(NAME_HEIGHT + 3.0)),
+        )
+    })
 }
 
 /// The buttons in the title of a take folder.
@@ -164,6 +176,7 @@ enum Kind {
 pub struct TakeUnder {
     pub clip: ClipId,
     pub take: TakeId,
+    pub speaker: bool,
 }
 
 /// `clip` as if it were an ordinary region that plays only this section of it.
@@ -291,8 +304,11 @@ impl Timeline {
     }
 
     pub fn show_takes(&mut self, clips: &[ClipId], show: bool, cx: &mut Context<Self>) {
-        if !show && matches!(self.gesture, Some(Gesture::Swipe(s)) if clips.contains(&s.clip)) {
-            self.cancel_swipe(cx);
+        if !show
+            && let Some(Gesture::Swipe(Swipe { clip, .. }) | Gesture::Listen(clip)) = self.gesture
+            && clips.contains(&clip)
+        {
+            self.gesture = None;
         }
         for clip in clips {
             match show {
@@ -512,12 +528,16 @@ impl Timeline {
             let folder = w.project().takes_of(clip)?;
             Some((clip, folder.takes.iter().rev().nth(index)?))
         })?;
-        if !(clip.edge_at(take.start)..clip.edge_at(take.end)).contains(&tick) {
+        let lane = self.take_bounds(clip, row, index);
+        let speaker = speaker(lane.intersect(&self.areas.lanes), lane.top())
+            .is_some_and(|button| button.contains(&p));
+        if !speaker && !(clip.edge_at(take.start)..clip.edge_at(take.end)).contains(&tick) {
             return None;
         }
         Some(TakeUnder {
             clip: clip.id,
             take: take.id,
+            speaker,
         })
     }
 
@@ -550,13 +570,17 @@ impl Timeline {
     }
 
     pub fn take_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
+        let under = self.take_under(p, cx);
+        if under.is_some_and(|it| it.speaker) {
+            return Some(CursorStyle::PointingHand);
+        }
         if self.tool == Tool::Scissors {
             return None;
         }
         if self.take_button(p, cx).is_some() {
             return Some(CursorStyle::PointingHand);
         }
-        let under = self.take_under(p, cx)?;
+        let under = under?;
         if !self.takes.quick_swipe || self.has_whole_takes(under.clip, cx) {
             return Some(CursorStyle::PointingHand);
         }
@@ -573,10 +597,15 @@ impl Timeline {
     }
 
     /// Whether this press was about takes.
-    pub fn press_takes(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+    pub fn press_takes(
+        &mut self,
+        event: &MouseDownEvent,
+        under: Option<TakeUnder>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let p = event.position;
         if self.tool == Tool::Scissors {
-            return self.take_under(p, cx).is_some();
+            return under.is_some();
         }
         if let Some((clip, button)) = self.take_button(p, cx) {
             let w = self.document.read(cx);
@@ -594,11 +623,10 @@ impl Timeline {
             }
             return true;
         }
-        let Some(under) = self.take_under(p, cx) else {
+        let Some(under) = under else {
             return false;
         };
         let w = self.document.read(cx);
-        self.before_drag = w.selection().clone();
         if !w.is_selected(under.clip) {
             let track = w.project().clip(under.clip).map(|clip| clip.track);
             self.select(track, w.with_partners([under.clip]), cx);
