@@ -1232,7 +1232,7 @@ impl Editor {
         let Some(Birth::Point { of, tick, value }) = record.birth() else {
             return false;
         };
-        if *tick != point.tick || *value != point.value || !point.bend.is_straight() {
+        if *tick != point.tick || *value != point.value {
             return false;
         }
         let id = record.created();
@@ -1242,11 +1242,16 @@ impl Editor {
                 .map(|d| &d.change)
                 .filter(|c| c.id == id)
         });
+        // The line that a ride cuts goes on from its last guard with a bend.
+        let bend = (point.id.0, Field::LINE_BEND);
         change.is_some_and(|c| {
-            c.mix_edits().any(|edit| {
-                matches!(edit, crate::change::MixEdit::Ride(target, span)
+            let made = c.writes.iter().rfind(|w| (w.object, w.field) == bend);
+            let made = made.map_or(&Value::Unset, |w| &w.value);
+            made == self.document.value(bend.0, bend.1)
+                && c.mix_edits().any(|edit| {
+                    matches!(edit, crate::change::MixEdit::Ride(target, span)
                 if target == *of && span == *range)
-            })
+                })
         })
     }
 

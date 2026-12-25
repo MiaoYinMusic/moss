@@ -351,21 +351,84 @@ fn copies_are_bent_and_a_cut_region_keeps_its_course() {
 
 /// Automation that Moss has written goes with what it was written for. A line that
 /// somebody has bent since is his.
+/// Its last guard can have a bend from the start, because the line that the ride cuts goes on
+/// from there.
 #[test]
-fn a_bent_guard_is_not_deleted_with_its_ride() {
-    let mut e = editor(0);
-    let of = Automated::Pan(e.audio_track());
-    let ride = BAR..2 * BAR;
-    e.write_automation(of, ride.clone(), &[(BAR, 20.0), (2 * BAR - 1, 20.0)], 0.0)
-        .unwrap();
-    let guard = |e: &Editor| {
-        let points = e.project().points(of);
-        assert_eq!(points[0].tick, BAR - 1);
-        e.is_automation_guard(&points[0], &ride)
-    };
-    assert!(guard(&e));
-    bend(&mut e, of, 0, 0.5);
-    assert!(!guard(&e));
+fn a_guard_is_only_deleted_with_its_ride_if_nobody_has_bent_it_since() {
+    for was in [0.0, 0.5] {
+        let mut e = editor(0);
+        let [of, _] = lanes(&mut e);
+        bend(&mut e, of, 0, was);
+        let ride = BAR..2 * BAR;
+        e.write_automation(of, ride.clone(), &[(BAR, 0.0), (2 * BAR - 1, 0.0)], 0.0)
+            .unwrap();
+        let guards = |e: &Editor| {
+            let points = e.project().points(of);
+            assert_eq!((points[1].tick, points[5].tick), (BAR - 1, 2 * BAR));
+            [1, 5].map(|i| e.is_automation_guard(&points[i], &ride))
+        };
+        assert_eq!(guards(&e), [true, true]);
+        let last = e.project().points(of)[5];
+        assert_eq!(last.bend.is_straight(), was == 0.0);
+        for i in [1, 5] {
+            bend(&mut e, of, i, 0.75);
+        }
+        assert_eq!(guards(&e), [false, false]);
+    }
+}
+
+/// Ben joins two regions while Anna bends a line in one of them, or moves a point beside a
+/// bent line. An older Moss joins them without any bends.
+#[test]
+fn an_edit_of_a_bent_line_gets_into_the_region_that_somebody_else_has_joined() {
+    for is_older in [false, true] {
+        for edit in 0..3 {
+            let mut band = Band::new(2);
+            let anna = &mut band.editors[0];
+            let [_, of] = lanes(anna);
+            let left = anna.project().clips().next().unwrap().id;
+            let right = anna.split_clips(&[left], 5 * BAR).unwrap()[0];
+            anna.make_independent(&[right]).unwrap();
+            bend(anna, of, 0, 0.5);
+            band.sync_all();
+
+            let anna = &mut band.editors[0];
+            match edit {
+                0 => bend(anna, of, 0, -0.5),
+                1 => bend(anna, of, 0, 0.0),
+                _ => {
+                    let point = anna.project().points(of)[0];
+                    let point = Point {
+                        value: 0.25,
+                        ..point
+                    };
+                    anna.change_points(of, &[point], "Change").unwrap();
+                }
+            }
+            let course = |e: &Editor| heights(e, of, &[]);
+            let expected = course(anna);
+            band.editors[1].join_clips(&[left, right]).unwrap();
+            band.sync(1);
+            if is_older {
+                let join = band.server.last_mut().unwrap();
+                join.writes.retain(|w| w.field != Field::LINE_BEND);
+                band.editors[1] = editor(1);
+            }
+            for who in [0, 1, 0, 1] {
+                band.sync(who);
+                assert_eq!(band.editors[who].settle_crossings().unwrap(), []);
+            }
+            band.sync_all();
+            for e in &band.editors {
+                assert_eq!(e.project().clips().count(), 1);
+                for ((tick, now), (_, wanted)) in course(e).iter().zip(&expected) {
+                    // A region stores its values in single precision.
+                    let near = (0..2).all(|side| (now[side] - wanted[side]).abs() < 1e-6);
+                    assert!(near, "older: {is_older}, edit {edit}, at {tick}: {now:?}");
+                }
+            }
+        }
+    }
 }
 
 /// An instrument with a parameter in its region, a plug-in with one on its track, and a

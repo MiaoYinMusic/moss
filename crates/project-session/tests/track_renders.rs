@@ -1105,6 +1105,7 @@ fn a_stem_rings_out_where_the_mix_is_silent_already() {
 #[test]
 fn in_place_keeps_the_mix_and_undo_restores_the_sources() {
     use moss_project_model::{Loop, UndoScope};
+    let bent = Bend::new(0.8).unwrap();
     for baked in [false, true] {
         let mut rig = Rig::new("Anna");
         let (voice, clip) = sing(&mut rig, 1);
@@ -1119,12 +1120,15 @@ fn in_place_keeps_the_mix_and_undo_restores_the_sources() {
             let bus = e.group_into_bus(&[keys], "Group")?;
             e.set_volume(bus, -5.)?;
             let send = e.add_send(voice, bus)?;
-            e.add_points(Automated::Level(send), &[(0, -14.), (BAR, -5.)])?;
+            let level = [(0, -14., bent), (BAR, -5., Bend::STRAIGHT)];
+            e.add_course(Automated::Level(send), &level)?;
             for track in [voice, keys] {
                 e.set_pan(track, -0.3)?;
                 e.set_volume(track, -4.)?;
-                e.add_points(Automated::Volume(track), &[(0, -7.), (BAR, -1.)])?;
-                e.add_points(Automated::Pan(track), &[(0, 0.2), (BAR, -0.6)])?;
+                let volume = [(0, -7., bent), (BAR, -1., Bend::STRAIGHT)];
+                e.add_course(Automated::Volume(track), &volume)?;
+                let pan = [(0, 0.2, bent), (BAR, -0.6, Bend::STRAIGHT)];
+                e.add_course(Automated::Pan(track), &pan)?;
             }
             Ok(())
         })

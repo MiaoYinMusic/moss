@@ -701,6 +701,16 @@ mod tests {
         assert_eq!(e.project().curve(lane(b)).unwrap().at(1.), 0.75);
     }
     #[test]
+    fn reordering_twins_keeps_their_lines_bent() {
+        let (mut e, t, a, _) = twins();
+        let lane = Automated::Parameter(a, 7);
+        let ends = [(1, 0.25), (99, 0.75)].map(|(t, v)| (t, v, crate::Bend::new(0.5).unwrap()));
+        e.add_course(lane, &ends).unwrap();
+        let before = e.project().curve(lane).cloned();
+        e.move_slot(a, t, 1).unwrap();
+        assert_eq!(e.project().curve(lane).cloned(), before);
+    }
+    #[test]
     fn removing_the_first_twin_keeps_the_second_curve() {
         let (mut e, t, a, b) = twins();
         let lane = |s| Automated::Parameter(s, 7);
