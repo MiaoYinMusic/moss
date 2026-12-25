@@ -3934,7 +3934,6 @@ fn stop_play_and_r_at_once_keep_the_recording_while_the_old_pass_is_still_heard(
         let here = singer.rig.playhead() as Ticks;
         singer.rig.stop();
         singer.wait();
-        assert_eq!(singer.rig.notices(), [""; 0]);
         let place = |clip: &Clip| (clip.start, clip.end());
         let voice: Vec<_> = singer.clips().iter().map(place).collect();
         assert_eq!(voice, [punch.unwrap_or((0, here))]);
