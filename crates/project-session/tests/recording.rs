@@ -3447,6 +3447,44 @@ fn the_old_pedal_is_released_when_recording_a_take() {
 }
 
 #[test]
+fn the_old_pedal_is_released_at_r_inside_the_punch_range_too() {
+    for (punch, foot) in [
+        (None, false),
+        (Some((BEAT, 3 * BAR)), false),
+        (Some((BEAT, 3 * BAR)), true),
+    ] {
+        let (mut rig, track) = pianist();
+        rig.set_preferences(Preferences {
+            metronome_while_recording: false,
+            overlapping_midi: OverlappingMidi::TakeFolder,
+            ..Preferences::default()
+        })
+        .unwrap();
+        let clip = rig
+            .edit(|e| e.add_midi_clip(track, 0, 4 * BAR, "Old"))
+            .unwrap();
+        let source = rig.project().clip(clip).unwrap().source;
+        let pedal = ControlKind::Controller(64);
+        let new = moss_project_model::NewControl::new;
+        let controls = [new(BEAT / 4, pedal, 1.0), new(3 * BAR + BEAT, pedal, 0.0)];
+        rig.edit(|e| e.add_controls(source, &controls)).unwrap();
+        rig.set_punch(punch, punch.is_some()).unwrap();
+        rig.play_from(0);
+        rig.play_for(BAR_TIME);
+        if foot {
+            rig.play_live(LiveEvent::Sustain(true));
+        }
+        rig.record().unwrap();
+        rig.play_for(BEAT_TIME);
+        tap(&mut rig, 72, BEAT_TIME / 2);
+        rig.play_for(BEAT_TIME);
+        let rest = rig.play_for(BEAT_TIME);
+        rig.stop();
+        assert_eq!(peak(&rest) > 0.001, foot, "{punch:?}, {foot}");
+    }
+}
+
+#[test]
 fn the_finishing_duet_plays_the_same_take_after_redo_and_after_the_file_arrives() {
     let (mut singer, keys) = duet();
     let voice = singer.track;
