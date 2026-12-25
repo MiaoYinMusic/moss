@@ -289,14 +289,14 @@ impl Session {
     }
 
     fn end_recording(&mut self, cancel: bool) {
-        let takes = self.recording.records_midi_takes();
+        let needs_plan = self.recording.records_midi_takes() || self.core.mix.punch.is_some();
         self.sounds.end_note_rides(&mut self.core);
         if cancel {
             self.recording.cancel(&mut self.core);
         } else {
             self.recording.stop(&mut self.core);
         }
-        if takes {
+        if needs_plan {
             self.update_plan();
         }
     }

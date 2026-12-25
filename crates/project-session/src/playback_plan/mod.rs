@@ -326,20 +326,28 @@ impl Planner {
                 && material.includes_track(strip.id)
         });
 
+        let take = |id| {
+            let overlay = overlay.and_then(|takes| takes.get(&id));
+            let punch = mix.punch.filter(|_| {
+                mix.recorded.contains(&id) || overlay.is_some_and(|it| it.silences.is_some())
+            });
+            (overlay, punch)
+        };
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
             let planned = (self.tracks.entry(id))
                 .or_insert_with(|| Planned::new(project, material, id, kind, self.bouncing))
                 .clone();
-            let overlay = overlay.and_then(|takes| takes.get(&id));
+            let (overlay, punch) = take(id);
             let (notes, controls) = match overlay {
                 Some(overlay) => overlay.onto(&planned),
                 None => (planned.notes.clone(), planned.controls.clone()),
             };
             let midi_fx = planned.midi_score(project, id, mix, overlay, &notes, &controls);
-            let (clips, prints) = if mix.recorded.contains(&id) {
+            let cut = overlay.filter(|it| punch.is_none() && it.silences.is_some());
+            let (clips, prints) = if punch.is_none() && mix.recorded.contains(&id) {
                 (Arc::from([]), Vec::new())
-            } else if let Some(overlay) = overlay.filter(|it| it.silences.is_some()) {
+            } else if let Some(overlay) = cut {
                 let groups = planned.clips.iter();
                 let groups = groups.map(|(slots, clips)| (slots.clone(), overlay.outside(clips)));
                 joined(&groups.collect::<Vec<_>>(), material)
@@ -353,6 +361,7 @@ impl Planner {
                 controls,
                 clips,
                 prints,
+                punch,
                 ..mix.strip(project, material, id, &planned.parameters)
             }
         });
@@ -366,9 +375,11 @@ impl Planner {
                     strip.input = Some((key_of(from), pair));
                 }
                 if let Some(clips) = self.tracks.get(&from).and_then(|t| t.outputs.get(&pair)) {
-                    strip.clips = match overlay.and_then(|takes| takes.get(&from)) {
-                        Some(overlay) => overlay.outside(clips),
-                        None => clips.clone(),
+                    let (overlay, punch) = take(from);
+                    strip.punch = punch;
+                    strip.clips = match overlay {
+                        Some(overlay) if punch.is_none() => overlay.outside(clips),
+                        _ => clips.clone(),
                     };
                 }
             }
@@ -551,7 +562,9 @@ impl Mix {
             pan: held(pan).unwrap_or(track.pan) as f32,
             muted: is_muted
                 || self.solo.can_skip(id)
-                || (self.recorded.contains(&id) && !self.listening.contains(&id)),
+                || (self.punch.is_none()
+                    && self.recorded.contains(&id)
+                    && !self.listening.contains(&id)),
             output: track.output.map(key_of),
             output_is_off: (track.output.is_none() && id != TrackId::OUTPUT)
                 || track

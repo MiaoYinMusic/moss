@@ -1146,6 +1146,112 @@ fn a_print_has_the_notes_if_its_owner_hears_them_with_the_effect() {
 }
 
 #[test]
+fn a_punch_keeps_the_whole_file_at_every_place_it_enters_the_mix() {
+    let mut e = editor();
+    let voice = recording(&mut e, 0, file(1));
+    let (keys, _) = notes(&mut e);
+    let slot = e.project().instrument(keys).unwrap().id;
+    e.set_output_names(slot, &["Main".into(), "Room".into()])
+        .unwrap();
+    let room = e.add_output_bus(keys).unwrap();
+    let mut material = Fake::default().with_file(file(1), FRAMES_PER_BAR);
+    material.places.insert(slot, 1);
+    let mut planner = Planner::default();
+    plan(&mut planner, &e, &material);
+    // Give each entry the same region, spanning both ends of the punch.
+    let clips = planner.tracks[&voice].clips[0].1.clone();
+    for id in [voice, keys] {
+        let track = planner.tracks.get_mut(&id).unwrap();
+        track.clips = vec![(vec![], clips.clone()), (vec![slot], clips.clone())];
+    }
+    let outputs = &mut planner.tracks.get_mut(&keys).unwrap().outputs;
+    outputs.insert(1, clips.clone());
+
+    let range = Some((BAR / 4, BAR / 2));
+    let mut play = |punch, silences| {
+        let mix = Mix {
+            recorded: [voice].into(),
+            punch,
+            ..Mix::default()
+        };
+        let take = Overlay {
+            silences,
+            ..Overlay::default()
+        };
+        let overlay = [(keys, take)].into();
+        planner.plan(e.project(), &material, &mix, Some(&overlay), true)
+    };
+    for silences in [range, None] {
+        let plan = play(range, silences);
+        for id in [voice, keys, room] {
+            let track = strip(&plan, id);
+            assert!(!track.muted);
+            assert_eq!(track.punch, if id == voice { range } else { silences });
+            assert!(Arc::ptr_eq(&track.clips, &clips));
+            if id != room {
+                assert!(Arc::ptr_eq(&track.prints[0].clips, &clips));
+            }
+        }
+        assert_eq!(strip(&plan, TrackId::OUTPUT).punch, None);
+    }
+    let plain = play(None, range);
+    let voice = strip(&plain, voice);
+    assert!(voice.muted && voice.clips.is_empty() && voice.prints.is_empty());
+    assert!(plain.tracks.iter().all(|t| t.punch.is_none()));
+    assert_eq!(strip(&plain, keys).prints[0].clips[0].end, BAR / 4);
+    assert_eq!(strip(&plain, room).clips[0].end, BAR / 4);
+}
+
+#[test]
+fn a_punch_in_the_middle_of_notes_sounds_like_the_finished_take() {
+    let mut e = editor();
+    let (keys, _) = notes(&mut e);
+    let mut track = Planned::of_notes(e.project(), &Fake::default(), keys, false);
+    let note = |key, start, end| PlanNote {
+        key,
+        start,
+        end,
+        velocity: 1.,
+    };
+    let bend = |tick, value| PlanControl {
+        tick,
+        kind: NoteKind::PitchBend(value),
+    };
+    track.notes = PlanNote::sorted([
+        note(60, 0, BAR / 2),
+        note(61, BAR / 2, BAR * 3 / 2),
+        note(62, BAR / 2, 3 * BAR),
+        note(63, 3 * BAR / 2, 3 * BAR),
+        note(64, 2 * BAR, 3 * BAR),
+    ]);
+    track.controls = [bend(0, 0.5), bend(BAR, 0.75), bend(3 * BAR, 0.)].into();
+    let play = |range| {
+        Overlay {
+            silences: Some(range),
+            ..Overlay::default()
+        }
+        .onto(&track)
+    };
+    let (notes, controls) = play((BAR, 2 * BAR));
+    assert_eq!(
+        &*notes,
+        &[
+            note(60, 0, BAR / 2),
+            note(61, BAR / 2, BAR),
+            note(62, BAR / 2, BAR),
+            note(64, 2 * BAR, 3 * BAR),
+        ]
+    );
+    let expected = [
+        bend(0, 0.5),
+        bend(BAR, 0.),
+        bend(2 * BAR, 0.75),
+        bend(3 * BAR, 0.),
+    ];
+    assert_eq!(&*controls, &expected);
+}
+
+#[test]
 fn a_new_take_silences_the_files_of_the_ones_before_it() {
     // The regions of a track can also come from files, for effects that do not run here.
     let clip = |start, end| PlanClip {

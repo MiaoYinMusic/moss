@@ -427,7 +427,7 @@ impl Recording {
 
     /// Gets everything ready for recording from `from` on: the files, and what the plan must
     /// say. Returns whether the engine needs that plan before [`Self::start`], because old
-    /// notes must be silent from the first moment on.
+    /// regions must be silent from the first moment on.
     pub fn prepare(&mut self, core: &mut Core, from: Ticks) -> Result<bool, SessionError> {
         let cycle = core.transport.active_cycle();
         let (punch, jumps, entry) = if let Some((left, right)) = core.transport.active_punch() {
@@ -497,8 +497,9 @@ impl Recording {
             });
             self.running.audio = self.start_audio(core, facts.collect())?;
             core.mix.recorded.clone_from(tracks);
-            core.mix.is_new = true;
         }
+        core.mix.punch = punch.map(|p| (p.left, p.right));
+        core.mix.is_new |= !tracks.is_empty() || punch.is_some();
         let mut shared =
             notes::shared_sources(project, &instruments, core.preferences.overlapping_midi);
         for track in instruments {
@@ -530,7 +531,7 @@ impl Recording {
         if silences {
             self.update_overlay();
         }
-        Ok(silences)
+        Ok(silences || punch.is_some())
     }
 
     /// Records from `from` on, with a count-in if nothing plays yet. Sets
@@ -625,6 +626,7 @@ impl Recording {
         core.transport.recording = false;
         core.changed.transport = true;
         core.mix.is_new |= !std::mem::take(&mut core.mix.recorded).is_empty();
+        core.mix.is_new |= core.mix.punch.take().is_some();
         core.update_metronome();
         self.track_changed(core);
         self.update_overlay();

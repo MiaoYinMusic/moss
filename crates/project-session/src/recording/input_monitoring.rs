@@ -163,7 +163,7 @@ impl Recording {
     fn automatic(&self, core: &Core, track: TrackId) -> bool {
         core.preferences.auto_input_monitoring
             && !self.explicit(track)
-            && !core.mix.recorded.contains(&track)
+            && (core.mix.punch.is_some() || !core.mix.recorded.contains(&track))
     }
 
     pub fn monitoring(&self, core: &Core, track: TrackId) -> InputMonitoring {
@@ -174,7 +174,10 @@ impl Recording {
                 InputMonitoring::Off
             };
         }
-        if self.automatic(core, track) && core.transport.playing {
+        if self.automatic(core, track)
+            && core.transport.playing
+            && !core.mix.recorded.contains(&track)
+        {
             return InputMonitoring::Playback;
         }
         let Some(input) = self.input.as_ref().filter(|i| i.is_connected()) else {

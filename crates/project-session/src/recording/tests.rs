@@ -483,6 +483,113 @@ fn sing(rig: &mut Rig, microphone: &mut OfflineInput, time: Duration) {
 }
 
 #[test]
+fn an_instrument_alone_gets_the_punch_before_playback_even_in_merge() {
+    let mut rig = Rig::new("Ben");
+    let (keys, _) = rig.add_instrument("Keys");
+    rig.select_track(Some(keys));
+    rig.set_overlapping_midi(moss_project_model::OverlappingMidi::Merge);
+    let range = Some((BEAT, 2 * BEAT));
+    rig.set_punch(range, true).unwrap();
+    rig.record().unwrap();
+    assert_eq!(rig.core.mix.punch, range);
+    assert!(!rig.core.mix.is_new);
+    rig.cancel_recording();
+    assert_eq!(rig.core.mix.punch, None);
+    assert!(!rig.core.mix.is_new);
+}
+
+#[test]
+fn autopunch_switches_between_the_region_and_the_microphone_at_both_ends() {
+    use moss_media_files::{Format, write_wav};
+
+    for how in ["auto", "software off", "I", "auto off", "inside", "playing"] {
+        let (mut rig, track, mut mic) = singer();
+        let path = rig.folder().join("Voice.wav");
+        let old = [0.5, 0.].repeat(BAR_FRAMES);
+        write_wav(&path, &old, SAMPLE_RATE, 2, Format::Float32).unwrap();
+        rig.import_audio(&path, Some(track), 0).unwrap();
+        rig.until("import", |s| s.project().clips().next().is_some());
+        rig.set_preferences(Preferences {
+            count_in_bars: u32::from(how == "auto"),
+            metronome_while_recording: false,
+            software_monitoring: how != "software off",
+            auto_input_monitoring: how != "auto off",
+            ..Preferences::default()
+        })
+        .unwrap();
+        rig.set_monitoring(track, how == "I").unwrap();
+        rig.set_punch(Some((BEAT / 2, BEAT)), true).unwrap();
+        if how == "inside" {
+            rig.seek(3 * BEAT / 4);
+        } else if how == "playing" {
+            rig.play();
+        }
+        let mut block = |rig: &mut Rig| {
+            mic.feed(&[0.25; 256], rig.host_time());
+            rig.advance(Duration::from_millis(5))
+        };
+        for _ in 0..8 {
+            block(&mut rig);
+        }
+        let start = match how {
+            "inside" => 18_000,
+            "playing" => 8 * 256,
+            _ => 0,
+        };
+        rig.record().unwrap();
+        if how == "auto" {
+            for _ in 0..BAR_FRAMES / 256 {
+                block(&mut rig);
+                rig.tick();
+            }
+        }
+        let mut heard = Vec::new();
+        while start + heard.len() / 2 < 28_000 {
+            heard.extend(block(&mut rig));
+            rig.tick();
+        }
+        assert!(rig.transport().recording);
+        // Only the microphone reaches the right channel.
+        for (i, &[sum, input]) in heard.as_chunks::<2>().0.iter().enumerate() {
+            let at = start + i;
+            let region = sum - input;
+            if at < 256 {
+                continue; // The input heard while stopped fades out.
+            }
+            if matches!(how, "I" | "auto off") || how == "inside" && at < 24_000 {
+                assert_eq!([region, input], [0., 0.25], "{at}");
+                continue;
+            }
+            if at == 12_000 || at == 24_000 {
+                assert!((0.001..0.499).contains(&region), "{at}: {region}");
+                if how != "software off" {
+                    assert!((0.0001..0.25).contains(&input), "{at}: {input}");
+                }
+            }
+            if !(12_000..24_240).contains(&at) {
+                assert_eq!([region, input], [0.5, 0.], "{at}");
+            } else if (12_240..24_000).contains(&at) {
+                let mic = if how == "software off" { 0. } else { 0.25 };
+                assert_eq!([region, input], [0., mic], "{at}");
+            }
+        }
+        match how {
+            "software off" => rig.stop(),
+            "I" | "auto off" => rig.cancel_recording(),
+            _ => rig.record().unwrap(),
+        }
+        assert_eq!(rig.core.mix.punch, None);
+        assert_eq!(rig.transport().active_punch(), Some((BEAT / 2, BEAT)));
+        rig.set_auto_input_monitoring(true);
+        rig.set_monitoring(track, false).unwrap();
+        // Replay inside the range before the next tick can send another plan.
+        rig.play_from(3 * BEAT / 4);
+        let replay = rig.advance(TICK);
+        assert_eq!(replay.last_chunk::<2>(), Some(&[0.5, 0.]));
+    }
+}
+
+#[test]
 fn recording_after_the_punch_waits_for_the_next_pass() {
     let (mut rig, track, mut microphone) = singer();
     rig.set_cycle(Some((0, BAR)), true);
