@@ -242,6 +242,8 @@ fn choosing_a_take_changes_the_performance_but_moving_the_region_does_not() {
     let moved = choices(&editor)[0];
     assert_eq!(moved.choice, chosen.choice);
     assert_eq!((moved.start, moved.end), (4 * BAR, 6 * BAR));
+    editor.mute_clips(&[clip.id], true).unwrap();
+    assert!(choices(&editor).is_empty());
 }
 
 #[test]
