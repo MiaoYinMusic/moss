@@ -276,7 +276,12 @@ impl Files {
     pub fn store_changed(&mut self, store: &Store) {
         self.look_into(store);
         self.search = None;
-        (self.files).retain(|_, file| !matches!(file.content, Content::Loading(..)));
+        let here = &self.here;
+        (self.files).retain(|file, found| match found.content {
+            Content::Loading(..) => false,
+            Content::Missing => !here.contains(file),
+            _ => true,
+        });
     }
 
     fn forget_unwanted(&mut self) {

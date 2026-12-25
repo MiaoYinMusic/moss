@@ -415,6 +415,7 @@ sounds::file_overviews::tests::an_unused_recording_gets_a_waveform_without_loadi
 sounds::file_overviews::tests::five_hundred_waveforms
 sounds::file_overviews::tests::missing_and_damaged_files_are_reported_quietly
 sounds::file_overviews::tests::only_the_rows_in_view_are_read
+sounds::file_overviews::tests::save_as_finds_an_unused_file_that_was_missing
 sounds::file_overviews::tests::save_as_ignores_a_missing_file_in_the_old_folder
 sounds::file_overviews::tests::the_song_loads_before_the_rows
 sounds::tests::files_come_in_the_order_in_which_they_are_heard

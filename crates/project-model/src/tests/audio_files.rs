@@ -121,6 +121,12 @@ fn a_take_that_is_deleted_or_undone_keeps_its_name() {
     e.delete_take(Choice::Take(first)).unwrap();
     assert_eq!(name(&e, 1), ("Lead Vocal, Take 1".into(), 0));
     e.undo(UndoScope::Edits).unwrap();
+    e.rename_track(track, "Anna").unwrap();
+    e.flatten_takes(&[clip]).unwrap();
+    assert_eq!(name(&e, 1), ("Anna, Take 1".into(), 0));
+    for _ in 0..2 {
+        e.undo(UndoScope::Edits).unwrap();
+    }
     // Without the second recording the region has no takes any more.
     e.undo(UndoScope::Edits).unwrap();
     assert_eq!(name(&e, 1), ("Lead Vocal".into(), 1));

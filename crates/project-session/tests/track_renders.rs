@@ -3359,6 +3359,8 @@ fn a_file_plays_from_its_own_frame_and_stays_out_of_the_bounce() {
     );
     assert_eq!(bounce(&mut rig), before);
     rig.play_file(file, u64::MAX).unwrap();
+    let end = samples.len() as u64 / 2;
+    assert_eq!(rig.listening().unwrap().frame, Some(end));
     assert_eq!(peak(&rig.advance(Duration::from_millis(50))[2048..]), 0.);
     rig.play_file(file, 0).unwrap();
     rig.local_transport(moss_project_session::Audition::Play(Some(2 * BAR)))

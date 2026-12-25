@@ -119,18 +119,23 @@ impl Editor {
         let mut rows: Vec<_> = files.into_values().collect();
         for row in &mut rows {
             if row.name.is_empty() {
-                row.name = tracks
-                    .get(&row.file)
-                    .and_then(|id| self.document.record(id.0))
-                    .map(|record| record.text(Field::NAME))
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or("Untitled")
-                    .to_owned();
+                let name = tracks.get(&row.file).map_or("", |id| self.track_name(*id));
+                row.name = match name.trim() {
+                    "" => "Untitled".to_owned(),
+                    _ => name.to_owned(),
+                };
             }
             row.join_ranges();
         }
         rows.sort_unstable_by_key(|row| (Reverse(row.made), row.file));
         rows
+    }
+
+    /// Also of a deleted one.
+    fn track_name(&self, id: TrackId) -> &str {
+        self.document
+            .record(id.0)
+            .map_or("", |record| record.text(Field::NAME))
     }
 
     fn recordings(&self) -> Files {
@@ -214,14 +219,19 @@ impl Editor {
         }
         for folder in self.project.members.keys() {
             let takes = self.project.past_takes(*folder, &self.document);
-            // After Undo the region is there without its takes.
+            // After Undo, or when it was flattened, the region is there without its takes.
             let had = || takes.iter().find_map(|take| by_source.get(&take.source));
             let Some(region) = by_folder.get(folder).or_else(had) else {
                 continue;
             };
+            // Flattening calls it after one of them.
+            let name = match takes.iter().any(|take| take.name == region.name) {
+                true => self.track_name(region.track),
+                false => region.name,
+            };
             for (file, take) in self.project.take_names(&takes) {
                 if let Some(row) = files.get_mut(&file) {
-                    row.name_from_region(region.name, take, region.track, tracks);
+                    row.name_from_region(name, take, region.track, tracks);
                 }
             }
         }

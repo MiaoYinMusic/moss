@@ -233,6 +233,23 @@ mod tests {
     }
 
     #[test]
+    fn save_as_finds_an_unused_file_that_was_missing() {
+        let mut rig = Rig::new("Test");
+        let song = imported(&mut rig);
+        let path = rig.core.store.path(&media_hash(song)).unwrap();
+        let away = rig.folder().join("Away");
+        std::fs::rename(&path, &away).unwrap();
+        rig.open();
+        rig.until("missing", |s| s.file_state(song) == FileState::Missing);
+        let clip = rig.project().clips().next().unwrap().id;
+        rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+        std::fs::rename(&away, &path).unwrap();
+        let copy = rig.folder().join("Copy.moss");
+        rig.save_as(&copy).unwrap();
+        rig.until("the copy", |s| s.file_state(song) == FileState::OnDisk);
+    }
+
+    #[test]
     fn the_song_loads_before_the_rows() {
         let mut rig = Rig::new("Test");
         let song = imported(&mut rig);

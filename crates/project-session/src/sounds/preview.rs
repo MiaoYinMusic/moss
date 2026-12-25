@@ -171,11 +171,11 @@ impl Sounds {
         else {
             return;
         };
-        let (file, from) = (*file, *from);
+        let file = *file;
         if let Some(sound) = self.files.sound(file) {
-            let from = from.min(sound.samples.len() as u64 / 2);
+            *from = (*from).min(sound.samples.len() as u64 / 2);
             let latency = core.engine.output().latency.as_secs_f64() * SAMPLE_RATE;
-            let player = Player::new(sound.samples.clone(), from, latency.round() as usize);
+            let player = Player::new(sound.samples.clone(), *from, latency.round() as usize);
             *position = Some(player.position.clone());
             core.engine.preview(Some(Box::new(player)));
             core.changed.files.insert(file);

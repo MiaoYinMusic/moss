@@ -215,7 +215,9 @@ impl Files {
             self.wanted.retain(|file| !here.contains(file));
             self.wanted_too.retain(|file| !here.contains(file));
             self.asked.retain(|file, _| !here.contains(file));
-            self.requested.take_if(|file| here.contains(file));
+            // It can also have been put there by hand, which nobody else has noticed.
+            self.arrived
+                .extend(self.requested.take_if(|file| here.contains(file)));
         }
     }
 

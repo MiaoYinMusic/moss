@@ -1069,6 +1069,13 @@ fn a_file_that_nobody_has_is_missing_until_somebody_brings_it() {
     add_track(&mut a, "Voice");
     a.until("uploaded", |s| s.sharing().uploads == Some(0));
     b.until("received", |s| s.file_state(file) == FileState::OnDisk);
+
+    // Put into the folder by hand. The panel asks in every frame.
+    let file = add_file(&mut b, 8, 1_000);
+    until([&mut b], "seen in the folder", |[b]| {
+        b.fetch_file(Some(file));
+        b.file_state(file) == FileState::OnDisk
+    });
 }
 
 #[test]
