@@ -150,6 +150,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Record button | Right-click, or Record → Overlapping MIDI Recordings | Choose **Merge** (default) or **Take Folder** for notes. The button looks the same in both |
 | Record button | Right-click, or Record → Overlapping Audio Recordings | Choose **Take Folder** (default) or **New Region** for the next recording. A small plus on the red dot means New Region. Hover over the button to see the mode |
 | Take folder | Triangle left of title, double-click region body or ⌥F | Expand or collapse. Lower tracks move down to make room |
+| Take folder | Hold the speaker button before the name of a take | Hear the take in place of the comp with the rest of the song. Start at the playhead during playback, otherwise at the start of the folder or the cycle within it. Release to restore the comp. If the song was stopped, it stops again and the playhead returns. Only you hear it on this Mac. The project stays unchanged |
 | Take folder | Swipe across a take | Use this take for that passage. Release the mouse to apply the edit. Undo it in one step. Several passages make a comp. Each join starts a 10 ms transition that survives flattening |
 | Take folder | Drag an edge of the chosen passage / drag its middle | Move the join to lengthen one side and shorten the other / move the whole block. Hold ⇧ to leave silence behind |
 | Take folder | Click an unused passage / ⇧-click a chosen passage | Use that take here, or the whole take if there is no comp / replace with silence |
@@ -291,7 +292,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Chords | Moss has no Session Players, chord groups, preset progressions, scales or chord entry from a MIDI keyboard. Repeat chords with ⌥-drag or copy and paste |
 | Global tracks | Scale a group of tempo points proportionally, smooth or average tempos, drag a cycle range into a marker, copy markers via the clipboard, marker list, number keys to jump to markers, ⌥/ to enter a marker |
 | Snap, LCD and cycle | Tick, frame or sample snap modes, custom displays, dragging backward to create a skip range |
-| Takes | Delete other comps, export takes, audition unused takes directly. For MIDI, comps, packing regions into a folder and unpacking to new tracks |
+| Takes | Delete other comps, export takes. For MIDI, comps, packing regions into a folder and unpacking to new tracks |
 | Audio Editor and Drag | File and tempo tabs, separate waveforms for stereo channels, automatic page scrolling during playback, Shuffle L and Shuffle R |
 | Plug-ins and track stacks | Audio Units side chain inputs, Patch and Smart Controls |
 | MIDI | Activity display in the control bar (see MIDI settings for now), importing program changes, polyphonic key pressure and system exclusive messages |
