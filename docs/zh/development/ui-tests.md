@@ -102,7 +102,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 
   两个人打开同一个工程时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
-- 单独检查窄面板可用 `target/release/moss --mute --show controls --capture controls.png 0`。
+- 单独检查窄面板可用 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出 Project Audio 的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
 
 ## 两个人
 
@@ -248,6 +248,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
 | `plugins` | 用指南的例子编译 CLAP，同意、检查、插入、换版、拒绝坏版本，比较双方导出 | agents.png、question.png、plugins.png |
 | `prints` | 只有甲装了效果器时，比较乙收到新声音前后的播放和并轨 | older.png、printed.png |
+| `project-audio` | 循环录音、统计使用次数、试听未使用的文件、添加和撤销、搜索、展开并拖入歌曲 | empty.png、files.png、takes.png、copies.png、unused.png、playing.png、added.png、undone.png、search.png、open.png、dragged.png、small.png |
 | `regions` | 交叉渐变、曲线、倒放、拉伸和归一化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |
 | `server` | 本机服务器验证密钥、加入、通话、静音、重连和迁移 | settings-sharing.png、join.png、call.png、silenced.png、rejoin.png、moved.png |
 | `song` | 只有甲有乐器，导入 MIDI，检查弯音、踏板和同时录乐器与人声 | imported.png、bend.png、playing.png、watching.png |

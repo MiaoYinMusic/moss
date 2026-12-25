@@ -111,7 +111,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
         ├ workspace     Session, selection, indexes by track and time, messages
         ├ timeline      Tracks area
         ├ presenters/*  Convert Session data to view data and view events to Session calls
-        └ Mixer, inspector, Piano Roll, Audio Editor, People, History, Share, etc.
+        └ Mixer, inspector, Piano Roll, Audio Editor, Project Audio, People, History, Share, etc.
           Each view knows only its own data.
 ```
 

@@ -102,7 +102,7 @@ Use UTF-8 and end each command with a newline. Moss skips blank lines and commen
 
   For two copies of the same project, only fields marked `here` can differ in the first part.
 - `clock file` writes local monotonic time in nanoseconds, the playhead position in ticks and playback status. `quit` exits directly. Use `key cmd-q` to see any prompts before quitting.
-- To check a narrow panel on its own, run `target/release/moss --mute --show controls --capture controls.png 0`.
+- To check a narrow panel on its own, run `target/release/moss --mute --show controls --capture controls.png 0`. `--show audio` draws Project Audio with an invented file in every state, such as on its way or missing. `audio-open`, `audio-unused` and `audio-small` draw it expanded, filtered and in the smallest window with long names.
 
 ## Two people
 
@@ -248,6 +248,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `monitor` | Simulate input and check monitoring in the track header, strip and settings | header.png, strip.png, settings.png |
 | `plugins` | Build the guide’s CLAP example, approve, check, insert, replace, reject a bad build and compare exports | agents.png, question.png, plugins.png |
 | `prints` | Only A has the effect. Compare playback and bounces before and after B receives the new sound | older.png, printed.png |
+| `project-audio` | Record cycle passes, count uses, preview an unused file, add and undo, search, expand and drag it into the song | empty.png, files.png, takes.png, copies.png, unused.png, playing.png, added.png, undone.png, search.png, open.png, dragged.png, small.png |
 | `regions` | Crossfades, curves, reverse, stretch and normalization | cross.png, curve.png, reverse.png, stretch.png, normalize.png |
 | `server` | Local server key validation, joining, calls, muting, reconnection and migration | settings-sharing.png, join.png, call.png, silenced.png, rejoin.png, moved.png |
 | `song` | Only A has the instrument. Import MIDI and check pitch bend, pedal and simultaneous instrument and vocal recording | imported.png, bend.png, playing.png, watching.png |

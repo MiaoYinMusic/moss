@@ -110,7 +110,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
         ├ workspace     Session + 选择、按轨道和时间排好的索引、提示
         ├ timeline      轨道区
         ├ presenters/*      把 Session 的内容变成视图的数据，把视图的事件变成 Session 的调用
-        └ 混音台、inspector、钢琴卷帘、音频编辑器、人员、历史、Share……（只认识自己的数据）
+        └ 混音台、inspector、钢琴卷帘、音频编辑器、工程音频、人员、历史、Share……（只认识自己的数据）
 ```
 
 - **`application`** 同时只打开一个工程。换工程时先关旧的，再开新的，因为键盘、声卡和文件夹的锁一次只能归一个。启动时指定的工程、`File` 菜单、Finder 里双击都走 `application::perform`。启动时没有指定工程，就由 `projects::startup` 打开上次的工程或启动窗口。
