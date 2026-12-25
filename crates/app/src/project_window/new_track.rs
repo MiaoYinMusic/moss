@@ -889,6 +889,8 @@ impl NewTrack {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(card.name()),
