@@ -299,7 +299,7 @@ impl SharedPlayback {
         }
         if !command.playing {
             self.start = None;
-            if core.transport.playing {
+            if core.transport.playing || core.playing_from_rest() {
                 core.stop_playing();
             }
             core.seek(ticks(command.beat));
@@ -577,6 +577,52 @@ mod tests {
         pending.until = Instant::now();
         room.tick(&mut session.core, Some(client), true);
         assert!(room.pending.is_none());
+    }
+
+    #[test]
+    fn a_standing_room_moves_to_its_exact_place_during_an_audition() {
+        use moss_project_model::{NewMidiTake, NewNote};
+        let mut rig = crate::support::Rig::new("Ben");
+        let (track, _) = rig.add_instrument("Keys");
+        let pass = NewMidiTake {
+            start: 0,
+            end: ticks(4.),
+            notes: vec![NewNote {
+                start: 0,
+                length: ticks(4.),
+                key: 60,
+                velocity: 100,
+                hold: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let clip = rig
+            .edit(|e| e.record_midi_takes(track, None, &[pass.clone(), pass], Some(1)))
+            .unwrap();
+        rig.share().unwrap();
+        rig.follow(true);
+        rig.tick();
+        let project = rig.project();
+        let folder = project.takes_of(project.clip(clip).unwrap()).unwrap();
+        let first = folder.takes[0].id;
+        rig.audition_take(clip, first, None, true).unwrap();
+        rig.play_for(Duration::from_millis(100));
+        assert!(rig.playhead() > 0.);
+
+        let session: &mut crate::Session = &mut rig;
+        let command = Command {
+            playing: false,
+            beat: 8.,
+            ..playing(None)
+        };
+        let client = session.sharing.client.as_ref().unwrap();
+        (session.sharing.room).handle(&mut session.core, client, command);
+        // The sound goes on before this tick looks after the audition.
+        session.advance(Duration::from_millis(10));
+        session.tick();
+        assert!(session.auditioned_take().is_none());
+        session.advance(Duration::from_millis(10));
+        assert_eq!(session.playhead(), ticks(8.) as f64);
     }
 
     #[test]
