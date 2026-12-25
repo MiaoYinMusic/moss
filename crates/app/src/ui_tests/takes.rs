@@ -1445,7 +1445,7 @@ fn the_menu_of_a_take_folder_chooses_renames_and_deletes(cx: &mut TestAppContext
     assert!(f.rig.project(plain));
 }
 
-fn record_after_drums(cx: &mut TestAppContext, bars: f64) -> (Rig<'_>, ClipId) {
+pub(super) fn record_after_drums(cx: &mut TestAppContext, bars: f64) -> (Rig<'_>, ClipId) {
     let (mut r, drums) = audio::drums(cx);
     let track = r.clip(drums).0;
     let cycle = (2 * BAR, 3 * BAR);
@@ -1464,7 +1464,7 @@ fn recorded_comp(cx: &mut TestAppContext) -> (Folder<'_>, ClipId) {
     (f, drums)
 }
 
-fn finish_join(r: &mut Rig) {
+pub(super) fn finish_join(r: &mut Rig) {
     let joining = |w: &Workspace, _: &gpui::App| {
         w.session()
             .jobs()
@@ -1588,6 +1588,73 @@ fn joining_two_takes_leaves_a_later_selection_alone(cx: &mut TestAppContext) {
     finish_join(&mut r);
     assert!(r.project(|p| pieces.iter().all(|&id| p.clip(id).is_none())));
     assert_eq!(r.selected(), [drums]);
+}
+
+/// The mouse button is still down when the region that it holds is gone.
+#[gpui::test]
+fn a_gain_in_the_hand_ends_with_its_region_when_the_join_arrives(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    r.press("cmd-a", false);
+    r.press("cmd-j", false);
+    r.click_widget("tool-gain");
+    let from = r.at(BEAT, 0);
+    let to = from - point(px(0.), px(9.2));
+    r.drag_moves(from, to, Modifiers::default());
+    let state = |r: &Rig, clip: ClipId| {
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            let clip = session.project().clip(clip).unwrap();
+            let steps = session.editor().history().len();
+            (session.region_gain(clip), clip.gain_db, steps)
+        })
+    };
+    let (held, written, steps) = state(&r, drums);
+    assert!(held > 5. && written == 0., "{held}, {written}");
+    finish_join(&mut r);
+    let [joined] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_eq!(state(&r, joined), (0., 0., steps + 1));
+    r.cx.simulate_mouse_move(from, MouseButton::Left, Modifiers::default());
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    r.tick();
+    r.frames();
+    assert!(r.timeline(|t| t.gesture.is_none()));
+    assert_eq!(state(&r, joined), (0., 0., steps + 1));
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(state(&r, drums).0, 0.);
+}
+
+/// The speaker of a take is still held down when the merged region takes the place of the
+/// folder.
+#[gpui::test]
+fn a_held_speaker_is_silent_when_the_merged_region_arrives(cx: &mut TestAppContext) {
+    let (mut f, _) = recorded_comp(cx);
+    let clip = f.clip;
+    f.click_button(Button::Menu);
+    f.rig.click_widget("Flatten and Merge");
+    f.hold_speaker(1);
+    let at = f.speaker(1);
+    let rest = f
+        .rig
+        .cx
+        .read(|cx| f.rig.document.read(cx).session().resting_playhead());
+    finish_join(&mut f.rig);
+    assert!(f.audition().is_none());
+    let r = &mut f.rig;
+    assert!(r.project(|p| p.clip(clip).is_none()));
+    assert_eq!(r.playhead(), rest);
+    assert!(!r.is_playing());
+    r.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    r.press("cmd-z", false);
+    r.frames();
+    f.check_released();
+    assert!(f.rig.project(|p| p.clip(clip).unwrap().chosen.is_some()));
+    assert!(!f.rig.is_playing());
+    let heard = f.rig.advance(200);
+    assert!(heard[heard.len() / 2..].iter().all(|x| x.abs() < 0.001));
 }
 
 #[gpui::test]

@@ -10,9 +10,9 @@ use std::time::Duration;
 use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{
-    Choice, Clip, ClipId, ClipTarget, ControlKind, EditError, FileHash, NewNote, OverlappingAudio,
-    OverlappingMidi, Person, PersonId, SlotId, Stroke, TICKS_PER_QUARTER as BEAT, Ticks, TrackId,
-    TrackKind, UndoScope,
+    Choice, Clip, ClipId, ClipTarget, ControlKind, EditError, FileHash, NewNote, NewTake, NewTakes,
+    OverlappingAudio, OverlappingMidi, Person, PersonId, SlotId, SourceId, Stroke,
+    TICKS_PER_QUARTER as BEAT, TakeId, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, Session, SessionError,
@@ -1546,12 +1546,40 @@ fn takes_of_a_cycle_become_one_recording() {
     assert_eq!(singer.clips(), regions);
 }
 
+/// A folder on another track, far behind everything that is recorded.
+fn takes_elsewhere(singer: &mut Singer, source: SourceId) -> (ClipId, TakeId) {
+    let project = singer.rig.project();
+    let recording = project.recording(source).unwrap();
+    let takes = NewTakes {
+        file: recording.file,
+        frames: recording.frames,
+        bpm: project.bpm(),
+        takes: [0., 48_000.]
+            .map(|frame| NewTake {
+                start: 16 * BAR,
+                end: 17 * BAR,
+                frame,
+            })
+            .to_vec(),
+    };
+    let clip = singer.rig.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Guide", None)?;
+        Ok(e.record_takes(track, &takes, "Guide")?[0])
+    });
+    let clip = clip.unwrap();
+    let project = singer.rig.project();
+    let folder = project.takes_of(project.clip(clip).unwrap()).unwrap();
+    (clip, folder.takes[0].id)
+}
+
 /// The join can end before the recording or after it. Both stay in the song.
 #[test]
 fn a_recording_over_regions_that_are_joined_meanwhile_is_kept() {
     let is_joined = |s: &Session| !s.jobs().iter().any(|j| j.name == "Joined Regions");
+    // Whether somebody still listens to a take when the recording begins.
+    let cases = [(true, false), (false, false), (true, true), (false, true)];
     for overlapping in OverlappingAudio::ALL {
-        for joined_first in [true, false] {
+        for (joined_first, listens) in cases {
             let (mut singer, first) = sung(overlapping);
             let pair = singer.rig.edit(|e| {
                 let second = e.split_clips(&[first.id], BAR)?[0];
@@ -1564,7 +1592,15 @@ fn a_recording_over_regions_that_are_joined_meanwhile_is_kept() {
                 other => panic!("{other:?}"),
             };
             singer.rig.seek(BAR + BAR / 2);
+            if listens {
+                let (clip, take) = takes_elsewhere(&mut singer, first.source);
+                singer.rig.audition_take(clip, take, None, true).unwrap();
+                singer.rig.until("the take is heard", |s| {
+                    s.auditioned_take().is_some_and(|it| it.is_playing)
+                });
+            }
             singer.rig.record().unwrap();
+            assert!(singer.rig.auditioned_take().is_none());
             singer.sing(3 * BEAT_TIME, 0.3);
             let id = join(&mut singer);
             if joined_first {

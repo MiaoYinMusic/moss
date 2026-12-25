@@ -1661,6 +1661,121 @@ fn a_join_of_a_file_that_is_still_on_its_way_says_so() {
     finish_join(&mut ben, id).unwrap();
 }
 
+/// Name, person and number of uses, the newest first.
+fn list(rig: &Rig) -> Vec<(FileHash, String, String, usize)> {
+    let editor = rig.editor();
+    let files = editor.audio_files().into_iter();
+    let row = |a: moss_project_model::AudioFile| {
+        let uses = a.uses();
+        (a.file, a.name, editor.name_of(a.author).to_owned(), uses)
+    };
+    files.map(row).collect()
+}
+
+#[test]
+fn the_list_has_the_joined_file_and_the_old_ones_until_undo() {
+    let mut rig = Rig::new("Anna");
+    let ids = pair_to_join(&mut rig);
+    rig.edit(|e| e.rename_clips(&ids, "Verse")).unwrap();
+    let old = file_of(&rig, ids[0]);
+    let me = || "Anna".to_owned();
+    assert_eq!(list(&rig), [(old, "Verse".into(), me(), 2)]);
+    let id = start_join(&mut rig, &ids);
+    let done = finish_join(&mut rig, id).unwrap();
+    let new = done.recordings[0];
+    let joined = [
+        (new, "Voice".to_owned(), me(), 1),
+        (old, "Verse".to_owned(), me(), 0),
+    ];
+    let undone = [
+        (new, "Voice".to_owned(), me(), 0),
+        (old, "Verse".to_owned(), me(), 2),
+    ];
+    let is_here = |s: &Session| {
+        let mut states = [new, old].into_iter().map(|file| s.file_state(file));
+        states.all(|it| matches!(it, FileState::Ready | FileState::OnDisk))
+    };
+    assert_eq!(list(&rig), joined);
+    assert_eq!(rig.editor().audio_files()[0].regions, done.regions);
+    assert!(is_here(&rig));
+    rig.undo(moss_project_model::UndoScope::Edits).unwrap();
+    rig.tick();
+    assert_eq!(list(&rig), undone);
+    assert!(is_here(&rig));
+    rig.redo(moss_project_model::UndoScope::Edits).unwrap();
+    rig.close();
+    rig.open();
+    assert_eq!(list(&rig), joined);
+    rig.until("both files are found", is_here);
+}
+
+/// The file is written before the regions are compared for the last time.
+#[test]
+fn a_join_refused_at_the_last_moment_leaves_no_row_in_the_list() {
+    let mut rig = Rig::new("Anna");
+    let ids = pair_to_join(&mut rig);
+    let before = list(&rig);
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let files = || store.list().unwrap().len();
+    let stored = files();
+    let id = start_join(&mut rig, &ids);
+    // The render begins with this tick, and nobody looks at its end before the edit.
+    support::wait_for_message([&mut rig], "the render", |[s]| {
+        s.jobs().iter().any(|j| j.fraction.is_some())
+    });
+    let start = Instant::now();
+    while files() == stored {
+        assert!(start.elapsed() < support::LIMIT, "no file");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    rig.edit(|e| e.set_clip_gain(&ids[..1], 3.)).unwrap();
+    let why = finish_join(&mut rig, id).unwrap_err();
+    assert_eq!(
+        why,
+        "The regions were not joined. The regions changed. Join them again."
+    );
+    assert_eq!(files(), stored + 1);
+    assert_eq!(list(&rig), before);
+    rig.close();
+    rig.open();
+    assert_eq!(list(&rig), before);
+    // The same join again writes the same file, and its row comes with the region.
+    rig.edit(|e| e.set_clip_gain(&ids[..1], 0.)).unwrap();
+    let id = start_join(&mut rig, &ids);
+    let done = finish_join(&mut rig, id).unwrap();
+    assert_eq!(files(), stored + 1);
+    assert_eq!(list(&rig)[0].0, done.recordings[0]);
+}
+
+/// Ben comes after the join, so he has never had the old recording.
+#[test]
+fn the_files_of_a_join_and_of_its_undo_reach_somebody_who_comes_later() {
+    let mut anna = Rig::new("Anna");
+    let ids = pair_to_join(&mut anna);
+    let old = file_of(&anna, ids[0]);
+    let before = bounce(&mut anna);
+    let id = start_join(&mut anna, &ids);
+    let done = finish_join(&mut anna, id).unwrap();
+    let mut ben = share(&mut anna);
+    let after = hear_the_same(&mut anna, &mut ben);
+    assert_every_sample(&before, &after);
+    assert_eq!(list(&ben), list(&anna));
+    let row = |file, name: &str, uses| (file, name.to_owned(), "Anna".to_owned(), uses);
+    let new = done.recordings[0];
+    assert_eq!(list(&ben), [row(new, "Voice", 1), row(old, "Voice", 0)]);
+    // It is not missing: it comes when he selects its row, or when the song plays it again.
+    assert_eq!(ben.file_state(old), FileState::Missing);
+    assert!(ben.is_with_others(old));
+    anna.undo(moss_project_model::UndoScope::Edits).unwrap();
+    let undone = hear_the_same(&mut anna, &mut ben);
+    assert_every_sample(&before, &undone);
+    assert_eq!(list(&ben), [row(new, "Voice", 0), row(old, "Voice", 2)]);
+    assert_eq!(list(&ben), list(&anna));
+    assert!(ben.file_state(new) != FileState::Missing);
+    anna.redo(moss_project_model::UndoScope::Edits).unwrap();
+    assert_every_sample(&before, &hear_the_same(&mut anna, &mut ben));
+}
+
 /// His change can reach Anna before the join ends or after it.
 #[test]
 fn a_partner_edits_a_region_during_the_join() {
