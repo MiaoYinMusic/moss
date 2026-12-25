@@ -1448,6 +1448,58 @@ fn a_join_cannot_take_a_fade_away_from_the_other_half() {
     }
 }
 
+/// A crossfade that is longer than the piece next to it goes on behind the cut.
+#[test]
+fn a_join_cannot_take_a_crossing_away_from_the_other_half() {
+    let mut rig = Rig::new("A");
+    let (track, first) = sing(&mut rig, 3);
+    let ids = rig.edit(|e| {
+        let second = e.split_clips(&[first], BAR)?[0];
+        e.set_clip_gain(&[second], -3.)?;
+        e.set_fade_length(&[first], false, 1000.)?;
+        e.set_fade_type(&[first], moss_project_model::FadeType::EqP)?;
+        e.split_clips(&[second], BAR + BEAT / 2)?;
+        Ok(in_order(e.project(), track))
+    });
+    let ids = ids.unwrap();
+    let why = rig.join_regions(&ids[..2], None).unwrap_err();
+    assert_eq!(
+        why.to_string(),
+        "Another region would sound different. Select it too, or move it away."
+    );
+    compare_join(&mut rig, &ids);
+}
+
+/// The fade of a take folder runs through several takes and over a cut.
+#[test]
+fn a_join_keeps_the_fade_of_half_a_comp() {
+    let mut rig = Rig::new("A");
+    let folder = take_folder(&mut rig);
+    let p = rig.project();
+    let c = p.clip(folder).unwrap();
+    let (track, take) = (c.track, p.takes_of(c).unwrap().takes[0].id);
+    let stroke = moss_project_model::Stroke {
+        start: 0,
+        end: 2 * BEAT,
+        take: Some(take),
+    };
+    rig.edit(|e| {
+        e.move_clips(&[to(folder, track, BAR)])?;
+        e.set_fade_length(&[folder], false, 1800.)?;
+        e.comp(folder, &[stroke])?;
+        e.split_clips(&[folder], BAR + 3 * BEAT)
+    })
+    .unwrap();
+    let before = rig.project().audio_spans(track);
+    assert!(before[0].fade_out_after_ms > 0.);
+    let before = bounce(&mut rig);
+    let Joined::Later(id) = rig.flatten_and_merge(&[folder], None).unwrap() else {
+        panic!("a comp needs a recording")
+    };
+    finish_join(&mut rig, id).unwrap();
+    assert_every_sample(&before, &bounce(&mut rig));
+}
+
 #[test]
 fn notes_and_recordings_do_not_join_in_one_step_if_a_file_is_needed() {
     let mut rig = Rig::new("A");
