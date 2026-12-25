@@ -712,7 +712,8 @@ fn a_bent_line_can_be_read_and_written_back() {
         let answer = read(&mut d, &mut s, json!({"kind":"automation","track":track}));
         let items = answer["items"].as_array().unwrap();
         assert!(items[2].get("bend").is_none(), "{items:?}");
-        let points = items.iter().map(|item| {
+        // The point behind them is the return to the old value, which each write makes.
+        let points = items[..4].iter().map(|item| {
             let value = item.get("exact").unwrap_or(&item["value"]);
             match item.get("bend") {
                 Some(bend) => json!([item["at"], value, bend]),

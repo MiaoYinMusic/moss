@@ -1910,6 +1910,9 @@ fn automation(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Valu
             if !exact {
                 item["exact"] = json!({"raw":stored});
             }
+            if !point.bend.is_straight() {
+                item["bend"] = json!(point.bend.get());
+            }
             items.push(item);
         }
         total += points.len();

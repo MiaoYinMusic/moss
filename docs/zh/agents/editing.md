@@ -86,7 +86,8 @@
 - `write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。
 - 用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），插件用 0 到 1。
 - 选项全是数字时，旋钮和自动化都只收文字，如 Octave B 的 `"+1"` 或 Unison 的 `"2"`。`read knobs` 的 `value` 和 `fixed` 是从 0 起的序号，写回时用选项文字。
-- `read automation` 和 `returns_to` 的 `value` 可直接写回。按控件行程连直线，曲线要多给几个点。个别位置无法用旋钮读数或声像百分比写回，复制时用该点的 `exact` 代替 `value`。
+- `read automation` 和 `returns_to` 的 `value` 可直接写回。个别位置无法用旋钮读数或声像百分比写回，复制时用该点的 `exact` 代替 `value`。
+- 各点之间按控件行程连直线。要让通往下一点的线弯曲，在第三项给出 −1 到 1 的弯曲度，如 `["5", -60, 0.5]`。大于 0 时先快后慢，小于 0 时先慢后快。线弯曲的点在 `read automation` 里带 `bend`。静音在各点直接切换，不接受弯曲度。
 - 同一位置的两个值表示跳变。静音从该点起用 4 毫秒渐弱，音量到 −96 dB 就无声。写在 `to` 的点落在它前面 1/16 tick。到 `to` 默认回到原曲线，`keep_last:true` 则保持末值，直到后面已有的下一个点。若到 `to` 时的值不同于末值，答复的 `returns_to` 给出 `at` 和 `value`。
 - 按范围删除保留范围外的曲线，不含 `to`。若只剩这次删除或原来写这一段时补的边界点且值相同，推子或旋钮改用该固定值，释放曲线。
 - 删掉一条曲线用 `delete_automation`，只给 `target`，其余曲线继续走。返回剩余点数 `points_on_curve`。`thin_automation` 的 `tolerance` 是全程的百分比（0 到 100）。

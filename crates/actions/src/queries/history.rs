@@ -317,7 +317,7 @@ fn field_name(field: moss_project_model::Field) -> String {
         F::KEY => "key",
         F::VELOCITY => "velocity",
         F::AMOUNT => "amount",
-        F::BEND => "bend",
+        F::BEND | F::LINE_BEND => "bend",
         F::TEMPO => "tempo",
         F::SEND_TO => "to",
         F::LEVEL => "level_db",
