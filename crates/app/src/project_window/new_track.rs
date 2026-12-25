@@ -510,6 +510,7 @@ impl NewTrack {
     }
 
     fn show_list(&mut self, list: List, cx: &mut Context<Self>) {
+        self.call_off();
         self.open = Some(Open::List(list));
         if list == List::Input {
             self.look_for_device(cx);
@@ -630,7 +631,9 @@ impl NewTrack {
             self.recording_setup(cx).with_input,
             usize::from(self.draft.count),
         );
-        if count == 1 || own == count {
+        // Then Create makes no tracks.
+        let is_gone = own == 0 && self.draft.input.is_some();
+        if count == 1 || own == count || is_gone {
             return None;
         }
         let inputs = if *channels == 1 { "input" } else { "inputs" };
@@ -658,14 +661,11 @@ impl NewTrack {
             return;
         }
         self.open = None;
-        if self.cannot_record() {
-            // Also if a device comes just now.
-            self.draft.monitoring = false;
-            self.draft.armed = false;
-        }
+        // What is shown as off stays off, also if a device comes just now.
+        let records = !self.cannot_record();
         let draft = &self.draft;
         if draft.card != Card::Audio || (draft.input.is_none() && draft.count == 1) {
-            return self.create_now(window, cx);
+            return self.create_now(records, window, cx);
         }
         let found = self.find_device(cx);
         self.creation = Some(cx.spawn_in(window, async move |this, cx| {
@@ -673,13 +673,13 @@ impl NewTrack {
             let _ = this.update_in(cx, |this, window, cx| {
                 if !this.document.read(cx).is_closed() {
                     this.device = device;
-                    this.create_now(window, cx);
+                    this.create_now(records, window, cx);
                 }
             });
         }));
     }
 
-    fn create_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_now(&mut self, records: bool, window: &mut Window, cx: &mut Context<Self>) {
         let card = self.draft.card;
         let device = match self.missing(cx) {
             Some(problem) => Err(problem.to_owned()),
@@ -692,7 +692,10 @@ impl NewTrack {
                 return cx.notify();
             }
         };
-        let setup = self.recording_setup(cx);
+        let mut setup = self.recording_setup(cx);
+        if !records {
+            (setup.monitored, setup.armed) = (0, 0);
+        }
         let new = TracksToAdd {
             setup: match card {
                 Card::Instrument => TrackSetup::Instrument(device),

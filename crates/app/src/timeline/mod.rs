@@ -749,7 +749,7 @@ impl Timeline {
         }
         self.show_sample(None, cx);
         self.dialog = None;
-        if let Some(form) = &self.first {
+        for form in self.first.iter().chain(&self.waiting) {
             form.update(cx, |form, _| form.call_off());
         }
         self.tool = Tool::default();
