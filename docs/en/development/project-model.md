@@ -344,6 +344,13 @@ Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second p
 - History contains every group of changes, with author, time and contents. It uses server arrival order for shared projects and local log order otherwise. It flags values both people changed while disconnected, even if they later undid those changes.
 - Go Back to Here restores the state after group n, including other people’s notes and plug-in settings. Moss writes the difference as one **new** group without erasing any history. You can undo the return itself. Matching recipes bring back the audio files from that point too.
 
+### Frozen tracks
+
+Freezing is not finished: nothing in Moss freezes a track yet. The model has these two parts of it. Nothing about them is stored or shared.
+
+- `Project::freeze_key` says whether the file of a frozen track still sounds like the track. Its `own` half stands for what the track plays in front of its fader: recordings and rendered files as they are heard, notes after the MIDI effects, active plug-ins with their settings and automation. Its `around` half stands for the tempo and the time signatures. The fader, pan, mute, sends, names and stacks change neither. A track has no key, and cannot be frozen, if it has no regions, uses more than one output of its instrument, has a side chain or needs a newer Moss.
+- `Editor::set_frozen` says which tracks play such a file. The editor then refuses an edit of your own that writes to one of them and leaves it with another `own` half (`EditError::Frozen`). It judges the whole gesture at its end, so an edit that ends where it began passes. Tempo changes pass, and so do undo, edits of others and what Moss writes by itself. A recording lands with `Editor::land`, because it must not get lost.
+
 ## Project alternatives
 
 A project can hold several versions of a song beside each other, like the branches of git. So far only the model has them. The app does not offer them yet.

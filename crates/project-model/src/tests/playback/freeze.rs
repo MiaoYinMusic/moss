@@ -47,6 +47,9 @@ type Row = (
     fn(&mut Song) -> Result<(), EditError>,
 );
 
+/// Rows about one track.
+type Table = (fn(&Song) -> TrackId, &'static [Row]);
+
 struct Song {
     e: Editor,
     /// Chords through an instrument and three effects. The last one is bypassed.
@@ -548,7 +551,7 @@ const SOLO: &[Row] = &[
 
 /// All rows, each with the track that it is about.
 fn rows() -> impl Iterator<Item = (fn(&Song) -> TrackId, &'static Row)> {
-    let tables: [(fn(&Song) -> TrackId, &[Row]); 5] = [
+    let tables: [Table; 5] = [
         (|s| s.keys, KEYS),
         (|s| s.arp, ARPEGGIO),
         (|s| s.voice, VOICE),
