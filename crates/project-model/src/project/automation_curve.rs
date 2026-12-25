@@ -48,6 +48,11 @@ impl Bend {
         time * (1.0 + bend) / (1.0 + bend * (2.0 * time - 1.0))
     }
 
+    /// The opposite of [`Self::way`].
+    pub(crate) fn time(self, way: f64) -> f64 {
+        Self(-self.0).way(way)
+    }
+
     /// The bend of a line that has made this share of its way after a share of its time,
     /// between its ends. The sharpest one if none bends so far.
     pub fn through(time: f64, way: f64) -> Self {
@@ -389,8 +394,10 @@ mod tests {
     fn a_line_can_be_bent_through_any_place_between_its_ends() {
         for time in [0.01, 0.3, 0.5, 0.9] {
             for bend in [-1.0, -0.4, 0.0, 0.7, 1.0] {
-                let found = Bend::through(time, Bend(bend).way(time));
+                let way = Bend(bend).way(time);
+                let found = Bend::through(time, way);
                 assert!((found.0 - bend).abs() < 1e-9, "{bend} at {time}: {found:?}");
+                assert!((Bend(bend).time(way) - time).abs() < 1e-12);
             }
             assert_eq!(
                 [0.0, 1.0].map(|way| Bend::through(time, way).0),
