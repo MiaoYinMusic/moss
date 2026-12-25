@@ -3696,6 +3696,7 @@ fn a_whole_punch_between_two_session_ticks_still_counts() {
     press(&rig, 60);
     rig.record().unwrap();
     rig.let_pass(2 * BAR_TIME + TICK);
+    rig.toggle_cycle();
     rig.stop();
     assert_eq!(played(&rig, track), [(BEAT, 2 * BEAT, 60)]);
 }

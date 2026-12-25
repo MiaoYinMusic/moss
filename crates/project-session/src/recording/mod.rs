@@ -220,8 +220,11 @@ impl Recording {
         if was_playing && !core.transport.playing {
             self.release_keys();
         }
+        let heard = core.engine.heard_at(core.engine.host_time());
+        if !self.waits_for_punch(core, heard) {
+            self.punch_in = None;
+        }
         if !self.running.notes.is_empty() {
-            let heard = core.engine.heard_at(core.engine.host_time());
             let playhead = core.engine.playhead();
             let cycle = core.transport.active_cycle();
             for take in &mut self.running.notes {
@@ -270,15 +273,19 @@ impl Recording {
                 controller: 120 | 123..=127,
                 ..
             } => {
-                let mut down = self.down.clone();
-                down.retain(|(_, from)| *from == played.from);
-                for (key, _) in down {
-                    let kind = NoteKind::Off;
-                    self.play(&Played {
-                        kind,
-                        key,
-                        ..*played
-                    });
+                let mut gone = self.down.clone();
+                gone.retain(|(_, from)| *from == played.from);
+                self.down.retain(|(_, from)| *from != played.from);
+                for (key, _) in gone {
+                    // Another keyboard may hold the same key.
+                    if self.down.iter().all(|(other, _)| *other != key) {
+                        let kind = NoteKind::Off;
+                        self.play(&Played {
+                            kind,
+                            key,
+                            ..*played
+                        });
+                    }
                 }
                 return;
             }
@@ -1073,9 +1080,6 @@ impl Recording {
     fn update_previews(&mut self, core: &mut Core) {
         let heard = core.engine.heard_at(core.engine.host_time());
         let heard = heard.filter(|heard| heard.playing);
-        if !self.waits_for_punch(core, heard) {
-            self.punch_in = None;
-        }
         let (takes, heard) = if self.is_finishing() {
             (&self.finishing, None)
         } else {

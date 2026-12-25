@@ -134,11 +134,19 @@ fn a_cycle_jump_inside_the_punch_also_sets_an_exact_end() {
     add_old(&mut editor, track, BAR, 2);
     let end = BAR + BAR / 4;
     let mut take = written(track, 0, BAR_FRAMES * 5 / 4);
-    take.facts.cycle = Some((0, end));
+    // It was longer when the recording began.
+    take.facts.cycle = Some((0, 2 * BAR));
     take.facts.punch = Some(Punch {
         left: 0,
         right: 2 * BAR,
     });
+    let jump = Segment {
+        frame: BAR_FRAMES * 5 / 4,
+        tick: 0.,
+        pass: 1,
+        ..take.facts.segments[0]
+    };
+    take.facts.segments.push(jump);
     land(&mut editor, &take).unwrap();
     assert_eq!(
         heard(&editor, track),

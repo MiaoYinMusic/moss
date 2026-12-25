@@ -96,13 +96,17 @@ fn a_keyboard_lets_go_of_its_own_keys_only() {
     send(&rig, 3, Message::NoteOff { key: 60, velocity });
     rig.tick();
     assert!(rig.held_keys().eq([60, 64]));
+    for source in [1, 2] {
+        send(&rig, source, Message::NoteOn { key: 62, velocity });
+    }
     let all_notes_off = Message::Control {
         controller: 123,
         value: 0,
     };
     send(&rig, 1, all_notes_off);
     rig.tick();
-    assert!(rig.held_keys().eq([60]));
+    assert!(rig.held_keys().eq([60, 62]));
+    assert!(rig.recording.hands[&track].held(), "by keyboard 2");
     send(&rig, 2, all_notes_off);
     rig.tick();
     assert!(rig.held_keys().next().is_none());
@@ -686,9 +690,27 @@ fn opening_the_input_across_a_jump_keeps_the_pass_of_the_playhead() {
             assert_eq!(notes.pass(), 1);
         }
         rig.cancel_recording();
-        rig.seek(BEAT);
-        assert_eq!(rig.core.engine.playhead_and_pass(), (BEAT as f64, 0));
     }
+}
+
+#[test]
+fn recording_right_after_a_seek_goes_on_in_the_same_pass() {
+    let (mut rig, _, mut mic) = singer();
+    let (keys, _) = rig.add_instrument("Keys");
+    rig.arm_track(keys, true);
+    rig.set_cycle(Some((0, BAR)), true);
+    rig.play();
+    sing(&mut rig, &mut mic, BAR_TIME * 5 / 4);
+    rig.seek(2 * BEAT);
+    rig.record().unwrap();
+    sing(&mut rig, &mut mic, BAR_TIME / 4);
+    rig.tick();
+    let running = &rig.recording.running;
+    assert_eq!(
+        (running.audio[0].facts.first_pass, running.notes[0].pass()),
+        (1, 0)
+    );
+    rig.cancel_recording();
 }
 
 #[test]

@@ -38,7 +38,7 @@ Old routing tables return to the main thread for disposal with other retired obj
 
 The note beside the unfinished CAF adds `punch = L R` in ticks. At tag `v0.2.10`, `Facts::parse` in `recording/take_placement.rs` skips unknown fields. Store only the part of the cycle inside the punch range in `cycle` so that 0.2.10 keeps a complete short last pass. That version can recover extra audio at the edges. Current Moss offers nothing to recover if playback never entered the range.
 
-The MIDI log adds `punch = 0 0 L R` and, with Input Quantize, `punch_grid = 0 0 G` instead of `grid`. The two zeros are a valid pass and tick for `NoteTake::repeat` in `recording/notes/recovery_log.rs` at `v0.2.10`. It skips both lines and reads the keys already cut to each pass, without quantizing them across an edge.
+The MIDI log adds `punch = 0 0 L R` and, with Input Quantize, `punch_grid = 0 0 G` instead of `grid`. The two zeros are a valid pass and tick for `NoteTake::repeat` in `recording/notes/recovery_log.rs` at `v0.2.10`. It skips both lines and reads the keys already cut to each pass, without quantizing them across an edge. If the cycle moves between punch-out and its jump, `entry = P S` gives pass P its new start. 0.2.10 skips that line too and keeps the old start.
 
 ## Input monitoring
 

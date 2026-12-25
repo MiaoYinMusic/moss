@@ -38,7 +38,7 @@
 
 未完成的 CAF 旁边的记录多一行 `punch = L R`，单位是 tick。在 `v0.2.10` 的 `recording/take_placement.rs` 里，`Facts::parse` 跳过不认识的字段。`cycle` 只写循环与穿插录音范围重叠的部分，这样，即使最后一圈不足一小节，只要录完了，0.2.10 恢复时就会保留它。该版本恢复时可能带上两边多留的声音。当前版本中，播放没进过范围就不会提示恢复。
 
-MIDI 日志多一行 `punch = 0 0 L R`，开了 Input Quantize 时用 `punch_grid = 0 0 G` 代替 `grid`。在 `v0.2.10` 的 `recording/notes/recovery_log.rs` 里，`NoteTake::repeat` 把前两个零读作有效的圈数和 tick，跳过这两行。读到的音符已经按圈裁好，也不会再量化到范围外。
+MIDI 日志多一行 `punch = 0 0 L R`，开了 Input Quantize 时用 `punch_grid = 0 0 G` 代替 `grid`。在 `v0.2.10` 的 `recording/notes/recovery_log.rs` 里，`NoteTake::repeat` 把前两个零读作有效的圈数和 tick，跳过这两行。读到的音符已经按圈裁好，也不会再量化到范围外。录到右端以后、跳回之前移动了循环时，`entry = P S` 写下第 P 圈新的起点。0.2.10 也跳过这一行，沿用原来的起点。
 
 ## 输入监听
 

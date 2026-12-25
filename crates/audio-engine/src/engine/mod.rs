@@ -742,17 +742,22 @@ impl Engine {
     /// The playhead and its cycle pass, read together even at a jump.
     pub fn playhead_and_pass(&self) -> (f64, u32) {
         let now = self.now();
-        if let Some(anchor) = self.shared.playhead.anchor_at(now)
-            && anchor.run.seeks == self.seeks
-        {
+        let mut pass = 0;
+        if let Some(anchor) = self.shared.playhead.anchor_at(now) {
             let heard = anchor.heard_at(now);
-            self.last_playhead.set(heard.tick);
-            return (heard.tick, heard.pass);
+            // A seek goes on in the same pass. A new start counts from 0.
+            if heard.playing {
+                pass = heard.pass;
+            }
+            if anchor.run.seeks == self.seeks {
+                self.last_playhead.set(heard.tick);
+                return (heard.tick, pass);
+            }
         }
         if self.seeks > 0 {
             self.last_playhead.set(self.sought as f64);
         }
-        (self.last_playhead.get(), 0)
+        (self.last_playhead.get(), pass)
     }
 
     /// What was heard at a moment in the past few seconds, see

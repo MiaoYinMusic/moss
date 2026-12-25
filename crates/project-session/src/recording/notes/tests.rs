@@ -3141,12 +3141,27 @@ fn moving_the_cycle_in_the_gap_moves_the_next_entry_in_the_log_too() {
     p.take.look(heard(0, 3 * BEAT), 0., p.cycle);
     p.take.save().unwrap();
     p.cycle = Some((0, BAR));
+    p.take.look(heard(0, 7 * BEAT / 2), 0., p.cycle);
     p.tap(62, 1, BEAT);
+    // Too late for this pass, also in the log.
+    p.cycle = Some((2 * BEAT, BAR));
+    p.take.look(heard(1, 5 * BEAT / 2), 0., p.cycle);
     p.take.save().unwrap();
     let recovered = read(p.take.path().unwrap(), &p.editor).unwrap();
     assert_eq!(p.take.notes().len(), 2);
     assert_eq!(recovered.notes(), p.take.notes());
     assert_eq!(recovered.now, p.take.now);
+}
+
+#[test]
+fn moving_the_cycle_behind_the_jump_leaves_this_pass_alone() {
+    let mut p = punching(OverlappingMidi::Merge, BEAT, 3 * BEAT);
+    p.cycle = Some((0, BAR));
+    p.tap(60, 0, 2 * BEAT);
+    p.take.look(heard(1, BEAT / 2), 0., p.cycle);
+    p.cycle = Some((2 * BEAT, BAR));
+    p.tap(62, 1, BEAT);
+    assert_eq!(p.take.notes().len(), 2);
 }
 
 #[test]

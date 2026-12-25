@@ -282,10 +282,10 @@ impl NoteTake {
         if let (Some((start, end)), is_on) = new
             && new != (self.cycle, self.is_cycling)
         {
-            self.set_cycle(start, end, is_on);
             let is_on = u8::from(is_on);
             (self.diary).add(format_args!("cycle = {start} {end} {is_on}"));
         }
+        (self.cycle, self.is_cycling) = new;
         let Some(heard) = heard.filter(|heard| heard.playing) else {
             return;
         };
@@ -294,17 +294,6 @@ impl NoteTake {
         self.has_begun |= is_new || !self.waits_for_old;
         if self.has_begun {
             self.now = self.place(&heard);
-        }
-    }
-
-    fn set_cycle(&mut self, start: Ticks, end: Ticks, is_on: bool) {
-        self.cycle = Some((start, end));
-        self.is_cycling = is_on;
-        // Punch-out already wrote the jump, but its destination can still move.
-        let pass = self.now.pass;
-        if self.punch.is_some() && pass > 0 && self.now.tick <= self.left(pass) {
-            self.jumps[pass - 1].1 = start;
-            self.now.tick = self.now.tick.min(start);
         }
     }
 
@@ -334,6 +323,15 @@ impl NoteTake {
         }
         // During a punch the time before the next left edge is meaningful.
         if self.punch.is_some() {
+            let turns = heard.pass.saturating_sub(self.first_pass + self.skipped);
+            // Between the punch-out and the jump, which can still go somewhere else.
+            if pass > turns as usize
+                && let Some((start, _)) = self.cycle
+                && self.jumps[pass - 1].1 != start
+            {
+                self.jumps[pass - 1].1 = start;
+                self.diary.add(format_args!("entry = {pass} {start}"));
+            }
             return Place { pass, tick };
         }
         if let Some((end, _)) = self.jumps.get(pass) {

@@ -575,11 +575,7 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());
-        let fixed = facts.punch.is_some_and(|punch| {
-            stretches
-                .iter()
-                .any(|s| s.end == punch.right || facts.cycle.is_some_and(|(_, end)| s.end == end))
-        });
+        let fixed = facts.punch.is_some() && stretches.iter().any(|s| facts.is_complete(s));
         editor.place_recording(track, &new, &name, &facts.tempo, facts.overlapping, fixed)
     })
 }

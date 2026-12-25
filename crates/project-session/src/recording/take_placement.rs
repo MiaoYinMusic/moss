@@ -181,6 +181,18 @@ impl Facts {
         edge.unwrap_or(tick.round() as Ticks)
     }
 
+    /// Whether it ends where the range or the cycle did, and not where somebody stopped.
+    pub fn is_complete(&self, stretch: &Stretch) -> bool {
+        // The cycle can have become shorter meanwhile.
+        let has_jumped = self.segments.iter().any(|s| {
+            s.pass > self.first_pass + stretch.pass
+                && self.until.is_none_or(|(_, pass)| s.pass <= pass)
+        });
+        has_jumped
+            || self.cycle.is_some_and(|(_, end)| stretch.end >= end)
+            || self.punch.is_some_and(|punch| stretch.end >= punch.right)
+    }
+
     /// Leaves out the last pass if it is so short that it was only played until
     /// somebody pressed stop.
     pub fn without_remains(&self, mut stretches: Vec<Stretch>, bars: &Bars) -> Vec<Stretch> {
@@ -188,9 +200,7 @@ impl Facts {
             return stretches;
         };
         let pass = last.pass;
-        let is_complete = self.cycle.is_some_and(|(_, end)| last.end >= end)
-            || self.punch.is_some_and(|punch| last.end >= punch.right);
-        if pass == first.pass || is_complete {
+        if pass == first.pass || self.is_complete(last) {
             return stretches;
         }
         let start = (stretches.iter().find(|s| s.pass == pass)).map_or(last.start, |s| s.start);
@@ -481,6 +491,18 @@ mod tests {
         assert_eq!(kept(3 * BAR_FRAMES + BAR_FRAMES / 2), 2);
         assert_eq!(kept(4 * BAR_FRAMES), 3, "a whole bar");
         assert_eq!(kept(BAR_FRAMES + BAR_FRAMES / 2), 1, "the first one counts");
+
+        // The cycle has become shorter since, and has jumped once more.
+        let mut shorter = facts.clone();
+        shorter.cycle = Some((0, 4 * BAR));
+        let last = *shorter.segments.last().unwrap();
+        shorter.segments.push(Segment {
+            frame: 3 * BAR_FRAMES + BAR_FRAMES / 2,
+            pass: last.pass + 1,
+            ..last
+        });
+        let stretches = shorter.stretches(3 * BAR_FRAMES + BAR_FRAMES / 2);
+        assert_eq!(shorter.without_remains(stretches, &bars).len(), 3);
 
         // Stopped shortly before the jump, but the take goes on a little longer.
         facts.until = Some((2.9 * bar, 4));

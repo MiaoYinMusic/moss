@@ -171,9 +171,11 @@ impl Session {
     /// Sets the range that repeats and switches it on or off. The range stays when
     /// it is off.
     pub fn set_cycle(&mut self, cycle: Option<(Ticks, Ticks)>, is_on: bool) {
+        // What was heard until now went by the old one.
+        self.recording.hear(&self.core);
         self.core.set_cycle(cycle, is_on);
+        self.recording.hear(&self.core);
         if self.recording.records_midi_takes() {
-            self.recording.hear(&self.core);
             self.recording.update_overlay();
             self.update_plan();
         }

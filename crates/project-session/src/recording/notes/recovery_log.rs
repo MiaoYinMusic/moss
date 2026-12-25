@@ -13,11 +13,12 @@
 //! cycle = 61440 90000 1
 //! now = 0 -2305843009213693952
 //! jump = 90000 61440       the end of the first pass and the start of the next
-//! ride = 1 65000 …         new points of a plug-in gesture
+//! entry = 1 70000          the next one starts here instead, because the cycle was moved
+//! ride = 1 75000 …         new points of a plug-in gesture
 //! on = 0 62000 60 100      a key: pass, tick, key, velocity
 //! off = 0 70000 60
 //! move = 0 70100 64 1      a pedal or a wheel
-//! now = 1 65000            until here
+//! now = 1 75000            until here
 //! ```
 
 use std::fmt::{self, Write};
@@ -421,7 +422,8 @@ impl NoteTake {
             return Some(());
         }
         if what == "cycle" {
-            self.set_cycle(number()?, number()?, number()? == 1);
+            self.cycle = Some((number()?, number()?));
+            self.is_cycling = number()? == 1;
             return Some(());
         }
         let place = Place {
@@ -438,6 +440,11 @@ impl NoteTake {
             }
             self.punch = Some(Punch { left, right });
             self.now = BEFORE;
+            return Some(());
+        }
+        if what == "entry" && place.pass > 0 {
+            self.jumps[place.pass - 1].1 = place.tick;
+            self.now = place;
             return Some(());
         }
         if what == "punch_grid" && self.punch.is_some() {
