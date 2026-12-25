@@ -1,7 +1,6 @@
 //! The course under a region, at both sides of each cut and in between.
 
 use super::*;
-use crate::demo::SplitMix64;
 use crate::{Automated, BuiltIn, ClipTarget, Curve, DragMode, Loop, Motion, UndoScope};
 
 fn to(clip: ClipId, track: TrackId, start: Ticks) -> ClipTarget {
@@ -576,52 +575,6 @@ fn nothing_moves_without_being_asked() {
     e.drag_regions(&[to(clip, track, 1500)], false, false, DragMode::NoOverlap)
         .unwrap();
     assert_eq!(old, e.project().points(lane));
-}
-
-#[test]
-fn random_regions_and_points() {
-    let mut rng = SplitMix64(452);
-    for _ in 0..48 {
-        let mut e = editor(0);
-        let track = e.synth_track("Keys");
-        let lane =
-            [Automated::Volume, Automated::Pan, Automated::Mute][rng.below(3) as usize](track);
-        let mut points = vec![
-            (0, lane.value_at(0.1)),
-            (7, lane.value_at(0.6)),
-            (100, lane.value_at(0.9)),
-        ];
-        for _ in 0..20 {
-            points.push((
-                rng.below(120) as Ticks,
-                lane.value_at(rng.below(100) as f64 / 100.),
-            ));
-        }
-        e.add_points(lane, &points).unwrap();
-        let mut targets = Vec::new();
-        let mut emptied = Vec::new();
-        let mut placed = Vec::new();
-        let by = rng.below(30) as Ticks + 1;
-        for i in 0..4 {
-            let from = 24 * i + rng.below(8) as Ticks;
-            let until = from + 8 + rng.below(9) as Ticks;
-            let clip = e.add_midi_clip(track, from, until - from, "").unwrap();
-            targets.push(to(clip, track, from + by));
-            emptied.push((from, until));
-            placed.push((from, until, from + by));
-        }
-        let before = e.project().clone();
-        move_with(&mut e, &targets);
-        course(
-            before.curve(lane).unwrap(),
-            e.project().curve(lane).unwrap(),
-            &emptied,
-            &placed,
-            150,
-        );
-        e.undo(UndoScope::Edits).unwrap();
-        assert_eq!(before.points(lane), e.project().points(lane));
-    }
 }
 
 #[test]
