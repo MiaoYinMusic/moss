@@ -268,6 +268,7 @@ mod tests {
             assert_eq!(reopened.layout.side, Some(Side::Messages));
             assert_eq!(reopened.layout.last_side, Side::Messages);
             assert!(!reopened.view.globals.chord);
+            assert_eq!(reopened.playhead, 0);
             saved.layout.toggle_side();
         }
     }
