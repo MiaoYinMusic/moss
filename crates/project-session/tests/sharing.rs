@@ -493,6 +493,7 @@ fn several_new_tracks_are_one_step_for_both() {
         after: None,
     };
     let added = a.add_tracks(&new).unwrap();
+    assert_eq!(added.len(), 3);
     agree(&mut a, &mut b);
     assert_eq!(
         [&a, &b].map(|rig| rig.history().len()),

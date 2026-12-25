@@ -176,6 +176,15 @@ impl<'a> Rig<'a> {
         self.click(position);
     }
 
+    fn click_and_draw(&mut self, selector: &'static str) {
+        self.click_widget(selector);
+        self.frames();
+    }
+
+    fn is_shown(&mut self, selector: &'static str) -> bool {
+        self.cx.debug_bounds(selector).is_some()
+    }
+
     /// What is there gets selected, and its menu opens once that is drawn.
     fn right_click(&mut self, position: Point<Pixels>) {
         let none = Modifiers::default();

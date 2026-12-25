@@ -92,10 +92,6 @@ impl Rig<'_> {
         self.frames();
         assert_eq!(self.all_tracks(), before);
     }
-
-    fn is_shown(&mut self, selector: &'static str) -> bool {
-        self.cx.debug_bounds(selector).is_some()
-    }
 }
 
 /// The table in the design, line by line.
@@ -135,8 +131,7 @@ fn new_track_keys(cx: &mut TestAppContext) {
                 r.open_cards(place);
             }
             let line = [menu, "0"].join("-").leak();
-            r.click_widget(menu);
-            r.frames();
+            r.click_and_draw(menu);
             assert!(r.is_shown(line), "{place:?} {menu}");
             let card = r.chosen_card();
             for key in ["s", "a", "b", "left", "right"] {
@@ -154,8 +149,7 @@ fn new_track_keys(cx: &mut TestAppContext) {
             r.makes_one(|r| r.press("enter", false));
         }
         r.open_cards(place);
-        r.click_widget("new-input");
-        r.frames();
+        r.click_and_draw("new-input");
         r.press("down", false);
         r.makes_none(|r| r.press("enter", false));
         assert!(!r.is_shown("new-input-0"));
@@ -280,8 +274,7 @@ fn a_track_of_somebody_else_leaves_the_cards_in_use_alone(cx: &mut TestAppContex
     let mut r = Rig::new(cx);
     let _interface = (r.document).update(r.cx, |w, _| w.session_mut().use_offline_input(4));
     r.open_cards(Place::EmptySong);
-    r.click_widget("new-input");
-    r.frames();
+    r.click_and_draw("new-input");
     add_a_track_as_ben(&mut r);
     assert!(r.has_dialog() && r.is_shown("new-input-0"));
     assert_eq!(r.chosen_card(), Some(1));
@@ -299,8 +292,7 @@ fn an_input_that_is_gone_is_said_and_makes_no_track(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     // Without any device there is nothing to choose, but a track is possible.
     r.open_cards(Place::Dialog);
-    r.click_widget("new-input");
-    r.frames();
+    r.click_and_draw("new-input");
     assert!(!r.is_shown("new-input-0"));
     let new = r.makes_one(|r| r.press("enter", false));
     assert_eq!(r.kind(new), TrackKind::Audio);
@@ -311,10 +303,8 @@ fn an_input_that_is_gone_is_said_and_makes_no_track(cx: &mut TestAppContext) {
     let large = use_input(&mut r, 4);
     r.open_cards(Place::Dialog);
     // It is asked for when the menu opens, also if it came later.
-    r.click_widget("new-input");
-    r.frames();
-    r.click_widget("new-input-2");
-    r.frames();
+    r.click_and_draw("new-input");
+    r.click_and_draw("new-input-2");
     // The answer comes later than a second Return.
     r.makes_one(|r| {
         for _ in 0..2 {
@@ -323,19 +313,15 @@ fn an_input_that_is_gone_is_said_and_makes_no_track(cx: &mut TestAppContext) {
         }
     });
     r.open_cards(Place::Dialog);
-    r.click_widget("new-input");
-    r.frames();
-    r.click_widget("new-input-2");
-    r.frames();
+    r.click_and_draw("new-input");
+    r.click_and_draw("new-input-2");
     drop(large);
     let _small = use_input(&mut r, 1);
     r.makes_none(|r| r.press("enter", false));
     assert!(r.has_dialog() && r.is_shown("new-track-problem"));
-    r.click_widget("new-input");
-    r.frames();
+    r.click_and_draw("new-input");
     assert!(r.is_shown("new-input-0") && !r.is_shown("new-input-1"));
-    r.click_widget("new-input-0");
-    r.frames();
+    r.click_and_draw("new-input-0");
     assert!(!r.is_shown("new-track-problem"));
     r.makes_one(|r| r.press("enter", false));
 }
@@ -356,10 +342,8 @@ fn a_bus_goes_to_the_chosen_output_as_long_as_that_exists(cx: &mut TestAppContex
             line.map_or(0, |line| line + 1)
         });
         r.open_cards(Place::Dialog);
-        r.click_widget("new-output");
-        r.frames();
-        r.click_widget(format!("new-output-{line}").leak());
-        r.frames();
+        r.click_and_draw("new-output");
+        r.click_and_draw(format!("new-output-{line}").leak());
     };
     choose(&mut r, Some(reverb));
     let bus = r.makes_one(|r| r.press("enter", false));
@@ -399,8 +383,7 @@ fn rig_with_plugins<'a>(folder: &support::TempFolder, cx: &'a mut TestAppContext
 
 impl Rig<'_> {
     fn open_browser(&mut self) {
-        self.click_widget("new-slot");
-        self.frames();
+        self.click_and_draw("new-slot");
         assert!(self.is_shown("menu-Empty"));
     }
 
@@ -486,9 +469,9 @@ fn the_browser_has_the_keys_for_itself(cx: &mut TestAppContext) {
     for place in PLACES {
         r.open_cards(place);
         r.open_browser();
-        for key in ["s", "a", "b"] {
-            r.makes_none(|r| r.press(key, false));
-        }
+        r.makes_none(|r| r.cx.simulate_keystrokes("s->s a->a b->b"));
+        r.frames();
+        assert!(r.is_shown("no-plugins"), "nothing is called sab");
         r.cx.simulate_keystrokes("cmd-a");
         r.cx.simulate_input("strin");
         r.frames();
@@ -525,8 +508,7 @@ fn the_browser_lists_each_instrument_once(cx: &mut TestAppContext) {
     // A star moves nothing before the next time.
     let before = r.order(&others);
     r.click_widget("star-Strings");
-    r.click_widget("star-Synth");
-    r.frames();
+    r.click_and_draw("star-Synth");
     assert_eq!(r.order(&others), before);
     r.press("escape", false);
     r.open_browser();
@@ -541,8 +523,7 @@ fn the_browser_lists_each_instrument_once(cx: &mut TestAppContext) {
     assert!(!r.is_shown("menu-Synth") && !r.is_shown("menu-Empty"));
     let order = r.order(&["menu-Strings", "menu-Concert Grand"]);
     assert!(order.is_sorted(), "{order:?}");
-    r.click_widget("clear-search");
-    r.frames();
+    r.click_and_draw("clear-search");
     assert!(r.is_shown("menu-Empty"));
 }
 
@@ -551,17 +532,13 @@ fn the_browser_and_the_mixer_share_the_stars(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.open_cards(Place::Dialog);
     r.open_browser();
-    r.click_widget("filter-Favorites");
-    r.frames();
+    r.click_and_draw("filter-Favorites");
     assert!(r.is_shown("no-plugins") && !r.is_shown("menu-Synth"));
-    r.click_widget("filter-All");
-    r.frames();
-    r.click_widget("star-Synth");
-    r.frames();
+    r.click_and_draw("filter-All");
+    r.click_and_draw("star-Synth");
     let starred = r.parts.profile.plugin_favorites().current();
     assert!(starred.is_starred(SYNTH));
-    r.click_widget("filter-Favorites");
-    r.frames();
+    r.click_and_draw("filter-Favorites");
     assert!(r.is_shown("menu-Synth") && !r.is_shown("menu-Drums"));
     r.press("escape", false);
     r.press("escape", false);
@@ -571,8 +548,7 @@ fn the_browser_and_the_mixer_share_the_stars(cx: &mut TestAppContext) {
     r.click(instrument);
     r.tick();
     r.frames();
-    r.click_widget("Instrument");
-    r.frames();
+    r.click_and_draw("Instrument");
     assert!(r.is_shown("menu-Favorites") && r.is_shown("menu-Synth"));
 }
 
@@ -624,8 +600,7 @@ fn the_arrows_go_through_all_groups(cx: &mut TestAppContext) {
     // The right button is for the group, as in the menu of a slot.
     let last = r.center("filter-Group 12");
     r.right_click(last);
-    r.click_widget("delete-plugin-group");
-    r.frames();
+    r.click_and_draw("delete-plugin-group");
     assert!(!r.is_shown("filter-Group 12"));
     assert!(r.is_shown("menu-Drums"), "back to all");
     r.press("escape", false);
@@ -693,8 +668,7 @@ impl Rig<'_> {
     fn open_details(&mut self, place: Place) {
         self.open_cards(place);
         if !self.is_shown("new-track-name") {
-            self.click_widget("new-track-details");
-            self.frames();
+            self.click_and_draw("new-track-details");
         }
         assert!(self.is_shown("new-track-name"), "{place:?}");
     }
@@ -714,10 +688,8 @@ impl Rig<'_> {
     }
 
     fn choose_input(&mut self, line: &'static str) {
-        self.click_widget("new-input");
-        self.frames();
-        self.click_widget(line);
-        self.frames();
+        self.click_and_draw("new-input");
+        self.click_and_draw(line);
     }
 
     fn inputs(&mut self, tracks: &[TrackId]) -> Vec<String> {
@@ -864,16 +836,14 @@ fn all_cards_share_one_output(cx: &mut TestAppContext) {
     for (key, _, _) in CARDS {
         for field in ["details-output", "new-output"] {
             r.open_details(Place::Dialog);
-            r.click_widget(field);
-            r.frames();
+            r.click_and_draw(field);
             // The first line is Stereo Out.
             let bus = r.project(|p| p.buses().iter().position(|b| b.id == reverb).unwrap());
             let line = format!("{field}-{}", bus + 1).leak();
             assert!(r.is_shown(line));
             // The list has the keys.
             r.makes_none(|r| r.press("b", false));
-            r.click_widget(line);
-            r.frames();
+            r.click_and_draw(line);
             assert_eq!(
                 r.chosen_card(),
                 Some(if field == "new-output" { 2 } else { 0 })
@@ -902,8 +872,7 @@ fn several_audio_tracks_get_inputs_side_by_side(cx: &mut TestAppContext) {
     assert!(!r.is_shown("new-track-hint"), "there are two inputs");
     r.click_widget("more-tracks");
     r.click_widget("new-monitoring");
-    r.click_widget("new-record-enable");
-    r.frames();
+    r.click_and_draw("new-record-enable");
     assert!(r.is_shown("new-track-hint"));
     let new = r.makes(3, |r| r.press("enter", false));
     assert_eq!(r.inputs(&new), ["Input 1", "Input 2", "Input 2"]);
@@ -954,8 +923,7 @@ fn without_an_input_device_nothing_is_armed(cx: &mut TestAppContext) {
     assert!(!r.has_notice());
 
     r.open_details(Place::Dialog);
-    r.click_widget("new-bus");
-    r.frames();
+    r.click_and_draw("new-bus");
     assert!(!r.is_shown("new-record-enable") && !r.is_shown("new-monitoring"));
 }
 
@@ -992,14 +960,12 @@ fn moss_remembers_whether_the_details_are_unfolded(cx: &mut TestAppContext) {
     };
     r.open_cards(Place::Dialog);
     assert!(!r.is_shown("new-track-name") && !kept());
-    r.click_widget("new-track-details");
-    r.frames();
+    r.click_and_draw("new-track-details");
     assert!(r.is_shown("new-track-name") && kept());
     r.close_cards();
     r.open_cards(Place::EmptySong);
     assert!(r.is_shown("new-track-name"));
-    r.click_widget("new-track-details");
-    r.frames();
+    r.click_and_draw("new-track-details");
     assert!(!r.is_shown("new-track-name") && !kept());
 }
 
@@ -1075,8 +1041,7 @@ fn in_a_small_empty_song_one_can_scroll_to_create(cx: &mut TestAppContext) {
         shell.layout.show_side(Side::People);
         cx.notify();
     });
-    r.click_widget("mixer-toggle");
-    r.frames();
+    r.click_and_draw("mixer-toggle");
     let (headers, lanes) = r.timeline(|t| (t.areas.headers, t.areas.lanes));
     assert!(
         lanes.size.width < px(600.0) && lanes.size.height < px(200.0),

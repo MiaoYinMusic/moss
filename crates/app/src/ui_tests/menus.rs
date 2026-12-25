@@ -30,10 +30,6 @@ const COMMANDS: [&str; 12] = [
 ];
 
 impl Rig<'_> {
-    fn is_there(&mut self, selector: &'static str) -> bool {
-        self.cx.debug_bounds(selector).is_some()
-    }
-
     /// Everything that a key could change behind a menu.
     fn song(&mut self) -> (Project, Vec<ClipId>, bool, f64) {
         let project = self.project(Project::clone);
@@ -66,17 +62,17 @@ impl Rig<'_> {
     fn keeps_keys(&mut self, line: &'static str, open: impl Fn(&mut Self)) {
         open(self);
         self.frames();
-        assert!(self.is_there(line), "{line} is not open");
+        assert!(self.is_shown(line), "{line} is not open");
         let song = self.song();
         for key in COMMANDS {
             self.press(key, false);
             self.cx.run_until_parked();
             assert!(self.song() == song, "{key} went through the menu of {line}");
-            assert!(self.is_there(line), "{key} has closed the menu of {line}");
+            assert!(self.is_shown(line), "{key} has closed the menu of {line}");
         }
         self.press("escape", false);
         self.cx.run_until_parked();
-        assert!(!self.is_there(line), "{line} is still open");
+        assert!(!self.is_shown(line), "{line} is still open");
         assert!(self.song() == song, "escape went through {line}");
         // The commands work again.
         self.press("space", false);
@@ -258,7 +254,7 @@ fn the_presets_of_an_instrument_keep_the_keys_from_the_song(cx: &mut TestAppCont
     r.click_widget("instrument-presets");
     r.press_all(&["down", "down", "enter"]);
     r.frames();
-    assert!(!r.is_there("preset-1"));
+    assert!(!r.is_shown("preset-1"));
     assert_ne!(values(&mut r), before);
 }
 
@@ -279,7 +275,7 @@ fn the_choices_of_a_knob_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
     r.click_widget("knob-1");
     r.press_all(&["down", "left", "enter"]);
     r.frames();
-    assert!(!r.is_there("option-1"));
+    assert!(!r.is_shown("option-1"));
     assert_eq!(note(&mut r), Some(12.));
     r.press("backspace", false);
     assert!(r.project(|p| p.clip(MIDI).is_none()));
@@ -305,10 +301,10 @@ fn a_command_from_the_menu_bar_closes_an_open_menu(cx: &mut TestAppContext) {
     r.open_delay();
     r.click_widget("knob-1");
     r.frames();
-    assert!(r.is_there("option-1"));
+    assert!(r.is_shown("option-1"));
     r.cx.dispatch_action(NewTracks);
     r.frames();
-    assert!(!r.is_there("option-1") && r.timeline(|t| t.dialog.is_some()));
+    assert!(!r.is_shown("option-1") && r.timeline(|t| t.dialog.is_some()));
     r.press("escape", false);
     assert!(r.timeline(|t| t.dialog.is_none()));
 
@@ -342,7 +338,7 @@ fn a_menu_goes_with_its_button(cx: &mut TestAppContext) {
         r.cx.simulate_resize(size(px(width), px(860.)));
         r.click_widget("menu-division");
         r.frames();
-        assert!(r.is_there("menu-division-list"));
+        assert!(r.is_shown("menu-division-list"));
         if has_dropouts {
             r.shell.update(r.cx, |shell, cx| {
                 shell.has_dropouts = true;
@@ -352,7 +348,7 @@ fn a_menu_goes_with_its_button(cx: &mut TestAppContext) {
             r.cx.simulate_resize(size(px(800.), px(860.)));
         }
         r.cx.run_until_parked();
-        assert!(!r.is_there("menu-division-list"));
+        assert!(!r.is_shown("menu-division-list"));
         assert_eq!(r.shell(|s| s.open_popup), None);
         r.press("space", false);
         assert!(r.is_playing());
@@ -370,7 +366,7 @@ fn a_menu_that_closes_by_itself_leaves_no_mark(cx: &mut TestAppContext) {
     r.tick();
     r.click_widget("input-slot");
     r.frames();
-    assert!(r.is_there("Input 1"));
+    assert!(r.is_shown("Input 1"));
     r.press_all(&["down", "down"]);
     interface.disconnect();
     r.tick();
@@ -410,12 +406,12 @@ fn the_versions_of_a_region_keep_the_keys_from_the_song(cx: &mut TestAppContext)
     r.click_widget("version");
     r.press_all(&["down", "down", "enter"]);
     assert_eq!(*pinned.borrow(), [Some(2)]);
-    assert!(!r.is_there("version-2"));
+    assert!(!r.is_shown("version-2"));
     r.click_widget("version");
-    assert!(r.is_there("version-2"));
+    assert!(r.is_shown("version-2"));
     r.cx.dispatch_action(NewTracks);
     r.frames();
-    assert!(!r.is_there("version-2") && r.timeline(|t| t.dialog.is_some()));
+    assert!(!r.is_shown("version-2") && r.timeline(|t| t.dialog.is_some()));
 }
 
 #[gpui::test]
@@ -436,5 +432,5 @@ fn the_group_menu_is_used_with_the_keys(cx: &mut TestAppContext) {
     r.press_all(&["down", "enter"]);
     r.frames();
     assert_eq!(r.project(|p| p.groups().count()), 1);
-    assert!(r.is_there("close-groups"));
+    assert!(r.is_shown("close-groups"));
 }
