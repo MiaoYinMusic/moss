@@ -64,6 +64,7 @@ use crate::project_window::layout::{
 use crate::project_window::people_panel::{PeopleEvent, PeoplePanel};
 use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
 use crate::project_window::template_dialog::TemplateDialog;
+use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
 use crate::timeline::{OpenEditor, Timeline};
@@ -1430,7 +1431,10 @@ impl ProjectWindow {
             return;
         }
         if event.keystroke.key == "escape" {
-            self.timeline.update(cx, Timeline::cancel);
+            (self.timeline).update(cx, |t, cx| match t.dialog {
+                Some(Dialog::New(_)) => t.close_new_track(window, cx),
+                _ => t.cancel(cx),
+            });
             return cx.stop_propagation();
         }
         if self.timeline.read(cx).dialog.is_some() {
@@ -1462,6 +1466,25 @@ impl ProjectWindow {
             || self.layout.inspector && self.mixing.inspector.read(cx).has_menu(cx)
             || (self.timeline.read(cx).new_track_form())
                 .is_some_and(|form| form.read(cx).has_menu())
+    }
+
+    /// Somebody else has added the first track while the cards were in use in the lanes.
+    /// They go on in the dialog, but never take the keys from something else.
+    fn show_waiting_cards(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let timeline = self.timeline.read(cx);
+        let Some(form) = timeline
+            .waiting
+            .as_ref()
+            .filter(|_| timeline.dialog.is_none())
+        else {
+            return;
+        };
+        let tracks = [&self.focus, &self.mixer_focus, &timeline.focus];
+        let is_free = (window.focused(cx)).is_none_or(|focus| tracks.contains(&&focus))
+            || form.read(cx).has_keys(window, cx);
+        if is_free && !self.has_menu(cx) {
+            (self.timeline).update(cx, |t, _| t.dialog = t.waiting.take().map(Dialog::New));
+        }
     }
 
     /// Such a menu gets the keys before whatever has the focus. The focus stays
@@ -1790,6 +1813,7 @@ impl Render for ProjectWindow {
         let typing = (self.typing.clone()).filter(|typing| typing.read(cx).is_visible());
         // This may close a menu that has no place any more.
         let control_bar = self.render_control_bar(window, cx);
+        self.show_waiting_cards(window, cx);
         let keeps_keys = self.timeline.read(cx).dialog.is_some() || self.has_menu(cx);
         let is_empty_song = self.timeline.read(cx).first.is_some();
         let shell = cx.weak_entity();

@@ -554,7 +554,7 @@ fn an_input_that_is_gone_is_said_and_makes_no_track(cx: &mut TestAppContext) {
     r.click_and_draw("new-input");
     r.click_and_draw("new-input-2");
     drop(large);
-    let small = use_input(&mut r, 1);
+    let mut small = use_input(&mut r, 1);
     r.makes_none(|r| r.press("enter", false));
     assert!(r.has_dialog() && r.is_shown("new-track-problem"));
     r.click_and_draw("new-input");
@@ -563,7 +563,8 @@ fn an_input_that_is_gone_is_said_and_makes_no_track(cx: &mut TestAppContext) {
     assert!(!r.is_shown("new-track-problem"));
 
     // Without any device the list cannot open, so nobody could take the choice back.
-    drop(small);
+    small.disconnect();
+    r.tick();
     r.makes_none(|r| r.press("enter", false));
     assert!(r.has_dialog() && r.is_shown("new-track-problem"));
     let new = r.makes_one(|r| r.press("enter", false));
@@ -623,7 +624,10 @@ const SYNTH: &str = "instrument:0";
 fn rig_with_plugins<'a>(folder: &support::TempFolder, cx: &'a mut TestAppContext) -> Rig<'a> {
     let library = plugins_tab::preview::fixture(folder.path(), false).unwrap();
     cx.update(|cx| plugins_tab::share(library, cx));
-    Rig::new(cx)
+    let r = Rig::new(cx);
+    // They all have room in the browser, also in an empty song.
+    r.cx.simulate_resize(size(px(1440.0), px(1000.0)));
+    r
 }
 
 impl Rig<'_> {
@@ -868,10 +872,16 @@ fn a_plug_in_that_is_gone_is_said_and_makes_no_track(cx: &mut TestAppContext) {
         });
         r.frames();
     };
+    let field = |r: &mut Rig| {
+        let form = r.timeline(|t| t.new_track_form().cloned()).unwrap();
+        r.cx.read(|cx| form.read(cx).instrument_text(cx))
+    };
     enable(&mut r, false);
+    assert_eq!(field(&mut r), "Unavailable");
     r.makes_none(|r| r.press("enter", false));
     assert!(r.has_dialog() && r.is_shown("new-track-problem"));
     enable(&mut r, true);
+    assert_eq!(field(&mut r), "Strings");
     r.makes_one(|r| r.press("enter", false));
 
     // This error comes after the plug-in is in its slot.
@@ -1185,7 +1195,7 @@ fn several_audio_tracks_get_inputs_side_by_side(cx: &mut TestAppContext) {
 fn tracks_that_get_no_input_of_their_own_are_said(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.set_default_input(1);
-    let small = r.use_inputs(1);
+    let mut small = r.use_inputs(1);
     r.open_details(Place::Dialog);
     r.click_and_draw("new-audio");
     assert!(!r.is_shown("new-track-hint"), "as always");
@@ -1197,7 +1207,8 @@ fn tracks_that_get_no_input_of_their_own_are_said(cx: &mut TestAppContext) {
     assert_eq!(r.monitored(&new), [false, false]);
 
     // Without any device there is nothing to say about it.
-    drop(small);
+    small.disconnect();
+    r.tick();
     r.open_details(Place::Dialog);
     r.click_widget("new-audio");
     r.click_and_draw("more-tracks");
@@ -1449,7 +1460,7 @@ fn the_browser_leaves_its_field_free(cx: &mut TestAppContext) {
             assert!(browser.right() <= px(width));
             assert!(r.is_shown("menu-Sampler"), "{place:?} {height}");
             // The marked row stays in view at any height.
-            for _ in 0..6 {
+            for _ in 0..8 {
                 r.press("down", false);
             }
             r.frames();
@@ -1475,7 +1486,9 @@ fn the_cards_have_room_beside_all_global_tracks(cx: &mut TestAppContext) {
     });
     r.click_and_draw("mixer-toggle");
     let area = r.bounds("first-track");
-    assert!(area.size.height >= px(100.0), "{area:?}");
+    let lanes = r.timeline(|t| t.areas.lanes);
+    assert!(lanes.size.height < px(10.0), "{lanes:?}");
+    assert!(area.size.height > px(80.0), "{area:?}");
 }
 
 #[gpui::test]

@@ -3,6 +3,7 @@
 
 use crate::mixer::channel_strip::StripEvent;
 use crate::project_window::new_track::{Created, NewTrack, Parts, upper_light};
+use crate::timeline::global_tracks::Selected;
 use crate::timeline::{HEADER_WIDTH, RULER_HEIGHT, Timeline};
 use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
@@ -17,6 +18,8 @@ use moss_project_model::{StackKind, TrackId};
 const NEW_TRACK_WIDTH: f32 = 684.0;
 /// With cards of 180.
 const NEW_TRACK_LEAST_WIDTH: f32 = 600.0;
+/// Enough to scroll through them.
+const LEAST_ROOM: f32 = 100.0;
 
 pub enum Dialog {
     New(Entity<NewTrack>),
@@ -189,7 +192,10 @@ impl Timeline {
     // ---- new tracks --------------------------------------------------------
 
     pub fn new_tracks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = self.new_form(cx);
+        // What somebody has chosen for an empty song goes on here.
+        let used = self.first.take_if(|form| form.read(cx).is_in_use(cx));
+        let used = used.or_else(|| self.waiting.take());
+        let form = used.unwrap_or_else(|| self.new_form(cx));
         form.update(cx, |form, cx| form.take_focus(&self.focus, window, cx));
         self.dialog = Some(Dialog::New(form));
         cx.notify();
@@ -202,8 +208,18 @@ impl Timeline {
         cx.subscribe(&form, |this, _, Created(tracks), cx| {
             this.dialog = None;
             this.first = None;
+            this.waiting = None;
+            // Or Backspace would take that away, and not the new tracks.
+            this.globals.selected = Selected::Nothing;
             if let Some(&first) = tracks.first() {
-                (this.document).update(cx, |w, cx| w.select_tracks(first, tracks, false, cx));
+                (this.document).update(cx, |w, cx| {
+                    let mut stacks: Vec<_> = w.project().ancestors(first).collect();
+                    stacks.retain(|&stack| w.session().closed(stack, false));
+                    for stack in stacks {
+                        w.toggle_stack(stack, false, false, cx);
+                    }
+                    w.select_tracks(first, tracks, false, cx);
+                });
                 this.reveal(first, cx);
             }
             // As after choosing it in the mixer.
@@ -229,12 +245,13 @@ impl Timeline {
         }
     }
 
-    /// An empty song shows the cards in its lanes.
+    /// An empty song shows the cards in its lanes, unless they are in the dialog.
     pub fn offer_first_track(&mut self, cx: &mut Context<Self>) {
         let session = self.document.read(cx).session();
         if session.visible_tracks(false).is_empty() {
-            if self.first.is_none() {
-                self.first = Some(self.new_form(cx));
+            if self.first.is_none() && !matches!(self.dialog, Some(Dialog::New(_))) {
+                let waiting = self.waiting.take();
+                self.first = Some(waiting.unwrap_or_else(|| self.new_form(cx)));
             }
             return;
         }
@@ -246,7 +263,7 @@ impl Timeline {
             .is_some_and(|change| editor.is_from_here(change) && change.author.agent.is_none());
         // Somebody else was faster. Who is choosing something can go on.
         if !is_own_track && self.dialog.is_none() && form.read(cx).is_in_use(cx) {
-            self.dialog = Some(Dialog::New(form));
+            self.waiting = Some(form);
         } else {
             // It may still have to say which tracks it has made.
             cx.defer(move |_| drop(form));
@@ -254,12 +271,25 @@ impl Timeline {
     }
 
     pub fn render_first_track(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let form = self.first.clone().filter(|_| self.dialog.is_none())?;
+        // Where a file lands is more important as long as somebody holds one.
+        let is_free = self.dialog.is_none() && self.files.is_none();
+        let form = self.first.clone().filter(|_| is_free)?;
         let timeline = cx.entity();
-        let below_the_ruler = center().top(px(RULER_HEIGHT + self.globals.height()));
+        let globals = px(self.globals.height());
+        let below_the_ruler = center().top(px(RULER_HEIGHT));
         Some(
-            below_the_ruler.child(container_query(move |room, window, cx| {
-                timeline.update(cx, |_, cx| Self::first_track(&form, room, window, cx))
+            below_the_ruler.child(container_query(move |mut room, window, cx| {
+                // In a low window the global tracks can leave nothing. The cards cover them.
+                let covers = globals > px(0.0) && room.height - globals < px(LEAST_ROOM);
+                if !covers {
+                    room.height -= globals;
+                }
+                let cards = timeline.update(cx, |_, cx| Self::first_track(&form, room, window, cx));
+                let place = div().absolute().inset_0().child(cards);
+                match covers {
+                    true => place.occlude().bg(theme::window()),
+                    false => place.top(globals),
+                }
             })),
         )
     }
@@ -308,7 +338,7 @@ impl Timeline {
             guarded(details)
                 .w(px(NEW_TRACK_WIDTH))
                 .max_w_full()
-                .mb(px(10.0))
+                .my(px(10.0))
                 .p(px(14.0))
                 .rounded(px(8.0))
                 .border_t_1()
@@ -465,9 +495,13 @@ impl Timeline {
     }
 
     /// As if it had never been there.
-    fn close_new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Dialog::New(form)) = self.dialog.take() {
             form.update(cx, |form, cx| form.give_back_focus(window, cx));
+            let tracks = self.document.read(cx).session().visible_tracks(false);
+            if self.first.is_none() && tracks.is_empty() {
+                self.first = Some(form);
+            }
         }
         cx.notify();
     }
@@ -549,6 +583,9 @@ impl Timeline {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
+                        if let Some(Dialog::New(_)) = this.dialog {
+                            return this.close_new_track(window, cx);
+                        }
                         this.cancel(cx);
                         this.focus.focus(window, cx);
                     }),
