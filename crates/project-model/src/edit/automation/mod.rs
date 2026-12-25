@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+mod follow;
 mod regions;
+mod stretches;
+
 use super::{finite, title};
 use crate::change::MixEdit;
 use crate::project::value::Birth;
@@ -11,7 +14,9 @@ use crate::{
     Automated, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, PersonId, Point,
     PointId, Ticks, TrackId,
 };
+pub use follow::{RegionAutomation, Standing};
 use regions::RegionLane;
+pub(super) use stretches::Stretch;
 
 /// Two values that are as near as this are the same for a curve.
 const SAME: f64 = 1e-9;
@@ -406,18 +411,23 @@ impl Editor {
             } else {
                 // Even one tick of interpolation can let several samples through
                 // before a silent range ends. Put both sides of a fader jump at
-                // the boundary. Only the outgoing side belongs to the next range.
-                let fader = matches!(end, End::Return) && of.motion() == crate::Motion::Fader;
+                // the boundary.
+                let returns = matches!(end, End::Return);
+                let fader = returns && of.motion() == crate::Motion::Fader;
                 let jump = fader && new.last().is_some_and(|p| p.0 == after - 1) && last != right;
-                let boundary = list.iter().filter(|p| p.tick == after);
-                if jump || fader && boundary.clone().count() > 1 {
+                let mut boundary: Vec<_> = list.iter().filter(|p| p.tick == after).collect();
+                if jump {
                     for point in boundary {
                         editor.put(point.id, Field::DELETED, true);
                     }
-                    if jump {
-                        editor.put_point(of, after, last)?;
-                    }
+                    editor.put_point(of, after, last)?;
                     editor.put_point(of, after, right)?;
+                } else if returns && boundary.len() > 1 {
+                    // Only the outgoing side of a jump belongs to the next range.
+                    boundary.pop();
+                    for point in boundary {
+                        editor.put(point.id, Field::DELETED, true);
+                    }
                 } else if !is_there(after) && (new.is_empty() || has_later || differs(right, last))
                 {
                     editor.put_point(of, after, right)?;

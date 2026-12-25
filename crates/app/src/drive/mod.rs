@@ -648,6 +648,11 @@ impl Script {
     }
 }
 
+/// A story asks for at least so many, or with 0 for none at all.
+fn is_enough(found: usize, count: usize) -> bool {
+    found >= count && (count > 0 || found == 0)
+}
+
 async fn pause(duration: Duration, cx: &AsyncApp) {
     cx.background_executor().timer(duration).await;
 }
@@ -819,7 +824,7 @@ impl Driver {
                 let start = Instant::now();
                 loop {
                     let found = cx.update(project_state::read).matches(text).count();
-                    if found >= count {
+                    if is_enough(found, count) {
                         break;
                     }
                     ensure!(
@@ -1367,6 +1372,14 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_means_that_nothing_is_left() {
+        assert!(is_enough(0, 0));
+        assert!(!is_enough(1, 0));
+        assert!(is_enough(2, 1));
+        assert!(!is_enough(1, 2));
+    }
 
     #[test]
     fn late_wakes_keep_every_sample_in_order_and_in_one_region() {

@@ -175,14 +175,24 @@ pub(crate) const ACTION_BYTES: usize = 32;
 pub(crate) const REPLACED_BYTES: usize = 16;
 
 impl Change {
-    pub(crate) fn note_mix(&mut self, edit: MixEdit) {
-        self.look_after();
-        self.note(&edit);
+    pub(crate) fn note_mix(&mut self, edits: &[MixEdit]) {
+        if !edits.is_empty() {
+            self.look_after();
+            self.notes(edits);
+        }
     }
 
     /// This does not say that the change is looked after. A reader stops at the first entry
     /// that it does not know, so what 0.2.8 knows comes first, and the actions last.
     pub(crate) fn note(&mut self, edit: &MixEdit) {
+        self.notes(std::slice::from_ref(edit));
+    }
+
+    /// The edits have one kind.
+    pub(crate) fn notes(&mut self, edits: &[MixEdit]) {
+        if edits.is_empty() {
+            return;
+        }
         if self.rest.is_empty() {
             self.rest.push(NOT_LOOKED_AFTER);
         }
@@ -194,16 +204,18 @@ impl Change {
             MixEdit::UndoneActions(_) => 2,
             MixEdit::Actions(_) => 3,
         };
+        let inserting = rank(&edits[0]);
         let mut rest = &self.rest[1..];
         while let Ok((other, tail)) = postcard::take_from_bytes(rest) {
-            if rank(&other) > rank(edit) {
+            if rank(&other) > inserting {
                 break;
             }
             rest = tail;
         }
         let at = self.rest.len() - rest.len();
-        let bytes =
-            postcard::to_allocvec(edit).expect("MixEdit contains only names, numbers and bytes");
+        let bytes = edits.iter().flat_map(|edit| {
+            postcard::to_allocvec(edit).expect("MixEdit contains only names, numbers and bytes")
+        });
         self.rest.splice(at..at, bytes);
     }
 
@@ -708,7 +720,7 @@ mod tests {
     fn an_older_moss_reads_the_mix_up_to_the_first_unknown_entry() {
         let mut c = change();
         let tempo = crate::Automated::Tempo;
-        c.note_mix(MixEdit::Ride(tempo, 2..4));
+        c.note_mix(&[MixEdit::Ride(tempo, 2..4)]);
         for tag in [5, 6] {
             let mut bytes = c.to_bytes();
             bytes.extend([tag, 0, 0]);
@@ -723,7 +735,7 @@ mod tests {
             assert!(more.rest.ends_with(&[4, 0, tag, 0, 0]));
         }
         let source = ObjectId::from_raw(7);
-        c.note_mix(MixEdit::Print(source));
+        c.note_mix(&[MixEdit::Print(source)]);
         let key = (source, Field::SOURCE);
         c.note(&MixEdit::Repeats(vec![(c.id, vec![key])]));
         assert!(c.is_looked_after());
@@ -747,6 +759,20 @@ mod tests {
             vec![0, 2],
         )]);
         assert_eq!(c.rest, [0, 3, 1, 5, 6, 2, 0, 2]);
+    }
+
+    #[test]
+    fn noting_rides_together_preserves_the_bytes() {
+        let mut c = change();
+        c.note_mix(&[MixEdit::Print(ObjectId::from_raw(7))]);
+        c.note_actions(vec![("move_regions".into(), c.writes.clone())]);
+        let mut separate = c.clone();
+        let rides = [30..40, 10..20].map(|span| MixEdit::Ride(crate::Automated::Tempo, span));
+        for ride in &rides {
+            separate.note(ride);
+        }
+        c.note_mix(&rides);
+        assert_eq!(c.to_bytes(), separate.to_bytes());
     }
 
     #[test]
@@ -907,7 +933,7 @@ mod tests {
         assert_eq!(read.actions().len(), expected.len());
 
         let mut ride = self::change();
-        ride.note_mix(MixEdit::Ride(crate::Automated::Tempo, 0..9));
+        ride.note_mix(&[MixEdit::Ride(crate::Automated::Tempo, 0..9)]);
         ride.note_actions(vec![
             ("ride".to_owned(), vec![name]),
             ("tempo".to_owned(), vec![bpm]),
