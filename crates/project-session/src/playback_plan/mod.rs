@@ -281,18 +281,12 @@ impl Planner {
     /// `project` is how it would be with the take, and `dirty` what is different in it.
     pub fn try_take(&mut self, project: &Project, dirty: &Dirty, material: &impl Material) {
         self.instead.clear();
-        for track in project.strips_in_order() {
-            let id = track.id;
-            let borrowed = self
-                .tracks
-                .get(&id)
-                .is_some_and(|plan| plan.borrowed.iter().any(|t| dirty.tracks.contains(t)));
-            if track.kind.has_clips() && (dirty.tracks.contains(&id) || borrowed) {
-                let mut planned = Planned::new(project, material, id, track.kind, false);
-                // Listening must not download anything.
-                planned.needs.retain(|need| material.is_here(need.file));
-                self.instead.insert(id, planned);
-            }
+        let tracks = dirty.tracks.iter().filter_map(|id| project.track(*id));
+        for track in tracks.filter(|track| track.kind.has_clips()) {
+            let mut planned = Planned::new(project, material, track.id, track.kind, false);
+            // Listening must not download anything.
+            planned.needs.retain(|need| material.is_here(need.file));
+            self.instead.insert(track.id, planned);
         }
     }
 
