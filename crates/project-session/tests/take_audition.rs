@@ -2022,11 +2022,19 @@ fn autopunch_changes_nothing_about_listening_to_a_take() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Listening {
+    Nothing,
+    Take,
+    /// One of Project Audio, from rest.
+    File,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Performance {
     playing: bool,
-    /// Whether R is pressed while somebody listens to a take.
-    listening: bool,
+    /// What somebody listens to when R is pressed.
+    listening: Listening,
     /// Whether somebody asks for a take all the time during the recording.
     asking: bool,
     until: Ticks,
@@ -2063,7 +2071,10 @@ fn ask_for_a_take(rig: &mut Rig, clip: ClipId, id: TakeId) {
         let error = rig.local_transport(command).unwrap_err().to_string();
         assert!(error.starts_with("Wait for recording"), "{error}");
     }
-    assert!(rig.auditioned_take().is_none());
+    let file = rig.project().audio_spans(track_of(rig, clip))[0].file;
+    let error = rig.play_file(file, 0).unwrap_err().to_string();
+    assert_eq!(error, "Stop recording before you listen to a file.");
+    assert!(rig.auditioned_take().is_none() && rig.listening().is_none());
     assert_eq!((rig.transport().clone(), rig.playhead()), before);
 }
 
@@ -2087,20 +2098,27 @@ fn perform(
         rig.play_from(0);
     }
     step(rig, TICK);
-    if how.listening && !how.playing {
+    if how.listening == Listening::Take && !how.playing {
         rig.audition_take(clip, id, None, true).unwrap();
         // The take is heard inside the range when R comes.
         while rig.playhead() < (PUNCH.0 + Q / 2) as f64 {
             step(rig, TICK);
         }
     } else {
+        if how.listening == Listening::File {
+            let file = rig.project().audio_spans(track)[0].file;
+            rig.play_file(file, 0).unwrap();
+        }
         (0..90).for_each(|_| drop(step(rig, TICK)));
-        if how.listening {
-            rig.audition_take(clip, id, None, true).unwrap();
+        match how.listening {
+            Listening::Nothing => {}
+            Listening::Take => rig.audition_take(clip, id, None, true).unwrap(),
+            Listening::File => assert!(rig.listening().unwrap().frame > Some(0)),
         }
     }
     rig.record().unwrap();
-    assert!(rig.auditioned_take().is_none() && rig.transport().recording);
+    assert!(rig.auditioned_take().is_none() && rig.listening().is_none());
+    assert!(rig.transport().recording);
     let (mut heard, mut previews) = (Vec::new(), Vec::new());
     let mut is_down = false;
     loop {
@@ -2163,7 +2181,7 @@ fn assert_same(ours: &Outcome, alone: &Outcome, why: &str) {
 const NOT_REACHED: &str = "Nothing was recorded, because playback did not reach the punch range.";
 
 #[test]
-fn a_punch_that_begins_while_a_take_is_heard_is_as_without_it() {
+fn a_punch_that_begins_while_a_take_or_a_file_is_heard_is_as_without_it() {
     let performed = |how| {
         let (mut rig, mut microphone, _, clip, id) = at_the_microphone();
         perform(&mut rig, Some(&mut microphone), (clip, id), how)
@@ -2177,14 +2195,21 @@ fn a_punch_that_begins_while_a_take_is_heard_is_as_without_it() {
                 asking: false,
                 until,
             };
-            let alone = performed(how(false));
+            let alone = performed(how(Listening::Nothing));
             assert_eq!(
                 alone.regions[0].2.len(),
                 if until > PUNCH.1 { 3 } else { 2 }
             );
             let nothing: &[_] = if until > PUNCH.1 { &[] } else { &[NOT_REACHED] };
             assert_eq!(alone.notices, nothing);
-            assert_same(&performed(how(true)), &alone, &format!("{:?}", how(true)));
+            for listening in [Listening::Take, Listening::File] {
+                if playing && listening == Listening::File {
+                    // It would stop the song.
+                    continue;
+                }
+                let how = how(listening);
+                assert_same(&performed(how), &alone, &format!("{how:?}"));
+            }
         }
     }
 }
@@ -2217,16 +2242,16 @@ fn a_punch_of_notes_that_begins_while_a_take_is_heard_is_as_without_it() {
                 asking: false,
                 until,
             };
-            let alone = performed(mode, count_in, how(false));
+            let alone = performed(mode, count_in, how(Listening::Nothing));
             let plays_outside = until > PUNCH.1 || until > 1 && !playing;
             assert_eq!(alone.captured.is_some(), plays_outside);
             let nothing: &[_] = if until > PUNCH.1 { &[] } else { &[NOT_REACHED] };
             assert_eq!(alone.notices, nothing);
-            let ours = performed(mode, count_in, how(true));
+            let ours = performed(mode, count_in, how(Listening::Take));
             assert_same(
                 &ours,
                 &alone,
-                &format!("{mode:?} {count_in} {:?}", how(true)),
+                &format!("{mode:?} {count_in} {:?}", how(Listening::Take)),
             );
         }
     }
@@ -2240,7 +2265,7 @@ fn asking_for_a_take_during_a_punch_is_refused_as_during_any_recording() {
             rig.set_punch(Some(PUNCH), punch).unwrap();
             let how = Performance {
                 playing: false,
-                listening: false,
+                listening: Listening::Nothing,
                 asking,
                 until: 4 * Q + 1,
             };
@@ -2248,6 +2273,45 @@ fn asking_for_a_take_during_a_punch_is_refused_as_during_any_recording() {
         };
         assert_same(&performed(true), &performed(false), &format!("{punch}"));
     }
+}
+
+/// With keys struck before the range, in it and behind it. The last one is still down.
+fn after_a_punch(mode: OverlappingMidi, playing: bool) -> (Rig, TrackId, ClipId, TakeId) {
+    let (mut rig, clip, id) = notes_until(3 * BAR);
+    let track = track_of(&rig, clip);
+    let backing = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Backing", None))
+        .unwrap();
+    let file = recording(&rig, "other.wav", [0., 0.25]);
+    put(&mut rig, backing, file, Q, Q + BAR);
+    rig.until("the file is in memory", |s| {
+        s.file_state(file) == FileState::Ready
+    });
+    rig.select_track(Some(track));
+    rig.set_preferences(Preferences {
+        count_in_bars: 0,
+        overlapping_midi: mode,
+        ..Preferences::default()
+    })
+    .unwrap();
+    rig.set_punch(Some(PUNCH), true).unwrap();
+    rig.record().unwrap();
+    for note in [72, 73, 74] {
+        pass(&mut rig, 3 * MOMENT);
+        tap(&mut rig, note);
+        pass(&mut rig, 2 * MOMENT);
+    }
+    key(&mut rig, 75, true);
+    pass(&mut rig, MOMENT);
+    match playing {
+        true => rig.record().unwrap(),
+        false => rig.stop(),
+    }
+    assert!(!rig.transport().recording);
+    pass(&mut rig, MOMENT);
+    let recorded = rig.project().performance(track);
+    assert!(recorded.notes.iter().any(|n| n.key == 73));
+    (rig, track, clip, id)
 }
 
 #[test]
@@ -2259,33 +2323,7 @@ fn a_capture_after_a_punch_is_the_same_with_or_without_an_audition() {
         During,
     }
     let captured = |mode, playing: bool, listen: Listen| {
-        let (mut rig, clip, id) = notes_until(3 * BAR);
-        let track = track_of(&rig, clip);
-        rig.select_track(Some(track));
-        rig.set_preferences(Preferences {
-            count_in_bars: 0,
-            overlapping_midi: mode,
-            ..Preferences::default()
-        })
-        .unwrap();
-        rig.set_punch(Some(PUNCH), true).unwrap();
-        rig.record().unwrap();
-        // Before the range, in it and behind it.
-        for note in [72, 73, 74] {
-            pass(&mut rig, 3 * MOMENT);
-            tap(&mut rig, note);
-            pass(&mut rig, 2 * MOMENT);
-        }
-        key(&mut rig, 75, true);
-        pass(&mut rig, MOMENT);
-        match playing {
-            true => rig.record().unwrap(),
-            false => rig.stop(),
-        }
-        assert!(!rig.transport().recording);
-        pass(&mut rig, MOMENT);
-        let recorded = rig.project().performance(track);
-        assert!(recorded.notes.iter().any(|n| n.key == 73));
+        let (mut rig, track, clip, id) = after_a_punch(mode, playing);
         if listen != Listen::Never {
             rig.audition_take(clip, id, None, true).unwrap();
         }
@@ -2321,6 +2359,47 @@ fn a_capture_after_a_punch_is_the_same_with_or_without_an_audition() {
         for listen in [Listen::Before, Listen::During] {
             let ours = captured(mode, playing, listen);
             assert_eq!(ours, alone, "{mode:?}, {playing}, {listen:?}");
+        }
+    }
+}
+
+#[test]
+fn a_file_after_a_punch_leaves_the_same_capture_as_stop() {
+    let captured = |mode, playing: bool, with_file: bool| {
+        let (mut rig, track, ..) = after_a_punch(mode, playing);
+        let spans = |t: &&moss_project_model::Track| rig.project().audio_spans(t.id);
+        let file = rig
+            .project()
+            .tracks_in_order()
+            .iter()
+            .flat_map(spans)
+            .next();
+        let file = file.unwrap().file;
+        if playing {
+            tap(&mut rig, 76);
+        }
+        if with_file {
+            rig.play_file(file, 0).unwrap();
+            rig.until("the file is heard", |s| {
+                s.listening().is_some_and(|it| it.frame > Some(0))
+            });
+        } else {
+            rig.stop();
+        }
+        key(&mut rig, 75, false);
+        tap(&mut rig, 77);
+        rig.capture_midi().unwrap();
+        assert_eq!(rig.listening().is_some(), with_file);
+        nothing_to_capture(&mut rig);
+        rig.project().performance(track)
+    };
+    for mode in OverlappingMidi::ALL {
+        for playing in [false, true] {
+            let alone = captured(mode, playing, false);
+            let keys = alone.notes.iter().map(|n| n.key).filter(|key| *key > 70);
+            let last = if playing { 76 } else { 75 };
+            assert!(keys.eq(72..=last), "{mode:?}, {playing}");
+            assert_eq!(captured(mode, playing, true), alone, "{mode:?}, {playing}");
         }
     }
 }
