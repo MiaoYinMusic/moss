@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moss_project_model::{Editor, Person};
-use moss_project_session::{InterruptedRecording, Session, SessionError, Setup, Template};
+use moss_project_session::{
+    InterruptedRecording, Session, SessionError, Setup, SharedCopy, Template,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::file_dialogs::{self, Wanted};
@@ -160,9 +162,26 @@ impl ProjectStore {
             None => StartData::in_folder(recents, self.projects.clone()),
         }
         .map_err(|e| format!("Choose another project folder. {e}"))?;
+        data.is_first = !self.profile.join("recent-v1").exists();
         data.reopen_last = list.reopen_last;
+        data.copies = self.copies(&data.recents);
         data.templates = Template::all(&self.profile);
         Ok(data)
+    }
+
+    /// The shared projects of the usual folder that are not among `recents`.
+    fn copies(&self, recents: &[Recent]) -> Vec<(PathBuf, SharedCopy)> {
+        // As in the list.
+        let folder = self.projects.canonicalize();
+        let entries = folder.and_then(fs::read_dir).into_iter().flatten();
+        let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
+        let others = paths.filter(|path| {
+            let is_project = path.extension().is_some_and(|it| it == "moss")
+                && path.join("changes.log").is_file();
+            is_project && recents.iter().all(|it| it.path != *path)
+        });
+        let copies = others.filter_map(|path| Some((Session::shared_project(&path)?, path)));
+        copies.map(|(copy, path)| (path, copy)).collect()
     }
 
     /// Leave room for a suffix and .moss, even for names from other clients.
@@ -193,17 +212,23 @@ impl ProjectStore {
             || name.contains(['/', ':'])
             || name.chars().any(char::is_control)
         {
-            return Err("Enter a project name without a slash or colon.".into());
+            return Err("Enter a name without a slash or colon.".into());
         }
         let path = folder.join(format!("{name}.moss"));
         fs::create_dir_all(folder).map_err(|e| format!("Choose a writable project folder. {e}"))?;
         // Include broken symlinks. The model's create_dir is the final,
         // atomic check in case a second window picked the same name.
         match fs::symlink_metadata(&path) {
-            Ok(_) => Err(format!(
-                "{} already exists. Choose another name.",
-                path.display()
-            )),
+            Ok(_) => {
+                // The whole of it is in the field.
+                let shown = match name.char_indices().nth(40) {
+                    Some((end, _)) => format!("{}…", name[..end].trim_end()),
+                    None => name.to_owned(),
+                };
+                Err(format!(
+                    "“{shown}” already exists here. Choose another name."
+                ))
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(path),
             Err(e) => Err(format!(
                 "Moss couldn’t check {}. Choose another folder. {e}",
@@ -548,7 +573,11 @@ mod tests {
     async fn choose_a_folder_create_reopen_and_refuse_a_second_window(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Jo");
         let store = store(&rig);
+        assert!(store.start_data(None).unwrap().is_first);
+        // From now on there is something to reopen.
+        store.set_reopen_last(false).unwrap();
         let data = store.start_data(Some(rig.folder().to_owned())).unwrap();
+        assert!(!data.is_first);
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, false, window, cx));
         let mut events = cx.events(&view);
         cx.simulate_resize(size(px(610.), px(510.)));
@@ -630,7 +659,7 @@ mod tests {
         assert!(data.recents[1].missing && !data.recents[0].missing);
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, true, window, cx));
         let mut events = cx.events(&view);
-        cx.simulate_resize(size(px(640.), px(500.)));
+        cx.simulate_resize(size(px(976.), px(640.)));
         click(cx, "forget-1");
         let task = cx.update(|_, cx| {
             start_event(&store, &events.try_recv().unwrap(), None, rig.setup(), cx)
@@ -650,12 +679,46 @@ mod tests {
         for bad in ["../x", "", ":", "..", ".moss", "Song", "Song.moss"] {
             assert!(ProjectStore::destination(rig.folder(), bad).is_err());
         }
+        // The message has three short lines in the start window, and the advice is at its end.
+        let long = "Rehearsal Recording from the Old Theatre, second evening with everybody";
+        fs::create_dir(rig.folder().join(format!("{long}.moss"))).unwrap();
+        let why = ProjectStore::destination(rig.folder(), long).unwrap_err();
+        assert!(why.starts_with("“Rehearsal Recording") && why.ends_with("Choose another name."));
+        assert!(why.chars().count() < 90, "{why}");
         assert!(ProjectStore::open(rig.folder(), rig.profile.me().clone()).is_err());
         let path = store.profile.join("recent-v1");
         fs::write(&path, b"bad data").unwrap();
         assert!(store.set_reopen_last(true).is_err());
         assert_eq!(fs::read(path).unwrap(), b"bad data");
         assert!(rig.song().join("changes.log").is_file());
+    }
+
+    #[test]
+    fn a_shared_project_is_known_without_the_list() {
+        let mut rig = Rig::new("Sam");
+        rig.share().unwrap();
+        rig.close();
+        let store = store(&rig);
+        let paths =
+            |data: &StartData| -> Vec<_> { data.copies.iter().map(|it| it.0.clone()).collect() };
+        let song = rig.song().canonicalize().unwrap();
+        let data = store.start_data(None).unwrap();
+        assert_eq!(paths(&data), [song.as_path()]);
+        assert!(!data.copies[0].1.left);
+        let entry = Entry {
+            path: song.clone(),
+            opened: 0,
+            shared_with: Vec::new(),
+        };
+        store.remember(entry).unwrap();
+        let data = store.start_data(None).unwrap();
+        assert_eq!(data.recents.len(), 1);
+        assert!(data.copies.is_empty());
+
+        // Nobody can open what is left of it, so it must not stand in the way of a new copy.
+        store.forget(&song).unwrap();
+        fs::remove_file(song.join("changes.log")).unwrap();
+        assert!(store.start_data(None).unwrap().copies.is_empty());
     }
 
     #[gpui::test]

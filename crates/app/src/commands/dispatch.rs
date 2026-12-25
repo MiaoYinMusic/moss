@@ -41,6 +41,7 @@ impl ProjectWindow {
         root.on_action(in_shell::<PlayOrStop>(cx, Self::play_or_stop))
             .on_action(in_shell::<PlayFromSelection>(cx, Self::play_from_selection))
             .on_action(in_shell::<Record>(cx, Self::record))
+            .on_action(in_shell::<CaptureRecording>(cx, Self::capture_recording))
             .when(
                 self.document.read(cx).session().transport().recording,
                 |root| root.on_action(in_shell::<DiscardRecording>(cx, Self::discard_recording)),
@@ -401,7 +402,9 @@ impl ProjectWindow {
                     cx.notify();
                 });
             }))
-            .on_action(in_timeline::<NewTracks>(cx, |t, cx| t.new_tracks(cx)))
+            .on_action(in_window::<NewTracks>(cx, |shell, window, cx| {
+                (shell.timeline).update(cx, |t, cx| t.new_tracks(window, cx));
+            }))
             .on_action(in_timeline::<NewInstrument>(cx, |t, cx| {
                 t.add_track(TrackKind::Instrument, cx);
             }))

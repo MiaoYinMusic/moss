@@ -647,6 +647,9 @@ impl Timeline {
     }
 
     pub fn curve_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
+        if self.tool == Tool::Gain {
+            return None;
+        }
         let lane = self.curve_lane_under(p, cx)?;
         if self.tool == Tool::Pencil {
             return Some(CursorStyle::Crosshair);
@@ -685,7 +688,7 @@ impl Timeline {
         let Some(lane) = self.curve_lane_under(p, cx) else {
             return false;
         };
-        if self.tool == Tool::Scissors {
+        if matches!(self.tool, Tool::Scissors | Tool::Gain) {
             return false;
         }
         // One thing is selected, the regions or the points.

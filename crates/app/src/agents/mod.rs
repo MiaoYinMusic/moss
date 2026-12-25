@@ -889,7 +889,8 @@ mod tests {
             })
             .unwrap();
         let document = cx.new(|_| Workspace::new(session));
-        let timeline = cx.new(|cx| Timeline::new(document.clone(), None, cx));
+        let catalog = cx.new(|_| std::rc::Rc::default());
+        let timeline = cx.new(|cx| Timeline::new(document.clone(), catalog, None, cx));
         let roll = cx.new(PianoRoll::new);
         let mut agents = Agents::default();
         agents.attach(&roll, &timeline);

@@ -95,6 +95,8 @@ pub struct Settings {
     pub color: Option<usize>,
     pub agents: bool,
     pub update_by_itself: bool,
+    /// Whether the New Track window shows its Details.
+    pub new_track_details: bool,
     unknown: Vec<String>,
 }
 
@@ -120,6 +122,7 @@ impl Default for Settings {
             color: None,
             agents: false,
             update_by_itself: true,
+            new_track_details: false,
             unknown: Vec::new(),
         }
     }
@@ -264,6 +267,7 @@ impl Settings {
             format!("me.name = {}", quote(&self.name)),
             format!("agents.enabled = {}", self.agents),
             format!("updates.automatic = {}", self.update_by_itself),
+            format!("new_track.details = {}", self.new_track_details),
         ];
         lines.extend(self.color.map(|color| format!("me.color = {color}")));
         if let Some(input) = self.call_input {
@@ -340,6 +344,7 @@ impl Settings {
                 "me.name" => settings.name = unquote(value)?,
                 "agents.enabled" => settings.agents = value.parse().ok()?,
                 "updates.automatic" => settings.update_by_itself = value.parse().ok()?,
+                "new_track.details" => settings.new_track_details = value.parse().unwrap_or(false),
                 "me.color" => settings.color = Some(value.parse().ok()?),
                 _ => {
                     if let Some(id) = key.strip_prefix("midi.disabled.") {
@@ -515,6 +520,8 @@ call.hear = false",
         settings.recording_delay = -5000;
         settings.disabled_midi.insert(-31, "Keys = \"A\"".into());
         settings.keyboard_transpose = -24;
+        assert!(!settings.new_track_details);
+        settings.new_track_details = true;
         settings.name = " 冬\\天\r\n ".into();
         settings.color = Some(7);
         settings.update_by_itself = false;

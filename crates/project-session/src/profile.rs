@@ -353,14 +353,16 @@ impl Profile {
     }
 
     pub(crate) fn connection(&self, invite: &moss_sharing::Invite) -> Option<bool> {
-        if matches!(invite.address, moss_sharing::Address::Local(_)) {
+        self.connection_to(&invite.address, invite.project)
+    }
+
+    /// Whether this project may connect to that server. `None` if nobody was asked yet.
+    pub fn connection_to(&self, server: &Address, project: moss_sharing::Id) -> Option<bool> {
+        if matches!(server, Address::Local(_)) {
             return Some(true);
         }
-        self.data
-            .borrow()
-            .connections
-            .get(&connection_id(invite))
-            .copied()
+        let id = connection_id(server, project);
+        self.data.borrow().connections.get(&id).copied()
     }
 
     pub(crate) fn remember_connection(
@@ -370,7 +372,8 @@ impl Profile {
     ) -> Result<(), SessionError> {
         if matches!(invite.address, moss_sharing::Address::Tls { .. }) {
             self.change(|data| {
-                data.connections.insert(connection_id(invite), allow);
+                let id = connection_id(&invite.address, invite.project);
+                data.connections.insert(id, allow);
             })?;
         }
         Ok(())
@@ -457,11 +460,8 @@ impl Profile {
     }
 }
 
-fn connection_id(invite: &moss_sharing::Invite) -> (u128, String) {
-    (
-        u128::from_be_bytes(invite.project),
-        server_id(&invite.address),
-    )
+fn connection_id(server: &Address, project: moss_sharing::Id) -> (u128, String) {
+    (u128::from_be_bytes(project), server_id(server))
 }
 
 fn server_id(address: &Address) -> String {

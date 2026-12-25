@@ -66,9 +66,10 @@ impl Snapshot {
     /// Of the project in this folder, which nobody has to have opened, for a project of
     /// `person`. Nothing is written there.
     pub fn read(path: &Path, person: PersonId) -> Result<Self, FolderError> {
-        let (changes, local) = ProjectFolder::read(path)?;
-        let mut document = Document::default();
-        changes.iter().for_each(|change| document.merge(change));
+        let contents = ProjectFolder::read(path)?;
+        let document = contents.document();
+        let local = contents.local.filter(|_| !contents.is_damaged);
+        let local = local.ok_or_else(|| FolderError::Damaged(path.to_owned()))?;
         let project = Project::of(&document);
         // Only a newer Moss can have written what cannot be read.
         Self::of(&document, &project, local.person, person, local.settings())

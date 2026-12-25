@@ -78,6 +78,10 @@ fn schema_of<A: JsonSchema>() -> Value {
     if let Some(object) = schema.as_object_mut() {
         object.remove("$schema");
         object.remove("title");
+        // Even an action without parameters lists the fields it accepts.
+        object
+            .entry("properties")
+            .or_insert_with(|| serde_json::json!({}));
     }
     schema
 }

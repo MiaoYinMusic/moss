@@ -76,6 +76,11 @@ settings_window::tests::opens_and_searches_plugins
 settings_window::tests::plugins_are_starred_and_grouped
 settings_window::tests::the_menu_and_the_star_of_a_plugin_are_for_that_one
 ui_tests::favorites::the_rows_stay_under_the_pointer_in_a_long_menu
+ui_tests::new_track::a_plug_in_that_is_gone_is_said_and_makes_no_track
+ui_tests::new_track::an_instrument_is_chosen_without_a_slot
+ui_tests::new_track::the_browser_has_the_keys_for_itself
+ui_tests::new_track::the_browser_leaves_its_field_free
+ui_tests::new_track::the_browser_lists_each_instrument_once
 
 # The sound of a voice call.
 each_person_has_a_volume_here
@@ -105,6 +110,7 @@ groups
 instruments
 loops
 mixing
+new-track
 prints
 regions
 server
@@ -388,7 +394,12 @@ sampler_uses_the_mode_that_is_heard
 samples_that_are_no_numbers_do_not_end_a_take
 scale_steps_take_the_key_of_the_song
 separate_flex_edits_and_an_ordinary_region_explain_the_refusal
+session::tests::a_held_region_gain_changes_the_sound_without_an_edit_or_a_jump
 session::tests::both_people_can_draw_effect_curves_even_when_only_one_hears_the_effect
+session::tests::holding_the_second_half_of_a_split_sounds_like_the_edit
+session::tests::letting_go_of_a_gain_plans_the_side_chains_again
+session::tests::letting_go_restores_the_sound_even_if_a_held_region_disappears
+session::tests::recording_lets_go_of_region_gains_and_defers_new_ones
 setting_flex_names_only_regions_that_change_direction
 several_files_come_in_the_order_in_which_they_were_dropped
 side_chain_effect_after_an_instrument_is_printed_separately
@@ -412,6 +423,7 @@ sounds::tests::flex::a_file_is_analysed_when_it_comes
 sounds::tests::flex::an_explicit_pitch_request_does_not_switch_on_flex
 sounds::tests::flex::edits_while_bouncing_keep_the_tuned_source
 sounds::tests::flex::export_and_bounce_in_place_bake_pitch_and_fades_once
+sounds::tests::flex::five_hundred_held_region_gains
 sounds::tests::flex::one_hit_moves_and_the_others_stay
 sounds::tests::flex::pitch_correction_moves_one_note_and_survives_the_song_clock
 sounds::tests::flex::sliced_drums_keep_only_what_is_played
@@ -451,6 +463,9 @@ stack_measurement_sums_strips_and_removes_the_render
 stack_output_removal_refuses_the_same_subtracks_as_the_window
 stack_selection_at_completion_does_not_steer_agent_midi_import
 stale_sample_destination_and_cancel_do_not_make_another_track
+start_window::waves::tests::a_song_that_nobody_wants_is_not_read_to_the_end
+start_window::waves::tests::choosing_another_song_ends_the_decoding
+start_window::waves::tests::the_stage_shows_the_sound_of_its_song
 stems_include_the_whole_mix_tail_and_report_muted_strips
 stems_need_only_the_sound_of_their_own_tracks
 stopping_twice_goes_back_and_keeps_the_recording

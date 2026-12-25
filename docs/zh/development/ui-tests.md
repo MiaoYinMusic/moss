@@ -97,7 +97,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `project 文件` 写出完整的工程模型，包括 `state` 取整或省略的部分。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
 - 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
-- `wait 0.5` 等半秒。`wait-for` 和 `wait-gone` 等控件出现或消失，后面写 `"文字"`、`#编号` 或 `#编号 "文字"`，再写最多等几秒，默认 5 秒。文字只要是控件文字的一部分。写 `0` 就只看一次。`wait-state "文字" [秒]` 等 `state` 的输出里有这段文字，默认 15 秒。`wait-state 3 "文字"` 等它出现三次。`wait-recorded` 等录音、收尾和恢复工作结束，最多等 15 秒。还要单独检查录下的片段有没有出现在工程里。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
+- `wait 0.5` 等半秒。`wait-for` 和 `wait-gone` 等控件出现或消失，后面写 `"文字"`、`#编号` 或 `#编号 "文字"`，再写最多等几秒，默认 5 秒。文字只要是控件文字的一部分。写 `0` 就只看一次。`wait-state "文字" [秒]` 等 `state` 的输出里有这段文字，默认 15 秒。`wait-state 3 "文字"` 等它至少出现三次，`wait-state 0 "文字"` 等它完全消失。`wait-recorded` 等录音、收尾和恢复工作结束，最多等 15 秒。还要单独检查录下的片段有没有出现在工程里。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
 - `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前工程：前半部分是工程名、速度和拍号、调号、和弦、速度点、标记、段落、轨道（最后是总线和总输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、region、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、分享状态（仅在 `MOSS_DRIVE_INCLUDE_INVITE=1` 时包含邀请，双窗口脚本读完即移除）、通话（`call` 和 `caller`）、在线的人、正在做的事和最近的提示。
 
   两个人打开同一个工程时，前半部分只有以 `here` 标出的内容可以不同。
@@ -248,6 +248,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `midifx` | 甲插琶音器并选预设，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
+| `new-track` | 搜索乐器并一次建几条轨道、撤销、只在一台电脑上开的麦克风、选好的输出被别人删除、两人同时面对空歌的卡片、拖入文件，以及代理准备录音 | anna/search.png、details.png、microphones.png、no-output.png、empty.png、file.png |
 | `plugins` | 用指南的例子编译 CLAP，同意、检查、插入、换版、拒绝坏版本，比较双方导出 | agents.png、question.png、plugins.png |
 | `prints` | 只有甲装了效果器时，比较乙收到新声音前后的播放和并轨 | older.png、printed.png |
 | `regions` | 交叉渐变、曲线、倒放、拉伸和归一化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |

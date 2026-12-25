@@ -70,7 +70,8 @@ impl Audio {
         let selected = &w.selection().regions;
         let is_same = self.track == track && self.selected == *selected;
         // Of nothing, nothing can change.
-        let is_quiet = changed.project.is_empty() && changed.files.is_empty();
+        let is_quiet =
+            changed.project.is_empty() && changed.files.is_empty() && !changed.region_gains;
         if !is_same || (track.is_some() && !is_quiet) {
             self.refresh(w, editor, cx);
         }
@@ -100,7 +101,8 @@ impl Audio {
 fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
     let (project, session) = (w.project(), w.session());
     let track = project.track(track)?;
-    let region = |clip: Clip, take: Option<&Take>, period| {
+    let region = |mut clip: Clip, take: Option<&Take>, period| {
+        clip.gain_db = session.region_gain(&clip);
         let recording = project.recording(clip.source)?.clone();
         let mut name = match clip.name.is_empty() {
             true => track.name.clone(),

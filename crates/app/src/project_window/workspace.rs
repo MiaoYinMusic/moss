@@ -8,8 +8,8 @@ use std::sync::Arc;
 use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, PersonId, PointId, Project, Slot,
-    SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
+    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, InputChannels, PersonId, PointId,
+    Project, Slot, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     Changed, FinishedRecording, RecordingPreview, RegionSound, Session, SessionError,
@@ -31,6 +31,20 @@ pub struct TrackState {
     pub soloed: bool,
     pub armed: bool,
     pub silenced: bool,
+}
+
+/// What new tracks get on this computer only.
+pub struct RecordingSetup {
+    /// Of the first track. The next ones follow it.
+    pub input: InputChannels,
+    /// So many tracks get an input of their own. The others follow the one in Settings.
+    pub with_input: usize,
+    /// Of the input device.
+    pub channels: u16,
+    /// So many of the first tracks let their input through.
+    pub monitored: usize,
+    /// So many are ready to record.
+    pub armed: usize,
 }
 
 /// Something in the project is different.
@@ -753,6 +767,52 @@ impl Workspace {
         }
     }
 
+    /// The new tracks stay if something of this fails.
+    pub fn set_up_tracks(
+        &mut self,
+        tracks: Vec<TrackId>,
+        setup: RecordingSetup,
+        cx: &mut Context<Self>,
+    ) {
+        let RecordingSetup {
+            input,
+            with_input,
+            channels,
+            monitored,
+            armed,
+        } = setup;
+        if with_input > 0 {
+            let own = &tracks[..with_input];
+            let result = self.with_session(cx, |s| s.set_track_inputs_of(channels, own, input));
+            if let Err(error) = result {
+                // On the input in Settings they would take it from another track.
+                return self.complain(error.to_string(), cx);
+            }
+        }
+        if monitored == 0 && armed == 0 {
+            return;
+        }
+        let needs_microphone = !self.session().audio_tracks(&tracks).is_empty();
+        let listen = move |this: &mut Self, cx: &mut Context<Self>| {
+            let result = this.with_session(cx, |s| {
+                if monitored > 0 {
+                    s.monitor_tracks(&tracks[..monitored], true)?;
+                }
+                if armed > 0 {
+                    s.arm_for_recording(&tracks[..armed], tracks[0], true, false)?;
+                }
+                Ok::<_, SessionError>(())
+            });
+            if let Err(error) = result {
+                this.complain(error.to_string(), cx);
+            }
+        };
+        match needs_microphone {
+            true => self.with_microphone(cx, listen),
+            false => listen(self, cx),
+        }
+    }
+
     pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
         if self.notices.dismiss() {
             cx.notify();
@@ -834,6 +894,17 @@ impl Workspace {
         cx: &mut Context<Self>,
         gesture: impl FnOnce(&mut Session) -> Result<R, E>,
     ) -> Option<R> {
+        self.attempt(cx, gesture)
+            .map_err(|error| self.notices.complain(error.into().to_string()))
+            .ok()
+    }
+
+    /// Like [`change`](Self::change), for a dialog that shows the error itself.
+    pub fn attempt<R, E>(
+        &mut self,
+        cx: &mut Context<Self>,
+        gesture: impl FnOnce(&mut Session) -> Result<R, E>,
+    ) -> Result<R, E> {
         self.notices.dismiss();
         let result = gesture(self.session_mut());
         // The next tick reports the same change, but the views may be drawn before.
@@ -841,8 +912,6 @@ impl Workspace {
         cx.emit(ProjectChanged);
         cx.notify();
         result
-            .map_err(|error| self.notices.complain(error.into().to_string()))
-            .ok()
     }
 
     /// Computes again what is looked up in every frame.
@@ -1046,15 +1115,21 @@ pub fn person_colour(project: &Project, id: PersonId, chosen: Option<u32>) -> Hs
     if let Some(colour) = chosen {
         return rgb(colour).into();
     }
+    let people: Vec<_> = project.people().map(|p| (p.id, p.colour)).collect();
+    free_colour(&people, id)
+}
+
+/// Of one of the `people` who has chosen none. They are in the order of their ids.
+pub fn free_colour(people: &[(PersonId, Option<u32>)], id: PersonId) -> Hsla {
     const COLOURS: usize = theme::TRACK_COLOURS;
     let wish = |id: PersonId| id.raw() as usize % COLOURS;
-    let is_chosen = |i| project.people().any(|p| p.colour == Some(theme::person(i)));
+    let is_chosen = |i| people.iter().any(|p| p.1 == Some(theme::person(i)));
     let mut taken: [bool; COLOURS] = std::array::from_fn(is_chosen);
-    for person in project.people().filter(|p| p.colour.is_none()) {
-        let wish = wish(person.id);
+    for (person, _) in people.iter().filter(|p| p.1.is_none()) {
+        let wish = wish(*person);
         let free = (wish..wish + COLOURS).find(|i| !taken[i % COLOURS]);
         let index = free.unwrap_or(wish) % COLOURS;
-        if person.id == id {
+        if *person == id {
             return theme::track(index).wave;
         }
         taken[index] = true;

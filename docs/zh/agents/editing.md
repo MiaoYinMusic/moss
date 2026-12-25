@@ -53,6 +53,7 @@
 | `copy_regions` | `track` 和 `overlap` 同移动，另外可给这些片段所在的轨道文件夹，复制回原来各轨。要盖住已有片段，给 `to` 指定落点。一次复制多份时，后一份按 `overlap` 盖住前一份，和分几次复制一样 |
 | `move_regions` 和 `copy_regions` | 加上 `"automation":true`，就会一起移动或复制片段下方的轨道自动化，覆盖新位置上对应的曲线。默认（`false`）让轨道自动化留在原处。乐器参数曲线始终跟着片段走。`left_out` 列出没能跟过去的曲线和原因 |
 
+- 单独发 `{"do":"capture_midi"}`，把最近一次播放时用 MIDI 键盘或演奏键盘弹的内容留下来。停下后也能用。重新播放或在播放中挪动播放头，之前弹的就不再保留。`regions` 列出新建或改过的片段编号，把 `step` 交给 `undo` 就能一起撤销。这一步在历史记录里总是叫 Record。没有新弹的内容就会报错。
 - `set_region` 的 `gain_db` 会存进 MIDI 片段。乐器实时演奏时听不到这项增益，答复的 `gain_not_heard.regions` 列出这些片段。可用 `set_strip` 的 `volume_db` 调整整轨音量，或用 `change_notes` 的 `velocity` 改音符力度。
 - `set_region` 的 `loop_until` 可以给位置、`"next"` 或 `"off"`。给位置时只在执行当时检查同轨的下一个起点。只有 `"next"` 会跟随以后的改动。
 - 给定位置超过下一个起点时，结果的 `loop_until` 按片段编号列出提前停下的位置。没有空间时，点名的报错，批量的列在 `left_out`。若要改变时长，先用一次 `set_region` 设置 `stretch_percent` 或 `follow_tempo`，再用一次设置循环。
@@ -62,7 +63,7 @@
 - `join_regions` 不能混合静音和发声的片段。`duplicate_part` 保留拆开的两半之间的联系。截取录音时，普通渐变只保留范围内原有的部分。复制交叉渐变时尽量框住整个渐变。
 - 只框住接缝和两边的一部分，框内的混合比例不变，两条录音都不会伸出复制范围。用 Moss 0.2.3 打开同一个工程时，渐变按留下的长度缩短。只框一侧、不含接缝时，不会带上另一条录音。渐变只用于录音。只改一端的渐变不会改变另一端。
 - `split_regions` 或 `slice_at_hits` 拆分循环片段后，只有最后一段继续循环。结果的 `repeats` 按原编号列出继续循环的片段编号。要把每一遍都拆分，先关循环，用 `copy_regions` 做出各遍，再拆分。
-- 音频片段的 `set_region` 还接受 `transpose`（−24 到 24 半音）、`fine_tune`（−100 到 100 音分）、`fade_in_curve`、`fade_out_curve`（−99 到 99）、`fade_type`（`out`、`crossfade`、`equal_power`、`s_curve`，交叉渐变写在相接的前一段上，长度用 `fade_out_ms`，在渐变里拆开或用 `duplicate_part` 复制接缝两边的声音，保留原来的进度和长度，用 Moss 0.2.3 打开时按留下的长度缩短）、`reverse` 和 `stretch_percent`（25 到 400）。
+- 音频片段的 `set_region` 还接受 `gain_db`（−30 到 30 dB）、`transpose`（−24 到 24 半音）、`fine_tune`（−100 到 100 音分）、`fade_in_curve`、`fade_out_curve`（−99 到 99）、`fade_type`（`out`、`crossfade`、`equal_power`、`s_curve`，交叉渐变写在相接的前一段上，长度用 `fade_out_ms`，在渐变里拆开或用 `duplicate_part` 复制接缝两边的声音，保留原来的进度和长度，用 Moss 0.2.3 打开时按留下的长度缩短）、`reverse` 和 `stretch_percent`（25 到 400）。
 - `read details` 还区分反转开关和实际播放方向 `reversed`。打开切片或复音 Flex 后，倒放的片段会正放，`set_strip` 的 `plays_forward` 列出这些片段。
 - 要倒放，移到没开 Flex 的轨道，或先用 `bounce_in_place` 并轨。
 
@@ -120,10 +121,23 @@
 - 发送按位置联动，和去哪个总线无关。`add_send` 给点名的每条通道条加一个发送，额外联动的只补同一位置的下一个空槽。
 - `set_send` 用 `send` 或 `sends` 指定发送，也可给 `send` 和 `tracks`，改这些轨道同一位置的发送。可改电平、总线、取样位置和旁通。`remove_send` 只给一个 `send`，联动的同一位置的发送一起移除。默认 `take_along:true`，给 `alone:true` 或 `take_along:false` 可以忽略组。
 - `moved_with` 列出实际跟着动的其他轨道，自动化接管的电平在 `left_out` 中说明。
-- `set_track_inputs` 和 `arm_tracks` 分别单独发，只改这台 Mac 的设置，没有共享历史或撤销编号。两者都给 `tracks`。`set_track_inputs` 的 `first` 从 1 起，按轨道顺序连续分配，`stereo:true` 时每轨两个声道。
-- `arm_tracks` 给 `on`，同样可以关闭联动。抢同一输入时，按给出的顺序，每个输入都优先给先点名的轨道。保存输入失败时，输入和启用状态都不变。
-- macOS 已拒绝麦克风权限时，若会启用实机音频输入，整次请求都不做，包括编组和轨道文件夹带上的轨道。结果和 `read strip` 可查实际录音启用状态和音频输入，`moved_with` 也说明哪条轨道被取消启用。这两项操作只准备录音。
-- `solo_tracks` 也单独发，只改本机。给 `tracks` 和 `on`，默认跟组联动，`alone:true` 单改。只给 `on:false` 清除全部独奏。`tracks` 和 `moved_with` 分别列出点名和联动中实际改变的轨道及其 `soloed` 状态。
+- `set_track_inputs`、`monitor_tracks` 和 `arm_tracks` 为录音做准备，只改这台 Mac 的设置，没有共享历史或撤销编号。三者都给 `tracks`。`set_track_inputs` 的 `first` 从 1 起，按轨道顺序连续分配，`stereo:true` 时每轨两个声道。`monitor_tracks` 就是音频轨道上的 I 按钮，让本人听到输入。它和 `arm_tracks` 都要给 `on`。`arm_tracks` 同样可以关闭联动。
+- 这三项可以单独发，也可以放在一次请求的最后，排在所有编辑后面。这样一次请求就能建好可以直接录音的轨道：
+
+```json
+{"label":"Two microphones","actions":[
+  {"do":"add_track","kind":"audio","name":"Left","as":"left"},
+  {"do":"add_track","kind":"audio","name":"Right","as":"right"},
+  {"do":"set_track_inputs","tracks":["left","right"],"first":1},
+  {"do":"monitor_tracks","tracks":["left","right"],"on":true},
+  {"do":"arm_tracks","tracks":["left","right"],"on":true}
+]}
+```
+
+- 放在最后的三项里有一项失败时，前面的编辑保留，`step` 也照样给出。失败的那项在 `done` 里带 `error`，它后面的都跳过。只把没做成的换新编号再发一次。单独发时，失败就是整次请求失败。
+- 抢同一输入时，`arm_tracks` 按给出的顺序，每个输入都优先给先点名的轨道。保存输入失败时，输入和启用状态都不变。
+- macOS 已拒绝麦克风权限时，`monitor_tracks` 不能打开监听，`arm_tracks` 若会启用实机音频输入也不能启用，包括编组和轨道文件夹带上的轨道。结果和 `read strip` 可查实际的输入、监听和录音启用状态，`moved_with` 也说明哪条轨道被取消启用。这几项操作只准备录音。
+- `solo_tracks` 总是单独发，只改本机。给 `tracks` 和 `on`，默认跟组联动，`alone:true` 单改。只给 `on:false` 清除全部独奏。`tracks` 和 `moved_with` 分别列出点名和联动中实际改变的轨道及其 `soloed` 状态。
 
 ## 混音组
 
