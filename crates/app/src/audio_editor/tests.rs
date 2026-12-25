@@ -379,16 +379,21 @@ fn adjacent_peaks_over_full_scale_share_one_red_line_even_when_zoomed(cx: &mut T
         cx.notify();
     });
     rig.cx.run_until_parked();
-    let bottom = rig.read(|e| e.waves().bottom());
+    let (waves, ink) = rig.read(|e| (e.waves(), e.regions()[0].colors.wave));
     rig.cx.update(|window, _| {
-        let marks = window
-            .painted_quads()
-            .iter()
-            .filter(|q| q.background.as_solid() == Some(crate::widgets::theme::alarm()))
-            .map(|q| q.bounds.map(|v| px(v.0 / window.scale_factor())))
-            .filter(|b| b.bottom() == bottom && b.size.width > px(1.))
-            .count();
-        assert_eq!(marks, 2);
+        let quads = window.painted_quads();
+        let of = |color| {
+            let quads = quads.iter();
+            let quads = quads.filter(move |q| q.background.as_solid() == Some(color));
+            quads.map(|q| q.bounds.map(|v| px(v.0 / window.scale_factor())))
+        };
+        let marks = of(crate::widgets::theme::alarm());
+        let marks = marks.filter(|b| b.bottom() == waves.bottom() && b.size.width > px(1.));
+        assert_eq!(marks.count(), 2);
+        // These peaks lie wholly beyond the edges, where a line remains of them.
+        let lines: Vec<_> = of(ink).filter(|b| b.size.height < px(2.)).collect();
+        assert!(lines.iter().any(|b| b.top() == waves.top()));
+        assert!(lines.iter().any(|b| b.bottom() == waves.bottom()));
     });
 }
 

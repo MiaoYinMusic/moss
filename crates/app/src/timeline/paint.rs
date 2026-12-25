@@ -1097,12 +1097,13 @@ pub fn wave_span(
     let middle = body.center().y;
     let scale = body.size.height * 0.5 * gain * zoom;
     move |(min, max): (f32, f32)| {
-        let top = middle - scale * max;
-        let bottom = (middle - scale * min)
-            .max(top + minimum)
-            .min(visible.bottom());
+        // What is wholly beyond an edge leaves a line there instead of a gap.
+        let top = (middle - scale * max)
+            .min(body.bottom() - minimum)
+            .max(body.top());
+        let bottom = (middle - scale * min).min(body.bottom()).max(top + minimum);
         let over = max * gain > 1. || min * gain < -1.;
-        (top.max(visible.top()), bottom, over)
+        (top.max(visible.top()), bottom.min(visible.bottom()), over)
     }
 }
 
@@ -1138,6 +1139,13 @@ fn gain_scales_the_waveform_and_zoom_alone_never_marks_a_peak() {
     assert_eq!(louder((-0.75, 0.25)), (px(20.), px(80.), true));
     assert_eq!(louder((-0.25, 0.75)), (px(0.), px(60.), true));
     assert_eq!(span(0., 8.)(peak), (px(0.), px(80.), false));
+    // What is wholly beyond the edge stays there, as in a recording that is clipped.
+    assert_eq!(louder((0.6, 0.75)), (px(0.), px(1.), true));
+    assert_eq!(louder((-0.75, -0.6)), (px(79.), px(80.), true));
+    // What is only scrolled out of view is not drawn at the edge of the view.
+    let lower = Bounds::new(point(px(0.), px(40.)), size(px(10.), px(40.)));
+    let (top, bottom, _) = wave_span(body, lower, 1., 1., px(1.))((0.25, 0.5));
+    assert!(bottom <= top);
 }
 
 impl Body<'_> {

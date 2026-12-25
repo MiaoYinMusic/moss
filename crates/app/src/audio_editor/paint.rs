@@ -624,7 +624,7 @@ impl AudioEditor {
         let pixel = px(1.0 / window.scale_factor());
         let middle = body.center().y;
         let gain = gain_of(region.clip.gain_db);
-        let span = wave_span(body, body, gain, self.wave_zoom, px(0.));
+        let span = wave_span(body, body, gain, self.wave_zoom, pixel);
         let mut marks = Vec::new();
         // The middle line shows where there is silence.
         let line = Rect::new(point(body.left(), middle), size(body.size.width, pixel));
@@ -640,7 +640,7 @@ impl AudioEditor {
                 let right = (x + pixel).min(body.right());
                 mark_peak(&mut marks, body, left, right);
             }
-            if bottom - top > pixel {
+            if over || bottom - top > pixel {
                 let column = Rect::new(point(x, top), size(pixel, bottom - top));
                 window.paint_quad(fill(column, ink));
             }
