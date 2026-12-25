@@ -21,6 +21,25 @@ pub struct UnavailableAudio {
     pub state: FileState,
 }
 
+impl FileState {
+    pub fn percent(self) -> Option<u8> {
+        match self {
+            FileState::Downloading(f) | FileState::Loading(f) => Some((100. * f).round() as u8),
+            _ => None,
+        }
+    }
+
+    pub fn state_name(self) -> &'static str {
+        match self {
+            FileState::Downloading(_) => "downloading",
+            FileState::OnDisk | FileState::Loading(_) => "loading",
+            FileState::Damaged => "damaged",
+            FileState::Missing => "missing",
+            FileState::Ready => "ready",
+        }
+    }
+}
+
 impl UnavailableAudio {
     /// With the name that the musician knows. `zone` is that of a sample.
     pub fn new(
@@ -56,20 +75,11 @@ impl UnavailableAudio {
     }
 
     pub fn percent(&self) -> Option<u8> {
-        match self.state {
-            FileState::Downloading(f) | FileState::Loading(f) => Some((100. * f).round() as u8),
-            _ => None,
-        }
+        self.state.percent()
     }
 
     pub fn state_name(&self) -> &'static str {
-        match self.state {
-            FileState::Downloading(_) => "downloading",
-            FileState::OnDisk | FileState::Loading(_) => "loading",
-            FileState::Damaged => "damaged",
-            FileState::Missing => "missing",
-            FileState::Ready => "ready",
-        }
+        self.state.state_name()
     }
 
     pub fn message_with_total(&self, count: usize) -> String {

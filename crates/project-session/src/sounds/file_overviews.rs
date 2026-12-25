@@ -20,6 +20,7 @@ pub struct FileOverview {
 #[derive(Default)]
 pub(super) struct Overviews {
     shown: Vec<FileHash>,
+    requested: Option<FileHash>,
     /// One at a time. `None` if the file is not there any more.
     reading: Option<(FileHash, Task<Option<FileOverview>>)>,
     /// These stay. One of a file of any length takes 22 KB.
@@ -38,9 +39,26 @@ impl Session {
     /// None when the list closes.
     pub fn show_files(&mut self, files: &[FileHash]) {
         let overviews = &mut self.sounds.overviews;
-        overviews.reading.take_if(|(file, _)| !files.contains(file));
+        overviews
+            .reading
+            .take_if(|(file, _)| Some(*file) != overviews.requested && !files.contains(file));
         overviews.shown.clear();
         overviews.shown.extend_from_slice(files);
+    }
+
+    /// For an edit that needs the length, independently of the rows in view.
+    pub fn request_file_overview(&mut self, file: FileHash) {
+        self.sounds.overviews.requested = Some(file);
+        if self.is_with_others(file) {
+            self.fetch_file(Some(file));
+        }
+    }
+
+    /// The length of a file of the project, counted at SAMPLE_RATE. `None` while nobody has read it.
+    pub fn file_frames(&self, file: FileHash) -> Option<u64> {
+        self.sounds
+            .read_frames(file)
+            .or_else(|| self.project().recording_frames(file))
     }
 
     /// `None` until it has been read. Then the file is in `Changed::files`.
@@ -50,6 +68,13 @@ impl Session {
 }
 
 impl Sounds {
+    pub(super) fn read_frames(&self, file: FileHash) -> Option<u64> {
+        if let Some(sound) = self.files.sound(file) {
+            return Some(sound.samples.len() as u64 / 2);
+        }
+        Some(self.overviews.ready.get(&file)?.peaks.frames() as u64)
+    }
+
     /// Reads the next one while nothing of the song is being read. After an edit, what the
     /// song needs is known in the next tick.
     pub(super) fn tick_overviews(&mut self, core: &mut Core, has_edits: bool) {
@@ -64,7 +89,8 @@ impl Sounds {
         let is_next = |file: &&FileHash| {
             !self.overviews.ready.contains_key(file) && self.files.is_readable(**file)
         };
-        let Some(&file) = self.overviews.shown.iter().find(is_next) else {
+        let requested = self.overviews.requested.iter();
+        let Some(&file) = requested.chain(&self.overviews.shown).find(is_next) else {
             return;
         };
         let (store, peaks) = (core.store.clone(), self.files.peaks(file));
@@ -86,6 +112,7 @@ impl Sounds {
             return;
         };
         self.overviews.reading = None;
+        self.overviews.requested.take_if(|f| *f == file);
         match result {
             Ok(Some(overview)) => {
                 self.overviews.ready.insert(file, Arc::new(overview));
@@ -138,6 +165,53 @@ mod tests {
         rig.until("the import", |s| s.project().clips().len() == 1);
         let clip = rig.project().clips().next().unwrap();
         rig.project().recording(clip.source).unwrap().file
+    }
+
+    #[test]
+    fn adding_an_unused_recording_loads_it_for_the_song() {
+        let mut rig = Rig::new("Test");
+        let file = imported(&mut rig);
+        let clip = rig.project().clips().next().unwrap().id;
+        rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+        rig.open();
+        assert!(rig.frames(file).is_none());
+        assert!(rig.file_overview(file).is_none());
+        let frames = rig.file_frames(file).unwrap();
+        assert_eq!(frames, 4800);
+        rig.edit(|e| e.add_audio_file(file, frames, e.free_place(frames, None, 0)))
+            .unwrap();
+        rig.until("the region", |s| s.frames(file).is_some());
+        assert_eq!(rig.file_frames(file), Some(4800));
+    }
+
+    #[test]
+    fn the_overview_of_a_trimmed_sample_does_not_replace_the_rows_in_view() {
+        use moss_project_model::{Device, TrackKind, Zone};
+
+        let mut rig = Rig::new("Test");
+        let file = store(&rig, &[0.; 4800]);
+        let shown = store(&rig, &[0.; 2400]);
+        rig.edit(|e| {
+            let keys = e.add_track(TrackKind::Instrument, "", None)?;
+            let sampler = Device::Instrument {
+                number: 2,
+                name: "Sampler".into(),
+            };
+            let slot = e.add_slot(keys, sampler, None, None)?;
+            let id = e.add_named_zone(slot, Zone::new(file, 480), "Bell.wav")?;
+            e.remove_zone(id)
+        })
+        .unwrap();
+        rig.open();
+        assert_eq!(rig.file_frames(file), None);
+        rig.show_files(&[shown]);
+        rig.request_file_overview(file);
+        rig.until("both waveforms", |s| {
+            s.file_overview(shown).is_some() && s.file_overview(file).is_some()
+        });
+        assert_eq!(rig.sounds.overviews.shown, [shown]);
+        assert!(rig.frames(file).is_none());
+        assert_eq!(rig.file_frames(file), Some(4800));
     }
 
     #[test]

@@ -15,6 +15,8 @@ use crate::{
 pub struct AudioFile {
     pub file: FileHash,
     pub name: String,
+    /// The name came from a file, even if its region or zone is gone.
+    pub imported: bool,
     /// Who recorded or imported it first.
     pub author: PersonId,
     /// The change that did, which knows the time.
@@ -39,6 +41,7 @@ impl AudioFile {
         Self {
             file,
             name: String::new(),
+            imported: false,
             author,
             made,
             frames,
@@ -159,6 +162,7 @@ impl Editor {
                 && !name.trim().is_empty()
             {
                 row.name = name.to_owned();
+                row.imported = true;
             }
         }
         files
@@ -183,6 +187,7 @@ impl Editor {
         zones.sort_unstable_by_key(|&(zone, made, id, ..)| (zone.file, made, id));
         for group in zones.chunk_by(|a, b| a.0.file == b.0.file) {
             let (first, made, _, author, _) = group[0];
+            let sample_only = !files.contains_key(&first.file);
             let row = files.entry(first.file).or_insert_with(|| {
                 let frames = group.iter().map(|(zone, ..)| zone.end).max().unwrap_or(0);
                 AudioFile::new(first.file, author, made, frames)
@@ -197,6 +202,7 @@ impl Editor {
                 && let Some(name) = names.find(|s| !s.trim().is_empty())
             {
                 row.name = name.to_owned();
+                row.imported = sample_only;
             }
         }
         if !self.project.zones.is_empty() {
@@ -264,6 +270,14 @@ impl Editor {
 }
 
 impl Project {
+    /// A zone alone cannot tell us how long its file is.
+    pub fn recording_frames(&self, file: FileHash) -> Option<u64> {
+        self.sources.values().find_map(|source| match &source.kind {
+            SourceKind::Recording(r) if r.file == file => Some(r.frames),
+            _ => None,
+        })
+    }
+
     fn sample_uses(&self, files: &mut Files) {
         for track in self.strips_in_order() {
             let Some(slot) = self.instrument(track.id) else {

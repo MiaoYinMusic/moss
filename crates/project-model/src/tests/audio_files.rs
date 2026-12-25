@@ -97,12 +97,15 @@ fn the_import_name_wins_over_the_region_and_its_take_even_after_deletion() {
     let files = e.audio_files();
     assert_eq!(files.len(), 2);
     assert_eq!(files[0].name, "Lead Vocal, Take 2");
+    assert!(!files[0].imported);
+    assert!(files[1].imported);
     assert_eq!(files[1].name, "Verse.wav");
     assert_eq!(files[1].regions, [clip]);
     assert!(files[1].heard.is_empty());
     e.delete_clips(&[clip]).unwrap();
     assert_eq!(e.audio_files()[0].name, "Lead Vocal, Take 2");
     assert_eq!(e.audio_files()[1].name, "Verse.wav");
+    assert!(e.audio_files()[1].imported);
 }
 
 #[test]
@@ -199,6 +202,7 @@ fn a_sample_belongs_to_who_added_it_and_stays_after_the_last_zone() {
     e.remove_zone(b).unwrap();
     let unused = only_file(e);
     assert_eq!(unused.name, "Hit.wav");
+    assert!(unused.imported);
     assert_eq!(unused.uses(), 0);
 
     // The region came later than the sample.
@@ -271,4 +275,116 @@ fn newest_first_without_reading_every_region_for_each_file() {
     assert!(CLIP_VISITS.get() <= 16);
     let order: Vec<_> = files.iter().map(|row| row.file).collect();
     assert_eq!(order, [2, 3, 4, 5, 6, 7, 8, 1].map(hash));
+}
+
+#[test]
+fn a_file_fits_between_muted_loops_and_the_next_region() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    e.loop_clips(&[clip], crate::Loop::Until(4 * BAR)).unwrap();
+    e.mute_clips(&[clip], true).unwrap();
+    e.add_recording(track, two_bars(2), 6 * BAR, 6 * BAR, "")
+        .unwrap();
+    let place = |start| e.free_place(192_000, Some(track), start);
+    assert_eq!(place(3 * BAR).track, None);
+    assert_eq!(place(3 * BAR).below, Some(track));
+    assert_eq!(place(4 * BAR).track, Some(track));
+    assert_eq!(place(5 * BAR).track, None);
+    assert_eq!(place(7 * BAR).track, None);
+    assert_eq!(place(8 * BAR).track, Some(track));
+    assert_eq!(e.free_place(384_000, Some(track), 5 * BAR).track, None);
+}
+
+#[test]
+fn adding_an_unused_import_below_an_instrument_in_a_stack_is_one_edit() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "Old").unwrap();
+    e.name_recording_file(clip, "Room.2.wav").unwrap();
+    e.delete_clips(&[clip]).unwrap();
+    let keys = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    let stack = e
+        .create_track_stack(&[keys], crate::StackKind::Summing, "")
+        .unwrap();
+    let place = e.free_place(192_000, Some(keys), BAR);
+    assert_eq!((place.track, place.below), (None, Some(keys)));
+    let id = e.add_audio_file(hash(1), 192_000, place).unwrap();
+    let c = e.project().clip(id).unwrap();
+    let added = c.track;
+    assert_eq!(e.project().subtracks(stack), [keys, added]);
+    assert_eq!(e.project().track(added).unwrap().name, "Room.2");
+    assert_eq!(c.name, "Room.2");
+    assert_eq!(e.recording_file_name(c.source), Some("Room.2.wav"));
+    assert_eq!(e.undo_label(UndoScope::Edits), Some("Add Audio"));
+    e.undo(UndoScope::Edits).unwrap();
+    assert!(e.project().clip(id).is_none());
+    assert!(e.project().track(added).is_none());
+    e.redo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().clip(id).unwrap().track, added);
+    assert_eq!(e.project().subtracks(stack), [keys, added]);
+}
+
+#[test]
+fn a_file_goes_after_a_stack_or_bus_and_above_stereo_out() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.add_recording(track, two_bars(1), 0, 0, "Lead").unwrap();
+    let stack = e
+        .create_track_stack(&[track], crate::StackKind::Folder, "")
+        .unwrap();
+    let bus = e.add_track(TrackKind::Bus, "", None).unwrap();
+    e.audio_track();
+    for after in [stack, bus, TrackId::OUTPUT] {
+        let place = e.free_place(192_000, Some(after), 0);
+        let clip = e.add_audio_file(hash(1), 192_000, place).unwrap();
+        let added = e.project().clip(clip).unwrap().track;
+        assert_eq!(e.project().track(added).unwrap().stack, None);
+        if after == TrackId::OUTPUT {
+            assert_eq!(e.track_below(added), None);
+        } else {
+            assert_eq!(e.track_below(after), Some(added));
+        }
+    }
+}
+
+#[test]
+fn adding_a_take_plays_the_whole_file_across_a_tempo_change() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.record_takes(track, &passes(1, 2), "Lead.2").unwrap();
+    e.add_tempo_point(2 * BAR, Bpm::new(60.)).unwrap();
+    let place = e.free_place(192_000, Some(track), BAR);
+    assert_eq!(place.track, Some(track));
+    assert_eq!(place.end, 2 * BAR + BAR / 2);
+    let id = e.add_audio_file(hash(1), 192_000, place).unwrap();
+    let c = e.project().clip(id).unwrap();
+    assert_eq!((c.start, c.end()), (BAR, place.end));
+    assert_eq!(c.name, "Lead.2");
+    assert_eq!(e.recording_file_name(c.source), None);
+    assert!(!c.follow_tempo);
+    assert!(e.project().takes_of(c).is_none());
+    let r = e.project().recording(c.source).unwrap();
+    assert_eq!((r.file, r.frames, r.beat_zero), (hash(1), 192_000, 0));
+    assert_eq!(r.bpm, Bpm::default());
+}
+
+#[test]
+fn adding_a_sample_ignores_the_trim_of_its_zone() {
+    let mut e = editor(0);
+    let keys = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    let sampler = Device::Instrument {
+        number: 2,
+        name: "Sampler".into(),
+    };
+    let slot = e.add_slot(keys, sampler, None, None).unwrap();
+    e.add_named_zone(slot, Zone::new(hash(1), 480), "Bell.wav")
+        .unwrap();
+    let place = e.free_place(96_000, None, 0);
+    let id = e.add_audio_file(hash(1), 96_000, place).unwrap();
+    let c = e.project().clip(id).unwrap();
+    assert_eq!(c.name, "Bell");
+    assert_eq!(e.recording_file_name(c.source), Some("Bell.wav"));
+    assert_eq!(c.end(), BAR);
+    assert_eq!(only_file(&e).uses(), 2);
 }
