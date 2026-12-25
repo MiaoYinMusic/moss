@@ -200,7 +200,18 @@ impl CurveDrag {
     /// Whether somebody has taken away what is dragged, or has changed the line that is bent.
     pub fn is_gone(&self, project: &Project) -> bool {
         let points = project.points(self.lane.of);
-        let is_other = |line: [CurvePoint; 2]| !points.windows(2).any(|it| *it == line);
+        let is_other = |[from, to]: [CurvePoint; 2]| {
+            // The bend of its right end is that of the next line.
+            let is_it = |it: &[CurvePoint]| {
+                it[0] == from
+                    && it[1]
+                        == CurvePoint {
+                            bend: it[1].bend,
+                            ..to
+                        }
+            };
+            !points.windows(2).any(is_it)
+        };
         project.track_of(self.lane.of) != Some(self.lane.track)
             || matches!(self.kind, Kind::Bend { line, .. } if is_other(line))
     }
@@ -550,7 +561,8 @@ impl Timeline {
         dots.collect()
     }
 
-    /// The line that this press bends. As in Logic, ⌃⇧ does it anywhere on the line.
+    /// The line that this press bends. As in Logic, ⌃⇧ does it on the whole line, but right
+    /// at a point the press means the point.
     fn line_to_bend(
         &self,
         lane: &Lane,
