@@ -711,7 +711,7 @@ mod tests {
 
     #[gpui::test]
     fn project_shortcuts_reach_the_owner_but_notes_do_not(cx: &mut TestAppContext) {
-        use crate::commands::{self, GoToBeginning, ToggleMusicalTyping, ToggleUndoHistory};
+        use crate::commands::{self, ToggleMusicalTyping, ToggleUndoHistory};
         struct Project {
             focus: FocusHandle,
             panel: gpui::Entity<MusicalTyping>,
@@ -730,9 +730,6 @@ mod tests {
                     }))
                     .on_action(cx.listener(|this, _: &ToggleUndoHistory, _, _| {
                         this.commands.push("history".into());
-                    }))
-                    .on_action(cx.listener(|this, _: &GoToBeginning, _, _| {
-                        this.commands.push("beginning".into());
                     }))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         if !this.panel.update(cx, |panel, cx| panel.key(event, cx)) {
@@ -769,7 +766,7 @@ mod tests {
         assert!(cx.read(|cx| panel.read(cx).is_visible()));
         assert_eq!(
             cx.read(|cx| owner.read(cx).commands.clone()),
-            ["space", "beginning", "r", "r", "history", "k"]
+            ["space", "enter", "r", "r", "history", "k"]
         );
         assert!(events.try_recv().is_err());
     }
