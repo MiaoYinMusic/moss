@@ -74,6 +74,8 @@ impl PlanTrack {
 #[derive(Clone, Copy, Debug)]
 pub struct PlanTake {
     pub choice: Choice,
+    /// Whether its notes are in the plan. Otherwise it plays from a file.
+    pub is_live: bool,
     pub start: Ticks,
     pub end: Ticks,
 }

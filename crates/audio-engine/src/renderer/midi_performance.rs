@@ -15,16 +15,17 @@ pub(crate) fn same_score(a: &PlanTrack, b: &PlanTrack) -> bool {
     }
 }
 
-/// Whether a take plays at `from` in `a` and not in `b`. After a split, it goes on in a new
-/// region, and it can play in two copies of a region that overlap.
+/// Whether a take plays at `from` in `a` and not in `b`, or there only from a file. After a
+/// split, it goes on in a new region, and it can play in two copies of a region that overlap.
 fn has_more_takes(a: &[PlanTake], b: &[PlanTake], from: f64) -> bool {
     let plays = |take: &&PlanTake| (take.start as f64..take.end as f64).contains(&from);
-    let count = |takes: &[PlanTake], choice| {
+    let count = |takes: &[PlanTake], it: &PlanTake| {
         let takes = takes.iter().filter(plays);
-        takes.filter(|take| take.choice == choice).count()
+        let same = takes.filter(|take| (take.choice, take.is_live) == (it.choice, it.is_live));
+        same.count()
     };
     let mut takes = a.iter().filter(plays);
-    takes.any(|take| count(a, take.choice) > count(b, take.choice))
+    takes.any(|take| count(a, take) > count(b, take))
 }
 
 use crate::engine::playback_plan::{

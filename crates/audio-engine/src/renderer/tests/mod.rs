@@ -650,6 +650,7 @@ fn take(id: u128, start: Ticks, end: Ticks) -> crate::PlanTake {
     use moss_project_model::{Choice, TakeId};
     crate::PlanTake {
         choice: Choice::Take(TakeId::from_raw(id)),
+        is_live: true,
         start,
         end,
     }
@@ -716,6 +717,13 @@ fn a_take_that_is_gone_leaves_no_pedal_behind() {
     assert_eq!(after(song(&[], false)), released);
     let elsewhere = take(1, BEAT, 2 * BEAT);
     assert_eq!(after(song(&[elsewhere], false)), released);
+    // It is the same take, and plays from a file again.
+    let pinned = crate::PlanTake {
+        is_live: false,
+        ..take(2, 0, BEAT)
+    };
+    let released = [(480, 0, PEDAL_UP), (480, 60, NoteKind::Off)];
+    assert_eq!(after(song(&[pinned], false)), released);
     // Flattened or split, it goes on as it was.
     assert_eq!(after(song(&[], true)), []);
     let parts = [take(2, 0, T), take(2, T, BEAT)];
