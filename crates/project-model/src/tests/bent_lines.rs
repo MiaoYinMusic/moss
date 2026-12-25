@@ -486,6 +486,23 @@ fn rendered_song(e: &mut Editor) -> [Automated; 3] {
     lanes
 }
 
+/// Two people can have put it there.
+#[test]
+fn of_two_equal_points_the_one_that_bends_the_line_stays() {
+    let mut e = editor(0);
+    for of in lanes(&mut e) {
+        e.delete_automation(&[of]).unwrap();
+        let places = [(0, 0.2), (BAR, 0.2), (BAR, 0.2), (2 * BAR, 0.8)];
+        let places = places.map(|(tick, height)| (tick, of.value_at(height)));
+        e.add_points(of, &places).unwrap();
+        bend(&mut e, of, 2, 0.8);
+        let at = |e: &Editor| e.project().curve(of).unwrap().at(1.5 * BAR as f64);
+        let before = at(&e);
+        assert!(e.thin_automation(&[of], 0.0).unwrap() > 0);
+        assert_eq!(at(&e), before);
+    }
+}
+
 /// What the files of the three plug-ins were made from.
 fn recipes(e: &Editor) -> [String; 3] {
     let p = e.project();
@@ -610,9 +627,9 @@ fn edits_keep_the_course_of_the_lines_around_them() {
                 let places = points.map(|(tick, height, _)| (tick, of.value_at(height)));
                 e.add_points(of, &places).unwrap();
                 let mut bent = e.project().points(of).to_vec();
-                for (point, (.., by)) in bent.iter_mut().zip(points) {
+                for (i, (point, (.., by))) in bent.iter_mut().zip(points).enumerate() {
                     // Every second song has straight lines among them.
-                    let is_bent = seed % 2 == 0 || point.tick % 2 == 0;
+                    let is_bent = seed % 2 == 0 || i % 2 == 0;
                     point.bend = Bend::new(by).filter(|_| is_bent).unwrap_or_default();
                 }
                 e.change_points(of, &bent, "Bend").unwrap();
@@ -642,6 +659,11 @@ fn edits_keep_the_course_of_the_lines_around_them() {
                 if *e.project() != before {
                     e.undo(UndoScope::Edits).unwrap();
                     assert!(*e.project() == before, "{case}");
+                } else {
+                    assert!(
+                        ["a range that goes", "fewer points"].contains(&name),
+                        "{case}"
+                    );
                 }
             }
         }

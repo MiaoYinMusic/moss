@@ -169,7 +169,10 @@ impl Editor {
     ) -> Vec<Bend> {
         let curve = Curve::of(motion, list);
         let ticks: BTreeSet<_> = new.clone().map(|(tick, _)| tick).collect();
-        let next = |tick: Ticks| ticks.range(tick + 1..).next().copied().unwrap_or(MAX_TIME);
+        let next = |tick: Ticks| {
+            let mut later = ticks.range(tick.saturating_add(1)..);
+            later.next().copied().unwrap_or(MAX_TIME)
+        };
         for (i, point) in list.iter().enumerate() {
             let has_line = list.get(i + 1).is_some_and(|next| next.tick > point.tick);
             if let Some(curve) = curve.as_ref().filter(|_| has_line) {
@@ -524,9 +527,11 @@ impl Editor {
                 // A bent line keeps both of its ends.
                 for points in points.chunk_by(|a, _| a.bend.is_straight()) {
                     let course: Vec<_> = points.iter().map(|p| (p.tick, p.value)).collect();
-                    let mut kept = of.thinned(&course, tolerance).into_iter().peekable();
-                    // In order, so each point is either the next one to keep or goes.
-                    let gone = points.iter().filter(|point| {
+                    let kept = of.thinned(&course, tolerance);
+                    let mut kept = kept.into_iter().rev().peekable();
+                    // In order, so each point is either the next one to keep or goes. From
+                    // the end, because of equal ones the last says how the line goes on.
+                    let gone = points.iter().rev().filter(|point| {
                         let place = (point.tick, point.value);
                         kept.next_if(|next| *next == place).is_none()
                     });

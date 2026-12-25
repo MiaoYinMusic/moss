@@ -9,8 +9,8 @@ use crate::change_table::Entry;
 use crate::history::Step;
 use crate::project::value::Birth;
 use crate::{
-    Bend, Change, ChangeId, ChangeKind, Clip, ClipId, EditError, Editor, Field, NewControl,
-    NewNote, Note, ObjectId, SourceId, Ticks, Value,
+    Bend, Change, ChangeId, ChangeKind, Clip, ClipId, Control, EditError, Editor, Field,
+    NewControl, NewNote, Note, ObjectId, SourceId, Ticks, Value,
 };
 
 /// The label of a change that cuts regions in two and does nothing else.
@@ -794,9 +794,9 @@ impl Editor {
             }
         }
         let mut there = self.project.controls(source).to_vec();
-        for (old, bend) in gone_controls {
-            let find = |bend| (there.iter()).position(|c| bent(&c.into()) == (old, bend));
-            let at = find(bend).or_else(|| find(0)).ok_or(CHANGED)?;
+        for (old, _) in gone_controls {
+            let is_it = |c: &Control| key(&c.into()) == old;
+            let at = there.iter().position(is_it).ok_or(CHANGED)?;
             self.put(there.swap_remove(at).id, Field::DELETED, true);
         }
         for ((tick, kind, amount, hold), bend) in new_controls {
