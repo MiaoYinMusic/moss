@@ -31,6 +31,7 @@ impl Transport {
 impl Core {
     /// Plays from `tick`, on this computer only.
     pub fn play_from(&mut self, tick: Ticks) {
+        self.stop_file();
         self.jumps += 1;
         self.engine.seek(tick);
         self.engine.play();
@@ -39,6 +40,7 @@ impl Core {
     }
 
     pub fn stop_playing(&mut self) {
+        self.stop_file();
         self.jumps += 1;
         self.engine.stop();
         self.transport.playing = false;
@@ -115,6 +117,7 @@ impl Session {
     }
 
     pub fn play_from(&mut self, tick: Ticks) {
+        self.stop_file();
         self.punch_out();
         if !self.sharing.play(&mut self.core, tick) {
             self.core.play_from(tick);
@@ -124,6 +127,9 @@ impl Session {
     /// Stops where it is, and ends a recording. If nothing plays, goes back to the
     /// start of the cycle or of the project.
     pub fn stop(&mut self) {
+        if self.core.stop_file() {
+            return;
+        }
         self.stop_sample(None);
         if self.core.transport.recording {
             self.punch_out();
@@ -188,6 +194,7 @@ impl Session {
     /// plays, the recording begins at once. During a recording, it ends that and
     /// goes on playing.
     pub fn record(&mut self) -> Result<(), SessionError> {
+        self.stop_file();
         if self.core.transport.recording {
             self.punch_out();
             return Ok(());

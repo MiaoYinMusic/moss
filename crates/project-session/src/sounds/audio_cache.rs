@@ -186,7 +186,9 @@ pub(super) struct Files {
     unreadable: BTreeSet<FileHash>,
     /// What the plan wants, the next to be heard first.
     wanted: Vec<FileHash>,
-    /// Counts the changes of `wanted`.
+    /// What somebody listens to, if the song does not need it. Nothing waits for it.
+    listened: Option<FileHash>,
+    /// Counts the changes of these two.
     generation: u64,
     /// Looks for the missing ones.
     search: Option<Task<Vec<FileHash>>>,
@@ -202,6 +204,8 @@ pub(super) struct Files {
 
 struct File {
     content: Content,
+    /// The song has not needed it since it was read.
+    is_unanalysed: bool,
     /// Once it has been made.
     analysis: Option<Arc<Analysis>>,
     detected: Option<Arc<Detected>>,
@@ -251,7 +255,9 @@ impl Files {
                 wanted.push(file);
             }
         }
-        if wanted != self.wanted {
+        let listened = core.preview.file().filter(|file| !wanted.contains(file));
+        if wanted != self.wanted || listened != self.listened {
+            self.listened = listened;
             self.wanted = wanted;
             self.generation += 1;
             self.forget_unwanted();
@@ -259,6 +265,7 @@ impl Files {
         self.look_for(arrived.iter().copied());
         self.search(&core.store);
         let mut come = self.collect(core);
+        self.analyse_wanted();
         self.collect_analyses(core);
         self.load(core);
         self.stretch(core, &speeds, Instant::now(), &mut come);
@@ -274,7 +281,7 @@ impl Files {
 
     fn forget_unwanted(&mut self) {
         let generation = self.generation;
-        for file in &self.wanted {
+        for file in self.wanted.iter().chain(&self.listened) {
             if let Some(file) = self.files.get_mut(file) {
                 file.wanted_in = generation;
             }
@@ -352,8 +359,7 @@ impl Files {
                 Ok(Some(sound)) => {
                     come.push(*hash);
                     self.here.insert(*hash);
-                    self.analyses
-                        .push((*hash, analyse(&sound, None, self.requests.contains(hash))));
+                    file.is_unanalysed = true;
                     Content::Ready(sound)
                 }
                 Ok(None) => {
@@ -371,6 +377,21 @@ impl Files {
         come
     }
 
+    /// An analysis holds the samples. Those of a file that somebody only listens to should
+    /// go again, however long it takes.
+    fn analyse_wanted(&mut self) {
+        for hash in &self.wanted {
+            if let Some(file) = self.files.get_mut(hash)
+                && file.is_unanalysed
+                && let Content::Ready(sound) = &file.content
+            {
+                file.is_unanalysed = false;
+                self.analyses
+                    .push((*hash, analyse(sound, None, self.requests.contains(hash))));
+            }
+        }
+    }
+
     /// How many files are being read.
     pub fn readers(&self) -> usize {
         let is_loading = |file: &&File| matches!(file.content, Content::Loading(..));
@@ -379,7 +400,8 @@ impl Files {
 
     fn load(&mut self, core: &mut Core) {
         let busy = self.readers();
-        let next: Vec<_> = (self.wanted.iter())
+        // Somebody waits for the one to listen to.
+        let next: Vec<_> = (self.listened.iter().chain(&self.wanted))
             .filter(|file| !self.files.contains_key(file))
             .take(READERS.saturating_sub(busy))
             .copied()
@@ -404,6 +426,7 @@ impl Files {
             core.changed.files.insert(hash);
             let file = File {
                 content: Content::Loading(task, name),
+                is_unanalysed: false,
                 analysis: None,
                 detected: None,
                 wanted_in: self.generation,
@@ -419,6 +442,7 @@ impl Files {
             .push((hash, analyse(&sound, None, self.requests.contains(&hash))));
         let file = File {
             content: Content::Ready(sound),
+            is_unanalysed: false,
             analysis: None,
             detected: None,
             wanted_in: self.generation,
@@ -820,7 +844,7 @@ impl Files {
             .collect()
     }
 
-    fn sound(&self, hash: FileHash) -> Option<&Sound> {
+    pub fn sound(&self, hash: FileHash) -> Option<&Sound> {
         match &self.files.get(&hash)?.content {
             Content::Ready(sound) => Some(sound),
             _ => None,
@@ -834,7 +858,9 @@ impl Files {
             Some(Content::Damaged) => FileState::Damaged,
             Some(Content::Missing) => FileState::Missing,
             // It waits for its turn.
-            None if self.wanted.contains(&hash) => FileState::Loading(0.0),
+            None if self.wanted.contains(&hash) || self.listened == Some(hash) => {
+                FileState::Loading(0.0)
+            }
             None if self.unreadable.contains(&hash) => FileState::Damaged,
             None if self.is_here(hash) => FileState::OnDisk,
             None => FileState::Missing,
@@ -1233,6 +1259,7 @@ mod tests {
             file,
             File {
                 content: Content::Loading(Task::start(|_| Ok(None)), "Verse".into()),
+                is_unanalysed: false,
                 analysis: None,
                 detected: None,
                 wanted_in: 0,
@@ -1279,6 +1306,7 @@ mod tests {
             file,
             File {
                 content: Content::Loading(task, "Verse".into()),
+                is_unanalysed: false,
                 analysis: None,
                 detected: None,
                 wanted_in: 0,
@@ -1299,6 +1327,92 @@ mod tests {
             );
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn listening_to_a_mono_file_does_not_analyse_it_until_the_song_uses_it() {
+        use moss_media_files::{Format, write_wav};
+        use moss_project_model::{NewRecording, TrackKind};
+
+        let mut rig = Rig::new("Test");
+        let path = rig.folder().join("Hit.wav");
+        let mut mono = vec![0.; 4410];
+        mono[1470..].fill(0.5);
+        write_wav(&path, &mono, 44_100., 1, Format::Float32).unwrap();
+        let file = file_hash(rig.core.store.put_file(path).unwrap());
+        rig.open();
+        rig.tick();
+        let before = rig.editor().document().clone();
+        rig.changes.clear();
+        rig.play_file(file, 1200).unwrap();
+        assert!(rig.core.editor.take_outgoing().is_empty());
+        rig.tick();
+        assert_eq!(rig.listening().unwrap().frame, None);
+        assert!(rig.sounds.files.wanted.is_empty());
+        crate::support::wait_for_message([&mut rig], "the file", |[r]| {
+            r.listening().unwrap().frame.is_some()
+        });
+        let heard = rig.advance(Duration::from_millis(100));
+        let frames = heard.as_chunks::<2>().0;
+        assert!(frames.iter().all(|[l, r]| l == r));
+        assert!(frames[200][0].abs() < 0.001);
+        assert!((frames[500][0] - 0.5).abs() < 0.001);
+        assert!((frames[3450][0] - 0.5).abs() < 0.001);
+        let end = rig.frames(file).unwrap().len() / 2 - 1200;
+        assert!(frames[end..].iter().all(|frame| *frame == [0., 0.]));
+        assert!(rig.listening().is_none());
+        rig.tick();
+        assert!(rig.sounds.files.listened.is_none());
+        assert!(rig.sounds.files.analyses.is_empty() && rig.analysis(file).is_none());
+        assert_eq!(*rig.editor().document(), before);
+        assert!(rig.changes.iter().all(|c| !c.sharing && !c.transport));
+
+        let recording = NewRecording {
+            file,
+            frames: 4800,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        rig.edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Hits", None)?;
+            e.add_recording(track, recording, 0, 0, "Hit")
+        })
+        .unwrap();
+        rig.until("the analysis", |s| s.analysis(file).is_some());
+    }
+
+    #[test]
+    fn stop_while_loading_forgets_the_file_even_if_the_song_loads_it() {
+        use moss_media_files::{Format, write_wav};
+
+        let mut rig = Rig::new("Test");
+        let path = rig.folder().join("Take.wav");
+        write_wav(&path, &[0.25; 4800], SAMPLE_RATE, 1, Format::Float32).unwrap();
+        rig.import_audio(&path, None, 0).unwrap();
+        rig.until("the import", |s| s.project().clips().len() == 1);
+        let clip = rig.project().clips().next().unwrap();
+        let file = rig.project().recording(clip.source).unwrap().file;
+        rig.open();
+        rig.tick();
+        rig.seek(960);
+        rig.play_file(file, 0).unwrap();
+        rig.tick();
+        assert!(matches!(rig.file_state(file), FileState::Loading(_)));
+        rig.stop();
+        assert_eq!(rig.playhead(), 960.);
+        rig.until("the song loads it", |s| {
+            s.file_state(file) == FileState::Ready
+        });
+        assert_eq!(crate::support::peak(&rig.advance(crate::support::TICK)), 0.);
+        assert!(rig.listening().is_none());
+        rig.play_file(file, 0).unwrap();
+        assert!(crate::support::peak(&rig.advance(crate::support::TICK)) > 0.2);
+        rig.stop();
+        assert_eq!(rig.playhead(), 960.);
+        assert!(rig.listening().is_none());
+        rig.stop();
+        assert_eq!(rig.playhead(), 0.);
     }
 
     #[test]

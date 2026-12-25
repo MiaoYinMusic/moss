@@ -26,6 +26,7 @@ mod export;
 mod file_overviews;
 mod import;
 mod plugins;
+mod preview;
 mod sampler;
 mod shared_renders;
 pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
@@ -46,6 +47,8 @@ pub use export::levels::*;
 pub use file_overviews::FileOverview;
 pub(crate) use plugins::parameter_recording::RecordedAutomation;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
+pub use preview::Listening;
+pub(crate) use preview::Preview;
 
 use crate::playback_plan::{Material, Need, Samples, Shape};
 use crate::state::Core;
@@ -99,7 +102,6 @@ pub(crate) struct Sounds {
     measurements: export::levels::Measurements,
     finished: Vec<(JobId, Result<BounceResult, String>)>,
     imports: Imports,
-    preview: Option<sampler::Preview>,
     /// What the window was told.
     shown: Vec<Job>,
 }
@@ -130,14 +132,7 @@ impl Sounds {
     /// done. The engine is told about processors here; `Session::tick` sends the
     /// plan afterwards.
     pub fn tick(&mut self, core: &mut Core, around: &Surroundings) -> News {
-        if self
-            .preview
-            .as_ref()
-            .is_some_and(|p| !p.playing() || core.editor.project().zone(p.id).is_none())
-        {
-            self.preview = None;
-            core.engine.preview(None);
-        }
+        core.tick_preview();
         let has_edits = !around.dirty.tracks.is_empty();
 
         let project = core.editor.project();
@@ -167,6 +162,7 @@ impl Sounds {
             .chain(self.measurements.needs())
             .cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
+        self.start_file(core);
         self.tick_overviews(core, has_edits);
 
         let changed = self.slots.revision != core.plugins.revision();

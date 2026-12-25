@@ -194,6 +194,8 @@ mod tests {
         rig.until("both rows", |s| {
             s.file_state(gone) == FileState::Missing && s.file_state(bad) == FileState::Damaged
         });
+        assert!(rig.play_file(gone, 0).is_err());
+        assert!(rig.play_file(bad, 0).is_err());
         assert!(!rig.sounds.files.is_here(gone));
         assert!(rig.notices().is_empty());
         assert_eq!(store(&rig, &[0.2; 480]), bad);

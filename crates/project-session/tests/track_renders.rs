@@ -3340,6 +3340,75 @@ fn sampler_panel_concurrent_drops_converge() {
 }
 
 #[test]
+fn a_file_plays_from_its_own_frame_and_stays_out_of_the_bounce() {
+    let mut rig = Rig::new("Test");
+    let (_, clip) = sing(&mut rig, 1);
+    let source = rig.project().clip(clip).unwrap().source;
+    let file = rig.project().recording(source).unwrap().file;
+    let samples = rig.frames(file).unwrap();
+    let before = bounce(&mut rig);
+    rig.play_from(BAR);
+    rig.play_file(file, 1234).unwrap();
+    assert!(!rig.transport().playing);
+    let heard = rig.advance(support::TICK);
+    assert_eq!(&heard[..2], &[0., 0.]);
+    assert_eq!(&heard[512..], &samples[2468 + 512..2468 + heard.len()]);
+    assert_eq!(
+        rig.listening().unwrap().frame,
+        Some(1234 + heard.len() as u64 / 2)
+    );
+    assert_eq!(bounce(&mut rig), before);
+    assert_eq!(rig.listening().unwrap().file, file);
+    rig.local_transport(moss_project_session::Audition::Play(Some(2 * BAR)))
+        .unwrap();
+    assert!(rig.listening().is_none());
+    assert_eq!(peak(&rig.advance(Duration::from_millis(50))[2048..]), 0.);
+}
+
+#[test]
+fn files_and_sampler_zones_replace_each_other_and_record_ends_the_file() {
+    let mut rig = Rig::new("Test");
+    let (_, clip) = sing(&mut rig, 1);
+    let source = rig.project().clip(clip).unwrap().source;
+    let file = rig.project().recording(source).unwrap().file;
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let slot = rig
+        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+        .unwrap();
+    let zone = rig.add_zone_from_recording(slot, source).unwrap();
+    let (_, other) = sing_frames(&mut rig, 48_000);
+    let other = rig.project().clip(other).unwrap().source;
+    let other = rig.project().recording(other).unwrap().file;
+    rig.select_track(Some(track));
+    rig.tick();
+    rig.play_file(file, 0).unwrap();
+    let heard = rig.advance(support::TICK);
+    assert_eq!(&heard[..], &rig.frames(file).unwrap()[..heard.len()]);
+    rig.play_file(other, 40_000).unwrap();
+    let heard = rig.advance(Duration::from_millis(50));
+    let samples = &rig.frames(other).unwrap()[80_000..];
+    assert_eq!(&heard[2048..], &samples[2048..heard.len()]);
+    rig.tick();
+    assert_eq!(rig.listening().unwrap().file, other);
+    rig.preview_zone(zone, true);
+    rig.tick();
+    assert!(rig.listening().is_none());
+    assert!(peak(&rig.advance(Duration::from_millis(50))[2048..]) > 0.01);
+    rig.play_file(file, 0).unwrap();
+    rig.preview_zone(zone, false);
+    rig.advance(support::TICK);
+    rig.tick();
+    assert_eq!(rig.listening().unwrap().file, file);
+    rig.record().unwrap();
+    assert!(rig.listening().is_none());
+    assert!(rig.play_file(file, 0).is_err());
+    assert!(rig.transport().recording);
+    rig.cancel_recording();
+}
+
+#[test]
 fn sampler_panel_is_local_and_stops_on_release_toggle_stop_and_removal() {
     let mut rig = Rig::new("Anna");
     let (_, audio) = sing(&mut rig, 1);
