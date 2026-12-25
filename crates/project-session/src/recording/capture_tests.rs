@@ -1093,3 +1093,53 @@ fn a_key_struck_just_before_playback_is_heard_counts_if_it_is_held() {
         }
     }
 }
+
+#[test]
+fn a_wheel_turned_before_does_not_bring_back_what_was_trimmed_off() {
+    let (mut rig, track, _, _) = four_bars();
+    let left = BAR + BEAT + BEAT / 4;
+    let id = clip(&rig, track).id;
+    rig.edit(|e| e.trim_left(&[(id, left)])).unwrap();
+    rig.edit(|e| e.trim_right(&[(id, 3 * BAR)])).unwrap();
+    rig.set_overlapping_midi(OverlappingMidi::Merge);
+    rig.core.preferences.input_quantize = Some(BEAT);
+    let wheel = Message::Control {
+        controller: 1,
+        value: 127,
+    };
+    wait(&mut rig, 100);
+    send(&rig, 1, rig.host_time(), wheel);
+    rig.play_from(left);
+    wait(&mut rig, 32);
+    tap(&mut rig, 60, 160);
+    rig.capture_midi().unwrap();
+    assert_eq!(clip(&rig, track).start, left);
+    assert_eq!(heard(&rig, track), [60, 42]);
+}
+
+#[test]
+fn a_movement_at_the_end_does_not_cut_a_note_that_the_grid_would_move_there() {
+    let (mut rig, track) = keys();
+    rig.set_overlapping_midi(OverlappingMidi::Merge);
+    rig.core.preferences.input_quantize = Some(BEAT);
+    let id = rig
+        .edit(|e| e.add_midi_clip(track, 0, 2 * BAR, ""))
+        .unwrap();
+    rig.edit(|e| e.trim_right(&[(id, BAR)])).unwrap();
+    rig.play();
+    wait(&mut rig, 1_808);
+    tap(&mut rig, 60, 144);
+    wait(&mut rig, 48);
+    assert_eq!(rig.playhead().round() as Ticks, BAR);
+    let expression = Message::Control {
+        controller: 11,
+        value: 127,
+    };
+    send(&rig, 1, rig.host_time(), expression);
+    wait(&mut rig, 160);
+    rig.capture_midi().unwrap();
+    let played = rig.project().performance(track);
+    let note = &played.notes[0];
+    assert!(note.start < BAR && note.end - note.start > BEAT / 4);
+    assert_eq!(played.controls.last().map(|c| c.amount), Some(1.));
+}

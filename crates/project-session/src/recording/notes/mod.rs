@@ -801,8 +801,7 @@ impl NoteTake {
         }
         let notes = self.notes_at(self.now).collect();
         let (start, end) = self.range();
-        let moved = self.played_moves().map(|m| m.place.tick + 1);
-        let end = moved.fold(end.max(self.from + 1), Ticks::max);
+        let end = end.max(self.from + 1);
         let controls = self.controls_at(self.now, true);
         let is_before = |place: &Place| place.pass > 0 && place.tick < self.from;
         let (notes_before, notes) = part(notes, is_before);
@@ -966,18 +965,27 @@ fn lay(
     track: TrackId,
     (start, end): (Ticks, Ticks),
     notes: Vec<RecordedNote>,
-    controls: Vec<NewControl>,
+    mut controls: Vec<NewControl>,
 ) -> Result<Vec<ClipId>, EditError> {
     if notes.is_empty() && controls.is_empty() {
         return Ok(Vec::new());
     }
     let into = own_region_at(editor, shared, track, start)?;
-    let seam = into.and_then(|clip| seam(editor, clip, end));
+    if let Some(clip) = into.and_then(|id| editor.project().clip(id)) {
+        // The region does not grow to the left for what the grid would hide.
+        for control in &mut controls {
+            control.tick = control.tick.max(clip.start);
+        }
+    }
+    // A region does not play what lies at its end. Letting go there is not needed.
+    let moved = (controls.iter()).filter(|c| c.amount != 0. || !c.kind.is_held());
+    let last = moved.map(|c| c.tick + 1).fold(end, Ticks::max);
+    let seam = into.and_then(|clip| seam(editor, clip, last));
     let (later_notes, here): (Vec<_>, Vec<_>) =
         (notes.into_iter()).partition(|n| seam.is_some_and(|at| n.snapped.start >= at));
     let here = inside(editor, into, end, &here);
     let Some(seam) = seam else {
-        return editor.record_midi(track, into, start, end, &here, &controls);
+        return editor.record_midi(track, into, start, last, &here, &controls);
     };
     let (controls, later_controls): (Vec<_>, _) = controls.into_iter().partition(|c| c.tick < seam);
     let mut clips = Vec::new();
