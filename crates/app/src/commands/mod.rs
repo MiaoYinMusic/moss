@@ -510,7 +510,7 @@ pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
 /// The command of a key that a plugin did not want. Only those that one needs
 /// while turning knobs: a plugin may well pass on keys that it has used.
 pub fn from_plugin_window(press: &KeyPress) -> Option<&'static Command> {
-    const ALLOWED: [&str; 11] = [
+    const ALLOWED: [&str; 12] = [
         "space",
         "shift-space",
         "enter",
@@ -519,6 +519,7 @@ pub fn from_plugin_window(press: &KeyPress) -> Option<&'static Command> {
         "c",
         "k",
         "r",
+        "shift-r",
         "v",
         "cmd-s",
         "cmd-.",
@@ -969,6 +970,8 @@ mod tests {
         assert_eq!(label(" ", 1 << 17), Some("Play from Selection"));
         assert_eq!(label("\r", 0), Some("Go to Beginning"));
         assert_eq!(label("V", 0), Some("Show/Hide All Plug-in Windows"));
+        assert_eq!(label("r", 0), Some("Record"));
+        assert_eq!(label("R", 1 << 17), Some("Capture as Recording"));
         assert_eq!(label("s", command), Some("Save"));
         // These would change the project behind the back of the user.
         assert_eq!(label("s", 0), None);
