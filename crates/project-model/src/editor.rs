@@ -17,6 +17,8 @@ use crate::history::{History, Step};
 use crate::project::id::random_session;
 use crate::project::value::Birth;
 use crate::project_folder::{FolderError, Logged, ProjectFolder};
+mod frozen;
+
 use crate::{
     Agent, Author, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field, ObjectId, Person,
     PersonId, Project, SendId, SlotId, SourceId, TrackId, Value,
@@ -291,6 +293,8 @@ pub enum EditError {
     NoSuchSlot(SlotId),
     NoSuchSend(SendId),
     NoSuchSource(SourceId),
+    /// These tracks are frozen, and what they play would have become another.
+    Frozen(Vec<(TrackId, String)>),
     /// Only its owner may change it.
     Locked {
         owner: PersonId,
@@ -344,6 +348,7 @@ impl fmt::Display for EditError {
             Self::NoSuchSlot(_) => f.write_str("this plug-in has been removed"),
             Self::NoSuchSend(_) => f.write_str("this send has been removed"),
             Self::NoSuchSource(_) => f.write_str("the contents of this region are missing"),
+            Self::Frozen(tracks) => frozen::say(tracks, f),
             Self::Locked {
                 owner_name,
                 what,

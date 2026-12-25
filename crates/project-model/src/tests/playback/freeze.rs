@@ -647,3 +647,249 @@ fn some_tracks_cannot_be_frozen() {
     .unwrap();
     assert_eq!(s.key(s.lead), None);
 }
+
+// ---- the gate --------------------------------------------------------------
+
+impl Song {
+    fn freeze(&mut self, tracks: &[TrackId]) {
+        self.e.set_frozen(tracks.iter().copied().collect());
+    }
+
+    fn refused(&self, tracks: &[TrackId], error: EditError) {
+        let names = tracks.iter().map(|track| {
+            let name = &self.e.project().track(*track).unwrap().name;
+            (*track, name.clone())
+        });
+        let EditError::Frozen(frozen) = error else {
+            panic!("{error}");
+        };
+        assert_eq!(frozen, names.collect::<Vec<_>>());
+    }
+}
+
+/// Two edits as one gesture, in both orders.
+fn both_ways(
+    frozen: fn(&Song) -> TrackId,
+    a: fn(&mut Editor, &Song) -> Result<(), EditError>,
+    b: fn(&mut Editor, &Song) -> Result<(), EditError>,
+) -> [Result<(), EditError>; 2] {
+    [(a, b), (b, a)].map(|(first, second)| {
+        let mut s = Song::new(editor(0));
+        let track = frozen(&s);
+        s.freeze(&[track]);
+        let mut e = std::mem::replace(&mut s.e, editor(1));
+        e.group("Both", |e| {
+            first(e, &s)?;
+            second(e, &s)
+        })
+    })
+}
+
+#[test]
+fn an_own_edit_of_a_frozen_track_is_refused_and_leaves_nothing_behind() {
+    for (track, (name, changes, edit)) in rows() {
+        let mut s = Song::new(editor(0));
+        let track = track(&s);
+        s.freeze(&[track]);
+        s.e.take_outgoing();
+        s.e.take_dirty();
+        let before = (s.e.project().clone(), s.e.document().clone());
+        let steps = s.e.history_len();
+        let result = edit(&mut s);
+        if *changes != Own {
+            result.unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(s.e.history_len(), steps + 1, "{name}");
+            continue;
+        }
+        let error = result.map(|()| name).unwrap_err();
+        s.refused(&[track], error);
+        assert!(*s.e.project() == before.0, "{name}");
+        assert!(*s.e.document() == before.1, "{name}");
+        assert_eq!(s.e.history_len(), steps, "{name}");
+        assert!(s.e.take_outgoing().is_empty(), "{name}");
+        assert!(s.e.take_dirty().is_empty(), "{name}");
+        // Everything goes on, also this track after it is thawed.
+        s.e.set_volume(track, -3.0).unwrap();
+        s.freeze(&[]);
+        edit(&mut s).unwrap_or_else(|error| panic!("{name}: {error}"));
+        check(&s.e);
+    }
+}
+
+#[test]
+fn a_gesture_on_several_tracks_is_refused_as_a_whole() {
+    let mut s = Song::new(editor(0));
+    s.freeze(&[s.keys, s.voice, s.solo]);
+    let before = s.e.document().clone();
+    let agent = crate::Agent {
+        task: 1,
+        name: "Codex".to_owned(),
+    };
+    for agent in [None, Some(agent)] {
+        s.e.set_agent(agent);
+        let clips = [s.first, s.beat, s.other];
+        let error = s.e.mute_clips(&clips, true).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "“Inst 1” and “Audio 1” are frozen. Unfreeze them first."
+        );
+        s.refused(&[s.keys, s.voice], error);
+        assert_eq!(*s.e.document(), before);
+    }
+    let error = s.e.mute_clips(&[s.first], true).unwrap_err();
+    assert_eq!(error.to_string(), "“Inst 1” is frozen. Unfreeze it first.");
+}
+
+#[test]
+fn an_edit_that_ends_where_it_began_passes() {
+    let mut s = Song::new(editor(0));
+    s.freeze(&[s.keys]);
+    s.e.group("There and Back", |e| {
+        e.mute_clips(&[s.first], true)?;
+        e.mute_clips(&[s.first], false)?;
+        e.rename_clips(&[s.first], "Verse")
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_part_that_fails_does_not_hide_what_was_written_before_it() {
+    let mut s = Song::new(editor(0));
+    s.freeze(&[s.keys]);
+    let result = s.e.group("Mute", |e| {
+        e.put(s.first, crate::Field::MUTED, true);
+        let failed: Result<(), _> = e.group("", |e| {
+            e.put(s.second, crate::Field::MUTED, true);
+            Err(EditError::NeedsRecording)
+        });
+        assert!(failed.is_err());
+        Ok(())
+    });
+    s.refused(&[s.keys], result.unwrap_err());
+}
+
+#[test]
+fn the_notes_of_an_alias_belong_to_the_frozen_track_too() {
+    let mut s = Song::new(editor(0));
+    let (clip, track, start) = (s.first, s.lead, 4 * BAR);
+    let alias =
+        s.e.copy_clips(&[ClipTarget { clip, track, start }], true)
+            .unwrap()[0];
+    s.freeze(&[s.keys]);
+    s.e.trim_left(&[(alias, 4 * BAR + BEAT)]).unwrap();
+    let error = s.e.add_notes(s.source, &[note(0, BEAT, 90)]).unwrap_err();
+    s.refused(&[s.keys], error);
+}
+
+#[test]
+fn the_tempo_passes_and_what_comes_with_it_is_judged_by_itself() {
+    let tempo = |e: &mut Editor, _: &Song| e.set_bpm(Bpm::new(97.0).unwrap());
+    let fader = |e: &mut Editor, s: &Song| {
+        e.set_volume(s.voice, -5.0)?;
+        e.set_pan(s.voice, 0.5)?;
+        let curve = Automated::Volume(s.voice);
+        e.add_points(curve, &[(0, -3.0), (BAR, 0.0)]).map(drop)
+    };
+    for result in both_ways(|s| s.voice, tempo, fader) {
+        result.unwrap();
+    }
+    let gain = |e: &mut Editor, s: &Song| e.set_clip_gain(&[s.other], -3.0);
+    for result in both_ways(|s| s.voice, tempo, gain) {
+        assert!(matches!(result, Err(EditError::Frozen(_))));
+    }
+}
+
+#[test]
+fn a_loop_that_another_track_makes_longer_passes() {
+    let mut s = Song::new(editor(0));
+    s.e.loop_clips(&[s.second], Loop::UntilNext).unwrap();
+    s.freeze(&[s.keys]);
+    let before = s.key(s.keys);
+    s.e.add_midi_clip(s.lead, 9 * BAR, BAR, "").unwrap();
+    assert_eq!(Changes::between(before, s.key(s.keys)), Own);
+}
+
+#[test]
+fn what_nobody_decided_passes_the_gate() {
+    let mut s = Song::new(editor(0));
+    let late =
+        s.e.add_slot(s.keys, plugin("Late", false), None, None)
+            .unwrap();
+    s.e.mute_clips(&[s.first], true).unwrap();
+    s.freeze(&[s.keys]);
+
+    // Moss itself.
+    let before = s.key(s.keys);
+    s.e.set_first_state(late, hash(93)).unwrap();
+    assert_eq!(Changes::between(before, s.key(s.keys)), Own);
+
+    // A take that has been played already. After it, the gate is there again.
+    let notes = [note(0, BEAT, 70)];
+    let land = |e: &mut Editor| e.record_midi(s.keys, None, 8 * BAR, 9 * BAR, &notes, &[]);
+    s.e.land(land).unwrap();
+    let error = s.e.group("Record", land).unwrap_err();
+    s.refused(&[s.keys], error);
+    let failed = s.e.land(|_| Err::<(), _>(EditError::NeedsRecording));
+    assert!(matches!(failed, Err(EditError::NeedsRecording)));
+    assert!(s.e.group("Record", land).is_err());
+
+    // The history.
+    assert_eq!(s.e.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(s.e.undo(UndoScope::Edits).unwrap(), "Mute Region");
+    assert_eq!(s.e.redo(UndoScope::Edits).unwrap(), "Mute Region");
+
+    // A track that goes takes its freeze along.
+    s.e.delete_tracks(&[s.keys]).unwrap();
+    s.e.undo(UndoScope::Edits).unwrap();
+    assert!(s.e.project().track(s.keys).is_some());
+}
+
+#[test]
+fn the_edits_of_others_pass_the_gate() {
+    let mut band = Band::new(2);
+    let track = band.editors[0]
+        .add_track(TrackKind::Instrument, "Bass", None)
+        .unwrap();
+    let clip = band.editors[0].chords(track, 0, BAR);
+    band.sync_all();
+    band.editors[0].set_frozen([track].into());
+    band.editors[1].mute_clips(&[clip], true).unwrap();
+    band.sync_all();
+    assert!(band.editors[0].project().clip(clip).unwrap().muted);
+}
+
+#[test]
+fn an_edit_that_is_only_tried_passes_and_changes_nothing() {
+    let mut s = Song::new(editor(0));
+    s.freeze(&[s.keys]);
+    let before = s.key(s.keys);
+    let (tried, _) = s.e.preview(|e| e.mute_clips(&[s.first], true)).unwrap();
+    assert_ne!(tried.freeze_key(s.keys), before);
+
+    // Also as a part of an edit, which is judged by what it has done itself.
+    let mut around = |edit: fn(&mut Editor, &Song) -> Result<(), EditError>| {
+        let mut e = std::mem::replace(&mut s.e, editor(1));
+        let result = e.group("Try", |e| {
+            e.preview(|e| e.mute_clips(&[s.first], true))?;
+            edit(e, &s)?;
+            e.preview(|e| e.mute_clips(&[s.second], true)).map(drop)
+        });
+        s.e = e;
+        result
+    };
+    around(|e, s| e.set_volume(s.keys, -3.0)).unwrap();
+    let error = around(|e, s| e.mute_clips(&[s.first], true)).unwrap_err();
+    s.refused(&[s.keys], error);
+    assert_eq!(s.key(s.keys), before);
+}
+
+#[test]
+fn the_gate_stays_when_another_alternative_is_opened() {
+    let scratch = Scratch::new("freeze-alternative");
+    let mut s = Song::new(Editor::create(&scratch.project(), person(0)).unwrap());
+    s.freeze(&[s.keys]);
+    s.e.new_alternative("Slow").unwrap();
+    s.e.open_alternative(crate::ChangeId::MAIN).unwrap();
+    let error = s.e.mute_clips(&[s.first], true).unwrap_err();
+    s.refused(&[s.keys], error);
+}
