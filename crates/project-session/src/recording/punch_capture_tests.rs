@@ -5,7 +5,8 @@ use moss_midi_input::Message;
 use moss_project_model::{Bpm, ControlKind, OverlappingMidi, TICKS_PER_QUARTER as BEAT};
 
 use super::capture_tests::{
-    BAR, clip, events, four_bars, keys, nothing, off, on, send, undo_and_redo, wait,
+    BAR, arm_with_aliases, clip, events, four_bars, keys, nothing, off, on, send, sync,
+    undo_and_redo, wait,
 };
 use super::*;
 use crate::support::Rig;
@@ -16,6 +17,13 @@ fn tap(rig: &mut Rig, key: u8) {
     on(rig, key);
     wait(rig, 160);
     off(rig, key);
+}
+
+fn sing(rig: &mut Rig, mic: &mut OfflineInput, ms: u64) {
+    let at = rig.host_time();
+    let frames = rig.let_pass(Duration::from_millis(ms)).len() / 2;
+    mic.feed(&vec![0.2; frames], at);
+    rig.tick();
 }
 
 fn punched(range: (Ticks, Ticks), mode: OverlappingMidi) -> (Rig, TrackId) {
@@ -253,7 +261,7 @@ fn the_grid_keeps_a_captured_note_out_of_what_the_punch_has_recorded() {
 }
 
 #[test]
-fn a_pedal_set_before_the_punch_comes_with_the_first_note_on_the_grid() {
+fn a_pedal_set_before_comes_with_the_first_note_on_the_grid() {
     for mode in OverlappingMidi::ALL {
         for captured in [false, true] {
             let (mut rig, track) = punched((BAR, 2 * BAR), mode);
@@ -336,15 +344,19 @@ fn a_punch_that_begins_with_the_cycle_takes_the_attack_before_the_jump() {
 }
 
 #[test]
-fn another_tempo_during_a_punch_moves_neither_part() {
+fn the_tempo_of_somebody_else_during_a_punch_moves_neither_part() {
     let (mut rig, track) = punched((BAR, 2 * BAR), OverlappingMidi::Merge);
+    let mut other = Rig::new("Other");
+    sync(&mut rig, &mut other);
     rig.record().unwrap();
     wait(&mut rig, 1_000);
     let mut at = vec![here(&rig)];
     tap(&mut rig, 60);
     wait(&mut rig, 1_240);
-    rig.edit(|e| e.set_bpm(Bpm::new(60.).unwrap())).unwrap();
-    rig.tick();
+    let slow = Bpm::new(60.).unwrap();
+    other.edit(|e| e.set_bpm(slow)).unwrap();
+    sync(&mut rig, &mut other);
+    assert_eq!(rig.project().bpm(), slow);
     wait(&mut rig, 160);
     at.push(here(&rig));
     tap(&mut rig, 61);
@@ -371,6 +383,160 @@ fn a_punch_that_was_thrown_away_is_not_captured_either() {
     rig.cancel_recording();
     rig.capture_midi().unwrap();
     assert_eq!(heard(&rig, track), [60]);
+}
+
+#[test]
+fn a_microphone_in_the_same_punch_leaves_the_rest_of_the_keys_to_a_capture() {
+    let (mut rig, track) = punched((BEAT, 2 * BEAT), OverlappingMidi::Merge);
+    let voice = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let mut mic = rig.use_offline_input(1);
+    rig.arm_track(voice, true);
+    rig.arm_track(track, true);
+    rig.record().unwrap();
+    sing(&mut rig, &mut mic, 160);
+    for key in [60, 61, 62] {
+        on(&mut rig, key);
+        sing(&mut rig, &mut mic, 160);
+        off(&mut rig, key);
+        sing(&mut rig, &mut mic, 340);
+    }
+    rig.record().unwrap();
+    let error = rig.capture_midi().unwrap_err().to_string();
+    assert!(error.contains("still being written"), "{error}");
+    sing(&mut rig, &mut mic, 160);
+    rig.until("the punch lands", |s| !s.has_pending_recording());
+    assert_eq!(heard(&rig, track), [61]);
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [60, 61, 62]);
+    assert_eq!(rig.project().clips_on(voice).count(), 1);
+}
+
+#[test]
+fn what_is_played_while_only_a_microphone_punches_in_is_left_to_a_capture() {
+    let (mut rig, track) = punched((BEAT, 2 * BEAT), OverlappingMidi::Merge);
+    let voice = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let mut mic = rig.use_offline_input(1);
+    rig.arm_track(voice, true);
+    rig.select_track(Some(voice));
+    rig.record().unwrap();
+    sing(&mut rig, &mut mic, 160);
+    rig.select_track(Some(track));
+    for key in [60, 61, 62] {
+        on(&mut rig, key);
+        sing(&mut rig, &mut mic, 160);
+        off(&mut rig, key);
+        sing(&mut rig, &mut mic, 340);
+    }
+    rig.record().unwrap();
+    sing(&mut rig, &mut mic, 160);
+    rig.until("the punch lands", |s| !s.has_pending_recording());
+    assert!(heard(&rig, track).is_empty());
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [60, 61, 62]);
+}
+
+#[test]
+fn a_recording_that_never_left_the_range_leaves_nothing_to_capture() {
+    for stops in [false, true] {
+        let (mut rig, track) = punched((0, BAR), OverlappingMidi::TakeFolder);
+        rig.record().unwrap();
+        wait(&mut rig, 160);
+        tap(&mut rig, 60);
+        wait(&mut rig, 160);
+        match stops {
+            true => rig.stop(),
+            false => rig.record().unwrap(),
+        }
+        assert_eq!(heard(&rig, track), [60]);
+        nothing(&mut rig);
+        assert!(clip(&rig, track).chosen.is_none());
+    }
+}
+
+#[test]
+fn every_part_of_a_capture_gives_an_alias_notes_of_its_own() {
+    let (mut rig, first) = punched((BEAT, 2 * BEAT), OverlappingMidi::Merge);
+    rig.edit(|e| e.add_midi_clip(first, BAR, BAR, "")).unwrap();
+    let other = arm_with_aliases(&mut rig, first);
+    rig.record().unwrap();
+    wait(&mut rig, 160);
+    tap(&mut rig, 60);
+    wait(&mut rig, 1_000);
+    rig.record().unwrap();
+    wait(&mut rig, 1_000);
+    tap(&mut rig, 61);
+    rig.capture_midi().unwrap();
+    let sources = [first, other].map(|track| {
+        assert_eq!(heard(&rig, track), [60, 61]);
+        let mut clips = rig.project().clips_on(track);
+        clips.find(|c| c.start == BAR).unwrap().source
+    });
+    assert_ne!(sources[0], sources[1]);
+}
+
+#[test]
+fn all_parts_of_a_capture_go_to_one_new_track_if_the_old_one_is_gone() {
+    let (mut rig, track) = punched((BEAT, 2 * BEAT), OverlappingMidi::Merge);
+    rig.record().unwrap();
+    wait(&mut rig, 160);
+    tap(&mut rig, 60);
+    wait(&mut rig, 1_000);
+    tap(&mut rig, 62);
+    rig.record().unwrap();
+    rig.edit(|e| e.delete_tracks(&[track])).unwrap();
+    rig.tick();
+    rig.capture_midi().unwrap();
+    let tracks = rig.project().tracks_in_order();
+    let [new] = tracks.as_slice() else {
+        panic!("{tracks:?}")
+    };
+    assert_eq!(heard(&rig, new.id), [60, 62]);
+}
+
+#[test]
+fn a_key_still_in_the_queue_when_the_punch_is_thrown_away_is_captured() {
+    let (mut rig, track) = punched((BEAT, 2 * BEAT), OverlappingMidi::Merge);
+    let key = 60;
+    rig.record().unwrap();
+    wait(&mut rig, 160);
+    send(
+        &rig,
+        1,
+        rig.host_time(),
+        Message::NoteOn { key, velocity: 90 },
+    );
+    rig.let_pass(Duration::from_millis(160));
+    send(
+        &rig,
+        1,
+        rig.host_time(),
+        Message::NoteOff { key, velocity: 0 },
+    );
+    rig.let_pass(Duration::from_millis(16));
+    rig.cancel_recording();
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [60]);
+}
+
+#[test]
+fn what_is_played_in_the_range_after_the_room_has_stepped_back_is_captured() {
+    let (mut rig, track) = punched((BEAT, 2 * BEAT), OverlappingMidi::Merge);
+    rig.record().unwrap();
+    wait(&mut rig, 160);
+    tap(&mut rig, 60);
+    wait(&mut rig, 560);
+    rig.record().unwrap();
+    rig.core.correct_playback(BEAT);
+    wait(&mut rig, 160);
+    let at = here(&rig);
+    tap(&mut rig, 61);
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [60, 61]);
+    assert_eq!(music(&rig, track)[1].0, at);
 }
 
 #[test]

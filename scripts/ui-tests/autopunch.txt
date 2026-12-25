@@ -88,6 +88,15 @@ wait-state " start 61440 length 122880"
 wait-idle
 state notes.txt
 shot notes.png
+# The key was down for half a second before the range.
+key shift-r
+wait-state " start 0 length 61440"
+wait-state " start 61440 length 122880"
+wait-idle
+state captured.txt
+shot captured.png
+key cmd-z
+wait-state 0 " start 0 length 61440"
 # The switch and the range come back with the song.
 click 900,122 alt-cmd
 wait-state "punch (61440, 184320) on false"

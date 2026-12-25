@@ -32,7 +32,10 @@ impl Punch {
             return (0, before);
         }
         let pass = (pass - first) as usize;
-        if tick >= self.right.min(end) {
+        if tick > end {
+            // The cycle was made shorter behind the playhead. Playback goes straight on.
+            (pass, tick.min(self.right))
+        } else if tick >= self.right.min(end) {
             (pass + 1, before)
         } else {
             (pass, tick)
@@ -114,6 +117,8 @@ fn the_gap_belongs_to_the_next_pass_at_its_true_distance() {
         (Some((50, 200)), 0, 2, 200, (3, 50)),
         (Some((100, 200)), 0, 1, 200, (2, 100)),
         (Some((200, 300)), 0, 1, 250, (0, 200)),
+        (Some((0, 150)), 0, 1, 175, (1, 175)),
+        (Some((0, 150)), 0, 1, 225, (1, 200)),
     ] {
         assert_eq!(
             punch.place(cycle, first, pass, tick),

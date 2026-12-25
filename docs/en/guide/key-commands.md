@@ -172,6 +172,7 @@ In the red strip between Cycle and the bar numbers, drag in an empty spot to dra
 With Cycle off, put the playhead at bar 2 and press R. If the count-in is on, it plays first. With the default monitoring settings, you hear the track’s old audio, your input for bars 3 and 4, then the old audio again. You hear the input throughout with **I** on, or with Software Monitoring on and Auto Input Monitoring off. Record stays lit past bar 5. Press Space or Stop to finish, or R to finish and keep playing.
 
 - Moss keeps only the part you record inside the range. Start inside to record from there. If you press R while playing past the range and Cycle brings you back to it, recording waits for the next pass. If playback can’t reach the range, Moss refuses R. Stop before reaching it and nothing is added. Finish recording before changing Autopunch.
+- After ending the recording, press ⇧R to keep what you played on an instrument and the punch left out. What you recorded inside the range stays as it is. Pressing R clears what you played before it. If you never pressed R, ⇧R ignores the range.
 - With Cycle on, each pass records only the part of the range it reaches. Each complete audio pass becomes a take, even if the range is shorter than a bar. MIDI follows your choice of Merge or Take Folder.
 - A held key starts at the left end. A note struck up to a sixteenth early moves there too. Notes stop at the right end. Input Quantize keeps attacks inside the range.
 

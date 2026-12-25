@@ -225,7 +225,8 @@ fn check_regions(p: &Project, before: &Project, bounds: (Ticks, Ticks)) {
                     (c.source_start..c.source_end).contains(&n.start),
                     "{n:?} in {c:?}"
                 );
-                assert!(n.length >= SHORTEST, "{n:?}");
+                // The rest of a key behind the edge of a region can be shorter.
+                assert!(n.length >= SHORTEST || n.hold.from.is_some(), "{n:?}");
             }
         }
         let Some(old) = before.clip(c.id) else {

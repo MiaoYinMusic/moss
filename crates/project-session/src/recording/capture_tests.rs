@@ -700,26 +700,28 @@ fn layers_are_private_until_capture_and_undo_together() {
     assert_eq!(std::fs::read_dir(folder).map_or(0, Iterator::count), 0);
 }
 
+/// Each gets the changes of the other.
+pub(super) fn sync(a: &mut Rig, b: &mut Rig) {
+    let next = a.editor().seen() + 1;
+    let changes: Vec<_> = a
+        .editor()
+        .unsent()
+        .chain(b.editor().unsent())
+        .cloned()
+        .collect();
+    for rig in [a, b] {
+        let editor = &mut rig.core.editor;
+        editor
+            .receive((next..).zip(changes.iter().cloned()))
+            .unwrap();
+        editor.settle_crossings().unwrap();
+    }
+}
+
 #[test]
 fn an_agents_capture_survives_a_concurrent_region_deletion() {
     let (mut a, track) = keys();
     let mut b = Rig::new("Other");
-    let sync = |a: &mut Rig, b: &mut Rig| {
-        let next = a.editor().seen() + 1;
-        let changes: Vec<_> = a
-            .editor()
-            .unsent()
-            .chain(b.editor().unsent())
-            .cloned()
-            .collect();
-        for rig in [a, b] {
-            let editor = &mut rig.core.editor;
-            editor
-                .receive((next..).zip(changes.iter().cloned()))
-                .unwrap();
-            editor.settle_crossings().unwrap();
-        }
-    };
     let region = a.edit(|e| e.add_midi_clip(track, 0, BAR, "")).unwrap();
     sync(&mut a, &mut b);
     a.set_overlapping_midi(OverlappingMidi::Merge);
@@ -1003,6 +1005,34 @@ fn what_arrives_late_or_after_a_step_back_can_come_before_the_first_note() {
         assert_eq!(heard(&rig, track), [64, 60]);
         assert!(notes[0].start < first - 16);
         assert_eq!(notes[1].start, first);
+    }
+}
+
+#[test]
+fn a_key_held_past_the_place_where_it_all_began_keeps_its_length() {
+    for record in [true, false] {
+        let (mut rig, track) = keys();
+        rig.set_overlapping_midi(OverlappingMidi::Merge);
+        rig.edit(|e| e.add_midi_clip(track, 0, BEAT, "")).unwrap();
+        rig.set_cycle(Some((0, BAR)), true);
+        rig.play();
+        wait(&mut rig, 1_000);
+        if record {
+            rig.record().unwrap();
+        }
+        tap(&mut rig, 60, 160);
+        wait(&mut rig, 1_340);
+        let from = rig.playhead().round() as Ticks;
+        tap(&mut rig, 61, 1_000);
+        let to = rig.playhead().round() as Ticks;
+        rig.stop();
+        if !record {
+            rig.capture_midi().unwrap();
+        }
+        let notes = rig.project().performance(track).notes;
+        let held = notes.iter().find(|n| n.key == 61).unwrap();
+        assert!(from < BAR / 2 && BAR / 2 < to);
+        assert_eq!((held.start, held.end), (from, to), "{record}");
     }
 }
 

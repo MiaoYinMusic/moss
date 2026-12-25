@@ -3199,6 +3199,42 @@ fn what_was_played_in_the_gap_stays_outside_when_the_cycle_moves() {
 }
 
 #[test]
+fn a_cycle_shortened_behind_the_playhead_leaves_this_pass_going() {
+    for mode in OverlappingMidi::ALL {
+        let mut p = punching(mode, 0, BAR);
+        p.cycle = Some((0, BAR));
+        p.tap(60, 0, 2 * BEAT);
+        p.play(NoteKind::PitchBend(0.5), 0, heard(0, 3 * BEAT));
+        p.cycle = Some((0, 2 * BEAT));
+        p.tap(62, 0, 13 * BEAT / 4);
+        p.take.look(heard(0, 5 * BEAT), 0., p.cycle);
+        let expected = [
+            (2 * BEAT, 5 * BEAT / 2, 60),
+            (13 * BEAT / 4, 15 * BEAT / 4, 62),
+        ];
+        assert_eq!(p.played(), expected, "{mode:?}");
+    }
+}
+
+#[test]
+fn a_key_held_out_of_the_last_pass_stays_when_the_cycle_moves_away() {
+    for mode in OverlappingMidi::ALL {
+        let mut p = punching(mode, BEAT, 2 * BEAT);
+        p.cycle = Some((0, BAR));
+        p.tap(60, 0, BEAT);
+        p.play(ON, 61, heard(1, 5 * BEAT / 4));
+        p.cycle = Some((3 * BEAT, BAR));
+        p.play(NoteKind::Off, 61, heard(1, 11 * BEAT / 4));
+        p.take.look(heard(3, 7 * BEAT / 2), 0., p.cycle);
+        let notes = p.take.notes().into_iter();
+        let notes: Vec<_> = notes.map(|n| (n.start, n.length, n.key)).collect();
+        let expected = [(BEAT, BEAT / 2, 60), (5 * BEAT / 4, 3 * BEAT / 4, 61)];
+        assert_eq!(notes, expected, "{mode:?}");
+        assert_eq!(p.take.passes().len(), 2);
+    }
+}
+
+#[test]
 fn a_punch_recovers_only_the_part_already_played() {
     let (left, right) = (BEAT, 3 * BEAT);
     for mode in OverlappingMidi::ALL {

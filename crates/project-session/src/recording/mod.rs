@@ -226,7 +226,7 @@ impl Recording {
         if !self.waits_for_punch(core, heard) {
             self.punch_in = None;
         }
-        self.look_for_capture(core);
+        (self.capture).look(core, &self.hands, &self.live_tracks, self.auditioned);
         if !self.running.notes.is_empty() {
             let playhead = core.engine.playhead();
             let cycle = core.transport.active_cycle();
@@ -587,15 +587,14 @@ impl Recording {
             core.begin_at(from);
             core.engine.record(from, core.preferences.count_in_bars);
         }
+        let records_notes = !self.running.notes.is_empty();
+        let punch = core.mix.punch.filter(|_| records_notes);
+        self.capture.punch = punch.map(|range| (range, Heard::default()));
         core.transport.playing = true;
         core.transport.recording = true;
         core.changed.transport = true;
         core.update_metronome();
         self.update_previews(core);
-    }
-
-    fn look_for_capture(&mut self, core: &Core) {
-        (self.capture).look(core, &self.hands, &self.live_tracks, self.auditioned);
     }
 
     fn start_audio(
@@ -643,6 +642,7 @@ impl Recording {
     /// Freeze both at the same stop. Without audio, the edit can land at once.
     pub fn stop(&mut self, core: &mut Core) {
         self.hear(core);
+        self.capture.punch_out();
         let heard = core.engine.heard_at(core.engine.host_time());
         if self.waits_for_punch(core, heard) {
             let takes = &mut self.running.audio;
@@ -677,10 +677,7 @@ impl Recording {
 
     /// Nothing records any more.
     fn after_end(&mut self, core: &mut Core) {
-        if core.transport.recording && core.mix.punch.is_some() {
-            self.look_for_capture(core);
-            self.capture.punch_out();
-        } else if core.transport.recording {
+        if core.transport.recording && core.mix.punch.is_none() {
             self.capture.reset(core, &self.hands);
         }
         self.punch_in = None;
@@ -696,6 +693,10 @@ impl Recording {
 
     /// Ends a recording and throws it away, including files still being closed.
     pub fn cancel(&mut self, core: &mut Core) {
+        if core.transport.recording {
+            self.hear(core);
+            self.capture.punch_out();
+        }
         core.note_rides.clear();
         let running = std::mem::take(&mut self.running);
         self.throw_away(running);

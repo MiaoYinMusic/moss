@@ -28,7 +28,7 @@ const DOWNBEAT: Ticks = TICKS_PER_QUARTER / 8;
 const SETTLED: Ticks = 2 * TICKS_PER_SHOWN_TICK;
 
 /// The shortest note: one tick of those that people see.
-const SHORTEST: Ticks = TICKS_PER_SHOWN_TICK;
+pub(super) const SHORTEST: Ticks = TICKS_PER_SHOWN_TICK;
 
 /// Musical time while recording. Later is greater.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -371,7 +371,10 @@ impl NoteTake {
                         self.skipped = self.skipped.max(skipped);
                     }
                 }
-                punch.place(self.engine_cycle, self.skipped, pass, tick)
+                let (pass, tick) = punch.place(self.engine_cycle, self.skipped, pass, tick);
+                // A cycle that has moved away from the range adds no pass.
+                let is_away = (self.engine_cycle).is_some_and(|(start, _)| start >= punch.right);
+                (if is_away { self.visible_pass() } else { pass }, tick)
             }
             None => (pass as usize, tick),
         };
@@ -590,23 +593,15 @@ impl NoteTake {
         struck
     }
 
-    /// Only the choice of take needs to know how long playback went on.
-    pub fn ended_at(&mut self, heard: Heard, cycling: bool) {
-        let place = Place {
-            pass: heard.pass.saturating_sub(self.first_pass) as usize,
-            tick: heard.tick.round() as Ticks,
-        };
-        self.ended_at = Some((place, cycling));
-    }
-
-    /// See `room`. Both count the passes as the engine does.
-    pub fn stay_between(&mut self, edges: [Option<Spot>; 2]) {
+    /// Only the choice of take needs to know how long playback went on. For `room` see there.
+    pub fn ended_at(&mut self, end: Spot, cycling: bool, room: [Option<Spot>; 2]) {
         let place = |(pass, tick): Spot| {
             let pass = pass.checked_sub(self.first_pass)? as usize;
             let tick = tick.round() as Ticks;
             Some(Place { pass, tick })
         };
-        let [first, last] = edges.map(|edge| edge.and_then(place));
+        self.ended_at = place(end).map(|end| (end, cycling));
+        let [first, last] = room.map(|edge| edge.and_then(place));
         self.room = (first.unwrap_or(BEFORE), last.unwrap_or(NEVER));
     }
 
@@ -985,9 +980,11 @@ impl NoteTake {
                 let regions = self.regions(editor, track).into_iter();
                 regions
                     .map(|region| {
-                        let new = region.into.is_none().then_some((region.start, region.end));
+                        let (is_new, filled) = (region.into.is_none(), (region.start, region.end));
                         let id = region.write(editor, &self.shared, track)?;
-                        self.trim_new(editor, id, new)?;
+                        if is_new {
+                            self.trim_new(editor, id, filled)?;
+                        }
                         Ok(id)
                     })
                     .collect()
@@ -1039,18 +1036,17 @@ impl NoteTake {
         &self,
         editor: &mut Editor,
         id: ClipId,
-        filled: Option<(Ticks, Ticks)>,
+        (from, to): (Ticks, Ticks),
     ) -> Result<(), EditError> {
-        let Some((from, to)) = filled else {
+        let clip = editor.project().clip(id).map(|c| (c.start, c.end()));
+        let Some((start, end)) = clip else {
             return Ok(());
         };
-        let clip = editor.project().clip(id).cloned();
-        let Some(clip) = clip else { return Ok(()) };
         let (left, right) = (self.room.0.tick, self.room.1.tick);
-        if clip.start < left && left <= from {
+        if start < left && left <= from {
             editor.trim_left(&[(id, left)])?;
         }
-        if to <= right && right < clip.end() {
+        if to <= right && right < end {
             editor.trim_right(&[(id, right)])?;
         }
         Ok(())
@@ -1064,7 +1060,7 @@ impl NoteTake {
         project.track(self.track).is_some() && is_mine
     }
 
-    fn usable_track(&self, editor: &mut Editor) -> Result<TrackId, EditError> {
+    pub fn usable_track(&self, editor: &mut Editor) -> Result<TrackId, EditError> {
         if self.can_use_track(editor) {
             return Ok(self.track);
         }
@@ -1192,12 +1188,12 @@ fn lay(
     let here = inside(editor, into, end, &here);
     let Some(seam) = seam else {
         let clips = editor.record_midi(track, into, start, last, &here, &controls)?;
-        if let (None, &[new]) = (into, clips.as_slice()) {
-            let moves = controls.iter().map(|c| (c.tick, c.tick));
-            let parts = here.iter().map(|n| (n.start, n.start + n.length));
-            let filled = parts
-                .chain(moves)
-                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let moves = controls.iter().map(|c| (c.tick, c.tick));
+        let parts = here.iter().map(|n| (n.start, n.start + n.length));
+        let filled = moves
+            .chain(parts)
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        if let (None, &[new], Some(filled)) = (into, clips.as_slice(), filled) {
             take.trim_new(editor, new, filled)?;
         }
         return Ok(clips);
