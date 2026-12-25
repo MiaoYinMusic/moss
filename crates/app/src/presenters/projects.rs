@@ -671,6 +671,12 @@ mod tests {
         for bad in ["../x", "", ":", "..", ".moss", "Song", "Song.moss"] {
             assert!(ProjectStore::destination(rig.folder(), bad).is_err());
         }
+        // The message has three short lines in the start window, and the advice is at its end.
+        let long = "Rehearsal Recording from the Old Theatre, second evening with everybody";
+        fs::create_dir(rig.folder().join(format!("{long}.moss"))).unwrap();
+        let why = ProjectStore::destination(rig.folder(), long).unwrap_err();
+        assert!(why.starts_with("“Rehearsal Recording") && why.ends_with("Choose another name."));
+        assert!(why.chars().count() < 90, "{why}");
         assert!(ProjectStore::open(rig.folder(), rig.profile.me().clone()).is_err());
         let path = store.profile.join("recent-v1");
         fs::write(&path, b"bad data").unwrap();
