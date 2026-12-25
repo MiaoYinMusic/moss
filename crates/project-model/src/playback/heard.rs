@@ -220,7 +220,7 @@ impl Project {
         }
         // Less than half a frame is not heard.
         if !reaches(whole.cross_in, whole.fade_in_ms, before + 0.01) {
-            piece.cross_in = FadeType::Out;
+            (piece.cross_in, piece.fade_in_curve) = (FadeType::Out, 0);
             (piece.fade_in_ms, piece.fade_in_before_ms) = (0., 0.);
         }
 
@@ -234,7 +234,7 @@ impl Project {
         }
         // The end of a cut lies behind it.
         if !reaches(whole.cross_out, whole.fade_out_ms, after - CUT_MS) {
-            piece.cross_out = FadeType::Out;
+            (piece.cross_out, piece.fade_out_curve) = (FadeType::Out, 0);
             (piece.fade_out_ms, piece.fade_out_after_ms) = (0., 0.);
         }
     }

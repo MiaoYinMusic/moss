@@ -366,6 +366,13 @@ impl Sounds {
     }
 }
 
+/// What is heard of a fade is in the part. The whole sound can have others outside of it.
+fn sound_the_same(old: &[(AudioSpan, AudioSpan)], new: &[(AudioSpan, AudioSpan)]) -> bool {
+    let place = |s: &AudioSpan| (s.clip, s.start, s.end, s.first_frame, s.frames);
+    let mut pairs = old.iter().zip(new);
+    old.len() == new.len() && pairs.all(|(a, b)| a.0 == b.0 && place(&a.1) == place(&b.1))
+}
+
 impl Request {
     fn check(&self, core: &Core, sounds: &Sounds, sharing: &Sharing) -> Result<(), SessionError> {
         let now = core.editor.project();
@@ -373,7 +380,7 @@ impl Request {
             return Err(SessionError::say(CHANGED));
         }
         for g in &self.groups {
-            let is_same = g.how != How::Record || g.parts == g.sound(now).0;
+            let is_same = g.how != How::Record || sound_the_same(&g.parts, &g.sound(now).0);
             if !is_same || !g.ids.iter().all(|&id| same_region(&self.before, now, id)) {
                 return Err(SessionError::say(CHANGED));
             }
