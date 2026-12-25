@@ -482,7 +482,7 @@ pub(super) fn window(
                 true => {
                     let name = cx.new(|cx| {
                         let mut field = TextField::with_value("First Snow".into(), cx);
-                        field.set_tall(true);
+                        field.set_tall(31.);
                         field
                     });
                     let group = &view.groups[0];

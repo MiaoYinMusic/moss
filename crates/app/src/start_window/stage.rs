@@ -436,7 +436,8 @@ pub(super) fn paint_playhead(x: Pixels, place: Bounds<Pixels>, window: &mut Wind
     paint_playhead_handle(point(x, place.top() + px(RULER)), window);
 }
 
-/// Left of a lane of this height. Without a color, it is only the outline of a track.
+/// Left of a lane, with this height without its gap. Without a color, it is only the outline
+/// of a track.
 pub(super) fn paint_sign(
     kind: TrackKind,
     color: Option<Hsla>,
@@ -447,7 +448,7 @@ pub(super) fn paint_sign(
 ) {
     let side = height.min(20.);
     let sign = Bounds::new(
-        lane + point(px(20. - side), px((height - side) / 2.)),
+        lane + point(px(20. - side), px((height + GAP - side) / 2.)),
         size(px(side), px(side)),
     );
     let quad = match color {

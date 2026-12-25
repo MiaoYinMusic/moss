@@ -148,7 +148,7 @@ pub struct TextField {
     masked: bool,
     /// Keep readable text, such as an invitation, out of diagnostic dumps.
     sensitive: bool,
-    is_tall: bool,
+    tall: Option<f32>,
 }
 
 #[derive(Clone)]
@@ -185,7 +185,7 @@ impl TextField {
             is_wrong: false,
             masked: false,
             sensitive: false,
-            is_tall: false,
+            tall: None,
         }
     }
 
@@ -206,8 +206,8 @@ impl TextField {
     }
 
     /// For a field that a window is about, and not one among many settings.
-    pub fn set_tall(&mut self, is_tall: bool) {
-        self.is_tall = is_tall;
+    pub fn set_tall(&mut self, height: f32) {
+        self.tall = Some(height);
     }
 
     pub fn is_sensitive(&self) -> bool {
@@ -739,9 +739,9 @@ impl Render for TextField {
             .bg(theme::window())
             .border_1()
             .border_color(border)
-            .when(self.is_tall, |div| {
+            .when_some(self.tall, |div, height| {
                 let glow = BoxShadow::new(px(0.), px(0.), border.opacity(0.15));
-                div.h(px(31.))
+                div.h(px(height))
                     .px(px(10.))
                     .rounded(px(7.))
                     .bg(theme::lcd())

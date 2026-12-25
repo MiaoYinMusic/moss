@@ -36,12 +36,6 @@ const ROW: f32 = 85.;
 
 impl StartWindow {
     pub(super) fn join_page(&self, cx: &Context<Self>) -> Div {
-        let chosen = self.chosen_session().and_then(|key| self.local_copy(key));
-        let rejoins = chosen.is_some_and(|(_, left)| left);
-        let warning = widgets::text(
-            "rejoin-warning",
-            "Rejoining will send changes made since you left to everyone.",
-        );
         let below = div()
             .flex_1()
             .min_h_0()
@@ -50,10 +44,7 @@ impl StartWindow {
             .px(px(16.))
             .pt(px(16.))
             .child(heading("Sessions").h(px(22.)).mx(px(8.)).mb(px(10.)))
-            .child(self.session_list(cx))
-            .when(rejoins, |it| {
-                it.child(warning.flex_none().px(px(8.)).py(px(9.)).text_size(px(12.)))
-            });
+            .child(self.session_list(cx));
         div()
             .flex_1()
             .min_h_0()
@@ -240,6 +231,9 @@ impl StartWindow {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let is_chosen = self.chosen_session() == Some(&key);
+        // Also while a copy of it gets its name.
+        let is_on_stage = self.session_on_stage();
+        let is_on_stage = is_on_stage.is_some_and(|(_, it)| std::ptr::eq(it, song));
         let copy = self.local_copy(&key);
         let names: Vec<_> = song.people.iter().map(|it| &*it.name).collect();
         let names = names.join(", ");
@@ -268,6 +262,12 @@ impl StartWindow {
                 .child(icon(Icon::Mac, 15., color.into()))
                 .child(text)
         });
+        let rejoins = is_chosen && copy.is_some_and(|(_, left)| left);
+        let warning = widgets::text(
+            "rejoin-warning",
+            "Rejoining will send changes made since you left to everyone.",
+        );
+        let warning = warning.mt(px(2.)).text_size(px(12.));
         let name = div()
             .id("name")
             .truncate()
@@ -275,6 +275,7 @@ impl StartWindow {
             .font_weight(FontWeight::SEMIBOLD)
             .tooltip(widgets::tip(song.name.clone()))
             .child(song.name.clone());
+        let name = div().flex_1().min_w_0().child(name).children(local);
         let line = div()
             .absolute()
             .top_0()
@@ -297,9 +298,9 @@ impl StartWindow {
             .cursor_pointer()
             .hover(|style| style.bg(theme::card()))
             .child(line.bg(gpui::white().opacity(0.094)))
-            .when(is_chosen, |row| row.child(mark()))
+            .when(is_on_stage, |row| row.child(mark()))
             .child(self.session_picture(copy.map(|it| it.0), &song.people))
-            .child(div().flex_1().min_w_0().child(name).children(local))
+            .child(name.when(rejoins, |it| it.child(warning)))
             .child(info.flex_none().w(px(250.)))
             .child(session_button(i, copy.map(|it| it.1), is_chosen, &key, cx))
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
@@ -335,8 +336,9 @@ impl StartWindow {
         };
         // Each one cuts a little out of the one before it.
         let badge = |badge: Div| {
-            let badge = badge.size(px(size + 4.)).text_size(px(text));
-            badge.border_2().border_color(rgb(BEHIND)).mx(px(-3.))
+            let badge = badge.size(px(size)).text_size(px(text));
+            let ring = div().flex_none().p(px(2.)).mx(px(-3.)).rounded_full();
+            ring.bg(rgb(BEHIND)).child(badge)
         };
         let more = people.len().saturating_sub(MOST_PEOPLE);
         let badges = people.iter().take(MOST_PEOPLE);
@@ -568,9 +570,14 @@ mod tests {
         let (view, cx) = sessions(cx);
         let mut events = cx.events(&view);
         assert!(cx.debug_bounds("rejoin-warning").is_none());
+        let button = cx.debug_bounds("open-session-2");
         click(cx, "open-session-2");
         assert!(events.try_recv().is_err());
-        assert!(cx.debug_bounds("rejoin-warning").is_some());
+        let warning = cx.debug_bounds("rejoin-warning").unwrap();
+        // The next click hits it without another look, and what it does is in the same row.
+        assert_eq!(cx.debug_bounds("choose-project"), button);
+        let row = cx.debug_bounds("session-2").unwrap();
+        assert!(warning.top() > row.top() && warning.bottom() < row.bottom());
         click(cx, "choose-project");
         assert!(matches!(
             events.try_recv(),

@@ -226,13 +226,13 @@ impl StartWindow {
     ) -> Self {
         let name = cx.new(|cx| {
             let mut field = TextField::with_value(data.suggested_name.clone(), cx);
-            field.set_tall(true);
+            field.set_tall(31.);
             field
         });
         let invite = cx.new(|cx| {
             let mut field = TextField::new("Paste a link", cx);
             field.set_sensitive(true);
-            field.set_tall(true);
+            field.set_tall(33.);
             field
         });
         for field in [&name, &invite] {
@@ -588,7 +588,7 @@ impl StartWindow {
     ) {
         let name = cx.new(|cx| {
             let mut field = TextField::with_value(name, cx);
-            field.set_tall(true);
+            field.set_tall(31.);
             field
         });
         Self::listen(&name, window, cx);
