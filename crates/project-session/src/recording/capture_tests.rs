@@ -1229,7 +1229,7 @@ fn a_wheel_turned_before_still_counts_after_an_old_movement() {
     let starts: Vec<_> = played.notes.iter().map(|n| n.start).collect();
     assert_eq!(starts, [2 * BEAT, 3 * BEAT]);
     for start in starts {
-        let before = played.controls.iter().filter(|c| c.tick <= start);
-        assert_eq!(before.last().map(|c| c.amount), Some(1.), "{start}");
+        let mut before = played.controls.iter().filter(|c| c.tick <= start);
+        assert_eq!(before.next_back().map(|c| c.amount), Some(1.), "{start}");
     }
 }
