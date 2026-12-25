@@ -1,5 +1,6 @@
 //! What people do with projects, alone and together.
 
+mod alternatives;
 mod arrangement;
 mod chords;
 mod concurrent_edits;
