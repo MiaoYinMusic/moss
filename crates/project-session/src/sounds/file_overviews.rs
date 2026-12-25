@@ -240,7 +240,7 @@ mod tests {
         let away = rig.folder().join("Away");
         std::fs::rename(&path, &away).unwrap();
         rig.open();
-        rig.until("missing", |s| s.file_state(song) == FileState::Missing);
+        rig.until("missing", |s| s.sounds.files.missing().eq([song]));
         let clip = rig.project().clips().next().unwrap().id;
         rig.edit(|e| e.delete_clips(&[clip])).unwrap();
         std::fs::rename(&away, &path).unwrap();
