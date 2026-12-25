@@ -4660,3 +4660,45 @@ fn a_curve_that_nobody_hears_does_not_stop_a_join() {
     assert_eq!(parts.len(), 3);
     assert!(same_or_refused(&mut rig, |r| r.join_regions(&parts[..2], None)));
 }
+
+/// The recording is stretched in one go across the new tempo, so a frame of the song is not
+/// one of the file.
+#[test]
+fn a_join_keeps_half_of_a_recording_that_follows_a_new_tempo() {
+    let mut rig = Rig::new("A");
+    let (track, first) = sing(&mut rig, 3);
+    let file = file_of(&rig, first);
+    let pair = rig.edit(|e| {
+        e.trim_right(&[(first, 2 * BAR)])?;
+        e.set_follow_tempo(&[first], true)?;
+        e.write_tempo(&[(BEAT, moss_project_model::Bpm::new(100.).unwrap(), None)])?;
+        let right = e.split_clips(&[first], BAR)?[0];
+        let whole = NewRecording {
+            frames: 288_000,
+            ..take(file)
+        };
+        let other = e.add_recording(track, whole, 2 * BAR, 2 * BAR, "Other")?;
+        Ok([right, other])
+    });
+    let spans = rig.project().audio_spans(track);
+    assert_eq!(spans.len(), 2);
+    assert!(spans[0].flex.is_some());
+    compare_join(&mut rig, &pair.unwrap());
+}
+
+/// Somebody stopped in the middle of the last pass, and an older take goes on there.
+#[test]
+fn a_join_keeps_the_seam_to_the_next_part_if_the_recording_ends_there() {
+    let mut rig = Rig::new("A");
+    let (track, first) = sing(&mut rig, 3);
+    rig.edit(|e| e.trim_right(&[(first, BAR / 2)])).unwrap();
+    let voice = folder(&mut rig, track, (BAR, 2 * BAR), &[240_000., 48_000.]);
+    comp(
+        &mut rig,
+        voice,
+        &[(0, BAR / 2, Some(0)), (BAR / 2, BAR, Some(1))],
+    );
+    let parts = rig.edit(|e| e.flatten_takes(&[voice])).unwrap();
+    assert_eq!(parts.len(), 2);
+    compare_join(&mut rig, &[first, parts[0]]);
+}
