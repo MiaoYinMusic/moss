@@ -11,6 +11,7 @@
 //!   and `plugins/state_saver.rs` puts its settings into the project.
 //! * `plugins/built_in_effects.rs`: Moss's own effects, which need no plugin.
 //! * `audio_cache.rs`: audio files, from the disk into memory.
+//! * `file_overviews.rs`: waveforms and facts for the files in view.
 //! * `shared_renders.rs` makes files for collaborators. `export/mod.rs` queues mixes, stems
 //!   and in-place audio for `export/bounce.rs`. Both use copies from `export/offline_plugins.rs`.
 //! * `import.rs`: audio files, from anywhere into the project.
@@ -22,6 +23,7 @@ pub(crate) use background_task::Task;
 pub(crate) use export::bounce::remove_old_measurements;
 mod audio_cache;
 mod export;
+mod file_overviews;
 mod import;
 mod plugins;
 mod sampler;
@@ -41,6 +43,7 @@ use moss_project_model::{Dirty, FileHash, PersonId, Project, Slot, SlotId, Track
 pub use audio_cache::{Analysis, Pitches};
 pub use controls::{BounceRange, FileState, SlotState, SlotStatus};
 pub use export::levels::*;
+pub use file_overviews::FileOverview;
 pub(crate) use plugins::parameter_recording::RecordedAutomation;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
 
@@ -85,6 +88,7 @@ pub(crate) struct News {
 #[derive(Default)]
 pub(crate) struct Sounds {
     files: Files,
+    overviews: file_overviews::Overviews,
     slots: Slots,
     last_touched: Option<(SlotId, u32)>,
     renders: Renders,
@@ -163,6 +167,7 @@ impl Sounds {
             .chain(self.measurements.needs())
             .cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
+        self.tick_overviews(core, has_edits);
 
         let changed = self.slots.revision != core.plugins.revision();
         if changed {
@@ -379,6 +384,7 @@ impl Sounds {
     /// The project goes on in another folder, with copies of all files that were
     /// complete. What is under way has to come into that one.
     pub fn store_changed(&mut self, core: &Core) {
+        self.overviews.store_changed();
         self.files.store_changed(&core.store);
         self.slots.store_changed();
         self.renders.store_changed();
@@ -397,6 +403,7 @@ impl crate::Session {
         self.sounds.bouncing.clear();
         self.sounds.tick_parameters(&mut self.core, true);
         self.sounds.renders = Renders::default();
+        self.sounds.overviews = Default::default();
         self.sounds.files = Files::default();
         self.finish_settings(true);
         self.sounds.slots.save_stats(&self.core);

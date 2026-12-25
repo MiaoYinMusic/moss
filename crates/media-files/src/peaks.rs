@@ -1,6 +1,7 @@
 //! Build waveform peak summaries.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::MediaError;
 
@@ -43,6 +44,8 @@ impl Peak {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Peaks {
     frames: usize,
+    /// Fine levels that are left out.
+    skipped: usize,
     levels: Vec<Vec<Peak>>,
 }
 
@@ -59,10 +62,26 @@ impl Peaks {
         self.levels.len()
     }
 
+    /// At most 4,096 blocks at the finest level, only to be drawn. A list of files keeps
+    /// one for each, whatever its length.
+    pub fn thinned(self: Arc<Self>) -> Arc<Self> {
+        let skip = self.levels.partition_point(|row| row.len() > 4096);
+        if skip == 0 {
+            return self;
+        }
+        Arc::new(Self {
+            frames: self.frames,
+            skipped: self.skipped + skip,
+            levels: self.levels[skip..].to_vec(),
+        })
+    }
+
     /// Largest blocks no wider than a pixel, or the finest level when zoomed in.
     pub fn level_for(&self, frames_per_pixel: usize) -> usize {
         let blocks = frames_per_pixel / BLOCK;
-        (blocks.max(1).ilog(4) as usize).min(self.levels.len().saturating_sub(1))
+        (blocks.max(1).ilog(4) as usize)
+            .saturating_sub(self.skipped)
+            .min(self.levels.len().saturating_sub(1))
     }
 
     /// Append complete interleaved stereo frames. The last partial block is
@@ -135,7 +154,7 @@ impl Peaks {
         if frames.start >= end {
             return (0.0, 0.0);
         }
-        let index = |frame: usize| (frame / BLOCK) >> (2 * level);
+        let index = |frame: usize| (frame / BLOCK) >> (2 * (self.skipped + level));
         let start = index(frames.start);
         let mut peak = row[start];
         for &next in &row[start + 1..=index(end - 1)] {
@@ -232,6 +251,37 @@ mod tests {
         let mut whole = Peaks::new();
         whole.append(&samples).unwrap();
         assert_eq!(restored, whole);
+    }
+
+    #[test]
+    fn thinning_keeps_the_extremes_and_the_last_partial_block() {
+        let mut full = Peaks::new();
+        for i in 0..16_385 {
+            let x = (i % 31) as f32 / 32.;
+            full.add(Peak::measure(&[-x, x], 2), BLOCK);
+        }
+        full.append(&[-1., 1.]).unwrap();
+        let full = Arc::new(full);
+        let thin = full.clone().thinned();
+        assert_eq!(thin.frames(), full.frames());
+        assert!(thin.levels[0].len() <= 4096);
+        assert_eq!(thin.levels() + 2, full.levels());
+        assert_eq!(thin.level_for(1), 0);
+        for level in 0..thin.levels() {
+            let width = BLOCK << (2 * (level + 2));
+            assert_eq!(thin.level_for(width), level);
+            for i in (0..full.frames()).step_by(width) {
+                assert_eq!(thin.range(level, i..i + 1), full.range(level + 2, i..i + 1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_waveform_keeps_every_level() {
+        let mut peaks = Peaks::new();
+        peaks.append(&[0.25; 2048]).unwrap();
+        let peaks = Arc::new(peaks);
+        assert!(Arc::ptr_eq(&peaks.clone().thinned(), &peaks));
     }
 
     #[test]

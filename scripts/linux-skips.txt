@@ -405,6 +405,12 @@ slicing_refuses_to_mute_a_region_ben_just_edited
 sounds::audio_cache::tests::a_missing_mono_take_is_analysed_and_warped_when_it_arrives
 sounds::audio_cache::tests::an_earlier_read_cannot_mark_a_downloaded_sound_missing
 sounds::audio_cache::tests::an_earlier_read_cannot_mark_a_rendered_sound_missing
+sounds::file_overviews::tests::an_unused_recording_gets_a_waveform_without_loading_its_samples
+sounds::file_overviews::tests::five_hundred_waveforms
+sounds::file_overviews::tests::missing_and_damaged_files_are_reported_quietly
+sounds::file_overviews::tests::only_the_rows_in_view_are_read
+sounds::file_overviews::tests::save_as_ignores_a_missing_file_in_the_old_folder
+sounds::file_overviews::tests::the_song_loads_before_the_rows
 sounds::tests::files_come_in_the_order_in_which_they_are_heard
 sounds::tests::flex::a_bounce_at_another_tempo_has_the_hit_where_the_markers_say
 sounds::tests::flex::a_file_is_analysed_when_it_comes
@@ -459,6 +465,7 @@ takes_and_comps_keep_their_numbers
 tests::a_partial_disk_write_cannot_be_finalized_as_a_good_recording
 tests::cancelled_before_eof_never_returns_a_partial_sound
 tests::extensible_wave_drops_an_incomplete_multichannel_frame
+tests::file_facts_describe_the_original_wav
 tests::float_wav_preserves_samples_and_progress_can_cancel
 tests::mono_resampling_keeps_duration_frequency_and_level
 tests::odd_unknown_chunks_and_unsigned_eight_bit_pcm

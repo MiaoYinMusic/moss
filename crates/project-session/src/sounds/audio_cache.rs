@@ -182,6 +182,8 @@ pub(super) struct Files {
     /// What was in the store when the project was opened, and has arrived since. To
     /// ask the store about one file takes as long as reading its whole folder.
     here: BTreeSet<FileHash>,
+    /// Of those, the ones that an overview could not be made of.
+    unreadable: BTreeSet<FileHash>,
     /// What the plan wants, the next to be heard first.
     wanted: Vec<FileHash>,
     /// Counts the changes of `wanted`.
@@ -220,6 +222,7 @@ impl Files {
     pub fn look_into(&mut self, store: &Store) {
         let files = store.list().unwrap_or_default();
         self.here = files.into_iter().map(file_hash).collect();
+        self.unreadable.clear();
     }
 
     /// Loads what is wanted. Returns what is there now.
@@ -303,6 +306,7 @@ impl Files {
     fn look_for(&mut self, files: impl Iterator<Item = FileHash>) {
         for file in files {
             self.here.insert(file);
+            self.unreadable.remove(&file);
             // A pending read may have looked before the file was there.
             if let Some(found) = self.files.get(&file)
                 && !matches!(found.content, Content::Ready(_))
@@ -367,9 +371,14 @@ impl Files {
         come
     }
 
-    fn load(&mut self, core: &mut Core) {
+    /// How many files are being read.
+    pub fn readers(&self) -> usize {
         let is_loading = |file: &&File| matches!(file.content, Content::Loading(..));
-        let busy = self.files.values().filter(is_loading).count();
+        self.files.values().filter(is_loading).count()
+    }
+
+    fn load(&mut self, core: &mut Core) {
+        let busy = self.readers();
         let next: Vec<_> = (self.wanted.iter())
             .filter(|file| !self.files.contains_key(file))
             .take(READERS.saturating_sub(busy))
@@ -627,6 +636,14 @@ impl Files {
         self.here.contains(&hash)
     }
 
+    /// Looking at it has shown that it is not there any more, or that it is damaged.
+    pub fn is_bad(&mut self, file: FileHash, is_there: bool) {
+        match is_there {
+            true => self.unreadable.insert(file),
+            false => self.here.remove(&file),
+        };
+    }
+
     /// Something has been written into the store.
     pub fn add_to_store(&mut self, file: FileHash) {
         self.look_for([file].into_iter());
@@ -818,6 +835,7 @@ impl Files {
             Some(Content::Missing) => FileState::Missing,
             // It waits for its turn.
             None if self.wanted.contains(&hash) => FileState::Loading(0.0),
+            None if self.unreadable.contains(&hash) => FileState::Damaged,
             None if self.is_here(hash) => FileState::OnDisk,
             None => FileState::Missing,
         }
