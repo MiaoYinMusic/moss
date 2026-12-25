@@ -60,6 +60,11 @@ shot added.png
 key cmd-z
 wait-for #file-uses "Unused"
 shot undone.png
+click #file-0
+key cmd-enter
+wait-for #file-uses "1 use"
+key cmd-z
+wait-for #file-uses "Unused"
 key cmd-z
 wait-for #file-uses "2 uses"
 key cmd-f

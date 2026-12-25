@@ -240,6 +240,10 @@ pub(crate) fn capture(show: &str, args: &crate::args::Args) -> Result<(), String
                 panel.select(chorus.map(|r| r.audio.file), cx);
                 panel.unused = show == "audio-unused";
                 panel.filter(cx);
+                if panel.unused {
+                    // One that is still on its way.
+                    panel.choose(2, cx);
+                }
                 if matches!(show, "audio-open" | "audio-small") {
                     panel.fold(true, cx);
                 }
