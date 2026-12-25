@@ -361,6 +361,8 @@ mod tests {
         };
         assert_eq!(told(&rig), 1);
         assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+        // An agent asks for what is so already.
+        rig.set_monitoring(track, true).unwrap();
         let come_back = |rig: &mut Rig, is_there: bool| {
             let mut new = None;
             let session = &mut **rig;

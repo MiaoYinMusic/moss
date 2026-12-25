@@ -1189,6 +1189,8 @@ fn several_audio_tracks_get_inputs_side_by_side(cx: &mut TestAppContext) {
     let _tiny = r.use_inputs(1);
     r.makes_none(|r| r.press("enter", false));
     assert!(r.has_dialog() && r.is_shown("new-track-problem"));
+    r.click_and_draw("new-monitoring");
+    assert!(!r.is_shown("new-track-hint"), "no tracks will be made");
 }
 
 #[gpui::test]
@@ -1361,18 +1363,45 @@ fn unfolding_the_details_calls_off_what_waits_for_the_device(cx: &mut TestAppCon
     assert!(r.has_dialog() && r.is_shown("new-monitoring"));
 }
 
+#[gpui::test]
+fn opening_a_list_calls_off_what_waits_for_the_device(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let _interface = r.use_inputs(4);
+    r.open_details(Place::Dialog);
+    r.choose_input("new-input-1");
+    let output = r.center("details-output");
+    r.calls_off(|window, cx| click_at_once(output, 1, window, cx));
+    assert!(r.is_shown("details-output-0"));
+    r.close_cards();
+    r.calls_off(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("down").unwrap(), cx);
+    });
+    assert!(r.is_shown("new-input-0"));
+}
+
 /// The boxes are off as long as there is no device.
 #[gpui::test]
 fn what_was_shown_as_off_stays_off_when_a_device_comes(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    r.open_details(Place::Dialog);
-    r.click_widget("more-tracks");
-    r.click_widget("new-record-enable");
-    r.click_and_draw("new-audio");
-    let _interface = r.use_inputs(2);
-    let new = r.makes(2, |r| r.press("enter", false));
-    assert_eq!(r.inputs(&new), ["Input 1", "Input 2"]);
-    assert_eq!(r.armed(&new), [false, false]);
+    for device_comes in [false, true] {
+        r.open_details(Place::Dialog);
+        r.click_widget("more-tracks");
+        r.click_widget("new-record-enable");
+        r.click_and_draw("new-audio");
+        if device_comes {
+            let _interface = r.use_inputs(2);
+            let new = r.makes(2, |r| r.press("enter", false));
+            assert_eq!(r.inputs(&new), ["Input 1", "Input 2"]);
+            assert_eq!(r.armed(&new), [false, false]);
+        } else {
+            // For instruments it still counts.
+            r.calls_off(|window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("left").unwrap(), cx);
+            });
+            let new = r.makes(2, |r| r.press("enter", false));
+            assert_eq!(r.armed(&new), [true, true]);
+        }
+    }
 }
 
 /// Nobody sees there that a microphone will be heard.
