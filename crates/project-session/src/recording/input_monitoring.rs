@@ -395,6 +395,13 @@ mod tests {
         assert_eq!(listen(&mut rig, &mut mic, 2., 220), 0.);
         assert_eq!(rig.track_state(track).input_monitoring, Overload);
         assert!(rig.notices().iter().any(|text| text.contains("full level")));
+        // Nothing has changed on this track, so the other one stays muted.
+        let other = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Other", None))
+            .unwrap();
+        rig.set_monitoring(other, false).unwrap();
+        assert_eq!(rig.track_state(track).input_monitoring, Overload);
+        assert_eq!(listen(&mut rig, &mut mic, 0.3, 10), 0.);
         rig.set_monitoring(track, false).unwrap();
         rig.set_monitoring(track, true).unwrap();
         assert!(listen(&mut rig, &mut mic, 0.3, 10) > 0.1);

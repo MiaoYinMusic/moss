@@ -1312,6 +1312,88 @@ fn a_change_calls_off_what_waits_for_the_device(cx: &mut TestAppContext) {
     assert_eq!(r.inputs(&[new]), ["Input 2"]);
 }
 
+/// The cards of an empty song stay after Cancel, and could still make the track.
+#[gpui::test]
+fn cancel_calls_off_what_waits_for_the_device(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let _interface = r.use_inputs(4);
+    r.open_cards(Place::EmptySong);
+    r.choose_input("new-input-1");
+    r.press("alt-cmd-n", false);
+    r.frames();
+    assert!(r.has_dialog());
+    r.makes_none(|r| {
+        r.cx.update(|window, cx| {
+            for key in ["enter", "escape"] {
+                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+            }
+        });
+    });
+    assert!(!r.has_dialog());
+    assert_eq!(r.chosen_card(), Some(1));
+}
+
+/// Nobody sees there that a microphone will be heard.
+#[gpui::test]
+fn what_is_folded_away_opens_no_input(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let _interface = r.use_inputs(4);
+    r.open_details(Place::Dialog);
+    r.click_widget("new-audio");
+    r.click_widget("new-monitoring");
+    r.click_widget("new-record-enable");
+    r.click_and_draw("new-track-details");
+    r.click_widget("new-bus");
+    let new = r.makes_one(|r| r.press("a", false));
+    assert_eq!(
+        (r.armed(&[new]), r.monitored(&[new])),
+        (vec![false], vec![false])
+    );
+}
+
+/// Record Enable lets an input through, too.
+#[gpui::test]
+fn tracks_without_an_input_of_their_own_are_not_armed(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let _interface = r.use_inputs(2);
+    r.open_cards(Place::Dialog);
+    let old = r.makes_one(|r| r.press("a", false));
+    (r.document).update(r.cx, |w, _| w.session_mut().arm_track(old, true));
+    assert_eq!(
+        (r.inputs(&[old]), r.armed(&[old])),
+        (vec!["Input 1".into()], vec![true])
+    );
+
+    r.open_details(Place::Dialog);
+    r.choose_input("new-input-1");
+    r.click_widget("more-tracks");
+    r.click_widget("new-record-enable");
+    let new = r.makes(2, |r| r.press("enter", false));
+    assert_eq!(r.inputs(&new), ["Input 2", "Input 1"]);
+    assert_eq!(r.armed(&new), [true, false]);
+    assert_eq!(r.armed(&[old]), [true], "it had this input before");
+}
+
+/// "Press Create again to go on without it" is no consent to the next device.
+#[gpui::test]
+fn without_their_device_new_tracks_do_not_listen_to_another(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut first = r.use_inputs(2);
+    r.open_details(Place::Dialog);
+    r.choose_input("new-input-0");
+    r.click_widget("more-tracks");
+    r.click_widget("new-monitoring");
+    r.click_widget("new-record-enable");
+    first.disconnect();
+    r.tick();
+    r.makes_none(|r| r.press("enter", false));
+    assert!(r.has_dialog() && r.is_shown("new-track-problem"));
+    let _next = r.use_inputs(2);
+    let new = r.makes(2, |r| r.press("enter", false));
+    assert_eq!(r.monitored(&new), [false, false]);
+    assert_eq!(r.armed(&new), [false, false]);
+}
+
 #[gpui::test]
 fn moss_remembers_whether_the_details_are_unfolded(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -1331,6 +1413,14 @@ fn moss_remembers_whether_the_details_are_unfolded(cx: &mut TestAppContext) {
     assert!(r.is_shown("new-track-name"));
     r.click_and_draw("new-track-details");
     assert!(!r.is_shown("new-track-name") && !kept());
+
+    // The cards below the dialog are the same as before, but they follow.
+    r.press("alt-cmd-n", false);
+    r.frames();
+    assert!(r.has_dialog());
+    r.click_and_draw("new-track-details");
+    r.close_cards();
+    assert!(r.is_shown("new-track-name") && kept());
 }
 
 #[gpui::test]
@@ -1347,6 +1437,25 @@ fn a_name_that_is_being_typed_moves_into_the_dialog(cx: &mut TestAppContext) {
     assert_eq!(r.names(&[new]), ["Vocal"]);
     r.press("space", false);
     assert!(r.is_playing());
+}
+
+/// Or the first letters of the name would be key commands.
+#[gpui::test]
+fn a_field_that_has_the_keys_moves_into_the_dialog(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for (field, count, name) in [
+        ("new-track-name", 1, "2"),
+        ("new-track-number", 2, "Inst 1"),
+    ] {
+        r.open_details(Place::EmptySong);
+        r.click_widget(field);
+        add_a_track_as_ben(&mut r);
+        r.frames();
+        assert!(r.has_dialog(), "{field}");
+        r.cx.simulate_input("2");
+        let new = r.makes(count, |r| r.press("enter", false));
+        assert_eq!(r.names(&new[..1]), [name]);
+    }
 }
 
 // ---- small windows ---------------------------------------------------------
