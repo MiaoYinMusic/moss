@@ -363,6 +363,7 @@ impl ActionRunner {
         }
         let mut work = None;
         let mut request_pitch = None;
+        let mut request_overview = None;
         let mut numbers = Numbering::default();
         // Check the draft, including indirect changes such as quantizing.
         let protected = session
@@ -393,6 +394,7 @@ impl ActionRunner {
                         pitches,
                         frames,
                         request_pitch: &mut request_pitch,
+                        request_overview: &mut request_overview,
                         aliases: &aliases,
                         new: &mut new,
                         ambiguous: &mut ambiguous,
@@ -441,6 +443,9 @@ impl ActionRunner {
         });
         if let Some(file) = request_pitch {
             session.pitches(file);
+        }
+        if let Some(file) = request_overview {
+            session.request_file_overview(file);
         }
         match (problem, result) {
             (Some(problem), _) if problem.is_early => Ok(Outcome::NotYet(problem.text)),

@@ -45,6 +45,7 @@ pub(crate) struct ActionContext<'a> {
     pub pitches:
         &'a dyn Fn(&Project, moss_project_model::SourceId) -> Option<moss_project_session::Pitches>,
     pub request_pitch: &'a mut Option<FileHash>,
+    pub request_overview: &'a mut Option<FileHash>,
     pub frames: &'a dyn Fn(FileHash) -> Option<u64>,
     pub hits: &'a Hits<'a>,
     /// The action that sets each “as” name of the request, counted from 1.

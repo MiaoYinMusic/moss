@@ -270,6 +270,7 @@ fn inspect(d: &mut ActionRunner, s: &mut Session) -> Value {
     pointing.as_object_mut().unwrap().remove("names_are_data");
     assert_eq!(pointing, view["pointing"]);
     for kind in [
+        "audio",
         "plugins",
         "tempo",
         "signatures",
@@ -281,7 +282,9 @@ fn inspect(d: &mut ActionRunner, s: &mut Session) -> Value {
         "history",
     ] {
         let page = pages(d, s, json!({"kind":kind}));
-        if kind == "history" {
+        if kind == "audio" {
+            assert_eq!(list(&page["items"]).len(), s.editor().audio_files().len());
+        } else if kind == "history" {
             assert_eq!(list(&page["items"]).len(), s.history().len());
         } else {
             view[kind] = page["items"].clone();
@@ -462,6 +465,7 @@ fn restored(before: &Project, after: &Project, request: &Request) {
         request.actions.iter().any(|a| matches!(
             string(&a["do"]),
             "add_region"
+                | "add_audio"
                 | "copy_regions"
                 | "duplicate_track"
                 | "make_independent"
@@ -1849,6 +1853,13 @@ fn recordings(seed: u64) -> Counts {
         p.send(&mut s, json!([a]));
         in_phase(&s);
     }
+    let audio = pages(&mut p.desk, &mut s, json!({"kind":"audio"}));
+    let file = &audio["items"][0]["recording"];
+    p.send(
+        &mut s,
+        json!([{"do":"add_audio","recording":file,"track":track,"at":"1"}]),
+    )
+    .unwrap();
     p.counts
 }
 

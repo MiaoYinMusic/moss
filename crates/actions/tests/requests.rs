@@ -534,6 +534,10 @@ fn run_every_example_twice_and_restore_the_song() {
         if action.name == "import_audio" {
             example["path"] = json!(rig.folder().join("Clicks.wav"));
         }
+        if action.name == "add_audio" {
+            let audio = read(&mut d, &mut rig, json!({"kind":"audio"}));
+            example["recording"] = audio["items"][0]["recording"].clone();
+        }
         if action.name == "import_midi" {
             let path = rig.folder().join("Keys.mid");
             let clip = rig
@@ -663,6 +667,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "add_group" => ("tracks", json!(["Bass", "Missing"])),
             "remove_group" | "set_group" => ("group", json!("g999")),
             "add_zone" => ("region", json!("r1")),
+            "add_audio" => ("recording", json!("unknown")),
             "set_zone" => ("keys", json!(["C4", "C2"])),
             "remove_zone" => ("zone", json!("z999")),
             "map_zones" => ("first", json!(128)),
@@ -2404,6 +2409,154 @@ fn all_drum_pad_names_play_the_keys_in_read_strip() {
         assert_eq!(part["events"][i][4], name);
         assert_eq!(part["events"][i][2], kit["pads"][&name]);
     }
+}
+
+#[test]
+fn audio_lists_unused_recordings_and_adds_them_without_covering_a_region() {
+    let mut rig = Rig::new("Test");
+    let mut d = ActionRunner::new("Band");
+    let clip = import_clicks(&mut rig);
+    rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+    rig.open();
+    let unused = json!({"kind":"audio","unused":true});
+    let list = read(&mut d, &mut rig, unused.clone());
+    let row = &list["items"][0];
+    assert_eq!(row["person"], "Test");
+    assert!(row["unix_ms"].is_u64());
+    assert_eq!(row["name"], "Clicks.wav");
+    assert_eq!(row["state"], "ready");
+    assert_eq!(row["seconds"], 4.);
+    assert_eq!(row["uses"], 0);
+    let add = request(json!([{
+        "do":"add_audio","recording":row["recording"],"track":"Clicks","at":"2"
+    }]));
+    let first = perform(&mut d, &mut rig, &add).unwrap();
+    let done = &first["done"][0];
+    assert_eq!(done["new_track"], false);
+    assert_eq!(done["start"], "2");
+    assert_eq!(done["end"], "4");
+    assert_eq!(read(&mut d, &mut rig, unused)["items"], json!([]));
+    let used = read(&mut d, &mut rig, json!({"kind":"audio"}));
+    let file = &used["items"][0];
+    assert_eq!(file["recording"], row["recording"]);
+    assert_eq!(file["regions"], json!([done["region"]]));
+    assert_eq!(file["tracks"], json!([done["track"]]));
+    let second = perform(&mut d, &mut rig, &add).unwrap();
+    assert_eq!(second["done"][0]["new_track"], true);
+    assert_ne!(second["done"][0]["track"], done["track"]);
+    d.undo(&mut rig, second["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(rig.project().clips().len(), 1);
+    assert_eq!(rig.project().tracks_in_order().len(), 1);
+}
+
+#[test]
+fn audio_reads_the_whole_sample_after_its_trimmed_zone_is_gone() {
+    let mut rig = Rig::new("Test");
+    let mut d = ActionRunner::new("Band");
+    let path = rig.folder().join("Bell.wav");
+    moss_media_files::write_wav(&path, &[0.; 48_000], 48_000., 1, Format::Pcm24).unwrap();
+    let sampler = json!({"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Kit"});
+    perform(&mut d, &mut rig, &request(json!([sampler]))).unwrap();
+    let job = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"add_zone","slot":"s1","path":path}])),
+    )
+    .unwrap();
+    finish(&mut d, &mut rig, job["job"].as_u64().unwrap());
+    let trim = json!({"do":"set_zone","zone":"z1","end_seconds":0.25});
+    perform(&mut d, &mut rig, &request(json!([trim]))).unwrap();
+    let audio = json!({"kind":"audio"});
+    let list = read(&mut d, &mut rig, audio.clone());
+    let row = &list["items"][0];
+    assert_eq!(row["zones"], json!(["z1"]));
+    assert_eq!(row["uses"], 1);
+    assert_eq!(row["seconds"], 1.);
+    let remove = json!({"do":"remove_zone","zone":"z1"});
+    perform(&mut d, &mut rig, &request(json!([remove]))).unwrap();
+    rig.open();
+    let unread = read(&mut d, &mut rig, audio.clone());
+    assert_eq!(unread["items"][0]["uses"], 0);
+    assert!(unread["items"][0]["seconds"].is_null());
+    let add = request(json!([{"do":"add_audio","recording":row["recording"],"at":"1"}]));
+    let before = rig.editor().document().clone();
+    let wait = d.perform(&mut rig, &Pointing::default(), &add).unwrap();
+    assert!(matches!(wait, Outcome::NotYet(_)));
+    assert_eq!(rig.editor().document(), &before);
+    rig.show_files(&[]);
+    let done = perform(&mut d, &mut rig, &add).unwrap();
+    assert_eq!(done["done"][0]["end"], "1.3");
+    let after = read(&mut d, &mut rig, audio);
+    let file = &after["items"][0];
+    assert_eq!(file["seconds"], 1.);
+    assert!(file["format"].is_string());
+    assert_eq!(file["sample_rate"], 48_000.);
+    assert_eq!(file["bits"], 24);
+    assert_eq!(file["channels"], 1);
+    assert!(file["bytes"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn audio_with_others_is_requested_when_a_region_needs_it() {
+    use moss_project_model::{FileHash, NewRecording, TrackKind};
+    use moss_project_session::FileState;
+
+    let (mut host, mut guest) = together();
+    let file = FileHash([73; 32]);
+    let recording = NewRecording {
+        file,
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    host.edit(|e| {
+        e.group("Record", |e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let id = e.add_recording(track, recording, 0, 0, "Solo")?;
+            e.delete_clips(&[id])
+        })
+    })
+    .unwrap();
+    agree(&mut host, &mut guest);
+    let mut d = ActionRunner::new("Band");
+    let audio = json!({"kind":"audio"});
+    let list = read(&mut d, &mut guest, audio.clone());
+    let row = &list["items"][0];
+    assert_eq!(row["state"], "with others");
+    assert_eq!(row["uses"], 0);
+    assert!(guest.is_with_others(file));
+    let add = json!({"do":"add_audio","recording":row["recording"],"at":"1"});
+    perform(&mut d, &mut guest, &request(json!([add]))).unwrap();
+    guest.until("waiting for the recording", |s| {
+        matches!(s.file_state(file), FileState::Downloading(_))
+    });
+    let fetching = read(&mut d, &mut guest, audio);
+    assert_eq!(fetching["items"][0]["state"], "downloading");
+    assert_eq!(fetching["items"][0]["percent"], 0);
+}
+
+#[test]
+fn an_unknown_recording_or_track_leaves_the_song_alone() {
+    let mut rig = Rig::new("Test");
+    let mut d = ActionRunner::new("Band");
+    let before = rig.editor().document().clone();
+    for (bad, word) in [
+        (
+            json!({"do":"add_audio","recording":"unknown","at":"1"}),
+            "read audio",
+        ),
+        (
+            json!({"do":"add_audio","recording":"unknown","at":"1","track":"Lost"}),
+            "Lost",
+        ),
+    ] {
+        let error = perform(&mut d, &mut rig, &request(json!([bad]))).unwrap_err();
+        assert!(error.text.contains(word), "{error}");
+    }
+    assert_eq!(rig.editor().document(), &before);
+    let bad = json!({"kind":"tempo","unused":true});
+    assert!(d.read(&mut rig, &Pointing::default(), bad).is_err());
 }
 
 #[test]

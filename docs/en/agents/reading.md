@@ -9,6 +9,7 @@ Call `look` for short IDs. Then pass a `kind` and target to `read`, as in `{"kin
 | Project | Name, tempo, time signature, key signature if set, chord count, arrangement sections, markers, tracks with owners, instruments and fader settings, and the regions on each track |
 | Region | Notes, pitch bend, pedal events, trims, gain and fades. Recordings list transient positions and strengths in playback order. Positions follow reverse playback and return to their original values when Flex is off. Markers that only anchor edges don’t count as transients |
 | Mix | Channel strips, sends, effects, current knob values, ranges, units and automation curves |
+| Project audio | Recordings and samples, including files the song no longer uses |
 | Sound | Peaks, loudness and spectrum for part of a track or the whole mix. Compare measurements before and after an edit |
 | Selection | What the person has selected, the playhead position and the cycle range. The person can point in Moss and tell the agent “here” |
 | History | Who changed what recently |
@@ -27,11 +28,20 @@ You can write numeric values and positions back as you read them. `text` gives a
 | `automation` | Omit `track` for pages of curves. Each entry gives the channel strip `track`, target (`control`, `send` or a slot with a knob or parameter), point count `points` and first and last positions `from` and `to`. Supply `track` for individual points. Read `tempo` separately |
 | `strip` | Give `track`, such as `"t1"`. The channel strip lists groups, Flex mode, MIDI effects, instrument, audio effects, side chain sources, output pairs and their channel strips. A plug-in that runs here has `takes_notes` if it has a note input and `sends_notes` if it has a note output. See [Notes for third-party effects](../features/instruments-and-routing.md#notes-for-third-party-effects). For Drums, `pads` maps drum names to note names |
 | `knobs`, `parameters`, `presets` | Give `slot`, such as `"s1"`. Before you insert a built-in effect or instrument, `knobs` and `presets` also accept its name, as in `{"kind":"knobs","slot":"EQ"}`. Each knob row gives the name, range or choices, default and unit for numeric values. Limiter adds `ceiling` for true peak headroom. For Chord, `voice_off` explains that `25 st` turns off a voice. An inserted Chord also lists chords by key. AU, VST3 and CLAP values come from the running instance. If only shared automation names are available, you get IDs and names. For `knobs` or `parameters`, give `track` for all MIDI effects, the instrument and audio effects on a track, or `slots` for a list of IDs. These summaries show only changed knobs, as described below |
+| `audio` | One row per [project audio file](#project-audio), newest first. Use `{"kind":"audio","unused":true}` for unused files only |
 | `zones` | Give the Sampler `slot`. Each zone includes the source recording ID `recording`, file name (region name or recording ID if the original name is unavailable), root key, key and velocity ranges, start, end, loop times, crossfade, gain, pan, cents, choke group and reverse setting |
 | `pitches` | Give an audio `region` with Flex Pitch on. Moss asks you to wait if analysis is incomplete. Results give note names, offsets in cents, positions, lengths, levels and individual adjustments. Moss reports pitches before it applies region transposition. Supply `take` to inspect one take without switching playback. For a comp, omit `take` for playback order. Moss trims each note to the comp boundaries when reporting its position and length. Use each row’s `take` and `number` within that take together to edit the note |
 | `region`, `details`, `takes`, `flex` | Give `region`, such as `"r1"`. Like `region`, `details` also accepts `regions`. Read up to 100 regions per page. Continue with `more` and `skip`. The `defaults` field lists omitted fields and values |
 
 Use `read project` for the main track and subtracks of a [track stack](editing.md#edit-several-channel-strips-at-once). Each track has `stack`. Main tracks have `stack_kind` and `subtracks`. Tracks in a Folder Stack also have `effective_volume_db`.
+
+## Project audio
+
+`read audio` returns up to 100 files in `items`. While `more` is positive, pass the returned `skip`. Each row gives the same `recording` ID as `details` and `zones`, the file’s `name`, and `person` and `unix_ms` as in history.
+
+- `uses` counts the `regions` and Sampler `zones` that use the file. These lists and `tracks` give short IDs. A take folder counts once for each file, even for a take you don’t hear.
+- `seconds` is the length of the whole file. It is `null` if Moss knows only the sample’s trim. Once Moss has read the file overview, the row also gives `format`, `sample_rate` in Hz, `bits` when known, `channels` and `bytes`.
+- `state` is `ready` even for an unused file on disk. Other states are `loading`, `downloading` (both with `percent`), `damaged`, `missing` and `with others`. The last means someone else may have the file. Reading the list does not fetch it. Use [`add_audio`](editing.md#write-regions) to bring it into the song.
 
 ## Favorites and groups of plug-ins
 

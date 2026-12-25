@@ -18,7 +18,7 @@ While a client is connected, **AI** replaces Share on the right of the control b
 
 ### Read details
 
-Pass a `kind` and target to `read` as described in [Read a project](reading.md). For example, use `{"kind":"region","region":"r1"}`. To check the whole song, send `{"kind":"check"}`.
+Pass a `kind` and target to `read` as described in [Read a project](reading.md). For example, use `{"kind":"region","region":"r1"}`. Use `{"kind":"audio"}` to list project recordings and samples for `add_audio`. Add `"unused":true` for unused files only. To check the whole song, send `{"kind":"check"}`.
 
 ### Find actions
 

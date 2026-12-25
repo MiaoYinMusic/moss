@@ -12,7 +12,7 @@
 | [Sampler](editing.md#sampler) | `add_zone`, `set_zone`, `slice_zone`, `map_zones`, `remove_zone`, `slice_region` |
 | [Flex Pitch](editing.md#flex-pitch) | `correct_pitch`, `set_pitch`, `move_pitch_notes`, `split_pitch_note`, `join_pitch_notes`, `reset_pitch`, `notes_from_audio` |
 | [Automation](editing.md#automation) | `write_automation`, `delete_automation`, `thin_automation` |
-| [Write regions](editing.md#write-regions) | `add_region`, `add_notes` |
+| [Write regions](editing.md#write-regions) | `add_audio`, `add_region`, `add_notes` |
 | [Notes and controllers](editing.md#notes-and-controllers) | `split_notes`, `join_notes`, `remove_overlaps`, `change_notes`, `delete_notes`, `transpose`, `legato`, `change_speed`, `write_controller`, `delete_controller` |
 | [Regions](editing.md#regions) | `move_regions`, `copy_regions`, `delete_regions`, `split_regions`, `join_regions`, `trim_region`, `set_region`, `make_independent`, `duplicate_part`, `stretch_midi`, `pack_takes`, `unpack_takes`, `edit_take`, `choose_take`, `comp`, `flatten_takes`, `slice_at_hits`, `reset_flex` |
 | [Timing](editing.md#quantize-swing-and-align) | `flex_marker`, `quantize`, `swing`, `align`, `apply_groove`, `humanize` |
