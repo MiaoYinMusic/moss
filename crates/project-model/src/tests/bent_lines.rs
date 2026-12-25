@@ -1,12 +1,14 @@
 //! Lines of automation that are bent: what is written down, and what it becomes when
 //! several people and older versions of Moss work on it.
 
+use std::ops::Range;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
 use super::project_folder::Scratch;
 use super::*;
+use crate::demo::SplitMix64;
 use crate::{
     Automated, Bend, ChangeKind, ClipTarget, ControlKind, Curve, EditError, Field, NewControl,
     Point, UndoScope, Value, change::Write,
@@ -429,5 +431,127 @@ fn a_bend_changes_what_a_file_is_made_from_and_straight_lines_keep_it() {
         }
         bend(&mut e, of, 2, 0.0);
         assert_eq!(recipes(&e), straight);
+    }
+}
+
+/// How far up a curve is at each 240th tick of eight bars, and before and after each of
+/// these times.
+fn heights(e: &Editor, of: Automated, edges: &[Ticks]) -> Vec<(Ticks, [f64; 2])> {
+    let curve = e.project().curve(of).unwrap();
+    let ticks = (0..8 * BAR).step_by(240).chain(edges.iter().copied());
+    let height = |value| of.height(value);
+    let at = |tick| [curve.before(tick), curve.at(tick as f64)].map(height);
+    ticks.map(|tick| (tick, at(tick))).collect()
+}
+
+/// An edit between two times, and the part in which it may change what is heard.
+type Edit = fn(&mut Editor, Automated, Range<Ticks>) -> Result<Range<Ticks>, EditError>;
+
+const EDITS: [(&str, Edit); 9] = [
+    ("points on the lines", |e, of, r| {
+        let curve = e.project().curve(of).unwrap().clone();
+        let ticks = [r.start, r.start + 1, (r.start + r.end) / 2, r.end];
+        e.add_points(of, &ticks.map(|tick| (tick, curve.at(tick as f64))))?;
+        Ok(0..0)
+    }),
+    ("a point at the playhead", |e, of, r| {
+        let here = e.project().curve(of).unwrap().at(r.start as f64);
+        e.write_automation_point(of, r.start, here)?;
+        Ok(0..0)
+    }),
+    ("a course", |e, of, r| {
+        let drawn =
+            [(r.start, 0.9), ((r.start + r.end) / 2, 0.2)].map(|(t, h)| (t, of.value_at(h)));
+        e.write_automation(of, r.clone(), &drawn, 0.0)?;
+        Ok(r)
+    }),
+    ("a course that starts later", |e, of, r| {
+        let drawn = [((r.start + r.end) / 2, of.value_at(0.9))];
+        e.write_automation(of, r.clone(), &drawn, 0.0)?;
+        Ok(r)
+    }),
+    ("a course that holds", |e, of, r| {
+        let points = e.project().points(of);
+        let next = points.iter().find(|p| p.tick > r.end).map(|p| p.tick);
+        e.write_automation_holding(of, r.clone(), &[(r.start, of.value_at(0.3))], 0.0)?;
+        Ok(r.start..next.unwrap_or(8 * BAR))
+    }),
+    ("a ride", |e, of, r| {
+        let ride = [(r.start, of.value_at(0.9)), (r.end, of.value_at(0.7))];
+        e.write_ride(of, &ride, 0.0, 480)?;
+        Ok(r.start..r.end + 480)
+    }),
+    ("a range that goes", |e, of, r| {
+        match e.delete_automation_range(of, r.clone(), 0.0)? {
+            0 => Ok(0..0),
+            _ => Ok(r),
+        }
+    }),
+    ("fewer points", |e, of, _| {
+        e.thin_automation(&[of], 0.0)?;
+        Ok(0..0)
+    }),
+    ("fewer points after a course", |e, of, r| {
+        // Those in the middle lie on straight lines.
+        let height = |i| of.value_at(0.2 + 0.1 * i as f64);
+        let drawn: Vec<_> = (0..5).map(|i| (r.start + 48 * i, height(i))).collect();
+        e.write_automation(of, r.clone(), &drawn, 0.0)?;
+        assert!(e.thin_automation(&[of], 1e-6)? >= 3);
+        Ok(r)
+    }),
+];
+
+#[test]
+fn edits_keep_the_course_of_the_lines_around_them() {
+    for seed in 0..40 {
+        let mut rng = SplitMix64(seed);
+        let mut height = || (1 + rng.below(9)) as f64 / 10.0;
+        let ticks = [0, 1, 2, 3, 3, 5, 7].map(|i| i * BAR + 77);
+        let points = ticks.map(|tick| (tick, height(), height() * 2.0 - 1.0));
+        let mut time = || 4 * BEAT + rng.below(24 * BEAT as u64) as Ticks;
+        let (a, b) = (time(), time());
+        let range = a.min(b)..a.max(b) + 480;
+        for lane in [0, 1] {
+            for (name, edit) in EDITS {
+                let mut e = editor(0);
+                let of = lanes(&mut e)[lane];
+                e.delete_automation(&[of]).unwrap();
+                let places = points.map(|(tick, height, _)| (tick, of.value_at(height)));
+                e.add_points(of, &places).unwrap();
+                let mut bent = e.project().points(of).to_vec();
+                for (point, (.., by)) in bent.iter_mut().zip(points) {
+                    // Every second song has straight lines among them.
+                    let is_bent = seed % 2 == 0 || point.tick % 2 == 0;
+                    point.bend = Bend::new(by).filter(|_| is_bent).unwrap_or_default();
+                }
+                e.change_points(of, &bent, "Bend").unwrap();
+
+                let case = format!("{name}, lane {lane}, seed {seed}, {range:?}");
+                let before = e.project().clone();
+                let edges = [range.start - 1, range.start, range.end, 3 * BAR + 77];
+                let old = heights(&e, of, &edges);
+                let changed = edit(&mut e, of, range.clone()).expect(&case);
+                check(&e);
+                // Regions store 32 bits.
+                let most = [1e-9, 1e-6][lane];
+                for ((tick, old), (_, new)) in old.iter().zip(heights(&e, of, &edges)) {
+                    let sides = [
+                        *tick < changed.start || *tick > changed.end,
+                        !changed.contains(tick),
+                    ];
+                    for (side, stays) in sides.into_iter().enumerate() {
+                        let (old, new) = (old[side], new[side]);
+                        assert!(
+                            !stays || (old - new).abs() < most,
+                            "{case}: {old} became {new} at {tick}, side {side}"
+                        );
+                    }
+                }
+                if *e.project() != before {
+                    e.undo(UndoScope::Edits).unwrap();
+                    assert_eq!(*e.project(), before, "{case}");
+                }
+            }
+        }
     }
 }
