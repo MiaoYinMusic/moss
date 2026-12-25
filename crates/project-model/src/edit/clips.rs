@@ -1203,7 +1203,8 @@ impl Editor {
     }
 
     /// Puts one region in the place of these. `recording` has what
-    /// [`sound_to_join`](crate::Project::sound_to_join) gives for them. It fails if one could hear a difference.
+    /// [`sound_to_join`](crate::Project::sound_to_join) gives for them. It fails if one
+    /// could hear a difference.
     pub fn replace_with_recording(
         &mut self,
         clips: &[ClipId],
@@ -1835,7 +1836,6 @@ fn written_value(editor: &Editor, clip: ClipId, field: Field) -> Value {
 
 const AMONG: &str = "Another region lies among these. Select it too, or move it away.";
 const NEXT: &str = "Another region would sound different. Select it too, or move it away.";
-
 const UNMUTE: &str = "Unmute the muted regions or leave them out before joining.";
 
 /// Nobody could hear what is in it if the regions are muted.
