@@ -1061,21 +1061,26 @@ fn a_join_keeps_the_crossing_from_the_left() {
     compare_join(&mut rig, &pair);
 }
 
+/// The two edges lie between frames, so that the second one falls on another frame if
+/// the song is counted from the first.
 #[test]
 fn a_join_keeps_the_frame_of_each_cut_across_a_tempo_change() {
-    let mut rig = Rig::new("A");
-    let (_, first) = sing(&mut rig, 2);
-    let last = rig
-        .edit(|e| {
+    for changes in [false, true] {
+        let mut rig = Rig::new("A");
+        let (_, first) = sing(&mut rig, 2);
+        let last = rig.edit(|e| {
             e.set_follow_tempo(&[first], true)?;
             e.trim_left(&[(first, BEAT + 1)])?;
-            let last = e.split_clips(&[first], BAR + 3)?[0];
+            let last = e.split_clips(&[first], BAR + 2)?[0];
             e.set_clip_gain(&[last], -3.)?;
-            e.write_tempo(&[(2 * BEAT, moss_project_model::Bpm::new(103.).unwrap(), None)])?;
+            if changes {
+                let slower = moss_project_model::Bpm::new(103.).unwrap();
+                e.write_tempo(&[(2 * BEAT, slower, None)])?;
+            }
             Ok(last)
-        })
-        .unwrap();
-    compare_join(&mut rig, &[first, last]);
+        });
+        compare_join(&mut rig, &[first, last.unwrap()]);
+    }
 }
 
 #[test]
