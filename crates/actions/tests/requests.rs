@@ -2515,6 +2515,23 @@ fn audio_lists_unused_recordings_and_adds_them_without_covering_a_region() {
 }
 
 #[test]
+fn the_hits_of_a_recording_that_was_just_added_are_waited_for() {
+    let mut rig = Rig::new("Test");
+    let mut d = ActionRunner::new("Band");
+    let clip = import_clicks(&mut rig);
+    rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+    rig.open();
+    let list = read(&mut d, &mut rig, json!({"kind":"audio"}));
+    let add = json!({"do":"add_audio","recording":list["items"][0]["recording"],"at":"1"});
+    let done = perform(&mut d, &mut rig, &request(json!([add]))).unwrap();
+    let measure = json!({"do":"measure","region":done["done"][0]["region"],"each":"hit"});
+    // No tick since then, so nothing has begun to read the file.
+    let job = perform(&mut d, &mut rig, &request(json!([measure]))).unwrap();
+    let result = finish(&mut d, &mut rig, job["job"].as_u64().unwrap());
+    assert!(!result["result"]["rows"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn audio_reads_the_whole_sample_after_its_trimmed_zone_is_gone() {
     let mut rig = Rig::new("Test");
     let mut d = ActionRunner::new("Band");
