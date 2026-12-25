@@ -413,7 +413,7 @@ mod tests {
     fn yesterday_is_the_day_before_also_at_new_year() {
         let hour = Duration::from_secs(3600);
         // Noon on 1 January 2027, wherever this computer is.
-        let noon = (0..48)
+        let noon = (0..=48)
             .map(|h| UNIX_EPOCH + Duration::from_secs(1_798_675_200) + h * hour)
             .find(|&t| matches!(local_fields(t), Some([_, _, 12, 1, 0, 127, ..])))
             .unwrap();

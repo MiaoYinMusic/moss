@@ -954,8 +954,10 @@ fn old_loops_are_left_alone_until_the_work_of_others_is_here() {
     rig.tick();
     assert!(is_open(&rig));
     rig.sharing.state.status = SharingStatus::Connected;
-    rig.tick();
-    assert!(!is_open(&rig));
+    // An answer of the server can come now, and it is quiet only later.
+    rig.until("the edge is closed", |s| {
+        !s.project().clip(id).unwrap().is_open_ended
+    });
 }
 
 /// Moss stops after the project has left this Mac, and before the new invitation is saved.
