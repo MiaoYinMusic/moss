@@ -329,6 +329,7 @@ impl ProjectWindow {
         // One more button, with a text as long as "−11  C→C♯".
         let compact = available < if transpose == 0 { 810. } else { 920. };
         let narrow = available < 600.;
+        let has_vertical = !narrow || transpose == 0;
         let drag_label = match drag_mode {
             _ if compact => "Drag",
             moss_project_model::DragMode::Overlap => "Drag: Overlap",
@@ -462,8 +463,10 @@ impl ProjectWindow {
                         cx,
                     )),
             )
-            // The keys for it are enough in the smallest window with all panels open.
-            .when(!narrow, |bar| bar.child(zoom(Icon::ZoomVertical, vertical)))
+            // With everything open in the smallest window, its keys must do.
+            .when(has_vertical, |bar| {
+                bar.child(zoom(Icon::ZoomVertical, vertical))
+            })
             .child(zoom(Icon::ZoomHorizontal, horizontal))
     }
 

@@ -124,10 +124,10 @@ impl Timeline {
                     data: Data::Audio(file.frames as usize, peaks),
                 }],
                 _alive: Arc::new(()),
-                samples: false,
+                samples: true,
             });
         }
-        cx.notify();
+        self.show_files(cx);
     }
 
     pub fn drag_files(&mut self, paths: &ExternalPaths, position: Pt, cx: &mut Context<Self>) {

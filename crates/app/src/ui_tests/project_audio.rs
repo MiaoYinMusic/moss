@@ -1,6 +1,7 @@
 //! The list shares the song's recordings, but has its own selection.
 use super::audio::drums;
 use super::*;
+use gpui::Focusable;
 
 impl Rig<'_> {
     fn list_state(&mut self) -> (usize, usize, Option<usize>) {
@@ -171,7 +172,7 @@ fn adding_over_a_region_and_undoing_also_removes_the_track(cx: &mut TestAppConte
     r.press("f", false);
     r.list_state();
     r.click_widget("file-0");
-    r.press("enter", false);
+    r.press("cmd-enter", false);
     r.tick();
     assert_eq!(r.project(|p| p.tracks_in_order().len()), 2);
     let added = r.selected()[0];
@@ -208,6 +209,73 @@ fn dragging_reuses_the_file_and_escape_cancels(cx: &mut TestAppContext) {
     let added = r.selected()[0];
     assert_eq!(r.clip(added), (r.clip(clip).0, 2 * TICKS_PER_WHOLE));
     assert!(r.cx.debug_bounds("file-0-uses-2").is_some());
+    // Below the tracks, as from the Finder.
+    let header = r.header(1, 40., 20.);
+    r.drag_moves(from, header, Modifiers::default());
+    assert_eq!(r.file_plan(|p| p.header), Some((1, "New Sampler track")));
+    r.cx.simulate_mouse_up(header, MouseButton::Left, Modifiers::default());
+    assert_eq!(r.project(|p| p.tracks_in_order().len()), 2);
+    assert_eq!(r.list_state().0, 1);
+    assert!(r.cx.debug_bounds("file-0-uses-3").is_some());
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.tracks_in_order().len()), 1);
+}
+
+#[gpui::test]
+fn other_keys_with_delete_and_return_do_not_change_the_song(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.pick(1, Modifiers::default());
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("file-0");
+    r.document
+        .update(r.cx, |w, _| w.session_mut().seek(TICKS_PER_WHOLE));
+    let before = r.project(Clone::clone);
+    for key in ["cmd-backspace", "ctrl-shift-cmd-backspace", "enter"] {
+        r.press(key, false);
+        r.frames();
+        assert!(r.timeline(|t| t.dialog.is_none()), "{key}");
+        assert!(r.project(|p| *p == before), "{key}");
+    }
+    assert_eq!(r.playhead(), 0.);
+    r.pick(1, Modifiers::default());
+    r.press("cmd-backspace", false);
+    assert!(r.timeline(|t| t.dialog.is_some()));
+}
+
+#[gpui::test]
+fn closing_the_list_gives_the_keys_back_to_the_editor(cx: &mut TestAppContext) {
+    let (mut r, _) = drums(cx);
+    r.press("e", false);
+    r.frames();
+    let editor = r.shell(|s| s.audio.clone());
+    let has_focus = |r: &mut Rig| {
+        let focus = r.cx.read(|cx| editor.focus_handle(cx));
+        r.cx.update(|window, _| focus.is_focused(window))
+    };
+    assert!(has_focus(&mut r));
+    r.press("f", false);
+    r.frames();
+    assert!(!has_focus(&mut r));
+    r.press("f", false);
+    r.frames();
+    assert!(has_focus(&mut r));
+}
+
+#[gpui::test]
+fn a_use_far_from_the_playhead_stays_in_view(cx: &mut TestAppContext) {
+    let (mut r, _) = drums(cx);
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("file-fold-0");
+    r.document
+        .update(r.cx, |w, _| w.session_mut().seek(400 * TICKS_PER_WHOLE));
+    r.press("space", false);
+    r.list_state();
+    assert!(r.timeline(|t| t.catch));
+    r.click_widget("file-region-0-0");
+    r.frames();
+    assert!(!r.timeline(|t| t.catch));
 }
 
 #[gpui::test]
@@ -335,7 +403,7 @@ fn a_file_that_is_not_here_says_so_and_cannot_be_added(cx: &mut TestAppContext) 
             panel.destination().to_owned()
         });
         assert_eq!(hint, says, "{name}");
-        r.press("enter", false);
+        r.press("cmd-enter", false);
         assert_eq!(r.project(|p| p.clips().count()), regions, "{name}");
         r.press("cmd-f", false);
         r.frames();

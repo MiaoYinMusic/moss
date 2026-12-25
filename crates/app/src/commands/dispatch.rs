@@ -34,7 +34,7 @@ impl ProjectWindow {
         let root = self.with_window(root, cx);
         let root = self.with_markers(root, cx);
         let root = self.with_regions(root, window, cx);
-        self.with_tracks(root, cx)
+        self.with_tracks(root, window, cx)
     }
 
     fn with_transport(&self, root: Div, cx: &Context<Self>) -> Div {
@@ -409,7 +409,7 @@ impl ProjectWindow {
         });
     }
 
-    fn with_tracks(&self, root: Div, cx: &Context<Self>) -> Div {
+    fn with_tracks(&self, root: Div, window: &Window, cx: &Context<Self>) -> Div {
         let root = root
             .on_action(in_timeline::<FollowTrackStacks>(cx, |t, cx| {
                 t.document.update(cx, |w, cx| {
@@ -457,8 +457,11 @@ impl ProjectWindow {
             }))
             .on_action(in_timeline::<PointsAtBorders>(cx, |t, cx| {
                 t.points_at_borders(true, cx);
-            }))
-            .on_action(in_timeline::<DeleteVisibleAutomation>(cx, |t, cx| {
+            }));
+        // In the list of files, Delete with other keys must not reach a track either.
+        let files_have_focus = self.audio_panel.focus_handle(cx).is_focused(window);
+        let root = root.when(!files_have_focus, |root| {
+            root.on_action(in_timeline::<DeleteVisibleAutomation>(cx, |t, cx| {
                 if t.document.read(cx).session().selected_tracks().len() > 1 {
                     t.clear_selected_automation(true, cx);
                 } else {
@@ -471,7 +474,8 @@ impl ProjectWindow {
                 } else {
                     t.delete_automation(Extent::Track, cx);
                 }
-            }));
+            }))
+        });
         let root = root
             .on_action(in_timeline::<ExtendUp>(cx, |t, cx| t.extend_tracks(-1, cx)))
             .on_action(in_timeline::<ExtendDown>(cx, |t, cx| {
@@ -506,7 +510,9 @@ impl ProjectWindow {
             .on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
                 t.duplicate_track(cx);
             }))
-            .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
+            .when(!files_have_focus, |root| {
+                root.on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
+            })
             .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
                 this.timeline
                     .update(cx, |t, cx| t.rename_selected_track(window, cx));

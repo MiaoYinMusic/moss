@@ -1571,6 +1571,7 @@ impl ProjectWindow {
                             // A double click may already have focused a text field.
                             if this.timeline.read(cx).focus.is_focused(window)
                                 || this.focus.is_focused(window)
+                                || this.audio_panel.focus_handle(cx).is_focused(window)
                             {
                                 this.mixer_focus.focus(window, cx);
                                 cx.notify();
@@ -1781,11 +1782,13 @@ impl Render for ProjectWindow {
                 |this, event: &gpui::DragMoveEvent<files::MovingFile>, _, cx| {
                     let file = event.drag(cx).clone();
                     let position = event.event.position;
-                    this.timeline
-                        .update(cx, |t, cx| match t.accepts_file(position, cx) {
+                    this.timeline.update(cx, |t, cx| {
+                        let is_target = t.sample_target(position, cx).is_some();
+                        match is_target || t.accepts_file(position, cx) {
                             true => t.drag_audio(&file, position, cx),
                             false => t.clear_files(cx),
-                        });
+                        }
+                    });
                 },
             ))
             .on_drop(cx.listener(Self::drop_audio))

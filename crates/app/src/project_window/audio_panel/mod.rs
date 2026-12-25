@@ -14,7 +14,7 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy,
     UniformListScrollHandle, Window, prelude::*,
 };
-use moss_project_model::{AudioFile, Choice, ClipId, FileHash, Project, TrackId};
+use moss_project_model::{AudioFile, Choice, ClipId, FileHash, Project, TakeFolder, TrackId};
 use moss_project_session::{Changed, Listening, Session};
 
 use super::workspace::Workspace;
@@ -61,6 +61,8 @@ enum Part {
 pub struct AudioPanel {
     document: Entity<Workspace>,
     focus: FocusHandle,
+    /// What had the focus before the panel opened.
+    back: Option<FocusHandle>,
     search: Entity<TextField>,
     order: Order,
     menu: Option<MenuKeys>,
@@ -118,6 +120,7 @@ impl AudioPanel {
         Self {
             document,
             focus: cx.focus_handle(),
+            back: None,
             search,
             order: Order::Newest,
             menu: None,
@@ -309,7 +312,7 @@ impl AudioPanel {
                 .sort_by_cached_key(|&i| self.rows[i].audio.name.to_lowercase()),
             Order::Length => self.filtered.sort_by_cached_key(|&i| {
                 let audio = &self.rows[i].audio;
-                Reverse(session.file_frames(audio.file).unwrap_or(audio.frames))
+                Reverse(session.read_frames(audio.file).unwrap_or(audio.frames))
             }),
         }
         if self.selected.is_some() && self.index().is_none() {
@@ -423,6 +426,13 @@ impl AudioPanel {
             cx.notify();
             return cx.stop_propagation();
         }
+        if event.keystroke.modifiers == gpui::Modifiers::command() && event.keystroke.key == "enter"
+        {
+            if let Some(file) = self.selected.filter(|_| !event.is_held) {
+                cx.emit(Request::Add(file));
+            }
+            return cx.stop_propagation();
+        }
         if event.keystroke.modifiers != gpui::Modifiers::default() {
             return;
         }
@@ -432,13 +442,6 @@ impl AudioPanel {
             "down" => self.choose(index.map_or(0, |i| i + 1), cx),
             "left" => self.fold(false, cx),
             "right" => self.fold(true, cx),
-            "enter" => {
-                if !event.is_held
-                    && let Some(file) = self.selected
-                {
-                    cx.emit(Request::Add(file));
-                }
-            }
             _ => return,
         }
         cx.stop_propagation();
@@ -454,21 +457,25 @@ fn parts(project: &Project, audio: &AudioFile) -> Vec<Part> {
             parts.push(Part::Sampler(slot.track));
         }
     }
-    let mut folders = HashSet::new();
-    for &id in &audio.regions {
-        let Some(clip) = project.clip(id) else {
+    let mut folders: Vec<(&TakeFolder, Vec<Choice>)> = vec![];
+    for clip in audio.regions.iter().filter_map(|&id| project.clip(id)) {
+        let (Some(chosen), Some(folder)) = (clip.chosen, project.takes_of(clip)) else {
             continue;
         };
-        let Some(chosen) = clip.chosen else { continue };
-        let Some(folder) = project.takes_of(clip) else {
-            continue;
-        };
-        if !folders.insert(folder.id) {
-            continue;
+        match folders.iter_mut().find(|(f, _)| f.id == folder.id) {
+            Some((_, choices)) if choices.contains(&chosen.choice) => {}
+            Some((_, choices)) => choices.push(chosen.choice),
+            None => folders.push((folder, vec![chosen.choice])),
         }
+    }
+    for (folder, choices) in folders {
+        let played: HashSet<_> = choices
+            .iter()
+            .flat_map(|&choice| folder.parts(choice))
+            .map(|part| part.take)
+            .collect();
         let mut used = vec![];
         let mut others = vec![];
-        let active = folder.parts(chosen.choice);
         for take in &folder.takes {
             let Some(r) = project
                 .recording(take.source)
@@ -478,17 +485,21 @@ fn parts(project: &Project, audio: &AudioFile) -> Vec<Part> {
             };
             let frame = |tick| (r.frame_of(tick).round() as u64).min(r.frames);
             let part = Part::Take(take.name.clone(), frame(take.start)..frame(take.end));
-            if active.iter().any(|p| p.take == take.id) {
+            if played.contains(&take.id) {
                 used.push(part);
             } else {
                 others.push(part);
             }
         }
-        // Another comp can play one of the others.
-        let name = folder.name_of(chosen.choice);
-        let labels = match chosen.choice {
-            Choice::Comp(_) => [format!("In {name}"), format!("Not in {name}")],
-            Choice::Take(_) => ["Selected take".into(), "Other takes".into()],
+        let labels = match choices[..] {
+            // Another comp can play one of the others.
+            [comp @ Choice::Comp(_)] => {
+                let name = folder.name_of(comp);
+                [format!("In {name}"), format!("Not in {name}")]
+            }
+            [Choice::Take(_)] => ["Selected take".into(), "Other takes".into()],
+            // Copies of a folder can play different takes.
+            _ => ["Played".into(), "Not played".into()],
         };
         for (label, takes) in labels.into_iter().zip([used, others]) {
             if !takes.is_empty() {
@@ -513,7 +524,7 @@ mod tests {
             .find(|a| a.name == "Lead Vocal Chorus")
             .unwrap();
         let region = chorus.regions[0];
-        let list = |project: &Project| {
+        let list = |project: &Project, chorus: &AudioFile| {
             let labels = parts(project, chorus).into_iter().filter_map(|p| match p {
                 Part::Heading(text) | Part::Take(text, _) => Some(text),
                 _ => None,
@@ -521,15 +532,33 @@ mod tests {
             labels.collect::<Vec<_>>().join(", ")
         };
         assert_eq!(
-            list(editor.project()),
+            list(editor.project(), chorus),
             "In Comp A, Take 2, Take 4, Not in Comp A, Take 1, Take 3, Take 5"
         );
         let clip = editor.project().clip(region).unwrap();
         let first = editor.project().takes_of(clip).unwrap().takes[0].id;
         editor.choose_take(region, Choice::Take(first)).unwrap();
         assert_eq!(
-            list(editor.project()),
+            list(editor.project(), chorus),
             "Selected take, Take 1, Other takes, Take 2, Take 3, Take 4, Take 5"
+        );
+        // A copy of the folder can play another take.
+        let target = moss_project_model::ClipTarget {
+            clip: region,
+            track: editor.project().clip(region).unwrap().track,
+            start: 100 * moss_project_model::TICKS_PER_WHOLE,
+        };
+        let copy = editor.copy_clips(&[target], false).unwrap()[0];
+        let last = {
+            let clip = editor.project().clip(copy).unwrap();
+            editor.project().takes_of(clip).unwrap().takes[4].id
+        };
+        editor.choose_take(copy, Choice::Take(last)).unwrap();
+        let files = editor.audio_files();
+        let chorus = files.iter().find(|a| a.regions.contains(&copy)).unwrap();
+        assert_eq!(
+            list(editor.project(), chorus),
+            "Played, Take 1, Take 5, Not played, Take 2, Take 3, Take 4"
         );
     }
 }

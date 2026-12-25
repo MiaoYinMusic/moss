@@ -72,7 +72,7 @@ impl Rig<'_> {
         self.cx.run_until_parked();
     }
 
-    fn file_plan<R>(&mut self, read: impl FnOnce(Preview) -> R) -> R {
+    pub(super) fn file_plan<R>(&mut self, read: impl FnOnce(Preview) -> R) -> R {
         self.timeline.update(self.cx, |t, cx| {
             read(t.file_preview(Modifiers::default(), cx).unwrap())
         })

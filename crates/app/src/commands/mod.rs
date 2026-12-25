@@ -596,7 +596,6 @@ pub fn bind_keys(cx: &mut App) {
         .map(|command| {
             let context = match command.key {
                 "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" => None,
-                "enter" => Some(predicate("Daw && !TextField && !AudioList")),
                 _ if command.is_plain() => Some(in_menus.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
                 _ => Some(in_window.clone()),

@@ -19,6 +19,7 @@ use crate::{widgets, widgets::theme};
 const HEADER: f32 = 117.;
 pub(super) const LINE: f32 = 52.;
 const DETAIL: f32 = 219.;
+const DIMMED: f32 = 0.4;
 
 fn horizontal() -> Div {
     div().flex().items_center().min_w_0()
@@ -44,13 +45,11 @@ fn date(row: &Row, full: bool) -> String {
     )
 }
 
-fn badge(row: &Row, project: &Project, size: f32) -> Div {
+fn badge(row: &Row, w: &Workspace, size: f32) -> Div {
     let author = row.audio.author;
-    let colour = person_colour(
-        project,
-        author,
-        project.person(author).and_then(|p| p.colour),
-    );
+    let colour = w
+        .colour_of(author)
+        .unwrap_or_else(|| person_colour(w.project(), author, None));
     let initial = row
         .who
         .chars()
@@ -70,7 +69,21 @@ fn badge(row: &Row, project: &Project, size: f32) -> Div {
         .child(initial)
 }
 
-fn highlighted(name: &str, query: &str) -> StyledText {
+fn is_playable(w: &Workspace, file: FileHash) -> bool {
+    !matches!(
+        w.file_state(file),
+        FileState::Damaged | FileState::Missing | FileState::Downloading(_)
+    )
+}
+
+/// A name that is probably cut off shows whole under the pointer.
+fn whole_name(name: Stateful<Div>, text: &str) -> Stateful<Div> {
+    name.when(text.chars().count() > 24, |d| {
+        d.tooltip(widgets::tip(text.to_owned()))
+    })
+}
+
+fn highlighted(name: &str, query: &str, selected: bool) -> StyledText {
     let lower = name.to_lowercase();
     let mut matches: Vec<_> = query
         .to_lowercase()
@@ -87,7 +100,11 @@ fn highlighted(name: &str, query: &str) -> StyledText {
         }
         end = range.end;
         let style = HighlightStyle {
-            background_color: Some(theme::accent_soft()),
+            background_color: Some(if selected {
+                theme::lcd()
+            } else {
+                theme::accent_soft()
+            }),
             ..Default::default()
         };
         highlights.push((range, style));
@@ -284,16 +301,16 @@ impl AudioPanel {
                     .as_ref()
                     .is_none_or(|range| p.frame.is_some_and(|at| range.contains(&at)))
         });
+        let large = id == "file-play";
+        let (shape, label) = match (active, &take) {
+            (true, _) => (Icon::Stop, "Stop"),
+            (false, None) => (Icon::Play, "Play"),
+            (false, Some(_)) => (Icon::Play, "Play from Here to the End"),
+        };
         let from = if active {
             None
         } else {
             take.map(|range| range.start)
-        };
-        let large = id == "file-play";
-        let (shape, label) = if active {
-            (Icon::Stop, "Stop")
-        } else {
-            (Icon::Play, "Play")
         };
         widgets::icon_button(id, label, shape, false)
             .size(px(if large { 30. } else { 20. }))
@@ -316,25 +333,32 @@ impl AudioPanel {
             }))
     }
 
-    fn file_name(&self, row: &Row, cx: &Context<Self>) -> Div {
-        let session = self.document.read(cx).session();
+    fn file_name(&self, index: usize, selected: bool, cx: &Context<Self>) -> Div {
+        let row = self.row(index);
         let audio = &row.audio;
         let query = self.search.read(cx).text();
         div()
             .flex_1()
             .min_w_0()
             .ml(px(6.))
-            .child(div().truncate().child(highlighted(&audio.name, query)))
+            .child(whole_name(
+                div().id(("file-name", index)).truncate().child(highlighted(
+                    &audio.name,
+                    query,
+                    selected,
+                )),
+                &audio.name,
+            ))
             .child(
                 horizontal()
                     .h(px(19.))
                     .gap_1()
-                    .child(badge(row, session.project(), 15.))
+                    .child(badge(row, self.document.read(cx), 15.))
                     .child(
                         dim()
                             .min_w_0()
                             .truncate()
-                            .child(highlighted(&row.who, query)),
+                            .child(highlighted(&row.who, query, selected)),
                     )
                     .child(dim().flex_none().child(format!("· {}", date(row, false)))),
             )
@@ -384,10 +408,7 @@ impl AudioPanel {
         let w = self.document.read(cx);
         let frames = w.session().file_frames(file);
         let duration = frames.unwrap_or(audio.frames);
-        let playable = !matches!(
-            w.file_state(file),
-            FileState::Damaged | FileState::Missing | FileState::Downloading(_)
-        );
+        let playable = is_playable(w, file);
         let triangle = if expanded {
             Icon::TriangleDown
         } else {
@@ -437,7 +458,7 @@ impl AudioPanel {
             .when(!selected, |d| d.hover(|s| s.bg(theme::control_hover())))
             .child(fold)
             .child(wave)
-            .child(self.file_name(row, cx))
+            .child(self.file_name(index, selected, cx))
             .child(self.status(index, duration, w))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
@@ -559,19 +580,21 @@ impl AudioPanel {
             .relative()
             .h(px(64.))
             .flex_none()
-            .cursor_pointer()
             .child(self.waves.draw(row, w, 0..frames, 335))
             .child(
                 canvas(move |b, _, _| bounds.set(b), |_, _, _, _| ())
                     .absolute()
                     .inset_0(),
             )
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                let b = this.waves.bounds.get();
-                let x = (event.position().x - b.left()) / b.size.width;
-                let at = (f64::from(x.clamp(0., 1.)) * frames as f64) as u64;
-                cx.emit(Request::Play(file, Some(at.min(frames.saturating_sub(1)))));
-            }));
+            .when(is_playable(w, file), |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        let b = this.waves.bounds.get();
+                        let x = (event.position().x - b.left()) / b.size.width;
+                        let at = (f64::from(x.clamp(0., 1.)) * frames as f64) as u64;
+                        cx.emit(Request::Play(file, Some(at.min(frames.saturating_sub(1)))));
+                    }))
+            });
         widgets::findable(wave, "file-wave", "Play from here")
     }
 
@@ -608,7 +631,14 @@ impl AudioPanel {
             .len();
         let head = horizontal()
             .gap_2()
-            .child(title().min_w_0().truncate().child(audio.name.clone()))
+            .child(whole_name(
+                title()
+                    .id("file-title")
+                    .min_w_0()
+                    .truncate()
+                    .child(audio.name.clone()),
+                &audio.name,
+            ))
             .when(takes > 1, |d| {
                 d.child(
                     dim()
@@ -629,10 +659,16 @@ impl AudioPanel {
         let byline = format!("{action} by {} · {}", row.who, date(row, true));
         let buttons = horizontal()
             .justify_between()
-            .child(self.play_button("file-play".into(), file, None, cx))
+            .child(
+                self.play_button("file-play".into(), file, None, cx)
+                    .when(!is_playable(w, file), |d| d.opacity(DIMMED)),
+            )
             .child(
                 widgets::button("file-add", "Add at Playhead")
                     .h(px(28.))
+                    .tooltip(widgets::tip("Add at Playhead   ⌘↩"))
+                    // A click still says why.
+                    .when(window::available(w, file).is_err(), |d| d.opacity(DIMMED))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::Add(file)))),
             );
         card.child(head)
@@ -645,7 +681,7 @@ impl AudioPanel {
             .child(
                 horizontal()
                     .gap_2()
-                    .child(badge(row, project, 18.))
+                    .child(badge(row, w, 18.))
                     .child(dim().min_w_0().truncate().child(byline)),
             )
             .child(buttons)
@@ -667,7 +703,14 @@ impl Render for AudioPanel {
             .text_size(px(13.))
             .text_color(theme::text())
             .track_focus(&self.focus)
-            .key_context("AudioList")
+            .border_1()
+            .border_color(theme::panel())
+            .focus(|s| s.border_color(theme::focus()))
+            .key_context(match self.menu.is_some() {
+                // The menu gets Return and the arrows.
+                true => "TextField",
+                false => "AudioList",
+            })
             .on_key_down(cx.listener(Self::key));
         let query = self.search.read(cx).text();
         if self.rows.is_empty()

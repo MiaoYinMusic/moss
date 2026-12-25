@@ -90,7 +90,7 @@ An agent can see who is speaking, adjust other people’s volume on this Mac and
 
 While B records, others see that B is recording. Moss writes files locally first. Regions and waveforms appear as soon as recording stops. Audio uploads in the background. A colored dot before another person’s take name identifies the person who recorded it.
 
-Moss sends what the song plays. A recording that no region uses stays with the person who made it. In Project Audio it says **With** and their name. Select it to receive a copy and listen to it. If nobody online has it, the row says Missing.
+Everyone in a shared project receives the audio the song plays. Moss also uploads recordings that no region uses, but the others only receive one when they select it in Project Audio. Until then the row says **With** and the name of the person who made it. If the server doesn’t have the file, the row says Missing.
 
 If both people record over the same region at once, both takes go into one folder. You hear the take that finished last. Neither person can undo the folder with ⌘Z. Each can delete their own take.
 

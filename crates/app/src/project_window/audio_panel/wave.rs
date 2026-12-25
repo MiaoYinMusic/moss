@@ -81,7 +81,6 @@ impl Waves {
         let rate = peaks.frames() as f64 / frames.max(1) as f64;
         let level = peaks.level_for((length as f64 * rate) as usize / width);
         let at = |i: usize| range.start + (length as f64 * i as f64 / width as f64) as u64;
-        let sampler_only = audio.regions.is_empty() && !audio.zones.is_empty();
         let mut heard = audio.heard.iter().peekable();
         let bars = (0..width)
             .map(|i| {
@@ -90,7 +89,7 @@ impl Waves {
                 while heard.peek().is_some_and(|r| r.end <= start) {
                     heard.next();
                 }
-                let used = sampler_only || heard.peek().is_some_and(|r| r.start < end);
+                let used = heard.peek().is_some_and(|r| r.start < end);
                 let block = (start as f64 * rate) as usize..(end as f64 * rate).ceil() as usize;
                 let (lo, hi) = peaks.range(level, block);
                 (lo, hi, used)

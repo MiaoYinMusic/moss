@@ -6,7 +6,7 @@ use crate::timeline::files::{MovingFile, Placement};
 use moss_project_model::{FilePlace, Ticks};
 use moss_project_session::FileState;
 
-fn available(w: &Workspace, file: FileHash) -> Result<u64, &'static str> {
+pub(super) fn available(w: &Workspace, file: FileHash) -> Result<u64, &'static str> {
     let session = w.session();
     if session.transport().recording {
         return Err("Stop recording first");
@@ -45,15 +45,20 @@ pub(super) fn destination(w: &Workspace, file: FileHash) -> String {
 }
 
 impl ProjectWindow {
+    /// The panel takes the focus, and gives it back if it still has it.
     pub(in crate::project_window) fn focus_audio(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let list = self.audio_panel.focus_handle(cx);
         if self.layout.side == Some(Side::Audio) {
-            self.audio_panel.focus_handle(cx).focus(window, cx);
-        } else {
-            self.focus.focus(window, cx);
+            let back = window.focused(cx);
+            self.audio_panel.update(cx, |panel, _| panel.back = back);
+            list.focus(window, cx);
+        } else if list.contains_focused(window, cx) {
+            let back = self.audio_panel.update(cx, |panel, _| panel.back.take());
+            back.as_ref().unwrap_or(&self.focus).focus(window, cx);
         }
     }
 
@@ -95,7 +100,10 @@ impl ProjectWindow {
                 }
             }),
             Request::Add(file) => self.add_file(file, None, cx),
-            Request::Reveal(track, clip) => self.reveal_file(track, clip, cx),
+            Request::Reveal(track, clip) => {
+                self.reveal_file(track, clip, cx);
+                self.timeline.update(cx, |t, cx| t.leave_playhead(cx));
+            }
         }
     }
 
@@ -151,12 +159,22 @@ impl ProjectWindow {
         cx: &mut Context<Self>,
     ) {
         let position = window.mouse_position();
-        let place = self.timeline.update(cx, |t, cx| {
+        let (target, place) = self.timeline.update(cx, |t, cx| {
             t.clear_files(cx);
-            t.accepts_file(position, cx)
-                .then(|| t.placement(position, window.modifiers(), cx))
+            let place = t
+                .accepts_file(position, cx)
+                .then(|| t.placement(position, window.modifiers(), cx));
+            (t.sample_target(position, cx), place)
         });
-        if place.is_some() {
+        if let Some(target) = target {
+            self.document
+                .update(cx, |w, cx| match available(w, file.file) {
+                    Ok(frames) => {
+                        w.change(cx, |s| s.add_zone_from_project(target, file.file, frames));
+                    }
+                    Err(problem) => w.complain(problem, cx),
+                });
+        } else if place.is_some() {
             self.add_file(file.file, place, cx);
         }
     }
