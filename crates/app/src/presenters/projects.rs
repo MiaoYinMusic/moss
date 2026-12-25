@@ -176,7 +176,8 @@ impl ProjectStore {
         let entries = folder.and_then(fs::read_dir).into_iter().flatten();
         let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
         let others = paths.filter(|path| {
-            let is_project = path.extension().is_some_and(|it| it == "moss");
+            let is_project = path.extension().is_some_and(|it| it == "moss")
+                && path.join("changes.log").is_file();
             is_project && recents.iter().all(|it| it.path != *path)
         });
         let copies = others.filter_map(|path| Some((Session::shared_project(&path)?, path)));

@@ -639,22 +639,10 @@ pub fn refresh_recent(cx: &mut App) {
     .detach();
 }
 
-/// Somebody may have renamed or removed a project, or no longer shares it.
-pub fn look_for_songs(cx: &mut App) {
-    let Some(program) = cx.try_global::<Application>() else {
-        return;
-    };
-    let store = program.store.clone();
-    let data = cx.background_spawn(async move { store.start_data(None) });
-    cx.spawn(async move |cx| {
-        let Ok(data) = data.await else { return };
-        cx.update(|cx| {
-            if let Some((_, view)) = cx.global::<Application>().start.clone() {
-                view.update(cx, |view, cx| view.set_songs(data, cx));
-            }
-        });
-    })
-    .detach();
+/// What the start window shows, as it is now.
+pub fn start_data(cx: &App) -> Option<gpui::Task<Result<StartData, String>>> {
+    let store = cx.try_global::<Application>()?.store.clone();
+    Some(cx.background_spawn(async move { store.start_data(None) }))
 }
 
 /// Puts the project at the top of the recent ones.

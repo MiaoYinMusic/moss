@@ -566,6 +566,7 @@ mod tests {
             shared: Some(SharedCopy {
                 server: "a.test:443".into(),
                 project: [id; 16],
+                person: PersonId::from_raw(1),
                 left,
             }),
         };
@@ -780,12 +781,16 @@ mod tests {
 
     #[gpui::test]
     fn copies_that_are_not_shown_are_not_read(cx: &mut TestAppContext) {
+        let sam = Rig::without_project("Sam");
         let (view, cx) = sessions(cx);
         view.update(cx, |view, _| {
-            view.data.copies = std::mem::take(&mut view.data.recents)
-                .into_iter()
-                .map(|it| (it.path, it.shared.unwrap()))
-                .collect();
+            view.profile = Some(sam.profile.clone());
+            let copies = std::mem::take(&mut view.data.recents).into_iter();
+            let copies = copies.map(|it| (it.path, it.shared.unwrap()));
+            view.data.copies = copies.collect();
+            for (_, copy) in &mut view.data.copies {
+                copy.person = sam.profile.me().id;
+            }
             view.stamps.clear();
             assert!(view.unread().is_some());
             view.page = Page::New;

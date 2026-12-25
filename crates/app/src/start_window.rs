@@ -228,6 +228,8 @@ pub struct StartWindow {
     reading: Option<gpui::Task<()>>,
     /// Looks whether a song or a template has changed.
     looking: Option<gpui::Task<()>>,
+    /// Reads the list of songs again.
+    listing: Option<gpui::Task<()>>,
     /// Of the song on the stage.
     waves: Option<Waves>,
     scroll: ScrollHandle,
@@ -280,7 +282,7 @@ impl StartWindow {
             this.refresh_sessions(cx);
             this.look_for_changes(cx);
             crate::application::look_for_templates(cx);
-            crate::application::look_for_songs(cx);
+            this.look_for_songs(cx);
         })
         .detach();
         let mut size = window.viewport_size();
@@ -308,6 +310,7 @@ impl StartWindow {
             stamps: HashMap::new(),
             reading: None,
             looking: None,
+            listing: None,
             waves: None,
             scroll: ScrollHandle::new(),
             template_scroll: ScrollHandle::new(),
@@ -427,6 +430,8 @@ impl StartWindow {
     }
 
     pub fn set_data(&mut self, data: StartData, window: &mut Window, cx: &mut Context<Self>) {
+        // It can have begun before this.
+        self.listing = None;
         if self.name.read(cx).text() == self.data.suggested_name {
             let suggested = data.suggested_name.clone();
             (self.name).update(cx, |field, cx| field.set_value(suggested, true, cx));
@@ -459,8 +464,19 @@ impl StartWindow {
         }
     }
 
-    /// When somebody has changed them meanwhile. All else stays as it is.
-    pub fn set_songs(&mut self, data: StartData, cx: &mut Context<Self>) {
+    /// Somebody may have renamed or removed a song, or no longer shares it.
+    fn look_for_songs(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = crate::application::start_data(cx) else {
+            return;
+        };
+        self.listing = Some(cx.spawn(async move |this, cx| {
+            let Ok(data) = data.await else { return };
+            let _ = this.update(cx, |this, cx| this.set_songs(data, cx));
+        }));
+    }
+
+    /// All else stays as it is.
+    fn set_songs(&mut self, data: StartData, cx: &mut Context<Self>) {
         let place = self.place_on_stage();
         self.data.recents = data.recents;
         self.data.copies = data.copies;
@@ -528,7 +544,9 @@ impl StartWindow {
         let stage = self.song_on_stage().into_iter();
         let recents = self.data.recents.iter().filter(|it| !it.missing);
         let recents = recents.map(|it| it.path.as_path());
-        let sessions = self.sessions();
+        // Nobody sees those of the sessions before.
+        let sessions = matches!(self.page, Page::Join(_)).then(|| self.sessions());
+        let sessions = sessions.into_iter().flatten();
         let copies = sessions.filter_map(|(group, song)| self.local_copy(&group.key(song)));
         let copies = copies.map(|it| it.0);
         let templates = self.data.templates.iter().map(|it| it.path.as_path());
@@ -635,9 +653,11 @@ impl StartWindow {
     }
 
     fn scroll_to_chosen(&self) {
-        if let Some(key) = self.chosen_session() {
-            self.scroll_to_session(key);
-        } else if let Some(i) = self.place_on_stage() {
+        let place = match self.chosen_session() {
+            Some(key) => self.place_of_session(key),
+            None => self.place_on_stage(),
+        };
+        if let Some(i) = place {
             self.scroll.scroll_to_item(i);
         }
     }
@@ -648,7 +668,16 @@ impl StartWindow {
             Page::New if self.is_in_list(window) => self.open_stage(cx),
             Page::New => self.create(cx),
             Page::Join(Step::Link) => self.follow_link(window, cx),
-            Page::Join(Step::Session(key)) => self.open_session(&key.clone(), window, cx),
+            Page::Join(Step::Session(key)) => {
+                let key = key.clone();
+                let rejoins = self.local_copy(&key).is_some_and(|(_, left)| left);
+                if rejoins && !self.is_in_sight(&key) {
+                    // First one reads in its row what that does.
+                    self.scroll_to_chosen();
+                    return cx.notify();
+                }
+                self.open_session(&key, window, cx);
+            }
             Page::Join(Step::Copy { invite, name, .. }) => {
                 let (invite, name) = (invite.to_string(), name.clone());
                 if let Some(name) = self.folder_name(&name, cx) {
@@ -1183,7 +1212,10 @@ impl StartWindow {
         let is_there = |(server, project): &SessionKey| {
             let mut groups = self.groups.iter().filter(|it| it.address() == *server);
             // As long as the server does not answer, nobody knows.
-            groups.any(|it| it.error.is_some() || it.sessions.iter().any(|s| s.project == *project))
+            groups.any(|it| {
+                let is_open = it.error.is_some() || it.request.is_some();
+                is_open || it.sessions.iter().any(|s| s.project == *project)
+            })
         };
         if self.chosen_session().is_some_and(|key| !is_there(key)) {
             self.leave_session(cx);
@@ -1210,15 +1242,27 @@ impl StartWindow {
         }
     }
 
-    fn scroll_to_session(&self, key: &SessionKey) {
+    /// Its place among all that is in the list.
+    fn place_of_session(&self, key: &SessionKey) -> Option<usize> {
         let mut index = 0;
         for group in &self.groups {
             index += usize::from(self.groups.len() > 1);
             if let Some(i) = group.sessions.iter().position(|s| group.key(s) == *key) {
-                return self.scroll.scroll_to_item(index + i);
+                return Some(index + i);
             }
             index += group.sessions.len().max(1);
         }
+        None
+    }
+
+    /// Whether its row was drawn as a whole, or all but a rounding error.
+    fn is_in_sight(&self, key: &SessionKey) -> bool {
+        let row = self.place_of_session(key);
+        let row = row.and_then(|i| self.scroll.bounds_for_item(i));
+        let (list, moved) = (self.scroll.bounds(), self.scroll.offset().y);
+        row.is_some_and(|row| {
+            row.top() + moved > list.top() - px(1.) && row.bottom() + moved < list.bottom() + px(1.)
+        })
     }
 
     fn browse_sessions(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1242,8 +1286,10 @@ impl StartWindow {
     fn local_copy(&self, key: &SessionKey) -> Option<(&Path, bool)> {
         let recents = self.data.recents.iter().filter(|it| !it.missing);
         let recents = recents.filter_map(|it| Some((&it.path, it.shared.as_ref()?)));
+        let me = self.profile.as_ref().map(|it| it.me().id);
         let others = self.data.copies.iter().map(|(path, copy)| (path, copy));
-        let mut copies = recents.chain(others);
+        let mine = others.filter(|(_, copy)| Some(copy.person) == me);
+        let mut copies = recents.chain(mine);
         let copy = copies.find(|(_, it)| it.server == key.0 && it.project == key.1)?;
         Some((copy.0, copy.1.left))
     }
@@ -2976,6 +3022,7 @@ mod session_tests {
             shared: Some(SharedCopy {
                 server: "b.test:443".into(),
                 project: [1; 16],
+                person: PersonId::from_raw(1),
                 left: false,
             }),
         });

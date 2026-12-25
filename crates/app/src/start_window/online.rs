@@ -145,6 +145,7 @@ mod tests {
         let copy = SharedCopy {
             server: "127.0.0.1:4050".into(),
             project: [1; 16],
+            person: me,
             left: false,
         };
         jo.close();
@@ -211,6 +212,7 @@ mod tests {
             let shared = SharedCopy {
                 server: server.into(),
                 project: u128::to_be_bytes(id),
+                person: PersonId::from_raw(1),
                 left,
             };
             recent(format!("{id}.moss").into(), Some(shared))

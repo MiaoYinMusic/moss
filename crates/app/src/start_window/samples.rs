@@ -572,6 +572,7 @@ fn add_sessions(view: &mut StartWindow, name: &str) {
         Some(SharedCopy {
             server: "studio.moss.test:8443".into(),
             project: [id; 16],
+            person: PersonId::from_raw(1),
             left,
         })
     };
