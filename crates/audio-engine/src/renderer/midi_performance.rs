@@ -414,10 +414,9 @@ impl Performance {
     pub fn follow_takes(&mut self, old: &PlanTrack, new: &PlanTrack, from: f64) {
         let has_arp = (new.midi_fx.as_ref()).is_some_and(|score| score.has_arp());
         let (was, now) = (&old.performance, &new.performance);
-        let is_gone = !Arc::ptr_eq(was, now)
-            && has_more_takes(was, now, from)
-            && !is_same_until(old, new, from);
-        if !has_arp && is_gone && has_more_takes(now, was, from) {
+        let is_gone = !Arc::ptr_eq(was, now) && has_more_takes(was, now, from);
+        let has_come = is_gone && has_more_takes(now, was, from);
+        if !has_arp && has_come && !is_same_until(old, new, from) {
             self.chase_take = true;
         } else if is_gone || new.midi_fx.is_some() && !Arc::ptr_eq(&new.controls, &old.controls) {
             self.chase_controls = true;
@@ -438,8 +437,10 @@ impl Performance {
         for (key, held) in self.held.iter_mut().enumerate() {
             let Some((start, end)) = held else { continue };
             let key = key as u8;
-            let same =
-                (track.notes).binary_search_by_key(&(*start, key), |note| (note.start, note.key));
+            let same = (track.notes)
+                .binary_search_by_key(&(*start, key), |note| (note.start, note.key))
+                .ok()
+                .filter(|&i| track.notes[i].end as f64 > from);
             // While the halves of a split folder have the same take, a note over the split
             // begins before it. Otherwise it begins there, and its end is the same.
             let rest = || {
@@ -455,7 +456,7 @@ impl Performance {
                     && track.performance.iter().any(|take| take.start == split);
                 (goes_on && !self.chase_take).then_some(i)
             };
-            match same.ok().or_else(rest) {
+            match same.or_else(rest) {
                 Some(i) => (*start, *end) = (track.notes[i].start, track.notes[i].end),
                 None => *end = Ticks::MIN,
             }
