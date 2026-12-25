@@ -226,10 +226,6 @@ impl Editor {
             by_source.entry(region.source).or_insert(region);
             if let Some(folder) = region.folder {
                 by_folder.entry(folder).or_insert(region);
-            } else if let Some(recording) = self.project.recording(region.source)
-                && let Some(row) = files.get_mut(&recording.file)
-            {
-                row.name_from_region(region.name, None, region.track, tracks);
             }
         }
         for folder in self.project.members.keys() {
@@ -248,6 +244,14 @@ impl Editor {
                 if let Some(row) = files.get_mut(&file) {
                     row.name_from_region(name, take, region.track, tracks);
                 }
+            }
+        }
+        // A folder says more than its region after Flatten and Merge.
+        for region in regions.iter().filter(|region| region.folder.is_none()) {
+            if let Some(recording) = self.project.recording(region.source)
+                && let Some(row) = files.get_mut(&recording.file)
+            {
+                row.name_from_region(region.name, None, region.track, tracks);
             }
         }
     }
