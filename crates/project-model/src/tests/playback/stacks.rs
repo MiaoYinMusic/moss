@@ -98,6 +98,25 @@ fn flatten_keeps_the_bends_if_only_one_fader_moves() {
     }
 }
 
+/// The places where it looks at a bent line crowd at one end of it, here before the first tick.
+#[test]
+fn flatten_also_looks_into_a_short_bent_line() {
+    let mut e = editor(0);
+    let a = e.audio_track();
+    let f = e.create_track_stack(&[a], Folder, "").unwrap();
+    let bent = crate::Bend::new(1.).unwrap();
+    e.add_course(Volume(a), &[(0, -40., bent), (7, 6., bent)])
+        .unwrap();
+    e.set_volume(f, -10.).unwrap();
+    let old = e.project().curve(Volume(a)).unwrap().clone();
+    e.flatten_track_stack(f).unwrap();
+    let new = e.project().curve(Volume(a)).unwrap();
+    for t in 0..=7 {
+        let off = new.at(t as f64) + 10. - old.at(t as f64);
+        assert!(off.abs() < 0.03, "at {t}: {off}");
+    }
+}
+
 #[test]
 fn concurrent_moves_break_cycles_and_keep_late_arrivals() {
     let mut band = Band::new(2);

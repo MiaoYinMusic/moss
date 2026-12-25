@@ -2036,6 +2036,26 @@ fn another_button_does_not_take_a_drag_away(cx: &mut TestAppContext) {
     }
 }
 
+/// On the Mac GPUI makes every release with ⌃ one of the right button without ⌃.
+#[gpui::test]
+fn a_fine_drag_ends_while_control_is_still_held(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(0, 1.), (8 * BEAT, -1.)]);
+    let old = r.points(PAN);
+    for beat in [8, 4] {
+        let from = r.on_line(lane, beat * BEAT);
+        let to = from - point(px(0.), px(20.));
+        r.drag_moves(from, to, Modifiers::control());
+        (r.cx).simulate_mouse_up(to, MouseButton::Right, Modifiers::default());
+        assert!(r.timeline(|t| t.gesture.is_none()), "at beat {beat}");
+        assert_ne!(r.points(PAN), old);
+        assert_eq!(r.shell(|s| s.open_popup), None);
+        r.press("cmd-z", false);
+        assert_eq!(r.points(PAN), old);
+    }
+}
+
 #[gpui::test]
 fn new_points_and_copies_keep_the_shape_of_bent_lines(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);

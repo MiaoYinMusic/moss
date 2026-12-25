@@ -433,11 +433,15 @@ fn a_new_course_from_a_jump_is_as_straight_as_it_was_drawn() {
         e.add_points(of, &[(4 * BAR, 0.0)]).unwrap();
         assert_eq!(bends(&e, of).0, [0.0, 0.9, 0.9, 0.0]);
         let course = [first, 6 * BAR].map(|tick| (tick, -12.0));
+        let incoming = e.project().points(of)[1].id;
         e.write_automation(of, 4 * BAR..7 * BAR, &course, 0.0)
             .unwrap();
         let points = e.project().points(of);
+        assert!(points.iter().any(|p| p.id == incoming));
         assert!(points.iter().all(|p| p.bend.is_straight()), "{points:?}");
         check(&e);
+        e.undo(UndoScope::Edits).unwrap();
+        assert_eq!(bends(&e, of).0, [0.0, 0.9, 0.9, 0.0]);
     }
 }
 
