@@ -443,6 +443,10 @@ impl AudioPanel {
             cx.notify();
             return cx.stop_propagation();
         }
+        if matches!(event.keystroke.key.as_str(), "backspace" | "delete") {
+            // The menu bar would delete the track or a marker.
+            return cx.stop_propagation();
+        }
         if event.keystroke.modifiers == gpui::Modifiers::command() && event.keystroke.key == "enter"
         {
             if let Some(file) = self.selected.filter(|_| !event.is_held) {

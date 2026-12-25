@@ -32,9 +32,9 @@ impl ProjectWindow {
         }
         let root = self.with_transport(root, cx);
         let root = self.with_window(root, cx);
-        let root = self.with_markers(root, window, cx);
+        let root = self.with_markers(root, cx);
         let root = self.with_regions(root, window, cx);
-        self.with_tracks(root, window, cx)
+        self.with_tracks(root, cx)
     }
 
     fn with_transport(&self, root: Div, cx: &Context<Self>) -> Div {
@@ -96,7 +96,7 @@ impl ProjectWindow {
             )
     }
 
-    fn with_markers(&self, root: Div, window: &Window, cx: &Context<Self>) -> Div {
+    fn with_markers(&self, root: Div, cx: &Context<Self>) -> Div {
         let w = self.document.read(cx);
         let root = root
             .on_action(in_timeline::<CreateMarker>(cx, |t, cx| {
@@ -114,12 +114,10 @@ impl ProjectWindow {
         if w.project().markers().is_empty() {
             return root;
         }
-        root.when(!self.files_have_focus(window, cx), |root| {
-            root.on_action(in_timeline::<DeleteMarker>(
-                cx,
-                Timeline::delete_marker_at_playhead,
-            ))
-        })
+        root.on_action(in_timeline::<DeleteMarker>(
+            cx,
+            Timeline::delete_marker_at_playhead,
+        ))
         .on_action(in_window::<RenameMarker>(cx, |this, window, cx| {
             (this.timeline).update(cx, |t, cx| t.rename_marker(window, cx));
         }))
@@ -400,12 +398,7 @@ impl ProjectWindow {
         });
     }
 
-    /// Then Delete, with whichever other keys, must not reach the song.
-    fn files_have_focus(&self, window: &Window, cx: &Context<Self>) -> bool {
-        self.audio_panel.focus_handle(cx).is_focused(window)
-    }
-
-    fn with_tracks(&self, root: Div, window: &Window, cx: &Context<Self>) -> Div {
+    fn with_tracks(&self, root: Div, cx: &Context<Self>) -> Div {
         let root = root
             .on_action(in_timeline::<FollowTrackStacks>(cx, |t, cx| {
                 t.document.update(cx, |w, cx| {
@@ -455,10 +448,8 @@ impl ProjectWindow {
             }))
             .on_action(in_timeline::<PointsAtBorders>(cx, |t, cx| {
                 t.points_at_borders(true, cx);
-            }));
-        let files_have_focus = self.files_have_focus(window, cx);
-        let root = root.when(!files_have_focus, |root| {
-            root.on_action(in_timeline::<DeleteVisibleAutomation>(cx, |t, cx| {
+            }))
+            .on_action(in_timeline::<DeleteVisibleAutomation>(cx, |t, cx| {
                 if t.document.read(cx).session().selected_tracks().len() > 1 {
                     t.clear_selected_automation(true, cx);
                 } else {
@@ -471,8 +462,7 @@ impl ProjectWindow {
                 } else {
                     t.delete_automation(Extent::Track, cx);
                 }
-            }))
-        });
+            }));
         let root = root
             .on_action(in_timeline::<ExtendUp>(cx, |t, cx| t.extend_tracks(-1, cx)))
             .on_action(in_timeline::<ExtendDown>(cx, |t, cx| {
@@ -507,9 +497,7 @@ impl ProjectWindow {
             .on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
                 t.duplicate_track(cx);
             }))
-            .when(!files_have_focus, |root| {
-                root.on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
-            })
+            .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
             .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
                 this.timeline
                     .update(cx, |t, cx| t.rename_selected_track(window, cx));

@@ -594,6 +594,7 @@ pub fn bind_keys(cx: &mut App) {
     let predicate = |text| Rc::new(KeyBindingContextPredicate::parse(text).expect("valid"));
     let in_window = predicate("Daw && !TextField");
     let tracks = predicate("Daw && !TextField && !PianoRoll && !AudioList");
+    let outside_the_list = predicate("Daw && !TextField && !AudioList");
     // In an empty song these keys are for the cards of New Track.
     let neighbours = predicate("Daw && !TextField && !PianoRoll && !AudioList && !FirstTrack");
     // Only tells the menus which key to show: nothing has this context.
@@ -607,6 +608,7 @@ pub fn bind_keys(cx: &mut App) {
                 _ if command.is_plain() => Some(in_menus.clone()),
                 "left" | "right" | "down" => Some(neighbours.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
+                key if key.ends_with("backspace") => Some(outside_the_list.clone()),
                 _ => Some(in_window.clone()),
             };
             KeyBinding::load(command.key, (command.action)(), context, false, None, cx)
@@ -623,7 +625,11 @@ pub fn bind_keys(cx: &mut App) {
             DeleteSelection,
             Some("Daw && !TextField && !PianoRoll"),
         ),
-        KeyBinding::new("cmd-delete", DeleteTrack, Some("Daw && !TextField")),
+        KeyBinding::new(
+            "cmd-delete",
+            DeleteTrack,
+            Some("Daw && !TextField && !AudioList"),
+        ),
     ]);
 }
 
