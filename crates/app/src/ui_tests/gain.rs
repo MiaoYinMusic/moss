@@ -162,15 +162,24 @@ fn escape_brings_back_the_gain_and_the_selection(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let at = r.at(BAR / 4, 1);
     let steps = history(&r);
+    r.click(at);
+    r.press("e", false);
     r.click_widget("tool-gain");
     select(&mut r, &[BASS]);
+    let (inspector, editor) = r.shell(|s| (s.mixing.inspector.clone(), s.audio.clone()));
+    let shown = |r: &mut Rig| {
+        r.tick();
+        r.cx.read(|cx| {
+            let clip = &editor.read(cx).regions()[0].clip;
+            (inspector.read(cx).selected_gain(), clip.gain_db)
+        })
+    };
     r.drag_moves(at, up(at), Modifiers::default());
-    r.tick();
     assert_eq!(heard(&r, DRUMS), 6.);
-    let inspector = r.shell(|s| s.mixing.inspector.clone());
-    assert_eq!(r.cx.read(|cx| inspector.read(cx).selected_gain()), Some(6.));
+    assert_eq!(shown(&mut r), (Some(6.), 6.));
     r.press("escape", false);
     release(&mut r, up(at));
+    assert_eq!(shown(&mut r).1, 0.);
     assert_eq!(heard(&r, DRUMS), 0.);
     assert_eq!(history(&r), steps);
     assert_eq!(r.selected(), [BASS]);
@@ -213,6 +222,14 @@ fn a_lost_release_finishes_at_the_next_press_or_move(cx: &mut TestAppContext) {
     assert_eq!(gain(&mut r, BASS), 0.);
     hover(&mut r, b);
     assert_eq!(gain(&mut r, BASS), 6.);
+    // The right button, too: its moves would go on with the drag.
+    r.drag_moves(a, up(a), Modifiers::default());
+    r.right_click(b);
+    assert_eq!(gain(&mut r, DRUMS), 12.);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Region));
+    r.press("escape", false);
+    r.press("cmd-z", false);
+    assert_eq!(heard(&r, DRUMS), 6.);
     r.press("cmd-z", false);
     assert_eq!(heard(&r, BASS), 0.);
 }
@@ -239,11 +256,15 @@ fn deleting_the_pressed_region_cancels_every_hold(cx: &mut TestAppContext) {
 #[gpui::test]
 fn release_skips_deleted_targets_and_follows_moves_trims_and_gain_edits(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.set_clip_gain(&[GUITAR], 29.)).unwrap();
+    });
     r.click_widget("tool-gain");
     select(&mut r, &[DRUMS, BASS, GUITAR]);
     let at = r.at(BAR / 4, 1);
     let track = r.clip(BASS).0;
     r.drag_moves(at, up(at), Modifiers::default());
+    assert_eq!(heard(&r, BASS), 1.);
     r.document.update(r.cx, |w, cx| {
         w.edit(cx, |e| {
             e.delete_clips(&[GUITAR])?;
@@ -258,7 +279,13 @@ fn release_skips_deleted_targets_and_follows_moves_trims_and_gain_edits(cx: &mut
         .unwrap();
     });
     r.tick();
+    // The guitar no longer holds back the others.
+    r.cx.simulate_mouse_move(up(at), MouseButton::Left, Modifiers::default());
     assert_eq!(heard(&r, DRUMS), 6.);
+    // A recording that begins or is refused lets go.
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().hold_region_gains(Default::default());
+    });
     release(&mut r, up(at));
     assert_eq!(gain(&mut r, DRUMS), 6.);
     assert_eq!(gain(&mut r, BASS), 6.);
@@ -486,4 +513,14 @@ fn the_pressed_tiny_region_keeps_its_value_inside_a_low_track(cx: &mut TestAppCo
     let (lines, plates) = marks(&mut r, 2);
     assert_eq!((lines.len(), plates.len()), (1, 0));
     r.press("escape", false);
+
+    // After scrolling, the pointer is over another region without having moved.
+    r.timeline.update(r.cx, |t, cx| t.zoom_tracks_by(8., cx));
+    r.click_widget("tool-gain");
+    let row = r.timeline(|t| t.lane_bounds(2).top() - t.lane_bounds(1).top());
+    let at = point(at.x, r.timeline(|t| t.lane_bounds(1).top()) + px(30.));
+    hover(&mut r, at);
+    assert_eq!(r.timeline(|t| t.hover.map(|h| h.0)), Some(DRUMS));
+    r.scroll(at, point(px(0.), -row), Modifiers::default());
+    assert_eq!(r.timeline(|t| t.hover.map(|h| h.0)), Some(BASS));
 }

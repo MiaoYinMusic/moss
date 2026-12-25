@@ -310,6 +310,28 @@ fn letting_go_restores_the_sound_even_if_a_held_region_disappears() {
 }
 
 #[test]
+fn letting_go_of_a_gain_plans_the_side_chains_again() {
+    let (mut rig, id) = recorded_region();
+    let source = rig.project().clip(id).unwrap().track;
+    let listener = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "", None)?;
+            let compressor = crate::effects::device_of(moss_effects::Effect::Compressor);
+            let slot = e.add_slot(track, compressor, None, None)?;
+            e.set_side_chain(&[slot], Some(source))?;
+            Ok(track)
+        })
+        .unwrap();
+    rig.tick();
+    rig.hold_region_gains([(id, 6.)].into());
+    assert!(!rig.unplanned.1.tracks.contains(&listener));
+    rig.tick();
+    // Without an edit, nothing else tells it that its print fits again.
+    rig.hold_region_gains(Default::default());
+    assert!(rig.unplanned.1.tracks.contains(&listener));
+}
+
+#[test]
 fn recording_lets_go_of_region_gains_and_defers_new_ones() {
     let (mut rig, id) = recorded_region();
     let (keys, _) = rig.add_instrument("Keys");

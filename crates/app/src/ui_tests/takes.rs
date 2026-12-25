@@ -1055,6 +1055,12 @@ fn gain_scales_the_region_comp_and_take_once(cx: &mut TestAppContext) {
     r.frames();
     let folder = r.selected()[0];
     let take = height(&mut r, true);
+    let gain = |r: &mut Rig, id, db| {
+        r.document.update(r.cx, |w, _| {
+            w.session_mut().hold_region_gains([(id, db)].into());
+        });
+        r.tick();
+    };
     gain(&mut r, folder, -6.0206);
     assert!((height(&mut r, false) - full / 2.).abs() <= px(1.), "comp");
     assert!((height(&mut r, true) - take / 2.).abs() <= px(1.), "take");

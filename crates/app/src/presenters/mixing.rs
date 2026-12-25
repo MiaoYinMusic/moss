@@ -1505,33 +1505,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_inspector_follows_a_held_region_gain(cx: &mut TestAppContext) {
-        let mut rig = Rig::new("A");
-        let recording = NewRecording {
-            file: FileHash([1; 32]),
-            frames: 48000,
-            beat_zero: 0,
-            bpm: None,
-            follow_tempo: false,
-        };
-        let id = rig
-            .edit(|e| {
-                let track = e.add_track(TrackKind::Audio, "Vox", None)?;
-                e.add_recording(track, recording, 0, 0, "")
-            })
-            .unwrap();
-        let (panel, cx) = cx.add_window_view(|_, cx| Panel::new(rig, vec![id], true, cx));
-        panel.update(cx, |p, cx| {
-            p.session.hold_region_gains([(id, 6.)].into());
-            p.refresh(cx);
-            assert_eq!(p.mixing.regions[0].gain_db, Some(6.));
-            p.session.hold_region_gains(Default::default());
-            p.refresh(cx);
-            assert_eq!(p.mixing.regions[0].gain_db, Some(0.));
-        });
-    }
-
-    #[gpui::test]
     fn fade_changes_keep_each_other_end_and_undo_together(cx: &mut TestAppContext) {
         let mut rig = Rig::new("Sam");
         let track = rig

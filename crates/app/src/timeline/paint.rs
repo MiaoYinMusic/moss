@@ -30,7 +30,7 @@ use crate::timeline::takes;
 use crate::timeline::track_header;
 use crate::timeline::viewport::Viewport;
 use crate::timeline::waveform::Waveform;
-use crate::timeline::{Gesture, Timeline};
+use crate::timeline::{Gesture, Timeline, Tool};
 use crate::widgets;
 use crate::widgets::icons::Icon;
 use crate::widgets::theme::{self, TrackColors};
@@ -398,6 +398,11 @@ fn paint(
     window: &mut Window,
     cx: &mut Context<Timeline>,
 ) -> usize {
+    if timeline.tool == Tool::Gain {
+        // Another region is under the pointer after scrolling, too.
+        let at = window.mouse_position();
+        timeline.hover = timeline.clip_under(at, cx).map(|c| (c.id, at));
+    }
     let mut painter = Painter {
         device_pixel: 1.0 / window.scale_factor(),
         window,

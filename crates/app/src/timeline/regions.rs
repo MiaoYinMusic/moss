@@ -682,19 +682,19 @@ impl Timeline {
     }
 
     pub fn region_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
-        if self.tool == Tool::Gain {
-            return self.gain_cursor(p, cx);
-        }
         if self.block_under(p, cx).is_some() {
-            return Some(if self.tool == Tool::Scissors {
-                CursorStyle::Crosshair
-            } else {
-                CursorStyle::OpenHand
+            return Some(match self.tool {
+                Tool::Scissors => CursorStyle::Crosshair,
+                Tool::Gain => CursorStyle::OperationNotAllowed,
+                _ => CursorStyle::OpenHand,
             });
         }
         let c = self.clip_under(p, cx)?;
-        if self.tool == Tool::Scissors {
-            return Some(CursorStyle::Crosshair);
+        match self.tool {
+            Tool::Scissors => return Some(CursorStyle::Crosshair),
+            Tool::Gain if c.kind == TrackKind::Audio => return Some(CursorStyle::ResizeUpDown),
+            Tool::Gain => return Some(CursorStyle::OperationNotAllowed),
+            _ => {}
         }
         Some(match self.part(c, p, Modifiers::default(), cx) {
             Part::Loop => LOOP_POINTER,

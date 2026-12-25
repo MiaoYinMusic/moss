@@ -1266,9 +1266,18 @@ impl Editor {
     /// Up to [`MAX_CLIP_GAIN_DB`] in both directions. It is applied to audio,
     /// and to the versions of notes; a live instrument cannot follow it.
     pub fn set_clip_gain(&mut self, clips: &[ClipId], decibels: f64) -> Result<(), EditError> {
-        let decibels = finite(decibels)?.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB);
-        self.change_clips("Change Region Gain", clips, |_| {
-            (Field::GAIN, decibels.into())
+        self.set_clip_gains(&clips.iter().map(|&id| (id, decibels)).collect())
+    }
+
+    /// Each region has its own gain.
+    pub fn set_clip_gains(&mut self, gains: &BTreeMap<ClipId, f64>) -> Result<(), EditError> {
+        for &db in gains.values() {
+            finite(db)?;
+        }
+        let clips: Vec<_> = gains.keys().copied().collect();
+        self.change_clips("Change Region Gain", &clips, |c| {
+            let db = gains[&c.id].clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB);
+            (Field::GAIN, db.into())
         })
     }
 

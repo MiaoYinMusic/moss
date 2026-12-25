@@ -290,11 +290,15 @@ fn five_hundred_held_region_gains() {
     let gains = pieces
         .iter()
         .enumerate()
-        .map(|(i, &id)| (id, (i % 2) as f64 + 1.));
-    rig.hold_region_gains(gains.collect());
+        .map(|(i, &id)| (id, (i % 2) as f64 + 1.))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    rig.hold_region_gains(gains.clone());
     let start = Instant::now();
     rig.update_plan();
     eprintln!("update_plan with 500 held gains: {:?}", start.elapsed());
+    let start = Instant::now();
+    rig.edit(|e| e.set_clip_gains(&gains)).unwrap();
+    eprintln!("the edit of 500 gains: {:?}", start.elapsed());
 }
 
 use moss_project_model::{Loop, PitchEdit, PitchScale};

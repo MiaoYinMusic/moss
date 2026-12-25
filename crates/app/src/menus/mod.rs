@@ -387,7 +387,7 @@ impl ProjectWindow {
             "tool-gain",
             "Gain",
             Icon::Gain,
-            "Gain tool. Drag a region up or down to change its volume",
+            "Gain tool. Drag an audio region up or down to change its volume",
             Tool::Gain,
         );
         let zoom = |shape, slider: Div| {

@@ -321,7 +321,11 @@ impl Timeline {
             self.gesture = None;
         }
         let is_gone = |gesture: &mut Gesture| match gesture {
-            Gesture::Gain(drag) => project.clip(drag.id).is_none(),
+            Gesture::Gain(drag) => {
+                // Without those that somebody has deleted.
+                drag.starts.retain(|&(id, _)| project.clip(id).is_some());
+                project.clip(drag.id).is_none()
+            }
             Gesture::Region(drag) => {
                 project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
             }
@@ -601,12 +605,12 @@ impl Timeline {
     }
 
     pub fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.press_for_menu(event, window, cx) || event.button != MouseButton::Left {
-            return;
-        }
         if matches!(self.gesture, Some(Gesture::Gain(_))) {
             // Its release was lost. Without one it would stay loud.
             self.released(cx);
+        }
+        if self.press_for_menu(event, window, cx) || event.button != MouseButton::Left {
+            return;
         }
         self.focus.focus(window, cx);
         self.hover = None;

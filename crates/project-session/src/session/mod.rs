@@ -523,14 +523,19 @@ impl Session {
         if self.held_gains == gains {
             return;
         }
-        let tracks = &mut self.unplanned.1.tracks;
-        for &id in self.held_gains.keys().chain(gains.keys()) {
-            if let Some(clip) = self.core.editor.project().clip(id)
-                && !tracks.contains(&clip.track)
-            {
-                tracks.push(clip.track);
-            }
+        let project = self.core.editor.project();
+        let clips = self.held_gains.keys().chain(gains.keys());
+        let mut tracks: BTreeSet<_> = clips
+            .filter_map(|&id| Some(project.clip(id)?.track))
+            .collect();
+        if gains.is_empty() {
+            // Meanwhile, an edit can have planned them without a print that fits again.
+            project.add_listeners(&mut tracks);
         }
+        // Not as an edit, which would compute the takes that wait to land again.
+        let news = &mut self.unplanned.1.tracks;
+        tracks.retain(|id| !news.contains(id));
+        news.extend(tracks);
         self.held_gains = gains;
         self.core.changed.region_gains = true;
     }

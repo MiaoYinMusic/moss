@@ -2,24 +2,28 @@
 
 use std::collections::BTreeMap;
 
-use gpui::{
-    Bounds, Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Point, point, px, size,
-};
+use gpui::{Bounds, Context, MouseDownEvent, MouseMoveEvent, Pixels, point, px, size};
 use moss_project_model::{ClipId, MAX_CLIP_GAIN_DB, Ticks, Track, TrackId, TrackKind};
 
 use super::paint::{LABEL_HEIGHT, Painter, clip_inset, clip_title_bottom};
 use super::{DRAG_THRESHOLD, Gesture, Timeline, Tool};
+use crate::mixer::channel_strip::db_text;
 use crate::project_window::workspace::Workspace;
 use crate::widgets::theme;
 
 #[derive(Clone, Debug)]
 pub struct GainDrag {
+    /// The pressed region.
     pub(super) id: ClipId,
-    starts: Vec<(ClipId, f64)>,
+    /// All that change, with their gains before.
+    pub(super) starts: Vec<(ClipId, f64)>,
     last: Pixels,
+    /// In dB for each point.
     rate: f64,
-    travel: f64,
-    remaining: f32,
+    /// Where the pointer has brought the pressed region, neither rounded nor limited.
+    db: f64,
+    /// Points for which it still stays at 0 dB.
+    rest: f32,
     moved: bool,
     toggle: bool,
 }
@@ -36,78 +40,56 @@ fn line_y(height: f32, db: f64) -> f32 {
     clip_title_bottom(height) + body_height(height) * (0.5 - db as f32 / 60.)
 }
 
-fn pressed_gain(start: f64, travel: f64, rate: f64) -> f64 {
-    let mut db = start + travel;
-    if start * db < 0. {
-        let rest = 3. * rate;
-        db = db.signum() * (db.abs() - rest).max(0.);
-    }
-    (db * 10.).round() / 10.
-}
-
 impl GainDrag {
-    fn new(id: ClipId, starts: Vec<(ClipId, f64)>, last: Pixels, rate: f64, toggle: bool) -> Self {
-        Self {
-            id,
-            starts,
-            last,
-            rate,
-            travel: 0.,
-            remaining: DRAG_THRESHOLD,
-            moved: false,
-            toggle,
-        }
+    fn start(&self) -> f64 {
+        let start = self.starts.iter().find(|(id, _)| *id == self.id);
+        start.map_or(0., |s| s.1)
     }
 
     fn advance(&mut self, y: Pixels, fine: bool) {
-        let dy = f32::from(self.last - y);
-        self.last = y;
-        let skip = self.remaining.min(dy.abs());
-        self.remaining -= skip;
-        if dy.abs() > skip {
+        let mut points = f32::from(self.last - y);
+        if !self.moved {
+            if points.abs() <= DRAG_THRESHOLD {
+                return;
+            }
+            points -= DRAG_THRESHOLD.copysign(points);
             self.moved = true;
-            let points = f64::from(dy - skip.copysign(dy));
-            self.travel += points * self.rate * if fine { 0.1 } else { 1. };
         }
+        self.last = y;
+        let rate = self.rate * if fine { 0.1 } else { 1. };
+        let to = self.db + f64::from(points) * rate;
+        if self.db != 0. && self.db * to <= 0. {
+            points = (to / rate) as f32;
+            self.db = 0.;
+            self.rest = DRAG_THRESHOLD;
+        }
+        let rest = self.rest.min(points.abs());
+        self.rest -= rest;
+        self.db += f64::from(points - rest.copysign(points)) * rate;
     }
 
     fn gains(&self) -> BTreeMap<ClipId, f64> {
-        if !self.moved {
-            return self.starts.iter().copied().collect();
+        let start = self.start();
+        let mut change = (self.db * 10.).round() / 10. - start;
+        // From 4.02 dB, the first step up is 4.1 and not 4.0.
+        if change * (self.db - start) <= 0. {
+            change = 0.;
         }
-        let start = self.starts.iter().find(|(id, _)| *id == self.id).unwrap().1;
-        let mut change = pressed_gain(start, self.travel, self.rate) - start;
-        // Clamp the common change, keeping the travel beyond either limit.
+        // All stop with the first at a limit. What the pointer went beyond comes back first.
         for &(_, db) in &self.starts {
             change = change.clamp(-MAX_CLIP_GAIN_DB - db, MAX_CLIP_GAIN_DB - db);
         }
-        self.starts
-            .iter()
-            .map(|&(id, db)| {
-                // Keep the extra precision of a gain set in the inspector.
-                let gain = if change == 0. {
-                    db
-                } else {
-                    ((db + change) * 1e9).round() / 1e9
-                };
-                (id, gain)
-            })
-            .collect()
+        let changed = |db: f64| match change {
+            0. => db,
+            // Without noise such as 5.9999999999.
+            _ => ((db + change) * 1e9).round() / 1e9,
+        };
+        let starts = self.starts.iter();
+        starts.map(|&(id, db)| (id, changed(db))).collect()
     }
 }
 
 impl Timeline {
-    pub(super) fn gain_cursor(&self, at: Point<Pixels>, cx: &Context<Self>) -> Option<CursorStyle> {
-        if self.block_under(at, cx).is_some() {
-            return Some(CursorStyle::OperationNotAllowed);
-        }
-        Some(if self.clip_under(at, cx)?.kind == TrackKind::Audio {
-            CursorStyle::ResizeUpDown
-        } else {
-            CursorStyle::OperationNotAllowed
-        })
-    }
-
     pub(super) fn press_gain(
         &mut self,
         event: &MouseDownEvent,
@@ -123,8 +105,6 @@ impl Timeline {
             }
             return;
         }
-        let id = clicked[0];
-        self.hover = Some((id, event.position));
         let w = self.document.read(cx);
         let targets = w.selected_regions().filter(|c| c.kind == TrackKind::Audio);
         if event.modifiers.alt {
@@ -132,15 +112,18 @@ impl Timeline {
             self.document.update(cx, |w, cx| write_gains(w, gains, cx));
             return;
         }
-        let starts = targets.map(|c| (c.id, c.gain_db)).collect();
-        let rate = rate(self.viewport.track_height());
-        self.gesture = Some(Gesture::Gain(GainDrag::new(
-            id,
-            starts,
-            event.position.y,
-            rate,
+        let mut drag = GainDrag {
+            id: clicked[0],
+            starts: targets.map(|c| (c.id, c.gain_db)).collect(),
+            last: event.position.y,
+            rate: rate(self.viewport.track_height()),
+            db: 0.,
+            rest: 0.,
+            moved: false,
             toggle,
-        )));
+        };
+        drag.db = drag.start();
+        self.gesture = Some(Gesture::Gain(drag));
     }
 
     fn toggle_gain_selection(&mut self, clicked: &[ClipId], cx: &mut Context<Self>) {
@@ -159,30 +142,23 @@ impl Timeline {
     ) -> GainDrag {
         let m = event.modifiers;
         drag.advance(event.position.y, m.shift || m.control);
-        let gains = drag.gains();
-        self.document
-            .update(cx, |w, _| w.session_mut().hold_region_gains(gains));
+        if drag.moved {
+            self.document.update(cx, |w, _| {
+                w.session_mut().hold_region_gains(drag.gains());
+            });
+        }
         drag
     }
 
     pub(super) fn release_gain(&mut self, drag: GainDrag, cx: &mut Context<Self>) {
-        if !drag.moved && drag.toggle {
+        if drag.moved {
+            self.document.update(cx, |w, cx| {
+                write_gains(w, drag.gains(), cx);
+                w.session_mut().hold_region_gains(Default::default());
+            });
+        } else if drag.toggle {
             self.toggle_gain_selection(&[drag.id], cx);
         }
-        self.document.update(cx, |w, cx| {
-            if drag.moved && w.project().clip(drag.id).is_some() {
-                let gains = drag
-                    .starts
-                    .iter()
-                    .filter_map(|&(id, _)| {
-                        let clip = w.project().clip(id)?;
-                        Some((id, w.session().region_gain(clip)))
-                    })
-                    .collect();
-                write_gains(w, gains, cx);
-            }
-            w.session_mut().hold_region_gains(Default::default());
-        });
     }
 
     pub(super) fn cancel_gain(&self, cx: &mut Context<Self>) {
@@ -194,25 +170,10 @@ impl Timeline {
     }
 }
 
-fn write_gains(w: &mut Workspace, mut gains: Vec<(ClipId, f64)>, cx: &mut Context<Workspace>) {
-    gains.retain(|&(id, db)| w.project().clip(id).is_some_and(|c| c.gain_db != db));
-    if gains.is_empty() {
-        return;
-    }
-    w.edit(cx, |e| {
-        e.group("Change Region Gain", |e| {
-            for (id, db) in gains {
-                e.set_clip_gain(&[id], db)?;
-            }
-            Ok(())
-        })
-    });
-}
-
-fn value(db: f64) -> String {
-    match db.abs() < 0.05 {
-        true => "0.0 dB".into(),
-        false => format!("{db:+.1} dB"),
+fn write_gains(w: &mut Workspace, mut gains: BTreeMap<ClipId, f64>, cx: &mut Context<Workspace>) {
+    gains.retain(|&id, db| w.project().clip(id).is_some_and(|c| c.gain_db != *db));
+    if !gains.is_empty() {
+        w.edit(cx, |e| e.set_clip_gains(&gains));
     }
 }
 
@@ -254,14 +215,15 @@ impl Timeline {
                 let at = point(left, y - px(height / 2.));
                 p.rect(Bounds::new(at, size(right - left, px(height))), color);
             }
-            let width = px(68.);
+            let width = px(58.);
             if id != primary && right - left < width {
                 continue;
             }
             let height = px(LABEL_HEIGHT + 4.);
+            let name = lane.top() + px(clip_title_bottom(self.viewport.track_height()));
             let top = (y - height / 2.)
-                .max(lane.top())
-                .min(lane.bottom() - height);
+                .max(name.max(lanes.top()))
+                .min(lane.bottom().min(lanes.bottom()) - height);
             let left = left.min(lanes.right() - width).max(lanes.left());
             plates.push((Bounds::new(point(left, top), size(width, height)), db));
         }
@@ -270,7 +232,7 @@ impl Timeline {
             p.cover_labels(plate);
             p.rounded(plate, 4., theme::window().opacity(0.95));
             p.label(
-                value(db),
+                format!("{} dB", db_text(db as f32)),
                 plate.origin + point(px(5.), px(2.)),
                 plate.intersect(&lanes),
                 theme::cycle(),
@@ -291,60 +253,79 @@ mod tests {
         assert_eq!(line_y(28., -30.), 27.);
     }
 
-    #[test]
-    fn zero_has_a_rest_only_when_crossing_from_another_gain() {
-        for sign in [-1., 1.] {
-            let db = |points: f64| pressed_gain(-2. * sign, points * 0.5 * sign, 0.5);
-            assert_eq!(db(2.), -sign);
-            for points in 4..=7 {
-                assert_eq!(db(points as f64), 0.);
-            }
-            assert_eq!(db(9.), sign);
-            assert_eq!(pressed_gain(0., sign, 1.), sign);
+    /// A drag that began at 0 points, with these gains. The first region is pressed.
+    fn drag(rate: f64, gains: &[f64]) -> GainDrag {
+        let ids = (1..).map(ClipId::from_raw);
+        GainDrag {
+            id: ClipId::from_raw(1),
+            starts: ids.zip(gains.iter().copied()).collect(),
+            last: px(0.),
+            rate,
+            db: gains[0],
+            rest: 0.,
+            moved: false,
+            toggle: false,
         }
-        assert_eq!(value(-3.5), "-3.5 dB");
-        assert_eq!(value(-0.), "0.0 dB");
-        assert_eq!(value(6.), "+6.0 dB");
+    }
+
+    fn up(d: &mut GainDrag, points: f32, fine: bool) -> Vec<f64> {
+        d.advance(px(-points), fine);
+        d.gains().into_values().collect()
     }
 
     #[test]
-    fn fine_motion_only_changes_the_next_points() {
-        let mut d = GainDrag::new(
-            ClipId::from_raw(1),
-            vec![(ClipId::from_raw(1), 0.)],
-            px(30.),
-            0.5,
-            false,
-        );
-        d.advance(px(28.), false);
-        assert_eq!(d.travel, 0.);
-        d.advance(px(21.), false);
-        assert_eq!(d.travel, 3.);
-        for i in 1..=10 {
-            d.advance(px(21. - i as f32), true);
+    fn zero_has_a_rest_of_three_points_only_when_it_is_passed() {
+        for sign in [-1_f32, 1.] {
+            for fine in [false, true] {
+                let step = if fine { 0.1 } else { 1. } * f64::from(sign);
+                let mut d = drag(1., &[-2. * step]);
+                let mut db = |points: f32| up(&mut d, points * sign, fine)[0];
+                assert_eq!(db(4.), -step);
+                for points in [6., 8.] {
+                    assert_eq!(db(points), 0.);
+                }
+                assert_eq!(db(9.), step);
+                assert_eq!(db(10.), 2. * step);
+            }
         }
-        assert_eq!(d.gains()[&d.id], 3.5);
-        d.advance(px(13.), false);
-        assert_eq!(d.gains()[&d.id], 2.5);
+        assert_eq!(up(&mut drag(1., &[0.]), 4., false), [1.]);
+    }
+
+    #[test]
+    fn only_leaving_the_threshold_begins_a_drag_and_fine_motion_does_not_jump() {
+        let mut d = drag(0.5, &[0.]);
+        for points in [2., 0., -3., 3.] {
+            up(&mut d, points, false);
+            assert!(!d.moved);
+        }
+        assert_eq!(up(&mut d, 9., false), [3.]);
+        for points in 10..=19 {
+            up(&mut d, points as f32, true);
+        }
+        assert_eq!(d.gains().into_values().next(), Some(3.5));
+        assert_eq!(up(&mut d, 17., false), [2.5]);
     }
 
     #[test]
     fn the_first_limit_stops_everyone_until_the_pointer_comes_back() {
-        let a = ClipId::from_raw(1);
-        let b = ClipId::from_raw(2);
-        let mut d = GainDrag::new(b, vec![(a, 29.), (b, 4.)], px(20.), 1., false);
-        for (y, first, second) in [
-            (10., 30., 5.),
-            (16., 30., 5.),
-            (17., 29., 4.),
-            (18., 28., 3.),
-            (60., -5., -30.),
+        let mut d = drag(1., &[4., 29.]);
+        for (points, gains) in [
+            (10., [5., 30.]),
+            (4., [5., 30.]),
+            (3., [4., 29.]),
+            (2., [3., 28.]),
+            (-43., [-30., -5.]),
         ] {
-            d.advance(px(y), false);
-            assert_eq!(d.gains(), BTreeMap::from([(a, first), (b, second)]));
+            assert_eq!(up(&mut d, points, false), gains);
         }
-        let mut d = GainDrag::new(b, vec![(a, -3.27), (b, 4.7)], px(10.), 1., false);
-        d.advance(px(5.7), false);
-        assert_eq!(d.gains(), BTreeMap::from([(a, -1.97), (b, 6.)]));
+        assert_eq!(up(&mut drag(1., &[4.7, -3.27]), 4.3, false), [6., -1.97]);
+    }
+
+    #[test]
+    fn a_gain_between_two_steps_never_goes_the_other_way() {
+        let mut d = drag(0.1, &[4.02]);
+        assert_eq!(up(&mut d, 3.1, false), [4.02]);
+        assert_eq!(up(&mut d, 4., false), [4.1]);
+        assert_eq!(up(&mut d, 2.5, false), [4.]);
     }
 }

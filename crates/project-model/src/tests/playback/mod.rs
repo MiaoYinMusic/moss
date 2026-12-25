@@ -221,8 +221,7 @@ fn gains_for_playback_have_the_same_limits_as_an_edit() {
     let gains = [(left, -40.), (right, 40.)].into();
     let heard = e.project().with_clip_gains(&gains);
     assert_eq!(e.project().audio_spans(track).len(), 1);
-    e.set_clip_gain(&[left], -40.).unwrap();
-    e.set_clip_gain(&[right], 40.).unwrap();
+    e.set_clip_gains(&gains).unwrap();
     assert_eq!(heard.audio_spans(track), e.project().audio_spans(track));
     e.delete_clips(&[right]).unwrap();
     assert_eq!(&e.project().with_clip_gains(&gains), e.project());
