@@ -817,7 +817,8 @@ impl NoteTake {
         let jump = self.jumps.get(start.pass).copied();
         let cycle = self.cycle.filter(|_| self.is_cycling);
         let jump = jump.or(cycle.map(|(start, end)| (end, start)));
-        let (place, to) = match jump {
+        // What a punch has recorded of this pass has an edge of its own, see below.
+        let (place, to) = match jump.filter(|_| self.punch.is_none()) {
             // Played a little before the first beat of the next pass.
             Some((last, next)) if start.tick < last && tick >= last => {
                 let pass = start.pass + 1;

@@ -3217,6 +3217,20 @@ fn a_cycle_shortened_behind_the_playhead_leaves_this_pass_going() {
 }
 
 #[test]
+fn the_grid_moves_an_attack_over_the_end_of_a_cycle_shortened_behind_the_playhead() {
+    for mode in OverlappingMidi::ALL {
+        let mut p = punching(mode, 0, BAR);
+        p.take.grid = Some(BEAT);
+        p.cycle = Some((0, BAR));
+        p.tap(60, 0, 7 * BEAT / 4);
+        p.take.look(heard(0, 3 * BEAT), 0., p.cycle);
+        p.cycle = Some((0, 2 * BEAT));
+        p.take.look(heard(0, 5 * BEAT), 0., p.cycle);
+        assert_eq!(p.played(), [(2 * BEAT, 5 * BEAT / 2, 60)], "{mode:?}");
+    }
+}
+
+#[test]
 fn a_key_held_out_of_the_last_pass_stays_when_the_cycle_moves_away() {
     for mode in OverlappingMidi::ALL {
         let mut p = punching(mode, BEAT, 2 * BEAT);
