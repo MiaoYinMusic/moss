@@ -2016,6 +2016,27 @@ fn control_and_shift_bend_a_line_beside_its_dot_as_in_logic(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn another_button_does_not_take_a_drag_away(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(0, 1.), (8 * BEAT, -1.)]);
+    let line = r.on_line(lane, 2 * BEAT);
+    let [end, dot] = [8, 4].map(|beat| r.on_line(lane, beat * BEAT));
+    let middle = point(px(0.), dot.y - end.y);
+    for (from, half, to) in [(end, middle / 2., middle), (dot, middle / 4., middle / 2.)] {
+        r.drag_moves(from, from + half, Modifiers::default());
+        r.cx.simulate_mouse_down(line, MouseButton::Right, Modifiers::shift());
+        r.cx.simulate_mouse_up(line, MouseButton::Right, Modifiers::shift());
+        r.cx.simulate_mouse_move(from + to, MouseButton::Left, Modifiers::default());
+        r.lift(from + to);
+        assert_eq!(r.shell(|s| s.open_popup), None);
+        let now = r.on_line(lane, if from == end { 8 * BEAT } else { 4 * BEAT });
+        assert!((now - from - to).magnitude() < 0.5, "{from:?}: {now:?}");
+        r.press("cmd-z", false);
+    }
+}
+
+#[gpui::test]
 fn new_points_and_copies_keep_the_shape_of_bent_lines(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let lane = r.pan_lane();
