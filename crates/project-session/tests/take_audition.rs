@@ -11,8 +11,8 @@ use moss_project_model::{
     Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    Audition, AutomationMode, BounceRange, FileState, Format, LiveEvent, ParameterEdit,
-    Preferences, SAMPLE_RATE, Session, SharingStatus, SlotStatus,
+    Audition, AutomationMode, BounceRange, FileState, Format, InputMonitoring, LiveEvent,
+    ParameterEdit, Preferences, SAMPLE_RATE, Session, SharingStatus, SlotStatus,
 };
 use support::{Rig, TICK, peak, until};
 
@@ -638,6 +638,59 @@ fn two_quick_auditions_restore_the_first_value_once_on_stop() {
 }
 
 #[test]
+fn the_next_take_is_not_heard_with_the_knob_of_the_one_before() {
+    let (mut rig, clip, id) = with_knob();
+    let other = take(&rig, clip, 1);
+    let plugin = rig.plugin();
+    rig.play_from(0);
+    for _ in 0..2 {
+        rig.audition_take(clip, id, None, true).unwrap();
+        rig.play_for(MOMENT);
+        assert_eq!(plugin.knob(), 255);
+        rig.audition_take(clip, other, None, true).unwrap();
+        rig.play_for(MOMENT);
+        assert!(rig.auditioned_take().unwrap().is_playing);
+        assert_eq!(plugin.knob(), 51);
+    }
+    rig.end_audition();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 51);
+}
+
+#[test]
+fn the_knob_of_a_take_is_never_saved_nor_bounced() {
+    let (mut rig, clip, id) = with_knob();
+    let track = rig.project().clip(clip).unwrap().track;
+    let slot = rig.project().instrument(track).unwrap().id;
+    let state = |rig: &Rig| rig.project().slot(slot).unwrap().state;
+    let plugin = rig.plugin();
+    // A bounce saves what was changed before it.
+    plugin.turn_other(9);
+    let expected = bounce(&mut rig, "before.wav");
+    let saved = state(&rig);
+    plugin.turn_other(0);
+    bounce(&mut rig, "other.wav");
+    assert_ne!(state(&rig), saved);
+
+    plugin.turn_other(9);
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.play_for(MOMENT);
+    assert_eq!(plugin.knob(), 255);
+    let history = rig.history().len();
+    let path = rig.folder().join("during.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.play_for(MOMENT);
+    rig.end_audition();
+    rig.play_for(MOMENT);
+    rig.until("the bounce is done", |s| s.jobs().is_empty());
+    assert_eq!(state(&rig), saved);
+    assert_eq!(rig.history().len(), history + 1);
+    let heard = Sound::load(&path, SAMPLE_RATE, |_| true).unwrap();
+    assert!(heard.samples[..] == expected[..]);
+}
+
+#[test]
 fn the_organ_keeps_a_hand_move_instead_of_returning_after_the_take() {
     let (mut rig, clip, id) = with_knob();
     let plugin = rig.plugin();
@@ -999,6 +1052,22 @@ fn a_track_that_plays_its_input_cannot_play_a_take() {
     rig.arm_track(track, true);
     rig.tick();
     rig.audition_take(clip, id, None, true).unwrap();
+}
+
+#[test]
+fn an_armed_track_says_that_its_regions_are_heard_during_a_private_run() {
+    let (mut rig, clip, id) = audio();
+    let track = rig.project().clip(clip).unwrap().track;
+    let _microphone = rig.use_offline_input(1);
+    rig.arm_track(track, true);
+    rig.tick();
+    let heard = |rig: &Rig| rig.track_state(track).input_monitoring;
+    assert_eq!(heard(&rig), InputMonitoring::Input);
+    rig.audition_take(clip, id, None, true).unwrap();
+    assert_eq!(heard(&rig), InputMonitoring::Playback);
+    levels(&rig.play_for(MOMENT), 0.125);
+    rig.end_audition();
+    assert_eq!(heard(&rig), InputMonitoring::Input);
 }
 
 #[test]

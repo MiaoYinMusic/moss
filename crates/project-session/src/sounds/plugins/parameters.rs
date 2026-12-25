@@ -320,11 +320,10 @@ impl Sounds {
     fn poll_parameters(&mut self, core: &mut Core, closing: bool, ending_notes: bool) {
         let mut held = BTreeSet::new();
         let mut touched = None;
-        let restore = core.audition.is_none()
-            && self
-                .return_at
-                .is_some_and(|end| core.engine.host_time() >= end);
-        if restore {
+        let restore = self
+            .return_at
+            .is_some_and(|end| core.engine.host_time() >= end);
+        if restore && core.audition.is_none() {
             self.return_at = None;
         }
         let playing = &self.slots.playing;

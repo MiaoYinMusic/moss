@@ -24,6 +24,8 @@ pub(in crate::sounds) struct PluginAutomation {
     /// A refusal or a hand move leaves no value to put back.
     prepared: BTreeMap<u32, Option<f64>>,
     before_take: BTreeMap<u32, f64>,
+    /// What the take that is heard now moves.
+    in_take: Vec<u32>,
 }
 
 /// Lives with the take, independently of the plug-in processes.
@@ -138,6 +140,7 @@ fn position(core: &Core, time: u64) -> Heard {
 
 impl PluginAutomation {
     pub fn prepare_take(&mut self, plugin: &dyn LoadedPlugin, mut ids: Vec<u32>) -> bool {
+        self.in_take.clone_from(&ids);
         ids.retain(|id| !self.before_take.contains_key(id) && !self.prepared.contains_key(id));
         if ids.is_empty() {
             return true;
@@ -166,6 +169,7 @@ impl PluginAutomation {
 
     pub fn end_take(&mut self, played: bool) -> bool {
         self.reading = None;
+        self.in_take.clear();
         for (id, value) in std::mem::take(&mut self.prepared) {
             if played && let Some(value) = value {
                 self.before_take.entry(id).or_insert(value);
@@ -186,11 +190,20 @@ impl PluginAutomation {
     }
 
     pub fn return_after_take(&mut self, project: &Project, slot: SlotId) {
-        for (id, value) in std::mem::take(&mut self.before_take) {
+        let mut before = std::mem::take(&mut self.before_take);
+        for &id in &self.in_take {
+            self.before_take.extend(before.remove_entry(&id));
+        }
+        for (id, value) in before {
             if project.curve(Automated::Parameter(slot, id)).is_none() && !self.held(id) {
                 self.returns.push((id, value));
             }
         }
+    }
+
+    /// The settings have something of a take that is only listened to.
+    pub fn is_auditioned(&self) -> bool {
+        !self.prepared.is_empty() || !self.before_take.is_empty()
     }
 
     pub fn held(&self, id: u32) -> bool {

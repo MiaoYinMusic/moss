@@ -405,6 +405,10 @@ impl Live {
         {
             return Some(Event::First(settings));
         }
+        if running.parameters.hands.is_auditioned() {
+            // Wait until the take has given back what it moves.
+            return None;
+        }
         if running.parameters.waiting_for_agent() && keeper.is_settled() {
             // The ordered state request behind the set owns this revision.
             // A background save would consume it under the wrong name.

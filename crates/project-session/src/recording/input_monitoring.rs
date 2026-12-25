@@ -180,7 +180,8 @@ impl Recording {
                 InputMonitoring::Off
             };
         }
-        if self.automatic(core, track) && core.transport.playing {
+        let is_playing = core.transport.playing || core.playing_from_rest();
+        if self.automatic(core, track) && is_playing {
             return InputMonitoring::Playback;
         }
         let Some(input) = self.input.as_ref().filter(|i| i.is_connected()) else {
