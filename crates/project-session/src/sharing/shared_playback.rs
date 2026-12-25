@@ -592,7 +592,7 @@ mod tests {
         let session: &mut crate::Session = &mut rig;
         let room = &mut session.sharing.room;
         room.command = Some(playing(None));
-        room.obey(&mut session.core, 9 * SECOND);
+        room.obey(&mut session.core, 9 * SECOND, None);
         assert!(room.start.is_some());
         assert!(session.listening().is_none());
         assert!(session.play_file(file, 0).is_err());
