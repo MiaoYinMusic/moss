@@ -183,14 +183,14 @@ impl Facts {
 
     /// Whether it ends where the range or the cycle did, and not where somebody stopped.
     pub fn is_complete(&self, stretch: &Stretch) -> bool {
+        let ends = [self.cycle.map(|(_, end)| end), self.punch.map(|p| p.right)];
         // The cycle can have become shorter meanwhile.
-        let has_jumped = self.segments.iter().any(|s| {
-            s.pass > self.first_pass + stretch.pass
-                && self.until.is_none_or(|(_, pass)| s.pass <= pass)
-        });
-        has_jumped
-            || self.cycle.is_some_and(|(_, end)| stretch.end >= end)
-            || self.punch.is_some_and(|punch| stretch.end >= punch.right)
+        let first = self.first_segment().unwrap_or(0);
+        ends.contains(&Some(stretch.end))
+            || self.segments[first..].iter().any(|s| {
+                s.pass > self.first_pass + stretch.pass
+                    && self.until.is_none_or(|(_, pass)| s.pass <= pass)
+            })
     }
 
     /// Leaves out the last pass if it is so short that it was only played until
@@ -200,7 +200,8 @@ impl Facts {
             return stretches;
         };
         let pass = last.pass;
-        if pass == first.pass || self.is_complete(last) {
+        let is_behind = self.cycle.is_some_and(|(_, end)| last.end >= end);
+        if pass == first.pass || is_behind || self.is_complete(last) {
             return stretches;
         }
         let start = (stretches.iter().find(|s| s.pass == pass)).map_or(last.start, |s| s.start);
@@ -495,6 +496,10 @@ mod tests {
         // The cycle has become shorter since, and has jumped once more.
         let mut shorter = facts.clone();
         shorter.cycle = Some((0, 4 * BAR));
+        shorter.segments.insert(0, segment(0, 0., 9));
+        let stretches = shorter.stretches(3 * BAR_FRAMES + BAR_FRAMES / 2);
+        let left = shorter.without_remains(stretches, &bars);
+        assert_eq!(left.len(), 2, "the high pass was before the recording");
         let last = *shorter.segments.last().unwrap();
         shorter.segments.push(Segment {
             frame: 3 * BAR_FRAMES + BAR_FRAMES / 2,

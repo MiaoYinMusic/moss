@@ -3162,6 +3162,26 @@ fn moving_the_cycle_behind_the_jump_leaves_this_pass_alone() {
     p.cycle = Some((2 * BEAT, BAR));
     p.tap(62, 1, BEAT);
     assert_eq!(p.take.notes().len(), 2);
+    // An event from before the jump can arrive late.
+    p.take.play(&Played {
+        kind: ON,
+        key: 64,
+        from: None,
+        heard: heard(0, BAR - 1),
+    });
+    assert_eq!(p.take.jumps, [(3 * BEAT, BEAT)]);
+}
+
+#[test]
+fn what_was_played_in_the_gap_stays_outside_when_the_cycle_moves() {
+    let mut p = punching(OverlappingMidi::Merge, BEAT, 3 * BEAT);
+    p.cycle = Some((2 * BEAT, BAR));
+    p.tap(60, 0, 13 * BEAT / 4);
+    p.take.look(heard(0, 7 * BEAT / 2 + 1), 0., p.cycle);
+    p.cycle = Some((0, BAR));
+    p.take.look(heard(0, 15 * BEAT / 4), 0., p.cycle);
+    p.take.look(heard(1, 5 * BEAT / 2), 0., p.cycle);
+    assert_eq!(p.take.notes(), []);
 }
 
 #[test]

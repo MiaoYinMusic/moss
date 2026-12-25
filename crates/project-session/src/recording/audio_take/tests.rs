@@ -155,6 +155,24 @@ fn a_cycle_jump_inside_the_punch_also_sets_an_exact_end() {
 }
 
 #[test]
+fn stopping_behind_the_end_of_an_older_cycle_is_still_stopping_late() {
+    let (mut editor, track) = editor();
+    let next = add_old(&mut editor, track, BAR, 2);
+    let mut take = written(track, 0, BAR_FRAMES * 5 / 4);
+    take.facts.cycle = Some((0, BAR));
+    take.facts.punch = Some(Punch {
+        left: 0,
+        right: 2 * BAR,
+    });
+    let found = land(&mut editor, &take).unwrap();
+    assert!(!found.contains(&next));
+    assert_eq!(
+        heard(&editor, track),
+        [(0, BAR, true), (BAR, 3 * BAR, false)]
+    );
+}
+
+#[test]
 fn only_the_punch_and_its_crossfades_go_into_the_file() {
     let punch = Punch {
         left: 30,

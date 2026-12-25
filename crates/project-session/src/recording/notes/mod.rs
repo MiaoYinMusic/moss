@@ -294,7 +294,29 @@ impl NoteTake {
         self.has_begun |= is_new || !self.waits_for_old;
         if self.has_begun {
             self.now = self.place(&heard);
+            let turns = heard.pass.saturating_sub(self.first_pass + self.skipped);
+            if self.punch.is_some() && self.now.pass > turns as usize {
+                self.move_entry();
+            }
         }
+    }
+
+    /// Between the punch-out and the jump, which can still go somewhere else.
+    fn move_entry(&mut self) {
+        let pass = self.now.pass;
+        let Some((start, _)) = self.cycle.filter(|(start, _)| *start != self.left(pass)) else {
+            return;
+        };
+        // What was played in the gap keeps its distance to the entry.
+        let by = start - self.left(pass);
+        let strokes = self.strokes.iter_mut();
+        let strokes = strokes.flat_map(|s| [Some(&mut s.start), s.end.as_mut()]);
+        let moves = self.moves.iter_mut().map(|m| &mut m.place);
+        for place in strokes.flatten().chain(moves).filter(|p| p.pass == pass) {
+            place.tick += by;
+        }
+        self.jumps[pass - 1].1 = start;
+        self.diary.add(format_args!("entry = {pass} {start}"));
     }
 
     /// Finds out about jumps on the way.
@@ -323,15 +345,6 @@ impl NoteTake {
         }
         // During a punch the time before the next left edge is meaningful.
         if self.punch.is_some() {
-            let turns = heard.pass.saturating_sub(self.first_pass + self.skipped);
-            // Between the punch-out and the jump, which can still go somewhere else.
-            if pass > turns as usize
-                && let Some((start, _)) = self.cycle
-                && self.jumps[pass - 1].1 != start
-            {
-                self.jumps[pass - 1].1 = start;
-                self.diary.add(format_args!("entry = {pass} {start}"));
-            }
             return Place { pass, tick };
         }
         if let Some((end, _)) = self.jumps.get(pass) {
