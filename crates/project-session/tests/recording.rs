@@ -659,6 +659,41 @@ fn a_track_that_somebody_deletes_does_not_take_the_notes_with_it() {
 }
 
 #[test]
+fn a_take_lands_on_a_track_that_was_frozen_meanwhile() {
+    // The notes of a crash are not anywhere else either.
+    for crashed in [false, true] {
+        let (mut rig, track) = pianist();
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME);
+        tap(&mut rig, 60, BEAT_TIME);
+        rig.edit(|e| {
+            e.set_frozen([track].into());
+            Ok(())
+        })
+        .unwrap();
+        if crashed {
+            let logs = note_logs(&rig);
+            rig.cancel_recording();
+            reopen_with_logs(&mut rig, logs);
+            rig.edit(|e| {
+                e.set_frozen([track].into());
+                Ok(())
+            })
+            .unwrap();
+            let path = rig.interrupted_recordings()[0].path.clone();
+            rig.recover_recording(&path).unwrap();
+        } else {
+            rig.stop();
+        }
+        assert_eq!(played(&rig, track).len(), 1);
+        assert_eq!(rig.notices(), Vec::<String>::new());
+        let clip = only_clip(&rig, track).id;
+        let error = rig.edit(|e| e.mute_clips(&[clip], true)).unwrap_err();
+        assert!(matches!(error, EditError::Frozen(_)), "{error}");
+    }
+}
+
+#[test]
 fn what_cannot_be_recorded_is_refused_with_a_reason() {
     let mut rig = Rig::new("Anna");
     let refuse = |rig: &mut Rig, what: &str| {
@@ -1725,6 +1760,24 @@ fn a_recording_covers_the_old_one_only_where_it_was_recorded() {
     assert_eq!(places[1], (places[0].1, old.end()));
     singer.rig.undo(UndoScope::Edits).unwrap();
     assert_eq!(singer.clips(), [old]);
+}
+
+#[test]
+fn a_voice_lands_on_a_track_that_was_frozen_meanwhile() {
+    let mut singer = Singer::new();
+    singer.rig.record().unwrap();
+    singer.listen(BAR_TIME);
+    singer.sing(BAR_TIME, 0.1);
+    let track = singer.track;
+    let freeze = |e: &mut moss_project_model::Editor| {
+        e.set_frozen([track].into());
+        Ok(())
+    };
+    singer.rig.edit(freeze).unwrap();
+    singer.rig.stop();
+    singer.wait();
+    assert_eq!(singer.clips().len(), 1);
+    assert_eq!(singer.rig.notices(), Vec::<String>::new());
 }
 
 /// Records a bar and a half from half a bar before the end of a region of two bars.
