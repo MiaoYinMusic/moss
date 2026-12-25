@@ -151,11 +151,15 @@ impl Viewport {
         (horizontal.exp(), vertical.exp())
     }
 
+    pub fn turns_at(&self, tick: f64, extent: Extent) -> bool {
+        let x = self.x_of(tick);
+        x < 0.0 || x > extent.width * 0.95
+    }
+
     /// Turns the page during playback: when `tick` is off screen or close to
     /// the right edge, scrolls so that it appears near the left edge.
     pub fn follow(&mut self, tick: f64, extent: Extent) {
-        let x = self.x_of(tick);
-        if x < 0.0 || x > extent.width * 0.95 {
+        if self.turns_at(tick, extent) {
             self.left = tick - f64::from(extent.width) * 0.1 * self.ticks_per_px;
             self.clamp(extent);
         }

@@ -60,6 +60,28 @@ fn shared_types() {
 }
 
 #[test]
+fn file_facts_describe_the_original_wav() {
+    let tmp = Temp::new();
+    let path = tmp.path("take.bin");
+    for (sample_rate, channels, format, bits) in [
+        (44_100., 1, Format::Pcm24, 24),
+        (96_000., 2, Format::Float32, 32),
+    ] {
+        write_wav(&path, &[0.25; 960], sample_rate, channels, format).unwrap();
+        assert_eq!(
+            file_facts(&path).unwrap(),
+            FileFacts {
+                kind: "WAV",
+                sample_rate,
+                bits: Some(bits),
+                channels: channels as u32,
+                bytes: path.metadata().unwrap().len(),
+            }
+        );
+    }
+}
+
+#[test]
 fn float_wav_preserves_samples_and_progress_can_cancel() {
     let tmp = Temp::new();
     let path = tmp.path("take 音.wav");
@@ -116,6 +138,7 @@ fn recording_is_complete_before_and_after_finish() {
         &(4 + samples.len() as i64 * 4).to_be_bytes()
     );
     let finished = load(&path);
+    assert_eq!(file_facts(&path).unwrap().kind, "CAF");
     assert_eq!(finished.samples.as_ref(), samples);
     assert_eq!(peaks, *finished.peaks);
     assert!(Recorder::create(&path, RATE, 2).is_err());
@@ -326,6 +349,14 @@ fn afconvert_round_trips() {
     for (container, codec, name) in formats {
         let target = tmp.path(name);
         convert(&path, &target, container, codec);
+        let facts = file_facts(&target).unwrap();
+        let kind = match container {
+            "m4af" => "M4A",
+            "flac" => "FLAC",
+            _ => "AIFF",
+        };
+        assert_eq!(facts.kind, kind);
+        assert_eq!(facts.bits.is_some(), matches!(codec, "BEI24" | "LEI16"));
         let decoded = load(&target);
         if codec == "aac" {
             assert!(decoded.samples.len().abs_diff(samples.len()) <= 4096);

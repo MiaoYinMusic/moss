@@ -2,6 +2,7 @@
 //! in `build_project.rs`.
 
 pub(super) mod arrangement;
+pub(super) mod audio_files;
 pub(super) mod automation_curve;
 pub(super) mod build_project;
 pub(super) mod flex;

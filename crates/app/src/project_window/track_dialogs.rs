@@ -18,8 +18,8 @@ use moss_project_model::{StackKind, TrackId};
 
 /// Of the cards, with their margins.
 const NEW_TRACK_WIDTH: f32 = 684.0;
-/// With cards of 180.
-const NEW_TRACK_LEAST_WIDTH: f32 = 600.0;
+/// With cards of 185, for the name of an instrument track and its key.
+const NEW_TRACK_LEAST_WIDTH: f32 = 616.0;
 /// Enough to scroll through them.
 const LEAST_ROOM: f32 = 100.0;
 

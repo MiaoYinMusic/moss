@@ -114,6 +114,7 @@ pub struct PanelData {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelEvent {
     DropSamples(gpui::ExternalPaths),
+    DropFile(crate::timeline::files::MovingFile),
     Preset(u128, usize),
     Chord(u128, u8, Vec<u8>),
     Play(u128, u8, bool),
@@ -437,9 +438,15 @@ impl Render for Panels {
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation());
             let frame = frame.when(f.effect == Face::Instrument(Instrument::Sampler), |frame| {
-                frame.on_drop(cx.listener(|_, files: &gpui::ExternalPaths, _, cx| {
-                    cx.emit(PanelEvent::DropSamples(files.clone()))
-                }))
+                frame
+                    .on_drop(cx.listener(|_, files: &gpui::ExternalPaths, _, cx| {
+                        cx.emit(PanelEvent::DropSamples(files.clone()))
+                    }))
+                    .on_drop(
+                        cx.listener(|_, file: &crate::timeline::files::MovingFile, _, cx| {
+                            cx.emit(PanelEvent::DropFile(file.clone()))
+                        }),
+                    )
             });
             // Keep live displays in a sibling cache unless they must scroll with the controls.
             let full = StyleRefinement::default().size_full();

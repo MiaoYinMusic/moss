@@ -85,6 +85,9 @@ actions!(
         CycleNextMarker,
         ToggleInspector,
         ToggleMixer,
+        ToggleProjectAudio,
+        SearchProjectAudio,
+        PlayProjectAudio,
         TogglePeople,
         ToggleCallMicrophone,
         ToggleMessages,
@@ -304,6 +307,9 @@ pub const COMMANDS: &[Command] = &[
     command::<ToggleEditor>("Show/Hide Editor", "e"),
     command::<ToggleInspector>("Show/Hide Inspector", "i"),
     command::<ToggleMixer>("Show/Hide Mixer", "x"),
+    command::<ToggleProjectAudio>("Show/Hide Project Audio", "f"),
+    command::<SearchProjectAudio>("Search Project Audio", "cmd-f"),
+    command::<PlayProjectAudio>("Play or Stop Selected Audio File", "alt-space"),
     command::<TogglePeople>("People", ""),
     command::<ToggleCallMicrophone>("Microphone On/Off in Call", ""),
     command::<ToggleMessages>("Messages", ""),
@@ -587,9 +593,10 @@ pub fn listen(cx: &mut App) {
 pub fn bind_keys(cx: &mut App) {
     let predicate = |text| Rc::new(KeyBindingContextPredicate::parse(text).expect("valid"));
     let in_window = predicate("Daw && !TextField");
-    let tracks = predicate("Daw && !TextField && !PianoRoll");
+    let tracks = predicate("Daw && !TextField && !PianoRoll && !AudioList");
+    let outside_the_list = predicate("Daw && !TextField && !AudioList");
     // In an empty song these keys are for the cards of New Track.
-    let neighbours = predicate("Daw && !TextField && !PianoRoll && !FirstTrack");
+    let neighbours = predicate("Daw && !TextField && !PianoRoll && !AudioList && !FirstTrack");
     // Only tells the menus which key to show: nothing has this context.
     let in_menus = predicate("MenuHint");
     let bindings: Vec<_> = COMMANDS
@@ -601,6 +608,7 @@ pub fn bind_keys(cx: &mut App) {
                 _ if command.is_plain() => Some(in_menus.clone()),
                 "left" | "right" | "down" => Some(neighbours.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
+                key if key.ends_with("backspace") => Some(outside_the_list.clone()),
                 _ => Some(in_window.clone()),
             };
             KeyBinding::load(command.key, (command.action)(), context, false, None, cx)
@@ -609,6 +617,7 @@ pub fn bind_keys(cx: &mut App) {
         .collect();
     cx.bind_keys(bindings);
     cx.bind_keys([
+        KeyBinding::new("cmd-f", SearchProjectAudio, Some("AudioSearch")),
         KeyBinding::new("cmd-。", DiscardRecording, Some("Daw && !TextField")),
         KeyBinding::new("cmd-，", Settings, Some("!TextField")),
         KeyBinding::new(
@@ -616,7 +625,11 @@ pub fn bind_keys(cx: &mut App) {
             DeleteSelection,
             Some("Daw && !TextField && !PianoRoll"),
         ),
-        KeyBinding::new("cmd-delete", DeleteTrack, Some("Daw && !TextField")),
+        KeyBinding::new(
+            "cmd-delete",
+            DeleteTrack,
+            Some("Daw && !TextField && !AudioList"),
+        ),
     ]);
 }
 
@@ -858,6 +871,9 @@ pub fn app_menus(
             item::<ToggleInspector>(),
             item::<TogglePianoRoll>(),
             item::<ToggleEditor>(),
+            item::<ToggleProjectAudio>(),
+            item::<SearchProjectAudio>(),
+            item::<PlayProjectAudio>(),
             item::<TogglePeople>(),
             item::<ToggleMessages>(),
             line(),

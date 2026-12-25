@@ -18,7 +18,7 @@
 
 ### 读取详情
 
-`read` 的参数是[读取工程](reading.md)里的 `kind` 和目标，例如 `{"kind":"region","region":"r1"}`。检查整首歌用 `{"kind":"check"}`。
+`read` 的参数是[读取工程](reading.md)里的 `kind` 和目标，例如 `{"kind":"region","region":"r1"}`。用 `{"kind":"audio"}` 列出工程里的录音和采样，供 `add_audio` 使用。加上 `"unused":true` 只看没用到的文件。检查整首歌用 `{"kind":"check"}`。
 
 ### 查找操作
 

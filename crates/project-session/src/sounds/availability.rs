@@ -21,6 +21,25 @@ pub struct UnavailableAudio {
     pub state: FileState,
 }
 
+impl FileState {
+    pub fn percent(self) -> Option<u8> {
+        match self {
+            FileState::Downloading(f) | FileState::Loading(f) => Some((100. * f).round() as u8),
+            _ => None,
+        }
+    }
+
+    pub fn state_name(self) -> &'static str {
+        match self {
+            FileState::Downloading(_) => "downloading",
+            FileState::OnDisk | FileState::Loading(_) => "loading",
+            FileState::Damaged => "damaged",
+            FileState::Missing => "missing",
+            FileState::Ready => "ready",
+        }
+    }
+}
+
 impl UnavailableAudio {
     /// With the name that the musician knows. `zone` is that of a sample.
     pub fn new(
@@ -56,20 +75,11 @@ impl UnavailableAudio {
     }
 
     pub fn percent(&self) -> Option<u8> {
-        match self.state {
-            FileState::Downloading(f) | FileState::Loading(f) => Some((100. * f).round() as u8),
-            _ => None,
-        }
+        self.state.percent()
     }
 
     pub fn state_name(&self) -> &'static str {
-        match self.state {
-            FileState::Downloading(_) => "downloading",
-            FileState::Loading(_) => "loading",
-            FileState::Damaged => "damaged",
-            FileState::Missing => "missing",
-            FileState::Ready => "ready",
-        }
+        self.state.state_name()
     }
 
     pub fn message_with_total(&self, count: usize) -> String {
@@ -90,7 +100,7 @@ impl UnavailableAudio {
             FileState::Downloading(0.) => format!(
                 "{what} is {state} (0%). Wait and try again. If it stays at 0%, ask somebody who has the file to come online."
             ),
-            FileState::Downloading(_) | FileState::Loading(_) => format!(
+            FileState::Downloading(_) | FileState::OnDisk | FileState::Loading(_) => format!(
                 "{what} is {state} ({}%). Wait and try again.",
                 self.percent().unwrap_or_default()
             ),
@@ -140,7 +150,7 @@ impl Sounds {
         }
         for file in unavailable(project, self, clip, clip.start..clip.repeats_until).keys() {
             match self.file_state(*file) {
-                FileState::Ready | FileState::Loading(_) => continue,
+                FileState::Ready | FileState::OnDisk | FileState::Loading(_) => continue,
                 FileState::Missing | FileState::Downloading(_) => {
                     return Err(SessionError::say(format!(
                         "“{name}” is not on this Mac yet. Try again when its file has arrived."
@@ -158,7 +168,10 @@ impl Sounds {
 
     pub(super) fn with_progress(&self, sharing: &Sharing, file: FileHash) -> FileState {
         match self.file_state(file) {
-            FileState::Missing => sharing.progress(file).unwrap_or_default(),
+            FileState::Missing => {
+                let is_missed = self.files.missing().any(|missing| missing == file);
+                sharing.progress(file, is_missed).unwrap_or_default()
+            }
             other => other,
         }
     }
@@ -187,11 +200,12 @@ pub(super) fn unavailable(
     if clip.start >= range.end || clip.repeats_until <= range.start {
         return files;
     }
-    let absent = |file| match sounds.file_state(file) {
-        FileState::Ready => false,
-        // Not in memory, and a render reads it from the disk.
-        FileState::Missing => !sounds.is_here(file),
-        _ => true,
+    // One that is only on the disk is not missing: what plays it reads it first.
+    let absent = |file| {
+        !matches!(
+            sounds.file_state(file),
+            FileState::Ready | FileState::OnDisk
+        )
     };
     if clip.kind == TrackKind::Audio {
         if clip.chosen.is_none() {

@@ -23,6 +23,7 @@ use crate::musical_input::{
 use crate::short_ids::{ShortIds, Thing};
 use crate::{ActionRunner, Problem};
 
+mod audio;
 mod effect_settings;
 mod history;
 mod plugins;
@@ -1079,6 +1080,8 @@ struct Query {
     hidden: bool,
     #[serde(default)]
     starred: bool,
+    #[serde(default)]
+    unused: bool,
     group: Option<String>,
     #[serde(default)]
     skip: usize,
@@ -1158,6 +1161,9 @@ impl ActionRunner {
         }
         if q.kind != "check" && (q.from.is_some() || q.to.is_some()) {
             return Err(Problem::new("Give from and to only for kind check."));
+        }
+        if q.kind != "audio" && q.unused {
+            return Err(Problem::new("Give unused only for kind audio."));
         }
         if q.slots.is_some() && !matches!(q.kind.as_str(), "knobs" | "parameters") {
             return Err(Problem::new("Give slots only for kind knobs."));
@@ -1370,6 +1376,7 @@ impl ActionRunner {
         };
         Ok(match q.kind.as_str() {
             "project" => self.overview(s, pointing, skip, told),
+            "audio" => audio::files(s, &mut self.names(), skip, q.unused),
             "pointing" => self.overview(s, pointing, 0, told)["pointing"].take(),
             "region" => match &q.regions {
                 Some(wanted) => self.read_regions(s, pointing, wanted, skip, q.hidden, told)?,
@@ -1565,7 +1572,7 @@ impl ActionRunner {
             "takes" => takes(s, region(&self.names())?, skip, told)?,
             _ => {
                 return Err(Problem::new(
-                    "choose check, groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
+                    "choose check, audio, groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
                 ));
             }
         })

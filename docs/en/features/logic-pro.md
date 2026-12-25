@@ -16,16 +16,17 @@ This comparison is for Logic Pro users and people designing the Moss interface. 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ Inspector  Mixer  Editor  │ Transport │ LCD │ 1234  Metronome │ Master volume                      │
-│ Microphone │ Play together │ Share │ People  History  Messages                                     │
+│ Microphone │ Play together │ Share │ Project Audio  People  History  Messages                      │
 ├───────────────┬───────────────────────────────────────────────────────────────────────┬────────────┤
-│ Inspector     │ Edit Functions View Catch Pointer Pencil Scissors Gain Drag Snap Zoom │ People,    │
-│ Region        │ Track headers │ Ruler (cycle above, position below)                   │ History or │
-│ Track         │ M S R         │ Regions                                               │ Messages   │
-│ Channel strip ├───────────────┴───────────────────────────────────────────────────────┤            │
-│               │ Piano Roll, Audio Editor or mixer                                     │            │
+│ Inspector     │ Edit Functions View Catch Pointer Pencil Scissors Gain Drag Snap Zoom │ Project    │
+│ Region        │ Track headers │ Ruler (cycle above, position below)                   │ Audio,     │
+│ Track         │ M S R         │ Regions                                               │ People,    │
+│ Channel strip ├───────────────┴───────────────────────────────────────────────────────┤ History or │
+│               │ Piano Roll, Audio Editor or mixer                                     │ Messages   │
 └───────────────┴───────────────────────────────────────────────────────────────────────┴────────────┘
 ```
 
+- **Project Audio** opens on the right with F. Each file has one row, even when a cycle recording has several takes. Color shows the parts the song plays. Gray shows the rest. Sort by date, name or length, or choose Unused to find recordings you can reuse. The line below Add at Playhead tells you where the new region will go.
 - **The control bar** groups controls by purpose on rounded backgrounds of equal height. Groups cover panel switches, transport, LCD, count-in and metronome, collaboration and right-hand panels. The 1234 button controls the count-in. Like the metronome, it turns purple when active. The transport includes Rewind, Forward, Stop, Play, Record and Cycle.
 - Hover over an icon button to see its name and key command. As the window narrows, Key goes first, then CPU, master volume, Rewind and Forward, then the Share label and LCD division. A small ring to the left of master volume shows progress for loading, rendering and file transfers. Hover to see individual jobs. Bounces retain a text display because you start them yourself and can cancel them.
 - **Gain** shows a yellow line and a dB value over an audio region. Drag up or down to change selected audio regions together. Others see the change when you release.

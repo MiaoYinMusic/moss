@@ -405,6 +405,17 @@ impl Project {
         })
     }
 
+    /// All that a folder ever had, also those that are deleted or were taken back.
+    pub(super) fn past_takes(&self, id: TakeFolderId, document: &Document) -> Vec<Take> {
+        let takes = self.members.get(&id).map(|members| &members.takes);
+        let takes = takes.into_iter().flatten().map(|id| id.0);
+        let takes = in_order(takes, document).into_iter().enumerate();
+        takes
+            .filter_map(|(index, (id, record))| self.describe_take(TakeId(id), index, record))
+            .map(|(take, _)| take)
+            .collect()
+    }
+
     /// `None` while its recording or its notes are not there.
     fn describe_take(
         &self,
