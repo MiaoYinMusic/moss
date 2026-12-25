@@ -71,11 +71,9 @@ impl Client {
                 } else {
                     Request::parse(args.clone())?
                 };
-                if req
-                    .actions
-                    .iter()
-                    .any(|a| a["do"] == "arm_tracks" && a["on"] == true)
-                {
+                if req.actions.iter().any(|a| {
+                    (a["do"] == "arm_tracks" || a["do"] == "monitor_tracks") && a["on"] == true
+                }) {
                     use crate::macos::{self, MicrophoneAccess};
                     let denied =
                         !s.has_offline_input() && macos::microphone() == MicrophoneAccess::Denied;

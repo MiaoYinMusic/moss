@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use moss_project_model::{Agent, ChangeId, ChangeKind, EditError, HistoryEntry, LeftOut, Project};
+use moss_project_model::{
+    Agent, ChangeId, ChangeKind, EditError, HistoryEntry, LeftOut, Project, TrackId,
+};
 use moss_project_session::Session;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -13,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::action_context::{ActionContext, Pointing};
 use crate::collaborator_changes::with_sharing;
+use crate::jobs::{Jobs, Local, Work};
 use crate::list_numbers::{ListNumbers, Numbering};
 use crate::queries::{StepNumber, is_step, person};
 use crate::short_ids::{ShortIds, Thing};
@@ -41,6 +44,49 @@ pub struct Request {
     pub actions: Vec<Value>,
     /// Reuse only for a retry with the same label and actions.
     pub id: Option<String>,
+}
+
+/// What prepares a recording on this Mac at the end of a request, by the place in it.
+#[derive(Default)]
+struct Last(Vec<(usize, Vec<TrackId>, Local)>);
+
+impl Last {
+    /// Everything else that is no edit has to come alone.
+    fn take(&mut self, request: &Request, at: usize, work: Option<Work>) -> Result<(), Problem> {
+        let name = |at: usize| request.actions[at]["do"].as_str().unwrap_or_default();
+        let why = match work {
+            Some(Work::Local(tracks, local)) if local.may_follow_edits() => {
+                self.0.push((at, tracks, local));
+                return Ok(());
+            }
+            Some(_) => "send this action alone".to_owned(),
+            None => match self.0.first() {
+                Some((first, ..)) => format!("put this before {}", name(*first)),
+                None => return Ok(()),
+            },
+        };
+        let text = format!("action {}: {}: {why}", at + 1, name(at));
+        Err(Problem::new(text))
+    }
+
+    /// The edits are made by now, so `done` tells what goes wrong. The first failure is
+    /// the end, because the rest builds on it.
+    fn run(self, jobs: &Jobs, session: &mut Session, names: &mut ShortIds, done: &mut Value) {
+        let mut failed = None;
+        for (at, tracks, local) in self.0 {
+            let report = &mut done[at];
+            let result = match failed {
+                Some(number) => Err(Problem::new(format!(
+                    "not done, because action {number} has failed"
+                ))),
+                None => jobs.prepare(session, &tracks, local, names, report),
+            };
+            if let Err(problem) = result {
+                report["error"] = json!(problem.text);
+                failed.get_or_insert(at + 1);
+            }
+        }
+    }
 }
 
 impl Request {
@@ -362,6 +408,7 @@ impl ActionRunner {
                 .collect();
         }
         let mut work = None;
+        let mut last = Last::default();
         let mut request_pitch = None;
         let mut numbers = Numbering::default();
         // Check the draft, including indirect changes such as quantizing.
@@ -400,11 +447,10 @@ impl ActionRunner {
                     };
                     match actions::run(action, &mut stage) {
                         Ok(mut report) => {
-                            if stage.work.is_some() && request.actions.len() != 1 {
-                                problem = Some(Problem::new(format!(
-                                    "action {}: {}: send this action alone",
-                                    number + 1, action["do"].as_str().unwrap_or_default()
-                                )));
+                            if request.actions.len() > 1
+                                && let Err(why) = last.take(request, number, stage.work.take())
+                            {
+                                problem = Some(why);
                                 return Err(EditError::Impossible("separate the requests"));
                             }
                             if !stage.left_out.is_empty() {
@@ -510,6 +556,12 @@ impl ActionRunner {
                     self.shared.live.borrow_mut().insert(step);
                     self.steps.insert(step);
                 }
+                last.run(
+                    &self.shared.jobs.borrow(),
+                    session,
+                    &mut names,
+                    &mut answer["done"],
+                );
                 *self.names() = names;
                 self.numbers.learn(numbers.told);
                 if request.id.is_some() {

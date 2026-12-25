@@ -35,6 +35,11 @@ pub(super) const ACTIONS: &[Action] = &[
         GROUP,
         r#"{"tracks":["Clicks"],"first":1}"#,
     ),
+    action::<Monitor>(
+        "monitor_tracks",
+        GROUP,
+        r#"{"tracks":["Clicks"],"on":true}"#,
+    ),
     action::<Output>("add_output_bus", GROUP, r#"{"track":"Organ","all":true}"#),
     action::<RemoveOutput>("remove_output_bus", GROUP, r#"{"track":"Organ"}"#),
     action::<DeleteTrack>("delete_track", GROUP, r#"{"track":"t1"}"#),
@@ -666,7 +671,7 @@ impl Act for Solo {
     }
 }
 
-/// Arm or disarm tracks on this Mac. Send alone. Does not start recording.
+/// Arm or disarm tracks on this Mac. Only at the end of a request. Does not start recording.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arm {
@@ -704,7 +709,37 @@ impl Act for Arm {
     }
 }
 
-/// Assign consecutive audio inputs in track order on this Mac. Send alone.
+/// Let the person hear the inputs of audio tracks on this Mac, or stop that. Only at the
+/// end of a request.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Monitor {
+    #[schemars(length(min = 1))]
+    tracks: Vec<TrackRef>,
+    on: bool,
+}
+
+impl Act for Monitor {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let tracks = audio_tracks(s, &self.tracks)?;
+        *s.work = Some(crate::jobs::Work::Local(
+            tracks,
+            crate::jobs::Local::Monitor(self.on),
+        ));
+        Ok(json!({"local":true}))
+    }
+}
+
+fn audio_tracks(s: &mut ActionContext, tracks: &[TrackRef]) -> Result<Vec<TrackId>, Problem> {
+    let tracks = s.tracks(tracks)?;
+    let is_audio = |&id| (s.project().track(id)).is_some_and(|t| t.kind == TrackKind::Audio);
+    if !tracks.iter().all(is_audio) {
+        return Err(Problem::new("Choose only audio tracks for inputs."));
+    }
+    Ok(tracks)
+}
+
+/// Assign consecutive audio inputs in track order on this Mac. Only at the end of a request.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Inputs {
@@ -720,14 +755,7 @@ struct Inputs {
 
 impl Act for Inputs {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
-        let tracks = s.tracks(&self.tracks)?;
-        if tracks.iter().any(|&id| {
-            s.project()
-                .track(id)
-                .is_none_or(|t| t.kind != TrackKind::Audio)
-        }) {
-            return Err(Problem::new("Choose only audio tracks for inputs."));
-        }
+        let tracks = audio_tracks(s, &self.tracks)?;
         let first = self
             .first
             .checked_sub(1)
