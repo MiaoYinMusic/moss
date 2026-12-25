@@ -209,6 +209,10 @@ fn dragging_reuses_the_file_and_escape_cancels(cx: &mut TestAppContext) {
     let added = r.selected()[0];
     assert_eq!(r.clip(added), (r.clip(clip).0, 2 * TICKS_PER_WHOLE));
     assert!(r.cx.debug_bounds("file-0-uses-2").is_some());
+    // Only a Sampler takes a file on its header.
+    let header = r.header(0, 40., 20.);
+    r.drag(from, header);
+    assert!(r.cx.debug_bounds("file-0-uses-2").is_some());
     // Below the tracks, as from the Finder.
     let header = r.header(1, 40., 20.);
     r.drag_moves(from, header, Modifiers::default());
@@ -240,6 +244,7 @@ fn other_keys_with_delete_and_return_do_not_change_the_song(cx: &mut TestAppCont
         "cmd-backspace",
         "ctrl-shift-cmd-backspace",
         "alt-backspace",
+        "cmd-delete",
         "enter",
     ] {
         r.press(key, false);
@@ -611,4 +616,230 @@ fn the_empty_list_says_what_was_looked_for(cx: &mut TestAppContext) {
     r.list_state();
     r.click_widget("files-all");
     assert_eq!(says(&mut r), "No audio matches “nobody”");
+}
+
+/// Without tracks, with the cards of New Track in the lanes and a file that is left.
+fn empty_song(cx: &mut TestAppContext) -> Rig<'_> {
+    let (mut r, _) = drums(cx);
+    r.delete_all_tracks();
+    assert_eq!(r.chosen_card(), Some(0));
+    r.click_and_draw("new-track-details");
+    r
+}
+
+#[gpui::test]
+fn the_cards_of_an_empty_song_leave_the_keys_to_the_list(cx: &mut TestAppContext) {
+    let mut r = empty_song(cx);
+    let has_focus = |r: &mut Rig| {
+        let focus =
+            r.cx.read(|cx| r.shell.read(cx).audio_panel.focus_handle(cx));
+        r.cx.update(|window, _| focus.is_focused(window))
+    };
+    r.press("f", false);
+    assert_eq!(r.list_state(), (1, 1, None));
+    let mut wrong = vec![];
+    for key in [
+        "enter",
+        "shift-enter",
+        "s",
+        "a",
+        "b",
+        "tab",
+        "shift-tab",
+        "left",
+        "right",
+        "shift-right",
+        "down",
+        "up",
+        "escape",
+    ] {
+        r.press(key, false);
+        r.tick();
+        r.frames();
+        if !r.all_tracks().is_empty() || r.chosen_card() != Some(0) || !has_focus(&mut r) {
+            wrong.push(key);
+            r.delete_all_tracks();
+            r.click_and_draw("new-instrument");
+            r.click_widget("file-0");
+            r.frames();
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+    assert_eq!(r.list_state().2, Some(0));
+    r.press("alt-space", false);
+    assert!(r.listening() && !r.is_playing());
+    r.press("space", false);
+    assert!(!r.listening() && r.is_playing());
+    r.press("space", false);
+    assert!(!r.is_playing());
+
+    // The cards get them back with the focus, or when the list closes.
+    r.click_and_draw("new-audio");
+    r.press("right", false);
+    r.frames();
+    assert_eq!(r.chosen_card(), Some(2));
+    r.click_widget("file-0");
+    r.frames();
+    r.press("f", false);
+    r.press("a", false);
+    r.frames();
+    let new = r.all_tracks();
+    assert_eq!(new.len(), 1);
+    assert_eq!(
+        r.project(|p| p.track(new[0]).unwrap().kind),
+        TrackKind::Audio
+    );
+}
+
+#[gpui::test]
+fn a_file_is_the_first_track_of_an_empty_song(cx: &mut TestAppContext) {
+    let mut r = empty_song(cx);
+    r.press("f", false);
+    r.list_state();
+    for (with_name, by_dragging) in [(false, false), (false, true), (true, false), (true, true)] {
+        if with_name {
+            // Somebody was typing in the cards just before.
+            r.click_widget("new-track-name");
+            r.cx.simulate_input("x");
+            r.frames();
+        }
+        r.click_widget("file-0");
+        r.frames();
+        if by_dragging {
+            let (from, to) = (r.center("file-0"), r.center("new-audio"));
+            r.drag_moves(from, to, Modifiers::default());
+            r.frames();
+            assert!(!r.is_shown("create-track"));
+            r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        } else {
+            r.press("cmd-enter", false);
+        }
+        r.tick();
+        r.frames();
+        assert_eq!(r.project(|p| p.clips().count()), 1);
+        assert_eq!(r.all_tracks().len(), 1);
+        assert!(!r.is_shown("create-track"));
+        assert!(r.timeline(|t| t.first.is_none() && t.waiting.is_none() && t.dialog.is_none()));
+        // Nothing has lost the keys, not even the field that is gone.
+        r.press("f", false);
+        r.tick();
+        r.frames();
+        r.press("space", false);
+        assert!(r.is_playing(), "{with_name} {by_dragging}");
+        r.press("space", false);
+        r.press("cmd-z", false);
+        r.tick();
+        r.frames();
+        assert!(r.all_tracks().is_empty());
+        assert_eq!(r.project(|p| p.clips().count()), 0);
+        assert_eq!(r.chosen_card(), Some(0));
+        r.press("f", false);
+        r.list_state();
+    }
+}
+
+#[gpui::test]
+fn the_list_grows_shorter_while_a_file_plays(cx: &mut TestAppContext) {
+    let (mut r, _) = drums(cx);
+    let path = file_drag::audio(&r);
+    (r.document).update(r.cx, |w, _| {
+        w.session_mut().import_audio(&path, None, 0).unwrap()
+    });
+    r.wait_import(|p| p.clips().len() == 2);
+    r.delete_all_tracks();
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("files-unused");
+    // The rows are drawn in each frame, and the next tick asks for the files in them.
+    let play = |r: &mut Rig| {
+        r.list_state();
+        r.click_widget("file-0");
+        assert_eq!(r.list_state(), (2, 2, Some(0)));
+        // It goes on when it is added.
+        if !r.listening() {
+            r.press("alt-space", false);
+        }
+        r.advance(10);
+        r.frames();
+        assert!(r.listening());
+    };
+    play(&mut r);
+    r.press("cmd-enter", false);
+    assert_eq!(r.list_state(), (2, 1, None));
+    r.press("cmd-z", false);
+
+    play(&mut r);
+    r.press("cmd-f", false);
+    r.cx.simulate_input("beat");
+    assert_eq!(r.list_state().0, 1);
+    r.click_widget("files-clear");
+
+    play(&mut r);
+    stacks::ben_edits(&mut r, |e| {
+        let (file, frames) = (e.audio_files()[0].file, e.audio_files()[0].frames);
+        let place = e.free_place(frames, None, 0);
+        e.add_audio_file(file, frames, place).unwrap();
+    });
+    assert_eq!(r.list_state(), (2, 1, None));
+}
+
+#[gpui::test]
+fn the_toolbar_fits_beside_the_list_in_the_smallest_window(cx: &mut TestAppContext) {
+    use crate::project_window::layout::INSPECTOR_WIDTH;
+
+    let mut r = Rig::new(cx);
+    assert!(r.shell(|s| s.layout.inspector));
+    r.press("f", false);
+    let words = [Popup::Edit, Popup::Functions, Popup::View, Popup::Drag];
+    let words = [
+        words.map(Popup::id),
+        ["tool-pointer", "tool-pencil", "tool-scissors", "tool-gain"],
+    ];
+    let icons = ["catch", "snap", "zoom-horizontal"];
+    for (snap, semitones) in Snap::ALL
+        .into_iter()
+        .flat_map(|s| [0, -1, -24].map(|n| (s, n)))
+    {
+        (r.timeline.clone()).update(r.cx, |t, _| t.grid.snap = snap);
+        (r.document).update(r.cx, |w, _| {
+            w.session_mut().set_keyboard_transpose(semitones)
+        });
+        r.tick();
+        let more = match semitones {
+            0 => "zoom-vertical",
+            _ => Popup::Transpose.id(),
+        };
+        let all = [&words.concat()[..], &icons, &[more, Popup::Snap.id()]].concat();
+        for width in (1120..1480).step_by(24) {
+            r.cx.simulate_resize(size(px(width as f32), px(480.)));
+            r.frames();
+            lie_apart(&mut r, width as f32 - Side::Audio.width(), &all);
+            let first = r.cx.debug_bounds(Popup::Edit.id()).unwrap();
+            assert!(first.left() > px(INSPECTOR_WIDTH), "{width}");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_menu_bar_can_still_delete_while_the_list_has_the_focus(cx: &mut TestAppContext) {
+    use crate::commands::{DeleteMarker, DeleteTrack, DeleteTrackAutomation};
+
+    let mut r = Rig::new(cx);
+    r.pick(1, Modifiers::default());
+    r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.edit(|e| e.add_marker(0, "Verse")).unwrap());
+    });
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("file-0");
+    r.frames();
+    r.cx.update(|window, cx| {
+        assert!(window.is_action_available(&DeleteMarker, cx));
+        assert!(window.is_action_available(&DeleteTrackAutomation, cx));
+        assert!(window.is_action_available(&DeleteTrack, cx));
+    });
+    r.cx.dispatch_action(DeleteMarker);
+    assert!(r.project(|p| p.markers().is_empty()));
+    r.cx.dispatch_action(DeleteTrack);
+    assert!(r.timeline(|t| t.dialog.is_some()));
 }
