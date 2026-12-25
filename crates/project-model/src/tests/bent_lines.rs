@@ -514,9 +514,9 @@ fn of_equal_points_without_a_bend_the_first_stays() {
         let places = places.map(|(tick, height)| (tick, of.value_at(height)));
         e.add_points(of, &places).unwrap();
         let mut points = e.project().points(of).to_vec();
-        assert_eq!(e.thin_automation(&[of], 0.0), Ok(1));
+        assert_eq!(e.thin_automation(&[of], 0.0).unwrap(), 1);
         points.remove(2);
-        assert_eq!(e.project().points(of), points);
+        assert_eq!(*e.project().points(of), points);
     }
 
     let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
@@ -526,7 +526,7 @@ fn of_equal_points_without_a_bend_the_first_stays() {
     let events = events.map(|(it, amount)| NewControl::new(0, ControlKind::Controller(it), amount));
     e.add_controls(source, &events).unwrap();
     let choice = ControlKind::Controller(101);
-    assert_eq!(e.thin_controls(source, choice, 0.0), Ok(1));
+    assert_eq!(e.thin_controls(source, choice, 0.0).unwrap(), 1);
     let kinds = e.project().controls(source).iter().map(|c| c.kind);
     let expected = [101, 100, 6].map(ControlKind::Controller);
     assert_eq!(kinds.collect::<Vec<_>>(), expected);

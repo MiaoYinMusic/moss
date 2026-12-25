@@ -2071,7 +2071,7 @@ fn in_regions_a_dot_is_between_two_points_of_one_region(cx: &mut TestAppContext)
             let old: Vec<_> = e.project().clips_on(FIRST).map(|clip| clip.id).collect();
             e.delete_clips(&old)?;
             e.add_midi_clip(FIRST, 0, 2 * BAR, "First")?;
-            let second = e.add_midi_clip(FIRST, 2 * BAR, BAR, "Second")?;
+            let second = e.add_midi_clip(FIRST, 2 * BAR, 2 * BAR, "Second")?;
             let organ = moss_project_model::Device::Plugin(support::instrument());
             Ok((second, e.add_slot(FIRST, organ, None, None)?))
         })
@@ -2082,10 +2082,10 @@ fn in_regions_a_dot_is_between_two_points_of_one_region(cx: &mut TestAppContext)
         (0, 0.),
         (BAR, 1.),
         (2 * BAR, 0.2),
-        (2 * BAR + 3 * BEAT, 0.9),
+        (2 * BAR + 7 * BEAT, 0.9),
     ];
     r.add_points(lane.of, &ends);
-    let middles = [BAR / 2, 2 * BAR + 3 * BEAT / 2].map(|tick| r.at(tick, 0).x);
+    let middles = [BAR / 2, 2 * BAR + 7 * BEAT / 2].map(|tick| r.at(tick, 0).x);
     let dots = r.dots(lane);
     assert_eq!(dots.len(), 2);
     for (dot, x) in dots.iter().zip(middles) {
@@ -2097,7 +2097,7 @@ fn in_regions_a_dot_is_between_two_points_of_one_region(cx: &mut TestAppContext)
         let target = ClipTarget {
             clip: second,
             track: FIRST,
-            start: 2 * BEAT,
+            start: 3 * BEAT,
         };
         w.edit(cx, |e| e.move_clips(&[target])).unwrap();
     });
