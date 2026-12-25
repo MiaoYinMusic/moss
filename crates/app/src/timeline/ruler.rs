@@ -212,9 +212,9 @@ impl Timeline {
         let range = match (punch_in, range) {
             (true, Some((_, end))) if at < end => (at, end),
             (false, Some((start, _))) if at > start => (start, at),
+            (false, _) if at > 0 => ((at - length).max(0), at),
             _ => {
-                let start = if punch_in { at } else { at - length };
-                let start = start.clamp(0, MAX_TIME - length);
+                let start = at.min(MAX_TIME - length);
                 (start, start + length)
             }
         };
