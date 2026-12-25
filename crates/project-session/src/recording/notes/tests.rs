@@ -22,6 +22,7 @@ fn heard(pass: u32, tick: Ticks) -> Option<Heard> {
     Some(Heard {
         tick: tick as f64,
         pass,
+        seeks: 0,
         playing: true,
     })
 }

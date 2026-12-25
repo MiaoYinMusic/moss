@@ -875,6 +875,12 @@ impl ProjectWindow {
         self.document.update(cx, Workspace::record);
     }
 
+    pub fn capture_recording(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            w.change(cx, Session::capture_midi);
+        });
+    }
+
     pub fn discard_recording(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, Workspace::discard_recording);
     }

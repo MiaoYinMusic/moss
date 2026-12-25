@@ -53,6 +53,7 @@
 | `copy_regions` | `track` 和 `overlap` 同移动，另外可给这些片段所在的轨道文件夹，复制回原来各轨。要盖住已有片段，给 `to` 指定落点。一次复制多份时，后一份按 `overlap` 盖住前一份，和分几次复制一样 |
 | `move_regions` 和 `copy_regions` | 加上 `"automation":true`，就会一起移动或复制片段下方的轨道自动化，覆盖新位置上对应的曲线。默认（`false`）让轨道自动化留在原处。乐器参数曲线始终跟着片段走。`left_out` 列出没能跟过去的曲线和原因 |
 
+- 单独发 `{"do":"capture_midi"}`，把最近一次播放时用 MIDI 键盘或演奏键盘弹的内容留下来。停下后也能用。重新播放或在播放中挪动播放头，之前弹的就不再保留。`regions` 列出新建或改过的片段编号，把 `step` 交给 `undo` 就能一起撤销。这一步在历史记录里总是叫 Record。没有新弹的内容就会报错。
 - `set_region` 的 `gain_db` 会存进 MIDI 片段。乐器实时演奏时听不到这项增益，答复的 `gain_not_heard.regions` 列出这些片段。可用 `set_strip` 的 `volume_db` 调整整轨音量，或用 `change_notes` 的 `velocity` 改音符力度。
 - `set_region` 的 `loop_until` 可以给位置、`"next"` 或 `"off"`。给位置时只在执行当时检查同轨的下一个起点。只有 `"next"` 会跟随以后的改动。
 - 给定位置超过下一个起点时，结果的 `loop_until` 按片段编号列出提前停下的位置。没有空间时，点名的报错，批量的列在 `left_out`。若要改变时长，先用一次 `set_region` 设置 `stretch_percent` 或 `follow_tempo`，再用一次设置循环。

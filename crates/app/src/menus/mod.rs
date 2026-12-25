@@ -841,6 +841,7 @@ impl ProjectWindow {
                 ]
             }
             Popup::Record => vec![
+                vec![command::<CaptureRecording>(false)],
                 self.overlapping_audio_items(cx),
                 self.overlapping_midi_items(cx),
             ],

@@ -27,6 +27,9 @@ pub struct Heard {
     /// How often the cycle had jumped back since playback started. So it tells the
     /// passes of a recording apart, beginning with 0.
     pub pass: u32,
+    /// Which seek this belongs to, so that what was heard before a jump can be
+    /// told from what comes after it.
+    pub seeks: u64,
     /// Whether the position was moving, also during a count-in.
     pub playing: bool,
 }
@@ -161,6 +164,7 @@ impl Anchor {
             // Right after a loop, it can be a fraction of a frame before the start.
             tick: (self.ticks + covered).max(self.run.tick),
             pass: self.run.pass,
+            seeks: self.run.seeks,
             playing: self.run.ticks_per_second > 0.0,
         }
     }
