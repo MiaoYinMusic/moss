@@ -162,7 +162,7 @@ impl Session {
             let p = self.core.editor.project();
             (g.parts, g.room) = g.sound(p);
             g.check_files(&self.core, &self.sounds, &self.sharing)?;
-            g.needs = g.parts.iter().map(|(_, whole)| need_of(p, whole)).collect();
+            g.needs = needs(p, &g.parts);
         }
         let mut placed = Vec::new();
         let (after, _) = self.core.editor.preview(|e| {
@@ -366,6 +366,10 @@ impl Sounds {
     }
 }
 
+fn needs(p: &Project, parts: &[(AudioSpan, AudioSpan)]) -> Vec<Need> {
+    parts.iter().map(|(_, whole)| need_of(p, whole)).collect()
+}
+
 /// What is heard of a fade is in the part. The whole sound can have others outside of it.
 fn sound_the_same(old: &[(AudioSpan, AudioSpan)], new: &[(AudioSpan, AudioSpan)]) -> bool {
     let place = |s: &AudioSpan| (s.clip, s.start, s.end, s.first_frame, s.frames);
@@ -380,7 +384,11 @@ impl Request {
             return Err(SessionError::say(CHANGED));
         }
         for g in &self.groups {
-            let is_same = g.how != How::Record || sound_the_same(&g.parts, &g.sound(now).0);
+            let is_same = g.how != How::Record || {
+                let (parts, _) = g.sound(now);
+                // A crossing outside of the part can still ask for another stretch of it.
+                sound_the_same(&g.parts, &parts) && g.needs == needs(now, &parts)
+            };
             if !is_same || !g.ids.iter().all(|&id| same_region(&self.before, now, id)) {
                 return Err(SessionError::say(CHANGED));
             }

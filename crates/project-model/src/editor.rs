@@ -744,19 +744,24 @@ impl Editor {
         &mut self,
         edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
     ) -> Result<(Project, Dirty), EditError> {
+        self.settle();
+        let marked = self.draft.as_ref().map(|draft| draft.dirty.clone());
         let before = (self.clock.last, self.next_number);
         let mut after = None;
         let result = self.group("", |editor| {
             editor.keep_project();
             edit(editor)?;
             editor.settle();
-            // An edit around this still has to say what it changed itself.
             let dirty = editor.draft.as_ref().map(|draft| draft.dirty.clone());
             after = Some((editor.project.clone(), dirty.unwrap_or_default()));
             // This takes all of it back, as if it had failed.
             Err::<(), _>(EditError::Impossible("this was only tried"))
         });
         (self.clock.last, self.next_number) = before;
+        // An edit around this says only what it has changed itself.
+        if let (Some(draft), Some(marked)) = (&mut self.draft, marked) {
+            draft.dirty = marked;
+        }
         match (after, result) {
             (Some(preview), _) => Ok(preview),
             (None, Err(error)) => Err(error),
