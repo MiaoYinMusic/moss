@@ -1539,7 +1539,7 @@ pub(crate) mod preview {
                             cx,
                         );
                     }
-                    if name == "join-error" {
+                    if name.trim_end_matches("-narrow") == "join-error" {
                         window.dispatch_keystroke(
                             gpui::Keystroke::parse("enter").expect("valid Return key"),
                             cx,
@@ -2109,23 +2109,34 @@ mod tests {
     fn a_song_can_go_while_it_is_read_and_others_can_come(cx: &mut TestAppContext) {
         let mut rig = Rig::new("Sam");
         rig.close();
-        let (mut before, mut after) = (songs(&rig), songs(&rig));
-        before.recents.truncate(1);
-        let gone = after.recents.remove(0).path;
-        let last = after.recents[1].path.clone();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut view = StartWindow::new(before, false, window, cx);
-            // It has begun with this one.
-            assert!(view.reading.is_some());
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), false, window, cx));
+        // It goes before its picture is read, a little later each time, and at last after that.
+        for steps in 0.. {
+            let (mut before, mut after) = (songs(&rig), songs(&rig));
+            before.recents.truncate(1);
+            let gone = after.recents.remove(0).path;
+            let last = after.recents[1].path.clone();
+            view.update_in(cx, |this, window, cx| {
+                *this = StartWindow::new(before, false, window, cx);
+            });
+            for _ in 0..steps {
+                cx.executor().tick();
+            }
+            let is_read = cx.read(|cx| view.read(cx).pictures.contains_key(&gone));
             std::fs::remove_dir_all(&gone).unwrap();
-            view.set_data(after, window, cx);
-            view
-        });
-        view.read_with(cx, |this, _| {
-            assert_eq!(this.stage.as_ref(), Some(&last));
-            assert!(this.pictures[&last].is_ok());
-            assert_eq!(this.unread(), None);
-        });
+            view.update_in(cx, |this, window, cx| this.set_data(after, window, cx));
+            cx.run_until_parked();
+            view.read_with(cx, |this, _| {
+                assert_eq!(this.stage.as_ref(), Some(&last));
+                assert!(this.pictures[&last].is_ok());
+                assert_eq!(this.unread(), None);
+            });
+            if is_read {
+                assert!(steps > 1, "nothing was on its way");
+                break;
+            }
+        }
         click(cx, "recent-1");
     }
 

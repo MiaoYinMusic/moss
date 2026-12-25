@@ -341,6 +341,8 @@ pub(super) fn window(
     window: &mut Window,
     cx: &mut Context<StartWindow>,
 ) -> StartWindow {
+    // It only says how large the window is.
+    let name = name.trim_end_matches("-narrow");
     let recent = |path: PathBuf, when: &str| Recent {
         name: path
             .file_stem()
@@ -445,6 +447,7 @@ pub(super) fn window(
     let data = StartData {
         templates: templates.into_iter().enumerate().map(template).collect(),
         recents,
+        copies: Vec::new(),
         reopen_last: false,
         suggested_name: "Untitled 2".into(),
         default_folder: folder.into(),
@@ -463,11 +466,19 @@ pub(super) fn window(
     if name.contains("problem") {
         let template = view.data.templates[0].clone();
         view.rename(template, window, cx);
-        view.set_error("There is already a template named “Podcast”.", cx);
-        view.set_note(
-            "Moss keeps what was typed until another name is chosen for it.",
+        view.refuse(
+            "There is already a template named “Podcast”. Choose another name.",
             cx,
         );
+    }
+    if name == "start-error" {
+        view.set_error(
+            "“Low Tide” is open in another copy of Moss. Close it there first.",
+            cx,
+        );
+    }
+    if name == "start-note" {
+        view.set_note("Making “Untitled 2” from the template “Band”…", cx);
     }
     if name.starts_with("join") {
         view.show_join(window, cx);
@@ -509,10 +520,7 @@ pub(super) fn window(
             view.turn_to(Page::Join(step), window, cx);
         }
         if name.contains("copy-error") {
-            view.set_error(
-                "There is already a folder “First Snow.moss”. Choose another name.",
-                cx,
-            );
+            view.set_error("“First Snow” already exists here. Choose another name.", cx);
         }
     }
     view
