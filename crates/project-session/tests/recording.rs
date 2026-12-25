@@ -11,7 +11,7 @@ use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{
     Choice, Clip, ClipId, ClipTarget, ControlKind, EditError, FileHash, NewNote, OverlappingAudio,
-    OverlappingMidi, Person, PersonId, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId,
+    OverlappingMidi, Person, PersonId, SlotId, Stroke, TICKS_PER_QUARTER as BEAT, Ticks, TrackId,
     TrackKind, UndoScope,
 };
 use moss_project_session::{
@@ -1472,6 +1472,55 @@ fn every_pass_of_the_cycle_is_kept() {
         singer.rig.undo(UndoScope::Edits).unwrap();
     }
     assert!(singer.clips().is_empty(), "all passes are one step");
+}
+
+/// Three passes of a cycle, a comp of the last two, flattened, and the two parts joined.
+#[test]
+fn takes_of_a_cycle_become_one_recording() {
+    let mut singer = Singer::new();
+    singer.rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    singer.rig.record().unwrap();
+    singer.listen(BAR_TIME);
+    for voice in [0.1, 0.2, 0.3] {
+        singer.sing(BAR_TIME, voice);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    singer.rig.stop();
+    singer.wait();
+    let [folder] = &singer.clips()[..] else {
+        panic!("{:?}", singer.clips())
+    };
+    let takes = singer.rig.project().takes_of(folder).unwrap().takes.clone();
+    let middle = (folder.source_start + folder.source_end) / 2;
+    let part = |start, end, take: usize| Stroke {
+        start,
+        end,
+        take: Some(takes[take].id),
+    };
+    let strokes = [
+        part(folder.source_start, middle, 2),
+        part(middle, folder.source_end, 1),
+    ];
+    let id = folder.id;
+    let parts = singer.rig.edit(|e| {
+        e.comp(id, &strokes)?;
+        e.flatten_takes(&[id])
+    });
+    let parts = parts.unwrap();
+    assert_eq!(parts.len(), 2);
+    // Both lie in the file of the recording, as takes of their own.
+    let regions = singer.clips();
+    let recordings: Vec<_> = (regions.iter())
+        .map(|c| singer.rig.project().recording(c.source).unwrap())
+        .collect();
+    assert_eq!(recordings[0].file, recordings[1].file);
+    assert_ne!(regions[0].source, regions[1].source);
+
+    singer.rig.edit(|e| e.join_clips(&parts)).unwrap();
+    let [joined] = &singer.clips()[..] else {
+        panic!("{:?}", singer.clips())
+    };
+    assert_eq!((joined.start, joined.end()), (BAR, 2 * BAR));
 }
 
 #[test]
