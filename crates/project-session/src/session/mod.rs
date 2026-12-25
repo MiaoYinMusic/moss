@@ -53,7 +53,7 @@ pub struct Session {
     overlay: Option<BTreeMap<TrackId, Overlay>>,
     /// Regions that are dragged louder or quieter. See
     /// [`hold_region_gains`](Self::hold_region_gains).
-    held_gains: BTreeMap<ClipId, f64>,
+    pub(crate) held_gains: BTreeMap<ClipId, f64>,
     /// Edits that `sounds` has not seen: it makes some itself.
     unseen: Dirty,
     /// What the plan does not contain yet. Grows during a recording.
