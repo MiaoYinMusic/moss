@@ -78,9 +78,13 @@ assert agree() == before
 
 print("2  Two microphones listen on her Mac only, and not again after Undo and Redo")
 open_cards(anna)
-anna.do("key right", "key down", "wait-for #new-input-2", "click #new-input-2", "wait-gone #new-input-2",
+anna.do("key right", "key down", "wait-for #new-input-7", "click #new-input-7", "wait-gone #new-input-7",
         "click #new-track-name", "type Mic", "click #more-tracks", "click #new-monitoring",
-        "click #new-record-enable", 'wait-for #new-input "Input 3 and following"', "shot microphones.png",
+        'wait-for #new-track-hint "Only 8 inputs. The other track keeps Input 1 and is not monitored."',
+        "click #new-record-enable",
+        'wait-for #new-track-hint "and is not monitored or record-enabled."', "shot too-few.png",
+        "click #new-input", "wait-for #new-input-2", "click #new-input-2", "wait-gone #new-input-2",
+        'wait-for #new-input "Input 3 and following"', "wait-gone #new-track-hint", "shot microphones.png",
         "key enter", "wait-gone #create-track")
 anna.until('monitor "Mic 2" I true R true Input')
 assert listening(anna) == [(name, "true", "true", "Input") for name in ("Mic 1", "Mic 2")]
@@ -93,6 +97,8 @@ expect('"Mic 2" Audio')
 assert not listening(anna)
 
 print("3  Ben deletes the bus and the selected track while Anna has the window open")
+anna.do("click 267,243", "wait-idle")
+anna.until('selected track Some("Mic 1")')
 open_cards(ben)
 ben.do("click #new-track-details", "click #new-track-name", "type Echo", "key tab", "key tab", "key b",
        "wait-gone #create-track")
@@ -106,13 +112,12 @@ anna.do("key enter", 'wait-for #new-track-problem "no longer exists"', "shot no-
 assert '"Echo"' not in agree()
 anna.do("click #details-output", "wait-for #details-output-0", "click #details-output-0",
         "wait-gone #details-output-0", "wait-gone #new-track-problem")
-# Mic 1 and Mic 2 are still selected on her side.
 ben.do("click 267,243", "wait-idle")
 ben.until('selected track Some("Mic 1")')
 ben.do("key cmd-backspace", "wait-idle")
 assert '"Mic 1"' not in agree()
 anna.do("key enter", "wait-gone #create-track")
-expect('"Inst 1" Instrument')
+assert names(expect('"Inst 1" Instrument')) == ["Synth", "Inst 1", "Mic 2", *rest]
 
 print("4  Without tracks both see the cards. Anna is about to type a name when Ben is faster")
 delete_all(ben)
@@ -143,7 +148,7 @@ with mcp() as client:
     receive(send("initialize", protocolVersion="2025-06-18", capabilities={},
                  clientInfo={"name": "Track test", "version": "1"}))
     first = send("tools/call", name="look", arguments={})
-    anna.do('wait-for "wants to work"', "click #agent-allow")
+    anna.do('wait-for "wants to work" 20', "click #agent-allow")
     receive(first)
 
     def prepare(first_input):
