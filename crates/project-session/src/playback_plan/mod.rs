@@ -393,7 +393,7 @@ impl Planner {
                 controls,
                 clips,
                 prints,
-                // A plug-in keeps what it gets. An audition must leave nothing behind.
+                // Also during an audition: a plug-in keeps and saves the last value it gets.
                 ..mix.strip(project, material, id, &real.parameters)
             }
         });
