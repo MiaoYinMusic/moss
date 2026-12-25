@@ -1455,6 +1455,22 @@ fn flatten_and_merge_of_a_whole_take_finishes_at_once() {
 }
 
 #[test]
+fn flatten_and_merge_of_all_regions_leaves_out_what_is_no_folder() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let merge = request(json!([{"do":"flatten_takes","regions":"all","merge":true}]));
+    let answer = perform(&mut desk, &mut rig, &merge).unwrap();
+    let left_out = answer["done"][0]["left_out"].as_array().unwrap();
+    let ids: Vec<_> = left_out.iter().map(|row| &row["region"]).collect();
+    assert_eq!(ids, ["r1", "r2", "r3"]);
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 1);
+    let nothing_left = perform(&mut desk, &mut rig, &merge).unwrap();
+    assert!(nothing_left["job"].is_null(), "{nothing_left}");
+    assert_eq!(nothing_left["done"][0]["regions"], json!([]));
+}
+
+#[test]
 fn cancelling_a_join_leaves_both_tracks_untouched() {
     let (mut desk, mut rig) = comp_from_two_passes();
     let setup = request(json!([
