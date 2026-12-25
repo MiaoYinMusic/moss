@@ -6,7 +6,7 @@
 
 use moss_project_model::{SAMPLE_RATE, TempoMap, Ticks};
 
-use crate::engine::playback_plan::{Fade, PlanClip};
+use crate::engine::playback_plan::{Fade, PlanClip, cross_margin};
 use crate::renderer::mixer::ramp;
 
 /// Tolerance for comparing times, in frames. Positions are rounded numbers;
@@ -420,11 +420,13 @@ impl PlanClip {
         };
         let mut fades = Fades::new(SAMPLE_RATE);
         fades.open_start = true;
+        fades.margin = cross_margin(clips);
+        let margin = fades.seam.max(fades.margin);
         let length = stretch.frame_of(range.end as f64).max(0) as u64;
         let mut first = 0;
         for from in (0..length).step_by(1024) {
             while first < clips.len()
-                && stretch.frame_of(clips[first].end as f64) + fades.seam < from as i64
+                && stretch.frame_of(clips[first].end as f64) < from as i64 - margin
             {
                 first += 1;
             }
@@ -498,6 +500,39 @@ mod tests {
             assert!(out[100..1_100].iter().all(|s| *s == 1.0));
             assert!(out[1_100..].iter().all(|s| *s == 0.0));
         }
+    }
+
+    #[test]
+    fn visiting_a_region_keeps_both_sides_of_a_long_crossing() {
+        let stretch = Stretch {
+            origin: 0.,
+            tempo: moss_project_model::Bpm::new(187.5).unwrap().into(),
+            rate: SAMPLE_RATE,
+        };
+        let mut pair = [clip(0, 5000, 0), clip(5000, 10000, 2400)];
+        pair[0].samples = [1., 0.].repeat(7400).into();
+        pair[1].samples = [0., 1.].repeat(7400).into();
+        let fade = Fade {
+            cross: moss_project_model::FadeType::X,
+            beyond: 2400,
+            ..Fade::over(4800)
+        };
+        pair[0].fade_out = fade;
+        pair[1].fade_in = fade;
+        let mut fades = Fades::new(SAMPLE_RATE);
+        fades.margin = 2400;
+        fades.open_start = true;
+        let (mut left, mut right) = (vec![0.; 10000], vec![0.; 10000]);
+        add_clips(&pair, &stretch, 0, fades, &mut left, &mut right);
+        let mut at = 0;
+        PlanClip::visit_region(&pair, &stretch.tempo, 0..10000, |l, r| {
+            assert_eq!(l, &left[at..at + l.len()]);
+            assert_eq!(r, &right[at..at + r.len()]);
+            at += l.len();
+            true
+        });
+        assert_eq!(at, left.len());
+        assert!(left[6000] > 0. && right[6000] > 0.);
     }
 
     #[test]

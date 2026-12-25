@@ -315,6 +315,118 @@ fn joining_different_regions_makes_one_with_all_their_notes() {
 }
 
 #[test]
+fn joining_audible_fades_needs_a_recording() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let b = e.split_clips(&[a], BAR).unwrap()[0];
+    let pair = [a, b];
+    assert!(e.joins_at_once(&pair).unwrap());
+    e.set_fade_length(&[b], true, 30.).unwrap();
+    assert!(!e.joins_at_once(&pair).unwrap());
+    e.mute_clips(&pair, true).unwrap();
+    assert!(e.joins_at_once(&pair).is_err());
+    e.set_fade_length(&[a], false, 100.).unwrap();
+    e.set_fade_type(&[a], crate::FadeType::X).unwrap();
+    assert!(e.joins_at_once(&pair).unwrap());
+    assert_eq!(e.join_clips(&pair).unwrap(), a);
+}
+
+#[test]
+fn a_joined_recording_keeps_the_first_place_colour_and_height() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let under = e.add_recording(track, two_bars(1), BAR, BAR, "").unwrap();
+    let left = e.add_recording(track, two_bars(2), BAR, BAR, "").unwrap();
+    let cover = e.add_recording(track, two_bars(4), BAR, BAR, "").unwrap();
+    let a = e.split_clips(&[left], BAR + BEAT).unwrap()[0];
+    e.delete_clips(&[cover]).unwrap();
+    let b = e.split_clips(&[a], 2 * BAR).unwrap()[0];
+    e.set_clip_colour(&[a], Some(0xdeadbe)).unwrap();
+    e.set_follow_tempo(&[b], true).unwrap();
+    e.set_clip_gain(&[b], -3.).unwrap();
+    let before = e.project().clone();
+    let first = before.clip(a).unwrap();
+    assert_eq!(first.layer_offset, BEAT);
+    let mut new = two_bars(3);
+    new.frames += 500;
+    new.beat_zero = 481;
+    let id = e
+        .replace_with_recording(&[b, a], new, 3 * BAR, "Pair")
+        .unwrap();
+    let c = e.project().clip(id).unwrap();
+    assert_eq!(
+        (c.start, c.end(), c.name.as_str()),
+        (BAR + BEAT, 3 * BAR, "Pair")
+    );
+    assert_eq!((c.colour, c.layer), (first.colour, first.layer));
+    assert_eq!(c.layer_offset, first.layer_offset);
+    assert!(c.follow_tempo);
+    assert!(c.height() > e.project().clip(under).unwrap().height());
+    assert_eq!(e.project().audio_spans(track)[1].first_frame, 481);
+    assert!(e.project().clip(a).is_none() && e.project().clip(b).is_none());
+    assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Join Regions");
+    assert!(e.project().clips().eq(before.clips()));
+}
+
+#[test]
+fn a_join_keeps_the_end_of_a_loop_underneath() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let under = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    e.trim_right(&[(under, BEAT)]).unwrap();
+    e.loop_clips(&[under], Loop::UntilNext).unwrap();
+    let a = e.add_recording(track, two_bars(2), 0, 0, "").unwrap();
+    let b = e.split_clips(&[a], BAR).unwrap()[0];
+    assert_eq!(e.project().clip(under).unwrap().repeats_until, BAR);
+    e.replace_with_recording(&[a, b], two_bars(3), 2 * BAR, "Pair")
+        .unwrap();
+    assert_eq!(e.project().clip(under).unwrap().repeats_until, BAR);
+}
+
+#[test]
+fn joining_cannot_cover_or_uncover_another_region() {
+    for (start, end) in [(BEAT, 2 * BEAT), (0, BEAT), (BAR, 2 * BAR)] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+        let other = e
+            .add_recording(track, two_bars(2), start, start, "")
+            .unwrap();
+        let b = e.add_recording(track, two_bars(3), BAR, BAR, "").unwrap();
+        e.trim_right(&[(a, BEAT), (other, end), (b, 2 * BAR)])
+            .unwrap();
+        let before = e.project().clone();
+        let result = e.replace_with_recording(&[a, b], two_bars(4), 2 * BAR, "Pair");
+        assert!(
+            matches!(result, Err(EditError::Impossible(why)) if why.starts_with("Another region"))
+        );
+        assert_eq!(*e.project(), before);
+    }
+}
+
+#[test]
+fn a_join_keeps_the_crossing_to_the_next_region() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let b = e.split_clips(&[a], BAR).unwrap()[0];
+    e.add_recording(track, two_bars(2), 2 * BAR, 2 * BAR, "")
+        .unwrap();
+    e.set_clip_gain(&[b], -3.).unwrap();
+    e.set_fade_length(&[b], false, 100.).unwrap();
+    e.set_fade_curve(&[b], false, -42).unwrap();
+    e.set_fade_type(&[b], crate::FadeType::EqP).unwrap();
+    let before = e.project().audio_spans(track);
+    e.replace_with_recording(&[a, b], two_bars(3), 2 * BAR, "Pair")
+        .unwrap();
+    let after = e.project().audio_spans(track);
+    assert_eq!(after[0].cross_out, crate::FadeType::EqP);
+    assert_eq!(after[0].fade_out_curve, -42);
+    assert_eq!(after[1], before[2]);
+}
+
+#[test]
 fn a_copy_has_its_own_notes_and_an_alias_does_not() {
     let mut e = editor(0);
     let track = e.synth_track("Serum");

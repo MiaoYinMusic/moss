@@ -2132,6 +2132,24 @@ fn sound(e: &Editor, track: TrackId) -> Vec<String> {
 }
 
 #[test]
+fn joining_two_of_three_flattened_takes_keeps_the_next_seam() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let folder = e.record(track, &passes(1, &[(0., 3.); 2]))[0];
+    let take = Some(e.take(folder, 0));
+    e.comp(folder, &[stroke(0., 1., take), stroke(2., 3., take)])
+        .unwrap();
+    let parts = e.flatten_takes(&[folder]).unwrap();
+    assert_eq!(parts.len(), 3);
+    let before = e.project().audio_spans(track);
+    e.replace_with_recording(&parts[..2], two_bars(2), 2 * BAR, "Voice")
+        .unwrap();
+    let after = e.project().audio_spans(track);
+    assert!(after[0].seam_after && after[1].seam_before);
+    assert_eq!(after[1], before[2]);
+}
+
+#[test]
 fn cuts_joins_and_flattening_are_not_heard() {
     use crate::FadeType::{EqP, Out, X, XS};
     let seeds = std::env::var("MOSS_SEEDS").ok();

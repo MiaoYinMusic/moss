@@ -383,6 +383,16 @@ pub(crate) struct Facts {
     pub cross_margin: i64,
 }
 
+pub(crate) fn cross_margin(clips: &[PlanClip]) -> i64 {
+    clips
+        .iter()
+        .flat_map(|c| [c.fade_in, c.fade_out])
+        .filter(|f| f.crossing())
+        .map(|f| i64::from(f.frames.div_ceil(2)))
+        .max()
+        .unwrap_or(0)
+}
+
 impl Facts {
     fn of(track: &PlanTrack) -> Self {
         let mut used = [false; CONTROLS];
@@ -392,14 +402,7 @@ impl Facts {
         let lengths = track.clips.iter().map(|clip| clip.end - clip.start);
         Self {
             controls_used: used.iter().filter(|used| **used).count(),
-            cross_margin: track
-                .clips
-                .iter()
-                .flat_map(|c| [c.fade_in, c.fade_out])
-                .filter(|f| f.crossing())
-                .map(|f| i64::from(f.frames.div_ceil(2)))
-                .max()
-                .unwrap_or(0),
+            cross_margin: cross_margin(&track.clips),
             longest_clip: lengths.max().unwrap_or(0),
         }
     }

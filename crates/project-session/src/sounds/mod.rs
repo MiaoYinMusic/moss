@@ -40,6 +40,7 @@ use moss_project_model::{Dirty, FileHash, PersonId, Project, Slot, SlotId, Track
 
 pub use audio_cache::{Analysis, Pitches};
 pub use controls::{BounceRange, FileState, SlotState, SlotStatus};
+pub use export::join::Joined;
 pub use export::levels::*;
 pub(crate) use plugins::parameter_recording::RecordedAutomation;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
@@ -93,6 +94,7 @@ pub(crate) struct Sounds {
     was_refused: bool,
     next_job: u64,
     measurements: export::levels::Measurements,
+    joins: export::join::Joins,
     finished: Vec<(JobId, Result<BounceResult, String>)>,
     imports: Imports,
     preview: Option<sampler::Preview>,
@@ -161,6 +163,7 @@ impl Sounds {
         let needs = needs
             .chain(self.renders.needs())
             .chain(self.measurements.needs())
+            .chain(self.joins.needs())
             .cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
 
@@ -213,6 +216,7 @@ impl Sounds {
             }
         }
         self.tick_levels(core, around.sharing);
+        self.tick_joins(core, around.sharing, &mut files);
         self.tell_jobs(core);
         News { files, tracks }
     }
@@ -350,6 +354,9 @@ impl Sounds {
     }
 
     fn cancel(&mut self, core: &mut Core, id: JobId) -> bool {
+        if self.cancel_join(core, id) {
+            return true;
+        }
         if self.measurements.cancel(id) {
             core.changed.jobs = true;
             return true;
@@ -370,6 +377,7 @@ impl Sounds {
     pub fn jobs(&self, project: &Project) -> Vec<Job> {
         let mut jobs: Vec<_> = self.bouncing.iter().map(Bouncing::job).collect();
         jobs.extend(self.measurements.jobs());
+        jobs.extend(self.joins.jobs());
         jobs.extend(self.imports.jobs());
         jobs.extend(self.renders.jobs(project));
         jobs.extend(self.files.jobs());
@@ -383,6 +391,7 @@ impl Sounds {
         self.slots.store_changed();
         self.renders.store_changed();
         self.imports.store_changed(core);
+        self.joins.store_changed();
         for bounce in &mut self.bouncing {
             bounce.store_changed(core);
         }
@@ -395,6 +404,7 @@ impl crate::Session {
     /// not be imported any more, nor be kept for the next time.
     pub(crate) fn close_sounds(&mut self) -> Vec<String> {
         self.sounds.bouncing.clear();
+        self.sounds.joins = Default::default();
         self.sounds.tick_parameters(&mut self.core, true);
         self.sounds.renders = Renders::default();
         self.sounds.files = Files::default();

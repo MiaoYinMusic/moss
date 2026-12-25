@@ -1480,6 +1480,7 @@ fn takes_of_a_cycle_become_one_recording() {
     let mut singer = Singer::new();
     singer.rig.set_cycle(Some((BAR, 2 * BAR)), true);
     singer.rig.record().unwrap();
+    let start = singer.heard.len();
     singer.listen(BAR_TIME);
     for voice in [0.1, 0.2, 0.3] {
         singer.sing(BAR_TIME, voice);
@@ -1516,11 +1517,33 @@ fn takes_of_a_cycle_become_one_recording() {
     assert_eq!(recordings[0].file, recordings[1].file);
     assert_ne!(regions[0].source, regions[1].source);
 
-    singer.rig.edit(|e| e.join_clips(&parts)).unwrap();
-    let [joined] = &singer.clips()[..] else {
-        panic!("{:?}", singer.clips())
+    let old = recordings[0].file;
+    let moss_project_session::Joined::Later(job) = singer.rig.join_regions(&parts, None).unwrap()
+    else {
+        panic!("two different takes need a recording")
     };
+    singer.rig.until("the takes are joined", |s| {
+        !s.jobs().iter().any(|j| j.name == "Joined Regions")
+    });
+    let done = singer.rig.take_finished_job(job).unwrap().unwrap();
+    let joined = only_clip(&singer.rig, singer.track);
+    assert_eq!(done.regions, [joined.id]);
     assert_eq!((joined.start, joined.end()), (BAR, 2 * BAR));
+    let project = singer.rig.project();
+    assert_eq!(joined.name, project.track(singer.track).unwrap().name);
+    assert!(regions.iter().all(|c| c.source != joined.source));
+    let new = project.recording(joined.source).unwrap();
+    assert_ne!(new.file, old);
+    assert_eq!(done.recordings, [new.file]);
+    let samples = singer.file(new.file);
+    let body = &samples[new.beat_zero as usize..];
+    // Leave the seam and the last block of the pass out of the comparison.
+    for (pass, from) in [(3, 0), (2, 49_000)] {
+        let heard = &singer.heard[start + pass * 96_000 + from..][..45_000];
+        assert!(support::difference(&body[from..][..45_000], heard) < 1e-6);
+    }
+    assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Join Regions");
+    assert_eq!(singer.clips(), regions);
 }
 
 #[test]

@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin, Project, SlotId,
+    Automated, Clip, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin, Project, SlotId,
     TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    BounceRange, BounceSource, Destination, Effect, ExportOptions, FileState, FilesPerBounce,
-    Format, InPlaceOptions, JobKind, Late, LevelMeter, Normalize, RegionSound, Session,
-    SharingStatus, SlotStatus, SourceAction,
+    BounceRange, BounceResult, BounceSource, Destination, Effect, ExportOptions, FileState,
+    FilesPerBounce, Format, InPlaceOptions, JobId, JobKind, Joined, Late, LevelMeter, Normalize,
+    RegionSound, Session, SharingStatus, SlotStatus, SourceAction,
 };
 use support::{Rig, difference, effect, instrument, peak, until};
 
@@ -910,6 +910,391 @@ fn ben_rearranges_annas_song_without_her_instrument() {
             .iter()
             .any(|h| h.label.starts_with("Render "))
     );
+}
+
+// ---- joining regions ---------------------------------------------------------
+
+fn start_join(rig: &mut Rig, ids: &[ClipId]) -> JobId {
+    let Joined::Later(id) = rig.join_regions(ids, None).unwrap() else {
+        panic!("expected a recording")
+    };
+    id
+}
+
+fn finish_join(rig: &mut Rig, id: JobId) -> Result<BounceResult, String> {
+    rig.until("the join finished", |s| {
+        !s.jobs().iter().any(|j| j.name == "Joined Regions")
+    });
+    rig.take_finished_job(id).unwrap()
+}
+
+fn compare_join(rig: &mut Rig, ids: &[ClipId]) {
+    let before = bounce(rig);
+    assert!(peak(&before) > 0.01);
+    let id = start_join(rig, ids);
+    let result = finish_join(rig, id).unwrap();
+    assert_eq!(result.recordings.len(), 1);
+    assert_eq!(result.regions.len(), 1);
+    assert_every_sample(&before, &bounce(rig));
+}
+
+/// One of them can go on for a moment in silence.
+fn assert_every_sample(before: &[f32], after: &[f32]) {
+    let length = before.len().max(after.len());
+    let filled = |sound: &[f32]| {
+        let mut sound = sound.to_vec();
+        sound.resize(length, 0.);
+        sound
+    };
+    let delta = difference(&filled(before), &filled(after));
+    assert!(delta < 1e-6, "largest difference {delta}");
+}
+
+/// The source of a recording stays when its region is undone.
+fn regions(rig: &Rig) -> Vec<Clip> {
+    rig.project().clips().cloned().collect()
+}
+
+#[test]
+fn a_join_at_once_needs_two_regions_on_each_track() {
+    let mut rig = Rig::new("A");
+    let ids = rig
+        .edit(|e| {
+            let keys = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            let voice = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let a = e.add_midi_clip(keys, 0, BAR, "A")?;
+            let b = e.add_midi_clip(keys, BAR, BAR, "B")?;
+            let c = e.add_recording(voice, take(FileHash([71; 32])), 0, 0, "C")?;
+            let d = e.split_clips(&[c], BAR / 2)?[0];
+            Ok([a, b, c, d])
+        })
+        .unwrap();
+    let before = regions(&rig);
+    let why = rig.join_regions(&ids[..3], None).unwrap_err();
+    assert_eq!(
+        why.to_string(),
+        "Select at least two regions on each track."
+    );
+    let Joined::Now(joined) = rig.join_regions(&ids, None).unwrap() else {
+        panic!("no recording is needed")
+    };
+    assert_eq!(joined.len(), 2);
+    assert_eq!(joined[1], ids[2]);
+    rig.undo(moss_project_model::UndoScope::Edits).unwrap();
+    assert_eq!(regions(&rig), before);
+}
+
+#[test]
+fn a_join_sounds_the_same() {
+    use moss_project_model::{FadeType, FlexMode, FlexPoint, PitchNote};
+    let mut rig = Rig::new("A");
+    let (track, first) = sing(&mut rig, 2);
+    let p = rig.project();
+    let file = p.recording(p.clip(first).unwrap().source).unwrap().file;
+    let voice = NewRecording {
+        frames: 192_000,
+        beat_zero: 12_000,
+        ..take(file)
+    };
+    let ids = rig
+        .edit(|e| {
+            e.set_track_flex(track, Some(FlexMode::Pitch))?;
+            e.trim_right(&[(first, BAR)])?;
+            let mut ids = vec![first];
+            for start in [BAR, 2 * BAR + BEAT, 3 * BAR + BEAT, 4 * BAR + BEAT] {
+                let id = e.add_recording(track, voice.clone(), start, start, "Voice")?;
+                e.trim_right(&[(id, start + BAR)])?;
+                ids.push(id);
+            }
+            e.set_clip_gain(&[first], -4.)?;
+            e.set_clip_gain(&[ids[1]], 3.)?;
+            e.set_fade_length(&[first], true, 80.)?;
+            e.set_fade_length(&[first, ids[3]], false, 100.)?;
+            e.set_fade_type(&[first, ids[3]], FadeType::EqP)?;
+            e.set_fade_curve(&[ids[3]], false, 25)?;
+            e.flex(ids[2], &[FlexPoint::new(48_000, 55_000)], "Move Hit")?;
+            e.shift_pitch(ids[3], &[PitchNote::new(36_000, 60_000, 6000)], 100)?;
+            Ok(ids)
+        })
+        .unwrap();
+    let spans = rig.project().audio_spans(track);
+    assert_eq!(spans[0].cross_out, FadeType::EqP);
+    assert!(spans[2].flex.is_some());
+    assert!(!spans[3].pitch.notes.is_empty());
+    assert_eq!(spans[3].cross_out, FadeType::EqP);
+    compare_join(&mut rig, &ids[..4]);
+    assert_eq!(in_order(rig.project(), track)[1], ids[4]);
+}
+
+#[test]
+fn a_join_preserves_loops_and_reverse() {
+    let mut rig = Rig::new("A");
+    let (track, first) = sing(&mut rig, 2);
+    let last = rig
+        .edit(|e| {
+            let last = e.split_clips(&[first], BAR)?[0];
+            e.move_clips(&[to(last, track, 2 * BAR)])?;
+            e.loop_clips(&[first], moss_project_model::Loop::UntilNext)?;
+            e.set_region_reverse(&[last], true)?;
+            Ok(last)
+        })
+        .unwrap();
+    assert_eq!(rig.project().clip(first).unwrap().repeats_until, 2 * BAR);
+    compare_join(&mut rig, &[first, last]);
+}
+
+#[test]
+fn a_join_keeps_the_crossing_from_the_left() {
+    let mut rig = Rig::new("A");
+    let (_, outside) = sing(&mut rig, 3);
+    let pair = rig
+        .edit(|e| {
+            let a = e.split_clips(&[outside], BAR)?[0];
+            let b = e.split_clips(&[a], 2 * BAR)?[0];
+            e.set_clip_gain(&[a], -3.)?;
+            e.set_fade_type(&[outside], moss_project_model::FadeType::XS)?;
+            e.set_fade_length(&[outside], false, 150.)?;
+            e.set_fade_length(&[b], false, 80.)?;
+            Ok([a, b])
+        })
+        .unwrap();
+    compare_join(&mut rig, &pair);
+}
+
+#[test]
+fn a_join_keeps_the_frame_of_each_cut_across_a_tempo_change() {
+    let mut rig = Rig::new("A");
+    let (_, first) = sing(&mut rig, 2);
+    let last = rig
+        .edit(|e| {
+            e.set_follow_tempo(&[first], true)?;
+            e.trim_left(&[(first, BEAT + 1)])?;
+            let last = e.split_clips(&[first], BAR + 3)?[0];
+            e.set_clip_gain(&[last], -3.)?;
+            e.write_tempo(&[(2 * BEAT, moss_project_model::Bpm::new(103.).unwrap(), None)])?;
+            Ok(last)
+        })
+        .unwrap();
+    compare_join(&mut rig, &[first, last]);
+}
+
+#[test]
+fn a_join_of_the_left_half_keeps_the_cut_inaudible() {
+    let mut rig = Rig::new("A");
+    let (track, earlier) = sing(&mut rig, 3);
+    let left = rig
+        .edit(|e| {
+            let left = e.split_clips(&[earlier], BAR)?[0];
+            e.split_clips(&[left], 2 * BAR)?;
+            e.set_clip_gain(&[earlier], -6.)?;
+            Ok(left)
+        })
+        .unwrap();
+    assert_eq!(rig.project().audio_spans(track).len(), 2);
+    compare_join(&mut rig, &[earlier, left]);
+}
+
+fn pair_to_join(rig: &mut Rig) -> [ClipId; 2] {
+    let (_, a) = sing(rig, 1);
+    let b = rig.edit(|e| e.split_clips(&[a], BAR / 2)).unwrap()[0];
+    rig.edit(|e| e.set_clip_gain(&[b], -6.)).unwrap();
+    [a, b]
+}
+
+#[test]
+fn a_join_of_mono_audio_writes_one_channel() {
+    let mut rig = Rig::new("A");
+    let path = rig.folder().join("Mono.wav");
+    write_wav(&path, &vec![0.25; 96_000], 48_000., 1, Format::Float32).unwrap();
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let file = FileHash(store.put_file(path).unwrap().0);
+    let ids = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let a = e.add_recording(track, take(file), 0, 0, "A")?;
+            let b = e.add_recording(track, take(file), BAR, BAR, "B")?;
+            Ok([a, b])
+        })
+        .unwrap();
+    let id = start_join(&mut rig, &ids);
+    let hash = finish_join(&mut rig, id).unwrap().recordings[0];
+    let wav = std::fs::read(store.path(&moss_media_files::Hash(hash.0)).unwrap()).unwrap();
+    assert_eq!(&wav[22..24], &1u16.to_le_bytes());
+}
+
+#[test]
+fn joining_two_tracks_is_one_edit_even_when_only_one_needs_a_file() {
+    let mut rig = Rig::new("A");
+    let [a, b] = pair_to_join(&mut rig);
+    let voice = rig.project().clip(a).unwrap().track;
+    let (other, c) = sing(&mut rig, 1);
+    let d = rig.edit(|e| e.split_clips(&[c], BAR / 2)).unwrap()[0];
+    let before = regions(&rig);
+    let id = start_join(&mut rig, &[d, c, b, a]);
+    assert_eq!(regions(&rig), before);
+    let done = finish_join(&mut rig, id).unwrap();
+    assert_eq!(done.tracks, [voice, other]);
+    assert_eq!(done.regions.len(), 2);
+    assert_eq!(done.recordings.len(), 1);
+    assert_eq!(
+        rig.undo(moss_project_model::UndoScope::Edits).unwrap(),
+        "Join Regions"
+    );
+    assert_eq!(regions(&rig), before);
+}
+
+#[test]
+fn a_join_cannot_be_queued_twice_and_can_be_cancelled() {
+    let mut rig = Rig::new("A");
+    let ids = pair_to_join(&mut rig);
+    let before = rig.project().clone();
+    let id = start_join(&mut rig, &ids);
+    let why = rig.join_regions(&ids, None).unwrap_err();
+    assert_eq!(why.to_string(), "These regions are being joined already.");
+    rig.tick();
+    assert!(rig.join_progress(id).is_some());
+    assert!(rig.cancel(id));
+    assert_eq!(
+        finish_join(&mut rig, id).unwrap_err(),
+        "The join was cancelled."
+    );
+    assert_eq!(rig.project(), &before);
+}
+
+#[test]
+fn a_join_stops_if_a_region_is_edited_or_undone() {
+    for undo in [false, true] {
+        let mut rig = Rig::new("A");
+        let ids = pair_to_join(&mut rig);
+        let id = start_join(&mut rig, &ids);
+        rig.tick();
+        if undo {
+            rig.undo(moss_project_model::UndoScope::Edits).unwrap();
+        } else {
+            rig.edit(|e| e.set_clip_gain(&ids[..1], 3.)).unwrap();
+        }
+        let before = rig.project().clone();
+        let why = finish_join(&mut rig, id).unwrap_err();
+        assert_eq!(
+            why,
+            "The regions were not joined. The regions changed. Join them again."
+        );
+        assert!(rig.notices().contains(&why));
+        assert_eq!(rig.project(), &before);
+    }
+}
+
+#[test]
+fn a_join_refuses_a_missing_recording_at_once() {
+    let mut rig = Rig::new("A");
+    let ids = rig
+        .edit(|e| {
+            let t = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let a = e.add_recording(t, take(FileHash([71; 32])), 0, 0, "Verse")?;
+            let b = e.add_recording(t, take(FileHash([72; 32])), BAR, BAR, "Chorus")?;
+            Ok([a, b])
+        })
+        .unwrap();
+    let why = rig.join_regions(&ids, None).unwrap_err().to_string();
+    assert!(why.contains("Recording “Verse” is missing"), "{why}");
+}
+
+#[test]
+fn a_join_does_not_interrupt_playback() {
+    let mut rig = Rig::new("A");
+    let ids = pair_to_join(&mut rig);
+    let step = Duration::from_millis(100);
+    rig.tick();
+    rig.advance(step);
+    rig.play_from(0);
+    let before: Vec<_> = (0..3).flat_map(|_| rig.advance(step)).collect();
+    rig.stop();
+    rig.advance(step);
+    rig.play_from(0);
+    let mut heard = rig.advance(step);
+    let id = start_join(&mut rig, &ids);
+    rig.tick();
+    heard.extend(rig.advance(step));
+    support::wait_for_message([&mut rig], "the new plan", |[r]| {
+        !r.jobs().iter().any(|j| j.name == "Joined Regions")
+    });
+    rig.take_finished_job(id).unwrap().unwrap();
+    assert!(rig.transport().playing);
+    heard.extend(rig.advance(step));
+    assert!(heard.chunks(960).all(|block| peak(block) > 0.01));
+    assert!(difference(&before, &heard) < 1e-6);
+}
+
+fn take_folder(rig: &mut Rig) -> ClipId {
+    use moss_project_model::{NewTake, NewTakes};
+    let (track, clip) = sing(rig, 2);
+    let p = rig.project();
+    let file = p.recording(p.clip(clip).unwrap().source).unwrap().file;
+    let takes = NewTakes {
+        file,
+        frames: 192_000,
+        bpm: Default::default(),
+        takes: [0., 96_000.]
+            .map(|frame| NewTake {
+                start: 0,
+                end: BAR,
+                frame,
+            })
+            .to_vec(),
+    };
+    rig.edit(|e| {
+        e.delete_clips(&[clip])?;
+        let id = e.record_takes(track, &takes, "Voice")?[0];
+        e.rename_clips(&[id], "Verse")?;
+        Ok(id)
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_whole_take_merges_at_once_with_the_folder_name() {
+    let mut rig = Rig::new("A");
+    let folder = take_folder(&mut rig);
+    let source = rig.project().clip(folder).unwrap().source;
+    let Joined::Now(ids) = rig.flatten_and_merge(&[folder], None).unwrap() else {
+        panic!("a whole take needs no recording")
+    };
+    assert_eq!(ids, [folder]);
+    let clip = rig.project().clip(folder).unwrap();
+    assert_eq!((clip.name.as_str(), clip.source), ("Verse", source));
+    assert!(clip.chosen.is_none());
+}
+
+#[test]
+fn a_comp_merges_into_one_region() {
+    let mut rig = Rig::new("A");
+    let folder = take_folder(&mut rig);
+    let p = rig.project();
+    let c = p.clip(folder).unwrap();
+    let take = p.takes_of(c).unwrap().takes[0].id;
+    let stroke = moss_project_model::Stroke {
+        start: 0,
+        end: BAR / 2,
+        take: Some(take),
+    };
+    rig.edit(|e| e.comp(folder, &[stroke])).unwrap();
+    let before = bounce(&mut rig);
+    let Joined::Later(id) = rig.flatten_and_merge(&[folder], None).unwrap() else {
+        panic!("a comp needs a recording")
+    };
+    let done = finish_join(&mut rig, id).unwrap();
+    assert_eq!(done.recordings.len(), 1);
+    let [new] = done.regions[..] else { panic!() };
+    let clip = rig.project().clip(new).unwrap();
+    assert!(clip.chosen.is_none());
+    assert_eq!(clip.name, "Verse");
+    assert_eq!(rig.project().clips().count(), 1);
+    assert_every_sample(&before, &bounce(&mut rig));
+    assert_eq!(
+        rig.undo(moss_project_model::UndoScope::Edits).unwrap(),
+        "Flatten and Merge"
+    );
+    assert!(rig.project().clip(folder).unwrap().chosen.is_some());
 }
 
 // ---- export and bounce in place --------------------------------------------
