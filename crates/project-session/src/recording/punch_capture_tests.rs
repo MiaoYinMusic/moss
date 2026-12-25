@@ -688,7 +688,8 @@ fn parts(
     let mut captured = (a >= recorded_from).then_some((a, b));
     for &(left, right) in taken {
         let early = left - BEAT / 4;
-        if a >= recorded_from.max(early) && a < right {
+        // At the end of the cycle an attack can also be early for the next part.
+        if captured.is_some() && a >= early && a < right {
             let from = a.max(left);
             parts.push((from, b.max(from + (b - a).min(BEAT / 4)).min(right)));
             captured = None;
