@@ -10,8 +10,8 @@ use super::project_folder::Scratch;
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
-    Automated, Bend, ChangeKind, ClipTarget, ControlKind, Curve, EditError, Field, NewControl,
-    Point, UndoScope, Value, change::Write,
+    Automated, Bend, ChangeKind, ClipTarget, ControlKind, Curve, EditError, Field, Loop,
+    NewControl, Point, UndoScope, Value, change::Write,
 };
 
 /// A fader on a track, and a plug-in parameter in a region that everybody may change.
@@ -449,14 +449,17 @@ fn a_new_course_from_a_jump_is_as_straight_as_it_was_drawn() {
 /// bent line. An older Moss joins them without any bends.
 #[test]
 fn an_edit_of_a_bent_line_gets_into_the_region_that_somebody_else_has_joined() {
-    for is_older in [false, true] {
+    let ways = [(false, false), (true, false), (false, true)];
+    for (is_older, is_half) in ways {
         for edit in 0..3 {
             let mut band = Band::new(2);
             let anna = &mut band.editors[0];
             let [_, of] = lanes(anna);
             let left = anna.project().clips().next().unwrap().id;
             let right = anna.split_clips(&[left], 5 * BAR).unwrap()[0];
-            anna.make_independent(&[right]).unwrap();
+            if !is_half {
+                anna.make_independent(&[right]).unwrap();
+            }
             bend(anna, of, 0, 0.5);
             band.sync_all();
 
@@ -497,6 +500,186 @@ fn an_edit_of_a_bent_line_gets_into_the_region_that_somebody_else_has_joined() {
             }
         }
     }
+}
+
+/// Regions on a track that has nothing else, with bent lines of two knobs in them and around
+/// them: halves of one region, some with gaps or over each other, some looped.
+fn regions_with_bent_lines(e: &mut Editor, rng: &mut SplitMix64) -> ([Automated; 2], Vec<ClipId>) {
+    let [_, knob] = lanes(e);
+    let track = e.project().track_of(knob).unwrap();
+    let gate = e.add_slot(track, plugin("Gate", false), None, None).unwrap();
+    let knobs = [knob, Automated::Parameter(gate, 7)];
+    let first = e.project().clips_on(track).next().unwrap().id;
+    e.delete_clips(&[first]).unwrap();
+    let mut ids = Vec::new();
+    let mut at = rng.below(6) as Ticks * BEAT;
+    for _ in 0..2 + rng.below(3) {
+        let length = (2 + rng.below(14) as Ticks) * BEAT / 2;
+        let id = e.add_midi_clip(track, at, length, "").unwrap();
+        let source = e.project().clip(id).unwrap().source;
+        for of in knobs {
+            let Automated::Parameter(slot, parameter) = of else {
+                unreachable!()
+            };
+            let kind = e.project().parameter_kind(slot, parameter).unwrap();
+            let new: Vec<_> = (0..rng.below(5))
+                .map(|_| NewControl {
+                    bend: Bend::new(rng.below(21) as f64 / 10.0 - 1.0).unwrap(),
+                    // Also behind the end, where a line goes that the edge cuts.
+                    ..NewControl::new(
+                        rng.below(length as u64 + BAR as u64) as Ticks,
+                        kind,
+                        rng.below(101) as f32 / 100.0,
+                    )
+                })
+                .collect();
+            e.add_controls(source, &new).unwrap();
+        }
+        ids.push(id);
+        match rng.below(5) {
+            0 => ids.extend(e.split_clips(&[id], at + length / 2 + 77).unwrap()),
+            1 => e.trim_left(&[(id, at + 77)]).unwrap(),
+            2 => {
+                let until = Loop::Until(at + 2 * length + 77);
+                e.loop_clips(&[id], until).unwrap();
+            }
+            _ => {}
+        }
+        // To the next bar and further, or into this one.
+        at += length + (rng.below(4) as Ticks - 1) * BEAT;
+    }
+    (knobs, ids)
+}
+
+#[test]
+fn a_join_plays_the_bent_lines_of_its_regions() {
+    for seed in 0..300 {
+        let mut e = editor(0);
+        let (knobs, ids) = regions_with_bent_lines(&mut e, &mut SplitMix64(seed));
+        let project = e.project();
+        let clips = ids.iter().map(|&id| project.clip(id).unwrap());
+        let edges = clips.flat_map(|c| [c.start - 1, c.start, c.end() - 1, c.repeats_until]);
+        let edges: Vec<_> = edges.filter(|tick| *tick >= 0).collect();
+        let course = |e: &Editor| {
+            let heard = knobs.iter().filter(|of| e.project().curve(**of).is_some());
+            heard.map(|of| heights(e, *of, &edges)).collect::<Vec<_>>()
+        };
+        let (before, old) = (project.clone(), course(&e));
+        assert!(e.joins_at_once(&ids).unwrap());
+        assert!(*e.project() == before, "seed {seed}");
+        let joined = e.join_clips(&ids).unwrap();
+        check(&e);
+        let after = e.project().clone();
+        assert_eq!(after.clips().map(|c| c.id).collect::<Vec<_>>(), [joined]);
+        let new = course(&e);
+        assert_eq!(old.len(), new.len(), "seed {seed}");
+        for (old, new) in old.iter().flatten().zip(new.iter().flatten()) {
+            // Regions store 32 bits.
+            let near = (0..2).all(|side| (old.1[side] - new.1[side]).abs() < 1e-6);
+            assert!(near, "seed {seed}: {old:?} became {new:?}");
+        }
+        e.undo(UndoScope::Edits).unwrap();
+        assert!(e.project().clips().eq(before.clips()) && course(&e) == old);
+        e.redo(UndoScope::Edits).unwrap();
+        assert!(e.project().clips().eq(after.clips()) && course(&e) == new);
+    }
+}
+
+/// The takes have the automation of the region that they were played into.
+#[test]
+fn a_merged_folder_of_notes_keeps_its_bent_lines() {
+    for choice in 0..3 {
+        let mut e = editor(0);
+        let [_, of] = lanes(&mut e);
+        bend(&mut e, of, 0, 0.8);
+        bend(&mut e, of, 1, -0.6);
+        let clip = e.project().clips().next().unwrap().id;
+        let track = e.project().clip(clip).unwrap().track;
+        e.rename_clips(&[clip], "Verse").unwrap();
+        let old = heights(&e, of, &[]);
+        let takes = [60, 62].map(|key| crate::NewMidiTake {
+            start: BAR,
+            end: 2 * BAR,
+            notes: vec![note(BAR, BEAT, key)],
+            ..Default::default()
+        });
+        e.record_midi_takes(track, Some(clip), &takes, Some(1))
+            .unwrap();
+        let folder = e.project().takes_of(e.project().clip(clip).unwrap());
+        let take = folder.unwrap().takes[choice].id;
+        e.choose_take(clip, crate::Choice::Take(take)).unwrap();
+        assert_eq!(heights(&e, of, &[]), old);
+        let before = e.project().clone();
+        e.preview(|e| e.merge_takes(clip).map(drop)).unwrap();
+        assert!(*e.project() == before);
+        assert_eq!(e.merge_takes(clip).unwrap(), clip);
+        let merged = e.project().clip(clip).unwrap();
+        assert!(merged.chosen.is_none() && merged.name == "Verse");
+        assert_eq!(heights(&e, of, &[]), old);
+        check(&e);
+        assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Flatten and Merge");
+        assert!(*e.project() == before);
+    }
+}
+
+/// An agent can bend a line and join in one request. Trying the join first takes back only
+/// what it has written itself.
+#[test]
+fn a_trial_inside_an_edit_leaves_the_line_that_the_edit_has_bent() {
+    let mut e = editor(0);
+    let [of, _] = lanes(&mut e);
+    let audio = e.project().track_of(of).unwrap();
+    let left = e.add_recording(audio, two_bars(1), 0, 0, "").unwrap();
+    let right = e.split_clips(&[left], BAR).unwrap()[0];
+    let ids = [left, right];
+    bend(&mut e, of, 0, 0.25);
+    e.group("Edit", |e| {
+        bend(e, of, 0, 0.5);
+        assert!(e.joins_at_once(&ids)?);
+        assert_eq!(bends(e, of).0, [0.5, 0.0, 0.0]);
+        e.preview(|e| {
+            bend(e, of, 0, -1.0);
+            e.join_clips(&ids).map(drop)
+        })?;
+        assert_eq!(bends(e, of).0, [0.5, 0.0, 0.0]);
+        e.join_clips(&ids).map(drop)
+    })
+    .unwrap();
+    check(&e);
+    assert_eq!(bends(&e, of).0, [0.5, 0.0, 0.0]);
+    let bent = last_writes(&e)
+        .iter()
+        .filter(|w| w.field == Field::LINE_BEND);
+    assert_eq!(bent.count(), 1);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(bends(&e, of).0, [0.25, 0.0, 0.0]);
+    assert_eq!(e.project().clips_on(audio).count(), 2);
+}
+
+/// Anna has undone her join before she hears that Ben has bent a line in one of the regions.
+/// Redo must not hide what he did.
+#[test]
+fn a_join_is_not_redone_without_a_line_that_was_bent_since() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let [_, of] = lanes(anna);
+    let left = anna.project().clips().next().unwrap().id;
+    let right = anna.split_clips(&[left], 5 * BAR).unwrap()[0];
+    anna.make_independent(&[right]).unwrap();
+    band.sync_all();
+    band.editors[0].set_clock_correction(60_000);
+    bend(&mut band.editors[1], of, 0, 0.5);
+    band.editors[0].join_clips(&[left, right]).unwrap();
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    let expected = heights(&band.editors[1], of, &[]);
+    assert_eq!(heights(&band.editors[0], of, &[]), expected);
+    let redone = band.editors[0].redo(UndoScope::Edits);
+    assert!(
+        matches!(redone, Err(EditError::UndoBlocked { .. })),
+        "{redone:?}"
+    );
+    assert_eq!(heights(&band.editors[0], of, &[]), expected);
 }
 
 /// An instrument with a parameter in its region, a plug-in with one on its track, and a
@@ -712,8 +895,18 @@ fn edits_keep_the_course_of_the_lines_around_them() {
                 let before = e.project().clone();
                 let edges = [range.start - 1, range.start, range.end, 3 * BAR + 77];
                 let old = heights(&e, of, &edges);
+                // Only tried, it leaves nothing behind and shows what the edit will do.
+                let (document, steps) = (e.document().clone(), e.history.steps.len());
+                e.take_dirty();
+                e.take_outgoing();
+                let tried = e.preview(|e| edit(e, of, range.clone()).map(drop));
+                assert!(*e.project() == before, "{case}");
+                assert!(*e.document() == document, "{case}");
+                assert_eq!(e.history.steps.len(), steps);
+                assert!(e.take_dirty().is_empty() && e.take_outgoing().is_empty());
                 let changed = e.group("Edit", |e| edit(e, of, range.clone()));
                 let changed = changed.expect(&case);
+                assert!(tried.expect(&case).0 == *e.project(), "{case}");
                 check(&e);
                 // Regions store 32 bits.
                 let most = [1e-9, 1e-6][lane];
