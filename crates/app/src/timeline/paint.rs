@@ -44,7 +44,7 @@ const SIGN: f32 = 13.0;
 const MIN_LABEL_WIDTH: f32 = 34.0;
 /// Bar numbers are at least this far apart.
 const BAR_NUMBER_SPACING: f64 = 56.0;
-const LABEL_HEIGHT: f32 = 14.0;
+pub(super) const LABEL_HEIGHT: f32 = 14.0;
 
 /// Between a region and the next track.
 pub fn clip_inset(track_height: f32) -> f32 {
@@ -120,6 +120,7 @@ impl Element for TimelineElement {
         });
         self.0.update(cx, |timeline, cx| {
             match &timeline.gesture {
+                Some(Gesture::Gain(_)) => window.set_window_cursor_style(CursorStyle::ResizeUpDown),
                 Some(Gesture::Region(d)) => window.set_window_cursor_style(d.cursor()),
                 Some(Gesture::Band(_)) => window.set_window_cursor_style(CursorStyle::Crosshair),
                 Some(Gesture::Header(_) | Gesture::Signature(_)) => {
@@ -558,6 +559,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         for (row, track) in tracks.iter().enumerate() {
             automation::paint::lanes(timeline, row, track, painter, cx);
         }
+        timeline.paint_gains(w, &tracks, painter);
     });
     if let Some(Gesture::Band(band)) = timeline.gesture {
         painter.rect(band.bounds().intersect(&lanes), theme::text().opacity(0.16));
@@ -722,7 +724,8 @@ fn paint_clip(
             takes::paint::comp(t, w, &body, c, sections, start - c.start, p);
             body.fades(c, start, w, &t.preview, p);
         } else if let Some(wave) = wave {
-            body.wave(wave.at_pass(start), start, end, gain_of(c.gain_db), p);
+            let gain = gain_of(w.session().region_gain(c));
+            body.wave(wave.at_pass(start), start, end, gain, p);
             for (_, bar) in t.pitch_bars(w, c, row, start) {
                 p.rounded(bar, 2., theme::window());
                 p.rounded(bar.dilate(px(-1.)), 1., theme::selected(colors.wave));
@@ -867,7 +870,7 @@ fn paint_overview(
                             wave.at_pass(clip.start),
                             clip.start,
                             clip.repeats_until,
-                            gain_of(clip.gain_db),
+                            gain_of(w.session().region_gain(clip)),
                             p,
                         );
                     }

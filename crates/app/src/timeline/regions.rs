@@ -682,6 +682,9 @@ impl Timeline {
     }
 
     pub fn region_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
+        if self.tool == Tool::Gain {
+            return self.gain_cursor(p, cx);
+        }
         if self.block_under(p, cx).is_some() {
             return Some(if self.tool == Tool::Scissors {
                 CursorStyle::Crosshair
@@ -725,6 +728,9 @@ impl Timeline {
             return;
         }
         if let Some((main, block)) = self.block_under(p, cx) {
+            if self.tool == Tool::Gain {
+                return self.press_gain(event, main, &block.clips, false, cx);
+            }
             if self.tool == Tool::Scissors {
                 self.select(Some(main), w.with_partners(block.clips), cx);
                 self.split(self.snapped_tick_under(p, m, cx), cx);
@@ -735,6 +741,9 @@ impl Timeline {
         }
         if let Some(c) = self.clip_under(p, cx) {
             let id = c.id;
+            if self.tool == Tool::Gain {
+                return self.press_gain(event, c.track, &[id], c.kind == TrackKind::Audio, cx);
+            }
             if self.tool == Tool::Scissors {
                 let at = self.snapped_tick_under(p, m, cx);
                 self.select(track, w.with_partners([id]), cx);
@@ -778,18 +787,14 @@ impl Timeline {
         }
     }
 
-    fn start_region_drag(
+    pub(super) fn select_for_drag(
         &mut self,
-        event: &MouseDownEvent,
         track: TrackId,
         clicked: &[ClipId],
-        part: Part,
+        m: Modifiers,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let w = self.document.read(cx);
-        let m = event.modifiers;
-        let overview = w.session().closed(track, false).then_some(track);
-        let id = clicked[0];
         let selected = clicked.iter().all(|&id| w.is_selected(id));
         let ids = if selected {
             w.selection().regions.clone()
@@ -801,12 +806,26 @@ impl Timeline {
             ids
         };
         self.select(Some(track), ids, cx);
+        selected && m.shift
+    }
+
+    fn start_region_drag(
+        &mut self,
+        event: &MouseDownEvent,
+        track: TrackId,
+        clicked: &[ClipId],
+        part: Part,
+        cx: &mut Context<Self>,
+    ) {
+        let w = self.document.read(cx);
+        let overview = w.session().closed(track, false).then_some(track);
+        let toggle = self.select_for_drag(track, clicked, event.modifiers, cx);
         self.gesture = Some(Gesture::Region(RegionDrag {
-            id,
+            id: clicked[0],
             pressed: event.position,
             now: event.position,
             part,
-            toggle: selected && m.shift,
+            toggle,
             overview,
             copy: false,
             alias: false,

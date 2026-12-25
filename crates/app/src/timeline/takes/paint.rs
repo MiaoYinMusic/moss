@@ -76,12 +76,13 @@ fn sound(
     let columns = p.column_ticks(t);
     let wave = Waveform::recording(&peaks, recording, piece, flex.as_ref(), columns);
     let (start, end) = (piece.start + shift, piece.end() + shift);
+    let gain = gain_of(w.session().region_gain(piece));
     Body {
         bounds,
         ink,
         ..*body
     }
-    .wave(wave.at_pass(start), start, end, gain_of(piece.gain_db), p);
+    .wave(wave.at_pass(start), start, end, gain, p);
 }
 
 /// The waveforms of all parts in one pass of a region, with the seams between them.
