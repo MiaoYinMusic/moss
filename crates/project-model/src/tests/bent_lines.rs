@@ -358,3 +358,72 @@ fn a_bent_guard_is_not_deleted_with_its_ride() {
     bend(&mut e, of, 0, 0.5);
     assert!(!guard(&e));
 }
+
+/// An instrument with a parameter in its region, a plug-in with one on its track, and a
+/// plug-in that hears another track through a bus, whose fader moves. All lines are straight.
+fn rendered_song(e: &mut Editor) -> [Automated; 3] {
+    let keys = e.synth_track("Organ");
+    e.chords(keys, 0, 2 * BAR);
+    let [voice, ducked, key] = [1, 2, 3].map(|file| {
+        let track = e.audio_track();
+        e.add_recording(track, two_bars(file), 0, 0, "").unwrap();
+        track
+    });
+    let [echo, gate] = [(voice, "Echo"), (ducked, "Gate")]
+        .map(|(track, name)| e.add_slot(track, plugin(name, false), None, None).unwrap());
+    let bus = e.add_track(TrackKind::Bus, "", None).unwrap();
+    e.set_output(&[key], bus).unwrap();
+    e.set_side_chain(&[gate], Some(bus)).unwrap();
+    let organ = e.project().instrument(keys).unwrap().id;
+    let lanes = [
+        Automated::Parameter(organ, 42),
+        Automated::Parameter(echo, 7),
+        Automated::Volume(key),
+    ];
+    for of in lanes {
+        let height = |tick, height| (tick, of.value_at(height));
+        // With a jump, and a line that goes on after the end of the music.
+        let mut points = vec![height(0, 0.25), height(BAR, 0.75), height(BAR, 0.5)];
+        points.push(height(2 * BAR - 1, 1.0));
+        e.add_points(of, &points).unwrap();
+    }
+    lanes
+}
+
+/// What the files of the three plug-ins were made from.
+fn recipes(e: &Editor) -> [String; 3] {
+    let p = e.project();
+    let tracks: Vec<_> = p.tracks_in_order().iter().map(|t| t.id).collect();
+    let source = p.clips_on(tracks[0]).next().unwrap().source;
+    let organ = p.recipe(source, tracks[0]).unwrap().full;
+    let [echo, gate] = [tracks[1], tracks[2]].map(|track| {
+        p.print_recipe(&p.passages(track)[0], &p.segments(track)[0])
+            .unwrap()
+    });
+    [organ, echo, gate].map(|recipe| FileHash(recipe).to_string())
+}
+
+#[test]
+fn a_bend_changes_what_a_file_is_made_from_and_straight_lines_keep_it() {
+    let mut e = editor(0);
+    let lanes = rendered_song(&mut e);
+    // Made by 0.2.11.
+    let straight = [
+        "a20935458901dfd62f4e3669d7b6ee9743aca14e25653251f0ec58c1be9f4c2a",
+        "3f9569329263bb50cb68b7572bd8c4700e561d1d325371cc71ff60000be07832",
+        "c7db02b9ed4f51ffd5a924d9ca8ee813deb110dcfc6c28deed49d69634d4c7d5",
+    ];
+    assert_eq!(recipes(&e), straight);
+    for (i, of) in lanes.into_iter().enumerate() {
+        let mut seen = std::collections::BTreeSet::from([straight[i].to_owned()]);
+        for (index, by) in [(0, 0.5), (0, -0.5), (0, 0.0), (2, 0.5)] {
+            bend(&mut e, of, index, by);
+            let now = recipes(&e);
+            assert_eq!(seen.insert(now[i].clone()), by != 0.0, "{of:?} {by}");
+            let others = (0..3).filter(|other| *other != i);
+            others.for_each(|other| assert_eq!(now[other], straight[other]));
+        }
+        bend(&mut e, of, 2, 0.0);
+        assert_eq!(recipes(&e), straight);
+    }
+}

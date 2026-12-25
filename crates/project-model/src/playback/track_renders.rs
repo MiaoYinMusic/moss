@@ -660,9 +660,12 @@ impl Project {
             hash.update(id.raw().to_le_bytes());
             let mut level = |of| {
                 if let Some(curve) = self.heard_curve(of) {
-                    hash.update(Sha256::digest(
-                        postcard::to_stdvec(&course(curve, start, end)).unwrap_or_default(),
-                    ));
+                    let course = course(curve, start, end);
+                    let values: Vec<_> = course.iter().map(|p| (p.0, p.1)).collect();
+                    let mut level = Sha256::new();
+                    level.update(postcard::to_stdvec(&values).unwrap_or_default());
+                    hash_bends(&mut level, &course);
+                    hash.update(level.finalize());
                 } else {
                     hash.update(self.fixed_value(of).unwrap_or_default().to_le_bytes());
                 }
@@ -781,10 +784,12 @@ impl Project {
             };
             hash.update(number.to_le_bytes());
             hash.update([motion_number(curve.motion())]);
-            for (tick, value) in course(curve, start, end) {
+            let course = course(curve, start, end);
+            for (tick, value, _) in &course {
                 hash.update(tick.to_le_bytes());
                 hash.update(value.to_bits().to_le_bytes());
             }
+            hash_bends(&mut hash, &course);
             hash.update(Ticks::MAX.to_le_bytes());
         }
         Some(hash.finalize().into())
@@ -1249,10 +1254,10 @@ impl Prints {
 
 /// A curve between two times, counted from the first. One that stays level is one
 /// value, wherever its points are.
-fn course(curve: &Curve, start: Ticks, end: Ticks) -> Vec<(Ticks, f64)> {
+fn course(curve: &Curve, start: Ticks, end: Ticks) -> Vec<(Ticks, f64, Bend)> {
     let (from, to) = (start as f64, end as f64);
     if curve.is_level(from, to) {
-        return vec![(0, curve.at(from))];
+        return vec![(0, curve.at(from), Bend::STRAIGHT)];
     }
     let part = curve.cut(start, end);
     let (before, at_end) = part.split_at(part.partition_point(|p| p.0 < end));
@@ -1266,7 +1271,19 @@ fn course(curve: &Curve, start: Ticks, end: Ticks) -> Vec<(Ticks, f64)> {
     }
     // Older prints have the end with the rounding of a fader.
     points.push((end, curve.at(to), Bend::STRAIGHT));
-    points.iter().map(|p| (p.0 - start, p.1)).collect()
+    points.iter_mut().for_each(|p| p.0 -= start);
+    points
+}
+
+/// Nothing is appended for straight lines, so that older prints still fit.
+fn hash_bends(hash: &mut Sha256, course: &[(Ticks, f64, Bend)]) {
+    for (i, (.., bend)) in course.iter().enumerate() {
+        if !bend.is_straight() {
+            hash.update(b"bend");
+            hash.update((i as u64).to_le_bytes());
+            hash.update(bend.get().to_le_bytes());
+        }
+    }
 }
 
 fn motion_number(motion: Motion) -> u8 {

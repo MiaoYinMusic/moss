@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin, Project, SlotId,
-    TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
+    Automated, Bend, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin, Point, Project,
+    SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, FileState, FilesPerBounce,
@@ -619,6 +619,56 @@ fn a_curve_in_a_region_moves_an_effect_behind_a_file() {
     assert!(loudness(&sound, 0, 2) > 0.05);
     assert!(loudness(&sound, 2, 4) < 1e-4, "{}", loudness(&sound, 2, 4));
     assert_eq!(anna.region_sound(clip), Some(RegionSound::UpToDate));
+}
+
+/// All that Ben has are files. One that was made from a straight line does not fit any more.
+#[test]
+fn a_bent_line_is_rendered_again_for_who_lacks_the_plugin() {
+    let mut anna = Rig::new("Anna");
+    let (keys, organ) = anna.add_instrument("Organ");
+    play_notes(&mut anna, keys, 0, &[60, 62, 64, 65]);
+    let (voice, _) = sing(&mut anna, 1);
+    let gain = add_effect(&mut anna, voice, effect(), 0);
+    let (ducked, _) = sing(&mut anna, 1);
+    let (key, _) = sing(&mut anna, 1);
+    let compressor = (anna.insert_effect(ducked, Effect::Compressor, None)).unwrap();
+    add_effect(&mut anna, ducked, effect(), 64);
+    let lanes = [
+        (Automated::Parameter(organ, 7), [0.0, 1.0]),
+        (Automated::Parameter(gain, 7), [1.0, 0.0]),
+        (Automated::Volume(key), [-60.0, 6.0]),
+    ];
+    anna.edit(|e| {
+        let bus = e.add_track(TrackKind::Bus, "Key", None)?;
+        e.set_output(&[key], bus)?;
+        e.set_output(&[bus], None)?;
+        e.set_side_chain(&[compressor], Some(bus))?;
+        for (of, [from, to]) in lanes {
+            e.add_points(of, &[(0, from), (BAR - 1, to)])?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let straight = hear_the_same(&mut anna, &mut ben);
+    for (of, _) in lanes {
+        let point = anna.project().points(of)[0];
+        let bent = Point {
+            bend: Bend::new(-0.9).unwrap(),
+            ..point
+        };
+        for (point, is_bent) in [(bent, true), (point, false)] {
+            anna.edit(|e| e.change_points(of, &[point], "Bend Automation"))
+                .unwrap();
+            agree(&mut anna, &mut ben);
+            let sound = hear_the_same(&mut anna, &mut ben);
+            match is_bent {
+                true => assert!(difference(&sound, &straight) > 0.01, "{of:?}"),
+                false => assert_same_sound(&sound, &straight),
+            }
+        }
+    }
 }
 
 #[test]
