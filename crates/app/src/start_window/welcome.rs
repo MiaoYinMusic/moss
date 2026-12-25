@@ -239,8 +239,16 @@ mod tests {
     fn all_of_the_welcome_is_in_reach_in_the_smallest_window(cx: &mut TestAppContext) {
         let (view, cx) = window(true, true, cx);
         assert!(cx.debug_bounds("reopen-last").is_none());
-        view.update(cx, |view, cx| view.set_error("Choose another name.", cx));
-        for (width, height) in [(976., 640.), (800., 470.), (1600., 1200.)] {
+        let long = "Moss couldn’t save recent projects. Check permissions on the folder of the \
+                    profile, or choose another one, and then open this project again. The disk \
+                    says that it is full.";
+        let sizes = [(976., 640.), (800., 470.), (1600., 1200.)];
+        let sizes = sizes.into_iter().flat_map(|it| [(it, true), (it, false)]);
+        for ((width, height), is_about_new) in sizes {
+            view.update(cx, |view, cx| {
+                view.is_about_new = is_about_new;
+                view.set_error(long, cx);
+            });
             cx.simulate_resize(size(px(width), px(height)));
             let footer = cx.debug_bounds("start-footer").unwrap();
             assert_eq!(footer.bottom(), px(height));
