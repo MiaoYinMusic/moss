@@ -1345,12 +1345,16 @@ impl Act for Flatten {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         if self.merge {
             let chosen = s.regions(&self.regions)?;
-            if let Some(c) = chosen.clips.iter().find(|c| c.chosen.is_none()) {
-                let name = s.name_of(Thing::Region(c.id));
-                return Err(Problem::new(format!("{name}: {}", folder())));
+            let (folders, others): (Vec<_>, Vec<_>) =
+                chosen.clips.iter().partition(|c| c.chosen.is_some());
+            for c in others {
+                s.leave_out(&chosen, c, folder().text)?;
+            }
+            if folders.is_empty() {
+                return Ok(json!({"regions":[]}));
             }
             *s.work = Some(Work::Join {
-                ids: chosen.clips.iter().map(|c| c.id).collect(),
+                ids: folders.iter().map(|c| c.id).collect(),
                 flatten: true,
             });
             return Ok(json!({"queued":true}));

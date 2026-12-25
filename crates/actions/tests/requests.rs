@@ -1461,7 +1461,7 @@ fn flatten_and_merge_of_all_regions_leaves_out_what_is_no_folder() {
     let answer = perform(&mut desk, &mut rig, &merge).unwrap();
     let left_out = answer["done"][0]["left_out"].as_array().unwrap();
     let ids: Vec<_> = left_out.iter().map(|row| &row["region"]).collect();
-    assert_eq!(ids, ["r1", "r2", "r3"]);
+    assert_eq!(ids, ["r3", "r1", "r2"]);
     let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
     assert!(done["error"].is_null(), "{done}");
     assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 1);
