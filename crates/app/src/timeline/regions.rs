@@ -16,6 +16,7 @@ use moss_project_model::{
     Clip, ClipId, ClipTarget, EditError, Editor, Loop, MAX_TIME, Project, TICKS_PER_SHOWN_TICK,
     Ticks, TrackId, TrackKind,
 };
+use moss_project_session::Joined;
 
 type Pt = Point<Pixels>;
 
@@ -371,11 +372,17 @@ impl Timeline {
         self.show_takes(&shown, true, cx);
     }
 
-    pub fn join(&mut self, cx: &mut Context<Self>) {
+    pub fn join(&mut self, flatten: bool, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             let ids = w.selection().regions.clone();
-            if let Some(id) = w.edit(cx, |e| e.join_clips(&ids)) {
-                w.select(w.project().clip(id).map(|c| c.track), vec![id], cx);
+            let joined = if flatten {
+                w.change(cx, |s| s.flatten_and_merge(&ids, None))
+            } else {
+                w.change(cx, |s| s.join_regions(&ids, None))
+            };
+            if let Some(Joined::Now(ids)) = joined {
+                let first = ids.first().and_then(|&id| w.project().clip(id));
+                w.select(first.map(|c| c.track), ids, cx);
             }
         });
     }

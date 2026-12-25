@@ -1359,6 +1359,7 @@ impl ProjectWindow {
                 Some(command::<NextTake>(false)),
                 for_audio(command::<NewComp>(false)),
                 Some(command::<FlattenTakes>(false)),
+                Some(command::<FlattenAndMerge>(false)),
                 Some(command::<UnpackTakes>(false)),
                 for_audio(command::<UnpackTakesToTracks>(false)),
             ]
@@ -1432,6 +1433,7 @@ impl ProjectWindow {
         let new_comp = for_audio(command::<NewComp>(false));
         let mut back = vec![
             command::<FlattenTakes>(false),
+            command::<FlattenAndMerge>(false),
             command::<UnpackTakes>(false),
         ];
         back.extend(for_audio(command::<UnpackTakesToTracks>(false)));

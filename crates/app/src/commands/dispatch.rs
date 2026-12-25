@@ -1,5 +1,7 @@
 //! Which function of the window carries out which command.
 
+use std::collections::BTreeMap;
+
 use gpui::prelude::*;
 use gpui::{Action, App, Context, Div, Focusable, InteractiveElement, Window};
 use moss_project_model::{TrackKind, UndoScope};
@@ -296,11 +298,12 @@ impl ProjectWindow {
         let project = w.project();
         let has_markers = audio && ids.iter().any(|id| audio::has_markers(project, *id));
         let is_flexed = audio && ids.iter().any(|id| audio::is_flexed(project, *id));
-        let mut selected = w.selected_regions();
-        let can_join = ids.len() >= 2
-            && selected
-                .next()
-                .is_some_and(|first| selected.all(|c| c.track == first.track));
+        let mut counts: BTreeMap<_, usize> = BTreeMap::new();
+        for clip in w.selected_regions() {
+            *counts.entry(clip.track).or_default() += 1;
+        }
+        let can_join = !counts.is_empty() && counts.values().all(|&n| n >= 2);
+        let can_pack = audio && can_join && counts.len() == 1;
         let has_takes = w.selected_regions().any(|clip| clip.chosen.is_some());
         let has_audio_takes = w.has_audio_takes();
         let with_takes = |root: Div| {
@@ -316,6 +319,7 @@ impl ProjectWindow {
                     }
                 }))
                 .on_action(in_timeline::<FlattenTakes>(cx, |t, cx| t.flatten_takes(cx)))
+                .on_action(in_timeline::<FlattenAndMerge>(cx, |t, cx| t.join(true, cx)))
                 .on_action(in_timeline::<UnpackTakes>(cx, |t, cx| {
                     t.unpack_takes(false, cx);
                 }))
@@ -332,7 +336,7 @@ impl ProjectWindow {
         root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
             .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
             .when(can_join, |root| {
-                root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
+                root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(false, cx)))
             })
             .on_action(in_timeline::<Repeat>(cx, |t, cx| t.repeat(cx)))
             .on_action(in_timeline::<MuteRegions>(cx, |t, cx| t.mute_regions(cx)))
@@ -359,7 +363,7 @@ impl ProjectWindow {
             .when(is_flexed, |root| {
                 root.on_action(in_shell::<ResetFlex>(cx, Self::reset_flex))
             })
-            .when(audio && can_join, |root| {
+            .when(can_pack, |root| {
                 root.on_action(in_timeline::<PackTakes>(cx, |t, cx| t.pack_takes(cx)))
             })
             .when(has_takes, with_takes)

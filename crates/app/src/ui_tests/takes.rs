@@ -679,7 +679,8 @@ fn the_menus_offer_for_takes_of_notes_only_what_they_can_do(cx: &mut TestAppCont
     for menu in menus {
         let labels = shell.update_in(rig.cx, |s, window, cx| s.labels(menu, window, cx));
         let has = |label: &str| labels.iter().any(|it| it.contains(label));
-        assert!(has("Flatten") && has("Unpack"), "{labels:?}");
+        assert!(has("Flatten Take Folder") && has("Unpack"), "{labels:?}");
+        assert!(has("Flatten and Merge"), "{labels:?}");
         for wrong in ["New Comp", "New Tracks", "Quick Swipe"] {
             assert!(!has(wrong), "{wrong} in {labels:?}");
         }
@@ -862,6 +863,95 @@ fn the_menu_of_a_take_folder_chooses_renames_and_deletes(cx: &mut TestAppContext
     assert!(f.rig.project(plain));
 }
 
+fn record_after_drums(cx: &mut TestAppContext, bars: f64) -> (Rig<'_>, ClipId) {
+    let (mut r, drums) = audio::drums(cx);
+    let track = r.clip(drums).0;
+    let cycle = (2 * BAR, 3 * BAR);
+    let (mut input, _) = sing_round(&mut r, track, cycle, OverlappingAudio::TakeFolder, bars);
+    r.press("space", false);
+    sing_until(&mut r, &mut input, |w| w.recording().is_empty());
+    (r, drums)
+}
+
+fn recorded_comp(cx: &mut TestAppContext) -> (Folder<'_>, ClipId) {
+    let (mut r, drums) = record_after_drums(cx, 2.1);
+    let track = r.clip(drums).0;
+    let mut f = Folder::selected(r, track, 2 * BAR);
+    f.swipe(1, 2.0, 4.0);
+    assert_eq!(f.played(), [(0, 2, 2), (2, 4, 1)]);
+    (f, drums)
+}
+
+fn finish_join(r: &mut Rig) {
+    let joining = |w: &Workspace, _: &gpui::App| {
+        w.session()
+            .jobs()
+            .iter()
+            .any(|job| job.kind == JobKind::Rendering && job.name == "Joined Regions")
+    };
+    assert!(r.document.read_with(r.cx, joining));
+    let start = std::time::Instant::now();
+    while r.document.read_with(r.cx, joining) {
+        assert!(start.elapsed() < support::LIMIT);
+        std::thread::sleep(Duration::from_millis(2));
+        r.tick();
+    }
+}
+
+#[gpui::test]
+fn joining_two_recordings_selects_the_new_region(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let track = r.clip(drums).0;
+    r.press("cmd-a", false);
+    r.frames();
+    let old = r.selected();
+    assert_eq!(old.len(), 2);
+    r.press("cmd-j", false);
+    assert_eq!(r.selected(), old);
+    finish_join(&mut r);
+    let [joined] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_eq!(r.clip(joined), (track, 0));
+    assert!(r.project(|p| old.iter().all(|&id| p.clip(id).is_none())));
+}
+
+#[gpui::test]
+fn flatten_and_merge_keeps_the_folder_name(cx: &mut TestAppContext) {
+    let (mut f, _) = recorded_comp(cx);
+    f.rig.press("alt-shift-r", false);
+    f.rig.enter_text("Chorus");
+    f.click_button(Button::Menu);
+    f.rig.click_widget("Flatten and Merge");
+    finish_join(&mut f.rig);
+    let [joined] = f.rig.selected()[..] else {
+        panic!("{:?}", f.rig.selected())
+    };
+    f.rig.project(|p| {
+        let clip = p.clip(joined).unwrap();
+        assert!(clip.chosen.is_none());
+        assert_eq!(clip.name, "Chorus");
+    });
+}
+
+#[gpui::test]
+fn joining_two_takes_leaves_a_later_selection_alone(cx: &mut TestAppContext) {
+    let (mut f, drums) = recorded_comp(cx);
+    f.click_button(Button::Menu);
+    f.rig.click_widget("Flatten Take Folder");
+    let mut r = f.rig;
+    r.frames();
+    let pieces = r.selected();
+    assert_eq!(pieces.len(), 2);
+    r.press("cmd-j", false);
+    r.document.update(r.cx, |w, cx| {
+        w.select(w.selection().track, vec![drums], cx);
+    });
+    finish_join(&mut r);
+    assert!(r.project(|p| pieces.iter().all(|&id| p.clip(id).is_none())));
+    assert_eq!(r.selected(), [drums]);
+}
+
 #[gpui::test]
 fn the_lanes_of_takes_push_the_other_tracks_down(cx: &mut TestAppContext) {
     let mut f = Folder::new(cx);
@@ -975,6 +1065,25 @@ fn a_take_folder_can_be_copied_cut_and_split(cx: &mut TestAppContext) {
             .iter()
             .all(|id| f.rig.timeline(|t| t.shows_takes(*id)))
     );
+}
+
+#[gpui::test]
+fn join_needs_two_regions_per_track_and_pack_needs_one_track(cx: &mut TestAppContext) {
+    use crate::commands::{Join, PackTakes};
+
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let ids = [0x1001, 0x1009, 0x1002, 0x100a].map(ClipId::from_raw);
+    for (count, join, pack) in [(2, true, true), (3, false, false), (4, true, false)] {
+        r.document.update(r.cx, |w, cx| {
+            w.select(Some(track), ids[..count].to_vec(), cx);
+        });
+        r.frames();
+        r.cx.update(|window, cx| {
+            assert_eq!(window.is_action_available(&Join, cx), join);
+            assert_eq!(window.is_action_available(&PackTakes, cx), pack);
+        });
+    }
 }
 
 #[gpui::test]
