@@ -239,7 +239,8 @@ mod tests {
     #[gpui::test]
     fn choosing_another_song_ends_the_decoding(cx: &mut TestAppContext) {
         let (mut first, mut second) = (Rig::new("First"), Rig::new("Second"));
-        (first.close(), second.close());
+        first.close();
+        second.close();
         let view = window(&[&first.song(), &second.song()], cx);
         let is_wanted = view.read_with(cx, |it, _| {
             Arc::downgrade(&it.waves.as_ref().unwrap()._alive)

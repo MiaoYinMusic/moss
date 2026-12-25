@@ -511,9 +511,7 @@ mod tests {
 
     /// The first song is only on the server, the second one also here, and the third one was
     /// left.
-    fn sessions<'a>(
-        cx: &'a mut TestAppContext,
-    ) -> (Entity<StartWindow>, &'a mut VisualTestContext) {
+    fn sessions(cx: &mut TestAppContext) -> (Entity<StartWindow>, &mut VisualTestContext) {
         let copy = |id, left| Recent {
             name: "Copy".into(),
             path: format!("Copy {id}.moss").into(),
