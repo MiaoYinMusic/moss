@@ -824,6 +824,45 @@ mod tests {
         assert_eq!(core.starts, 2);
     }
 
+    /// On a slow line, a correction would come before the answer. That is no new start, so
+    /// Capture would miss what is played after it.
+    #[test]
+    fn play_right_after_stop_waits_for_its_answer() {
+        let mut rig = crate::support::Rig::new("Ben");
+        rig.share().unwrap();
+        let session: &mut crate::Session = &mut rig;
+        let client = session.sharing.client.as_ref().unwrap();
+        let core = &mut session.core;
+        let now = client.server_time_us();
+        let old = Command {
+            server_time_us: now - SECOND,
+            ..playing(None)
+        };
+        let mut room = SharedPlayback::default();
+        room.wait(core);
+        room.handle(core, client, old);
+        room.tick_at(core, now, None);
+        let starts = core.starts;
+        assert!(room.stop(core, Some(client)));
+        assert!(room.play(core, Some(client), 0));
+        room.wrong_since = Some(Instant::now() - Duration::from_secs(1));
+        room.tick_at(core, now + SECOND, None);
+        assert!(!core.transport.playing);
+
+        // The music from before Stop would be at the very same place.
+        let at = room.pending.as_ref().unwrap().server_time_us;
+        let answer = Command {
+            controller: core.editor.me().to_bytes(),
+            beat: position(&old, at, &TempoMap::default()) / BEAT,
+            server_time_us: at,
+            ..old
+        };
+        room.handle(core, client, answer);
+        room.tick_at(core, at, None);
+        assert!(core.transport.playing);
+        assert_eq!(core.starts, starts + 1);
+    }
+
     /// Each command is for 300 ms ahead. The tempo of the song arrives after it.
     #[test]
     fn another_tempo_or_cycle_is_no_new_playback_but_a_seek_is() {
