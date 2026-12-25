@@ -3034,6 +3034,19 @@ fn autopunch_keeps_the_early_stroke_and_cuts_the_held_keys_and_pedal() {
 }
 
 #[test]
+fn an_early_stroke_does_not_outlast_a_very_short_punch() {
+    let (left, right) = (BEAT, BEAT + EARLY / 4);
+    for mode in OverlappingMidi::ALL {
+        let mut p = punching(mode, left, right);
+        p.play(ON, 60, heard(0, left - EARLY / 2));
+        p.play(NoteKind::Off, 60, heard(0, left));
+        p.take.look(heard(0, BAR), 0., p.cycle);
+        assert_eq!(p.played(), [(left, right, 60)]);
+        assert_eq!(p.regions(), [(left, right)]);
+    }
+}
+
+#[test]
 fn a_wheel_after_punch_out_makes_no_take_for_an_older_reader() {
     let mut p = punching(OverlappingMidi::TakeFolder, BEAT, 2 * BEAT);
     let folder = crate::support::TempFolder::new("diary");
