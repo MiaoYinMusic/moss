@@ -485,3 +485,94 @@ fn the_progress_of_a_transfer_is_drawn(cx: &mut TestAppContext) {
     }
     drop(watch);
 }
+
+#[gpui::test]
+fn a_search_in_a_song_without_audio_does_not_speak_of_unused_files(cx: &mut TestAppContext) {
+    let mut r = file_drag::project(cx);
+    r.press("cmd-f", false);
+    r.frames();
+    assert!(r.cx.debug_bounds("files-empty").is_some());
+    assert!(r.cx.debug_bounds("files-none").is_none());
+    r.cx.simulate_input("x");
+    r.frames();
+    assert!(r.cx.debug_bounds("files-none").is_some());
+}
+
+#[gpui::test]
+fn a_file_plays_to_its_end_when_its_last_region_is_deleted(cx: &mut TestAppContext) {
+    let (mut r, clip) = drums(cx);
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("file-play");
+    r.document
+        .update(r.cx, |w, cx| w.edit(cx, |e| e.delete_clips(&[clip])));
+    assert_eq!(r.list_state(), (1, 1, Some(0)));
+    let heard = r.advance(1000);
+    assert!(heard.iter().any(|x| x.abs() > 0.1));
+    assert!(r.listening());
+    r.advance(1500);
+    assert!(!r.listening());
+    r.press("cmd-enter", false);
+    assert_eq!(r.list_state(), (1, 0, Some(0)));
+    assert_eq!(r.project(|p| p.clips().count()), 1);
+}
+
+#[gpui::test]
+fn nothing_is_added_or_played_during_a_recording(cx: &mut TestAppContext) {
+    let (mut r, _) = drums(cx);
+    r.press("f", false);
+    r.list_state();
+    r.click_widget("file-play");
+    assert!(r.listening());
+    let _microphone = r.document.update(r.cx, |w, cx| {
+        let microphone = w.session_mut().use_offline_input(1);
+        let track = w.project().tracks_in_order()[0].id;
+        w.with_session(cx, |s| s.arm_track(track, true));
+        microphone
+    });
+    r.press("r", false);
+    r.tick();
+    assert!(r.transport().recording);
+    assert!(!r.listening());
+    r.list_state();
+    let hint = r.cx.read(|cx| {
+        let panel = r.shell.read(cx).audio_panel.read(cx);
+        panel.destination().to_owned()
+    });
+    assert_eq!(hint, "Stop recording first");
+    r.click_widget("file-0");
+    r.press("cmd-enter", false);
+    r.press("alt-space", false);
+    assert!(!r.listening());
+    assert_eq!(r.project(|p| p.clips().count()), 1);
+    assert!(r.transport().recording);
+    r.document
+        .update(r.cx, |w, _| w.session_mut().cancel_recording());
+}
+
+#[gpui::test]
+fn a_zone_is_a_use_that_leads_to_its_sampler(cx: &mut TestAppContext) {
+    let (mut r, clip) = drums(cx);
+    let keys = r.document.update(r.cx, |w, cx| {
+        let source = w.project().clip(clip).unwrap().source;
+        w.with_session(cx, |s| {
+            let keys = s
+                .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+                .unwrap();
+            let sampler = moss_project_session::Instrument::Sampler;
+            let slot = s.insert_instrument(keys, sampler).unwrap();
+            s.add_zone_from_recording(slot, source).unwrap();
+            s.edit(|e| e.delete_clips(&[clip])).unwrap();
+            keys
+        })
+    });
+    r.press("f", false);
+    assert_eq!(r.list_state().0, 1);
+    assert_eq!(r.list_state().1, 0, "a file of a Sampler is in use");
+    r.click_widget("file-fold-0");
+    r.frames();
+    assert_ne!(r.selected_track(), keys);
+    r.click_widget("file-region-0-0");
+    assert_eq!(r.selected_track(), keys);
+    assert_eq!(r.selected(), []);
+}
