@@ -50,7 +50,7 @@ pub struct Session {
     pub(crate) planner: Planner,
     /// See [`Planner::needs`], and the playhead for which it was computed.
     needs: (Vec<Need>, Ticks),
-    overlay: Option<BTreeMap<TrackId, Overlay>>,
+    pub(crate) overlay: Option<BTreeMap<TrackId, Overlay>>,
     /// Edits that `sounds` has not seen: it makes some itself.
     unseen: Dirty,
     /// What the plan does not contain yet. Grows during a recording.

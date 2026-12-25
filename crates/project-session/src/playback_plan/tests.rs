@@ -1204,51 +1204,63 @@ fn a_punch_keeps_the_whole_file_at_every_place_it_enters_the_mix() {
 
 #[test]
 fn a_punch_in_the_middle_of_notes_sounds_like_the_finished_take() {
-    let mut e = editor();
-    let (keys, _) = notes(&mut e);
-    let mut track = Planned::of_notes(e.project(), &Fake::default(), keys, false);
-    let note = |key, start, end| PlanNote {
-        key,
+    use std::time::Duration;
+
+    let mut rig = Rig::new("Keys");
+    let (track, _) = rig.add_instrument("Keys");
+    rig.select_track(Some(track));
+    rig.set_overlapping_midi(moss_project_model::OverlappingMidi::TakeFolder);
+    let (left, right) = (BAR / 4, BAR / 2);
+    let old = [(0, 60), (left - BAR / 32, 61), (left, 62), (right, 63)];
+    let notes = old.map(|(start, key)| NewNote {
+        hold: Default::default(),
         start,
-        end,
-        velocity: 1.,
+        length: BAR / 2,
+        key,
+        velocity: 100,
+    });
+    let bend = |at, value| NewControl::new(at, ControlKind::PitchBend, value);
+    rig.edit(|e| {
+        let clip = e.add_midi_clip(track, 0, BAR, "")?;
+        let source = e.project().clip(clip).unwrap().source;
+        e.add_notes(source, &notes)?;
+        e.add_controls(
+            source,
+            &[bend(0, 0.5), bend(left, 0.75), bend(right + 1, 0.)],
+        )
+    })
+    .unwrap();
+    rig.set_punch(Some((left, right)), true).unwrap();
+    rig.until("the instrument", |s| s.sounds.plays_live(track));
+
+    let plan = |s: &crate::Session| {
+        let mut plan = Planner::default().plan(
+            s.project(),
+            &s.sounds,
+            &s.core.mix,
+            s.overlay.as_ref(),
+            false,
+        );
+        plan.tracks.remove(0)
     };
-    let bend = |tick, value| PlanControl {
-        tick,
-        kind: NoteKind::PitchBend(value),
-    };
-    track.notes = PlanNote::sorted([
-        note(60, 0, BAR / 2),
-        note(61, BAR / 2, BAR * 3 / 2),
-        note(62, BAR / 2, 3 * BAR),
-        note(63, 3 * BAR / 2, 3 * BAR),
-        note(64, 2 * BAR, 3 * BAR),
-    ]);
-    track.controls = [bend(0, 0.5), bend(BAR, 0.75), bend(3 * BAR, 0.)].into();
-    let play = |range| {
-        Overlay {
-            silences: Some(range),
-            ..Overlay::default()
-        }
-        .onto(&track)
-    };
-    let (notes, controls) = play((BAR, 2 * BAR));
-    assert_eq!(
-        &*notes,
-        &[
-            note(60, 0, BAR / 2),
-            note(61, BAR / 2, BAR),
-            note(62, BAR / 2, BAR),
-            note(64, 2 * BAR, 3 * BAR),
-        ]
-    );
-    let expected = [
-        bend(0, 0.5),
-        bend(BAR, 0.),
-        bend(2 * BAR, 0.75),
-        bend(3 * BAR, 0.),
-    ];
-    assert_eq!(&*controls, &expected);
+    rig.record().unwrap();
+    let before = plan(&rig);
+    rig.play_for(Duration::from_millis(2750));
+    rig.play_live(crate::LiveEvent::NoteOn {
+        key: 64,
+        velocity: 100,
+    });
+    rig.play_for(Duration::from_millis(500));
+    rig.stop();
+
+    let after = plan(&rig);
+    assert!(after.notes.iter().map(|n| n.key).eq([60, 61, 64, 63]));
+    let outside = after
+        .notes
+        .iter()
+        .filter(|n| n.start < left || n.start >= right);
+    assert!(before.notes.iter().eq(outside));
+    assert_eq!(before.controls, after.controls);
 }
 
 #[test]

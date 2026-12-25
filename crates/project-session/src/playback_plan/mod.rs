@@ -340,7 +340,7 @@ impl Planner {
                 .clone();
             let (overlay, punch) = take(id);
             let (notes, controls) = match overlay {
-                Some(overlay) => overlay.onto(&planned),
+                Some(overlay) => overlay.onto(&planned, punch.is_some()),
                 None => (planned.notes.clone(), planned.controls.clone()),
             };
             let midi_fx = planned.midi_score(project, id, mix, overlay, &notes, &controls);
@@ -583,13 +583,15 @@ impl Mix {
 }
 
 impl Overlay {
-    fn onto(&self, planned: &Planned) -> (Arc<[PlanNote]>, Arc<[PlanControl]>) {
+    fn onto(&self, planned: &Planned, exact: bool) -> (Arc<[PlanNote]>, Arc<[PlanControl]>) {
         let left = planned.notes.iter().copied().filter_map(|mut note| {
             let Some((from, until)) = self.silences else {
                 return Some(note);
             };
-            // Even an early attack for the next bar would sound before the jump.
-            if note.start < until && begins_behind(note.start, note.end, from) {
+            // Even an early attack for the next bar would sound before the jump. Only the
+            // ends of a punch are exact, as in the finished take.
+            let inside = note.start >= from || !exact && begins_behind(note.start, note.end, from);
+            if note.start < until && inside {
                 return None;
             }
             if note.start < from {
