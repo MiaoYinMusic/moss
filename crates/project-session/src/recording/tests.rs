@@ -9,6 +9,7 @@ use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{TICKS_PER_QUARTER as BEAT, Ticks, TrackKind};
 
+use super::capture_tests::send;
 use super::*;
 use crate::MidiEvent;
 use crate::support::{Rig, TICK, peak};
@@ -711,6 +712,41 @@ fn recording_right_after_a_seek_goes_on_in_the_same_pass() {
         (1, 0)
     );
     rig.cancel_recording();
+}
+
+#[test]
+fn a_key_played_to_what_is_still_heard_after_r_gets_no_place_there() {
+    let punch = Some((3 * BAR, 5 * BAR));
+    for (punch, goes_on) in [(None, false), (None, true), (punch, false), (punch, true)] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Keys");
+        rig.arm_track(track, true);
+        rig.core.preferences.count_in_bars = 0;
+        rig.set_punch(punch, punch.is_some()).unwrap();
+        rig.play_from(4 * BAR);
+        rig.play_for(BAR_TIME / 4);
+        if !goes_on {
+            rig.stop();
+        }
+        rig.seek(0);
+        rig.record().unwrap();
+        // The tap is over before the recording is heard, but waits in the queue until then.
+        let now = rig.host_time();
+        let on = |key| Message::NoteOn { key, velocity: 90 };
+        let off = |key| Message::NoteOff { key, velocity: 0 };
+        send(&rig, 1, now - host_time_from_nanos(20_000_000), on(60));
+        send(&rig, 1, now, off(60));
+        rig.let_pass(2 * TICK);
+        rig.play_for(BAR_TIME * 7 / 2);
+        send(&rig, 1, rig.host_time(), on(62));
+        rig.play_for(BAR_TIME / 8);
+        send(&rig, 1, rig.host_time(), off(62));
+        rig.play_for(TICK);
+        rig.stop();
+        let notes = rig.project().performance(track).notes;
+        let keys: Vec<_> = notes.iter().map(|n| (n.start / BEAT, n.key)).collect();
+        assert_eq!(keys, [(14, 62)], "{punch:?}, {goes_on}");
+    }
 }
 
 #[test]
