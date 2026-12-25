@@ -218,7 +218,8 @@ impl Recording {
         if was_playing && !core.transport.playing {
             self.release_keys();
         }
-        self.capture.look(core, &self.hands, self.auditioned);
+        self.capture
+            .look(core, &self.hands, &self.live_tracks, self.auditioned);
         if !self.running.notes.is_empty() {
             let heard = core.engine.heard_at(core.engine.host_time());
             let playhead = core.engine.playhead();
@@ -287,12 +288,11 @@ impl Recording {
                     value: 0.
                 }
         );
-        if !core.transport.recording && core.transport.playing {
-            if release || all_off {
-                self.capture.play(core, played, None);
-            } else if self.auditioned.is_none() {
-                self.capture.play(core, played, Some(tracks));
-            }
+        // What the mouse plays is no performance, but a keyboard can play meanwhile.
+        let is_clicked = self.auditioned.is_some() && played.from.is_none();
+        if !core.transport.recording && core.transport.playing && (release || !is_clicked) {
+            let tracks = (!release).then_some(self.live_tracks.as_slice());
+            self.capture.play(core, played, tracks);
         }
         if release {
             // As in the renderer, the old tracks still get their releases.
@@ -531,11 +531,12 @@ impl Recording {
     /// `core.transport` and tells the engine.
     pub fn start(&mut self, core: &mut Core, from: Ticks) {
         if !core.transport.playing {
+            core.begin_at(from);
             core.engine.record(from, core.preferences.count_in_bars);
         }
         core.transport.playing = true;
         core.transport.recording = true;
-        self.capture.reset(core, &self.hands);
+        self.capture = Default::default();
         core.changed.transport = true;
         core.update_metronome();
         self.update_previews(core);

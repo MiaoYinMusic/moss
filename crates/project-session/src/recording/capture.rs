@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use moss_audio_engine::Heard;
+use moss_audio_engine::{Heard, NoteKind};
 use moss_project_model::{ClipId, EditError, Editor, Ticks, TrackId};
 
 use super::{Beginning, HeldMidiInput, NoteTake, Played, Recording, notes};
@@ -70,6 +70,7 @@ impl Capture {
             && let Some(heard) = core.engine.heard_at(core.engine.host_time())
             && heard.playing
             && heard.seeks == self.seeks
+            && !self.in_count_in(core, heard)
         {
             self.starts_at = heard;
             self.ends_at = heard;
@@ -80,12 +81,16 @@ impl Capture {
         &mut self,
         core: &Core,
         hands: &BTreeMap<TrackId, HeldMidiInput>,
+        live_tracks: &[TrackId],
         auditioned: Option<TrackId>,
     ) {
+        if core.transport.recording {
+            return;
+        }
         if self.starts != core.starts {
             self.begin(core, hands);
             for (&track, held) in &mut self.before {
-                if auditioned == Some(track) {
+                if auditioned == Some(track) || !live_tracks.contains(&track) {
                     held.clear_keys();
                 }
                 if held.has_keys()
@@ -95,16 +100,24 @@ impl Capture {
                 }
             }
         }
-        if core.transport.recording || !core.transport.playing {
+        if !core.transport.playing {
             return;
         }
         let Some(heard) = core.engine.heard_at(core.engine.host_time()) else {
             return;
         };
-        if !heard.playing || heard.seeks < self.seeks {
+        if !heard.playing || heard.seeks < self.seeks || self.in_count_in(core, heard) {
             return;
         }
         self.position(core, heard);
+    }
+
+    /// It goes on when a recording ends before its beginning. Behind a jump, a place
+    /// before the start is none.
+    fn in_count_in(&self, core: &Core, heard: Heard) -> bool {
+        heard.seeks == self.seeks
+            && heard.pass == 0
+            && heard.tick < (core.started_at - notes::EARLY) as f64
     }
 
     fn position(&mut self, core: &Core, mut heard: Heard) {
@@ -141,8 +154,15 @@ impl Capture {
 
     /// A release has no destination of its own.
     pub(super) fn play(&mut self, core: &Core, played: &Played, tracks: Option<&[TrackId]>) {
+        if let NoteKind::Control { controller, .. } = played.kind
+            && controller >= 120
+        {
+            return;
+        }
         let mut played = *played;
-        let old = played.heard.is_some_and(|h| h.seeks < self.seeks);
+        let old = played
+            .heard
+            .is_some_and(|h| h.seeks < self.seeks || self.in_count_in(core, h));
         let mut heard_by = Vec::new();
         if let Some(tracks) = tracks {
             if !old && played.heard.is_none_or(|h| !h.playing) {
@@ -303,7 +323,7 @@ impl Recording {
     pub(crate) fn capture_midi(
         &mut self,
         core: &mut Core,
-        by: Option<&AgentEdit>,
+        by: Option<AgentEdit>,
     ) -> Result<Vec<ClipId>, SessionError> {
         let mut takes = self.capture.takes(core);
         if takes.is_empty() {
@@ -312,7 +332,7 @@ impl Recording {
                  then press ⇧R.",
             ));
         }
-        let tracks: Vec<_> = takes.iter().map(|take| take.track).collect();
+        let mut tracks: Vec<_> = takes.iter().map(|take| take.track).collect();
         let mut shared = notes::shared_sources(
             core.editor.project(),
             &tracks,
@@ -333,9 +353,19 @@ impl Recording {
             Ok(clips)
         };
         let clips = match by {
-            Some(by) => job_edit(&mut core.editor, Some(by), "Record", land),
+            Some(mut by) => {
+                // The model uses the label to rescue notes after a concurrent deletion.
+                by.label = "Record".into();
+                job_edit(&mut core.editor, Some(&by), &by.label, land)
+            }
             None => core.editor.group("Record", land),
         }?;
+        // The player may have switched instruments since the last note.
+        for &track in &self.live_tracks {
+            if !tracks.contains(&track) {
+                tracks.push(track);
+            }
+        }
         Self::recorded(core, tracks, &clips);
         if self.capture.is_cut {
             core.notice("You played for so long that only the newest part was captured.");

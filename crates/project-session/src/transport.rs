@@ -35,7 +35,7 @@ impl Core {
         self.correct_playback(tick);
     }
 
-    fn begin_at(&mut self, tick: Ticks) {
+    pub(crate) fn begin_at(&mut self, tick: Ticks) {
         self.starts += 1;
         self.started_at = tick.clamp(0, moss_project_model::MAX_TIME);
     }
@@ -213,7 +213,7 @@ impl Session {
             return Err(SessionError::say("Recording is on. Press R to end it."));
         }
         self.check_last_recording()?;
-        let regions = self.recording.capture_midi(&mut self.core, by.as_ref())?;
+        let regions = self.recording.capture_midi(&mut self.core, by)?;
         if self.transport().playing {
             self.plan_capture(&regions);
         }

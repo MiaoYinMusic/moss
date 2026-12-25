@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use moss_midi_input::{Message, MidiEvent};
 use moss_project_model::{
-    Clip, ClipTarget, ControlKind, NewControl, NewNote, OverlappingMidi, SourceId,
+    Bpm, Clip, ClipTarget, ControlKind, NewControl, NewNote, OverlappingMidi, SourceId,
     TICKS_PER_QUARTER as BEAT,
 };
 
@@ -45,11 +45,11 @@ fn tap(rig: &mut Rig, key: u8, ms: u64) {
     off(rig, key);
 }
 
-fn send(rig: &Rig, source: InputId, host_time: u64, message: Message) {
+fn send(rig: &Rig, keyboard: u8, host_time: u64, message: Message) {
     rig.keyboards.inject(MidiEvent {
-        source,
+        source: keyboard.into(),
         host_time,
-        channel: 1,
+        channel: keyboard,
         message,
     });
 }
@@ -102,14 +102,22 @@ fn perform(mode: OverlappingMidi, cycles: bool, record: bool) -> (Rig, TrackId) 
         send(&rig, 2, rig.host_time(), Message::PitchBend(-4096));
         wait(&mut rig, 160);
         send(&rig, 1, rig.host_time(), Message::ChannelPressure(100));
+        let high = 72;
+        let down = Message::NoteOn {
+            key: high,
+            velocity: 80,
+        };
+        send(&rig, 2, rig.host_time(), down);
         let expression = Message::Control {
             controller: 11,
             value: 80 + pass,
         };
         send(&rig, 2, rig.host_time(), expression);
         wait(&mut rig, 320);
-        let up = Message::NoteOff { key, velocity: 0 };
-        send(&rig, 1, rig.host_time(), up);
+        for (keyboard, key) in [(1, key), (2, high)] {
+            let up = Message::NoteOff { key, velocity: 0 };
+            send(&rig, keyboard, rig.host_time(), up);
+        }
         wait(&mut rig, 160);
         rig.play_live(LiveEvent::Sustain(false));
         if cycles && pass < 2 {
@@ -131,6 +139,7 @@ fn the_same_notes_controllers_and_takes_as_record() {
             let (b, second) = perform(mode, cycles, false);
             let left = clip(&a, first);
             let right = clip(&b, second);
+            assert_eq!(left.name, right.name);
             assert_eq!((left.start, left.end()), (right.start, right.end()));
             assert_eq!(
                 a.project().performance(first),
@@ -138,7 +147,9 @@ fn the_same_notes_controllers_and_takes_as_record() {
             );
             assert_eq!(events(&a, left.source), events(&b, right.source));
             let folder = cycles && mode == OverlappingMidi::TakeFolder;
-            assert_eq!(heard(&b, second)[0], if folder { 63 } else { 62 });
+            let keys = heard(&b, second);
+            assert_eq!(keys[0], if folder { 63 } else { 62 });
+            assert!(keys.contains(&74));
             let takes = |rig: &Rig, clip: &Clip| {
                 let folder = rig.project().takes_of(clip);
                 folder
@@ -197,8 +208,7 @@ fn the_bars_spent_listening_are_left_out() {
     assert_eq!((clip.start, clip.end()), (4 * BAR, 5 * BAR));
 }
 
-#[test]
-fn the_old_take_still_plays_on_both_sides_of_the_new_one() {
+fn four_bars() -> (Rig, TrackId, SourceId, [NewNote; 4]) {
     let (mut rig, track) = keys();
     rig.set_overlapping_midi(OverlappingMidi::TakeFolder);
     rig.edit(|e| e.add_midi_clip(track, 0, 4 * BAR, "Old"))
@@ -212,6 +222,12 @@ fn the_old_take_still_plays_on_both_sides_of_the_new_one() {
         hold: Default::default(),
     });
     rig.edit(|e| e.add_notes(old, &notes)).unwrap();
+    (rig, track, old, notes)
+}
+
+#[test]
+fn the_old_take_still_plays_on_both_sides_of_the_new_one() {
+    let (mut rig, track, old, notes) = four_bars();
     rig.play();
     wait(&mut rig, 1_600);
     tap(&mut rig, 60, 1_000);
@@ -222,6 +238,43 @@ fn the_old_take_still_plays_on_both_sides_of_the_new_one() {
     assert_eq!(folder.takes.len(), 2);
     assert_eq!(folder.takes[0].source, old);
     assert_eq!(events(&rig, old).0, notes);
+}
+
+#[test]
+fn resetting_controllers_does_not_extend_a_take() {
+    let (mut rig, track, _, _) = four_bars();
+    rig.play();
+    wait(&mut rig, 160);
+    tap(&mut rig, 60, 160);
+    wait(&mut rig, 6_000);
+    let reset = Message::Control {
+        controller: 121,
+        value: 0,
+    };
+    send(&rig, 1, rig.host_time(), reset);
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [40, 60, 41, 42, 43]);
+}
+
+#[test]
+fn the_grid_and_overlap_at_capture_apply_across_a_tempo_change() {
+    let (mut rig, track, _, _) = four_bars();
+    rig.set_overlapping_midi(OverlappingMidi::Merge);
+    rig.play();
+    wait(&mut rig, 400);
+    tap(&mut rig, 60, 160);
+    rig.edit(|e| e.set_bpm(Bpm::new(60.).unwrap())).unwrap();
+    rig.tick();
+    wait(&mut rig, 1_000);
+    tap(&mut rig, 64, 160);
+    rig.stop();
+    rig.core.preferences.input_quantize = Some(BEAT);
+    rig.set_overlapping_midi(OverlappingMidi::TakeFolder);
+    rig.capture_midi().unwrap();
+    assert!(clip(&rig, track).chosen.is_some());
+    let notes = rig.project().performance(track).notes;
+    let at = |key| notes.iter().find(|n| n.key == key).unwrap().start;
+    assert_eq!((at(60), at(64)), (BEAT, 2 * BEAT));
 }
 
 #[test]
@@ -266,6 +319,79 @@ fn a_key_and_a_pedal_already_down_at_play() {
     );
     let end = rig.playhead().round() as Ticks;
     assert_eq!(played.controls.last().unwrap().tick, end);
+}
+
+#[test]
+fn a_key_left_on_another_instrument_at_play_does_not_count() {
+    let (mut rig, first) = keys();
+    let (other, _) = rig.add_instrument("Pad");
+    rig.select_track(Some(first));
+    rig.play_live(LiveEvent::Sustain(true));
+    on(&mut rig, 60);
+    rig.select_track(Some(other));
+    rig.play();
+    wait(&mut rig, 500);
+    off(&mut rig, 60);
+    nothing(&mut rig);
+    rig.select_track(Some(first));
+    tap(&mut rig, 64, 160);
+    rig.play_live(LiveEvent::Sustain(false));
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, first), [64]);
+    let controls = rig.project().performance(first).controls;
+    assert_eq!(controls[0].amount, 1.);
+}
+
+#[test]
+fn a_keyboard_still_counts_while_the_mouse_holds_a_pad() {
+    let (mut rig, track) = keys();
+    let (pad, slot) = rig.add_instrument("Pad");
+    rig.select_track(Some(track));
+    rig.play();
+    wait(&mut rig, 160);
+    rig.play_pad(slot, 48, true).unwrap();
+    let key = 60;
+    let down = Message::NoteOn { key, velocity: 90 };
+    send(&rig, 1, rig.host_time(), down);
+    wait(&mut rig, 160);
+    rig.play_pad(slot, 48, false).unwrap();
+    send(&rig, 1, rig.host_time(), Message::PitchBend(4096));
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [60]);
+    assert!(heard(&rig, pad).is_empty());
+    // The second capture inherits the bend, but not the key.
+    let first = events(&rig, clip(&rig, track).source).0;
+    wait(&mut rig, 160);
+    let at = rig.playhead().round() as Ticks;
+    tap(&mut rig, 64, 160);
+    let up = Message::NoteOff { key, velocity: 0 };
+    send(&rig, 1, rig.host_time(), up);
+    rig.capture_midi().unwrap();
+    let controls = rig.project().performance(track).controls;
+    assert!(controls.iter().any(|c| c.tick == at && c.amount > 0.));
+    let notes = events(&rig, clip(&rig, track).source).0;
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0], first[0]);
+    assert_eq!(notes[1].key, 64);
+}
+
+#[test]
+fn a_typed_key_can_go_up_while_the_mouse_holds_a_pad() {
+    let (mut rig, track) = keys();
+    let (_, slot) = rig.add_instrument("Pad");
+    rig.select_track(Some(track));
+    rig.play();
+    wait(&mut rig, 160);
+    on(&mut rig, 60);
+    wait(&mut rig, 160);
+    rig.play_pad(slot, 48, true).unwrap();
+    off(&mut rig, 60);
+    let at = rig.playhead().round() as Ticks;
+    wait(&mut rig, 320);
+    rig.play_pad(slot, 48, false).unwrap();
+    rig.capture_midi().unwrap();
+    let notes = rig.project().performance(track).notes;
+    assert_eq!((notes.len(), notes[0].end), (1, at));
 }
 
 #[test]
@@ -528,6 +654,43 @@ fn layers_are_private_until_capture_and_undo_together() {
 }
 
 #[test]
+fn an_agents_capture_survives_a_concurrent_region_deletion() {
+    let (mut a, track) = keys();
+    let mut b = Rig::new("Other");
+    let sync = |a: &mut Rig, b: &mut Rig| {
+        let next = a.editor().seen() + 1;
+        let changes: Vec<_> = a
+            .editor()
+            .unsent()
+            .chain(b.editor().unsent())
+            .cloned()
+            .collect();
+        for rig in [a, b] {
+            let editor = &mut rig.core.editor;
+            editor
+                .receive((next..).zip(changes.iter().cloned()))
+                .unwrap();
+            editor.settle_crossings().unwrap();
+        }
+    };
+    let region = a.edit(|e| e.add_midi_clip(track, 0, BAR, "")).unwrap();
+    sync(&mut a, &mut b);
+    a.set_overlapping_midi(OverlappingMidi::Merge);
+    a.play();
+    wait(&mut a, 160);
+    tap(&mut a, 60, 160);
+    let by = a.agent_edit("Helper", "Keep verse");
+    assert_eq!(a.capture_midi_for(Some(by)).unwrap(), [region]);
+    b.edit(|e| e.delete_clips(&[region])).unwrap();
+    sync(&mut a, &mut b);
+    // The recovery is itself a change.
+    sync(&mut a, &mut b);
+    for rig in [&a, &b] {
+        assert_eq!(heard(rig, track), [60]);
+    }
+}
+
+#[test]
 fn two_armed_aliases_each_get_one_copy_in_the_agents_step() {
     let (mut rig, first) = keys();
     let (other, _) = rig.add_instrument("Pad");
@@ -553,6 +716,7 @@ fn two_armed_aliases_each_get_one_copy_in_the_agents_step() {
     assert_eq!(clips.len(), 2);
     let change = rig.editor().unsent().last().unwrap();
     assert_eq!(change.author.agent, Some(agent));
+    assert_eq!(change.label, "Record");
     let step = change.id;
     assert_ne!(clip(&rig, first).source, clip(&rig, other).source);
     for track in [first, other] {
@@ -567,8 +731,9 @@ fn a_correction_at_the_jump_counts_a_pass_and_one_at_a_bar_line_does_not() {
     let (mut rig, track) = keys();
     rig.set_cycle(Some((0, 2 * BAR)), true);
     rig.set_overlapping_midi(OverlappingMidi::TakeFolder);
-    rig.core.play_from(0);
-    wait(&mut rig, 1_760);
+    // The second pass begins before the place where playback began.
+    rig.core.play_from(BAR / 2);
+    wait(&mut rig, 760);
     tap(&mut rig, 60, 160);
     rig.core.correct_playback(BAR);
     wait(&mut rig, 160);
@@ -606,6 +771,29 @@ fn a_cut_log_keeps_the_pedal_and_says_what_happened() {
 }
 
 #[test]
+fn punching_out_during_count_in_keeps_only_what_reaches_the_start() {
+    for from in [0, 4 * BAR] {
+        let (mut rig, track) = keys();
+        rig.core.preferences.count_in_bars = 1;
+        rig.seek(from);
+        rig.record().unwrap();
+        wait(&mut rig, 320);
+        rig.record().unwrap();
+        tap(&mut rig, 48, 160);
+        on(&mut rig, 60);
+        wait(&mut rig, 1_840);
+        off(&mut rig, 60);
+        let at = rig.playhead().round() as Ticks;
+        tap(&mut rig, 64, 160);
+        rig.capture_midi().unwrap();
+        assert_eq!(heard(&rig, track), [60, 64]);
+        let notes = rig.project().performance(track).notes;
+        assert_eq!((notes[0].start, notes[0].end), (from, at));
+        assert_eq!(notes[1].start, at);
+    }
+}
+
+#[test]
 fn recording_forgets_what_came_before_and_punch_out_begins_again() {
     let (mut rig, track) = keys();
     rig.play();
@@ -625,6 +813,29 @@ fn recording_forgets_what_came_before_and_punch_out_begins_again() {
     tap(&mut rig, 62, 160);
     rig.capture_midi().unwrap();
     assert_eq!(heard(&rig, track), [60, 62]);
+}
+
+#[test]
+fn an_oversized_agent_capture_leaves_the_notes_for_the_player() {
+    let (mut rig, track) = keys();
+    rig.play();
+    wait(&mut rig, 160);
+    tap(&mut rig, 60, 160);
+    rig.stop();
+    // The region inherits the track name. No need to play thousands of notes.
+    let name = "x".repeat(crate::MAX_CHANGE);
+    rig.edit(|e| e.rename_track(track, &name)).unwrap();
+    let before = rig.editor().history_len();
+    let by = rig.agent_edit("Helper", "Keep verse");
+    let error = rig.capture_midi_for(Some(by)).unwrap_err().to_string();
+    assert!(
+        error.contains("too large to share as one change"),
+        "{error}"
+    );
+    assert_eq!(rig.editor().history_len(), before);
+    assert!(rig.project().clips().next().is_none());
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [60]);
 }
 
 #[test]

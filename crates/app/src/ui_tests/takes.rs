@@ -598,9 +598,7 @@ fn synth() -> moss_project_model::Device {
     }
 }
 
-#[gpui::test]
-fn shift_r_keeps_what_was_played_in_musical_typing_in_one_step(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
+fn play_first_instrument(r: &mut Rig) -> (TrackId, TrackId) {
     let track = r.clip(MIDI).0;
     let start = r.project(|p| p.end()) + BAR;
     let next = r.document.update(r.cx, |w, cx| {
@@ -614,8 +612,37 @@ fn shift_r_keeps_what_was_played_in_musical_typing_in_one_step(cx: &mut TestAppC
         w.session_mut().play_from(start);
         next.unwrap()
     });
-    r.press("cmd-k", false);
     r.advance(100);
+    (track, next)
+}
+
+#[gpui::test]
+fn record_returns_to_the_instrument_that_recorded(cx: &mut TestAppContext) {
+    use moss_project_session::LiveEvent;
+
+    let mut r = Rig::new(cx);
+    let (track, next) = play_first_instrument(&mut r);
+    r.press("r", false);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().play_live(LiveEvent::NoteOn {
+            key: 60,
+            velocity: 90,
+        });
+        w.select_track(next, cx);
+    });
+    r.advance(200);
+    r.press("space", false);
+    r.tick();
+    r.document.read_with(r.cx, |w, _| {
+        assert_eq!(w.session().live_track(), Some(track));
+    });
+}
+
+#[gpui::test]
+fn shift_r_keeps_what_was_played_in_musical_typing_in_one_step(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, next) = play_first_instrument(&mut r);
+    r.press("cmd-k", false);
     r.press("a", false);
     r.advance(200);
     r.cx.simulate_event(gpui::KeyUpEvent {
