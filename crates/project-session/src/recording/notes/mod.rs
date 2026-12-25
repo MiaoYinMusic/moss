@@ -798,6 +798,11 @@ impl NoteTake {
         let is_before = |place: &Place| place.pass > 0 && place.tick < self.from;
         let (notes_before, notes) = part(notes, is_before);
         let (controls_before, controls) = part(controls, is_before);
+        // The grid can reach the next pass before the cycle jumps.
+        let start = notes_before
+            .iter()
+            .map(|note| note.snapped.start)
+            .fold(start, Ticks::min);
         editor.group("Record", |editor| {
             let track = self.usable_track(editor)?;
             let whole = region_at(editor, track, start) == region_at(editor, track, self.from);

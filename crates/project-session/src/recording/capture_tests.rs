@@ -157,6 +157,35 @@ fn the_same_notes_controllers_and_takes_as_record() {
 }
 
 #[test]
+fn merge_snaps_to_the_cycle_start_even_before_the_jump() {
+    for (record, jump) in [(true, false), (false, false), (false, true)] {
+        let (mut rig, track) = keys();
+        rig.core.preferences.input_quantize = Some(BEAT);
+        rig.set_overlapping_midi(OverlappingMidi::Merge);
+        rig.set_cycle(Some((0, 2 * BAR)), true);
+        rig.play();
+        wait(&mut rig, 3_520);
+        if record {
+            rig.record().unwrap();
+        }
+        wait(&mut rig, 320);
+        let at = rig.playhead().round() as Ticks;
+        tap(&mut rig, 60, 80);
+        let length = rig.playhead().round() as Ticks - at;
+        if jump {
+            wait(&mut rig, 320);
+        }
+        rig.stop();
+        if !record {
+            rig.capture_midi().unwrap();
+        }
+        let notes = rig.project().performance(track).notes;
+        assert_eq!(notes.len(), 1);
+        assert_eq!((notes[0].start, notes[0].end), (0, length));
+    }
+}
+
+#[test]
 fn the_bars_spent_listening_are_left_out() {
     let (mut rig, track) = keys();
     rig.play();
