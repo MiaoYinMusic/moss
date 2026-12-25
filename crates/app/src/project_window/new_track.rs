@@ -1058,6 +1058,7 @@ fn key_sign(key: &'static str, is_chosen: bool) -> Div {
         false => (rgb(0xd4d8d9).into(), rgba(0xffffff26).into()),
     };
     div()
+        .debug_selector(|| format!("key-{key}"))
         .flex_none()
         .w(px(20.0))
         .h(px(19.0))

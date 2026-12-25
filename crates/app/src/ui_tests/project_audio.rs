@@ -821,6 +821,29 @@ fn the_toolbar_fits_beside_the_list_in_the_smallest_window(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_cards_of_new_track_fit_beside_the_list(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.delete_all_tracks();
+    r.press("f", false);
+    r.cx.simulate_resize(size(px(1120.), px(480.)));
+    r.frames();
+    for (card, key) in [
+        ("new-instrument", "key-S"),
+        ("new-audio", "key-A"),
+        ("new-bus", "key-B"),
+    ] {
+        let card = r.cx.debug_bounds(card).unwrap();
+        let key = r.cx.debug_bounds(key).unwrap();
+        assert!(key.right() < card.right(), "{key:?} {card:?}");
+    }
+    lie_apart(
+        &mut r,
+        1120. - Side::Audio.width(),
+        &["new-instrument", "new-audio", "new-bus"],
+    );
+}
+
+#[gpui::test]
 fn the_menu_bar_can_still_delete_while_the_list_has_the_focus(cx: &mut TestAppContext) {
     use crate::commands::{DeleteMarker, DeleteTrack, DeleteTrackAutomation};
 
