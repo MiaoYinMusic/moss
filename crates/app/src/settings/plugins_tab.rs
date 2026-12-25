@@ -659,7 +659,7 @@ impl PluginsTab {
                 this.error = favorites::toggle_star(&key, cx).err();
                 cx.notify();
             });
-            favorites::star(&row.name, is_on, selected, name.clone(), toggle)
+            favorites::star(&row.name, is_on, selected, 14., name.clone(), toggle)
         });
         let key = row.key.clone();
         line()

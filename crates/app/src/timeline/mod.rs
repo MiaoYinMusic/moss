@@ -16,6 +16,7 @@ pub(super) mod viewport;
 pub(super) mod waveform;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -29,6 +30,8 @@ use serde::{Deserialize, Serialize};
 use crate::benchmark::Bench;
 use crate::benchmark::frame_stats::FrameClock;
 use crate::menus::{OpenMenu, Popup};
+use crate::mixer::channel_strip::StripEvent;
+use crate::mixer::plugin_menu::PluginCatalog;
 use crate::project_window::new_track::NewTrack;
 use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, ProjectChanged, Recorded, Selection, Workspace};
@@ -68,6 +71,8 @@ pub enum Tool {
 }
 
 pub struct Timeline {
+    /// For the instrument of a new track.
+    pub catalog: Entity<Rc<PluginCatalog>>,
     pub panels: Option<Entity<crate::effect_panel::Panels>>,
     pub document: Entity<Workspace>,
     pub viewport: Viewport,
@@ -149,6 +154,7 @@ pub struct OpenEditor(pub ClipId);
 
 impl EventEmitter<OpenEditor> for Timeline {}
 impl EventEmitter<OpenMenu> for Timeline {}
+impl EventEmitter<StripEvent> for Timeline {}
 
 /// Where the parts of the timeline were last laid out, in window coordinates.
 #[derive(Clone, Copy, Debug, Default)]
@@ -208,7 +214,12 @@ pub enum Gesture {
 }
 
 impl Timeline {
-    pub fn new(document: Entity<Workspace>, bench: Option<Bench>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        document: Entity<Workspace>,
+        catalog: Entity<Rc<PluginCatalog>>,
+        bench: Option<Bench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&document, |this, _, cx| {
             this.sync_with_document(cx);
             cx.notify();
@@ -226,6 +237,7 @@ impl Timeline {
         })
         .detach();
         let mut this = Self {
+            catalog,
             panels: None,
             drag_mode: document.read(cx).session().drag_mode(),
             document,

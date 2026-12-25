@@ -66,6 +66,9 @@ icons! {
     RecordNewRegion = r##"<path fill="#000" stroke="none" d="M18.4 13.5A6.6 6.6 0 1 0 13.5 18.4A5.4 5.4 0 0 1 18.4 13.5z"/><path stroke-width="2.2" d="M18.9 14.9v8M14.9 18.9h8"/>"##;
     Cycle = r##"<path d="M4 12v-.5a4 4 0 0 1 4-4h11M15.8 4.2l3.3 3.3-3.3 3.3M20 12v.5a4 4 0 0 1-4 4H5M8.2 13.2l-3.3 3.3 3.3 3.3"/>"##;
     Metronome = r##"<path d="M9.6 4h4.8l3.3 16H6.3zM7.4 15.2h9.2M12 15.2l6.5-8.7"/>"##;
+    // Instruments.
+    Sine = r##"<path stroke-width="2" d="M2 12q5-16 10 0t10 0"/>"##;
+    Pads = r##"<path stroke-width="2" d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>"##;
     // Tools and tracks.
     Pointer = r##"<path fill="#000" stroke-width="1.4" d="M6.5 4v14.2l3.7-3.3 2.5 5.4 2.5-1.1-2.5-5.3h5z"/>"##;
     Pencil = r##"<path d="M5 19l1-4.2L16.2 4.6a1.7 1.7 0 0 1 2.4 0l.8.8a1.7 1.7 0 0 1 0 2.4L9.2 18z"/><path d="M14 6.8l3.2 3.2"/>"##;
@@ -89,6 +92,7 @@ icons! {
     UpDown = r##"<path d="M7 9l5-5 5 5M7 15l5 5 5-5"/>"##;
     Return = r##"<path d="M20 5v10H4l5-5M4 15l5 5"/>"##;
     Close = r##"<path stroke-width="2" d="M7 7l10 10M17 7L7 17"/>"##;
+    Search = r##"<path stroke-width="2" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM15 15l6 6"/>"##;
     Folder = r##"<path d="M3 7V5h7l2 3h9v11H3V7zm0 4h18"/>"##;
     TriangleRight = r##"<path fill="#000" stroke-width="2" d="M8.5 5.5v13l9-6.5z"/>"##;
     TriangleDown = r##"<path fill="#000" stroke-width="2" d="M5.5 8.5h13l-6.5 9z"/>"##;

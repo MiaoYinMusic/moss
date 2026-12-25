@@ -168,7 +168,7 @@ impl ProjectWindow {
         let saved = saved.unwrap_or_default();
         document.update(cx, |w, cx| restore(w, &saved, cx));
         let timeline = cx.new(|cx| {
-            let mut timeline = Timeline::new(document.clone(), bench, cx);
+            let mut timeline = Timeline::new(document.clone(), library.catalog.clone(), bench, cx);
             timeline.set_view(saved.view, cx);
             if first {
                 timeline.show_initial_globals(true, cx);
@@ -231,6 +231,10 @@ impl ProjectWindow {
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, _: &OpenEditor, window, cx| {
             this.open_lower(Lower::Editor, window, cx);
+        })
+        .detach();
+        cx.subscribe(&timeline, |this, _, event: &StripEvent, cx| {
+            this.strip_event(event, cx);
         })
         .detach();
         cx.subscribe_in(&audio, window, |this, _, menu: &OpenMenu, window, cx| {
@@ -1368,13 +1372,16 @@ impl ProjectWindow {
     /// The window of a plug-in, or the panel of one of Moss's own effects.
     fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            match w.session().midi_effect(slot).is_some()
+            let is_own = w.session().midi_effect(slot).is_some()
                 || w.session().effect(slot).is_some()
-                || w.session().instrument(slot).is_some()
-            {
-                true => self.effects.open(w.session(), slot, cx),
-                false => drop(w.change(cx, |session| session.open_plugin_window(slot))),
-            };
+                || w.session().instrument(slot).is_some();
+            if is_own {
+                return self.effects.open(w.session(), slot, cx);
+            }
+            // Not `change`: what a new track is missing is still to be read.
+            if let Err(error) = w.with_session(cx, |s| s.open_plugin_window(slot)) {
+                w.complain(error.to_string(), cx);
+            }
         });
     }
 

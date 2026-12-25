@@ -1,8 +1,10 @@
 //! The New Track dialog, and the same cards in an empty song.
 
 use super::*;
+use crate::settings::plugins_tab;
 use crate::ui_tests::stacks::ben_edits;
-use moss_project_model::StackKind;
+use moss_project_model::{SlotId, StackKind};
+use moss_project_session::{PluginFavorites, SessionError};
 
 const CARDS: [(&str, &str, TrackKind); 3] = [
     ("s", "new-instrument", TrackKind::Instrument),
@@ -34,6 +36,8 @@ impl Rig<'_> {
         self.document
             .update(self.cx, |w, cx| w.edit(cx, |e| e.delete_tracks(&all)))
             .unwrap();
+        // The panel of an instrument goes, too.
+        self.tick();
         self.frames();
     }
 
@@ -370,4 +374,304 @@ fn a_bus_goes_to_the_chosen_output_as_long_as_that_exists(cx: &mut TestAppContex
     ben_edits(&mut r, |e| e.delete_tracks(&[reverb]).unwrap());
     r.makes_none(|r| r.press("enter", false));
     assert!(r.has_dialog() && r.is_shown("new-track-problem"));
+}
+
+// ---- the browser of the instruments ----------------------------------------
+
+const SYNTH: &str = "instrument:0";
+
+/// With the plug-ins of the fixture, of which every third one is an instrument.
+fn rig_with_plugins<'a>(folder: &support::TempFolder, cx: &'a mut TestAppContext) -> Rig<'a> {
+    let library = plugins_tab::preview::fixture(folder.path(), false).unwrap();
+    cx.update(|cx| plugins_tab::share(library, cx));
+    Rig::new(cx)
+}
+
+impl Rig<'_> {
+    fn open_browser(&mut self) {
+        self.click_widget("new-slot");
+        self.frames();
+        assert!(self.is_shown("menu-Empty"));
+    }
+
+    fn pick_instrument(&mut self, row: &'static str) {
+        self.open_browser();
+        self.makes_none(|r| r.click_widget(row));
+        assert!(!self.is_shown("menu-Empty"));
+    }
+
+    fn instrument(&mut self, track: TrackId) -> Option<(SlotId, String)> {
+        self.project(|p| {
+            let slot = p.instrument(track)?;
+            Some((slot.id, slot.device.name().to_owned()))
+        })
+    }
+
+    fn change_favorites(
+        &mut self,
+        change: impl FnOnce(&mut PluginFavorites) -> Result<(), SessionError>,
+    ) {
+        let file = self.parts.profile.plugin_favorites();
+        file.change(change).unwrap();
+        self.cx.update(|_, cx| crate::favorites::refresh(cx));
+        self.frames();
+    }
+
+    /// From the top to the bottom.
+    fn order(&mut self, rows: &[&'static str]) -> Vec<f32> {
+        rows.iter()
+            .map(|row| self.cx.debug_bounds(row).unwrap().top().into())
+            .collect()
+    }
+}
+
+#[gpui::test]
+fn an_instrument_is_chosen_without_a_slot(cx: &mut TestAppContext) {
+    let folder = support::TempFolder::new("new-track-instruments");
+    let mut r = rig_with_plugins(&folder, cx);
+    for place in PLACES {
+        // One of Moss's own opens its panel.
+        r.open_cards(place);
+        r.click_widget("new-audio");
+        r.pick_instrument("menu-Synth");
+        assert_eq!(r.chosen_card(), Some(0));
+        let new = r.makes_one(|r| r.press("enter", false));
+        let (slot, name) = r.instrument(new).unwrap();
+        assert_eq!(name, "Synth", "{place:?}");
+        let panels = r.shell(|s| s.effects.panels.clone());
+        assert!(panels.read_with(r.cx, |p, _| p.is_open(slot.raw())));
+
+        r.open_cards(place);
+        r.pick_instrument("menu-Strings");
+        let new = r.makes_one(|r| r.press("s", false));
+        let (slot, name) = r.instrument(new).unwrap();
+        assert_eq!(name, "Strings", "{place:?}");
+        r.tick();
+        let state = (r.document).read_with(r.cx, |w, _| w.session().slot_state(slot));
+        assert!(state.window_is_open, "{place:?}");
+
+        // Empty is there again after something else.
+        r.open_cards(place);
+        r.pick_instrument("menu-Strings");
+        r.pick_instrument("menu-Empty");
+        let new = r.makes_one(|r| r.press("enter", false));
+        assert_eq!(r.instrument(new), None, "{place:?}");
+
+        // It is only for this kind of track.
+        r.open_cards(place);
+        r.pick_instrument("menu-Strings");
+        let new = r.makes_one(|r| r.press("b", false));
+        assert_eq!(r.instrument(new), None);
+        if place == Place::Dialog {
+            r.press("cmd-z", false);
+        }
+    }
+}
+
+/// The table in the design, for the open browser.
+#[gpui::test]
+fn the_browser_has_the_keys_for_itself(cx: &mut TestAppContext) {
+    let folder = support::TempFolder::new("new-track-keys");
+    let mut r = rig_with_plugins(&folder, cx);
+    for place in PLACES {
+        r.open_cards(place);
+        r.open_browser();
+        for key in ["s", "a", "b"] {
+            r.makes_none(|r| r.press(key, false));
+        }
+        r.cx.simulate_keystrokes("cmd-a");
+        r.cx.simulate_input("strin");
+        r.frames();
+        assert!(r.is_shown("menu-Strings") && !r.is_shown("menu-Empty"));
+        r.makes_none(|r| r.press("enter", false));
+        assert!(!r.is_shown("menu-Strings"));
+
+        // The mark begins at what is chosen. Escape closes only the browser.
+        r.open_browser();
+        r.press("up", false);
+        r.makes_none(|r| r.press("escape", false));
+        assert!(!r.is_shown("menu-Empty"));
+        assert_eq!(r.chosen_card(), Some(0), "{place:?}");
+        r.open_browser();
+        r.press("up", false);
+        r.makes_none(|r| r.press("enter", false));
+        let new = r.makes_one(|r| r.press("enter", false));
+        assert_eq!(r.instrument(new).unwrap().1, "Limiter", "{place:?}");
+    }
+}
+
+#[gpui::test]
+fn the_browser_lists_each_instrument_once(cx: &mut TestAppContext) {
+    let folder = support::TempFolder::new("new-track-order");
+    let mut r = rig_with_plugins(&folder, cx);
+    r.open_cards(Place::Dialog);
+    r.open_browser();
+    let own = ["menu-Empty", "menu-Synth", "menu-Drums", "menu-Sampler"];
+    let others = ["menu-Concert Grand", "menu-Limiter", "menu-Strings"];
+    let order = r.order(&[&own[..], &others[..]].concat());
+    assert!(order.is_sorted(), "{order:?}");
+    assert!(!r.is_shown("menu-Air Chorus") && !r.is_shown("menu-EQ"));
+
+    // A star moves nothing before the next time.
+    let before = r.order(&others);
+    r.click_widget("star-Strings");
+    r.click_widget("star-Synth");
+    r.frames();
+    assert_eq!(r.order(&others), before);
+    r.press("escape", false);
+    r.open_browser();
+    let order = r.order(&["menu-Empty", "menu-Synth", "menu-Drums", "menu-Sampler"]);
+    assert!(order.is_sorted(), "{order:?}");
+    let order = r.order(&["menu-Sampler", "menu-Strings", "menu-Concert Grand"]);
+    assert!(order.is_sorted(), "{order:?}");
+
+    // Search finds the maker, too, and has the starred ones first.
+    r.cx.simulate_input("quiet");
+    r.frames();
+    assert!(!r.is_shown("menu-Synth") && !r.is_shown("menu-Empty"));
+    let order = r.order(&["menu-Strings", "menu-Concert Grand"]);
+    assert!(order.is_sorted(), "{order:?}");
+    r.click_widget("clear-search");
+    r.frames();
+    assert!(r.is_shown("menu-Empty"));
+}
+
+#[gpui::test]
+fn the_browser_and_the_mixer_share_the_stars(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_cards(Place::Dialog);
+    r.open_browser();
+    r.click_widget("filter-Favorites");
+    r.frames();
+    assert!(r.is_shown("no-plugins") && !r.is_shown("menu-Synth"));
+    r.click_widget("filter-All");
+    r.frames();
+    r.click_widget("star-Synth");
+    r.frames();
+    let starred = r.parts.profile.plugin_favorites().current();
+    assert!(starred.is_starred(SYNTH));
+    r.click_widget("filter-Favorites");
+    r.frames();
+    assert!(r.is_shown("menu-Synth") && !r.is_shown("menu-Drums"));
+    r.press("escape", false);
+    r.press("escape", false);
+    r.frames();
+    r.cx.update(|window, _| window.activate_window());
+    let instrument = r.at(TICKS_PER_QUARTER, 0);
+    r.click(instrument);
+    r.tick();
+    r.frames();
+    r.click_widget("Instrument");
+    r.frames();
+    assert!(r.is_shown("menu-Favorites") && r.is_shown("menu-Synth"));
+}
+
+#[gpui::test]
+fn the_arrows_go_through_all_groups(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.change_favorites(|favorites| {
+        for number in 1..=12 {
+            let group = format!("Group {number}");
+            favorites.add_group(&group)?;
+            favorites.set_in_group(&group, SYNTH, true)?;
+        }
+        // Nothing in it fits here.
+        favorites.add_group("Effects")?;
+        favorites.set_in_group("Effects", "moss:1", true)
+    });
+    r.open_cards(Place::Dialog);
+    r.open_browser();
+    assert!(!r.is_shown("filter-Effects"));
+    let is_in_view = |r: &mut Rig, pill: &'static str| {
+        let pill = r.cx.debug_bounds(pill).unwrap();
+        let row = r.cx.debug_bounds("filters").unwrap();
+        row.left() <= pill.left() && pill.right() <= row.right()
+    };
+    assert!(is_in_view(&mut r, "filter-All"));
+    assert!(!is_in_view(&mut r, "filter-Group 12"));
+    for _ in 0..13 {
+        r.press("right", false);
+    }
+    r.frames();
+    assert!(is_in_view(&mut r, "filter-Group 12"));
+    assert!(r.is_shown("menu-Synth") && !r.is_shown("menu-Drums"));
+    // Round again.
+    r.press("right", false);
+    r.frames();
+    assert!(is_in_view(&mut r, "filter-All") && r.is_shown("menu-Drums"));
+    r.press("left", false);
+    r.frames();
+    assert!(!r.is_shown("menu-Drums"));
+
+    // A search is in all of them, and a group ends it.
+    r.cx.simulate_input("dru");
+    r.frames();
+    assert!(r.is_shown("menu-Drums"));
+    r.press("left", false);
+    r.frames();
+    assert!(r.is_shown("menu-Synth") && !r.is_shown("menu-Drums"));
+
+    // The right button is for the group, as in the menu of a slot.
+    let last = r.center("filter-Group 12");
+    r.right_click(last);
+    r.click_widget("delete-plugin-group");
+    r.frames();
+    assert!(!r.is_shown("filter-Group 12"));
+    assert!(r.is_shown("menu-Drums"), "back to all");
+    r.press("escape", false);
+    assert!(r.has_dialog());
+}
+
+#[gpui::test]
+fn a_plug_in_that_is_gone_is_said_and_makes_no_track(cx: &mut TestAppContext) {
+    let folder = support::TempFolder::new("new-track-gone");
+    let mut r = rig_with_plugins(&folder, cx);
+    r.open_cards(Place::Dialog);
+    r.pick_instrument("menu-Strings");
+    let library = r.cx.read(|cx| plugins_tab::library(cx).unwrap());
+    let path = folder.path().join("Strings.vst3");
+    let enable = |r: &mut Rig, on| {
+        library.update(r.cx, |library, cx| {
+            library.set_enabled(&path, on).unwrap();
+            cx.notify();
+        });
+        r.frames();
+    };
+    enable(&mut r, false);
+    r.makes_none(|r| r.press("enter", false));
+    assert!(r.has_dialog() && r.is_shown("new-track-problem"));
+    enable(&mut r, true);
+    r.makes_one(|r| r.press("enter", false));
+
+    // This error comes after the plug-in is in its slot.
+    r.open_cards(Place::Dialog);
+    r.pick_instrument("menu-Strings");
+    let cache = folder.path().join("cache");
+    std::fs::remove_file(&cache).unwrap();
+    std::fs::create_dir_all(cache.join("in-the-way")).unwrap();
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(r.instrument(new).unwrap().1, "Strings");
+    let notice = (r.document).read_with(r.cx, |w, _| w.notices.banner().is_some());
+    assert!(notice);
+}
+
+#[gpui::test]
+fn the_open_browser_moves_into_the_dialog(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.open_cards(Place::EmptySong);
+    r.open_browser();
+    r.cx.simulate_input("s");
+    add_a_track_as_ben(&mut r);
+    r.frames();
+    assert!(r.has_dialog() && r.is_shown("menu-Synth"));
+    r.cx.simulate_input("ampler");
+    r.frames();
+    assert!(!r.is_shown("menu-Synth"));
+    r.makes_none(|r| r.press("enter", false));
+    assert!(r.has_dialog() && !r.is_shown("menu-Sampler"));
+    // The dialog has the keys now, and gives them back.
+    let new = r.makes_one(|r| r.press("s", false));
+    assert_eq!(r.instrument(new).unwrap().1, "Sampler");
+    r.press("space", false);
+    assert!(r.is_playing());
 }

@@ -1,6 +1,7 @@
 //! What is asked about tracks and regions. A rename keeps its original IDs
 //! even if the selection changes before Return.
 
+use crate::mixer::channel_strip::StripEvent;
 use crate::project_window::new_track::{Created, NewTrack, upper_light};
 use crate::timeline::{HEADER_WIDTH, RULER_HEIGHT, Timeline};
 use crate::widgets::Floating;
@@ -193,7 +194,8 @@ impl Timeline {
     }
 
     fn new_form(&self, cx: &mut Context<Self>) -> Entity<NewTrack> {
-        let form = cx.new(|cx| NewTrack::new(self.document.clone(), cx));
+        let (document, catalog) = (self.document.clone(), self.catalog.clone());
+        let form = cx.new(|cx| NewTrack::new(document, catalog, cx));
         cx.observe(&form, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&form, |this, _, Created(tracks), cx| {
             this.dialog = None;
@@ -201,6 +203,14 @@ impl Timeline {
             if let Some(&first) = tracks.first() {
                 (this.document).update(cx, |w, cx| w.select_tracks(first, tracks, false, cx));
                 this.reveal(first, cx);
+            }
+            // As after choosing it in the mixer.
+            if let [track] = tracks[..]
+                && let Some(slot) = this.document.read(cx).project().instrument(track)
+            {
+                cx.emit(StripEvent::OpenPlugin {
+                    slot: slot.id.raw(),
+                });
             }
             cx.notify();
         })
@@ -235,6 +245,9 @@ impl Timeline {
         // Somebody else was faster. Who is choosing something can go on.
         if !is_own_track && self.dialog.is_none() && form.read(cx).is_in_use() {
             self.dialog = Some(Dialog::New(form));
+        } else {
+            // It may still have to say which tracks it has made.
+            cx.defer(move |_| drop(form));
         }
     }
 

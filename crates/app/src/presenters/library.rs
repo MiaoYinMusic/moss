@@ -133,23 +133,35 @@ fn catalog_of(source: &Entity<PluginLibrary>, system: &SystemPlugins, cx: &App) 
     catalog
 }
 
-/// A menu can stay open while someone switches off a bundle. Resolve the
-/// class again, and only count a choice that the project accepted.
 pub(super) fn choose(
     choice: &PluginChoice,
     cx: &mut App,
     insert: impl FnOnce(Device) -> Result<(), SessionError>,
 ) -> Result<(), String> {
-    let unavailable =
-        || "This plug-in is unavailable. Check Plug-ins in Settings and try again.".to_owned();
-    let library = plugins_tab::library(cx).ok_or_else(unavailable)?;
-    let id: PluginId = choice.key.parse().map_err(|()| unavailable())?;
-    let info = library
-        .read(cx)
-        .find(id)
-        .filter(|p| p.is_instrument() == choice.instrument)
-        .ok_or_else(unavailable)?;
-    insert(SystemPlugins::describe(info)).map_err(|e| e.to_string())?;
+    let device = installed(choice, cx)?;
+    insert(device).map_err(|e| e.to_string())?;
+    count_use(choice, cx)
+}
+
+/// A menu can stay open while someone switches off a bundle. Resolves the class again.
+pub fn installed(choice: &PluginChoice, cx: &App) -> Result<Device, String> {
+    let find = || {
+        let id: PluginId = choice.key.parse().ok()?;
+        let library = plugins_tab::library(cx)?;
+        let info = library.read(cx).find(id)?;
+        (info.is_instrument() == choice.instrument).then(|| SystemPlugins::describe(info))
+    };
+    find().ok_or_else(|| {
+        "This plug-in is unavailable. Check Plug-ins in Settings and try again.".to_owned()
+    })
+}
+
+/// Only for a choice that the project has accepted.
+pub fn count_use(choice: &PluginChoice, cx: &mut App) -> Result<(), String> {
+    let Some((library, id)) = plugins_tab::library(cx).zip(choice.key.parse::<PluginId>().ok())
+    else {
+        return Ok(());
+    };
     library.update(cx, |lib, cx| {
         let result = lib.used(id);
         cx.notify();

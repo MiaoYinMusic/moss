@@ -842,6 +842,22 @@ pub fn popup_at(
     menu: impl IntoElement,
     dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
+    popup_in(gpui::anchored().position(at), menu, dismiss)
+}
+
+/// The same where the element is laid out, which can move while the menu is open.
+pub fn popup_here(
+    menu: impl IntoElement,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    popup_in(gpui::anchored(), menu, dismiss)
+}
+
+fn popup_in(
+    place: gpui::Anchored,
+    menu: impl IntoElement,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
     use gpui::{anchored, deferred};
     let backdrop = anchored()
         .position(point(px(0.), px(0.)))
@@ -849,7 +865,7 @@ pub fn popup_at(
     div()
         .absolute()
         .child(deferred(backdrop).priority(1))
-        .child(deferred(anchored().position(at).snap_to_window().child(menu)).priority(2))
+        .child(deferred(place.snap_to_window().child(menu)).priority(2))
 }
 
 pub struct Tip(pub String);
