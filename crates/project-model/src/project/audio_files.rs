@@ -113,6 +113,9 @@ struct PastRegion<'a> {
     track: TrackId,
     source: SourceId,
     folder: Option<TakeFolderId>,
+    /// A join deleted it and took its folder in the same change. So it has the name of the
+    /// folder, not of one take.
+    is_merged: bool,
 }
 
 impl Editor {
@@ -226,6 +229,11 @@ impl Editor {
             by_source.entry(region.source).or_insert(region);
             if let Some(folder) = region.folder {
                 by_folder.entry(folder).or_insert(region);
+            } else if !region.is_merged
+                && let Some(recording) = self.project.recording(region.source)
+                && let Some(row) = files.get_mut(&recording.file)
+            {
+                row.name_from_region(region.name, None, region.track, tracks);
             }
         }
         for folder in self.project.members.keys() {
@@ -246,14 +254,6 @@ impl Editor {
                 }
             }
         }
-        // A folder says more than its region after Flatten and Merge.
-        for region in regions.iter().filter(|region| region.folder.is_none()) {
-            if let Some(recording) = self.project.recording(region.source)
-                && let Some(row) = files.get_mut(&recording.file)
-            {
-                row.name_from_region(region.name, None, region.track, tracks);
-            }
-        }
     }
 
     /// Those that are there, and then the deleted ones, the newest first.
@@ -265,11 +265,14 @@ impl Editor {
                 && let Some(source) = record.object(Field::SOURCE)
             {
                 let folder = record.object(Field::TAKE);
+                let changed = |field| record.entry(field).map(|entry| entry.stamp);
                 let region = PastRegion {
                     name: record.text(Field::NAME),
                     track: place.track,
                     source: SourceId(source),
                     folder: folder.and_then(|id| folder_of(id, &self.document)),
+                    is_merged: record.is_deleted()
+                        && changed(Field::TAKE) == changed(Field::DELETED),
                 };
                 let is_there = self.project.clip(ClipId(id)).is_some();
                 regions.push(((is_there, record.created(), id), region));
