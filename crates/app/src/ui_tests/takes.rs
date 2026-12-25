@@ -916,6 +916,62 @@ fn joining_two_recordings_selects_the_new_region(cx: &mut TestAppContext) {
     assert!(r.project(|p| old.iter().all(|&id| p.clip(id).is_none())));
 }
 
+/// One track needs no file and keeps its first region, the other one gets a new region.
+#[gpui::test]
+fn joining_on_two_tracks_selects_both_results(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let track = r.clip(drums).0;
+    r.press("cmd-a", false);
+    let other = r.document.update(r.cx, |w, cx| {
+        let mut ids = w.selection().regions.clone();
+        assert_eq!(ids.len(), 2);
+        let length = w.project().clip(drums).unwrap().length;
+        let halves = w.edit(cx, |e| {
+            let track = e.add_track(TrackKind::Audio, "Room", None)?;
+            let target = moss_project_model::ClipTarget {
+                clip: drums,
+                track,
+                start: 0,
+            };
+            let left = e.copy_clips(&[target], false)?[0];
+            Ok([left, e.split_clips(&[left], length / 2)?[0]])
+        });
+        let halves = halves.unwrap();
+        ids.extend(halves);
+        w.select(Some(track), ids, cx);
+        halves[0]
+    });
+    r.press("cmd-j", false);
+    finish_join(&mut r);
+    let selected = r.selected();
+    assert_eq!(selected.len(), 2);
+    assert!(selected.contains(&other));
+    assert!(selected.iter().any(|&id| r.clip(id).0 == track));
+}
+
+#[gpui::test]
+fn joining_in_a_closed_stack_selects_the_new_region(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let track = r.clip(drums).0;
+    r.press("cmd-a", false);
+    r.document.update(r.cx, |w, cx| {
+        let mut ids = w.selection().regions.clone();
+        ids.retain(|&id| w.project().clip(id).is_some_and(|c| c.track == track));
+        let folder = moss_project_model::StackKind::Folder;
+        let main = w.change(cx, |s| s.create_track_stack(&[track], folder, ""));
+        let main = main.unwrap();
+        w.toggle_stack(main, false, false, cx);
+        assert!(w.session().closed(main, false));
+        w.select(Some(main), ids, cx);
+    });
+    r.press("cmd-j", false);
+    finish_join(&mut r);
+    let [joined] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_eq!(r.clip(joined), (track, 0));
+}
+
 #[gpui::test]
 fn flatten_and_merge_keeps_the_folder_name(cx: &mut TestAppContext) {
     let (mut f, _) = recorded_comp(cx);

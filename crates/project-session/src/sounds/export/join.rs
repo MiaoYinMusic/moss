@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use moss_audio_engine::{FRAME_EPSILON, PlanClip};
-use moss_media_files::{Format, Peaks, Sound, Store, write_wav};
+use moss_audio_engine::{FRAME_EPSILON, Fade, PlanClip};
+use moss_media_files::{Format, MediaError, Peaks, Sound, Store, write_wav};
 use moss_project_model::{
     AudioSpan, Bpm, Clip, ClipId, EditError, Editor, FadeType, FileHash, NewRecording, Project,
     SAMPLE_RATE, TempoMap, Ticks, TrackId, TrackKind,
@@ -143,10 +143,21 @@ impl Session {
             return Err(SessionError::say("These regions are being joined already."));
         }
         if groups.iter().all(|g| g.how != How::Record) {
-            let done = job_edit(&mut self.core.editor, by.as_ref(), label, |e| {
-                place(e, &groups, std::iter::empty())
-            })?;
+            let edit = |e: &mut Editor| place(e, &groups, std::iter::empty());
+            let done = if by.is_some() {
+                job_edit(&mut self.core.editor, by.as_ref(), label, edit)?
+            } else {
+                // Many notes can go out in several changes.
+                self.edit(|e| e.group(label, edit))?
+            };
             return Ok(Joined::Now(done.regions));
+        }
+        let is_midi =
+            |g: &Group| (self.project().track(g.track)).is_some_and(|t| t.kind != TrackKind::Audio);
+        if groups.iter().any(is_midi) {
+            return Err(SessionError::say(
+                "This makes a new recording. Join the MIDI regions separately.",
+            ));
         }
         for g in &mut groups {
             g.spans = g.render_spans(self.project());
@@ -371,12 +382,12 @@ impl Request {
             }
             return Ok(Some(done));
         }
+        self.check(core, sounds, sharing)?;
         for g in &self.groups {
             if !sounds.files.is_settled(&g.needs)? {
                 return Ok(None);
             }
         }
-        self.check(core, sounds, sharing)?;
         let mut parts = Vec::new();
         for g in self.groups.iter().filter(|g| g.how == How::Record) {
             parts.push(g.prepare(core, sounds, sharing)?);
@@ -466,32 +477,38 @@ fn take_edges(spans: &mut [AudioSpan], start: Ticks, end: Ticks) -> (i64, i64) {
 }
 
 fn extend(clips: &mut [PlanClip], body: i64, before: i64, after: i64) -> (i64, i64) {
-    // Leave room for a ten ms seam and a frame of rounding.
+    // Leave room for a ten ms seam and a frame of rounding. A fade that was cut
+    // in the middle goes on there.
     let (mut head, mut tail) = (0, 0);
+    let room = |fade: Fade| match fade.frames {
+        0 => i64::MAX,
+        _ => i64::from(fade.beyond),
+    };
     if let Some(c) = clips.first_mut()
         && c.start == 0
-        && c.fade_in.frames == 0
     {
         let length = (c.samples.len() / 2) as u64;
         let first = c.first_frame.min(length);
         let available = if c.reversed { length - first } else { first };
-        head = (before + 481).min(available as i64);
+        head = (before + 481).min(available as i64).min(room(c.fade_in));
         c.first_frame = if c.reversed {
             first + head as u64
         } else {
             first - head as u64
         };
         c.start -= head;
+        c.fade_in.beyond = c.fade_in.beyond.saturating_sub(head as u32);
     }
     if let Some(c) = clips.last_mut()
         && c.end == body
-        && c.fade_out.frames == 0
     {
         let length = (c.samples.len() / 2) as u64;
         let first = c.first_frame.min(length);
         let available = if c.reversed { first } else { length - first };
-        tail = (after + 481).min((available as i64 - (c.end - c.start)).max(0));
+        let available = (available as i64 - (c.end - c.start)).max(0);
+        tail = (after + 481).min(available).min(room(c.fade_out));
         c.end += tail;
+        c.fade_out.beyond = c.fade_out.beyond.saturating_sub(tail as u32);
     }
     for c in clips {
         c.start += head;
@@ -515,6 +532,12 @@ fn render(
     store: &Store,
     signals: &Signals,
 ) -> Result<Vec<(NewRecording, Sound)>, SessionError> {
+    let failed = |error: MediaError| {
+        let error = SessionError::from(error);
+        SessionError::say(format!(
+            "{error} Check the free space on the disk, then join again."
+        ))
+    };
     let mut written = Vec::new();
     for (i, part) in parts.iter().enumerate() {
         let progress = |f| signals.report((i as f32 + f) / parts.len() as f32);
@@ -523,9 +546,9 @@ fn render(
         let pairs = samples.as_chunks::<2>().0;
         if pairs.iter().all(|[a, b]| a.to_bits() == b.to_bits()) {
             let mono: Vec<_> = pairs.iter().map(|pair| pair[0]).collect();
-            write_wav(file.path(), &mono, SAMPLE_RATE, 1, Format::Float32)?;
+            write_wav(file.path(), &mono, SAMPLE_RATE, 1, Format::Float32).map_err(failed)?;
         } else {
-            write_wav(file.path(), &samples, SAMPLE_RATE, 2, Format::Float32)?;
+            write_wav(file.path(), &samples, SAMPLE_RATE, 2, Format::Float32).map_err(failed)?;
         }
         let mut peaks = Peaks::new();
         peaks.append(&samples)?;
@@ -541,7 +564,7 @@ fn render(
         if !signals.report(1.) {
             return Err(SessionError::say(CANCELLED));
         }
-        new.file = file_hash(store.put_file(file.path())?);
+        new.file = file_hash(store.put_file(file.path()).map_err(failed)?);
         done.push((new, sound));
     }
     Ok(done)
@@ -549,7 +572,8 @@ fn render(
 
 impl Part {
     fn samples(&self, progress: impl Fn(f32) -> bool) -> Result<Vec<f32>, SessionError> {
-        if self.frames > i64::from(u32::MAX) / 4 {
+        // Two channels of four bytes, and a header.
+        if self.frames > i64::from(u32::MAX) / 8 - 16 {
             return Err(SessionError::say(
                 "The file would be too large. Join fewer regions.",
             ));

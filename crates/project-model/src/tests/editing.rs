@@ -406,6 +406,26 @@ fn joining_cannot_cover_or_uncover_another_region() {
 }
 
 #[test]
+fn reuniting_two_halves_cannot_uncover_another_region() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let b = e.split_clips(&[a], BAR).unwrap()[0];
+    let new = NewRecording {
+        frames: 96_000,
+        ..two_bars(2)
+    };
+    let half = BAR / 2;
+    e.add_recording(track, new, half, half, "").unwrap();
+    let before = e.project().clone();
+    let result = e.join_clips(&[a, b]);
+    assert!(
+        matches!(result, Err(EditError::Impossible(why)) if why.starts_with("Another region lies"))
+    );
+    assert_eq!(*e.project(), before);
+}
+
+#[test]
 fn a_join_keeps_the_crossing_to_the_next_region() {
     let mut e = editor(0);
     let track = e.audio_track();

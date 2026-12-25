@@ -658,11 +658,6 @@ impl Act for Join {
             .values()
             .any(|group| matches!(s.editor.joins_at_once(&group_ids(group)), Ok(false)))
         {
-            if chosen.clips.iter().any(|c| c.kind == TrackKind::Instrument) {
-                return Err(Problem::new(
-                    "This join makes a new recording. Send MIDI and audio separately.",
-                ));
-            }
             if self.r#as.is_some() {
                 return Err(Problem::new(
                     "Joining makes a new recording. Leave out “as” and read regions from the job.",

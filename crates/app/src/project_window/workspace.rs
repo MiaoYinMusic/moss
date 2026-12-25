@@ -236,9 +236,12 @@ impl Workspace {
                     && let Some(&track) = result.tracks.first()
                 {
                     self.select(Some(track), result.regions, cx);
-                } else if result.tracks.contains(&selected)
-                    && !self.selection.regions.is_empty()
-                    && self.selected_regions().next().is_none()
+                } else if !self.selection.regions.is_empty()
+                    && self
+                        .selected_regions()
+                        .all(|c| result.regions.contains(&c.id))
+                    && (result.tracks.iter())
+                        .any(|&t| [t, self.session().visible_parent(t, false)].contains(&selected))
                 {
                     self.select(Some(selected), result.regions, cx);
                 }

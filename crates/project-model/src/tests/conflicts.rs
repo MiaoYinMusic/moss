@@ -561,6 +561,77 @@ fn two_comps_at_once_are_the_same_on_all_locked_microphones() {
 }
 
 #[test]
+fn a_merged_comp_and_a_new_choice_do_not_mix() {
+    for paint in [false, true] {
+        every_way(2, |band, way| {
+            let clip = microphones(&mut band.editors[0])[0];
+            let e = &mut band.editors[0];
+            let track = e.project().clip(clip).unwrap().track;
+            let folder = e.project().takes_of(e.project().clip(clip).unwrap());
+            let take = Some(folder.unwrap().takes[0].id);
+            let part = |start| Stroke {
+                start,
+                end: start + BEAT,
+                take,
+            };
+            e.comp(clip, &[part(BAR)]).unwrap();
+            way.part(band);
+            let new = NewRecording {
+                file: hash(9),
+                frames: 192_001,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            band.editors[0]
+                .replace_with_recording(&[clip], new, 2 * BAR, "Comp")
+                .unwrap();
+            let e = &mut band.editors[1];
+            if paint {
+                e.comp(clip, &[part(BEAT)]).unwrap();
+            } else {
+                e.choose_take(clip, crate::Choice::Take(take.unwrap()))
+                    .unwrap();
+            }
+            let winner = &band.editors[way.order[0]];
+            let expected = heard(winner, track);
+            way.settle(band);
+            for e in &band.editors {
+                assert_eq!(heard(e, track), expected);
+            }
+        });
+    }
+}
+
+#[test]
+fn of_two_joins_into_a_new_recording_the_first_one_stays() {
+    every_way(2, |band, way| {
+        let clip = microphones(&mut band.editors[0])[0];
+        let e = &mut band.editors[0];
+        let track = e.project().clip(clip).unwrap().track;
+        let right = e.split_clips(&[clip], BAR).unwrap()[0];
+        way.part(band);
+        for (i, e) in band.editors.iter_mut().enumerate() {
+            let new = NewRecording {
+                file: hash(9 + i as u8),
+                frames: 192_001,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            e.replace_with_recording(&[clip, right], new, 2 * BAR, "Voice")
+                .unwrap();
+        }
+        let expected = heard(&band.editors[way.order[0]], track);
+        way.settle(band);
+        for e in &band.editors {
+            assert_eq!(heard(e, track), expected);
+            assert_eq!(e.project().clips_on(track).count(), 1);
+        }
+    });
+}
+
+#[test]
 fn a_join_and_flattening_one_half_do_not_mix() {
     every_way(2, |band, way| {
         let clips = microphones(&mut band.editors[0]);

@@ -1327,6 +1327,125 @@ fn a_join_keeps_the_seam_to_a_part_that_stays() {
     }
 }
 
+/// Both halves belong to one folder, but another take begins right at the cut.
+#[test]
+fn a_join_keeps_a_crossing_between_two_takes_of_a_folder() {
+    let mut rig = Rig::new("A");
+    let folder = take_folder(&mut rig);
+    let p = rig.project();
+    let first = p.takes_of(p.clip(folder).unwrap()).unwrap().takes[0].id;
+    let stroke = moss_project_model::Stroke {
+        start: 0,
+        end: BAR / 2,
+        take: Some(first),
+    };
+    let right = rig.edit(|e| {
+        e.comp(folder, &[stroke])?;
+        let right = e.split_clips(&[folder], BAR / 2)?[0];
+        e.set_fade_length(&[folder], false, 100.)?;
+        e.set_fade_type(&[folder], moss_project_model::FadeType::EqP)?;
+        Ok(right)
+    });
+    compare_join(&mut rig, &[folder, right.unwrap()]);
+}
+
+/// A copied section can begin and end in the middle of a fade.
+#[test]
+fn a_join_keeps_the_rest_of_a_fade_that_was_cut() {
+    let mut rig = Rig::new("A");
+    let (track, clip) = sing(&mut rig, 2);
+    let pair = rig.edit(|e| {
+        e.set_fade_length(&[clip], true, 1000.)?;
+        e.set_fade_length(&[clip], false, 1000.)?;
+        e.add_song_section("Before", BEAT)?;
+        let part = e.add_song_section("Part", 2 * BAR - 2 * BEAT)?;
+        e.add_song_section("After", BEAT)?;
+        e.copy_song_sections(&[part], None)?;
+        let copy = in_order(e.project(), track)[1];
+        let right = e.split_clips(&[copy], 3 * BAR)?[0];
+        e.set_clip_gain(&[right], -3.)?;
+        Ok([copy, right])
+    });
+    let pair = pair.unwrap();
+    let spans = rig.project().audio_spans(track);
+    assert!(spans[1].fade_in_before_ms > 0. && spans[2].fade_out_after_ms > 0.);
+    compare_join(&mut rig, &pair);
+}
+
+/// The fade of the first part goes on in the others. Joined without it, they would get
+/// it twice.
+#[test]
+fn a_join_refuses_to_take_half_of_a_fade() {
+    for (parts, fades_in) in [(1..3, true), (0..2, false)] {
+        let mut rig = Rig::new("A");
+        let folder = take_folder(&mut rig);
+        let p = rig.project();
+        let first = p.takes_of(p.clip(folder).unwrap()).unwrap().takes[0].id;
+        let stroke = moss_project_model::Stroke {
+            start: BEAT,
+            end: 2 * BEAT,
+            take: Some(first),
+        };
+        let all = rig.edit(|e| {
+            e.set_fade_length(&[folder], fades_in, 1800.)?;
+            e.comp(folder, &[stroke])?;
+            e.flatten_takes(&[folder])
+        });
+        let all = all.unwrap();
+        let why = rig.join_regions(&all[parts], None).unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            "Another region would sound different. Select it too, or move it away."
+        );
+        compare_join(&mut rig, &all);
+    }
+}
+
+#[test]
+fn notes_and_recordings_do_not_join_in_one_step_if_a_file_is_needed() {
+    let mut rig = Rig::new("A");
+    let [a, b] = pair_to_join(&mut rig);
+    let notes = rig.edit(|e| {
+        let keys = e.add_track(TrackKind::Instrument, "Keys", None)?;
+        let first = e.add_midi_clip(keys, 0, BAR, "A")?;
+        Ok([first, e.add_midi_clip(keys, BAR, BAR, "B")?])
+    });
+    let [c, d] = notes.unwrap();
+    let before = regions(&rig);
+    let why = rig.join_regions(&[a, b, c, d], None).unwrap_err();
+    assert_eq!(
+        why.to_string(),
+        "This makes a new recording. Join the MIDI regions separately."
+    );
+    assert_eq!(regions(&rig), before);
+}
+
+/// Too large for one change, so it goes out in parts like every large edit of notes.
+#[test]
+fn a_large_join_of_notes_is_not_refused() {
+    use moss_project_model::{ControlKind, NewControl};
+    let mut rig = Rig::new("A");
+    let ids = rig.edit(|e| {
+        let keys = e.add_track(TrackKind::Instrument, "Keys", None)?;
+        let a = e.add_midi_clip(keys, 0, 128 * BAR, "A")?;
+        let wheel: Vec<_> = (0..125_000)
+            .map(|i| NewControl {
+                tick: i * 20,
+                kind: ControlKind::PitchBend,
+                amount: 0.25 + (i % 2) as f32 / 4.,
+                hold: Default::default(),
+            })
+            .collect();
+        let source = e.project().clip(a).unwrap().source;
+        e.add_controls(source, &wheel)?;
+        Ok([a, e.add_midi_clip(keys, 128 * BAR, BAR, "B")?])
+    });
+    let Joined::Now(joined) = rig.join_regions(&ids.unwrap(), None).unwrap() else {
+        panic!("notes need no recording")
+    };
+    assert_eq!(joined.len(), 1);
+}
+
 #[test]
 fn everybody_hears_a_joined_region_after_one_change() {
     let mut anna = Rig::new("Anna");
@@ -1372,6 +1491,10 @@ fn a_join_that_cannot_be_written_changes_nothing() {
     lock(0o700);
     let why = result.unwrap_err();
     assert!(why.starts_with("The regions were not joined."), "{why}");
+    assert!(
+        why.ends_with("Check the free space on the disk, then join again."),
+        "{why}"
+    );
     assert_eq!(regions(&rig), before);
     let id = start_join(&mut rig, &ids);
     finish_join(&mut rig, id).unwrap();

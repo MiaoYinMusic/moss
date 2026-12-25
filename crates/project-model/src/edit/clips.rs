@@ -10,8 +10,8 @@ use crate::project::value::{Birth, RecordingBirth};
 use crate::{
     AudioSpan, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, FadeType, Field, FileHash, Loop,
     MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId, Placement,
-    SourceId, SourceKind, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind,
-    Value, VersionId,
+    Project, SourceId, SourceKind, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId,
+    TrackKind, Value, VersionId,
 };
 
 /// Where a clip should go.
@@ -1036,7 +1036,8 @@ impl Editor {
                 "only regions on the same track can be joined",
             ));
         }
-        let continuous = clips.windows(2).all(|pair| continues(&pair[0], &pair[1]));
+        let continuous =
+            (clips.windows(2)).all(|pair| continues(&self.project, &pair[0], &pair[1]));
         if clips.iter().any(|c| c.muted != first.muted)
             || (first.muted && first.kind == TrackKind::Audio && !continuous)
         {
@@ -1060,6 +1061,10 @@ impl Editor {
             let (first, others) = (&clips[0], &clips[1..]);
             if continuous {
                 let last = &clips[clips.len() - 1];
+                let others_of = |p: &Project| {
+                    p.render_spans(first.track, |c| clips.iter().all(|x| x.id != c.id), true)
+                };
+                let before = others_of(&editor.project);
                 // They were split before.
                 if first.reversed {
                     editor.put(first.id, Field::LEFT, last.source_start);
@@ -1082,6 +1087,10 @@ impl Editor {
                 }
                 for clip in others {
                     editor.put(clip.id, Field::DELETED, true);
+                }
+                editor.settle();
+                if !same_sound(&before, &mut others_of(&editor.project)) {
+                    return Err(EditError::Impossible(AMONG));
                 }
                 return Ok(first.id);
             }
@@ -1156,6 +1165,10 @@ impl Editor {
             }
             for clip in &old {
                 e.note_bounce_source(clip.id);
+                if clip.chosen.is_some() {
+                    // What Flatten writes, so that a choice made meanwhile is a conflict.
+                    e.put(clip.id, Field::TAKE, Value::Unset);
+                }
                 e.put(clip.id, Field::DELETED, true);
             }
             e.drop_copied_comps(&old);
@@ -1173,7 +1186,13 @@ impl Editor {
             }
             let after = e.project.audio_spans(track);
             let mut rest = e.project.render_spans(track, |c| c.id != joined, true);
-            if !same_sound(&others, &mut rest)
+            // Its fades are in the file. One from a neighbour would be heard twice.
+            let fades = |s: &AudioSpan| {
+                (s.cross_in == FadeType::Out && s.fade_in_ms > 0.)
+                    || (s.cross_out == FadeType::Out && s.fade_out_ms > 0.)
+            };
+            if after.iter().any(|s| s.clip == joined && fades(s))
+                || !same_sound(&others, &mut rest)
                 || !same_edge(&before, &after, start, true)
                 || !same_edge(&before, &after, end, false)
             {
@@ -1751,10 +1770,15 @@ fn written_value(editor: &Editor, clip: ClipId, field: Field) -> Value {
 const AMONG: &str = "Another region lies among these. Select it too, or move it away.";
 const NEXT: &str = "Another region would sound different. Select it too, or move it away.";
 
-fn continues(a: &Clip, b: &Clip) -> bool {
+fn continues(p: &Project, a: &Clip, b: &Clip) -> bool {
+    let (low, high) = if a.reversed { (b, a) } else { (a, b) };
+    // Within one take, nobody hears the crossing.
     let crosses = a.fade_type != FadeType::Out && a.fade_out_ms > 0.;
+    let one_take =
+        || p.sections(low).last().map(|s| s.take) == p.sections(high).first().map(|s| s.take);
     if a.kind == TrackKind::Audio
         && ((a.transpose, a.fine_tune) != (b.transpose, b.fine_tune)
+            || (crosses && !one_take())
             || (!crosses && (a.fade_out_ms, b.fade_in_ms) != (0., 0.)))
     {
         return false;
@@ -1767,11 +1791,7 @@ fn continues(a: &Clip, b: &Clip) -> bool {
         && a.reverse == b.reverse
         && a.stretch == b.stretch
         && a.gain_db == b.gain_db
-        && (if a.reversed {
-            a.source_start == b.source_end
-        } else {
-            a.source_end == b.source_start
-        })
+        && low.source_end == high.source_start
         && a.end() == b.start
 }
 
