@@ -1143,3 +1143,23 @@ fn a_movement_at_the_end_does_not_cut_a_note_that_the_grid_would_move_there() {
     assert!(note.start < BAR && note.end - note.start > BEAT / 4);
     assert_eq!(played.controls.last().map(|c| c.amount), Some(1.));
 }
+
+#[test]
+fn a_key_goes_up_on_the_track_that_was_left_meanwhile() {
+    let (mut rig, first) = keys();
+    let (other, _) = rig.add_instrument("Pad");
+    rig.select_track(Some(first));
+    rig.play();
+    wait(&mut rig, 160);
+    on(&mut rig, 60);
+    wait(&mut rig, 160);
+    rig.select_track(Some(other));
+    tap(&mut rig, 64, 160);
+    off(&mut rig, 60);
+    let end = rig.playhead().round() as Ticks;
+    wait(&mut rig, 500);
+    rig.capture_midi().unwrap();
+    let notes = rig.project().performance(first).notes;
+    assert_eq!((notes.len(), notes[0].end), (1, end));
+    assert_eq!(heard(&rig, other), [64]);
+}
