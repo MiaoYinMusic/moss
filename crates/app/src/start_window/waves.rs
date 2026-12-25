@@ -47,13 +47,17 @@ impl StartWindow {
                 // Whoever goes on through the list wants none of what comes between.
                 cx.background_executor().timer(PAUSE).await;
                 let decoder = cx.background_spawn(async move { Decoder::open(&path, is_wanted) });
-                let mut decoder = decoder.await;
-                for lane in 0..MOST_LANES {
-                    let Some(mut it) = decoder else { return };
-                    let decoded = cx.background_spawn(async move { (it.lane(lane), it) });
-                    let (wave, it) = decoded.await;
-                    let Some(wave) = wave else { return };
-                    decoder = Some(it);
+                let Some(mut decoder) = decoder.await else {
+                    return;
+                };
+                for lane in 0.. {
+                    // At the end it is dropped there, too. A large song needs time for that.
+                    let decoded =
+                        cx.background_spawn(async move { Some((decoder.lane(lane)?, decoder)) });
+                    let Some((wave, it)) = decoded.await else {
+                        return;
+                    };
+                    decoder = it;
                     let _ = this.update(cx, |this, cx| {
                         if let Some(waves) = &mut this.waves {
                             waves.lanes.push(wave);
@@ -95,6 +99,9 @@ impl Decoder {
 
     /// `None` behind the last lane, and as soon as nobody wants it any more.
     fn lane(&mut self, lane: usize) -> Option<Wave> {
+        if lane == MOST_LANES {
+            return None;
+        }
         let (files, is_wanted) = (&self.files, &self.is_wanted);
         let is_cancelled = || is_wanted.strong_count() == 0;
         let wave = wave_of(&self.project, lane, |file| {
