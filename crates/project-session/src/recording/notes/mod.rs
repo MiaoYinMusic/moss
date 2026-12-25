@@ -987,7 +987,8 @@ impl NoteTake {
                 let regions = self.regions(editor, track).into_iter();
                 regions
                     .map(|region| {
-                        let (is_new, filled) = (region.into.is_none(), (region.start, region.end));
+                        let (is_new, filled) =
+                            (region.into.is_none(), (region.start, region.until));
                         let id = region.write(editor, &self.shared, track)?;
                         if is_new {
                             self.trim_new(editor, id, filled)?;

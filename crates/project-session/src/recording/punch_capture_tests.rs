@@ -386,6 +386,22 @@ fn a_punch_that_was_thrown_away_is_not_captured_either() {
 }
 
 #[test]
+fn a_new_region_ends_at_the_range_also_if_the_punch_was_thrown_away() {
+    for mode in OverlappingMidi::ALL {
+        let (mut rig, track) = punched((2 * BEAT, 3 * BEAT), mode);
+        rig.record().unwrap();
+        wait(&mut rig, 160);
+        tap(&mut rig, 60);
+        wait(&mut rig, 800);
+        tap(&mut rig, 61);
+        rig.cancel_recording();
+        rig.capture_midi().unwrap();
+        assert_eq!(heard(&rig, track), [60]);
+        assert_eq!(clip(&rig, track).end(), 2 * BEAT, "{mode:?}");
+    }
+}
+
+#[test]
 fn a_microphone_in_the_same_punch_leaves_the_rest_of_the_keys_to_a_capture() {
     let (mut rig, track) = punched((BEAT, 2 * BEAT), OverlappingMidi::Merge);
     let voice = rig
