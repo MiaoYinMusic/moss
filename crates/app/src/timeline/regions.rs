@@ -1459,8 +1459,10 @@ fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
 
     editor.set_clip_gain(&[id], 6.0206).unwrap();
     let project = editor.project();
-    let louder =
-        sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
+    let louder = sample_columns(project, project.clip(id).unwrap(), 878, |_| {
+        Some(peaks.clone())
+    })
+    .unwrap();
     assert_eq!(louder[200].1, columns[200].1 * 2.);
     assert_eq!(louder[440], (0., 0.));
     assert_eq!(louder[800], (1., 1.));
