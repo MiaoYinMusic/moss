@@ -825,6 +825,11 @@ fn the_cards_of_new_track_fit_beside_the_list(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.delete_all_tracks();
     r.press("f", false);
+    r.cx.simulate_resize(size(px(1440.), px(900.)));
+    r.frames();
+    // Enough for the longest name and its key.
+    let card = r.cx.debug_bounds("new-instrument").unwrap();
+    assert!(card.size.width > px(184.), "{card:?}");
     r.cx.simulate_resize(size(px(1120.), px(480.)));
     r.frames();
     for (card, key) in [
