@@ -451,10 +451,14 @@ fn found_in(name: &str, query: &str) -> Vec<Range<usize>> {
 
 #[test]
 fn what_is_found_is_marked_without_overlaps() {
-    assert_eq!(found_in("Amber Piano", "pi"), [6..8]);
-    assert_eq!(found_in("Amber Piano", "piano am vst3"), [0..2, 6..11]);
-    assert_eq!(found_in("Pianissimo", "ani pia"), [0..5]);
-    assert_eq!(found_in("Übung Orgel", "org"), [7..10]);
+    let marked = |name: &'static str, query| -> Vec<&str> {
+        let found = found_in(name, query).into_iter();
+        found.map(|range| &name[range]).collect()
+    };
+    assert_eq!(marked("Amber Piano", "pi"), ["Pi"]);
+    assert_eq!(marked("Amber Piano", "piano am vst3"), ["Am", "Piano"]);
+    assert_eq!(marked("Pianissimo", "ani pia"), ["Piani"]);
+    assert_eq!(marked("Übung Orgel", "org"), ["Org"]);
 }
 
 #[gpui::test]
