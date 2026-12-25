@@ -8,11 +8,12 @@ use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
     Automated, Bpm, Choice, ClipId, ClipTarget, Field, FileHash, FlexMode, FlexPoint, Loop,
     NewMidiTake, NewNote, NewTake, NewTakes, PitchNote, SlotId, Stroke, TICKS_PER_QUARTER as Q,
-    TakeId, Ticks, TrackId, TrackKind, UndoScope,
+    TakeId, Ticks, TrackId, TrackKind, UndoScope, Zone,
 };
 use moss_project_session::{
-    Audition, AutomationMode, BounceRange, FileState, Format, InputMonitoring, LiveEvent,
-    ParameterEdit, Preferences, SAMPLE_RATE, Session, SharingStatus, SlotStatus, Template,
+    Audition, AutomationMode, BounceRange, FileState, Format, InputMonitoring, Instrument,
+    LiveEvent, ParameterEdit, Preferences, SAMPLE_RATE, Session, SharingStatus, SlotStatus,
+    Template,
 };
 use support::{Rig, TICK, peak, until};
 
@@ -1049,6 +1050,40 @@ fn the_reason_for_silence_is_given_and_a_refused_take_ends_the_previous_one() {
         error.to_string(),
         "“Take 2” is not on this Mac yet. Try again when its file has arrived."
     );
+}
+
+#[test]
+fn a_missing_sample_counts_only_where_it_is_struck() {
+    let mut rig = Rig::new("Local");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Hits", None))
+        .unwrap();
+    let slot = rig.insert_instrument(track, Instrument::Sampler).unwrap();
+    let here = recording(&rig, "here.wav", [0.25, 0.25]);
+    for (file, key) in [(here, 60), (FileHash([9; 32]), 64)] {
+        let zone = Zone {
+            keys: (key, key),
+            ..Zone::new(file, 96_000)
+        };
+        rig.add_zone(slot, zone).unwrap();
+    }
+    let pass = NewMidiTake {
+        start: 0,
+        end: BAR,
+        notes: vec![note(0, Q, 60), note(2 * Q, Q, 64)],
+        ..Default::default()
+    };
+    let clip = rig
+        .edit(|e| e.record_midi_takes(track, None, &[pass.clone(), pass], Some(1)))
+        .unwrap();
+    rig.until("the Sampler plays what is here", |s| {
+        s.file_state(here) == FileState::Ready && s.slot_state(slot).status == SlotStatus::Ready
+    });
+    let first = take(&rig, clip, 0);
+    let error = rig.audition_take(clip, first, None, false).unwrap_err();
+    assert!(error.to_string().contains("is not on this Mac yet"));
+    rig.audition_take(clip, first, Some((0, Q)), false).unwrap();
+    assert!(peak(&rig.play_for(MOMENT)) > 0.01);
 }
 
 #[test]

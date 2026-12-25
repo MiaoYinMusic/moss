@@ -126,6 +126,7 @@ impl Sounds {
         project: &Project,
         clip: &Clip,
         take: TakeId,
+        (start, end): (Ticks, Ticks),
     ) -> Result<(), SessionError> {
         let Some(take) = project.takes_of(clip).and_then(|f| f.take(take)) else {
             return Err(SessionError::say("This take is gone. Choose another take."));
@@ -138,7 +139,7 @@ impl Sounds {
             RegionSound::UpToDate if clip.kind == TrackKind::Audio => return Ok(()),
             _ => {}
         }
-        for file in unavailable(project, self, clip, clip.start..clip.repeats_until).keys() {
+        for file in unavailable(project, self, clip, start..end).keys() {
             match self.file_state(*file) {
                 FileState::Ready | FileState::Loading(_) => continue,
                 FileState::Missing | FileState::Downloading(_) => {
