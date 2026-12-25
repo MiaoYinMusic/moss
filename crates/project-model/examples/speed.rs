@@ -71,6 +71,11 @@ fn measure(notes_per_clip: i64, with_edits: bool) {
     println!("{:40} {time:>10.1?}", "open the folder");
     let (_, time) = timed(|| Project::of(editor.document()));
     println!("{:40} {time:>10.1?}", "compute the whole view");
+    let (_, time) = timed(|| editor.audio_files());
+    println!(
+        "{:40} {time:>10.1?}",
+        "list the audio files among the notes"
+    );
     let changes: Vec<_> = (1..).zip(editor.unsent().cloned()).collect();
     let mut other = Editor::with_session(person, 5, Clock::system());
     let ((), time) = timed(|| other.receive(changes).expect("nothing to write"));
