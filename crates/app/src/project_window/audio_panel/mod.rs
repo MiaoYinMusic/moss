@@ -454,7 +454,9 @@ impl AudioPanel {
             }
             return cx.stop_propagation();
         }
-        if event.keystroke.modifiers != gpui::Modifiers::default() {
+        // With Shift the menu bar would select more tracks. Here one file is selected.
+        let modifiers = event.keystroke.modifiers;
+        if modifiers != gpui::Modifiers::default() && modifiers != gpui::Modifiers::shift() {
             return;
         }
         let index = self.index();
