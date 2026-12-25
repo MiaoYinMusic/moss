@@ -156,7 +156,13 @@ impl Editor {
                 }
             }
         }
-        self.drop_points(of, |p| !kept.contains(&p.id));
+        // A deleted track can come back after the song was rearranged.
+        if let Some(lane) = self.project.points.get(&of) {
+            let points = lane.list.clone();
+            for p in points.iter().filter(|p| !kept.contains(&p.id)) {
+                self.put(p.id, Field::DELETED, true);
+            }
+        }
         Ok(())
     }
 }

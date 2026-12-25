@@ -108,6 +108,29 @@ fn clear_only_empties_regions_then_remove_closes_the_gap_in_every_lane() {
 }
 
 #[test]
+fn automation_in_a_removed_section_stays_gone_when_the_track_returns() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let [_, verse, _] = sections(e);
+    let track = e.audio_track();
+    let lane = Automated::Pan(track);
+    let points = [(0, 0.), (5, 0.), (6, 1.), (7, 0.), (9, 0.)];
+    e.add_points(lane, &points.map(|(beat, pan)| (beat * BEAT, pan)))
+        .unwrap();
+    e.delete_tracks(&[track]).unwrap();
+    band.sync_all();
+    band.editors[1].remove_song_sections(&[verse]).unwrap();
+    band.sync_all();
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+
+    let p = band.editors[0].project();
+    assert_eq!(p.curve(lane).unwrap().at((6 * BEAT) as f64), 0.);
+    assert_eq!(p.points(lane).len(), 2);
+    assert_eq!(p.points(lane)[1].tick, 5 * BEAT);
+}
+
+#[test]
 fn a_jump_at_a_join_stays_a_jump() {
     let mut e = editor(0);
     let [_, verse, _] = sections(&mut e);
