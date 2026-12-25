@@ -167,7 +167,7 @@ struct Ingredients {
 }
 
 #[derive(Serialize)]
-struct Piece {
+pub(super) struct Piece {
     file: FileHash,
     start: Ticks,
     end: Ticks,
@@ -438,7 +438,7 @@ impl Project {
         Some(music)
     }
 
-    fn hashed_pieces(&self, passage: &Passage) -> Option<Vec<Piece>> {
+    pub(super) fn hashed_pieces(&self, passage: &Passage) -> Option<Vec<Piece>> {
         Some(match &passage.sound {
             PassageSound::Live { .. } => {
                 let music = self.live_performance(passage)?;
@@ -738,7 +738,7 @@ impl Project {
         Some(hash.finalize().into())
     }
 
-    fn settings_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
+    pub(super) fn settings_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
         match &slot.device {
             // Its notes are hashed. This one does not go through the sound.

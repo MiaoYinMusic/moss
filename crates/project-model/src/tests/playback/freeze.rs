@@ -13,6 +13,9 @@ use crate::{
 /// Of a new project.
 const BAR_FRAMES: f64 = 96_000.0;
 
+/// The rate of the arpeggiator.
+const QUARTERS: f64 = 1.0;
+
 /// Which part of the key is another one afterwards.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Changes {
@@ -79,6 +82,8 @@ impl Song {
         let keys = e.synth_track("Organ");
         let organ = e.project().slots(keys)[0].id;
         e.set_slot_state(organ, hash(90)).unwrap();
+        e.set_output_names(organ, &["Main".into(), "Room".into()])
+            .unwrap();
         let add = |e: &mut Editor, device| e.add_slot(keys, device, None, Some(hash(91))).unwrap();
         let gain = add(&mut e, plugin("Gain", false));
         let eq = add(&mut e, equalizer());
@@ -92,8 +97,10 @@ impl Song {
         let (send, hall) = e.add_send_to_new_bus(keys, "Hall").unwrap();
 
         let arp = e.synth_track("Piano");
-        e.insert_midi_effect(arp, MidiEffect::Arpeggiator, None)
+        let steps = e
+            .insert_midi_effect(arp, MidiEffect::Arpeggiator, None)
             .unwrap();
+        e.turn_knobs(steps, &[(3001, Some(QUARTERS))]).unwrap();
         e.chords(arp, 0, 3 * BAR);
 
         let voice = e.audio_track();
@@ -227,8 +234,8 @@ const KEYS: &[Row] = &[
         s.e.delete_notes(s.source, &[s.note()])
     }),
     ("quantized notes", Own, |s| {
-        let last = s.e.project().notes(s.source)[7].id;
-        s.e.quantize_notes(s.source, &[last], 5 * BEAT, 1.0)
+        let late = s.e.project().notes(s.source)[3].id;
+        s.e.quantize_notes(s.source, &[late], BAR, 1.0)
     }),
     ("a pedal", Own, |s| {
         s.e.add_controls(s.source, &[pedal(0, 1.0), pedal(BEAT, 0.0)])
