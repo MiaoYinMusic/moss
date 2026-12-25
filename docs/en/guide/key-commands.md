@@ -114,7 +114,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 
 Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them, select it too or move it away. Unmute muted regions or leave them out.
 
-Consecutive pieces of one recording fit back together without a new file if their settings still match and there’s no fade between them. For other audio, Moss makes a new recording on the same track. It sounds the same. The file includes region gains, fades, crossfades, silence in gaps, Flex and pitch edits, Transpose, Reverse, Stretch and every loop pass.
+Consecutive pieces of one recording fit back together without a new file if their settings still match and you hear no fade between them. For other audio, Moss makes a new recording on the same track. It sounds the same. The file includes region gains, fades, crossfades, silence in gaps, Flex and pitch edits, Transpose, Reverse, Stretch and every loop pass.
 
 Moss records the sound before the track’s plug-ins, fader, sends and automation. They still work on the new region. Follow Tempo is on if any of the original regions had it on.
 
