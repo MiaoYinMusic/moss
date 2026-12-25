@@ -4916,7 +4916,8 @@ fn a_join_fits_its_region_at_any_tempo() {
     }
 }
 
-/// Playback makes one sound of both halves, and nobody hears a curve without a length.
+/// Playback makes one sound of both halves, and nobody hears a curve that has no length or
+/// ends before the regions.
 #[test]
 fn a_curve_on_the_other_half_does_not_stop_a_join() {
     let mut rig = Rig::new("A");
@@ -4934,7 +4935,10 @@ fn a_curve_on_the_other_half_does_not_stop_a_join() {
     });
     let before = bounce(&mut rig);
     let id = start_join(&mut rig, &pair.unwrap());
-    rig.edit(|e| e.set_fade_curve(&[first], false, 42)).unwrap();
+    for fades_in in [false, true] {
+        rig.edit(|e| e.set_fade_curve(&[first], fades_in, 42))
+            .unwrap();
+    }
     finish_join(&mut rig, id).unwrap();
     assert_every_sample(&before, &bounce(&mut rig));
 }

@@ -1509,6 +1509,30 @@ fn joining_a_selection_by_track_leaves_out_unrelated_recordings() {
     same_song(&before, rig.project(), "join_regions");
 }
 
+/// One track needs a new recording, and the other one has only one region.
+#[test]
+fn joining_all_regions_in_a_job_leaves_out_a_track_with_one() {
+    let (mut desk, mut rig) = comp_from_two_passes();
+    let setup = request(json!([
+        {"do":"flatten_takes","regions":"r4"},
+        {"do":"delete_regions","regions":["r1","r2"]}
+    ]));
+    perform(&mut desk, &mut rig, &setup).unwrap();
+    let before = rig.project().clone();
+    let join = request(json!([{"do":"join_regions","regions":"all"}]));
+    let answer = perform(&mut desk, &mut rig, &join).unwrap();
+    let left_out = answer["done"][0]["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert_eq!(left_out[0]["region"], "r3");
+    let done = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["result"]["regions"].as_array().unwrap().len(), 1);
+    assert_eq!(rig.project().clips().count(), 2);
+    desk.undo(&mut rig, done["result"]["step"].as_u64().unwrap())
+        .unwrap();
+    same_song(&before, rig.project(), "join_regions");
+}
+
 #[test]
 fn audio_settings_round_trip_and_undo_as_one() {
     let (mut d, mut s) = prepare();
