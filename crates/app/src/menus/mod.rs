@@ -328,7 +328,8 @@ impl ProjectWindow {
         let transpose = self.keyboard_transpose(cx);
         // One more button, with a text as long as "−11  C→C♯".
         let compact = available < if transpose == 0 { 840. } else { 950. };
-        let narrow = available < 600.;
+        // The smallest window has more beside each panel but Project Audio.
+        let narrow = available < 616.;
         let has_vertical = !narrow || transpose == 0;
         let drag_label = match drag_mode {
             _ if compact => "Drag",
@@ -410,7 +411,7 @@ impl ProjectWindow {
             }
             let button = widgets::toggle_in(theme::cycle(), Popup::Transpose.id(), text, true)
                 .gap_1()
-                .child(widgets::chevron())
+                .when(!narrow, |button| button.child(widgets::chevron()))
                 .tooltip(widgets::tip(
                     "Keyboard Transpose, for MIDI keyboards and Musical Typing",
                 ));
