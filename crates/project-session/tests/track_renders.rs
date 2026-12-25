@@ -4702,3 +4702,54 @@ fn a_join_keeps_the_seam_to_the_next_part_if_the_recording_ends_there() {
     assert_eq!(parts.len(), 2);
     compare_join(&mut rig, &[first, parts[0]]);
 }
+
+/// Worked out in ticks again, the last frame of a file can end a hair before its region does.
+#[test]
+fn a_join_fits_its_region_at_any_tempo() {
+    for (bpm, start, beats) in [(90., 1, 4), (90., 2, 8), (124., 0, 31), (174., 4, 29)] {
+        let mut rig = Rig::new("A");
+        let (track, first) = sing(&mut rig, 8);
+        let file = file_of(&rig, first);
+        let whole = NewRecording {
+            frames: 768_000,
+            ..take(file)
+        };
+        let [start, end] = [start, start + beats].map(|beat| beat * BEAT);
+        let pair = rig.edit(|e| {
+            e.delete_clips(&[first])?;
+            e.set_bpm(moss_project_model::Bpm::new(bpm).unwrap())?;
+            let a = e.add_recording(track, whole.clone(), start, 0, "A")?;
+            e.trim_right(&[(a, start + BEAT)])?;
+            let b = e.add_recording(track, whole, start + BEAT, 0, "B")?;
+            e.trim_right(&[(b, end)])?;
+            e.set_fade_length(&[b], false, 50.)?;
+            Ok([a, b])
+        });
+        let pair = pair.unwrap();
+        assert_eq!(rig.project().clip(pair[1]).unwrap().end(), end, "{bpm}");
+        compare_join(&mut rig, &pair);
+    }
+}
+
+/// Playback makes one sound of both halves, and nobody hears a curve without a length.
+#[test]
+fn a_curve_on_the_other_half_does_not_stop_a_join() {
+    let mut rig = Rig::new("A");
+    let (track, first) = sing(&mut rig, 3);
+    let file = file_of(&rig, first);
+    let pair = rig.edit(|e| {
+        let half = e.split_clips(&[first], BAR)?[0];
+        e.trim_right(&[(half, 2 * BAR)])?;
+        let whole = NewRecording {
+            frames: 288_000,
+            ..take(file)
+        };
+        let other = e.add_recording(track, whole, 2 * BAR, 2 * BAR, "Other")?;
+        Ok([half, other])
+    });
+    let before = bounce(&mut rig);
+    let id = start_join(&mut rig, &pair.unwrap());
+    rig.edit(|e| e.set_fade_curve(&[first], false, 42)).unwrap();
+    finish_join(&mut rig, id).unwrap();
+    assert_every_sample(&before, &bounce(&mut rig));
+}

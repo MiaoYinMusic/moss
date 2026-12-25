@@ -1,5 +1,5 @@
 //! Joins and merges in songs that nobody has thought of. The bounce must stay the same,
-//! or nothing is joined. `MOSS_RANDOM_SONGS=9000` tries that many. Three of those differ
+//! or nothing is joined. `MOSS_RANDOM_SONGS=9000` tries that many. Four of those differ
 //! by one frame, where another tempo puts a cut between two frames.
 
 use std::collections::BTreeMap;
