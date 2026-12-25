@@ -129,6 +129,45 @@ fn the_input_is_ready_and_the_two_edges_follow_the_sound() {
 }
 
 #[test]
+fn the_input_opens_on_time_after_a_jump_to_a_faster_bar() {
+    let mut plan = song(0);
+    plan.tempo = moss_project_model::TempoMap::new(
+        Bpm::new(240.).unwrap(),
+        [(4 * BEAT, Bpm::new(60.).unwrap(), None)],
+    );
+    plan.tracks[0].punch = Some((48 * T, BEAT));
+    let mut rig = Rig::new(plan);
+    let mut writer = listen(&mut rig, true);
+    rig.send(Message::Loop(Some((0, 8 * BEAT))));
+    rig.send(Message::Seek(8 * BEAT - 330 * T));
+    rig.send(Message::Play);
+    // 16,500 frames to the jump, then 600 to the punch, both in the last callback.
+    let out = play(&mut rig, &mut writer, 17 * 1024, 1024);
+    assert_eq!(out[2 * 17_099 + 1], 0.);
+    assert!(out[2 * 17_100 + 1] > 0.);
+    assert_eq!(out.last(), Some(&0.5));
+}
+
+#[test]
+fn the_input_stays_live_after_a_jump_to_a_slower_bar() {
+    let end = 8 * BEAT;
+    let mut plan = song(0);
+    plan.tempo = moss_project_model::TempoMap::new(
+        Bpm::new(60.).unwrap(),
+        [(4 * BEAT, Bpm::new(240.).unwrap(), None)],
+    );
+    plan.tracks[0].punch = Some((end - BEAT, end - 48 * T));
+    let mut rig = Rig::new(plan);
+    let mut writer = listen(&mut rig, true);
+    rig.send(Message::Loop(Some((0, end))));
+    rig.send(Message::Seek(end - 1320 * T));
+    rig.send(Message::Play);
+    // The last callback starts 908 frames after the jump, 1,508 after punch-out.
+    play(&mut rig, &mut writer, 18 * 1024, 1024);
+    assert!(rig.renderer.track(TRACK).unwrap().carries_input);
+}
+
+#[test]
 fn starting_in_the_punch_neither_replays_the_regions_nor_interrupts_the_input() {
     for (start, delay) in [(LEFT, 0), (LEFT + T, SLOW), (RIGHT, 0)] {
         for auto in [None, Some(true), Some(false)] {

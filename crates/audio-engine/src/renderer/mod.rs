@@ -774,15 +774,19 @@ impl Renderer {
                 // is heard is decided frame by frame.
                 listening = true;
                 let near = (2 * frames + track.input_time()) as f64;
-                // After a jump the position can be a fraction of a frame early.
-                let [early, here, late] =
-                    [-near, 1.0, near].map(|by| self.stretch.at(self.frame as f64 + by));
-                let touches = |from: f64, to: f64| from < right as f64 && to > left as f64;
+                // A frame can span different numbers of ticks on either side of a jump.
+                let here = self.frame as f64;
+                let (early, late) = (here - near, here + near);
+                let frame = |tick| self.stretch.frames(tick as f64);
+                let [left, right] = [left, right].map(frame);
+                let touches = |from, to| from < right && to > left;
                 track.monitor.on = touches(early, late)
                     || self.looping.is_some_and(|(start, end)| {
-                        let (start, end) = (start as f64, end as f64);
-                        late >= end && touches(start, start + late - end)
-                            || early < start && start <= here && touches(end - (start - early), end)
+                        let [start, end] = [start, end].map(frame);
+                        let length = end - start;
+                        // After a jump the position can be a fraction of a frame early.
+                        late >= end && touches(start, late - length)
+                            || early < start && start <= here + 1. && touches(early + length, end)
                     });
             }
             if !track.monitor.on && self.state == State::Playing && self.frame == 0 {

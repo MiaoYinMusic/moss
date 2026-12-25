@@ -286,8 +286,7 @@ impl Switch {
         punch: Option<impl Fn(usize) -> bool>,
     ) {
         let source = input.zip(self.selection).filter(|(input, s)| {
-            self.on
-                && input.valid
+            input.valid
                 && input.first >= s.since
                 && usize::from(s.channels.first) + usize::from(s.channels.stereo) < input.channels
         });
