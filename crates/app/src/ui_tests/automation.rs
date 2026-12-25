@@ -295,6 +295,40 @@ fn copy_keeps_the_ride_and_paste_asks_even_if_the_setting_changed(cx: &mut TestA
 }
 
 #[gpui::test]
+fn paste_asks_again_if_the_original_moves_into_its_place(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.ride();
+    let length = r.project(|p| p.clip(MIDI).unwrap().length);
+    let at = length + BAR;
+    r.press("cmd-c", false);
+    r.timeline.update(r.cx, |t, cx| t.go_to(at, cx));
+    r.press("cmd-v", false);
+    assert!(r.asks());
+
+    r.document.update(r.cx, |w, cx| {
+        let target = ClipTarget {
+            clip: MIDI,
+            track: FIRST,
+            start: at,
+        };
+        w.edit(cx, |e| e.move_clips(&[target])).unwrap();
+    });
+    r.add_points(PAN, &[(at, 0.), (at + BEAT, -1.), (at + 2 * BEAT, 0.)]);
+    let before = r.history_len();
+    r.click_widget("automation-remember");
+    r.click_widget("automation-yes");
+    assert!(r.asks());
+    assert_eq!(r.history_len(), before);
+    assert_eq!(r.saved_choice(), MoveAutomation::Ask);
+    r.click_widget("automation-yes");
+    assert_eq!(r.clip(MIDI), (FIRST, at));
+    assert_eq!(r.clip(r.selected()[0]), (FIRST, at + length));
+    close(r.pan_at(at + BEAT), -1.);
+    close(r.pan_at(at + length + BEAT), 1.);
+    close(r.playhead(), (at + 2 * length) as f64);
+}
+
+#[gpui::test]
 fn a_failed_paste_does_not_remember_the_answer(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.ride();

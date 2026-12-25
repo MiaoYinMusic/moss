@@ -111,6 +111,12 @@ impl Timeline {
         if w.is_closed() || !placement.is_in(w.project()) {
             return None;
         }
+        if let Placement::Paste { track, at, .. } = &placement
+            && self.paste_start(w.project(), *track, *at) != *at
+        {
+            self.paste(cx);
+            return None;
+        }
         let automation = match choice {
             MoveAutomation::Never => None,
             _ => placement.automation(w),

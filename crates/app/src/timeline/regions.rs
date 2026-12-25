@@ -474,6 +474,16 @@ impl Timeline {
         cx.notify();
     }
 
+    // Never on top of what was copied, or of another copy.
+    pub(super) fn paste_start(&self, project: &Project, track: TrackId, mut at: Ticks) -> Ticks {
+        let taken = self.pasted.iter().filter(|p| p.is_on(track, project));
+        let taken: Vec<_> = taken.filter_map(|p| p.range(project)).collect();
+        while let Some(range) = taken.iter().find(|range| range.contains(&at)) {
+            at = range.end;
+        }
+        at
+    }
+
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         let at = self.playhead(cx);
         if !self.globals.copied_chords.is_empty() {
@@ -489,15 +499,8 @@ impl Timeline {
         let Some(track) = w.selection().track else {
             return;
         };
-        // Never on top of what was copied, or of another copy. While stopped, the
-        // playhead already waits behind the last one.
         let project = w.project();
-        let taken = self.pasted.iter().filter(|p| p.is_on(track, project));
-        let taken: Vec<_> = taken.filter_map(|p| p.range(project)).collect();
-        let mut at = at;
-        while let Some(range) = taken.iter().find(|range| range.contains(&at)) {
-            at = range.end;
-        }
+        let at = self.paste_start(project, track, at);
         if !w.session().closed(track, false)
             && project.track(track).is_some_and(|t| !t.kind.has_clips())
         {

@@ -621,7 +621,10 @@ fn automation_that_cannot_go_along_is_named() {
     assert_eq!(left.len(), 1);
     let slot = a[0]["slot"].as_str().unwrap();
     assert_eq!(left[0]["automation"], format!("Threshold of {slot}"));
-    assert!(left[0]["reason"].as_str().unwrap().contains("track"));
+    assert_eq!(
+        left[0]["reason"],
+        "The new track has no such control, its value there is not known, or it belongs to somebody else."
+    );
 }
 
 #[test]

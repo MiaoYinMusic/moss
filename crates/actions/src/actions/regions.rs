@@ -479,7 +479,7 @@ fn leave_out_automation(s: &mut ActionContext, of: Automated) {
         }
         Automated::Tempo => return,
     };
-    let reason = "The new track has no such control, or it belongs to somebody else.";
+    let reason = "The new track has no such control, its value there is not known, or it belongs to somebody else.";
     let curve = format!("{control} of {}", s.name_of(thing));
     s.left_out
         .push(json!({"automation": curve, "reason": reason}));
