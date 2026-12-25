@@ -257,15 +257,20 @@ fn seeking_to_the_same_tick_separates_what_was_heard() {
     let mut engine = Engine::offline(Plan::default(), RATE);
     engine.play();
     engine.advance(millis(100));
-    let before = engine.host_time();
-    engine.advance(millis(32));
-    engine.seek(engine.playhead().round() as Ticks);
-    engine.advance(millis(20));
-    let after = engine.heard_at(engine.host_time()).unwrap();
-    let before = engine.heard_at(before).unwrap();
-    assert!(before.playing && after.playing);
-    assert_ne!(before.seeks, after.seeks);
-    assert_eq!(after.seeks, engine.seeks());
+    let mut times = Vec::new();
+    for _ in 0..2 {
+        times.push(engine.host_time());
+        engine.advance(millis(32));
+        engine.seek(engine.playhead().round() as Ticks);
+        engine.advance(millis(20));
+    }
+    times.push(engine.host_time());
+    let heard: Vec<_> = (times.into_iter())
+        .map(|time| engine.heard_at(time).unwrap())
+        .collect();
+    assert!(heard.iter().all(|heard| heard.playing));
+    assert!(heard.is_sorted_by(|a, b| a.seeks < b.seeks));
+    assert_eq!(heard[2].seeks, engine.seeks());
 }
 
 #[test]
