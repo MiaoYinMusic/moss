@@ -2,6 +2,15 @@
 
 [中文](../../zh/features/mixing.md)
 
+## Add tracks
+
+**Click + above the track headers or press ⌥⌘N, choose a card and click Create.** The new tracks go below the selected track. One ⌘Z removes all of them, with their instruments. A song without tracks shows the same cards in the Tracks area. The [key commands](../guide/key-commands.md) choose and create without the mouse.
+
+- **Instrument** lists Moss’s own instruments and your plug-ins, with the same [stars and groups](instruments-and-routing.md#favorites-and-plug-in-groups) as the slot menu. Type to search. Leave it at Empty to choose later. A single new instrument opens its window.
+- **Input** shows what the input device in Settings offers. If you leave it alone, the track follows Settings.
+- **Details** has the name, color, output, number of tracks, Input Monitoring and Record Enable. Moss remembers on this Mac whether it is unfolded.
+- **Several tracks at once** can be up to 64. Tracks called Vocal become Vocal 1, Vocal 2 and so on. Audio tracks get inputs side by side. If there are too few, the other tracks follow the input in Settings.
+
 ## Select tracks
 
 **The Tracks area and mixer share the same selection.** The brighter track has focus. The inspector follows it and new tracks go below it. Selected tracks temporarily move together even with groups off. Each person has a separate selection.
