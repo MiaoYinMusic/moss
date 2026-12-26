@@ -46,6 +46,7 @@ use crate::timeline::Timeline;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::Snap;
 use crate::timeline::paint::clip_title_bottom;
+use crate::timeline::viewport::Viewport;
 
 struct Rig<'a> {
     document: Entity<Workspace>,
@@ -328,6 +329,10 @@ impl<'a> Rig<'a> {
             let entry = self.shell.read(cx).entry.as_ref().unwrap();
             entry.field.read(cx).text().to_owned()
         })
+    }
+
+    fn view(&mut self) -> Viewport {
+        self.timeline(|t| t.viewport)
     }
 
     fn tick_at(&mut self, position: Point<Pixels>) -> f64 {

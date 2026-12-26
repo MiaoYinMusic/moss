@@ -1,13 +1,9 @@
 //! The Zoom tool while ⌃⌥ are held.
 
 use super::*;
-use crate::ui_tests::zoom::{HANDS, draw_around, let_go, zoom_tool};
+use crate::ui_tests::zoom::{HANDS, cursor_style, draw_around, let_go, zoom_tool};
 
 impl Rig<'_> {
-    fn view(&self) -> Viewport {
-        self.read(|r| r.viewport)
-    }
-
     /// Whether these times fill the view, and these keys fill it or are in its middle.
     fn shows(&self, time: std::ops::Range<Ticks>, low: u8, high: u8) -> bool {
         let [left, right] = [time.start, time.end].map(|t| self.at(t, low).x);
@@ -121,16 +117,19 @@ fn the_tool_outlives_an_edit_but_not_escape_or_another_region(cx: &mut TestAppCo
 fn a_crosshair_shows_the_tool(cx: &mut TestAppContext) {
     let r = Rig::new(cx);
     let note = r.at(1200 * T, 60);
-    let roll = r.roll.clone();
     let mut cursor = |keys| {
         r.cx.simulate_mouse_move(note, None, keys);
-        r.cx.update(|window, cx| roll.read(cx).cursor(window))
+        cursor_style(r.cx)
     };
-    assert_eq!(cursor(NONE), Some(CursorStyle::OpenHand));
+    assert_eq!(cursor(NONE), "OpenHand");
     let keys = Modifiers {
         control: true,
         alt: true,
         ..NONE
     };
-    assert_eq!(cursor(keys), Some(CursorStyle::Crosshair));
+    assert_eq!(cursor(keys), "Crosshair");
+
+    // It stays until the release, also outside of the editor.
+    draw_around(r.cx, note, note - point(px(0.), px(500.)), 1);
+    assert_eq!(cursor_style(r.cx), "Crosshair");
 }

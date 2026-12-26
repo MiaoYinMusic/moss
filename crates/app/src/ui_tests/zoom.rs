@@ -1,11 +1,10 @@
 //! The keys for zooming, their hints and the Zoom tool in the Tracks area.
 
 use super::*;
-use crate::timeline::viewport::Viewport;
 use gpui::{CursorStyle, Size};
 use std::ops::Range;
 
-const NONE: Modifiers = Modifiers {
+pub(crate) const NONE: Modifiers = Modifiers {
     control: false,
     alt: false,
     shift: false,
@@ -20,7 +19,7 @@ pub(crate) const HANDS: [[(MouseButton, Modifiers); 2]; 3] = [
     [(MouseButton::Right, OPTION); 2],
     [(MouseButton::Right, OPTION), (MouseButton::Left, OPTION)],
 ];
-const OPTION: Modifiers = Modifiers { alt: true, ..NONE };
+pub(crate) const OPTION: Modifiers = Modifiers { alt: true, ..NONE };
 
 pub(crate) fn draw_around(
     cx: &mut VisualTestContext,
@@ -51,8 +50,9 @@ pub(crate) fn zoom_tool(
     let_go(cx, to, hand);
 }
 
-fn view(r: &mut Rig) -> Viewport {
-    r.timeline(|t| t.viewport)
+/// The pointer that the window shows now.
+pub(crate) fn cursor_style(cx: &VisualTestContext) -> serde_json::Value {
+    cx.read(|cx| cx.debug_state()["windows"][0]["cursor_style"].clone())
 }
 
 fn zoom(r: &mut Rig, from: Point<Pixels>, to: Point<Pixels>, hand: usize) {
@@ -82,23 +82,23 @@ fn command_plus_and_minus_zoom_sideways_but_not_while_typing(cx: &mut TestAppCon
             r.press("cmd-k", false);
         }
         assert_eq!(r.is_shown("musical-typing"), typing);
-        let before = view(&mut r);
+        let before = r.view();
         r.press("cmd-=", false);
-        let once = view(&mut r);
+        let once = r.view();
         assert!(once.ticks_per_px() < before.ticks_per_px());
         assert_eq!(once.track_height(), before.track_height());
         // From the keypad, and from keyboards with a key for "+".
         r.press("cmd-+", false);
-        assert!(view(&mut r).ticks_per_px() < once.ticks_per_px());
+        assert!(r.view().ticks_per_px() < once.ticks_per_px());
         r.press("cmd--", false);
         r.press("cmd--", false);
-        assert!((view(&mut r).ticks_per_px() - before.ticks_per_px()).abs() < 1e-6);
+        assert!((r.view().ticks_per_px() - before.ticks_per_px()).abs() < 1e-6);
     }
     r.press("cmd-k", false);
     r.edit_tempo();
-    let before = view(&mut r);
+    let before = r.view();
     r.press("cmd-=", false);
-    assert_eq!(view(&mut r), before);
+    assert_eq!(r.view(), before);
 }
 
 #[gpui::test]
@@ -131,7 +131,7 @@ fn the_zoom_sliders_name_their_keys(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_zoom_tool_fills_the_view_with_an_area_and_clicks_go_back(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let all = view(&mut r);
+    let all = r.view();
     let clips = r.project(|p| p.clips().len());
     let region = r.at(100 * T, 1);
     r.click(region);
@@ -141,7 +141,7 @@ fn the_zoom_tool_fills_the_view_with_an_area_and_clicks_go_back(cx: &mut TestApp
         let (from, to) = (r.at(3 * BAR, 3), r.at(BAR, 1));
         zoom(&mut r, from, to, hand);
         assert!(shows(&mut r, BAR..3 * BAR, 1..4), "{hand}");
-        let phrase = view(&mut r);
+        let phrase = r.view();
         let (from, to) = (r.at(BAR, 2), r.at(BAR + BAR / 2, 3));
         zoom(&mut r, from, to, hand);
         assert!(shows(&mut r, BAR..BAR + BAR / 2, 2..4), "{hand}");
@@ -152,7 +152,7 @@ fn the_zoom_tool_fills_the_view_with_an_area_and_clicks_go_back(cx: &mut TestApp
         for wanted in [phrase, all, all] {
             let at = r.at(BAR + BAR / 4, 2);
             zoom(&mut r, at, at + point(px(4.), px(3.)), hand);
-            assert_eq!(view(&mut r), wanted, "{hand}");
+            assert_eq!(r.view(), wanted, "{hand}");
             assert_eq!(r.shell(|s| s.open_popup), None);
         }
     }
@@ -163,18 +163,18 @@ fn the_zoom_tool_fills_the_view_with_an_area_and_clicks_go_back(cx: &mut TestApp
 #[gpui::test]
 fn a_flat_area_means_time_and_a_narrow_one_means_tracks(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let all = view(&mut r);
+    let all = r.view();
     let (from, to) = (r.at(BAR, 1), r.at(2 * BAR, 1));
     zoom(&mut r, from, to + point(px(0.), px(9.)), 0);
-    let time = view(&mut r);
+    let time = r.view();
     assert!(time.ticks_per_px() < all.ticks_per_px());
     assert_eq!(time.track_height(), all.track_height());
     zoom(&mut r, from, from, 0);
-    assert_eq!(view(&mut r), all);
+    assert_eq!(r.view(), all);
 
     let to = r.at(BAR, 2);
     zoom(&mut r, from, to + point(px(9.), px(0.)), 0);
-    let tracks = view(&mut r);
+    let tracks = r.view();
     assert!(tracks.track_height() > all.track_height());
     assert_eq!(tracks.ticks_per_px(), all.ticks_per_px());
     assert_eq!(tracks.tick_at(0.), all.tick_at(0.));
@@ -184,7 +184,7 @@ fn a_flat_area_means_time_and_a_narrow_one_means_tracks(cx: &mut TestAppContext)
     for _ in 0..4 {
         r.press("cmd-up", false);
     }
-    let low = view(&mut r);
+    let low = r.view();
     let count = r.project(|p| p.track_count());
     let lanes = r.timeline(|t| t.areas.lanes);
     let from = r.at(2 * BAR, count);
@@ -195,8 +195,8 @@ fn a_flat_area_means_time_and_a_narrow_one_means_tracks(cx: &mut TestAppContext)
         lanes.bottom_right() + point(px(500.), px(500.)),
         0,
     );
-    assert_eq!(view(&mut r).track_height(), low.track_height());
-    assert!(view(&mut r).ticks_per_px() < low.ticks_per_px());
+    assert_eq!(r.view().track_height(), low.track_height());
+    assert!(r.view().ticks_per_px() < low.ticks_per_px());
     let edge = r.at(end, 0).x - lanes.right();
     assert!((px(-0.03) * f32::from(lanes.size.width)..=px(0.)).contains(&edge));
 }
@@ -215,11 +215,11 @@ fn open_lanes_come_along_and_keep_their_height(cx: &mut TestAppContext) {
     }
     let center = r.timeline(|t| t.areas.lanes.center());
     r.scroll(center, point(px(0.), px(5000.)), NONE);
-    let all = view(&mut r);
+    let all = r.view();
     let click = |r: &mut Rig| {
         let at = r.at(BAR, 1);
         zoom(r, at, at, 1);
-        assert_eq!(view(r), all);
+        assert_eq!(r.view(), all);
     };
 
     let (from, to) = (r.at(BAR, 0), r.at(2 * BAR, 1));
@@ -239,32 +239,32 @@ fn open_lanes_come_along_and_keep_their_height(cx: &mut TestAppContext) {
     // Only in the lane: it comes to the top.
     zoom(&mut r, from, point(to.x, y + px(40.)), 1);
     assert!(below(&mut r).abs() < 0.5);
-    assert_eq!(view(&mut r).track_height(), all.track_height());
-    assert!(view(&mut r).ticks_per_px() < all.ticks_per_px());
+    assert_eq!(r.view().track_height(), all.track_height());
+    assert!(r.view().ticks_per_px() < all.ticks_per_px());
     click(&mut r);
 }
 
 #[gpui::test]
 fn escape_ends_the_zoom_tool_and_the_rest_of_the_drag_does_nothing(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let all = view(&mut r);
+    let all = r.view();
     let (from, to) = (r.at(BAR, 1), r.at(3 * BAR, 2));
     zoom(&mut r, from, to, 1);
-    let phrase = view(&mut r);
+    let phrase = r.view();
     assert_ne!(phrase, all);
     draw_around(r.cx, from, to, 1);
     // The view waits for the release.
-    assert_eq!(view(&mut r), phrase);
+    assert_eq!(r.view(), phrase);
     r.press("escape", false);
     r.cx.simulate_mouse_move(from, MouseButton::Left, ZOOM);
     let_go(r.cx, from, 1);
-    assert_eq!(view(&mut r), phrase);
+    assert_eq!(r.view(), phrase);
 }
 
 #[gpui::test]
 fn the_zoom_tool_leaves_other_drags_and_the_headers_alone(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let all = view(&mut r);
+    let all = r.view();
     let (track, start) = r.clip(DRUMS);
     let from = r.at(start + 100 * T, 1);
     let to = from + point(px(200.), px(0.));
@@ -276,7 +276,7 @@ fn the_zoom_tool_leaves_other_drags_and_the_headers_alone(cx: &mut TestAppContex
     assert_eq!(r.clip(DRUMS), (track, start));
     r.cx.simulate_mouse_up(to, MouseButton::Left, NONE);
     assert_ne!(r.clip(DRUMS), (track, start));
-    assert_eq!(view(&mut r), all);
+    assert_eq!(r.view(), all);
 
     let header = r.header(1, 100., 40.);
     zoom(&mut r, header, header, 1);
@@ -286,24 +286,24 @@ fn the_zoom_tool_leaves_other_drags_and_the_headers_alone(cx: &mut TestAppContex
 #[gpui::test]
 fn a_click_goes_back_from_zoom_to_fit_and_z_from_the_same_view(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let all = view(&mut r);
+    let all = r.view();
     let region = r.at(100 * T, 1);
     r.click(region);
     r.press("z", false);
-    let fitted = view(&mut r);
+    let fitted = r.view();
     let click = |r: &mut Rig| {
         let at = r.timeline(|t| t.areas.lanes.center());
         zoom(r, at, at, 0);
-        view(r)
+        r.view()
     };
     assert_eq!(click(&mut r), all);
     r.press("z", false);
-    assert_eq!(view(&mut r), fitted);
+    assert_eq!(r.view(), fitted);
     let (from, to) = (r.at(100 * T, 1), r.at(500 * T, 1));
     zoom(&mut r, from, to, 0);
     assert_eq!(click(&mut r), fitted);
     r.press("z", false);
-    assert_eq!(view(&mut r), all);
+    assert_eq!(r.view(), all);
 }
 
 #[gpui::test]
@@ -313,12 +313,12 @@ fn during_playback_the_view_stays_where_one_has_zoomed(cx: &mut TestAppContext) 
     r.advance(100);
     let (from, to) = (r.at(4 * BAR, 1), r.at(5 * BAR, 2));
     zoom(&mut r, from, to, 1);
-    let phrase = view(&mut r);
+    let phrase = r.view();
     assert!(phrase.x_of(r.playhead()) < 0.);
     r.advance(100);
     r.frames();
     assert!(r.is_playing());
-    assert_eq!(view(&mut r), phrase);
+    assert_eq!(r.view(), phrase);
 }
 
 #[gpui::test]

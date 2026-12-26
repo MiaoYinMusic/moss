@@ -411,7 +411,7 @@ impl AudioEditor {
         })
     }
 
-    pub(super) fn cursor(&self, window: &Window) -> Option<CursorStyle> {
+    fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
         let has_zoom_tool = match &self.gesture {
             Some(gesture) => matches!(gesture.drag, Drag::Zoom),

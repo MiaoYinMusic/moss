@@ -489,7 +489,7 @@ impl PianoRoll {
         }
     }
 
-    pub(super) fn cursor(&self, window: &Window) -> Option<CursorStyle> {
+    fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
         let drag = self.gesture.as_ref().map(|g| &g.drag);
         let has_zoom_tool = match drag {

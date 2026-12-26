@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::commands::{DeleteSelection, SliceAtTransients, ZoomIn};
-use crate::ui_tests::zoom::{HANDS, draw_around, let_go, zoom_tool};
-use gpui::{CursorStyle, Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
+use crate::ui_tests::zoom::{HANDS, cursor_style, draw_around, let_go, zoom_tool};
+use gpui::{Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
 use moss_project_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
 use moss_project_session::Transient;
 use std::cell::RefCell;
@@ -685,8 +685,7 @@ fn the_zoom_tool_zooms_sideways_and_changes_nothing_in_the_project(cx: &mut Test
     let from = rig.at(12_000, 0.5);
     let to = rig.at(48_000, 0.5);
     draw_around(rig.cx, from, to, 1);
-    let cursor = |rig: &mut Rig| rig.cx.update(|w, cx| editor.read(cx).cursor(w));
-    assert_eq!(cursor(&mut rig), Some(CursorStyle::Crosshair));
+    assert_eq!(cursor_style(rig.cx), "Crosshair");
     let before = rig.read(|e| e.viewport);
     rig.cx.simulate_keystrokes("escape");
     let_go(rig.cx, to, 1);
@@ -704,6 +703,60 @@ fn the_zoom_tool_zooms_sideways_and_changes_nothing_in_the_project(cx: &mut Test
     let fitted = rig.read(|e| e.viewport);
     zoom_tool(rig.cx, from, from, 1);
     assert_eq!(rig.read(|e| e.viewport), fitted);
+}
+
+#[gpui::test]
+fn option_drag_in_the_ruler_zooms_around_the_pressed_time_and_goes_there_once(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::new(cx);
+    let view = |rig: &Rig| rig.read(|e| e.viewport);
+    let lane = rig.read(|e| e.areas.lane);
+    // Closer, so that nothing holds the view at the start of the song.
+    zoom_tool(rig.cx, rig.at(24_000, 0.5), rig.at(72_000, 0.5), 0);
+    let before = view(&rig);
+    let ruler = rig.read(|e| e.areas.ruler);
+    let at = point(rig.at(40_000, 0.5).x, ruler.center().y);
+    let time = rig.read(|e| e.tick(at.x));
+    let beat = rig.read(|e| e.seek(at, NONE)).unwrap();
+    let hold = |rig: &mut Rig, right: f32, down: f32| {
+        let to = at + point(px(right), px(down));
+        // ⌥ may be let go.
+        rig.cx.simulate_mouse_move(to, MouseButton::Left, NONE);
+    };
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, ALT);
+    for down in [70., -70.] {
+        hold(&mut rig, 100., down);
+        let factor = before.ticks_per_px() / view(&rig).ticks_per_px();
+        assert!((factor.ln() - f64::from(down) * 0.01).abs() < 1e-3);
+        assert!((rig.read(|e| e.x(time)) - at.x).abs() < px(0.01));
+        assert_eq!(cursor_style(rig.cx), "ResizeUpDown");
+        hold(&mut rig, 100., 2.);
+        assert_eq!(view(&rig), before);
+    }
+    hold(&mut rig, 100., 70.);
+    let zoomed = view(&rig);
+    assert_eq!(rig.take(), []);
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, NONE);
+    assert_eq!(rig.take(), [AudioEvent::GoTo(beat)]);
+    assert_eq!(view(&rig), zoomed);
+
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, ALT);
+    hold(&mut rig, 0., 50.);
+    assert_ne!(view(&rig), zoomed);
+    rig.cx.simulate_keystrokes("escape");
+    hold(&mut rig, 0., 90.);
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, NONE);
+    assert_eq!(view(&rig), zoomed);
+    assert_eq!(rig.take(), []);
+
+    // Without ⌥ at the press, the playhead goes along.
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    let to = point(lane.left(), at.y + px(50.));
+    rig.cx.simulate_mouse_move(to, MouseButton::Left, ALT);
+    rig.cx.simulate_mouse_up(to, MouseButton::Left, ALT);
+    assert_eq!(view(&rig), zoomed);
+    assert!(matches!(rig.take()[..], [AudioEvent::GoTo(tick)] if tick < beat));
 }
 
 #[gpui::test]

@@ -1,16 +1,7 @@
 //! Zooming by dragging in the ruler with ⌥.
 
+use super::zoom::{NONE, OPTION as ALT, cursor_style, zoom_tool};
 use super::*;
-use crate::timeline::viewport::Viewport;
-
-const NONE: Modifiers = Modifiers {
-    control: false,
-    alt: false,
-    shift: false,
-    platform: false,
-    function: false,
-};
-const ALT: Modifiers = Modifiers { alt: true, ..NONE };
 
 /// How far the pointer is from the place of the press.
 fn way(right: f32, down: f32) -> Point<Pixels> {
@@ -26,10 +17,6 @@ impl Rig<'_> {
         r.scroll(at, way(-500.0, -60.0), NONE);
         assert!(r.view().x_of(0.0) < 0.0 && r.view().y_of_track(0) < 0.0);
         r
-    }
-
-    fn view(&mut self) -> Viewport {
-        self.timeline(|t| t.viewport)
     }
 
     fn hold(&mut self, at: Point<Pixels>, modifiers: Modifiers) {
@@ -80,6 +67,7 @@ impl Rig<'_> {
 #[gpui::test]
 fn down_zooms_in_and_up_zooms_out_around_the_pressed_time(cx: &mut TestAppContext) {
     let mut r = Rig::in_the_middle(cx);
+    let project = r.project(Project::clone);
     let at = r.in_seek_strip(7 * BAR);
     for down in [70.0, -70.0] {
         let before = r.view();
@@ -92,12 +80,12 @@ fn down_zooms_in_and_up_zooms_out_around_the_pressed_time(cx: &mut TestAppContex
         assert!(moved.abs() < 0.01);
         assert_eq!(view.track_height(), before.track_height());
         assert_eq!(view.y_of_track(0), before.y_of_track(0));
-        let cursor =
-            r.cx.read(|cx| cx.debug_state()["windows"][0]["cursor_style"].clone());
-        assert_eq!(cursor, "ResizeUpDown");
+        assert_eq!(cursor_style(r.cx), "ResizeUpDown");
         r.let_go(at + way(0.0, down));
+        r.cx.simulate_mouse_move(at, None, ALT);
         assert_eq!(r.view(), view);
     }
+    assert!(r.project(|p| *p == project), "a view is no edit");
 }
 
 #[gpui::test]
@@ -224,8 +212,62 @@ fn the_strips_above_the_bar_numbers_do_what_they_did(cx: &mut TestAppContext) {
     r.move_to(at + way(0.0, 50.0), alt_cmd);
     r.let_go(at + way(0.0, 50.0));
     assert!(!r.transport().punch_is_on);
+
+    r.press("g", false);
+    r.frames();
+    let at = r.in_signature_track(3 * BAR);
+    r.hold(at, ALT);
+    r.move_to(at + way(0.0, 50.0), ALT);
+    r.let_go(at + way(0.0, 50.0));
     assert_eq!(r.view(), before);
     assert_eq!(r.playhead(), 0.0);
+}
+
+#[gpui::test]
+fn the_zoom_tool_goes_back_past_a_zoom_in_the_ruler(cx: &mut TestAppContext) {
+    let mut r = Rig::in_the_middle(cx);
+    let before = r.view();
+    let (from, to) = (r.at(6 * BAR, 2), r.at(8 * BAR, 3));
+    zoom_tool(r.cx, from, to, 0);
+    r.frames();
+    let at = r.in_seek_strip(7 * BAR);
+    r.hold(at, ALT);
+    r.move_to(at + way(0.0, 50.0), ALT);
+    r.let_go(at + way(0.0, 50.0));
+    let at = r.at(7 * BAR, 2);
+    zoom_tool(r.cx, at, at, 0);
+    assert_eq!(r.view(), before);
+}
+
+#[gpui::test]
+fn the_ruler_of_the_piano_roll_zooms_only_the_piano_roll(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.frames();
+    let (tracks, roll) = (r.view(), r.shell(|s| s.roll.clone()));
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let mut notes = r.project(|p| p.notes(source).to_vec());
+    notes.sort_by_key(|n| n.start);
+    let ids = [notes[0].id.raw(), notes[notes.len() - 1].id.raw()];
+    let places = |r: &mut Rig| {
+        r.cx.read(|cx| ids.map(|id| roll.read(cx).middle_of(id).unwrap()))
+    };
+    let before = places(&mut r);
+    // Below the bar with the menus, in the lower half of the ruler.
+    let top = r.cx.debug_bounds("region-editor").unwrap().top();
+    let at = point((before[0].x + before[1].x) / 2.0, top + px(61.0));
+    r.hold(at, ALT);
+    r.move_to(at + way(60.0, 70.0), ALT);
+    r.let_go(at + way(60.0, 70.0));
+    let now = places(&mut r);
+    for (was, is) in before.into_iter().zip(now) {
+        assert!(((is.x - at.x) / (was.x - at.x) - 0.7_f32.exp()).abs() < 0.01);
+        assert_eq!(is.y, was.y);
+    }
+    assert_eq!(r.view(), tracks);
+    assert!(r.playhead() > 0.0);
 }
 
 #[gpui::test]
