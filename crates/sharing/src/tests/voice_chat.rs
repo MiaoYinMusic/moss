@@ -857,7 +857,8 @@ fn a_call_leaves_nothing_on_the_server() {
         let mut files = Vec::new();
         for entry in fs::read_dir(folder).unwrap() {
             let entry = entry.unwrap();
-            let changed = entry.metadata().unwrap().modified().unwrap();
+            // Windows brings the times in the folder up to date later than those of the file.
+            let changed = fs::metadata(entry.path()).unwrap().modified().unwrap();
             if entry.file_type().unwrap().is_dir() {
                 files.push((entry.path(), vec![], changed));
                 files.extend(contents(&entry.path()));
@@ -888,7 +889,9 @@ fn a_call_leaves_nothing_on_the_server() {
     eventually("nothing to hear", || b.hear().is_some());
     drop((a, b));
     thread::sleep(Duration::from_millis(50));
-    assert!(contents(&temp.0.join("server")) == before);
+    let after = contents(&temp.0.join("server"));
+    let new: Vec<_> = after.iter().filter(|it| !before.contains(it)).collect();
+    assert!(after == before, "{new:?}");
 }
 
 #[test]

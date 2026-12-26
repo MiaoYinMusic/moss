@@ -92,18 +92,7 @@ jobs:
         include:
           - part: sharing
             run: |
-              for i in 1 2 3; do cargo test --locked --no-fail-fast -p moss-sharing || true; done
-          - part: session
-            run: |
-              for i in 1 2 3; do cargo test --locked --no-fail-fast -p moss-project-session --test sharing || true; done
-          - part: take
-            run: |
-              cargo test --locked -p moss-project-session --test sharing --no-run
-              bad=0
-              for i in {1..100}; do
-                cargo test --locked -q -p moss-project-session --test sharing -- a_remote_server_keeps_the_project_when_anna_closes > out.txt 2>&1 || { bad=$((bad + 1)); grep -A1 panicked out.txt; }
-              done
-              echo "RESULT $bad of 100 failed"
+              for i in {1..12}; do cargo test --locked --no-fail-fast -p moss-sharing --lib || true; done
     defaults:
       run:
         shell: bash
