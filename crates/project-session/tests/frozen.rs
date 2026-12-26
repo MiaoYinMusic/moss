@@ -270,7 +270,8 @@ fn everybody_hears_of_plug_ins_that_come_and_go() {
     let mut rig = Rig::new("Anna");
     let (track, _) = frozen_bass(&mut rig);
     let slots: Vec<_> = rig.project().slots(track).iter().map(|s| s.id).collect();
-    let steps: [(SlotStatus, fn(&mut Rig, TrackId)); 3] = [
+    type Step = fn(&mut Rig, TrackId);
+    let steps: [(SlotStatus, Step); 3] = [
         (SlotStatus::Ready, |rig, track| {
             rig.unfreeze_track(track).unwrap()
         }),
@@ -433,7 +434,7 @@ fn a_damaged_or_missing_file_unfreezes_its_track() {
         }),
         ("unreadable", |path| {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o0)).unwrap();
         }),
     ];
     for (what, destroy) in ways {
