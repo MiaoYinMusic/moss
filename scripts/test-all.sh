@@ -102,13 +102,16 @@ build() {
 }
 
 story() {
-    local file=scripts/ui-tests/$1.py
+    local file=scripts/ui-tests/$1.py clips
     if [[ -f $file ]]; then
         exec scripts/ui-tests/run-two-windows.sh "$out/$1" "$file"
     else
+        file=scripts/ui-tests/$1.txt
+        # The first line of a story can ask for a song with regions.
+        clips=$(sed -n '1s/.* --clips \([0-9]*\)$/\1/p' "$file")
         # Apple's Audio Units are for the story about them.
         MOSS_DRIVE_APPLE_AU=$([[ $1 == au ]] && echo 1 || echo 0) \
-            exec scripts/ui-tests/run-one-window.sh "$out/$1" "scripts/ui-tests/$1.txt" --demo --clips 0
+            exec scripts/ui-tests/run-one-window.sh "$out/$1" "$file" --demo --clips "${clips:-0}"
     fi
 }
 
