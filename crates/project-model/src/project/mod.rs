@@ -7,6 +7,7 @@ pub(super) mod automation_curve;
 pub(super) mod build_project;
 pub(super) mod flex;
 pub(super) mod id;
+pub(super) mod logarithms;
 pub(super) mod mixing;
 pub(super) mod sampler_zones;
 pub(super) mod stacks;

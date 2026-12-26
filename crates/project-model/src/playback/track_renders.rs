@@ -15,6 +15,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::playback::instrument_renders::hash_of;
+use crate::project::logarithms::Logarithms;
 use crate::project::value::{PrintBirth, PrintPiece};
 use crate::{
     AudioSpan, Automated, Bend, Bpm, ChangeId, Clip, ClipId, Curve, Device, FileHash, Fit, Motion,
@@ -354,18 +355,20 @@ impl Project {
     ///
     /// It is the same for copies in the same place of a bar.
     pub fn print_recipe(&self, passage: &Passage, segment: &Segment) -> Option<PrintRecipe> {
-        self.print_hashes(passage, segment).map(|found| found.0)
+        let found = self.print_hashes(passage, segment, Logarithms::SAME_EVERYWHERE);
+        found.map(|found| found.0)
     }
 
     fn print_hashes(
         &self,
         passage: &Passage,
         segment: &Segment,
+        logarithms: Logarithms,
     ) -> Option<(PrintRecipe, Vec<EffectHash>)> {
         let (start, end) = (passage.start, passage.end);
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
-            Some((*id, self.effect_hash(slot, start, end)?))
+            Some((*id, self.effect_hash(slot, start, end, logarithms)?))
         });
         let effects: Vec<_> = effects.collect::<Option<_>>()?;
         let bar = self.bars().at(start);
@@ -650,7 +653,13 @@ impl Project {
         Some(found)
     }
 
-    fn detector_hash(&self, source: TrackId, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
+    fn detector_hash(
+        &self,
+        source: TrackId,
+        start: Ticks,
+        end: Ticks,
+        logarithms: Logarithms,
+    ) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
         hash.update(b"side chain 1");
         hash.update(source.raw().to_le_bytes());
@@ -660,7 +669,7 @@ impl Project {
             hash.update(id.raw().to_le_bytes());
             let mut level = |of| {
                 if let Some(curve) = self.heard_curve(of) {
-                    let course = course(curve, start, end);
+                    let course = course(curve, start, end, logarithms);
                     let values: Vec<_> = course.iter().map(|p| (p.0, p.1)).collect();
                     let mut level = Sha256::new();
                     level.update(postcard::to_stdvec(&values).unwrap_or_default());
@@ -730,14 +739,20 @@ impl Project {
         Some(hash.finalize().into())
     }
 
-    fn effect_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
+    fn effect_hash(
+        &self,
+        slot: &Slot,
+        start: Ticks,
+        end: Ticks,
+        logarithms: Logarithms,
+    ) -> Option<[u8; 32]> {
         let settings = self.settings_hash(slot, start, end)?;
         let Some(source) = slot.side_chain else {
             return Some(settings);
         };
         let mut hash = Sha256::new();
         hash.update(settings);
-        hash.update(self.detector_hash(source, start, end)?);
+        hash.update(self.detector_hash(source, start, end, logarithms)?);
         Some(hash.finalize().into())
     }
 
@@ -784,7 +799,7 @@ impl Project {
             };
             hash.update(number.to_le_bytes());
             hash.update([motion_number(curve.motion())]);
-            let course = course(curve, start, end);
+            let course = course(curve, start, end, Logarithms::SAME_EVERYWHERE);
             for (tick, value, _) in &course {
                 hash.update(tick.to_le_bytes());
                 hash.update(value.to_bits().to_le_bytes());
@@ -801,8 +816,25 @@ impl Project {
 
     /// The print of a passage behind `segment`, as everything is now.
     pub fn exact_print(&self, passage: &Passage, segment: &Segment) -> Option<&Print> {
-        let recipe = self.print_recipe(passage, segment)?;
-        self.print(*self.prints.by_recipe.get(&recipe)?)
+        let mut accepted = self.accepted_logarithms(segment).iter();
+        accepted.find_map(|logarithms| {
+            let (recipe, _) = self.print_hashes(passage, segment, *logarithms)?;
+            self.print(*self.prints.by_recipe.get(&recipe)?)
+        })
+    }
+
+    /// How the levels that a side chain hears may have been calculated in a print that still
+    /// fits: the faders and sends of the tracks that go to its bus. Up to 0.2.11, Moss took
+    /// the logarithms of the system. So what a Mac has printed stays right on a Mac. Another
+    /// computer cannot repeat them, and prints the few anew that differ.
+    fn accepted_logarithms(&self, segment: &Segment) -> &'static [Logarithms] {
+        const ALL: [Logarithms; 2] = [Logarithms::SAME_EVERYWHERE, Logarithms::OF_THE_SYSTEM];
+        let mut slots = segment.through.iter().filter_map(|id| self.slot(*id));
+        let has_side_chain = slots.any(|slot| slot.side_chain.is_some());
+        match cfg!(target_os = "macos") && has_side_chain {
+            true => &ALL,
+            false => &ALL[..1],
+        }
     }
 
     /// The whole of it, where the passage lies.
@@ -875,12 +907,13 @@ impl Project {
         // or read a reversed recording from the wrong end.
         let whole = matches!(&passage.sound, PassageSound::Audio(spans) if spans.iter().any(|s|
             s.reversed || s.cross_in != crate::FadeType::Out || s.cross_out != crate::FadeType::Out));
+        let accepted = self.accepted_logarithms(segment);
         let mut now = HashMap::new();
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
-            now.insert(
-                *id,
-                self.effect_hash(self.slot(*id)?, passage.start, passage.end)?,
-            );
+            let slot = self.slot(*id)?;
+            let hash = |&with| self.effect_hash(slot, passage.start, passage.end, with);
+            let hashes: Option<Vec<_>> = accepted.iter().map(hash).collect();
+            now.insert(*id, hashes?);
         }
         let candidates = candidates.iter().rev().filter_map(|id| self.print(*id));
         // Far back, there is nothing that anybody remembers.
@@ -889,7 +922,7 @@ impl Project {
             let fits = effects.clone().map(|(id, _)| id).eq(&segment.through)
                 && effects
                     .clone()
-                    .all(|(id, hash)| now.get(id).is_none_or(|now| now == hash));
+                    .all(|(id, hash)| now.get(id).is_none_or(|now| now.contains(hash)));
             (fits && is_here(print.file)).then_some(())?;
             if whole {
                 let db = pieces.first()?.gain_db - print.pieces.first()?.gain_db;
@@ -1009,14 +1042,15 @@ impl Project {
                 }
                 let mut input = None;
                 for segment in &segments {
-                    let Some((recipe, effects)) = self.print_hashes(&passage, segment) else {
+                    let hashes = self.print_hashes(&passage, segment, Logarithms::SAME_EVERYWHERE);
+                    let Some((recipe, effects)) = hashes else {
                         break;
                     };
                     let is_again = is_mine(segment) && is_wanted_again(*track, &recipe);
-                    if let Some(print) = self.prints.by_recipe.get(&recipe)
+                    if let Some(print) = self.exact_print(&passage, segment)
                         && !is_again
                     {
-                        input = Some(*print);
+                        input = Some(print.id);
                         continue;
                     }
                     // Whoever comes later in the strip waits for this one.
@@ -1254,12 +1288,17 @@ impl Prints {
 
 /// A curve between two times, counted from the first. One that stays level is one
 /// value, wherever its points are.
-fn course(curve: &Curve, start: Ticks, end: Ticks) -> Vec<(Ticks, f64, Bend)> {
+fn course(
+    curve: &Curve,
+    start: Ticks,
+    end: Ticks,
+    logarithms: Logarithms,
+) -> Vec<(Ticks, f64, Bend)> {
     let (from, to) = (start as f64, end as f64);
     if curve.is_level(from, to) {
-        return vec![(0, curve.at(from), Bend::STRAIGHT)];
+        return vec![(0, curve.at_with(from, logarithms), Bend::STRAIGHT)];
     }
-    let part = curve.cut(start, end);
+    let part = curve.cut_with(start, end, logarithms);
     let (before, at_end) = part.split_at(part.partition_point(|p| p.0 < end));
     let mut points = before.to_vec();
     // Nothing is added where there is no jump, so that older prints still fit.
@@ -1270,7 +1309,7 @@ fn course(curve: &Curve, start: Ticks, end: Ticks) -> Vec<(Ticks, f64, Bend)> {
         points.push(*first);
     }
     // Older prints have the end with the rounding of a fader.
-    points.push((end, curve.at(to), Bend::STRAIGHT));
+    points.push((end, curve.at_with(to, logarithms), Bend::STRAIGHT));
     points.iter_mut().for_each(|p| p.0 -= start);
     points
 }
@@ -1516,7 +1555,7 @@ mod tempo_tests {
             (Motion::Straight, vec![(0, 0.2), (100, 0.8), (100, 0.1)], 3),
         ] {
             let curve = Curve::new(motion, points).unwrap();
-            let course = course(&curve, 0, 100);
+            let course = course(&curve, 0, 100, Logarithms::SAME_EVERYWHERE);
             assert_eq!(course.len(), len, "{course:?}");
         }
     }

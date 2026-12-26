@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::project::logarithms::Logarithms;
 use crate::{MAX_VOLUME_DB, MIN_VOLUME_DB, Point, Ticks};
 
 /// How a value gets from one point to the next.
@@ -126,6 +127,10 @@ impl Curve {
 
     /// The value at a time, which may lie between two ticks.
     pub fn at(&self, tick: f64) -> f64 {
+        self.at_with(tick, Logarithms::OF_THE_SYSTEM)
+    }
+
+    pub(crate) fn at_with(&self, tick: f64, logarithms: Logarithms) -> f64 {
         let next = self.points.partition_point(|p| p.0 as f64 <= tick);
         let Some(&(from, before, bend)) = next.checked_sub(1).and_then(|i| self.points.get(i))
         else {
@@ -135,21 +140,32 @@ impl Curve {
             return before;
         };
         let share = (tick - from as f64) / (to - from) as f64;
-        self.motion.between(before, after, bend.way(share))
+        let share = bend.way(share);
+        self.motion.between_with(before, after, share, logarithms)
     }
 
     /// The part from one time to another as points of its own, with one at each end. It
     /// has the same course, also if this cuts a bent line. If the last ones share a
     /// time, the curve jumps there.
     pub fn cut(&self, from: Ticks, to: Ticks) -> Vec<(Ticks, f64, Bend)> {
+        self.cut_with(from, to, Logarithms::OF_THE_SYSTEM)
+    }
+
+    pub(crate) fn cut_with(
+        &self,
+        from: Ticks,
+        to: Ticks,
+        logarithms: Logarithms,
+    ) -> Vec<(Ticks, f64, Bend)> {
+        let at = |tick| self.at_with(tick as f64, logarithms);
         let points = &self.points;
         let first = points.partition_point(|p| p.0 <= from);
         let last = points.partition_point(|p| p.0 <= to);
-        let mut part = vec![(from, self.at(from as f64), self.bend_at(from, to))];
+        let mut part = vec![(from, at(from), self.bend_at(from, to))];
         let bend = |i| self.bend_after(i, from, to);
         part.extend((first..last).map(|i| (points[i].0, points[i].1, bend(i))));
         if part.last().is_some_and(|p| p.0 < to) {
-            part.push((to, self.at(to as f64), Bend::STRAIGHT));
+            part.push((to, at(to), Bend::STRAIGHT));
         }
         part
     }
@@ -210,13 +226,17 @@ impl Curve {
 impl Motion {
     /// The value at this share of the way from one to another.
     pub fn between(self, from: f64, to: f64, share: f64) -> f64 {
+        self.between_with(from, to, share, Logarithms::OF_THE_SYSTEM)
+    }
+
+    fn between_with(self, from: f64, to: f64, share: f64, logarithms: Logarithms) -> f64 {
         if from == to {
             return from;
         }
         match self {
             Self::Fader => {
-                let (a, b) = (fader_position(from), fader_position(to));
-                fader_decibels(a + (b - a) * share)
+                let [a, b] = [from, to].map(|decibels| position(decibels, logarithms));
+                self::decibels(a + (b - a) * share, logarithms)
             }
             Self::Straight => from + (to - from) * share,
             Self::Step => from,
@@ -281,10 +301,14 @@ pub fn thinned(
 /// The lower third of its travel covers silence to -20 dB. The upper part gives
 /// small changes near unity enough room, with 0 dB at 83% of the way up.
 pub fn fader_position(decibels: f64) -> f64 {
+    position(decibels, Logarithms::OF_THE_SYSTEM)
+}
+
+fn position(decibels: f64, logarithms: Logarithms) -> f64 {
     if decibels <= MIN_VOLUME_DB {
         0.0
     } else if decibels <= -20.0 {
-        0.3 * 10f64.powf((decibels + 20.0) / 40.0)
+        0.3 * (logarithms.pow10)((decibels + 20.0) / 40.0)
     } else {
         0.3 + 0.7 * (decibels.min(MAX_VOLUME_DB) + 20.0) / 26.0
     }
@@ -293,9 +317,13 @@ pub fn fader_position(decibels: f64) -> f64 {
 /// The opposite of [`fader_position`]. The lowest end is [`MIN_VOLUME_DB`], which is
 /// silence.
 pub fn fader_decibels(position: f64) -> f64 {
+    decibels(position, Logarithms::OF_THE_SYSTEM)
+}
+
+fn decibels(position: f64, logarithms: Logarithms) -> f64 {
     let position = position.clamp(0.0, 1.0);
     let decibels = if position <= 0.3 {
-        40.0 * (position / 0.3).log10() - 20.0
+        40.0 * (logarithms.log10)(position / 0.3) - 20.0
     } else {
         (position - 0.3) * 26.0 / 0.7 - 20.0
     };
