@@ -395,6 +395,8 @@ fn a_template_is_replaced_as_a_whole() {
     rack.begin("Open", 0);
 }
 
+/// Windows renames no folder with an open file.
+#[cfg(unix)]
 #[test]
 fn a_lock_is_that_of_the_folder_which_has_the_name_now() {
     let rack = Rack::new("template-lock");
@@ -417,6 +419,7 @@ fn a_lock_is_that_of_the_folder_which_has_the_name_now() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn what_is_left_of_a_deleted_folder_can_be_found_again() {
     use std::os::unix::fs::PermissionsExt;

@@ -425,14 +425,14 @@ impl ProjectFolder {
     /// The opened log keeps its inode and birth time across a rename or
     /// remount. The device number can change when the disk comes back.
     pub fn local_id(&self) -> io::Result<String> {
-        use std::os::unix::fs::MetadataExt;
         let meta = self.log.metadata()?;
         let birth = meta
             .created()?
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        Ok(format!("{}-{birth}", meta.ino()))
+        let (_, number) = project_file::id_of(&self.log)?;
+        Ok(format!("{number}-{birth}"))
     }
 
     /// Where recordings, renders and plug-in settings belong. `moss-media-files` looks
@@ -508,9 +508,13 @@ impl ProjectFolder {
 
     /// The log again as it is now.
     pub(crate) fn read_again(&self) -> io::Result<Vec<Logged>> {
-        use std::os::unix::fs::FileExt;
         let mut bytes = vec![0; self.log_length as usize];
-        self.log.read_exact_at(&mut bytes, 0)?;
+        let mut log = &self.log;
+        log.seek(SeekFrom::Start(0))?;
+        let read = log.read_exact(&mut bytes);
+        // The next record goes there.
+        log.seek(SeekFrom::Start(self.log_length))?;
+        read?;
         match read_log(&bytes) {
             Ok((log, length)) if length == bytes.len() && bytes.starts_with(LOG_HEADER) => Ok(log),
             _ => Err(io::Error::other(

@@ -17,7 +17,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::change::{Author, Change, ChangeKind, Write};
@@ -144,7 +143,7 @@ impl Snapshot {
         let folder = path.parent().unwrap_or(Path::new(""));
         remove_unfinished(folder);
         let taken = || FolderError::AlreadyExists(path.to_owned());
-        let id = || path.symlink_metadata().map(|it| (it.dev(), it.ino())).ok();
+        let id = || project_file::id_at(path).ok();
         let old = id();
         if !replace && old.is_some() {
             return Err(taken());
@@ -169,12 +168,18 @@ impl Snapshot {
             FolderError::Io(_, cause) => error(cause),
             other => other,
         });
-        let written = written.and_then(|_new| match id() {
-            // Never onto a folder with something in it.
-            None => fs::rename(&unfinished, path).map_err(error),
-            // The old one is gone with the next line.
-            now if now == old => project_file::exchange(&unfinished, path).map_err(error),
-            Some(_) => Err(taken()),
+        let written = written.and_then(|_new| {
+            // Windows renames no folder while something in it is open. That goes for one that
+            // somebody opens now, too.
+            #[cfg(windows)]
+            drop((_new, _closed));
+            match id() {
+                // Never onto a folder with something in it.
+                None => fs::rename(&unfinished, path).map_err(error),
+                // The old one is gone with the next line.
+                now if now == old => project_file::exchange(&unfinished, path).map_err(error),
+                Some(_) => Err(taken()),
+            }
         });
         remove_folder(&unfinished);
         written

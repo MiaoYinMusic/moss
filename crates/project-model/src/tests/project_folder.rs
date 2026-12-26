@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::project_file::links::symlink;
 use crate::{EditError, FolderError, InputChannels, ProjectFolder, Snapshot, UndoScope};
 
 /// A folder of its own for each test, removed at the end.
@@ -358,11 +359,12 @@ fn copying_refuses_a_link_at_the_destination() {
     let dest = scratch.0.join("copy");
     fs::write(&source, b"music").unwrap();
     fs::write(&target, b"private").unwrap();
-    std::os::unix::fs::symlink(&target, &dest).unwrap();
-    assert!(crate::project_file::copy(&source, &dest).is_err());
-    assert_eq!(fs::read(&target).unwrap(), b"private");
-    assert_eq!(fs::read_link(&dest).unwrap(), target);
-    fs::remove_file(&dest).unwrap();
+    if symlink(&target, &dest) {
+        assert!(crate::project_file::copy(&source, &dest).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"private");
+        assert_eq!(fs::read_link(&dest).unwrap(), target);
+        fs::remove_file(&dest).unwrap();
+    }
     fs::hard_link(&target, &dest).unwrap();
     assert!(crate::project_file::copy(&source, &dest).is_err());
     assert_eq!(fs::read(&target).unwrap(), b"private");
@@ -600,14 +602,15 @@ fn a_shared_arrangement_survives_reopening_and_an_older_reader() {
 
 #[test]
 fn opening_never_writes_through_metadata_links() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
     let scratch = Scratch::new("metadata-links");
     let path = scratch.project();
     drop(Editor::create(&path, person(0)).unwrap());
     let victim = scratch.0.join("private");
     fs::write(&victim, "untouched").unwrap();
     for name in ["local.new", "local-extra.new", "local-extra"] {
-        symlink(&victim, path.join(name)).unwrap();
+        if !symlink(&victim, &path.join(name)) {
+            return;
+        }
     }
     let mut editor = open(&path);
     editor
@@ -619,7 +622,11 @@ fn opening_never_writes_through_metadata_links() {
     for name in ["local", "local-extra"] {
         let meta = path.join(name).symlink_metadata().unwrap();
         assert!(meta.is_file());
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
     }
 }
 
@@ -634,7 +641,9 @@ fn opening_never_repairs_a_linked_log() {
     let mut bytes = fs::read(&victim).unwrap();
     bytes.extend(b"broken");
     fs::write(&victim, &bytes).unwrap();
-    std::os::unix::fs::symlink(&victim, log).unwrap();
+    if !symlink(&victim, &log) {
+        return;
+    }
     assert!(Editor::open(&path, person(1)).is_err());
     assert_eq!(fs::read(victim).unwrap(), bytes);
 }

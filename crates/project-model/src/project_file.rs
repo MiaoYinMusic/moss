@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -13,10 +14,70 @@ const NO_FOLLOW: i32 = 0x100;
 #[cfg(target_os = "linux")]
 const NO_FOLLOW: i32 = 0o400000;
 
+/// On Windows, a new file is as private as its folder, and `check_file` keeps links out.
 pub(crate) fn options() -> OpenOptions {
     let mut options = File::options();
+    #[cfg(unix)]
     options.custom_flags(NO_FOLLOW).mode(0o600);
     options
+}
+
+/// A disk and a number there. A file or folder keeps them when it gets another name.
+pub type FileId = (u64, u64);
+
+/// What has this name. Does not follow a link.
+#[cfg(unix)]
+pub fn id_at(path: &Path) -> io::Result<FileId> {
+    path.symlink_metadata().map(|meta| (meta.dev(), meta.ino()))
+}
+
+#[cfg(unix)]
+pub fn id_of(file: &File) -> io::Result<FileId> {
+    file.metadata().map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// How many names this file has on its disk.
+#[cfg(unix)]
+pub fn names_of(file: &File) -> io::Result<u64> {
+    file.metadata().map(|meta| meta.nlink())
+}
+
+#[cfg(unix)]
+pub fn names_at(path: &Path) -> io::Result<u64> {
+    path.symlink_metadata().map(|meta| meta.nlink())
+}
+
+#[cfg(windows)]
+pub fn id_at(path: &Path) -> io::Result<FileId> {
+    id_of(&look_at(path)?)
+}
+
+#[cfg(windows)]
+pub fn id_of(file: &File) -> io::Result<FileId> {
+    let info = winapi_util::file::information(file)?;
+    Ok((info.volume_serial_number(), info.file_index()))
+}
+
+#[cfg(windows)]
+pub fn names_of(file: &File) -> io::Result<u64> {
+    Ok(winapi_util::file::information(file)?.number_of_links())
+}
+
+#[cfg(windows)]
+pub fn names_at(path: &Path) -> io::Result<u64> {
+    names_of(&look_at(path)?)
+}
+
+/// A file, a folder or a link itself, whoever else has it open. It cannot be read.
+#[cfg(windows)]
+fn look_at(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_FLAG_BACKUP_SEMANTICS and FILE_FLAG_OPEN_REPARSE_POINT from <winbase.h>.
+    const FOLDER_TOO: u32 = 0x0200_0000;
+    const NO_FOLLOW: u32 = 0x0020_0000;
+    let mut options = File::options();
+    options.access_mode(0).custom_flags(FOLDER_TOO | NO_FOLLOW);
+    options.open(path)
 }
 
 /// Create one child of a known directory, or verify that it is a directory.
@@ -41,8 +102,7 @@ pub fn check_directory(path: &Path) -> io::Result<()> {
 /// In particular, never repair or append to a log with another name outside
 /// the project. Reject special files before opening them, as a FIFO could block.
 pub(crate) fn check_file(path: &Path) -> io::Result<()> {
-    let meta = path.symlink_metadata()?;
-    if meta.is_file() && meta.nlink() == 1 {
+    if path.symlink_metadata()?.is_file() && names_at(path)? == 1 {
         Ok(())
     } else {
         Err(io::Error::other(format!(
@@ -54,8 +114,7 @@ pub(crate) fn check_file(path: &Path) -> io::Result<()> {
 
 /// Whether this open file is still the one with this name.
 pub(crate) fn is_at(file: &File, path: &Path) -> bool {
-    let id = |meta: io::Result<fs::Metadata>| meta.map(|it| (it.dev(), it.ino())).ok();
-    id(file.metadata()) == id(path.symlink_metadata())
+    id_of(file).ok() == id_at(path).ok()
 }
 
 pub fn open(path: &Path) -> io::Result<File> {
@@ -67,6 +126,22 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     open(path)?.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// Wait until this file is on the disk. Windows does that only for a file that is open for
+/// writing.
+pub fn sync(path: &Path) -> io::Result<()> {
+    check_file(path)?;
+    options().write(true).open(path)?.sync_all()
+}
+
+/// The same for the names in a folder. Windows has no function for that; its file system keeps
+/// them in order by itself.
+pub fn sync_folder(path: &Path) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    File::open(path)?.sync_all()
 }
 
 /// An exclusively owned scratch file or a new append-only journal.
@@ -81,7 +156,7 @@ pub fn append(path: &Path) -> io::Result<File> {
         Err(error) => Err(error),
         Ok(()) => {
             let file = options().append(true).open(path)?;
-            if file.metadata()?.nlink() != 1 {
+            if names_of(&file)? != 1 {
                 return Err(io::Error::other(
                     "Replace the linked file with a private copy.",
                 ));
@@ -91,6 +166,10 @@ pub fn append(path: &Path) -> io::Result<File> {
     }
 }
 
+#[cfg(test)]
+#[path = "../../test-support/links.rs"]
+pub(crate) mod links;
+
 #[test]
 fn append_refuses_symbolic_and_hard_links() {
     let folder = std::env::temp_dir().join(ulid::Ulid::generate().to_string());
@@ -99,9 +178,10 @@ fn append_refuses_symbolic_and_hard_links() {
     let link = folder.join("alias");
     append(&log).unwrap().write_all(b"one").unwrap();
     append(&log).unwrap().write_all(b"two").unwrap();
-    std::os::unix::fs::symlink(&log, &link).unwrap();
-    assert!(append(&link).is_err());
-    fs::remove_file(&link).unwrap();
+    if links::symlink(&log, &link) {
+        assert!(append(&link).is_err());
+        fs::remove_file(&link).unwrap();
+    }
     fs::hard_link(&log, &link).unwrap();
     assert!(append(&log).is_err());
     assert_eq!(fs::read(&log).unwrap(), b"onetwo");
@@ -244,10 +324,11 @@ fn copying_never_writes_through_a_link_at_the_temporary_name() {
     let dest = folder.join("copy");
     fs::write(&source, b"music").unwrap();
     fs::write(&target, b"unchanged").unwrap();
-    std::os::unix::fs::symlink(&target, &temp).unwrap();
-    assert!(copy_via(open(&source).unwrap(), temp.clone(), &dest).is_err());
-    assert_eq!(fs::read(&target).unwrap(), b"unchanged");
-    assert_eq!(fs::read_link(&temp).unwrap(), target);
-    assert!(!dest.exists());
+    if links::symlink(&target, &temp) {
+        assert!(copy_via(open(&source).unwrap(), temp.clone(), &dest).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"unchanged");
+        assert_eq!(fs::read_link(&temp).unwrap(), target);
+        assert!(!dest.exists());
+    }
     fs::remove_dir_all(folder).unwrap();
 }

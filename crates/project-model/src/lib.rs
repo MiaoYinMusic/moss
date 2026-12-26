@@ -23,6 +23,7 @@ mod conflicts;
 pub mod demo;
 mod edit;
 mod editor;
+pub mod file_name;
 mod history;
 mod midi_effects;
 mod project_folder;
