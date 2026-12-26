@@ -172,7 +172,6 @@ impl Partial {
     }
 }
 
-// Both the media folder and its entry can change after the session scans them.
 /// How many names a file has.
 fn links(file: &File) -> io::Result<u64> {
     #[cfg(unix)]
@@ -184,6 +183,7 @@ fn links(file: &File) -> io::Result<u64> {
 #[cfg(windows)]
 use crate::windows::open_upload;
 
+// Both the media folder and its entry can change after the session scans them.
 // Pin the folder while opening the entry, including on every resumed chunk.
 #[cfg(unix)]
 fn open_upload(path: &Path) -> io::Result<File> {
