@@ -262,3 +262,4 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `takes` | 录音、分段菜单、文件夹遮挡、末圈波形和补录 | during.png、menu.png、overlap.png、loop.png、punched.png |
 | `templates` | 把歌曲存成模板、替换模板、从启动窗口开始工程、在那里改名、移到废纸篓前先问 | dialog.png、begun.png、start.png、menu.png、rename.png |
 | `tracks` | 多选、移动、推子联动、接线、录音启用和导出 | selected.png、moved.png、faders.png、routed.png、armed.png、export.png |
+| `zoom` | 用 ⌘+、⌘− 和缩放工具在轨道区和钢琴卷帘里缩放，再退回来。故事自己按点到了什么检查画面 | hint.png、drag.png、zoomed.png、notes-drag.png、notes.png |
