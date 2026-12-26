@@ -555,6 +555,24 @@ fn a_track_is_not_frozen_without_one_of_its_plug_ins() {
     }
 }
 
+/// The other one has crashed, but is bypassed.
+#[test]
+fn a_refusal_names_the_plug_in_that_is_heard() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = bass(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    wait_for(&mut rig, gain);
+    rig.plugin().crash();
+    rig.until("it has crashed", |rig| {
+        matches!(rig.slot_state(gain).status, SlotStatus::Crashed(_))
+    });
+    rig.bypass_plugin(gain, true).unwrap();
+    rig.plugins.uninstall(&effect());
+    rig.insert_plugin(track, effect(), None).unwrap();
+    let why = freeze(&mut rig, track).unwrap_err();
+    assert!(why.contains("missing here"), "{why}");
+}
+
 /// What does not sound does not have to be there.
 #[test]
 fn a_bypassed_plug_in_may_be_missing() {

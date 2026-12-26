@@ -727,13 +727,14 @@ fn a_controller_or_signature_with_another_value_has_another_key() {
     let [half, full] = [0.5, 1.0]
         .map(|amount| key(&|s| drop(s.e.add_controls(s.source, &[pedal(0, amount)]).unwrap())));
     assert_ne!(half, full);
-    let [three, four] = [3, 4].map(|beats| {
+    let [three, four, later] = [(BAR, 3), (BAR, 4), (2 * BAR, 3)].map(|(start, beats)| {
         key(&|s| {
-            s.e.set_signature(BAR, TimeSignature::new(beats, 8))
+            s.e.set_signature(start, TimeSignature::new(beats, 8))
                 .unwrap()
         })
     });
     assert_ne!(three, four);
+    assert_ne!(three, later);
 }
 
 #[test]
