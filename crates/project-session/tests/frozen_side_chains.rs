@@ -262,6 +262,26 @@ fn a_track_can_be_frozen_again_after_an_edit_of_what_steers_it() {
     assert_eq!(first, sound_of(&rig, song.bass));
 }
 
+/// It ends 30 seconds after the last region of the bass, with bar 16.
+#[test]
+fn what_comes_after_its_file_leaves_a_track_frozen() {
+    let mut rig = Rig::new("Anna");
+    let song = song(&mut rig);
+    freeze(&mut rig, song.bass).unwrap();
+    until_frozen(&mut rig, &song);
+    let file = sound_of(&rig, song.bass);
+    play_notes(&mut rig, song.kick, 16 * BAR, BAR);
+    rig.play_for(Duration::from_millis(100));
+    assert_eq!(rig.freeze_state(song.bass), FreezeState::Frozen);
+    rig.unfreeze_track(song.bass).unwrap();
+    until_all_play(&mut rig, song.bass);
+    freeze(&mut rig, song.bass).unwrap();
+    assert_eq!(file, sound_of(&rig, song.bass));
+    play_notes(&mut rig, song.kick, 15 * BAR, BAR);
+    rig.tick();
+    assert_eq!(rig.freeze_state(song.bass), FreezeState::Changed);
+}
+
 /// Only a new tempo silences it: the kick would be somewhere else.
 #[test]
 fn only_the_tempo_silences_a_steered_track() {
@@ -641,7 +661,7 @@ fn a_plug_in_that_is_not_here_can_steer_a_frozen_track() {
         ben.freeze_state(voice) == FreezeState::Changed
     });
     let news = ben.notices()[notices..].join(" ");
-    assert!(news.contains("“Voice” has changed"), "{news}");
+    assert!(news.contains("“Voice” sounds different now"), "{news}");
     assert!(ben.region_sound(regions[0]) != Some(RegionSound::UpToDate));
     let why = freeze(&mut ben, voice).unwrap_err();
     assert!(why.contains("“Fake Organ”"), "{why}");

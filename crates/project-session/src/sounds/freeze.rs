@@ -14,9 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{fs, io};
 
-use moss_audio_engine::LONGEST_TAIL_SECONDS;
 use moss_media_files::Format;
-use moss_project_model::{Editor, FreezeKey, Project, Ticks, TrackId, project_file};
+use moss_project_model::{Editor, FreezeKey, Project, TrackId, project_file};
 
 use crate::sounds::Sounds;
 use crate::sounds::export::{JobId, Piece, Purpose, RenderOptions, Request};
@@ -259,9 +258,7 @@ fn look_at(core: &Core, id: TrackId) -> Result<(Piece, FreezeKey), SessionError>
         path: None,
     };
     if project.moves_after(id, end) {
-        let frames = LONGEST_TAIL_SECONDS * SAMPLE_RATE;
-        let ticks = project.tempo().after_frames(end, frames).ceil();
-        piece.lead.plays_on_to = Some(end + ticks as Ticks);
+        piece.lead.plays_on_to = project.freeze_end(id);
     }
     Ok((piece, key))
 }

@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{
-    FRAME_EPSILON, LONGEST_TAIL_SECONDS, Plan, Rendered, SILENCE, Tail, render_offline_with,
-};
+use moss_audio_engine::{FRAME_EPSILON, Plan, Rendered, SILENCE, Tail, render_offline_with};
 use moss_media_files::{Format, write_wav};
-use moss_project_model::{FreezeKey, NewRecording, Ticks, TrackId, project_file};
+use moss_project_model::{
+    FreezeKey, LONGEST_TAIL_SECONDS, NewRecording, Ticks, TrackId, project_file,
+};
 
 use super::bounce_in_place;
 use super::bounce_plan::{Report, Snapshot};

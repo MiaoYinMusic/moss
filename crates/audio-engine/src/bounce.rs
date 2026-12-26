@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use moss_project_model::{MAX_TIME, Ticks};
+use moss_project_model::{LONGEST_TAIL_SECONDS, MAX_TIME, Ticks};
 use rtrb::RingBuffer;
 
 use crate::engine::playback_plan::{Compiled, Plan, TrackKey};
@@ -23,8 +23,6 @@ const PATIENCE: Duration = Duration::from_secs(60);
 pub const SILENCE: f32 = 3.162e-5;
 /// How long it has to be silent, because an echo may follow.
 const SILENCE_SECONDS: f64 = 2.0;
-/// The longest sound after the end of a range.
-pub const LONGEST_TAIL_SECONDS: f64 = 30.0;
 /// The end of a tail that would go on for longer.
 const FADE_SECONDS: f64 = 0.5;
 

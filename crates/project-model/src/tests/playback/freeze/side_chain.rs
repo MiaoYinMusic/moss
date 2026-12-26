@@ -254,6 +254,10 @@ const STEERING: &[Row] = &[
         let clip = s.e.project().clips_on(s.lead).next().unwrap().id;
         s.put(clip, s.kick, 4 * BAR)
     }),
+    ("a region in the last bar of the file", Around, |s| {
+        let clip = s.e.project().clips_on(s.lead).next().unwrap().id;
+        s.put(clip, s.kick, 16 * BAR)
+    }),
     ("a muted region", Around, |s| {
         s.e.mute_clips(&[s.hits], true)
     }),
@@ -363,6 +367,15 @@ const STEERING: &[Row] = &[
     }),
     ("Stereo Out", Nothing, |s| {
         s.e.set_volume(TrackId::OUTPUT, -7.0)
+    }),
+    // After it. The file ends 30 seconds after the last region of the pad.
+    ("a region after the file", Nothing, |s| {
+        let clip = s.e.project().clips_on(s.lead).next().unwrap().id;
+        s.put(clip, s.kick, 17 * BAR)
+    }),
+    ("a recording after the file", Nothing, |s| {
+        s.e.add_recording(s.hat, two_bars(1), 17 * BAR, 17 * BAR, "")
+            .map(drop)
     }),
     // Beside it.
     ("a send to another bus", Nothing, |s| {
@@ -475,6 +488,20 @@ fn what_steers_a_frozen_track_can_be_edited() {
         );
         assert_eq!(*s.e.document(), before, "{name}");
     }
+}
+
+#[test]
+fn a_curve_counts_up_to_the_end_of_the_file() {
+    let mut s = Chain::new(editor(0));
+    let volume = Automated::Volume(s.kick);
+    let points = [(0, -6.0), (18 * BAR, -6.0), (20 * BAR, 0.0)];
+    s.e.add_points(volume, &points).unwrap();
+    let before = s.key();
+    let last = s.e.project().points(volume)[2].id;
+    s.e.delete_points(volume, &[last]).unwrap();
+    assert_eq!(s.key(), before);
+    s.e.add_points(volume, &[(16 * BAR, 0.0)]).unwrap();
+    assert_ne!(s.key(), before);
 }
 
 /// So that undo can bring the file back, but not after an edit of the track itself.
@@ -595,9 +622,10 @@ fn a_chain_of_tracks_belongs_to_the_last_one() {
         changed(&|e| e.group("Mute", |e| mute(e, kick))),
         [Own, Around, Around]
     );
+    // Nothing is left that the kick could steer.
     assert_eq!(
         changed(&|e| e.group("Mute", |e| mute(e, bass))),
-        [Nothing, Own, Around]
+        [Nothing, Both, Around]
     );
     assert_eq!(
         changed(&|e| e.group("Mute", |e| mute(e, pad))),

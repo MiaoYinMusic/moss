@@ -20,6 +20,9 @@ pub struct FreezeKey {
     pub(crate) around: [u8; 32],
 }
 
+/// The longest sound after the end of what is rendered.
+pub const LONGEST_TAIL_SECONDS: f64 = 30.0;
+
 /// This many bytes of [`FreezeKey::around`] are about the tempo.
 const TEMPO: usize = 16;
 
@@ -74,10 +77,10 @@ impl Project {
         let mut hash = Sha256::new();
         // Another number if Moss plays the same track in another way.
         hash.update(b"moss freeze 1\0");
-        self.hash_files(track, &mut hash)?;
-        self.hash_music(track, &mut hash)?;
+        self.hash_files(track, MAX_TIME, &mut hash)?;
+        self.hash_music(track, MAX_TIME, &mut hash)?;
         for slot in self.slots(track).iter().filter(|slot| !slot.bypassed) {
-            self.hash_slot(slot, &mut hash)?;
+            self.hash_slot(slot, MAX_TIME, &mut hash)?;
         }
         Some(hash.finalize().into())
     }
@@ -89,8 +92,9 @@ impl Project {
             rest.update([signature.beats(), signature.unit()]);
         }
         let strips = self.steering(track);
+        let end = self.freeze_end(track).unwrap_or_default();
         for &id in &strips {
-            self.hash_steering(id, &strips, &mut rest)?;
+            self.hash_steering(id, &strips, end, &mut rest)?;
         }
         let mut around = [0; 32];
         around[..TEMPO].copy_from_slice(&self.hash_tempo());
@@ -112,6 +116,14 @@ impl Project {
         self.upstream(slots.filter_map(|slot| slot.side_chain))
     }
 
+    /// Where the file of a track ends at the latest. Nothing that comes later is in it.
+    pub fn freeze_end(&self, track: TrackId) -> Option<Ticks> {
+        let clips = self.clips_on(track).filter(|clip| !clip.muted);
+        let end = clips.map(|clip| clip.repeats_until).max()?;
+        let tail = self.tempo.ticks_for_seconds(end, LONGEST_TAIL_SECONDS);
+        Some(end + tail.ceil() as Ticks)
+    }
+
     /// Whether the inserts of a track can still do something else after this, although none of
     /// its regions plays any more.
     pub fn moves_after(&self, track: TrackId, tick: Ticks) -> bool {
@@ -126,30 +138,32 @@ impl Project {
     }
 
     /// What one of the strips of [`Self::steering`] plays, and how the others hear it. A freeze
-    /// plays the instruments, so the notes count and not the versions of them.
+    /// plays the instruments, so the notes count and not the versions of them. What begins at
+    /// `end` or later does not count.
     fn hash_steering(
         &self,
         id: TrackId,
         strips: &BTreeSet<TrackId>,
+        end: Ticks,
         hash: &mut Sha256,
     ) -> Option<()> {
-        self.hash_route(id, strips, 0, MAX_TIME, hash)?;
+        self.hash_route(id, strips, 0, end, hash)?;
         if let Some((from, pair)) = self.track(id)?.input {
             hash.update(from.raw().to_le_bytes());
             hash.update([pair]);
         }
         hash.update(self.output_mask(id).to_le_bytes());
-        self.hash_files(id, hash)?;
-        self.hash_music(id, hash)?;
+        self.hash_files(id, end, hash)?;
+        self.hash_music(id, end, hash)?;
         for slot in self.slots(id).iter().filter(|slot| !slot.bypassed) {
-            self.hash_slot(slot, hash)?;
+            self.hash_slot(slot, end, hash)?;
         }
         Some(())
     }
 
     /// Recordings, and regions of notes that play a version.
-    fn hash_files(&self, track: TrackId, hash: &mut Sha256) -> Option<()> {
-        let passages = match self.track(track)?.kind {
+    fn hash_files(&self, track: TrackId, end: Ticks, hash: &mut Sha256) -> Option<()> {
+        let mut passages = match self.track(track)?.kind {
             TrackKind::Audio => {
                 let mut spans = self.audio_spans(track);
                 // A cut that nobody hears.
@@ -158,6 +172,7 @@ impl Project {
             }
             _ => self.passages_of(track, |clip| !plays_live(clip)),
         };
+        passages.retain(|passage| passage.start < end);
         hash.update((passages.len() as u64).to_le_bytes());
         for passage in &passages {
             hash.update(passage.start.to_le_bytes());
@@ -186,11 +201,13 @@ impl Project {
     }
 
     /// What the instrument of the track plays by itself.
-    fn hash_music(&self, track: TrackId, hash: &mut Sha256) -> Option<()> {
+    fn hash_music(&self, track: TrackId, end: Ticks, hash: &mut Sha256) -> Option<()> {
         let clips = self.clips_on(track);
         let clips: Vec<_> = clips.filter(|c| !c.muted && plays_live(c)).collect();
         let mut music = self.performance_of(clips.iter().copied());
         self.process_midi(track, &mut music, clips);
+        music.notes.retain(|note| note.start < end);
+        music.controls.retain(|control| control.tick < end);
         hash.update((music.notes.len() as u64).to_le_bytes());
         for note in music.notes {
             hash.update(note.start.to_le_bytes());
@@ -205,7 +222,7 @@ impl Project {
         Some(())
     }
 
-    fn hash_slot(&self, slot: &Slot, hash: &mut Sha256) -> Option<()> {
+    fn hash_slot(&self, slot: &Slot, end: Ticks, hash: &mut Sha256) -> Option<()> {
         if slot.device.midi_effect().is_some() {
             // The notes have been through it.
             return Some(());
@@ -218,7 +235,7 @@ impl Project {
             plugin_build: None,
             ..slot.clone()
         };
-        hash.update(self.settings_hash(&slot, 0, MAX_TIME)?);
+        hash.update(self.settings_hash(&slot, 0, end)?);
         if let Some(source) = slot.side_chain {
             hash.update(b"side chain");
             hash.update(source.raw().to_le_bytes());
