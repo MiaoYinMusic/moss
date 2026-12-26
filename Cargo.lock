@@ -4406,6 +4406,7 @@ name = "moss"
 version = "0.2.11"
 dependencies = [
  "anyhow",
+ "dunce",
  "gpui",
  "gpui_platform",
  "image",

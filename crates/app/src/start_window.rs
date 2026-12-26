@@ -1376,11 +1376,11 @@ fn message(id: &'static str, text: &SharedString) -> Stateful<Div> {
 /// How high the place for a message is.
 const MESSAGE: f32 = 42.;
 
-/// As one says it: without the way to the home folder.
+/// As one says it: without the way to the home folder. Windows has no sign for that folder.
 fn shown(folder: &Path) -> String {
     let home = std::env::home_dir().unwrap_or_default();
     match folder.strip_prefix(&home) {
-        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        Ok(rest) if cfg!(unix) && !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
         _ => folder.display().to_string(),
     }
 }
@@ -1388,7 +1388,7 @@ fn shown(folder: &Path) -> String {
 /// Without enough room it loses the middle, and the whole of it is in a tip.
 fn folder(path: &Path) -> Stateful<Div> {
     let whole = shown(path);
-    let (way, name) = whole.split_at(whole.rfind('/').unwrap_or(0));
+    let (way, name) = whole.split_at(whole.rfind(std::path::is_separator).unwrap_or(0));
     div()
         .id("folder")
         .min_w_0()
@@ -2925,7 +2925,7 @@ mod session_tests {
         cx.simulate_keystrokes("down enter");
         let event = events.try_recv().unwrap();
         assert!(
-            matches!(&event, StartEvent::OpenSession {path, left: false, ..} if path == &copy.canonicalize().unwrap())
+            matches!(&event, StartEvent::OpenSession {path, left: false, ..} if path == &projects::real_path(&copy).unwrap())
         );
         assert!(cx.debug_bounds("rejoin-warning").is_none());
         let result = cx
@@ -2946,7 +2946,7 @@ mod session_tests {
         cx.simulate_keystrokes("down enter");
         let event = events.try_recv().unwrap();
         assert!(
-            matches!(&event, StartEvent::OpenSession {path, left: true, ..} if path == &copy.canonicalize().unwrap())
+            matches!(&event, StartEvent::OpenSession {path, left: true, ..} if path == &projects::real_path(&copy).unwrap())
         );
         let result = cx
             .update(|_, cx| projects::start_event(&store, &event, None, rig.setup(), cx))

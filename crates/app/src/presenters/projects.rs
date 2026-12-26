@@ -22,6 +22,15 @@ pub struct ProjectStore {
     pub projects: PathBuf,
 }
 
+/// Where this is, whatever links lead there, written as everybody writes it. Windows alone would
+/// put `\\?\` before it.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    let path = dunce::simplified(&path).to_owned();
+    Ok(path)
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct List {
     reopen_last: bool,
@@ -138,7 +147,7 @@ impl ProjectStore {
     }
 
     fn remember(&self, mut entry: Entry) -> Result<(), String> {
-        entry.path = entry.path.canonicalize().unwrap_or(entry.path);
+        entry.path = real_path(&entry.path).unwrap_or(entry.path);
         self.update(|list| {
             list.entries.retain(|e| e.path != entry.path);
             list.entries.insert(0, entry);
@@ -172,7 +181,7 @@ impl ProjectStore {
     /// The shared projects of the usual folder that are not among `recents`.
     fn copies(&self, recents: &[Recent]) -> Vec<(PathBuf, SharedCopy)> {
         // As in the list.
-        let folder = self.projects.canonicalize();
+        let folder = real_path(&self.projects);
         let entries = folder.and_then(fs::read_dir).into_iter().flatten();
         let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
         let others = paths.filter(|path| {
@@ -701,7 +710,9 @@ mod tests {
         let store = store(&rig);
         let paths =
             |data: &StartData| -> Vec<_> { data.copies.iter().map(|it| it.0.clone()).collect() };
-        let song = rig.song().canonicalize().unwrap();
+        let song = real_path(&rig.song()).unwrap();
+        // Nobody writes a path like this.
+        assert!(!song.to_string_lossy().starts_with(r"\\?\"));
         let data = store.start_data(None).unwrap();
         assert_eq!(paths(&data), [song.as_path()]);
         assert!(!data.copies[0].1.left);

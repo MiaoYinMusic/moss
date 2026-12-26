@@ -53,6 +53,8 @@ moss-sharing = { workspace = true, features = ["test-relay"] }
 gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.dependencies]
+# GPUI uses the same version.
+dunce = "1.0"
 uds_windows.workspace = true
 windows-sys.workspace = true
 
