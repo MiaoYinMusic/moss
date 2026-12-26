@@ -170,7 +170,13 @@ pub(crate) fn open(
             let _guard = AudioThreadGuard::enter();
             // Despite its name, `callback` is when the first frame reaches the
             // hardware. cpal's `playback` counts the buffer twice.
-            let at_hardware = info.timestamp().callback.as_nanos() as u64;
+            // On Windows it is the time of the call, and `playback` is right.
+            let timestamp = info.timestamp();
+            let at_hardware = match cfg!(windows) {
+                true => timestamp.playback,
+                false => timestamp.callback,
+            };
+            let at_hardware = at_hardware.as_nanos() as u64;
             let now = now_nanos();
             // What is left as it is, is silent.
             renderer.borrow(|renderer| match &mut converter {
