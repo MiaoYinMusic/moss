@@ -159,7 +159,7 @@ pub(crate) fn background_priority() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn background_priority() {}
 
 pub(crate) fn is_clap(path: &Path) -> bool {
@@ -230,9 +230,9 @@ fn report_classes(bundle: &OsStr) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn report_classes(_bundle: &OsStr) {
-    scan_process::report(&["failed", "plug-ins are not available on Linux yet"]);
+    scan_process::report(&["failed", "plug-ins are not available on this system yet"]);
 }
 
 fn interpret(path: &Path, outcome: Outcome) -> Result<Vec<PluginInfo>, ScanError> {

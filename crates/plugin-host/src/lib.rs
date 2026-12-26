@@ -20,7 +20,7 @@
 //! comes back to the main thread to be dropped. The plugin is deactivated and
 //! terminated when the last of the two is gone.
 
-#![cfg_attr(target_os = "linux", allow(dead_code, unused_imports))]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 
 #[cfg(target_os = "macos")]
 mod audio_units;
@@ -30,11 +30,12 @@ pub use plugin_check::{Check, CheckedParameter, check, check_until_cancelled};
 mod clap;
 #[cfg(target_os = "macos")]
 pub use audio_units::registry::audio_units;
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub use library::registry::audio_units;
 #[cfg(target_os = "macos")]
 mod editor_window;
 mod error;
+#[cfg_attr(windows, path = "file_limit_windows.rs")]
 mod file_limit;
 pub use file_limit::{file_limit_message, raise_file_limit};
 #[cfg(target_os = "macos")]

@@ -4,9 +4,7 @@
 //! bytes. The app sends requests. The plugin process answers each with one reply,
 //! in the same order, so messages need no numbers.
 
-use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 
 use crate::vst3::com::MemoryStream;
 use crate::{AudioConfig, Format, MAX_PARAMETERS, ParameterInfo, PluginId, PluginInfo};
@@ -217,7 +215,7 @@ fn encode_load(info: &PluginInfo, config: &AudioConfig) -> Vec<u8> {
     });
     body.extend_from_slice(&info.id.class);
     for field in [
-        info.path.as_os_str().as_bytes(),
+        info.path.as_os_str().as_encoded_bytes(),
         info.clap_id.as_bytes(),
         info.name.as_bytes(),
         info.vendor.as_bytes(),
@@ -246,7 +244,7 @@ fn decode_load(mut body: &[u8]) -> Option<(PluginInfo, AudioConfig)> {
         let length = u64::from_le_bytes(*body.split_off(..8)?.as_array()?);
         body.split_off(..usize::try_from(length).ok()?)
     };
-    let path = OsStr::from_bytes(field()?).into();
+    let path = crate::plugin_info::path_from(field()?);
     let mut text = || String::from_utf8(field()?.to_vec()).ok();
     let info = PluginInfo {
         path,
@@ -338,7 +336,7 @@ mod tests {
 
     fn info() -> PluginInfo {
         PluginInfo {
-            path: OsStr::from_bytes(b"/not \xff text.vst3").into(),
+            path: crate::plugin_info::path_from(b"/not \xff text.vst3"),
             id: [7; 16].into(),
             clap_id: String::new(),
             name: "Überhall 音源".into(),

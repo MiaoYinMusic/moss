@@ -1,6 +1,6 @@
 //! A plugin's component and controller, from creation to termination.
 
-#[cfg_attr(target_os = "linux", path = "bundle_linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "bundle_linux.rs")]
 pub(super) mod bundle;
 pub(super) mod com;
 #[cfg(target_os = "macos")]
