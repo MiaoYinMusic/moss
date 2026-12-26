@@ -811,10 +811,7 @@ impl Input<'_> {
     fn plays_file(&self, track: TrackId, sound: &[f32]) -> bool {
         let project = &self.snapshot.project;
         let mut clips = project.clips_on(track).filter(|clip| !clip.muted);
-        if self.bypass
-            || !self.includes_track(track)
-            || !clips.all(|clip| self.includes_clip(clip.id))
-        {
+        if self.bypass || !clips.all(|clip| self.includes_clip(clip.id)) {
             return false;
         }
         let frames = (sound.len() / 2) as f64;

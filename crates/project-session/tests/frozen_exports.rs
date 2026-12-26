@@ -93,7 +93,7 @@ fn order_all(rig: &mut Rig, song: &Song) -> Vec<(&'static str, bool, Vec<Vec<f32
     }
     // With whether the bass can come from its file. One that is cut would lack the end of
     // the last sounds, and it has the effects in it.
-    let kinds: [(&str, bool, Order); 12] = [
+    let kinds: [(&str, bool, Order); 11] = [
         ("the song", true, |rig, _| mix(rig, BounceRange::Song)),
         ("the end of the song", true, |rig, song| {
             let end = rig.project().clips_on(song.keys).map(|clip| clip.end());
@@ -126,12 +126,6 @@ fn order_all(rig: &mut Rig, song: &Song) -> Vec<(&'static str, bool, Vec<Vec<f32
             let folder = rig.folder().to_owned();
             let options = whole(BounceRange::Song);
             rig.export_tracks(&[song.bass], &folder, options).unwrap()
-        }),
-        // The bass only steers it, and plays on behind the end.
-        ("a part of the keys", false, |rig, song| {
-            let folder = rig.folder().to_owned();
-            let options = whole(BounceRange::Ticks(BAR / 2, 21 * BAR / 8));
-            rig.export_tracks(&[song.keys], &folder, options).unwrap()
         }),
         ("a region", false, |rig, song| {
             let folder = rig.folder().to_owned();
@@ -181,6 +175,34 @@ fn every_export_with_a_frozen_track_sounds_as_without() {
     let remarks = rig.notices()[notices..].join(" ");
     assert!(!remarks.contains("ithout"), "{remarks}");
     assert_eq!(rig.freeze_state(song.bass), FreezeState::Frozen);
+}
+
+/// The bass only steers another track, which rings on longer than the bass is rendered.
+#[test]
+fn a_frozen_track_steers_the_tail_of_another() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = bass(&mut rig);
+    rig.insert_effect(track, Effect::Delay, None).unwrap();
+    let (keys, organ) = rig.add_instrument("Keys");
+    play_notes(&mut rig, keys, 0, BAR);
+    wait_for(&mut rig, organ);
+    rig.insert_effect(keys, Effect::Delay, None).unwrap();
+    let duck = rig.insert_plugin(keys, effect(), None).unwrap();
+    wait_for(&mut rig, duck);
+    rig.edit(|e| e.set_side_chain(&[duck], Some(track)))
+        .unwrap();
+    let mut export = || {
+        let folder = rig.folder().to_owned();
+        let job = rig.export_tracks(&[keys], &folder, whole(BounceRange::Song));
+        let sound = read(&finish(&mut rig, job.unwrap()).unwrap().files[0]);
+        if rig.freeze_state(track) == FreezeState::Live {
+            freeze(&mut rig, track).unwrap();
+        }
+        sound
+    };
+    let (live, frozen) = (export(), export());
+    assert!(peak(&live[BAR_SAMPLES + 9_600..]) > 5e-4);
+    assert_same("the keys", &live, &frozen);
 }
 
 /// The strips of a song as a meter gets them.
@@ -358,6 +380,7 @@ fn without_plug_ins(plugins: &[Plugin]) {
     rig.open();
     // Its file is still being read.
     assert_eq!(difference(&whole_song, &bounce(&mut rig)), 0.0);
+    is_up_to_date(&rig, track);
     let missing = rig.unavailable_for_render(None, BounceRange::Song, None);
     assert!(missing.unwrap().is_empty());
 
@@ -386,8 +409,18 @@ fn a_frozen_track_without_its_recording_is_in_every_bounce() {
     std::fs::remove_file(rig.song().join(format!("files/{file}.wav"))).unwrap();
     rig.open();
     assert_eq!(difference(&whole_song, &bounce(&mut rig)), 0.0);
+    let missing = rig.unavailable_for_render(None, BounceRange::Song, None);
+    assert!(missing.unwrap().is_empty());
     let notices = rig.notices().join(" ");
     assert!(!notices.contains("missing"), "{notices}");
+    is_up_to_date(&rig, track);
+}
+
+/// As the regions show it.
+#[track_caller]
+fn is_up_to_date(rig: &Rig, track: TrackId) {
+    let clip = rig.project().clips_on(track).next().unwrap().id;
+    assert_eq!(rig.region_sound(clip), Some(RegionSound::UpToDate));
 }
 
 /// The file fits again, but nobody has frozen over the armed track yet, and its instrument
