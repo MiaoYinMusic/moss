@@ -155,7 +155,6 @@ impl Render for AudioEditor {
             .border_color(theme::border())
             .focus(|s| s.border_color(theme::focus()))
             .on_key_down(cx.listener(Self::key_down))
-            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             // Over a region, these are about the marker and the view in here.
             .when(self.pitch_mode(), |view| {
                 view.on_action(Self::on::<DeleteSelection>(cx, |e, cx| {

@@ -139,7 +139,6 @@ impl Render for PianoRoll {
             .focus(|s| s.border_color(theme::focus()))
             .on_key_down(cx.listener(Self::key_down))
             .map(|view| self.with_note_actions(view, cx))
-            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .on_action(note_action::<ToggleSnap>(cx))
             .on_action(note_action::<ZoomIn>(cx))
             .on_action(note_action::<ZoomOut>(cx))
