@@ -691,6 +691,19 @@ fn the_zoom_tool_zooms_sideways_and_changes_nothing_in_the_project(cx: &mut Test
     rig.cx.simulate_keystrokes("escape");
     let_go(rig.cx, to, 1);
     assert_eq!(rig.read(|e| e.viewport), before);
+
+    // Another track. Two zooms, because the view before the first one is what it shows.
+    zoom_tool(rig.cx, from, to, 1);
+    zoom_tool(rig.cx, from, to, 1);
+    let mut other = rig.read(|e| e.content.clone().unwrap());
+    other.track = TrackId::from_raw(99);
+    editor.update(rig.cx, |e, cx| {
+        e.set_content(Some(other), vec![DRUMS], cx);
+    });
+    rig.cx.run_until_parked();
+    let fitted = rig.read(|e| e.viewport);
+    zoom_tool(rig.cx, from, from, 1);
+    assert_eq!(rig.read(|e| e.viewport), fitted);
 }
 
 #[gpui::test]
