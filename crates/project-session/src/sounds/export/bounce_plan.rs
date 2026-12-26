@@ -259,7 +259,8 @@ impl Snapshot {
         snapshot
     }
 
-    /// Once more when it is its turn, for those that had to be read from the disk.
+    /// Once more when it is its turn, for those that had to be read from the disk. Those that
+    /// came with the order stay: another render can be another performance.
     pub fn take_files(&mut self, sounds: &Sounds) {
         let mut files = sounds.frozen.files_for(&self.project);
         files.retain(|&track, _| {
@@ -269,7 +270,9 @@ impl Snapshot {
             };
             !self.project.slots(track).iter().any(is_new)
         });
-        self.frozen.extend(files);
+        for (track, sound) in files {
+            self.frozen.entry(track).or_insert(sound);
+        }
     }
 
     /// Whether nothing else begins behind the range. Then what is in it rings on.
