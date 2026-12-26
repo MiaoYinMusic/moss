@@ -15,7 +15,7 @@ use crate::project_window::workspace::free_colour;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::{Editor, Floating, MenuKeys, MenuLine, Menus};
 use crate::{widgets, widgets::theme};
-use moss_project_model::PersonId;
+use moss_project_model::{PersonId, file_name};
 use moss_project_session::{Profile, SavedServer, SharedCopy, Template};
 use moss_sharing::{Invite, ListedSession, ServerLink};
 use picture::{Picture, Stamp};
@@ -709,15 +709,12 @@ impl StartWindow {
     /// What is in the field, if a folder can have that name.
     fn folder_name(&mut self, field: &Entity<TextField>, cx: &mut Context<Self>) -> Option<String> {
         let name = field.read(cx).text().trim().to_owned();
-        let why = if name.is_empty() {
-            "Enter a name."
-        } else if matches!(name.as_str(), "." | "..")
-            || name.contains(['/', ':'])
-            || name.chars().any(char::is_control)
-        {
-            "Enter a name without a slash or colon."
-        } else {
-            return Some(name);
+        let why = match name.as_str() {
+            "" | "." | ".." => "Enter a name.",
+            _ => match file_name::problem(&name) {
+                Some(why) => why,
+                None => return Some(name),
+            },
         };
         self.refuse(why, cx);
         None
@@ -1012,9 +1009,12 @@ impl StartWindow {
     }
 }
 
-const SHOW: &str = match cfg!(target_os = "macos") {
-    true => "Show in Finder",
-    false => "Show in Files",
+const SHOW: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else if cfg!(windows) {
+    "Show in File Explorer"
+} else {
+    "Show in Files"
 };
 
 /// What the right button opens on a template.
@@ -1376,11 +1376,11 @@ fn message(id: &'static str, text: &SharedString) -> Stateful<Div> {
 /// How high the place for a message is.
 const MESSAGE: f32 = 42.;
 
-/// As one says it: without the way to the home folder.
+/// As one says it: without the way to the home folder. Windows has no sign for that folder.
 fn shown(folder: &Path) -> String {
     let home = std::env::home_dir().unwrap_or_default();
     match folder.strip_prefix(&home) {
-        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        Ok(rest) if cfg!(unix) && !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
         _ => folder.display().to_string(),
     }
 }
@@ -1388,7 +1388,7 @@ fn shown(folder: &Path) -> String {
 /// Without enough room it loses the middle, and the whole of it is in a tip.
 fn folder(path: &Path) -> Stateful<Div> {
     let whole = shown(path);
-    let (way, name) = whole.split_at(whole.rfind('/').unwrap_or(0));
+    let (way, name) = whole.split_at(whole.rfind(std::path::is_separator).unwrap_or(0));
     div()
         .id("folder")
         .min_w_0()
@@ -2020,7 +2020,7 @@ mod tests {
             let stage = cx.read(|cx| view.read(cx).stage.clone());
             stage.map(|it| it.display().to_string())
         };
-        let music = |song: &str| Some(format!("Music/{song}"));
+        let music = |song: &str| Some(Path::new("Music").join(song).display().to_string());
         assert_eq!(stage_with(&["New", "Verse", "Bridge"]), music("Verse"));
         assert_eq!(stage_with(&["New", "Chorus", "Bridge"]), music("Bridge"));
         assert_eq!(stage_with(&["New", "Chorus"]), music("New"));
@@ -2473,7 +2473,7 @@ mod tests {
             cx.read(|cx| view.read(cx).error().unwrap_or_default().to_owned())
         };
         assert_eq!(says("", cx), "Enter a name.");
-        assert_eq!(says("a/b", cx), "Enter a name without a slash or colon.");
+        assert_eq!(Some(&*says("a/b", cx)), file_name::problem("a/b"));
         cx.simulate_keystrokes("cmd-j");
         for text in ["", "https://moss.test"] {
             assert_eq!(says(text, cx), "Paste an invitation or a server link.");
@@ -2925,7 +2925,7 @@ mod session_tests {
         cx.simulate_keystrokes("down enter");
         let event = events.try_recv().unwrap();
         assert!(
-            matches!(&event, StartEvent::OpenSession {path, left: false, ..} if path == &copy.canonicalize().unwrap())
+            matches!(&event, StartEvent::OpenSession {path, left: false, ..} if path == &projects::real_path(&copy).unwrap())
         );
         assert!(cx.debug_bounds("rejoin-warning").is_none());
         let result = cx
@@ -2946,7 +2946,7 @@ mod session_tests {
         cx.simulate_keystrokes("down enter");
         let event = events.try_recv().unwrap();
         assert!(
-            matches!(&event, StartEvent::OpenSession {path, left: true, ..} if path == &copy.canonicalize().unwrap())
+            matches!(&event, StartEvent::OpenSession {path, left: true, ..} if path == &projects::real_path(&copy).unwrap())
         );
         let result = cx
             .update(|_, cx| projects::start_event(&store, &event, None, rig.setup(), cx))

@@ -6,8 +6,6 @@ pub(super) mod scan_process;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,13 +24,13 @@ use crate::{
     scan_bundle, vst3::bundle,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 use crate::{Format, PluginId};
 #[cfg(target_os = "macos")]
 use crate::{Format, PluginId, audio_units::registry};
 
-/// Plug-ins are not loaded on Linux yet, so there are no Audio Units.
-#[cfg(target_os = "linux")]
+/// Plug-ins are not loaded on Linux and Windows yet, so there are no Audio Units.
+#[cfg(not(target_os = "macos"))]
 pub(crate) mod registry {
     use crate::PluginInfo;
 
@@ -69,8 +67,8 @@ pub fn default_plugin_dirs() -> Vec<PathBuf> {
     folders
 }
 
-/// None while plug-ins are not loaded on Linux, so nothing is ever installed.
-#[cfg(target_os = "linux")]
+/// None while plug-ins are not loaded on Linux and Windows, so nothing is ever installed.
+#[cfg(not(target_os = "macos"))]
 pub fn default_plugin_dirs() -> Vec<PathBuf> {
     Vec::new()
 }
@@ -637,6 +635,20 @@ fn try_lock(file: &Path) -> io::Result<Option<ScanLock>> {
 // executable. A missing file must compare differently from an empty one.
 type Stamp = [u64; 6];
 
+/// The length and the time of the last change.
+fn stamp_of(meta: &fs::Metadata) -> [u64; 3] {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        [meta.len(), meta.mtime() as u64, meta.mtime_nsec() as u64]
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        [meta.len(), meta.last_write_time(), 0]
+    }
+}
+
 fn fingerprint(path: &Path) -> Stamp {
     let plist = path.join("Contents/Info.plist");
     let folder = path.join("Contents/MacOS");
@@ -660,7 +672,7 @@ fn fingerprint(path: &Path) -> Stamp {
     let mut stamp = [u64::MAX; 6];
     for (part, file) in stamp.chunks_mut(3).zip([plist, binary]) {
         if let Ok(meta) = file.metadata() {
-            part.copy_from_slice(&[meta.len(), meta.mtime() as u64, meta.mtime_nsec() as u64]);
+            part.copy_from_slice(&stamp_of(&meta));
         }
     }
     stamp
@@ -683,7 +695,7 @@ fn executable_name(plist: &Path) -> Option<String> {
     (Path::new(&name).file_name()? == name.as_str()).then_some(name)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn executable_name(_plist: &Path) -> Option<String> {
     None
 }
@@ -747,7 +759,7 @@ impl Cache {
             if b.unit().is_some() {
                 continue;
             }
-            put(&mut out, b.path.as_os_str().as_bytes());
+            put(&mut out, b.path.as_os_str().as_encoded_bytes());
             for n in b.stamp {
                 out.extend_from_slice(&n.to_le_bytes());
             }
@@ -824,7 +836,7 @@ impl Cache {
         }
         let mut bundles = Vec::new();
         while !input.is_empty() {
-            let path = PathBuf::from(std::ffi::OsString::from_vec(bytes(&mut input)?.to_vec()));
+            let path = crate::plugin_info::path_from(bytes(&mut input)?);
             let mut stamp = [0; 6];
             for part in &mut stamp {
                 *part = u64::from_le_bytes(input.split_off(..8)?.try_into().ok()?);
@@ -999,7 +1011,7 @@ fn module_info(path: &Path) -> Option<Vec<PluginInfo>> {
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn module_info(_path: &Path) -> Option<Vec<PluginInfo>> {
     None
 }

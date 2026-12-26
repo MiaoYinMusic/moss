@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::project_file::links::symlink;
 use crate::{EditError, FolderError, InputChannels, ProjectFolder, Snapshot, UndoScope};
 
 /// A folder of its own for each test, removed at the end.
@@ -358,11 +359,13 @@ fn copying_refuses_a_link_at_the_destination() {
     let dest = scratch.0.join("copy");
     fs::write(&source, b"music").unwrap();
     fs::write(&target, b"private").unwrap();
-    std::os::unix::fs::symlink(&target, &dest).unwrap();
-    assert!(crate::project_file::copy(&source, &dest).is_err());
-    assert_eq!(fs::read(&target).unwrap(), b"private");
-    assert_eq!(fs::read_link(&dest).unwrap(), target);
-    fs::remove_file(&dest).unwrap();
+    if symlink(&target, &dest) {
+        assert!(crate::project_file::copy(&source, &dest).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"private");
+        assert!(dest.is_symlink());
+        assert_eq!(dest.canonicalize().unwrap(), target.canonicalize().unwrap());
+        fs::remove_file(&dest).unwrap();
+    }
     fs::hard_link(&target, &dest).unwrap();
     assert!(crate::project_file::copy(&source, &dest).is_err());
     assert_eq!(fs::read(&target).unwrap(), b"private");
@@ -429,6 +432,20 @@ fn save_as_makes_a_project_of_its_own() {
     assert_eq!(e.project().name(), "Copy");
     let sound = e.folder().unwrap().files().join("sub/a.caf");
     assert_eq!(fs::read(sound).unwrap(), b"sound");
+}
+
+#[test]
+fn save_as_leaves_out_what_somebody_is_just_writing() {
+    let scratch = Scratch::new("save-as-while-writing");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let files = e.folder().unwrap().files();
+    for name in ["take.caf", ".moss-1-2.tmp", ".moss-lock"] {
+        fs::write(files.join(name), b"sound").unwrap();
+    }
+    e.save_as(&scratch.0.join("Copy.moss")).unwrap();
+    let copied = fs::read_dir(e.folder().unwrap().files()).unwrap();
+    let copied: Vec<_> = copied.map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(copied, ["take.caf"]);
 }
 
 #[test]
@@ -600,14 +617,15 @@ fn a_shared_arrangement_survives_reopening_and_an_older_reader() {
 
 #[test]
 fn opening_never_writes_through_metadata_links() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
     let scratch = Scratch::new("metadata-links");
     let path = scratch.project();
     drop(Editor::create(&path, person(0)).unwrap());
     let victim = scratch.0.join("private");
     fs::write(&victim, "untouched").unwrap();
     for name in ["local.new", "local-extra.new", "local-extra"] {
-        symlink(&victim, path.join(name)).unwrap();
+        if !symlink(&victim, &path.join(name)) {
+            return;
+        }
     }
     let mut editor = open(&path);
     editor
@@ -619,8 +637,34 @@ fn opening_never_writes_through_metadata_links() {
     for name in ["local", "local-extra"] {
         let meta = path.join(name).symlink_metadata().unwrap();
         assert!(meta.is_file());
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
     }
+}
+
+/// Windows marks a folder that has an icon of its own as read-only, and writes into it all the
+/// same.
+#[cfg(windows)]
+#[test]
+fn a_song_in_a_folder_with_an_icon_is_edited_like_any_other() {
+    let scratch = Scratch::new("read-only-folder");
+    let path = scratch.project();
+    let e = Editor::create(&path, person(0)).unwrap();
+    let mark = |path: &Path, read_only| {
+        let mut rights = path.metadata().unwrap().permissions();
+        rights.set_readonly(read_only);
+        fs::set_permissions(path, rights).unwrap();
+    };
+    mark(&path, true);
+    let in_marked_folder = e.can_edit_by_itself();
+    mark(&path, false);
+    mark(&path.join("changes.log"), true);
+    let with_marked_log = e.can_edit_by_itself();
+    mark(&path.join("changes.log"), false);
+    assert_eq!((in_marked_folder, with_marked_log), (true, false));
 }
 
 #[test]
@@ -634,7 +678,9 @@ fn opening_never_repairs_a_linked_log() {
     let mut bytes = fs::read(&victim).unwrap();
     bytes.extend(b"broken");
     fs::write(&victim, &bytes).unwrap();
-    std::os::unix::fs::symlink(&victim, log).unwrap();
+    if !symlink(&victim, &log) {
+        return;
+    }
     assert!(Editor::open(&path, person(1)).is_err());
     assert_eq!(fs::read(victim).unwrap(), bytes);
 }

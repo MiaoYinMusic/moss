@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{Editor, Person};
+use moss_project_model::{Editor, Person, file_name, project_file};
 use moss_project_session::{
     InterruptedRecording, Session, SessionError, Setup, SharedCopy, Template,
 };
@@ -20,6 +20,15 @@ pub struct ProjectStore {
     pub profile: PathBuf,
     /// Where new projects go unless the user chooses another folder.
     pub projects: PathBuf,
+}
+
+/// Where this is, whatever links lead there, written as everybody writes it. Windows alone would
+/// put `\\?\` before it.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    let path = dunce::simplified(&path).to_owned();
+    Ok(path)
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -128,7 +137,7 @@ impl ProjectStore {
         )?;
         let temp = self.profile.join("recent-v1.tmp");
         fs::write(&temp, bytes)
-            .and_then(|()| fs::rename(&temp, self.profile.join("recent-v1")))
+            .and_then(|()| project_file::replace(&temp, &self.profile.join("recent-v1")))
             .map_err(|e| {
                 format!(
                     "Moss couldn’t save recent projects. Check permissions on {}. {e}",
@@ -138,7 +147,7 @@ impl ProjectStore {
     }
 
     fn remember(&self, mut entry: Entry) -> Result<(), String> {
-        entry.path = entry.path.canonicalize().unwrap_or(entry.path);
+        entry.path = real_path(&entry.path).unwrap_or(entry.path);
         self.update(|list| {
             list.entries.retain(|e| e.path != entry.path);
             list.entries.insert(0, entry);
@@ -172,7 +181,7 @@ impl ProjectStore {
     /// The shared projects of the usual folder that are not among `recents`.
     fn copies(&self, recents: &[Recent]) -> Vec<(PathBuf, SharedCopy)> {
         // As in the list.
-        let folder = self.projects.canonicalize();
+        let folder = real_path(&self.projects);
         let entries = folder.and_then(fs::read_dir).into_iter().flatten();
         let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
         let others = paths.filter(|path| {
@@ -186,7 +195,7 @@ impl ProjectStore {
 
     /// Leave room for a suffix and .moss, even for names from other clients.
     pub fn copy_name(folder: &Path, title: &str) -> Result<String, String> {
-        let clean = title.replace(|c: char| c.is_control() || matches!(c, '/' | ':'), " ");
+        let clean = file_name::cleaned(title, ' ');
         let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
         let clean = clean.trim_end_matches(".moss").trim_matches([' ', '.']);
         let clean = clean[..clean.floor_char_boundary(220)].trim_end();
@@ -208,11 +217,11 @@ impl ProjectStore {
     pub fn destination(folder: &Path, name: &str) -> Result<PathBuf, String> {
         let name = name.trim();
         let name = name.strip_suffix(".moss").unwrap_or(name).trim();
-        if matches!(name, "" | "." | "..")
-            || name.contains(['/', ':'])
-            || name.chars().any(char::is_control)
-        {
-            return Err("Enter a name without a slash or colon.".into());
+        if matches!(name, "" | "." | "..") {
+            return Err("Enter a name.".into());
+        }
+        if let Some(why) = file_name::problem(name) {
+            return Err(why.into());
         }
         let path = folder.join(format!("{name}.moss"));
         fs::create_dir_all(folder).map_err(|e| format!("Choose a writable project folder. {e}"))?;
@@ -701,7 +710,9 @@ mod tests {
         let store = store(&rig);
         let paths =
             |data: &StartData| -> Vec<_> { data.copies.iter().map(|it| it.0.clone()).collect() };
-        let song = rig.song().canonicalize().unwrap();
+        let song = real_path(&rig.song()).unwrap();
+        // Nobody writes a path like this.
+        assert!(!song.to_string_lossy().starts_with(r"\\?\"));
         let data = store.start_data(None).unwrap();
         assert_eq!(paths(&data), [song.as_path()]);
         assert!(!data.copies[0].1.left);
@@ -799,7 +810,6 @@ mod tests {
 
     #[test]
     fn copy_names_are_safe_free_and_fit_in_one_component() {
-        use std::os::unix::fs::symlink;
         let rig = Rig::without_project("folder");
         let name = |text: &str| ProjectStore::copy_name(rig.folder(), text).unwrap();
         assert_eq!(name("../A:/\t🎹\n B.moss"), "A 🎹 B");
@@ -807,8 +817,10 @@ mod tests {
         assert_eq!(name(&"a".repeat(200)), "a".repeat(200));
         assert_eq!(name(&"🥁".repeat(200)), "🥁".repeat(55));
         std::fs::create_dir(rig.song()).unwrap();
-        symlink("absent", rig.folder().join("Song 2.moss")).unwrap();
-        assert_eq!(name("Song"), "Song 3");
-        assert_eq!(name("Song.moss.moss"), "Song 3");
+        assert_eq!(name("Song.moss.moss"), "Song 2");
+        // A link that leads nowhere is there, too.
+        if crate::links::symlink(Path::new("absent"), &rig.folder().join("Song 2.moss")) {
+            assert_eq!(name("Song"), "Song 3");
+        }
     }
 }

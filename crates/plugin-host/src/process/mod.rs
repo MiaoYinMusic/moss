@@ -25,18 +25,17 @@ mod client;
 mod executable;
 mod keys;
 mod protocol;
-#[cfg_attr(target_os = "linux", path = "realtime_linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "realtime_linux.rs")]
 mod realtime;
 mod remote;
-#[cfg_attr(target_os = "linux", path = "server_linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "server_linux.rs")]
 mod server;
 #[cfg(target_os = "macos")]
 mod settling;
 mod shared_memory;
 
 use std::io;
-use std::os::unix::net::UnixStream;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 pub use client::{Health, PluginError, PluginProcess, RetiredPlugin, wait_for};
@@ -59,12 +58,38 @@ const CLOSING_TIME: Duration = Duration::from_secs(5);
 #[cfg(target_os = "macos")]
 static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub(crate) fn socket_pair() -> io::Result<(UnixStream, UnixStream)> {
+#[cfg(unix)]
+pub(crate) use std::os::unix::net::UnixStream as Socket;
+
+/// Only its methods are used. There is never such a connection, see [`socket_pair`].
+#[cfg(windows)]
+pub(crate) use std::net::TcpStream as Socket;
+
+/// Every scan and every plug-in process needs this first, so here all of them end.
+#[cfg(windows)]
+pub(crate) fn socket_pair() -> io::Result<(Socket, Socket)> {
+    Err(io::Error::other(
+        "plug-ins are not available on Windows yet",
+    ))
+}
+
+#[cfg(windows)]
+pub(crate) fn as_stdio(_: Socket) -> Stdio {
+    Stdio::null()
+}
+
+#[cfg(unix)]
+pub(crate) fn as_stdio(socket: Socket) -> Stdio {
+    std::os::fd::OwnedFd::from(socket).into()
+}
+
+#[cfg(unix)]
+pub(crate) fn socket_pair() -> io::Result<(Socket, Socket)> {
     #[cfg(target_os = "macos")]
     let _guard = SPAWNING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    UnixStream::pair()
+    Socket::pair()
 }
 
 pub(crate) fn spawn(mut command: Command) -> io::Result<Child> {

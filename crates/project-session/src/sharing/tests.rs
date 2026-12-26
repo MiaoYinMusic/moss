@@ -299,7 +299,11 @@ fn a_busy_window_cannot_create_after_slow_connection_setup() {
     // Either way, no byte of a creation request may arrive.
     match socket.read(&mut [0; 1]) {
         Ok(0) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) => {}
         other => panic!("expected the connection to close before creation, got {other:?}"),
     }
     s.tick();
@@ -555,17 +559,22 @@ fn a_server_that_cannot_start_is_tried_again() {
 
 #[test]
 fn leaving_replaces_a_link_without_disclosing_the_invite() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
     let mut rig = shared();
     let private = rig.folder().join("private");
     fs::write(&private, "unchanged").unwrap();
     let former = rig.song().join("former-invitation");
-    symlink(&private, &former).unwrap();
+    if !crate::links::symlink(&private, &former) {
+        return;
+    }
     rig.stop_sharing().unwrap();
     assert_eq!(fs::read(&private).unwrap(), b"unchanged");
     let meta = former.symlink_metadata().unwrap();
     assert!(meta.is_file());
-    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777,
+        0o600
+    );
 }
 
 #[test]
@@ -901,9 +910,14 @@ fn this_mac_has_no_session_list() {
 #[test]
 fn listing_names_come_from_the_folder_and_fit_between_characters() {
     let rig = Rig::without_project("Ben");
+    // Windows allows one control character in a name, and no colon.
+    let (whole, control, clean) = match cfg!(windows) {
+        true => ("  A\u{7f}B🎻  ", "\u{7f}", "AB🎻"),
+        false => ("  A:\nB🎻  ", "\t", "A:B🎻"),
+    };
     for (name, expected) in [
-        ("  A:\nB🎻  ".to_owned(), "A:B🎻".to_owned()),
-        ("\t".to_owned(), "Untitled".to_owned()),
+        (whole.to_owned(), clean.to_owned()),
+        (control.to_owned(), "Untitled".to_owned()),
         ("a".repeat(200), "a".repeat(128)),
         (
             format!("a{}", "🎸".repeat(40)),

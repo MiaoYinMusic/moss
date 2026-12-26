@@ -9,14 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media_files::Store;
-use moss_project_model::{Editor, FileHash, Project};
+use moss_project_model::{Editor, FileHash, Project, project_file};
 use moss_sharing::{Client, Event};
 
 use super::upload_receipts::{History, Log, Upload};
@@ -330,11 +329,11 @@ impl Files {
                 .parent()
                 .filter(|dir| dir.symlink_metadata().is_ok_and(|m| m.is_dir()))
                 .and_then(|_| path.symlink_metadata().ok());
-            let Some(metadata) = metadata.filter(|m| m.is_file()) else {
+            if !metadata.is_some_and(|m| m.is_file()) {
                 self.look_again();
                 return;
-            };
-            if metadata.nlink() != 1 {
+            }
+            if project_file::names_at(&path).is_ok_and(|names| names != 1) {
                 self.linked(core, file, &path);
                 return;
             }
@@ -351,7 +350,7 @@ impl Files {
             && !self.is_looking
             && let Some(file) = self.next_download(missing)
         {
-            if let Err(error) = moss_project_model::project_file::directory(&incoming) {
+            if let Err(error) = project_file::directory(&incoming) {
                 self.has_failed(core, file, &format!("Cannot receive this file. {error}"));
                 return;
             }
@@ -762,7 +761,7 @@ struct Scan {
 /// Never mistake a partial listing for a complete one. DirEntry::metadata
 /// inspects a link itself, even when its target is outside the project.
 fn files_in(folder: &Path) -> io::Result<Scan> {
-    moss_project_model::project_file::check_directory(folder)?;
+    project_file::check_directory(folder)?;
     let mut scan = Scan::default();
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -796,7 +795,7 @@ fn files_in(folder: &Path) -> io::Result<Scan> {
                     "Moss skipped {name}. It is {kind}. Replace it with a regular file to share it."
                 ),
             ));
-        } else if metadata.nlink() != 1 {
+        } else if project_file::names_at(&path).is_ok_and(|names| names != 1) {
             scan.hard_links.push(file);
             scan.skipped.push((file, format!("{name}{LINKED}")));
         } else {
@@ -818,7 +817,7 @@ fn keep(store: &Store, file: FileHash, path: &Path) -> Result<(), String> {
         return fs::remove_file(path).map_err(|error| error.to_string());
     }
     let named = path.with_extension(extension_of(&start_of(path).map_err(|e| e.to_string())?));
-    fs::rename(path, &named).map_err(|error| error.to_string())?;
+    project_file::replace(path, &named).map_err(|error| error.to_string())?;
     let kept = store.put_file(&named).map_err(|error| error.to_string());
     let _ = fs::remove_file(&named);
     match kept {
@@ -838,6 +837,7 @@ fn start_of(path: &Path) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::links::symlink;
     use crate::support::TempFolder;
 
     #[test]
@@ -936,14 +936,15 @@ mod tests {
 
     #[test]
     fn symbolic_links_are_never_queued_for_upload() {
-        use std::os::unix::fs::symlink;
         let folder = TempFolder::new("links");
         let outside = TempFolder::new("outside");
         let name = format!("{}.wav", FileHash([4; 32]));
         let private = outside.path().join(&name);
         fs::write(&private, b"unrelated").unwrap();
-        symlink(&private, folder.path().join(name)).unwrap();
-        symlink(outside.path(), folder.path().join("files")).unwrap();
+        if !symlink(&private, &folder.path().join(name)) {
+            return;
+        }
+        symlink(outside.path(), &folder.path().join("files"));
         assert!(files_in(folder.path()).unwrap().files.is_empty());
         assert!(files_in(&folder.path().join("files")).is_err());
     }

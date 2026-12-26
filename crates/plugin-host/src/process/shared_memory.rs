@@ -13,6 +13,7 @@ use std::cell::UnsafeCell;
 use std::io;
 use std::mem::offset_of;
 use std::ops::Deref;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -386,6 +387,15 @@ fn wake(counter: &AtomicU32) {
     }
 }
 
+/// Only tests in one process get here until plug-ins run on Windows. Looking again is enough.
+#[cfg(windows)]
+fn wait(_: &AtomicU32, _: u32, timeout: Duration) {
+    std::thread::sleep(timeout.min(Duration::from_micros(100)));
+}
+
+#[cfg(windows)]
+fn wake(_: &AtomicU32) {}
+
 type Pair = [[f32; MAX_BLOCK]; 2];
 
 fn bytes(mask: u16) -> usize {
@@ -453,6 +463,10 @@ impl SharedMemory {
     /// Tests in one process need no named object or file descriptor.
     #[cfg(test)]
     pub fn for_test() -> Self {
+        #[cfg(windows)]
+        // SAFETY: `Shared` is not empty, and zero is how a new mapping starts.
+        let address = unsafe { std::alloc::alloc_zeroed(std::alloc::Layout::new::<Shared>()) };
+        #[cfg(unix)]
         // SAFETY: like a new shared mapping, anonymous memory starts at zero.
         let address = unsafe {
             libc::mmap(
@@ -464,6 +478,7 @@ impl SharedMemory {
                 0,
             )
         };
+        #[cfg(unix)]
         assert_ne!(address, libc::MAP_FAILED);
         Self {
             mask: 0,
@@ -474,10 +489,17 @@ impl SharedMemory {
 
     /// Creates new memory. The descriptor is for the plugin process. Nothing
     /// else can open it, and it disappears with the last process that uses it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn create() -> io::Result<(Self, OwnedFd)> {
         Self::with_outputs(0)
     }
+
+    #[cfg(windows)]
+    pub fn with_outputs(_: u16) -> io::Result<(Self, std::process::Stdio)> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(unix)]
     pub fn with_outputs(mask: u16) -> io::Result<(Self, OwnedFd)> {
         let mask = mask & !1;
         static CREATED: AtomicU32 = AtomicU32::new(0);
@@ -506,6 +528,7 @@ impl SharedMemory {
     }
 
     /// Opens the memory that the app created.
+    #[cfg(unix)]
     pub fn open(descriptor: &OwnedFd) -> io::Result<Self> {
         // SAFETY: all-zero is valid for this plain C struct, and the pointer is
         // to a local. The size has to be known before anything is read.
@@ -537,6 +560,7 @@ impl SharedMemory {
     }
 
     /// The descriptor must refer to at least `bytes(mask)` bytes.
+    #[cfg(unix)]
     fn map(descriptor: &OwnedFd, mask: u16) -> io::Result<Self> {
         // SAFETY: creates a new mapping and touches no existing memory.
         let address = unsafe {
@@ -576,12 +600,21 @@ impl Deref for SharedMemory {
 
 impl Drop for SharedMemory {
     fn drop(&mut self) {
+        #[cfg(all(test, windows))]
+        // SAFETY: `for_test` has made it like this, and nothing borrows it any more.
+        unsafe {
+            let layout = std::alloc::Layout::new::<Shared>();
+            std::alloc::dealloc(self.address.as_ptr().cast(), layout);
+        }
+        #[cfg(unix)]
         // SAFETY: nothing borrows the mapping any more.
-        unsafe { libc::munmap(self.address.as_ptr().cast(), bytes(self.mask)) };
+        unsafe {
+            libc::munmap(self.address.as_ptr().cast(), bytes(self.mask))
+        };
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::thread;
 

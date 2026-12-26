@@ -187,7 +187,7 @@ MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 
 ## 在 GitHub 上
 
-每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，在四台 Mac 上分四份同时跑，在 Linux 上再跑一份。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`，并编译一次 Linux 版程序。只改文档时跳过这五份，但改 `README.md` 不跳过，因为 Linux 那份从它读取要装的包。`docs.yml` 每次都检查文档。
+每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，在四台 Mac 上分四份同时跑，在 Linux 上再跑一份。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`，并编译一次 Linux 版程序。只改文档时跳过这五份，但改 `README.md` 不跳过，因为 Linux 那份从它读取要装的包。`windows.yml` 在三台 Windows 机器上分三份同时跑 `scripts/test-all.sh`。在那里，各个 crate 的测试分别叫 `app`、`songs`、`sharing` 和 `sound`，目前还没有故事。它跳过 `scripts/linux-skips.txt` 和 `scripts/windows-skips.txt` 里写的测试，每一份的摘要都会列出这些测试。`docs.yml` 每次都检查文档。
 
 在 pull request 里打开失败的那一份，能看到同样的 `PASS` 和 `FAIL`。日志和截图在这次运行的页面下方 **Artifacts** 里，保留 7 天。谁都能开 pull request，所以这里没有任何密钥，权限也只有读取。
 

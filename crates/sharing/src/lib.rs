@@ -10,14 +10,19 @@ mod client;
 mod clock_correction;
 mod connection;
 mod files;
+#[cfg(test)]
+#[path = "../../test-support/links.rs"]
+mod links;
 mod server;
 mod storage_limits;
 mod transfers;
 mod voice_chat;
+#[cfg(windows)]
+mod windows;
 mod wire;
 
 use std::fmt::{self, Write};
-use std::io::{self, Read};
+use std::io;
 use std::net::SocketAddr;
 use std::str::FromStr;
 
@@ -169,19 +174,26 @@ impl PartialEq for Invite {
     }
 }
 
+/// Fill this from the random source of the system, for keys.
+pub fn random(bytes: &mut [u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    return io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, bytes);
+    #[cfg(windows)]
+    return getrandom::fill(bytes).map_err(Into::into);
+}
+
 impl Invite {
     /// Generate a fresh project and secret with the system random source.
     pub fn new(address: impl Into<Address>) -> io::Result<Self> {
         let address = address.into();
         address.validate().map_err(wire::invalid)?;
-        let mut random = std::fs::File::open("/dev/urandom")?;
         let mut invite = Self {
             address,
             project: [0; 16],
             secret: [0; 32],
         };
-        random.read_exact(&mut invite.project)?;
-        random.read_exact(&mut invite.secret)?;
+        random(&mut invite.project)?;
+        random(&mut invite.secret)?;
         Ok(invite)
     }
 }

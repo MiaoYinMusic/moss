@@ -10,7 +10,6 @@ use iroh::{
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    os::unix::net::UnixStream,
     sync::{Arc, OnceLock, mpsc},
     time::{Duration, Instant},
 };
@@ -35,9 +34,36 @@ pub enum Route {
     Entrance,
 }
 
+/// One end of a connection inside this process.
+#[cfg(unix)]
+pub type Socket = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+pub type Socket = std::net::TcpStream;
+
+#[cfg(unix)]
+fn pair() -> io::Result<(Socket, Socket)> {
+    Socket::pair()
+}
+
+/// Tokio knows only TCP here. Another program could connect first, so the address decides.
+#[cfg(windows)]
+fn pair() -> io::Result<(Socket, Socket)> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    let one = Socket::connect(listener.local_addr()?)?;
+    let other = loop {
+        let (other, from) = listener.accept()?;
+        if from == one.local_addr()? {
+            break other;
+        }
+    };
+    one.set_nodelay(true)?;
+    other.set_nodelay(true)?;
+    Ok((one, other))
+}
+
 /// One blocking, half-closeable connection to the sharing server.
 pub struct Link {
-    pub stream: UnixStream,
+    pub stream: Socket,
     conn: Connection,
     ep: Endpoint,
     runtime: Arc<Runtime>,
@@ -145,7 +171,7 @@ impl NetworkClient {
     }
 }
 
-type Attached = (UnixStream, Connection, Endpoint);
+type Attached = (Socket, Connection, Endpoint);
 
 fn wait_for(
     runtime: &Arc<Runtime>,
@@ -231,9 +257,12 @@ fn attach(stream: Option<Stream>, conn: Connection, ep: Endpoint) -> io::Result<
             "Start the sharing server behind the door.",
         )
     })?;
-    let (socket, other) = UnixStream::pair()?;
+    let (socket, other) = pair()?;
     other.set_nonblocking(true)?;
+    #[cfg(unix)]
     let other = tokio::net::UnixStream::from_std(other)?;
+    #[cfg(windows)]
+    let other = tokio::net::TcpStream::from_std(other)?;
     let (session, endpoint) = (conn.clone(), ep.clone());
     tokio::spawn(async move {
         let _ep = endpoint;

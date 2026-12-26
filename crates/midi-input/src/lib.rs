@@ -6,10 +6,10 @@
 //! process. If another client got there first, its run loop must stay active.
 //! Input ports and callbacks belong to the handle and are released on drop.
 
-#[cfg_attr(target_os = "linux", path = "core_midi_linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "core_midi_linux.rs")]
 mod core_midi;
 mod message;
-#[cfg_attr(target_os = "linux", path = "receive_linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "receive_linux.rs")]
 mod receive;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
@@ -20,7 +20,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 use core_midi::MIDIClientRef;
 use core_midi::Source;
 #[cfg(target_os = "macos")]
@@ -57,7 +57,7 @@ pub enum MidiError {
         id: InputId,
         status: i32,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     Unavailable,
 }
 
@@ -73,7 +73,11 @@ impl fmt::Display for MidiError {
                 f,
                 "Couldn't connect to MIDI input {id} (OSStatus {status}). Reconnect the keyboard and refresh MIDI inputs."
             ),
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
+            Self::Unavailable if cfg!(windows) => {
+                write!(f, "MIDI keyboards are not available on Windows yet.")
+            }
+            #[cfg(not(target_os = "macos"))]
             Self::Unavailable => write!(f, "MIDI keyboards are not available on Linux yet."),
         }
     }

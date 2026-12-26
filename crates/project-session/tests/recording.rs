@@ -744,9 +744,14 @@ fn what_cannot_be_recorded_is_refused_with_a_reason() {
     let voice = add(&mut rig, TrackKind::Audio, "Voice");
     rig.select_track(Some(voice));
     refuse(&mut rig, "Arm");
-    // There is no device.
+    // There is no device, and Windows does not even look for one yet.
     rig.arm_track(voice, true);
-    refuse(&mut rig, "input");
+    let why = if cfg!(windows) {
+        "on Windows yet"
+    } else {
+        "input"
+    };
+    refuse(&mut rig, why);
     rig.disarm_tracks();
 
     let keys = add(&mut rig, TrackKind::Instrument, "Keys");
@@ -2734,6 +2739,7 @@ fn samples_that_are_no_numbers_do_not_end_a_take() {
     assert!(samples[24_000 + 12_000] > 0.1);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_recording_is_not_lost_when_the_disk_refuses_it() {
     let (mut singer, keys) = duet();

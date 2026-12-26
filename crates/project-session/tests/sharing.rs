@@ -3,6 +3,8 @@
 
 mod support;
 
+#[path = "../../test-support/links.rs"]
+mod links;
 #[path = "../../test-support/timing.rs"]
 mod timing;
 
@@ -1981,7 +1983,9 @@ fn a_link_among_the_recordings_is_skipped_and_reported() {
     let path = path_of(&rig, file).unwrap();
     let private = rig.folder().join("private");
     fs::rename(&path, &private).unwrap();
-    std::os::unix::fs::symlink(&private, path).unwrap();
+    if !links::symlink(&private, &path) {
+        return;
+    }
     rig.share().unwrap();
     until([&mut rig], "notice about the skipped link", |[rig]| {
         rig.notices().concat().contains("symbolic link")
@@ -2002,13 +2006,19 @@ fn a_linked_media_folder_is_refused_before_opening_the_store() {
     rig.close();
     let folder = rig.song().join("files");
     fs::remove_dir(&folder).unwrap();
-    std::os::unix::fs::symlink(rig.folder(), &folder).unwrap();
+    if !links::symlink(rig.folder(), &folder) {
+        return;
+    }
     let error = Session::open(&rig.song(), rig.setup())
         .err()
         .expect("opened a link");
     assert!(error.to_string().contains("symbolic link"));
-    fs::remove_file(&folder).unwrap();
-    std::os::unix::fs::symlink(rig.folder().join("absent"), &folder).unwrap();
+    // Windows has two kinds of links.
+    match cfg!(windows) {
+        true => fs::remove_dir(&folder).unwrap(),
+        false => fs::remove_file(&folder).unwrap(),
+    }
+    links::symlink(&rig.folder().join("absent"), &folder);
     let error = Session::open(&rig.song(), rig.setup())
         .err()
         .expect("opened a broken link");
@@ -2426,11 +2436,11 @@ fn a_fast_mac_has_the_time_of_the_server_after_an_offline_restart() {
 
 /// Anna shares on her Mac with Ben, and there is a server that she can choose.
 fn together_beside_a_server() -> (
-    Rig,
-    Rig,
-    moss_sharing::test_relay::Relay,
-    moss_sharing::Server,
     TempFolder,
+    moss_sharing::Server,
+    moss_sharing::test_relay::Relay,
+    Rig,
+    Rig,
 ) {
     let folder = TempFolder::new("relay");
     let server = moss_sharing::Server::start_with_key(folder.path(), 0, Some([0x12; 32])).unwrap();
@@ -2438,7 +2448,8 @@ fn together_beside_a_server() -> (
     let (a, b) = together();
     a.profile.set_tls_options(relay.options());
     b.profile.set_tls_options(relay.options());
-    (a, b, relay, server, folder)
+    // The folder goes last, when the server no longer writes into it.
+    (folder, server, relay, a, b)
 }
 
 fn choose(rig: &Rig, relay: &moss_sharing::test_relay::Relay) {
@@ -2451,7 +2462,7 @@ fn a_project_moves_from_this_mac_to_a_server() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     let take = record(&mut a, 1, 200_000);
     add_track(&mut b, "Bass");
     let gone = add_track(&mut a, "Gone");
@@ -2523,7 +2534,7 @@ fn ben_joins_again_after_the_project_has_moved() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     add_track(&mut b, "Bass");
     agree(&mut a, &mut b);
     b.close();
@@ -2555,7 +2566,7 @@ fn a_project_stays_here_if_the_server_does_not_take_it() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, server, folder) = together_beside_a_server();
+    let (folder, server, relay, mut a, mut b) = together_beside_a_server();
     let local = invite(&a);
     let address = relay.address().to_string();
     for is_gone in [false, true] {
@@ -2599,7 +2610,7 @@ fn share_goes_to_the_server_that_has_been_chosen_since() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     let local = invite(&a);
     add_track(&mut b, "Bass");
     agree(&mut a, &mut b);
@@ -2636,7 +2647,7 @@ fn a_project_does_not_move_before_the_files_of_the_others_are_here() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     choose(&a, &relay);
     let file = record(&mut b, 6, 1_000_000);
     until([&mut a, &mut b], "Anna has the region", |[a, _]| {
@@ -2663,7 +2674,7 @@ fn a_project_moves_without_a_file_that_nobody_has() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     choose(&a, &relay);
     let file = record(&mut b, 6, 1000);
     until([&mut a, &mut b], "Anna has the file", |[a, _]| {
@@ -2701,7 +2712,7 @@ fn a_file_goes_along_that_only_the_history_needs() {
         return;
     }
     for is_stopped in [false, true] {
-        let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+        let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
         choose(&a, &relay);
         // With this, the server on Anna's Mac goes on.
         let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
@@ -2781,7 +2792,7 @@ fn a_project_moves_with_an_edit_that_is_too_large_to_be_shared() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, _b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, _b) = together_beside_a_server();
     choose(&a, &relay);
     add_track(&mut a, &"x".repeat(moss_sharing::MAX_CHANGE + 1));
     a.tick();
@@ -2802,7 +2813,7 @@ fn a_project_is_in_the_list_when_the_server_has_its_history() {
         return;
     }
     for does_she_ask_again in [false, true] {
-        let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+        let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
         for number in 0..400 {
             add_track(&mut b, &format!("Ben {number}"));
             b.tick();
@@ -2846,7 +2857,7 @@ fn a_project_moves_while_others_work_on_it() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     choose(&a, &relay);
     a.move_to_server(false, 0).unwrap();
     let mut count = 0;
@@ -2881,7 +2892,7 @@ fn a_stopped_project_gets_what_others_have_done_since_before_it_moves() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     // With this, the server on Anna's Mac goes on.
     let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
     other.share().unwrap();

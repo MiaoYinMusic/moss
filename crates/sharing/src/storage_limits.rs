@@ -1,11 +1,8 @@
 //! The folder is locked by one server. Account for all projects together,
 //! including partial uploads and the framing and checksums of history.
 use std::collections::HashMap;
-use std::ffi::CString;
 use std::fs;
 use std::io;
-use std::mem::MaybeUninit;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -164,7 +161,7 @@ impl StorageLimits {
         if self.fail_sync.as_deref() == Some(folder) {
             return Err(io::Error::other("Directory sync failed"));
         }
-        fs::File::open(folder)?.sync_all()
+        sync_folder(folder)
     }
 
     pub fn publish(&self, temporary: &Path, path: &Path) -> io::Result<()> {
@@ -269,7 +266,23 @@ impl Usage {
     }
 }
 
+/// Write the names in a folder to the disk. Not on Windows yet: there a power failure can take
+/// back a new name of the last seconds.
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    fs::File::open(folder)?.sync_all()
+}
+
+#[cfg(windows)]
+use crate::windows::available;
+
+#[cfg(unix)]
 fn available(root: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::mem::MaybeUninit;
+    use std::os::unix::ffi::OsStrExt;
     let path = CString::new(root.as_os_str().as_bytes()).ok()?;
     let mut stats = MaybeUninit::uninit();
     // SAFETY: The path is NUL-terminated and the output has room for one statvfs.
@@ -345,5 +358,9 @@ mod tests {
         assert_eq!(available(&folder), None);
         fs::create_dir(&folder).unwrap();
         assert!(available(&folder).is_some_and(|bytes| bytes > 0));
+        // Windows once took no more than 260 characters.
+        let long = folder.join("a".repeat(200)).join("b".repeat(200));
+        fs::create_dir_all(&long).unwrap();
+        assert!(available(&long).is_some_and(|bytes| bytes > 0));
     }
 }

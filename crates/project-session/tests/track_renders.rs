@@ -1636,6 +1636,7 @@ fn a_join_goes_on_in_the_copy_after_save_as() {
     assert!(store.contains(&moss_media_files::Hash(file.0)));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_join_that_cannot_be_written_changes_nothing() {
     use std::os::unix::fs::PermissionsExt;

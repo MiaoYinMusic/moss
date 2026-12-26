@@ -23,6 +23,7 @@ mod conflicts;
 pub mod demo;
 mod edit;
 mod editor;
+pub mod file_name;
 mod history;
 mod midi_effects;
 mod project_folder;
@@ -83,7 +84,7 @@ pub use project::{
     TempoPoint, Track, Version,
 };
 pub use project_folder::{FolderError, Glance, InputChannels, Local, ProjectFolder};
-pub use template::Snapshot;
+pub use template::{Snapshot, bring_back};
 pub use time::bars::{Bar, Bars, Beat};
 pub use time::chord::{Chord, ChordKind, ChordSpan, Extension, Extensions};
 pub use time::groove::{Anchors, Groove, GrooveStep, Onset, SwingGrid};

@@ -3,12 +3,8 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
-use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -176,9 +172,25 @@ impl Partial {
     }
 }
 
+/// How many names a file has.
+fn links(file: &File) -> io::Result<u64> {
+    #[cfg(unix)]
+    return Ok(std::os::unix::fs::MetadataExt::nlink(&file.metadata()?));
+    #[cfg(windows)]
+    return Ok(winapi_util::file::information(file)?.number_of_links());
+}
+
+#[cfg(windows)]
+use crate::windows::open_upload;
+
 // Both the media folder and its entry can change after the session scans them.
 // Pin the folder while opening the entry, including on every resumed chunk.
+#[cfg(unix)]
 fn open_upload(path: &Path) -> io::Result<File> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
     let name = path
         .file_name()
         .ok_or_else(|| invalid("Choose a file to upload."))?;
@@ -234,7 +246,7 @@ impl Job {
         if !metadata.is_file() {
             return Err(error(invalid("Choose a regular file to upload.")));
         }
-        if metadata.nlink() > 1 {
+        if links(&file).map_err(error)? > 1 {
             let name = self.path.file_name().unwrap_or_default().to_string_lossy();
             return Err(Event::FileError {
                 hash,

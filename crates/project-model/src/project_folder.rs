@@ -281,12 +281,9 @@ impl ProjectFolder {
             return Err(FolderError::NotAProject(path.to_owned()));
         }
         let lock = lock(path)?;
-        project_file::check_file(&log_path).map_err(error)?;
-        let mut log = project_file::options()
-            .read(true)
-            .write(true)
-            .open(&log_path)
-            .map_err(error)?;
+        let mut options = project_file::options();
+        options.read(true).write(true);
+        let mut log = project_file::existing(&log_path, &options).map_err(error)?;
         let mut bytes = Vec::new();
         log.read_to_end(&mut bytes).map_err(error)?;
         if !bytes.starts_with(LOG_HEADER) {
@@ -425,14 +422,14 @@ impl ProjectFolder {
     /// The opened log keeps its inode and birth time across a rename or
     /// remount. The device number can change when the disk comes back.
     pub fn local_id(&self) -> io::Result<String> {
-        use std::os::unix::fs::MetadataExt;
         let meta = self.log.metadata()?;
         let birth = meta
             .created()?
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        Ok(format!("{}-{birth}", meta.ino()))
+        let (_, number) = project_file::id_of(&self.log)?;
+        Ok(format!("{number}-{birth}"))
     }
 
     /// Where recordings, renders and plug-in settings belong. `moss-media-files` looks
@@ -466,14 +463,12 @@ impl ProjectFolder {
         Ok(())
     }
 
+    /// Windows writes into a folder that is marked as read-only. It marks one that has an icon
+    /// of its own.
     pub(crate) fn is_read_only(&self) -> bool {
-        self.log
-            .metadata()
-            .is_ok_and(|m| m.permissions().readonly())
-            || self
-                .path
-                .metadata()
-                .is_ok_and(|m| m.permissions().readonly())
+        let is_marked =
+            |meta: io::Result<fs::Metadata>| meta.is_ok_and(|m| m.permissions().readonly());
+        is_marked(self.log.metadata()) || cfg!(unix) && is_marked(self.path.metadata())
     }
 
     pub(crate) fn append(&mut self, change: &Change, local: bool) -> io::Result<()> {
@@ -508,9 +503,13 @@ impl ProjectFolder {
 
     /// The log again as it is now.
     pub(crate) fn read_again(&self) -> io::Result<Vec<Logged>> {
-        use std::os::unix::fs::FileExt;
         let mut bytes = vec![0; self.log_length as usize];
-        self.log.read_exact_at(&mut bytes, 0)?;
+        let mut log = &self.log;
+        log.seek(SeekFrom::Start(0))?;
+        let read = log.read_exact(&mut bytes);
+        // The next record goes there.
+        log.seek(SeekFrom::Start(self.log_length))?;
+        read?;
         match read_log(&bytes) {
             Ok((log, length)) if length == bytes.len() && bytes.starts_with(LOG_HEADER) => Ok(log),
             _ => Err(io::Error::other(
@@ -593,7 +592,7 @@ fn lock(path: &Path) -> Result<File, FolderError> {
             .open(&lock)
             .map_err(error)?;
         let is_late = Instant::now() >= until;
-        match file.try_lock() {
+        match project_file::try_lock(&file) {
             // A template can be replaced as a whole meanwhile. Then this is the lock of the
             // old one, and the next try takes that of the new one.
             Ok(()) if is_late || project_file::is_at(&file, &lock) => return Ok(file),
@@ -610,7 +609,12 @@ fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
     project_file::check_directory(from)?;
     for file in fs::read_dir(from)? {
         let file = file?;
-        let to = to.join(file.file_name());
+        let name = file.file_name();
+        // Somebody is just writing it, or it is the lock of the media folder on Windows.
+        if name.as_encoded_bytes().starts_with(b".moss-") {
+            continue;
+        }
+        let to = to.join(name);
         if file.file_type()?.is_dir() {
             fs::create_dir(&to)?;
             copy_files(&file.path(), &to)?;

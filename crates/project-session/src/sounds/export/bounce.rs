@@ -737,9 +737,7 @@ struct Published {
 }
 
 fn file_id(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let info = path.symlink_metadata().ok()?;
-    Some((info.dev(), info.ino()))
+    project_file::id_at(path).ok()
 }
 
 /// 0 dBTP, less what rounding the samples to 24 bits can add between them.

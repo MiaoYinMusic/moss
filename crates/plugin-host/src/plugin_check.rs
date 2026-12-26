@@ -4,7 +4,6 @@ use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{self, Read};
-use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -185,7 +184,7 @@ pub(crate) fn capture(log: &Arc<Mutex<Vec<u8>>>) -> io::Result<std::process::Std
             }
         }
     })?;
-    Ok(OwnedFd::from(write).into())
+    Ok(crate::process::as_stdio(write))
 }
 
 impl Test<'_> {

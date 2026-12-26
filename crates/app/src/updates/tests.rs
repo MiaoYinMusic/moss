@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -189,6 +190,7 @@ fn tool(program: &str, args: &[&str]) {
 fn write_program(path: &Path, script: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -834,6 +836,7 @@ fn automatic_checks_say_a_lasting_problem_once_and_recover(cx: &mut TestAppConte
     assert!(news()[0].contains("could not find the latest Moss"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_written_does_not_mean_github_is_offline() {
     let place = Place::new();

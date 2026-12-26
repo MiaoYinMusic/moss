@@ -2071,6 +2071,10 @@ fn signature_reports_short_bar_and_new_numbers() {
 #[test]
 fn corrective_errors_name_the_argument_or_alternative() {
     let (mut d, mut s) = song();
+    let missing = match cfg!(windows) {
+        true => "C:/nope/missing.wav",
+        false => "/nope/missing.wav",
+    };
     let cases = [
         (
             json!([{"do":"delete_controller","region":"r1","controller":64,"from":"1","to":"9"}]),
@@ -2094,7 +2098,7 @@ fn corrective_errors_name_the_argument_or_alternative() {
         ),
         (json!([{"do":"set_strip","track":"Keys","name":""}]), "name"),
         (
-            json!([{"do":"import_audio","path":"/nope/missing.wav","at":"1"}]),
+            json!([{"do":"import_audio","path":missing,"at":"1"}]),
             "file not found",
         ),
     ];

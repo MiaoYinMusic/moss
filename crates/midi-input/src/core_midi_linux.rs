@@ -1,4 +1,4 @@
-//! No MIDI server on Linux yet: opening a client fails and there are no sources.
+//! No MIDI server on Linux and Windows yet: opening a client fails and there are no sources.
 
 use std::collections::BTreeMap;
 use std::sync::Weak;

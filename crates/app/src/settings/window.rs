@@ -1153,6 +1153,12 @@ impl SettingsWindow {
                 "Moves what you play on MIDI keyboards and with Musical Typing. You hear and \
                  record the new notes.",
             )));
+        // Elsewhere `midi_problem` says that there are none yet.
+        let has_inputs = cfg!(target_os = "macos");
+        let without = match has_inputs {
+            true => "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K).",
+            false => "Use your computer keyboard (⌘K).",
+        };
         let inputs = section("Inputs")
             .children(
                 self.devices
@@ -1161,14 +1167,15 @@ impl SettingsWindow {
             )
             .child(list)
             .when(!self.midi.iter().any(|input| input.online), |section| {
-                section.child(div().py_4().debug_selector(|| "no-midi".into()).child(
-                    "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K).",
-                ))
+                let none = div().py_4().debug_selector(|| "no-midi".into());
+                section.child(none.child(without))
             })
-            .child(hint(
-                "New keyboards are used automatically. Press a key or a pedal to see whether it \
-                 arrives here.",
-            ));
+            .when(has_inputs, |section| {
+                section.child(hint(
+                    "New keyboards are used automatically. Press a key or a pedal to see whether \
+                     it arrives here.",
+                ))
+            });
         div()
             .flex()
             .flex_col()

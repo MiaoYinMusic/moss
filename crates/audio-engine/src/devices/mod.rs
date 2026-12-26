@@ -1,9 +1,10 @@
 //! The audio inputs and outputs of this Mac.
 
 #[cfg_attr(target_os = "linux", path = "host_clock_linux.rs")]
+#[cfg_attr(windows, path = "host_clock_windows.rs")]
 pub(super) mod host_clock;
 pub(super) mod input;
-#[cfg_attr(target_os = "linux", path = "latency_linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "latency_linux.rs")]
 pub(super) mod latency;
 pub(super) mod monitor;
 pub(super) mod output;
@@ -123,7 +124,7 @@ fn list(direction: Direction) -> Vec<DeviceInfo> {
         .collect()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn host() -> Result<cpal::Host, EngineError> {
     Ok(cpal::default_host())
 }

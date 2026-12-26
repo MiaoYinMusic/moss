@@ -2,10 +2,13 @@
 //! after the complete new contents have been written beside it.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 // O_NOFOLLOW from <fcntl.h>. The model has no libc dependency.
 #[cfg(target_os = "macos")]
@@ -13,10 +16,107 @@ const NO_FOLLOW: i32 = 0x100;
 #[cfg(target_os = "linux")]
 const NO_FOLLOW: i32 = 0o400000;
 
+#[cfg(unix)]
 pub(crate) fn options() -> OpenOptions {
     let mut options = File::options();
     options.custom_flags(NO_FOLLOW).mode(0o600);
     options
+}
+
+/// A new file is as private as its folder, and [`existing`] keeps links out.
+#[cfg(windows)]
+pub(crate) fn options() -> OpenOptions {
+    File::options()
+}
+
+#[cfg(unix)]
+pub(crate) fn try_lock(file: &File) -> Result<(), TryLockError> {
+    file.try_lock()
+}
+
+/// Where Windows locks a part of a file, nobody else can read that. `File::try_lock` takes all
+/// of it, and then nobody could copy the folder of an open project. This is a byte far
+/// behind the end.
+#[cfg(windows)]
+pub(crate) fn try_lock(file: &File) -> Result<(), TryLockError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    let mut place = OVERLAPPED::default();
+    place.Anonymous.Anonymous.OffsetHigh = 1 << 30;
+    let flags = LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY;
+    // SAFETY: the file is open, and Windows is done with `place` when the call returns, because
+    // nobody has opened the file for overlapped calls.
+    if unsafe { LockFileEx(file.as_raw_handle(), flags, 0, 1, 0, &mut place) } != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    Err(match error.raw_os_error() {
+        Some(code) if code == ERROR_LOCK_VIOLATION as i32 => TryLockError::WouldBlock,
+        _ => TryLockError::Error(error),
+    })
+}
+
+/// A disk and a number there. A file or folder keeps them when it gets another name.
+pub type FileId = (u64, u64);
+
+/// What has this name. Does not follow a link.
+#[cfg(unix)]
+pub fn id_at(path: &Path) -> io::Result<FileId> {
+    path.symlink_metadata().map(|meta| (meta.dev(), meta.ino()))
+}
+
+#[cfg(unix)]
+pub fn id_of(file: &File) -> io::Result<FileId> {
+    file.metadata().map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// How many names this file has on its disk.
+#[cfg(unix)]
+pub fn names_of(file: &File) -> io::Result<u64> {
+    file.metadata().map(|meta| meta.nlink())
+}
+
+#[cfg(unix)]
+pub fn names_at(path: &Path) -> io::Result<u64> {
+    path.symlink_metadata().map(|meta| meta.nlink())
+}
+
+#[cfg(windows)]
+pub fn id_at(path: &Path) -> io::Result<FileId> {
+    id_of(&look_at(path)?)
+}
+
+#[cfg(windows)]
+pub fn id_of(file: &File) -> io::Result<FileId> {
+    let info = winapi_util::file::information(file)?;
+    Ok((info.volume_serial_number(), info.file_index()))
+}
+
+#[cfg(windows)]
+pub fn names_of(file: &File) -> io::Result<u64> {
+    Ok(winapi_util::file::information(file)?.number_of_links())
+}
+
+#[cfg(windows)]
+pub fn names_at(path: &Path) -> io::Result<u64> {
+    names_of(&look_at(path)?)
+}
+
+/// A file, a folder or a link itself, whoever else has it open. It cannot be read.
+#[cfg(windows)]
+fn look_at(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_FLAG_BACKUP_SEMANTICS and FILE_FLAG_OPEN_REPARSE_POINT from <winbase.h>.
+    const FOLDER_TOO: u32 = 0x0200_0000;
+    const NO_FOLLOW: u32 = 0x0020_0000;
+    let mut options = File::options();
+    options.access_mode(0).custom_flags(FOLDER_TOO | NO_FOLLOW);
+    options.open(path)
 }
 
 /// Create one child of a known directory, or verify that it is a directory.
@@ -41,8 +141,7 @@ pub fn check_directory(path: &Path) -> io::Result<()> {
 /// In particular, never repair or append to a log with another name outside
 /// the project. Reject special files before opening them, as a FIFO could block.
 pub(crate) fn check_file(path: &Path) -> io::Result<()> {
-    let meta = path.symlink_metadata()?;
-    if meta.is_file() && meta.nlink() == 1 {
+    if path.symlink_metadata()?.is_file() && names_at(path)? == 1 {
         Ok(())
     } else {
         Err(io::Error::other(format!(
@@ -54,19 +153,47 @@ pub(crate) fn check_file(path: &Path) -> io::Result<()> {
 
 /// Whether this open file is still the one with this name.
 pub(crate) fn is_at(file: &File, path: &Path) -> bool {
-    let id = |meta: io::Result<fs::Metadata>| meta.map(|it| (it.dev(), it.ino())).ok();
-    id(file.metadata()) == id(path.symlink_metadata())
+    id_of(file).ok() == id_at(path).ok()
+}
+
+/// Opens a file of the project that is there already.
+pub(crate) fn existing(path: &Path, options: &OpenOptions) -> io::Result<File> {
+    // Windows would follow a link that comes in between. Another save can also have replaced
+    // the file, and then this opens the new one.
+    for _ in 0..10 {
+        check_file(path)?;
+        let file = options.open(path)?;
+        if !cfg!(windows) || is_at(&file, path) {
+            return Ok(file);
+        }
+    }
+    let error = format!("{} is being replaced again and again.", path.display());
+    Err(io::Error::other(error))
 }
 
 pub fn open(path: &Path) -> io::Result<File> {
-    check_file(path)?;
-    options().read(true).open(path)
+    existing(path, options().read(true))
 }
 
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     open(path)?.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// Wait until this file is on the disk. Windows does that only for a file that is open for
+/// writing.
+pub fn sync(path: &Path) -> io::Result<()> {
+    existing(path, options().write(true))?.sync_all()
+}
+
+/// The same for the names in a folder. Not on Windows yet: there a power failure can take back
+/// a new name of the last seconds.
+pub fn sync_folder(path: &Path) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    File::open(path)?.sync_all()
 }
 
 /// An exclusively owned scratch file or a new append-only journal.
@@ -80,8 +207,8 @@ pub fn append(path: &Path) -> io::Result<File> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => create_new(path),
         Err(error) => Err(error),
         Ok(()) => {
-            let file = options().append(true).open(path)?;
-            if file.metadata()?.nlink() != 1 {
+            let file = existing(path, options().append(true))?;
+            if names_of(&file)? != 1 {
                 return Err(io::Error::other(
                     "Replace the linked file with a private copy.",
                 ));
@@ -91,6 +218,10 @@ pub fn append(path: &Path) -> io::Result<File> {
     }
 }
 
+#[cfg(test)]
+#[path = "../../test-support/links.rs"]
+pub(crate) mod links;
+
 #[test]
 fn append_refuses_symbolic_and_hard_links() {
     let folder = std::env::temp_dir().join(ulid::Ulid::generate().to_string());
@@ -99,9 +230,10 @@ fn append_refuses_symbolic_and_hard_links() {
     let link = folder.join("alias");
     append(&log).unwrap().write_all(b"one").unwrap();
     append(&log).unwrap().write_all(b"two").unwrap();
-    std::os::unix::fs::symlink(&log, &link).unwrap();
-    assert!(append(&link).is_err());
-    fs::remove_file(&link).unwrap();
+    if links::symlink(&log, &link) {
+        assert!(append(&link).is_err());
+        fs::remove_file(&link).unwrap();
+    }
     fs::hard_link(&log, &link).unwrap();
     assert!(append(&log).is_err());
     assert_eq!(fs::read(&log).unwrap(), b"onetwo");
@@ -144,20 +276,58 @@ pub(crate) fn copy_named(
     Ok(())
 }
 
+/// Gives a folder another name. Windows refuses that while somebody has a file in it open.
+pub fn rename_folder(from: &Path, to: &Path) -> io::Result<()> {
+    // The same folder can get other upper and lower case.
+    let is_free = || id_at(to).map_or(true, |id| id_at(from).is_ok_and(|from| from == id));
+    rename(from, to, is_free)
+}
+
+/// Puts a finished file in the place of another, or where there is none. Windows refuses that
+/// while somebody has one of the two open who does not allow it.
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    rename(from, to, || true)
+}
+
+/// Windows gets a second to do it: a virus scanner looks at a file only for a moment, and so does
+/// another save that looks for leftovers.
+fn rename(from: &Path, to: &Path, can_work: impl Fn() -> bool) -> io::Result<()> {
+    // ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION
+    let is_open = |error: &io::Error| cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32));
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        match fs::rename(from, to) {
+            Err(error) if is_open(&error) && can_work() && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// A project that [`exchange`] has put aside. A ULID follows, which has the time in it, then a
+/// hyphen and the name.
+pub(crate) const ASIDE: &str = ".moss-aside-";
+
 /// Each of two folders gets the name of the other, so that there is never none of a name.
-/// Where the disk cannot do that, there is none for a moment.
+/// Where the disk cannot do that, there is none for a moment. If Moss ends in this moment,
+/// `bring_back` in `template.rs` finds the old one.
 pub(crate) fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     if exchange_names(a, b).is_ok() {
         return Ok(());
     }
-    let aside = temporary(b);
-    fs::rename(b, &aside)?;
-    if let Err(error) = fs::rename(a, b) {
-        fs::rename(&aside, b)?;
+    let mut aside = OsString::from(format!("{ASIDE}{}-", ulid::Ulid::generate()));
+    aside.push(b.file_name().unwrap_or_default());
+    let aside = b.with_file_name(aside);
+    rename_folder(b, &aside)?;
+    if let Err(error) = rename_folder(a, b) {
+        rename_folder(&aside, b)?;
         return Err(error);
     }
-    fs::rename(aside, a)
+    // The new one is there, and that counts. `bring_back` deletes what is left.
+    let _ = rename_folder(&aside, a);
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -227,11 +397,69 @@ fn temporary(path: &Path) -> PathBuf {
 }
 
 fn finish(temp: PathBuf, path: &Path, written: io::Result<()>) -> io::Result<()> {
-    let result = written.and_then(|()| fs::rename(&temp, path));
+    let result = written.and_then(|()| replace(&temp, path));
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+#[test]
+fn a_folder_gets_its_name_although_somebody_looks_into_it() {
+    let folder = std::env::temp_dir().join(ulid::Ulid::generate().to_string());
+    let [old, new] = ["old", "new"].map(|name| folder.join(name));
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("log"), b"song").unwrap();
+    let reader = File::open(old.join("log")).unwrap();
+    if cfg!(windows) {
+        assert!(fs::rename(&old, &new).is_err());
+        let start = Instant::now();
+        assert!(rename_folder(&old, &new).is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(reader);
+    });
+    rename_folder(&old, &new).unwrap();
+    assert_eq!(fs::read(new.join("log")).unwrap(), b"song");
+    reader.join().unwrap();
+    // It never waits for a name that somebody else has.
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("log"), b"other").unwrap();
+    assert!(rename_folder(&old, &new).is_err());
+    assert_eq!(fs::read(new.join("log")).unwrap(), b"song");
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// As some virus scanners and backups do it: others may read the file, and nobody may replace it.
+#[cfg(windows)]
+#[test]
+fn a_file_is_replaced_although_somebody_holds_it_for_a_moment() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = std::env::temp_dir().join(ulid::Ulid::generate().to_string());
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("local");
+    write(&path, "old").unwrap();
+    let holder = File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let start = Instant::now();
+    assert!(write(&path, "never").is_err());
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(read(&path).unwrap(), b"old");
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(holder);
+    });
+    let written = write(&path, "new");
+    holder.join().unwrap();
+    written.unwrap();
+    assert_eq!(read(&path).unwrap(), b"new");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -244,10 +472,14 @@ fn copying_never_writes_through_a_link_at_the_temporary_name() {
     let dest = folder.join("copy");
     fs::write(&source, b"music").unwrap();
     fs::write(&target, b"unchanged").unwrap();
-    std::os::unix::fs::symlink(&target, &temp).unwrap();
-    assert!(copy_via(open(&source).unwrap(), temp.clone(), &dest).is_err());
-    assert_eq!(fs::read(&target).unwrap(), b"unchanged");
-    assert_eq!(fs::read_link(&temp).unwrap(), target);
-    assert!(!dest.exists());
+    if links::symlink(&target, &temp) {
+        assert!(copy_via(open(&source).unwrap(), temp.clone(), &dest).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"unchanged");
+        // Windows may write the target of a link in another way.
+        assert!(temp.is_symlink());
+        let [link, target] = [&temp, &target].map(|path| path.canonicalize().unwrap());
+        assert_eq!(link, target);
+        assert!(!dest.exists());
+    }
     fs::remove_dir_all(folder).unwrap();
 }

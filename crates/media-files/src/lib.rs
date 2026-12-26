@@ -1,7 +1,7 @@
 //! Audio files and waveform overviews. Decode, record and export on worker
 //! threads. The audio callback can read the shared samples in a loaded Sound.
 
-#[cfg_attr(target_os = "linux", path = "decode_audio_linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "decode_audio_linux.rs")]
 mod decode_audio;
 mod file_store;
 pub mod midi_file;
@@ -18,6 +18,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// The file before conversion to the project's sample rate and channels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,7 +93,16 @@ impl Pending {
     }
 
     fn publish(mut self, path: &Path) -> io::Result<()> {
-        fs::rename(&self.path, path)?;
+        // Windows refuses it while a virus scanner looks at one of the two. Give that a second.
+        // These are ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION.
+        let is_open = |error: &io::Error| matches!(error.raw_os_error(), Some(5 | 32));
+        let until = Instant::now() + Duration::from_secs(1);
+        while let Err(error) = fs::rename(&self.path, path) {
+            if !cfg!(windows) || !is_open(&error) || Instant::now() >= until {
+                return Err(error);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         self.path.clear();
         Ok(())
     }

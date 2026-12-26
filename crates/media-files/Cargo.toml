@@ -12,3 +12,6 @@ sha2.workspace = true
 objc2-audio-toolbox.workspace = true
 objc2-core-foundation.workspace = true
 objc2-core-audio-types.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true

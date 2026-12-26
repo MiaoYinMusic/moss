@@ -6,8 +6,6 @@
 //! the child itself.
 
 use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::process::parent_id;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -25,10 +23,15 @@ const LAUNCHD: u32 = 1;
 /// Chatter without a line break is discarded beyond this many bytes.
 const MAX_LINE: usize = 1 << 20;
 
+#[cfg(windows)]
+pub fn exit_with_parent() {}
+
 /// In the child: ends this process soon after the parent is gone. Call it before
 /// loading a plugin. If the app quits or crashes during a scan, nobody is left
 /// to enforce the timeout, and a plugin that hangs would stay behind for good.
+#[cfg(unix)]
 pub fn exit_with_parent() {
+    use std::os::unix::process::parent_id;
     unsafe extern "C" {
         fn _exit(status: i32) -> !;
     }
@@ -80,7 +83,7 @@ pub fn run_with_stderr(
     reader.set_read_timeout(Some(POLL_INTERVAL))?;
     command
         .stdin(Stdio::null())
-        .stdout(OwnedFd::from(writer))
+        .stdout(crate::process::as_stdio(writer))
         .stderr(stderr);
     let mut child = crate::process::spawn(command)?;
 

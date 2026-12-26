@@ -82,10 +82,14 @@ impl IBStreamTrait for MemoryStream {
     }
 
     unsafe fn seek(&self, position: int64, mode: int32, result: *mut int64) -> tresult {
-        let target = match mode as u32 {
-            SEEK_SET => SeekFrom::Start(u64::try_from(position).unwrap_or(0)),
-            SEEK_CUR => SeekFrom::Current(position),
-            SEEK_END => SeekFrom::End(position),
+        // The numbers of a C enum have a sign with Microsoft's compiler, and none with others.
+        const SET: int32 = SEEK_SET as int32;
+        const CUR: int32 = SEEK_CUR as int32;
+        const END: int32 = SEEK_END as int32;
+        let target = match mode {
+            SET => SeekFrom::Start(u64::try_from(position).unwrap_or(0)),
+            CUR => SeekFrom::Current(position),
+            END => SeekFrom::End(position),
             _ => return kInvalidArgument,
         };
         let Ok(position) = self.0.borrow_mut().seek(target) else {

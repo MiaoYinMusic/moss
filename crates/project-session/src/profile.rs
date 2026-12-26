@@ -6,7 +6,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use moss_project_model::{Person, PersonId};
+use moss_project_model::{Person, PersonId, project_file};
 
 use crate::{FavoritesFile, SessionError};
 use moss_sharing::{Address, ClockCorrection, ServerLink, TlsOptions};
@@ -440,21 +440,16 @@ impl Profile {
         // lock makes this the only writer.
         let new = self.folder.join("profile.new");
         let write = || {
-            use std::os::unix::fs::OpenOptionsExt;
             // A previous launch could have left a public file or a link here.
             match fs::remove_file(&new) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
-            let mut file = File::options()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&new)?;
+            let mut file = project_file::create_new(&new)?;
             file.write_all(data.encode().as_bytes())?;
             file.sync_all()?;
-            fs::rename(&new, self.folder.join(FILE))
+            project_file::replace(&new, &self.folder.join(FILE))
         };
         write().map_err(|error| SessionError::Io("The profile could not be saved", error))
     }
@@ -656,6 +651,7 @@ mod tests {
         assert!(!profile.server_unsaved());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_leftover_profile_cannot_make_a_key_public() {
         use std::os::unix::fs::PermissionsExt;

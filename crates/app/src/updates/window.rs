@@ -15,6 +15,8 @@ const BODY: f32 = 13.;
 const HEADING: f32 = 15.;
 const MONO: &str = if cfg!(target_os = "macos") {
     "Menlo"
+} else if cfg!(windows) {
+    "Consolas"
 } else {
     "monospace"
 };

@@ -23,8 +23,7 @@
 
 use std::fmt::{self, Write};
 use std::fs::{self, File};
-use std::io;
-use std::os::unix::fs::FileExt;
+use std::io::{self, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
 use moss_audio_engine::host_time_from_nanos;
@@ -219,14 +218,15 @@ impl NoteTake {
         let MidiRecoveryLog {
             file, length, news, ..
         } = &mut self.diary;
-        let (file, _) = file.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        let (file, _) = file.as_mut().ok_or(io::ErrorKind::NotFound)?;
         if let Some(rides) = &mut self.rides {
             rides.write_down(None, news, self.now.pass, self.now.tick);
         }
         let now = format!("now = {pass} {tick}\n");
         let text = [&**news, &now].concat();
         // What an error has left half written is written again at the same place.
-        file.write_all_at(text.as_bytes(), *length)?;
+        file.seek(SeekFrom::Start(*length))?;
+        file.write_all(text.as_bytes())?;
         *length += text.len() as u64;
         news.clear();
         Ok(())

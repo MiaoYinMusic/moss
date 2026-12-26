@@ -76,7 +76,7 @@ pub(crate) fn voice(word: u32) -> Option<(u8, Message)> {
 /// defined width. Skipping just one word could play notes from a SysEx payload.
 ///
 /// Returns those that [`voice`] understands.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn voices(mut words: &[u32]) -> impl Iterator<Item = u32> {
     const WIDTH: [usize; 16] = [1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4];
     std::iter::from_fn(move || {

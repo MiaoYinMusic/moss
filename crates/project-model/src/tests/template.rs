@@ -41,6 +41,16 @@ fn bytes(folder: &Path) -> Vec<u8> {
     all
 }
 
+/// As a crash an hour ago has left it.
+fn make_old(project: &Path) {
+    let log = fs::File::options()
+        .write(true)
+        .open(project.join("changes.log"));
+    let hour = std::time::Duration::from_secs(3600);
+    let time = std::time::SystemTime::now() - hour;
+    log.unwrap().set_modified(time).unwrap();
+}
+
 fn contains(bytes: &[u8], text: &str) -> bool {
     bytes
         .windows(text.len())
@@ -367,8 +377,10 @@ fn a_template_is_replaced_as_a_whole() {
     let left = rack.scratch.0.join(".moss-unfinished-1");
     fs::create_dir(&left).unwrap();
     fs::write(left.join("changes.log"), "half").unwrap();
+    make_old(&left);
     let busy = rack.scratch.0.join(".moss-unfinished-2");
     let writing = Editor::create(&busy, person(1)).unwrap();
+    make_old(&busy);
     e.rename_track(track, "Pipes").unwrap();
     let files = rack.files();
     let again = e.snapshot().unwrap();
@@ -395,6 +407,8 @@ fn a_template_is_replaced_as_a_whole() {
     rack.begin("Open", 0);
 }
 
+/// Windows renames no folder with an open file.
+#[cfg(unix)]
 #[test]
 fn a_lock_is_that_of_the_folder_which_has_the_name_now() {
     let rack = Rack::new("template-lock");
@@ -417,6 +431,7 @@ fn a_lock_is_that_of_the_folder_which_has_the_name_now() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn what_is_left_of_a_deleted_folder_can_be_found_again() {
     use std::os::unix::fs::PermissionsExt;

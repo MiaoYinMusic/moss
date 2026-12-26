@@ -521,6 +521,9 @@ fn an_untitled_pass_and_its_choices_survive_save_as() {
     }
     session.save_as(&rig.song()).unwrap();
     session.close().unwrap();
+    // It is empty: the recordings are complete.
+    let unfinished = format!("moss-unfinished-{}", std::process::id());
+    std::fs::remove_dir(std::env::temp_dir().join(unfinished)).unwrap();
     let (mut session, _) = moss_project_session::Session::open(&rig.song(), rig.setup()).unwrap();
     assert_eq!(
         tracks.map(|id| session.track_input(id)),

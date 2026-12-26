@@ -52,5 +52,11 @@ image = { version = "0.25", optional = true, default-features = false }
 moss-sharing = { workspace = true, features = ["test-relay"] }
 gpui = { workspace = true, features = ["test-support"] }
 
+[target.'cfg(windows)'.dependencies]
+# GPUI uses the same version.
+dunce = "1.0"
+uds_windows.workspace = true
+windows-sys.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }

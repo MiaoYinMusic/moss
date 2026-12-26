@@ -144,6 +144,21 @@ impl Args {
         Ok(home.join("Library/Application Support/Moss"))
     }
 
+    /// Where Moss keeps what belongs to its user, and not to a project. This part of a profile
+    /// stays on the computer, because it holds sockets, locks and the names of its devices.
+    #[cfg(windows)]
+    pub fn profile_folder(&self) -> Result<PathBuf, String> {
+        if let Some(folder) = &self.profile {
+            return Ok(folder.clone());
+        }
+        let folder = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let folder = folder.filter(|folder| folder.is_absolute());
+        folder.map(|folder| folder.join("Moss")).ok_or_else(|| {
+            "Moss cannot find your folder for app data. Start it with --profile and a folder."
+                .into()
+        })
+    }
+
     /// Where Moss keeps what belongs to its user, and not to a project.
     #[cfg(target_os = "linux")]
     pub fn profile_folder(&self) -> Result<PathBuf, String> {
@@ -187,6 +202,11 @@ fn number<T: std::str::FromStr>(name: &str, value: OsString) -> Result<T, String
 mod tests {
     use super::*;
 
+    /// This path from the top of a disk.
+    fn top(path: &str) -> PathBuf {
+        std::path::absolute(PathBuf::from("/").join(path)).unwrap()
+    }
+
     fn parse(args: &[&str]) -> Result<Args, String> {
         Args::parse(args.iter().map(OsString::from))
     }
@@ -195,7 +215,7 @@ mod tests {
     fn reads_options_and_rejects_mistakes() {
         let args = parse(&["--clips", "1000", "--mute", "--profile", "/a b"]).unwrap();
         assert_eq!((args.clips, args.mute, args.play), (1000, true, false));
-        assert_eq!(args.profile_folder(), Ok("/a b".into()));
+        assert_eq!(args.profile_folder(), Ok(top("a b")));
         assert_eq!(args.project, None);
         assert_eq!(args.buffer_frames, None);
         let args = parse(&["--mute", "/a/My Song.moss/"]).unwrap();
@@ -268,10 +288,10 @@ mod tests {
             "/a b",
             "/x.moss",
         ]);
-        let options = args.unwrap().for_restart(Some("/My Song.moss".into()));
+        let options = args.unwrap().for_restart(Some(top("My Song.moss")));
         let again = Args::parse(options.into_iter()).unwrap();
-        assert_eq!(again.project, Some("/My Song.moss".into()));
-        assert_eq!(again.profile, Some("/a b".into()));
+        assert_eq!(again.project, Some(top("My Song.moss")));
+        assert_eq!(again.profile, Some(top("a b")));
         assert_eq!((again.buffer_frames, again.mute), (Some(64), true));
         assert!(!again.play);
         assert!(parse(&[]).unwrap().for_restart(None).is_empty());
