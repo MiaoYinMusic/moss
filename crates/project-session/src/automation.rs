@@ -179,9 +179,12 @@ impl Automation {
             if *mode != AutomationMode::Write {
                 continue;
             }
+            // The curves of its inserts are in its file.
+            let is_frozen = core.editor.is_frozen(*track);
             for of in project.automated(*track) {
                 // Plug-in gestures use the host clock in sounds::rides.
                 if matches!(of, Automated::Parameter(..))
+                    || is_frozen && matches!(of, Automated::Knob(..))
                     || project.heard_curve(of).is_none()
                     || self.rides.contains_key(&of)
                 {
