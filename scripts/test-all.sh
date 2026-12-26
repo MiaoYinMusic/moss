@@ -104,8 +104,10 @@ songs() {
     mkdir -p "$temp" || return
     windows_tests -p moss-project-model -p moss-media-files -p moss-sharing-network || code=1
     windows_tests -p moss-project-session || code=1
-    # They leave nothing behind.
     rmdir "$temp" && return $code
+    echo "error: the tests have left these files behind:"
+    find "$temp" -mindepth 1 -printf '%P\n' | head -n 100
+    return 1
 }
 
 sharing() { windows_tests -p moss-sharing -p moss-audio-engine -p moss-actions; }
