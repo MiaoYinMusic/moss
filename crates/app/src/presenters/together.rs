@@ -233,39 +233,48 @@ impl Together {
         if self.others.is_empty() {
             return row.when(self.is_on(), |row| row.child(dots()));
         }
-        let (together, alone) = self.parted();
         let count = self.others.len();
         let is_number = shows == Shows::Number && count > 1;
-        let (bright, dimmed): (Vec<_>, Vec<_>) = match is_number {
-            true if together.is_empty() => (vec![], vec![number(count)]),
-            true => (vec![number(together.len())], vec![]),
-            false => {
-                let bright = together.iter().take(FACES);
-                let dimmed = alone.iter().take(FACES.saturating_sub(together.len()));
-                (
-                    bright.map(PersonData::badge).collect(),
-                    dimmed.map(PersonData::badge).collect(),
-                )
-            }
-        };
-        let dimmed = dimmed.into_iter().map(|badge| badge.opacity(0.6));
+        let (together, alone) = self.badges(is_number);
+        let alone = alone.into_iter().map(|badge| badge.opacity(0.6));
         let row = match !self.is_on() && !together.is_empty() {
-            true => {
-                let ring = hand(bright, theme::accent_soft())
-                    .ml(px(-2.0 * EDGE))
-                    .mr_0()
-                    .pl(px(EDGE))
-                    .h(px(FACE + 4.0 * EDGE))
-                    .rounded_full()
-                    .border(px(EDGE))
-                    .border_color(theme::accent())
-                    .bg(theme::accent_soft());
-                row.child(ring).child(hand(dimmed, behind).ml(px(1.0)))
-            }
-            false => row.child(hand(bright.into_iter().chain(dimmed), behind)),
+            true => row
+                .child(ring(together))
+                .child(hand(alone, behind).ml(px(1.0))),
+            false => row.child(hand(together.into_iter().chain(alone), behind)),
         };
         row.children(more(count).filter(|_| !is_number))
     }
+
+    /// Of those who play together, and of those who play alone.
+    fn badges(&self, is_number: bool) -> (Vec<Div>, Vec<Div>) {
+        let (together, alone) = self.parted();
+        if is_number {
+            return match together.len() {
+                0 => (vec![], vec![number(alone.len())]),
+                count => (vec![number(count)], vec![]),
+            };
+        }
+        let left = FACES.saturating_sub(together.len());
+        let badges = |people: &[PersonData], count| {
+            let people = people.iter().take(count);
+            people.map(PersonData::badge).collect()
+        };
+        (badges(together, FACES), badges(alone, left))
+    }
+}
+
+/// They play together without me.
+fn ring(badges: Vec<Div>) -> Div {
+    hand(badges, theme::accent_soft())
+        .ml(px(-2.0 * EDGE))
+        .mr_0()
+        .pl(px(EDGE))
+        .h(px(FACE + 4.0 * EDGE))
+        .rounded_full()
+        .border(px(EDGE))
+        .border_color(theme::accent())
+        .bg(theme::accent_soft())
 }
 
 /// Faces on the Share button.
