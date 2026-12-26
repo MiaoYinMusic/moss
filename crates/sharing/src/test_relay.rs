@@ -221,6 +221,35 @@ impl Drop for Relay {
     }
 }
 
+/// A connection of the relay. A read waits for 1 ms.
+struct End(TcpStream);
+
+impl Read for End {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if cfg!(unix) {
+            return self.0.read(buffer);
+        }
+        // On Windows a time limit is over after 15 ms at the earliest.
+        self.0.set_nonblocking(true)?;
+        let result = self.0.read(buffer);
+        self.0.set_nonblocking(false)?;
+        if matches!(&result, Err(e) if e.kind() == io::ErrorKind::WouldBlock) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        result
+    }
+}
+
+impl Write for End {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 fn forward(
     mut socket: TcpStream,
     mut tls: ServerConnection,
@@ -238,17 +267,18 @@ fn forward(
         tls.complete_io(&mut socket)?;
     }
     assert_eq!(tls.server_name(), Some(NAME));
-    let mut plain = TcpStream::connect(backend)?;
+    let plain = TcpStream::connect(backend)?;
     plain.set_nodelay(true)?;
     for end in [&socket, &plain] {
         end.set_read_timeout(Some(Duration::from_millis(1)))?;
         end.set_write_timeout(Some(Duration::from_secs(3)))?;
     }
-    let mut secure = StreamOwned::new(tls, socket);
+    let mut secure = StreamOwned::new(tls, End(socket));
+    let mut plain = End(plain);
     let mut up = Link::default();
     let mut down = Link::default();
     let mut replies = Replies {
-        source: plain.try_clone()?,
+        source: End(plain.0.try_clone()?),
         late: late.as_micros() as i64,
         bytes: Vec::new(),
         ready: Vec::new(),
@@ -260,12 +290,12 @@ fn forward(
             _ => down.step(&mut replies, &mut secure, latency, ns_per_byte)?,
         }
     }
-    plain.shutdown(Shutdown::Both)
+    plain.0.shutdown(Shutdown::Both)
 }
 
 /// What the server says, as if its clock were late.
 struct Replies {
-    source: TcpStream,
+    source: End,
     late: i64,
     /// The beginning of a message.
     bytes: Vec<u8>,
