@@ -411,7 +411,10 @@ fn copying_never_writes_through_a_link_at_the_temporary_name() {
     if links::symlink(&target, &temp) {
         assert!(copy_via(open(&source).unwrap(), temp.clone(), &dest).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"unchanged");
-        assert_eq!(fs::read_link(&temp).unwrap(), target);
+        // Windows may write the target of a link in another way.
+        assert!(temp.is_symlink());
+        let [link, target] = [&temp, &target].map(|path| path.canonicalize().unwrap());
+        assert_eq!(link, target);
         assert!(!dest.exists());
     }
     fs::remove_dir_all(folder).unwrap();
