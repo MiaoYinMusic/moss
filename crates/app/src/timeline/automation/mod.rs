@@ -198,6 +198,16 @@ enum Kind {
 }
 
 impl CurveDrag {
+    /// The track whose sound in front of the fader it changes.
+    pub fn changed_track(&self, project: &Project) -> Option<TrackId> {
+        let (Automated::Knob(slot, _) | Automated::Parameter(slot, _)) = self.lane.of else {
+            return None;
+        };
+        let is_edit = self.has_moved && !matches!(self.kind, Kind::Range { .. });
+        let slot = project.slot(slot).filter(|slot| is_edit && !slot.bypassed);
+        slot.map(|slot| slot.track)
+    }
+
     /// Whether somebody has taken away what is dragged, or has changed the line that is bent.
     pub fn is_gone(&self, project: &Project) -> bool {
         let points = project.points(self.lane.of);
@@ -730,9 +740,7 @@ impl Timeline {
             }
             // A double-click on the line only makes a point.
             Under::Point(id) if event.click_count == 2 && made != Some(id) => {
-                self.select_points(of, []);
-                self.document
-                    .update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &[id])));
+                self.delete_points(of, &[id], cx);
                 return true;
             }
             Under::Point(id) => {
@@ -1192,7 +1200,9 @@ impl Timeline {
                 })
             })
         });
-        self.select_points(of, new.into_iter().flatten());
+        if let Some(new) = new {
+            self.select_points(of, new);
+        }
     }
 
     // ---- commands --------------------------------------------------------
@@ -1203,26 +1213,53 @@ impl Timeline {
             return false;
         };
         let ids: Vec<_> = ids.iter().copied().collect();
-        self.select_points(of, []);
-        self.document
-            .update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &ids)));
+        self.delete_points(of, &ids, cx);
         true
+    }
+
+    /// They stay selected if they cannot go.
+    fn delete_points(&mut self, of: Automated, ids: &[PointId], cx: &mut Context<Self>) {
+        let document = self.document.clone();
+        let done = document.update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, ids)));
+        if done.is_some() {
+            self.select_points(of, []);
+        }
     }
 
     /// Returns false if no points are selected.
     pub fn copy_points(&mut self, cx: &Context<Self>) -> bool {
-        let Some((of, ids)) = self.automation.selected_points() else {
+        let Some(points) = self.points_to_copy(cx) else {
             return false;
         };
+        self.automation.copied = points;
+        self.globals.clear_clipboard();
+        true
+    }
+
+    /// Returns false if no points are selected. The clipboard gets them only if they can go.
+    pub fn cut_points(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(points) = self.points_to_copy(cx) else {
+            return false;
+        };
+        self.delete_selected_points(cx);
+        if self.automation.selected_points().is_none() {
+            self.automation.copied = points;
+            self.globals.clear_clipboard();
+            cx.emit(super::Copied);
+        }
+        true
+    }
+
+    /// The selected points from the first one on.
+    fn points_to_copy(&self, cx: &Context<Self>) -> Option<Vec<(Ticks, f64, Bend)>> {
+        let (of, ids) = self.automation.selected_points()?;
         let points = self.document.read(cx).project().points(of);
         let points = points.iter().filter(|point| ids.contains(&point.id));
         let points: Vec<_> = points.map(|it| (it.tick, of.height(it.value))).collect();
         let first = points.first().map_or(0, |(tick, _)| *tick);
         let points = points.into_iter().zip(self.selected_bends(of, cx));
         let points = points.map(|((tick, height), bend)| (tick - first, height, bend));
-        self.automation.copied = points.collect();
-        self.globals.clear_clipboard();
-        true
+        Some(points.collect())
     }
 
     /// Into what the selected track shows, at the playhead.

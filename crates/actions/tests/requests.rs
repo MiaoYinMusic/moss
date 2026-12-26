@@ -6,7 +6,7 @@ mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all, find};
 use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks};
-use moss_project_session::{Format, SharingStatus, catalog_key};
+use moss_project_session::{Format, FreezeState, SharingStatus, catalog_key};
 use serde_json::{Value, json};
 use support::{Rig, until};
 
@@ -490,12 +490,12 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
 }
 
 fn organ_track(rig: &Rig) -> moss_project_model::TrackId {
-    rig.project()
-        .strips_in_order()
-        .into_iter()
-        .find(|t| t.name == "Organ")
-        .unwrap()
-        .id
+    track(rig, "Organ")
+}
+
+fn track(rig: &Rig, name: &str) -> moss_project_model::TrackId {
+    let strips = rig.project().strips_in_order();
+    strips.into_iter().find(|t| t.name == name).unwrap().id
 }
 
 fn play_organ(rig: &mut Rig) {
@@ -637,6 +637,18 @@ fn run_every_example_twice_and_restore_the_song() {
             if action.name == "capture_midi" {
                 play_organ(&mut rig);
             }
+            if matches!(action.name, "freeze_track" | "unfreeze_track") {
+                // The example before has turned it on.
+                let clicks = track(&rig, "Clicks");
+                rig.monitor_tracks(&[clicks], false).unwrap();
+            }
+            if action.name == "unfreeze_track" {
+                let clicks = track(&rig, "Clicks");
+                rig.freeze_track(clicks).unwrap();
+                rig.until("a frozen track", |s| {
+                    s.freeze_state(clicks) == FreezeState::Frozen
+                });
+            }
             // Read the list used by this example on the new connection.
             d = ActionRunner::with_shared("Band", d.shared());
             let example = &request.actions[0];
@@ -685,6 +697,11 @@ fn run_every_example_twice_and_restore_the_song() {
                         // The next one asks before it replaces this.
                         let template = rig.template("Rock").unwrap();
                         std::fs::remove_dir_all(template.path).unwrap();
+                    }
+                    "freeze_track" => {
+                        assert_eq!(output["tracks"].as_array().unwrap().len(), 1);
+                        let clicks = track(&rig, "Clicks");
+                        rig.unfreeze_track(clicks).unwrap();
                     }
                     "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi"
                     | "slice_region" | "join_regions" | "flatten_takes" => {
@@ -771,6 +788,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "solo_tracks" => ("tracks", json!(["Stereo Out"])),
             "arm_tracks" | "monitor_tracks" | "set_track_inputs" => ("tracks", json!(["Room"])),
             "delete_track" | "duplicate_track" => ("track", json!("Stereo Out")),
+            "freeze_track" | "unfreeze_track" => ("track", json!("Missing")),
             "flatten_track_stack" | "convert_folder_stack" => ("track", json!("Bass")),
             "create_track_stack" | "move_tracks" | "group_into_bus" | "duplicate_part" => {
                 ("tracks", json!([]))
@@ -903,6 +921,8 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("how loud is the mix peak", "measure"),
         ("print this track to audio", "bounce_in_place"),
         ("save this project as a template", "save_template"),
+        ("freeze the synth to save cpu", "freeze_track"),
+        ("unfreeze the bass", "unfreeze_track"),
     ] {
         let top: Vec<_> = find(words).into_iter().take(3).map(|a| a.name).collect();
         assert!(top.contains(&expected), "{words}: {top:?}");

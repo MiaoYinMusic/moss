@@ -90,6 +90,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | New Track | Return / Esc in Name or Number of Tracks | Create the tracks / close the dialog. See [Add tracks](../features/mixing.md#add-tracks) |
 | Tracks | ⌘D / ⌘⌫ | Duplicate settings in order without regions. Moss selects the copies together below the last selected track. ⌘⌫ deletes selected tracks. For multiple tracks or tracks with regions, confirm the track and region counts once |
 | Tracks | ⇧Return | Rename selected tracks, as with a double-click on the name |
+| Tracks | Menu | [Freeze Track / Unfreeze Track](../features/mixing.md#freeze-tracks) for the selected tracks and those in selected stacks. A right-click on a track header offers the same. Track → Freeze Changed Tracks freezes again every frozen track that has changed |
 | Tracks | ↑ / ↓, M / S | Select previous / next track, mute / solo |
 | Tracks area | ⇧↑ / ⇧↓ | Anchor the selection at the focused track and move its other end. ↑ or ↓ alone returns to one track |
 | Track headers and channel strip names | Click / ⇧-click / ⌘-click | Select one / select from focus to here in the current view order / toggle a track. Removing focus shifts it to the next selected track. One track must stay selected |

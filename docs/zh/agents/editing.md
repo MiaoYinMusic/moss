@@ -152,6 +152,17 @@
 - macOS 已拒绝麦克风权限时，`monitor_tracks` 不能打开监听，`arm_tracks` 若会启用实机音频输入也不能启用，包括编组和轨道文件夹带上的轨道。结果和 `read strip` 可查实际的输入、监听和录音启用状态，`moved_with` 也说明哪条轨道被取消启用。这几项操作只准备录音。
 - `solo_tracks` 总是单独发，只改本机。给 `tracks` 和 `on`，默认跟组联动，`alone:true` 单改。只给 `on:false` 清除全部独奏。`tracks` 和 `moved_with` 分别列出点名和联动中实际改变的轨道及其 `soloed` 状态。
 
+## 冻结轨道
+
+```json
+{"label":"冻结乐队","actions":[{"do":"freeze_track","tracks":["Bass","Keys"]}]}
+```
+
+- [冻结的轨道](../features/mixing.md#冻结轨道)播放一个文件，里面是它在推子之前的声音，只对这台 Mac 有效。给 `track` 或 `tracks`。给轨道文件夹的主轨时，冻结里面的轨道。`freeze_track` 单独发，再[查询任务](mcp.md#查询和取消任务)。`result.tracks` 列出冻结了的轨道，`remarks` 说明其他轨道为什么没有冻结。歌曲没有变，所以没有 `step`。
+- 改动冻结轨道的片段、音符、插件或插件自动化时，整次请求失败。错误里写明是哪些轨道，`frozen` 列出它们的短编号。先单独发 `unfreeze_track`，再重发这次修改。它马上回答 `tracks`，没有解冻的写在 `remarks` 里。如果是用户冻结的，告诉用户你解冻了，或者改完再冻结。
+- `set_strip` 的音量、声像和静音、发送以及它们的自动化照常可用。
+- 别人的修改、撤销、新的速度，或者改了它的侧链听的轨道，都可能改变冻结轨道的声音。Moss 不拒绝这样的修改，但这条轨道又由插件播放，`read project` 里是 `"freeze":"changed"`。用 `freeze_track` 重新冻结。
+
 ## 混音组
 
 `add_group`、`set_group` 的 `tracks` 给完整成员列表，`settings` 只给要改的开关。`set_strip` 默认 `take_along:true`，`moved_with` 是一起改变的其他通道。给 `alone:true` 或 `take_along:false` 单改。窗口的选中状态和本地组总开关不影响操作

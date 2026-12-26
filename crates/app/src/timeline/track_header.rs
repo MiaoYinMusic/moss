@@ -288,7 +288,7 @@ impl Timeline {
             if finished {
                 w.change(cx, |session| turn(session, of, value as f32, true));
             } else if let Err(error) = turn(w.session_mut(), of, value as f32, false) {
-                w.complain(error.to_string(), cx);
+                w.complain(error, cx);
             }
             cx.notify();
         });

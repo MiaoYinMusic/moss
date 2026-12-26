@@ -11,9 +11,9 @@ use moss_project_model::{
     TICKS_PER_QUARTER as Q, TakeId, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    Audition, AutomationMode, BounceRange, FileState, Format, InputMonitoring, JobId, Joined,
-    LiveEvent, OfflineInput, ParameterEdit, Preferences, SAMPLE_RATE, Session, SharingStatus,
-    SlotStatus, Template,
+    Audition, AutomationMode, BounceRange, FileState, Format, FreezeState, InputMonitoring, JobId,
+    Joined, LiveEvent, OfflineInput, ParameterEdit, Preferences, SAMPLE_RATE, Session,
+    SharingStatus, SlotStatus, Template,
 };
 use support::{Rig, TICK, peak, until};
 
@@ -494,13 +494,33 @@ fn a_locked_microphone_follows_the_take_only_with_groups_on() {
     rig.set_groups_active(true);
     rig.audition_take(clip, id, None, true).unwrap();
     levels(&rig.play_for(MOMENT), 0.125);
+    let why = rig.freeze_track(other).unwrap_err().to_string();
+    assert!(why.contains("Stop listening to the take"), "{why}");
     rig.set_groups_active(false);
     rig.audition_take(clip, id, None, true).unwrap();
     let heard = rig.play_for(MOMENT);
     assert_eq!(&heard[heard.len() - 2..], &[0.125, 0.5]);
+    let job = rig.freeze_track(other).unwrap();
+    assert!(rig.cancel(job));
     rig.end_audition();
     let heard = rig.play_for(MOMENT);
     assert_eq!(&heard[heard.len() - 2..], &[0.375, 0.5]);
+
+    // A frozen one would go on with its old take.
+    rig.freeze_track(other).unwrap();
+    rig.until("the other microphone is frozen", |s| {
+        s.freeze_state(other) == FreezeState::Frozen
+    });
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.set_groups_active(true);
+    let why = rig.audition_take(clip, id, None, true).unwrap_err();
+    assert!(
+        why.to_string().ends_with("is frozen. Unfreeze it first."),
+        "{why}"
+    );
+    assert!(rig.auditioned_take().is_none());
+    rig.set_groups_active(false);
+    rig.unfreeze_track(other).unwrap();
 
     // Without the file of the other microphone, one would hear half of the take.
     rig.edit(|e| {
@@ -2767,4 +2787,17 @@ fn a_performance_is_captured_unchanged_while_a_comp_is_merged() {
             assert_eq!(captured(arrives, listens), alone, "{arrives:?}, {listens}");
         }
     }
+}
+
+/// The frozen file would have the chosen take in it.
+#[test]
+fn a_track_cannot_be_frozen_while_a_take_of_it_is_heard() {
+    let (mut rig, clip, id) = audio();
+    let track = rig.project().clip(clip).unwrap().track;
+    rig.audition_take(clip, id, None, true).unwrap();
+    let why = rig.freeze_track(track).unwrap_err().to_string();
+    assert!(why.contains("Stop listening to the take"), "{why}");
+    rig.end_audition();
+    let job = rig.freeze_track(track).unwrap();
+    assert!(rig.cancel(job));
 }

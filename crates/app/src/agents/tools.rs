@@ -83,9 +83,8 @@ impl Client {
                 match self.desk.perform(s, p, &req)? {
                     Outcome::Done(result) => Ok(result),
                     Outcome::NotYet(why) => Err(Problem {
-                        text: why,
-                        owner: None,
                         is_early: true,
+                        ..Problem::new(why)
                     }),
                 }
             }
@@ -219,8 +218,7 @@ fn transport(desk: &mut ActionRunner, s: &mut Session, args: &Value) -> Result<V
             return Ok(local_state(desk, s));
         }
     };
-    s.local_transport(command)
-        .map_err(|e| Problem::new(e.to_string()))?;
+    s.local_transport(command)?;
     Ok(local_state(desk, s))
 }
 

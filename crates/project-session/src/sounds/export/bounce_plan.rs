@@ -9,6 +9,7 @@ use crate::playback_plan::{
     region_sound,
 };
 use crate::sounds::availability::unavailable;
+use crate::sounds::freeze::strips_of;
 use crate::sounds::{FileState, SlotStatus, Sounds};
 use crate::state::{Core, Mix, key_of};
 use crate::{SAMPLE_RATE, SessionError};
@@ -18,6 +19,8 @@ use moss_project_model::{
     Ticks, TrackId, TrackKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(in crate::sounds) struct LeadIn {
@@ -26,9 +29,17 @@ pub(in crate::sounds) struct LeadIn {
     /// Earlier halves of a split. Only the notes that they hold over the split
     /// are rendered, and they are never replaced.
     pub clips: BTreeSet<ClipId>,
+    /// The song plays on up to here behind the range, because that changes how the last sounds
+    /// die away. Only for a freeze.
+    pub plays_on_to: Option<Ticks>,
 }
 
 impl Piece {
+    /// All that something of the song is needed for.
+    fn played(&self) -> Range<Ticks> {
+        self.lead.start..self.lead.plays_on_to.unwrap_or(self.range.1)
+    }
+
     /// Start early enough for everything that still sounds at the start:
     /// held and pedalled notes from their attack, and `tail` seconds of
     /// releases and effects.
@@ -157,6 +168,9 @@ pub(in crate::sounds) struct Snapshot {
     /// They are in it, but not as they sound now.
     pub older: BTreeSet<ClipId>,
     pub late: Late,
+    /// The files that frozen tracks play. They come with the order, because a track can be
+    /// unfrozen before it is its turn.
+    pub frozen: BTreeMap<TrackId, Arc<[f32]>>,
     // Measurements have no destination path either, but must include folder
     // faders and use the same region boundaries as exported tracks.
     in_place: bool,
@@ -235,11 +249,12 @@ impl Snapshot {
         if mix {
             mixer.solo = core.mix.solo.clone();
         }
-        Self {
+        let mut snapshot = Self {
             project,
             missing: BTreeSet::new(),
             older: BTreeSet::new(),
             late: Late::Wait,
+            frozen: BTreeMap::new(),
             in_place,
             mix: mixer,
             live,
@@ -249,7 +264,35 @@ impl Snapshot {
             theirs,
             in_hand,
             settings: BTreeMap::new(),
+        };
+        snapshot.take_files(sounds);
+        snapshot
+    }
+
+    /// Once more when it is its turn, for those that had to be read from the disk. Those that
+    /// came with the order stay: another render can be another performance.
+    pub fn take_files(&mut self, sounds: &Sounds) {
+        let mut files = sounds.frozen.files_for(&self.project);
+        files.retain(|&track, _| {
+            // Has just been turned, and the project does not know it yet.
+            let is_new = |slot: &Slot| {
+                self.pending.contains(&slot.id) || self.settings.contains_key(&slot.id)
+            };
+            !self.project.slots(track).iter().any(is_new)
+        });
+        for (track, sound) in files {
+            self.frozen.entry(track).or_insert(sound);
         }
+    }
+
+    /// Whether nothing else begins behind the range. Then what is in it rings on.
+    fn rings_out(&self, piece: &Piece) -> bool {
+        let end = piece.range.1;
+        let ends = |&id: &ClipId| {
+            let clip = self.project.clip(id);
+            clip.is_none_or(|clip| clip.repeats_until <= end)
+        };
+        end >= self.project.end() || (!piece.tracks.is_empty() && piece.clips.iter().all(ends))
     }
 
     /// Why this has to wait for plug-ins of somebody else, if so.
@@ -299,6 +342,19 @@ impl Snapshot {
         });
     }
 
+    /// Why a file of this track would not be all of it. A plug-in says more than the remarks.
+    pub fn lacks(&self, track: TrackId, remarks: &[String]) -> Option<String> {
+        let remark = remarks.first()?;
+        let strips = strips_of(&self.project, track).into_iter();
+        let slots = strips.flat_map(|id| self.project.slots(id));
+        let silent = slots
+            .filter(|slot| !slot.bypassed)
+            .filter_map(|slot| Some((slot.id, self.silent.get(&slot.id)?)));
+        // What somebody else plays is here as a file.
+        let why = silent.min_by_key(|(slot, _)| self.theirs.contains_key(slot));
+        Some(why.map_or(remark, |(_, why)| why).clone())
+    }
+
     pub fn same_slots(&self, now: &Project, track: TrackId) -> bool {
         let old = self.project.slots(track);
         let current = now.slots(track);
@@ -325,21 +381,35 @@ impl Snapshot {
         options: RenderOptions,
     ) -> Vec<Input<'a>> {
         let mix = piece.tracks.is_empty();
-        let input = |tracks, role| Input {
-            sounds,
-            snapshot: self,
-            tracks,
-            role,
-            piece,
-            keep_mutes: role != Role::File || (piece.combined() && !piece.all_muted(&self.project)),
-            bypass: options.bypass_effects,
+        let input = |tracks, role| {
+            let mut input = Input {
+                sounds,
+                snapshot: self,
+                tracks,
+                role,
+                piece,
+                keep_mutes: role != Role::File
+                    || (piece.combined() && !piece.all_muted(&self.project)),
+                bypass: options.bypass_effects,
+                files: BTreeMap::new(),
+            };
+            let files = self.frozen.iter();
+            let files = files.filter(|(id, sound)| input.plays_file(**id, sound));
+            input.files = files.map(|(id, sound)| (*id, sound.clone())).collect();
+            input
+        };
+        // What steers a track is in the file that this plays.
+        let upstream = |roots: Vec<TrackId>, role| {
+            let all = input(self.project.upstream(roots.iter().copied()), role);
+            let plays_file = |id| all.files.contains_key(&id);
+            input(self.project.upstream_of_files(roots, plays_file), role)
         };
         if mix {
             return vec![input(BTreeSet::new(), Role::Mix)];
         }
         if let Some(folder) = piece.measured_folder(&self.project) {
             let strips = self.project.controlled_strips(folder);
-            return vec![input(self.project.upstream(strips), Role::Folder)];
+            return vec![upstream(strips, Role::Folder)];
         }
         if let [id] = piece.tracks.as_slice()
             && self
@@ -347,15 +417,17 @@ impl Snapshot {
                 .track(*id)
                 .is_some_and(|t| t.kind == moss_project_model::TrackKind::Bus)
         {
-            return vec![input(self.project.upstream([*id]), Role::File)];
+            return vec![upstream(vec![*id], Role::File)];
         }
         let mut inputs = vec![input(piece.tracks.iter().copied().collect(), Role::File)];
         if !options.bypass_effects {
-            let slots = piece.tracks.iter().flat_map(|id| self.project.slots(*id));
+            let tracks = piece.tracks.iter();
+            let live = tracks.filter(|id| !inputs[0].files.contains_key(id));
+            let slots = live.flat_map(|id| self.project.slots(*id));
             let keys = slots.filter(|s| !s.bypassed).filter_map(|s| s.side_chain);
-            let keys = self.project.upstream(keys);
+            let keys: Vec<_> = keys.collect();
             if !keys.is_empty() {
-                inputs.push(input(keys, Role::Key));
+                inputs.push(upstream(keys, Role::Key));
             }
         }
         inputs
@@ -376,6 +448,7 @@ impl Snapshot {
             // A chosen track is rendered even if it is muted, but not what feeds a bus.
             let hears = |track| {
                 input.hears(&self.mix, track)
+                    && !input.files.contains_key(&track)
                     && (piece.tracks.contains(&track) || !input.is_muted(track))
             };
             for clip in self
@@ -412,7 +485,7 @@ impl Snapshot {
     }
 
     pub fn needs(&self, sounds: &Sounds, piece: &Piece, options: RenderOptions) -> Vec<Need> {
-        let (start, end) = (piece.lead.start, piece.range.1);
+        let Range { start, end } = piece.played();
         let isolated = Mix::default();
         let mix = if piece.tracks.is_empty() {
             &self.mix
@@ -493,7 +566,7 @@ impl Snapshot {
                 } else {
                     track.output_is_off |= !track.output.is_some_and(included);
                 }
-                for send in std::sync::Arc::make_mut(&mut track.sends) {
+                for send in Arc::make_mut(&mut track.sends) {
                     send.is_off |= !included(send.to);
                 }
             }
@@ -504,7 +577,7 @@ impl Snapshot {
                 if !is_piece(track.key) {
                     let included = |key| inputs[0].tracks.iter().any(|&id| key_of(id) == key);
                     track.output_is_off |= !track.output.is_some_and(included);
-                    for send in std::sync::Arc::make_mut(&mut track.sends) {
+                    for send in Arc::make_mut(&mut track.sends) {
                         send.is_off |= !included(send.to);
                     }
                     continue;
@@ -523,7 +596,7 @@ impl Snapshot {
                 } else if !options.include_volume_pan {
                     track.remotes = Default::default();
                 } else {
-                    for remote in std::sync::Arc::make_mut(&mut track.remotes) {
+                    for remote in Arc::make_mut(&mut track.remotes) {
                         remote.muted = false;
                     }
                 }
@@ -543,7 +616,7 @@ impl Snapshot {
         let own = plan.tracks.len();
         for mut track in plans.flat_map(|plan| plan.tracks) {
             track.output_is_off |= !track.output.is_some_and(is_key);
-            for send in std::sync::Arc::make_mut(&mut track.sends) {
+            for send in Arc::make_mut(&mut track.sends) {
                 send.is_off |= !is_key(send.to);
             }
             track.key = key_strip(track.key);
@@ -557,13 +630,23 @@ impl Snapshot {
                 *source = key_strip(*source);
             }
         }
+        let from_file = |key: &TrackKey| {
+            inputs.iter().any(|input| {
+                let mut files = input.files.keys().map(|&id| key_of(id));
+                files.any(|file| match input.role {
+                    Role::Key => key_strip(file) == *key,
+                    _ => file == *key,
+                })
+            })
+        };
         let mut parts = Vec::new();
         for track in self.project.strips_in_order() {
             let key = key_of(track.id);
             let strips = [key, !key].into_iter().filter(|key| {
-                plan.tracks.iter().any(|t| {
-                    (t.key == *key && !t.muted) || t.input.is_some_and(|(from, _)| from == *key)
-                })
+                !from_file(key)
+                    && plan.tracks.iter().any(|t| {
+                        (t.key == *key && !t.muted) || t.input.is_some_and(|(from, _)| from == *key)
+                    })
             });
             let strips: Vec<_> = strips.collect();
             if strips.is_empty() {
@@ -608,14 +691,7 @@ impl Snapshot {
             }
         }
         let mut end = piece.range.1;
-        if options.include_tail
-            && (end >= self.project.end()
-                || (!piece.tracks.is_empty()
-                    && piece
-                        .clips
-                        .iter()
-                        .all(|&id| self.project.clip(id).is_none_or(|c| c.repeats_until <= end))))
-        {
+        if options.include_tail && self.rings_out(piece) {
             // What only steers an effect can go on for much longer.
             end = with_file_tails(&plan.tracks[..own], self.project.tempo(), end);
         }
@@ -674,6 +750,8 @@ struct Input<'a> {
     piece: &'a Piece,
     keep_mutes: bool,
     bypass: bool,
+    /// Of the frozen tracks that play them here.
+    files: BTreeMap<TrackId, Arc<[f32]>>,
 }
 
 impl Material for Input<'_> {
@@ -707,8 +785,8 @@ impl Material for Input<'_> {
             )
         }
     }
-    fn range(&self) -> std::ops::Range<Ticks> {
-        self.piece.lead.start..self.piece.range.1
+    fn range(&self) -> Range<Ticks> {
+        self.piece.played()
     }
     fn bypass_effects(&self) -> bool {
         self.bypass
@@ -728,6 +806,9 @@ impl Material for Input<'_> {
     fn plays_live(&self, id: TrackId) -> bool {
         self.snapshot.live.contains(&id)
     }
+    fn frozen(&self, id: TrackId) -> Option<Arc<[f32]>> {
+        self.files.get(&id).cloned()
+    }
     fn place_of(&self, id: SlotId) -> Option<usize> {
         self.snapshot.places.get(&id).copied()
     }
@@ -737,13 +818,32 @@ impl Material for Input<'_> {
 }
 
 pub(in crate::sounds) struct Report<'a> {
-    pub sample: bool,
+    /// One that is missing is an error.
+    pub needs_files: bool,
     pub measured: Option<&'a mut Vec<(TrackId, String)>>,
     pub editor: &'a moss_project_model::Editor,
     pub sharing: &'a crate::sharing::Sharing,
 }
 
 impl Input<'_> {
+    /// Whether a frozen track plays its file here. If that would be cut off, the plug-ins are
+    /// better, because they let the last sounds ring on. So they are for some of its regions
+    /// and for a sound without effects.
+    fn plays_file(&self, track: TrackId, sound: &[f32]) -> bool {
+        let project = &self.snapshot.project;
+        let mut clips = project.clips_on(track).filter(|clip| !clip.muted);
+        if self.bypass || !clips.all(|clip| self.includes_clip(clip.id)) {
+            return false;
+        }
+        let frames = (sound.len() / 2) as f64;
+        // What only steers an effect gets no time to ring out. A song that plays on needs none.
+        let is_whole = project.tempo().after_frames(0, frames) <= self.piece.range.1 as f64
+            || self.piece.lead.plays_on_to.is_some()
+            || (self.role != Role::Key && self.snapshot.rings_out(self.piece));
+        let mut slots = project.slots(track).iter().filter(|slot| !slot.bypassed);
+        is_whole || slots.any(|slot| !self.snapshot.places.contains_key(&slot.id))
+    }
+
     fn files_in(&self, track: TrackId) -> BTreeSet<FileHash> {
         let (from, to) = self.piece.range;
         self.audio_spans(&self.snapshot.project, track)
@@ -782,7 +882,7 @@ fn remarks<'a>(
     let mut no_instrument = Vec::new();
     let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
     for (sounds, planner) in inputs {
-        let (start, end) = (sounds.piece.lead.start, sounds.piece.range.1);
+        let Range { start, end } = sounds.range();
         if let Some(measured) = measured.as_mut()
             && sounds.role == Role::File
             && let [id] = sounds.piece.tracks.as_slice()
@@ -797,6 +897,7 @@ fn remarks<'a>(
         let is_heard_in_it = |clip: &&Clip| {
             sounds.includes_clip(clip.id)
                 && is_heard(clip.track)
+                && !sounds.files.contains_key(&clip.track)
                 && !clip.muted
                 && clip.start < end
                 && clip.repeats_until > start
@@ -867,9 +968,11 @@ fn remarks<'a>(
                     .sounds
                     .describe(report.sharing, report.editor, clip, file, zone)
             };
-            if report.sample && sounds.role == Role::File && !files.is_empty() {
-                let played = sounds.files_in(clip.track);
-                files.retain(|file, _| played.contains(file));
+            if report.needs_files && sounds.role == Role::File && !files.is_empty() {
+                if clip.kind == TrackKind::Audio {
+                    let played = sounds.files_in(clip.track);
+                    files.retain(|file, _| played.contains(file));
+                }
                 if let Some((&file, &zone)) = files.first_key_value() {
                     let audio = describe(file, zone);
                     return Err(SessionError::Say(audio.message_with_total(files.len())));
@@ -1014,7 +1117,7 @@ fn silent_effects<'a>(
 ) -> Vec<(TrackId, &'a Slot)> {
     let mut found = Vec::new();
     for track in project.strips_in_order() {
-        if !is_heard(track.id) {
+        if !is_heard(track.id) || sounds.files.contains_key(&track.id) {
             continue;
         }
         let in_file = match sounds.plays_live(track.id) {

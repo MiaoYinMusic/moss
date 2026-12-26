@@ -167,7 +167,7 @@ struct Ingredients {
 }
 
 #[derive(Serialize)]
-struct Piece {
+pub(super) struct Piece {
     file: FileHash,
     start: Ticks,
     end: Ticks,
@@ -438,7 +438,7 @@ impl Project {
         Some(music)
     }
 
-    fn hashed_pieces(&self, passage: &Passage) -> Option<Vec<Piece>> {
+    pub(super) fn hashed_pieces(&self, passage: &Passage) -> Option<Vec<Piece>> {
         Some(match &passage.sound {
             PassageSound::Live { .. } => {
                 let music = self.live_performance(passage)?;
@@ -657,53 +657,7 @@ impl Project {
         let tracks = self.upstream([source]);
         for &id in &tracks {
             let t = self.track(id)?;
-            hash.update(id.raw().to_le_bytes());
-            let mut level = |of| {
-                if let Some(curve) = self.heard_curve(of) {
-                    let course = course(curve, start, end);
-                    let values: Vec<_> = course.iter().map(|p| (p.0, p.1)).collect();
-                    let mut level = Sha256::new();
-                    level.update(postcard::to_stdvec(&values).unwrap_or_default());
-                    hash_bends(&mut level, &course);
-                    hash.update(level.finalize());
-                } else {
-                    hash.update(self.fixed_value(of).unwrap_or_default().to_le_bytes());
-                }
-            };
-            level(Automated::Mute(id));
-            for folder in self.remote_faders(id) {
-                level(Automated::Mute(folder));
-            }
-            let to = t.output.filter(|to| tracks.contains(to));
-            let sends: Vec<_> = self
-                .sends(id)
-                .iter()
-                .filter(|s| !s.bypassed && tracks.contains(&s.to))
-                .collect();
-            if to.is_some() || sends.iter().any(|s| s.tap != crate::Tap::PreFader) {
-                level(Automated::Volume(id));
-                for folder in self.remote_faders(id) {
-                    if to.is_some() && !self.volume_downstream(to, folder)
-                        || sends.iter().any(|s| {
-                            s.tap != crate::Tap::PreFader
-                                && !self.volume_downstream(Some(s.to), folder)
-                        })
-                    {
-                        level(Automated::Volume(folder));
-                    }
-                }
-            }
-            if to.is_some() || sends.iter().any(|s| s.tap == crate::Tap::PostPan) {
-                level(Automated::Pan(id));
-            }
-            for send in &sends {
-                level(Automated::Level(send.id));
-            }
-            hash.update(to.map_or(0, TrackId::raw).to_le_bytes());
-            for send in sends {
-                hash.update(send.to.raw().to_le_bytes());
-                hash.update(send.tap.number().to_le_bytes());
-            }
+            self.hash_route(id, &tracks, start, end, &mut hash)?;
             for (p, print) in self.detector_passages(id, start, end)? {
                 hash.update((p.start - start).to_le_bytes());
                 if let Some(print) = print {
@@ -730,6 +684,66 @@ impl Project {
         Some(hash.finalize().into())
     }
 
+    /// How a strip gets into those of `tracks` that it plays into. Its mute counts for all that
+    /// hear it, and its fader only where its sound goes through that.
+    pub(super) fn hash_route(
+        &self,
+        id: TrackId,
+        tracks: &BTreeSet<TrackId>,
+        start: Ticks,
+        end: Ticks,
+        hash: &mut Sha256,
+    ) -> Option<()> {
+        let t = self.track(id)?;
+        hash.update(id.raw().to_le_bytes());
+        let mut level = |of| {
+            if let Some(curve) = self.heard_curve(of) {
+                let course = course(curve, start, end);
+                let values: Vec<_> = course.iter().map(|p| (p.0, p.1)).collect();
+                let mut level = Sha256::new();
+                level.update(postcard::to_stdvec(&values).unwrap_or_default());
+                hash_bends(&mut level, &course);
+                hash.update(level.finalize());
+            } else {
+                hash.update(self.fixed_value(of).unwrap_or_default().to_le_bytes());
+            }
+        };
+        level(Automated::Mute(id));
+        for folder in self.remote_faders(id) {
+            level(Automated::Mute(folder));
+        }
+        let to = t.output.filter(|to| tracks.contains(to));
+        let sends: Vec<_> = self
+            .sends(id)
+            .iter()
+            .filter(|s| !s.bypassed && tracks.contains(&s.to))
+            .collect();
+        if to.is_some() || sends.iter().any(|s| s.tap != crate::Tap::PreFader) {
+            level(Automated::Volume(id));
+            for folder in self.remote_faders(id) {
+                if to.is_some() && !self.volume_downstream(to, folder)
+                    || sends.iter().any(|s| {
+                        s.tap != crate::Tap::PreFader && !self.volume_downstream(Some(s.to), folder)
+                    })
+                {
+                    level(Automated::Volume(folder));
+                }
+            }
+        }
+        if to.is_some() || sends.iter().any(|s| s.tap == crate::Tap::PostPan) {
+            level(Automated::Pan(id));
+        }
+        for send in &sends {
+            level(Automated::Level(send.id));
+        }
+        hash.update(to.map_or(0, TrackId::raw).to_le_bytes());
+        for send in sends {
+            hash.update(send.to.raw().to_le_bytes());
+            hash.update(send.tap.number().to_le_bytes());
+        }
+        Some(())
+    }
+
     fn effect_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
         let settings = self.settings_hash(slot, start, end)?;
         let Some(source) = slot.side_chain else {
@@ -741,7 +755,7 @@ impl Project {
         Some(hash.finalize().into())
     }
 
-    fn settings_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
+    pub(super) fn settings_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
         match &slot.device {
             // Its notes are hashed. This one does not go through the sound.

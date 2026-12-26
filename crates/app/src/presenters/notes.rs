@@ -186,7 +186,7 @@ impl Notes {
         event: &RollEvent,
         roll: &Entity<PianoRoll>,
         cx: &mut App,
-    ) -> Result<(), String> {
+    ) -> Result<(), SessionError> {
         if !matches!(
             event,
             RollEvent::Close | RollEvent::PreviewOn { .. } | RollEvent::PreviewOff { .. }
@@ -237,16 +237,13 @@ impl Notes {
                 } = *event
                 {
                     let selection = session
-                        .edit(|editor| controllers::edit(editor, &clip, verb, kind, edit))
-                        .map_err(|e| SessionError::from(e).to_string())?;
+                        .edit(|editor| controllers::edit(editor, &clip, verb, kind, edit))?;
                     self.refresh(session, session.project().clip(clip.id), roll, cx);
                     roll.update(cx, |r, cx| r.select_controls(&selection, cx));
                     return Ok(());
                 }
                 let head = in_first_pass(&clip, session.playhead()).round() as Ticks;
-                let selection = session
-                    .edit(|editor| edit(editor, &clip, head, event))
-                    .map_err(|e| SessionError::from(e).to_string())?;
+                let selection = session.edit(|editor| edit(editor, &clip, head, event))?;
                 if matches!(event, RollEvent::Cut { .. }) {
                     roll.update(cx, PianoRoll::copy_selection);
                 }
@@ -881,7 +878,8 @@ mod tests {
                     cx,
                 )
             })
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("Anna") && error.contains("instrument"));
         assert_eq!(rig.history().len(), before);
     }
@@ -1126,7 +1124,8 @@ mod tests {
         for event in [paste, cut, RollEvent::GoTo(0)] {
             let error = cx
                 .update(|_, cx| bridge.roll_event(&mut rig, &event, &view, cx))
-                .unwrap_err();
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("Stop recording"));
             assert!(rig.transport().recording);
             assert_eq!(rig.history().len(), before);

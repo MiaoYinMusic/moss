@@ -95,6 +95,13 @@ macro_rules! from {
 }
 
 from!(EditError => Edit, FolderError => Folder, EngineError => Engine, MediaError => Media);
+from!(String => Say);
+
+impl From<&str> for SessionError {
+    fn from(text: &str) -> Self {
+        Self::say(text)
+    }
+}
 
 #[cfg(test)]
 mod tests {

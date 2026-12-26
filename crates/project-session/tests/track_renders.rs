@@ -1,6 +1,8 @@
 //! Two people put their own plug-ins on the same tracks. Both hear everything,
 //! although each of them has only half of it.
 
+#[path = "track_renders/random_freezes.rs"]
+mod random_freezes;
 #[path = "track_renders/random_joins.rs"]
 mod random_joins;
 mod support;
@@ -746,6 +748,32 @@ fn an_absent_owner_stops_neither_the_music_nor_a_bounce() {
     assert_loud(&bounce(&mut ben), 2, 4, 0.4 * left(128));
 }
 
+#[test]
+fn who_has_no_plug_in_freezes_only_its_newest_sound() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = sing(&mut anna, 1);
+    let slot = add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let heard = hear_the_same(&mut anna, &mut ben);
+    let freeze = |ben: &mut Rig| {
+        let job = ben.freeze_track(track).unwrap();
+        done(ben);
+        ben.take_finished_job(job).unwrap()
+    };
+    let result = freeze(&mut ben).unwrap();
+    assert_same_sound(&read(&result.files[0]), &heard);
+
+    turn(&mut anna, slot, 200);
+    agree(&mut anna, &mut ben);
+    anna.close();
+    ben.until("he is alone", |ben| {
+        ben.sharing().status != SharingStatus::Connected
+    });
+    let why = freeze(&mut ben).unwrap_err();
+    assert!(why.contains("Anna, who is not connected"), "{why}");
+}
+
 /// Anna is there, but the Mac that she works at today does not have her plug-in.
 #[test]
 fn an_owner_who_cannot_print_does_not_stop_a_bounce_for_ever() {
@@ -767,12 +795,20 @@ fn an_owner_who_cannot_print_does_not_stop_a_bounce_for_ever() {
                 && ben.people().iter().all(|p| p.is_online)
         },
     );
+    // A file that lacks something does not count, however often he asks.
+    let not_frozen = |ben: &mut Rig| {
+        let job = ben.freeze_track(track).unwrap();
+        done(ben);
+        assert!(ben.take_finished_job(job).unwrap().is_err());
+    };
     for _ in 0..2 {
+        not_frozen(&mut ben);
         let path = ben.folder().join("Song.wav");
         let job = ben.bounce(&path, BounceRange::Song, Format::Float32);
         done(&mut ben);
         let why = ben.take_finished_job(job.unwrap()).unwrap().unwrap_err();
         assert!(why.contains("try again"), "{why}");
+        not_frozen(&mut ben);
         // The volume of a region needs no new print.
         let level = 0.4 * 10f32.powf(-6. / 20.) * left(128);
         assert_loud(&bounce(&mut ben), 0, 4, level);

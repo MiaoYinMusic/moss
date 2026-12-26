@@ -48,24 +48,22 @@ pub use moss_instruments::{Instrument, PADS};
 pub use playback_plan::RegionSound;
 pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};
 pub use profile::{Profile, SavedServer};
-pub use recording::{
-    InterruptedRecording, Keyboards, LiveEvent, MONITORING_NOTICE, PreviousPass, RecordingPreview,
-};
+pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
 pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
     FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
 };
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
-    FileImport, FileOverview, FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget,
-    InPlaceOptions, JobId, Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter,
-    Normalize, Pitches, PluginHost, RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt,
-    SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins, UnavailableAudio, has_regions,
-    recorded_tempos, slice_tempo,
+    FileImport, FileOverview, FileState, FilesPerBounce, FreezeState, GainMethod, GainProcess,
+    GainTarget, InPlaceOptions, JobId, Joined, Late, LevelResult, Listening, LoadedPlugin,
+    Meter as LevelMeter, Normalize, Pitches, PluginHost, RegionLevels, RenderOptions, Reply,
+    SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins,
+    UnavailableAudio, has_regions, recorded_tempos, slice_tempo,
 };
 pub use state::{
-    Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Output,
-    Preferences, Setup, TrackState, transposed,
+    Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,
+    Output, Preferences, Setup, TrackState, transposed,
 };
 pub use take_audition::AuditionedTake;
 pub use templates::{SavingTemplate, Template, TemplateCopy};

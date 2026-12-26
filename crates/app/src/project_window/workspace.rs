@@ -12,7 +12,8 @@ use moss_project_model::{
     Project, Slot, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    Changed, FileState, FinishedRecording, RecordingPreview, RegionSound, Session, SessionError,
+    Changed, FileState, FinishedRecording, Notice, Offer, RecordingPreview, RegionSound, Session,
+    SessionError,
 };
 
 use crate::macos::{self, MicrophoneAccess};
@@ -713,7 +714,7 @@ impl Workspace {
             }
             let result = this.with_session(cx, |session| session.set_microphone(true));
             if let Err(error) = result {
-                this.complain(error.to_string(), cx);
+                this.complain(error, cx);
             }
         }
     }
@@ -728,7 +729,7 @@ impl Workspace {
         let on = !self.session().track_state(*lead).monitoring;
         let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
             if let Err(error) = this.with_session(cx, |s| s.monitor_tracks(&tracks, on)) {
-                this.complain(error.to_string(), cx);
+                this.complain(error, cx);
             }
         };
         if on {
@@ -786,7 +787,7 @@ impl Workspace {
                 .session_mut()
                 .arm_for_recording(&tracks, lead, on, exclusive)
             {
-                return this.complain(error.to_string(), cx);
+                return this.complain(error, cx);
             }
             // Now it is the choice of the user, also to record both together.
             this.armed_by_key = this
@@ -819,7 +820,7 @@ impl Workspace {
             let result = self.with_session(cx, |s| s.set_track_inputs_of(channels, own, input));
             if let Err(error) = result {
                 // On the input in Settings they would take it from another track.
-                return self.complain(error.to_string(), cx);
+                return self.complain(error, cx);
             }
         }
         if monitored == 0 && armed == 0 {
@@ -837,7 +838,7 @@ impl Workspace {
                 Ok::<_, SessionError>(())
             });
             if let Err(error) = result {
-                this.complain(error.to_string(), cx);
+                this.complain(error, cx);
             }
         };
         match needs_microphone {
@@ -906,17 +907,65 @@ impl Workspace {
     }
 
     /// Like [`change`](Self::change), for what also needs the views.
-    pub fn bridge<R>(
+    pub fn bridge<R, E: Into<SessionError>>(
         &mut self,
         cx: &mut Context<Self>,
-        gesture: impl FnOnce(&mut Session, &mut App) -> Result<R, String>,
+        gesture: impl FnOnce(&mut Session, &mut App) -> Result<R, E>,
     ) -> Option<R> {
         let result = gesture(self.session_mut(), cx);
-        self.change(cx, |_| result.map_err(SessionError::Say))
+        self.change(cx, |_| result)
+    }
+
+    /// Whether there is still something to do about it.
+    pub fn is_open(&self, offer: &Offer) -> bool {
+        let session = self.session();
+        match offer {
+            Offer::MonitorAnyway => session.monitoring_blocked(),
+            Offer::Unfreeze(tracks) => tracks.iter().any(|id| session.editor().is_frozen(*id)),
+            Offer::FreezeAgain => !session.changed_since_freeze().is_empty(),
+        }
+    }
+
+    /// The button takes all that have changed, not only those of the newest message.
+    pub fn offer_label(&self, offer: &Offer) -> SharedString {
+        match offer {
+            Offer::MonitorAnyway => "Monitor Anyway".into(),
+            Offer::Unfreeze(_) => "Unfreeze".into(),
+            Offer::FreezeAgain => freeze_again(self.session().changed_since_freeze().len()),
+        }
+    }
+
+    pub fn accept(&mut self, offer: &Offer, cx: &mut Context<Self>) {
+        self.dismiss_notice(cx);
+        match offer {
+            Offer::MonitorAnyway => self.session_mut().monitor_anyway(),
+            Offer::Unfreeze(tracks) => {
+                self.change(cx, |session| session.unfreeze_tracks(tracks));
+            }
+            Offer::FreezeAgain => self.freeze_changed(cx),
+        }
+    }
+
+    pub fn freeze_selected(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |session| {
+            session.freeze_tracks(&session.selected_tracks())
+        });
+    }
+
+    pub fn unfreeze_selected(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |session| {
+            session.unfreeze_tracks(&session.selected_tracks())
+        });
+    }
+
+    pub fn freeze_changed(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |session| {
+            session.freeze_tracks(&session.changed_since_freeze())
+        });
     }
 
     /// Why something did not work.
-    pub fn complain(&mut self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn complain(&mut self, problem: impl Into<Notice>, cx: &mut Context<Self>) {
         self.notices.complain(problem);
         cx.notify();
     }
@@ -928,7 +977,7 @@ impl Workspace {
         gesture: impl FnOnce(&mut Session) -> Result<R, E>,
     ) -> Option<R> {
         self.attempt(cx, gesture)
-            .map_err(|error| self.notices.complain(error.into().to_string()))
+            .map_err(|error| self.notices.complain(error.into()))
             .ok()
     }
 
@@ -1139,6 +1188,14 @@ impl Workspace {
             .collect();
         clips.sort_by_key(|c| c.height());
         clips.into_iter()
+    }
+}
+
+/// What a menu and a button call it for so many tracks.
+pub fn freeze_again(tracks: usize) -> SharedString {
+    match tracks {
+        0 | 1 => "Freeze Again".into(),
+        n => format!("Freeze {n} Tracks Again").into(),
     }
 }
 

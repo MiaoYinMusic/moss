@@ -9,7 +9,7 @@ use files::Stage;
 use gpui::{App, Global};
 use moss_actions::ActionRunner;
 use moss_plugin_host::{PluginId, PluginInfo, PluginLibrary};
-use moss_project_session::{BuildWait, JobKind, PluginError, Reply, Session, SystemPlugins};
+use moss_project_session::{BuildWait, PluginError, Reply, Session, SystemPlugins};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -888,7 +888,7 @@ impl Queue {
                 if s.transport().recording {
                     return Err(RECORDING.into());
                 }
-                if s.jobs().iter().any(|job| job.kind == JobKind::Bouncing) {
+                if s.bounce_jobs().next().is_some() {
                     return Err(BOUNCE.into());
                 }
                 remove(&folder, cx)?;
@@ -991,7 +991,7 @@ impl Queue {
 
 const RECORDING: &str = "The recording has to end first.";
 const PREVIOUS_CHANGED: &str = "The installed build changed since the person allowed it, so Moss did not load it to compare settings.";
-const BOUNCE: &str = "A bounce has to end first.";
+const BOUNCE: &str = "A bounce or freeze has to end first.";
 
 fn prepare(
     start: &mut Instant,

@@ -17,7 +17,7 @@ use crate::automation::Automation;
 use crate::playback_plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
 use crate::sharing::Sharing;
-use crate::sounds::{Analysis, News, Sounds, Surroundings};
+use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
     Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, key_of,
 };
@@ -58,8 +58,6 @@ pub struct Session {
     unseen: Dirty,
     /// What the plan does not contain yet. Grows during a recording.
     unplanned: (Dirty, News),
-    /// Where the files of a project are that is not on disk.
-    pub(crate) temporary: Option<PathBuf>,
     last_agent_task: u64,
     agent_seen: Option<u64>,
     /// What agents have not been told yet. See [`Session::take_crossings`].
@@ -244,6 +242,7 @@ impl Session {
         check_media_folder(&path.join("files"))?;
         let opened = Editor::open(path, me)?;
         crate::sounds::remove_old_measurements(path);
+        freeze::tidy_up(path, &opened.0);
         Ok(opened)
     }
 
@@ -294,13 +293,16 @@ impl Session {
                 preview: Default::default(),
                 is_offline,
                 store,
+                temporary,
                 profile: setup.profile,
                 plugins: setup.plugins,
                 keyboards: setup.keyboards,
                 preferences: setup.preferences,
                 note_rides: Default::default(),
+                thawing: Default::default(),
                 transport: Transport::default(),
                 audition: None,
+                audition_tracks: Default::default(),
                 private: Vec::new(),
                 mix: Mix {
                     is_new: true,
@@ -323,7 +325,6 @@ impl Session {
             held_gains: BTreeMap::new(),
             unseen: everything,
             unplanned: Default::default(),
-            temporary,
             last_agent_task: 0,
             agent_seen: None,
             crossings: Vec::new(),
@@ -413,9 +414,18 @@ impl Session {
             check_media_tree(&folder.files())?;
         }
         self.stop_file();
+        let frozen = self.core.freeze_folder();
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
-        if let Some(temporary) = self.temporary.take() {
+        if let Some((from, to)) = frozen.zip(self.core.freeze_folder())
+            && let Err(error) = freeze::copy_all(&from, &to)
+        {
+            self.core.notice(format!(
+                "Some tracks are not frozen in the copy, because their files could not be \
+                 copied: {error}."
+            ));
+        }
+        if let Some(temporary) = self.core.temporary.take() {
             // The editor knows only the files of a folder of its own.
             for file in self.core.store.list()? {
                 if let Some(path) = self.core.store.path(&file) {
@@ -430,7 +440,7 @@ impl Session {
         if let Err(error) = self.core.remember_inputs() {
             self.core.notice(error.to_string());
         }
-        self.sounds.store_changed(&self.core);
+        self.sounds.store_changed(&mut self.core);
         self.call.close(&mut self.core, &mut self.recording);
         self.sharing.follow(&mut self.core, false);
         self.sharing.close(None);
@@ -469,7 +479,7 @@ impl Session {
         let changes = self.core.editor.take_outgoing();
         self.sharing.send(&mut self.core, changes, &[]);
         self.sharing.close(Some(&mut self.core));
-        if let Some(temporary) = self.temporary.take() {
+        if let Some(temporary) = self.core.temporary.take() {
             remove_temporary(&temporary);
         }
         if let Some(folder) = self.core.editor.folder_mut() {
@@ -1184,6 +1194,10 @@ impl Session {
                 "Select an audio track to monitor its input.",
             ));
         }
+        if on {
+            // Before the first of them is on.
+            (self.core.editor).check_not_frozen(audio.iter().copied())?;
+        }
         for track in audio {
             self.set_monitoring(track, on)?;
         }
@@ -1637,6 +1651,7 @@ impl Session {
             is_shared: self.sharing.is_shared(),
             sharing: &self.sharing,
             online: &online,
+            is_recording: core.transport.recording || self.recording.is_being_written(),
         };
         let news = self.sounds.tick(core, &around);
         self.recording.write_down(core, &mut self.sounds);
@@ -1660,7 +1675,7 @@ impl Session {
         let changed = core.tidy_up(&dirty);
         if self.recording.tidy_monitors(core) || changed {
             self.recording.track_changed(core);
-        } else if !dirty.tracks.is_empty() {
+        } else if !(dirty.tracks.is_empty() && news.tracks.is_empty()) {
             self.recording.update_keyboard(core);
         }
         add(&mut self.unplanned.0, &dirty);
