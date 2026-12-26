@@ -845,8 +845,10 @@ pub fn area_between(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
     Bounds::from_corners(a.min(&b), a.max(&b))
 }
 
-/// Such a rectangle in an editor. The edge can be seen also over bright notes and waveforms.
-pub fn drawn_area(area: Bounds<Pixels>) -> gpui::PaintQuad {
+/// Such a rectangle as one sees it, also if it is flat. The edge can be seen over bright notes
+/// and waveforms.
+pub fn drawn_area(mut area: Bounds<Pixels>) -> gpui::PaintQuad {
+    area.size = area.size.max(&size(px(1.0), px(1.0)));
     gpui::fill(area, theme::text().opacity(0.16))
         .border_widths(px(1.0))
         .border_color(theme::text().opacity(0.5))

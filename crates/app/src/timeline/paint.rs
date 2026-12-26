@@ -588,13 +588,16 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         }
         timeline.paint_gains(w, &tracks, painter);
     });
-    let area = match timeline.gesture {
-        Some(Gesture::Band(band)) => Some(band.bounds()),
-        Some(Gesture::Zoom { pressed, now }) => Some(widgets::area_between(pressed, now)),
-        _ => None,
-    };
-    if let Some(area) = area {
-        painter.rect(area.intersect(&lanes), theme::text().opacity(0.16));
+    match timeline.gesture {
+        Some(Gesture::Band(band)) => {
+            painter.rect(band.bounds().intersect(&lanes), theme::text().opacity(0.16));
+        }
+        Some(Gesture::Zoom { pressed, now }) => {
+            let area = widgets::area_between(pressed, now).intersect(&lanes);
+            painter.quads += 1;
+            painter.window.paint_quad(widgets::drawn_area(area));
+        }
+        _ => {}
     }
 }
 
