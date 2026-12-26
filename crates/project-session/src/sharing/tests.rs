@@ -51,6 +51,8 @@ fn a_song_with_alternatives_does_not_connect() {
         _ => false,
     };
     assert!(refused(&rig));
+    // With it, the dialog offers a way out.
+    assert_eq!(rig.sharing().invite, Some(invite.to_string()));
     rig.begin_share().unwrap();
     assert!(refused(&rig) && rig.sharing.client.is_none());
     let why = rig.move_to_server(true, 0).unwrap_err().to_string();
@@ -62,6 +64,24 @@ fn a_song_with_alternatives_does_not_connect() {
     rig.stop_sharing().unwrap();
     rig.open_alternative(moss_project_model::ChangeId::MAIN)
         .unwrap();
+}
+
+#[test]
+fn whoever_joins_a_song_with_alternatives_learns_that_they_cannot_be_shared() {
+    let mut a = shared();
+    let mut b = Rig::without_project("Ben");
+    b.join(&a.sharing().invite.clone().unwrap());
+    // As Moss 0.2.10 sends it: it passes on what it does not know.
+    a.core.editor.new_alternative("Slow").unwrap();
+    a.until("it is sent", |s| s.sharing().unsent == 0);
+    b.until("it is refused", |s| match &s.sharing().status {
+        SharingStatus::Refused(why) => why.contains("has alternatives"),
+        _ => false,
+    });
+    assert!(b.sharing.client.is_none());
+    b.open();
+    assert!(matches!(b.sharing().status, SharingStatus::Refused(_)));
+    b.stop_sharing().unwrap();
 }
 
 #[test]

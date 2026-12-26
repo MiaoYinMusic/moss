@@ -290,6 +290,7 @@ impl Sharing {
         // Moss 0.2.10 does not see them, and can have shared the song.
         if let Err(error) = check_alternatives(&core.editor) {
             self.state.status = SharingStatus::Refused(error.to_string());
+            self.state.invite = self.invite.as_ref().map(ToString::to_string);
             return;
         }
         self.state.status = match self.try_connect(core) {
@@ -737,6 +738,8 @@ impl Sharing {
                 }
             };
             self.give_up(core, SharingStatus::Refused(why.into()));
+        } else if let Err(error) = check_alternatives(&core.editor) {
+            self.give_up(core, SharingStatus::Refused(error.to_string()));
         }
     }
 
