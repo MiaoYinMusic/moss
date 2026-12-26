@@ -7,6 +7,7 @@ use std::str::FromStr;
 use sha2::{Digest, Sha256};
 
 use crate::playback::track_renders::PassageSound;
+use crate::project::logarithms::Logarithms;
 use crate::{Clip, FileHash, MAX_TIME, ParseHashError, Project, Slot, Ticks, TrackId, TrackKind};
 
 /// What a track plays in front of its fader, as two hashes. Where they stay the same, a new
@@ -147,7 +148,7 @@ impl Project {
         end: Ticks,
         hash: &mut Sha256,
     ) -> Option<()> {
-        self.hash_route(id, strips, 0, end, hash)?;
+        self.hash_route(id, strips, 0, end, Logarithms::SAME_EVERYWHERE, hash)?;
         if let Some((from, pair)) = self.track(id)?.input {
             hash.update(from.raw().to_le_bytes());
             hash.update([pair]);

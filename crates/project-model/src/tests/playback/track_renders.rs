@@ -25,19 +25,23 @@ fn jobs(editor: &Editor) -> Vec<PrintJob> {
 fn print(editor: &mut Editor, file: u8) -> usize {
     let jobs = jobs(editor);
     for job in &jobs {
-        let bpm = editor.project().bpm();
-        let length = (job.passage.end - job.passage.start) as f64;
-        let new = NewPrint {
-            job: job.clone(),
-            file: hash(file),
-            gain: 1.0,
-            bpm,
-            frames: (length * bpm.samples_per_tick(SAMPLE_RATE) + SAMPLE_RATE) as u64,
-        };
-        editor.publish_print(&new).unwrap();
+        publish(editor, job, file);
     }
     check(editor);
     jobs.len()
+}
+
+fn publish(editor: &mut Editor, job: &PrintJob, file: u8) {
+    let bpm = editor.project().bpm();
+    let length = (job.passage.end - job.passage.start) as f64;
+    let new = NewPrint {
+        job: job.clone(),
+        file: hash(file),
+        gain: 1.0,
+        bpm,
+        frames: (length * bpm.samples_per_tick(SAMPLE_RATE) + SAMPLE_RATE) as u64,
+    };
+    editor.publish_print(&new).unwrap();
 }
 
 /// The numbers of the files that the passages of a track play behind its last
@@ -1105,4 +1109,58 @@ fn two_people_who_cut_one_sample_at_once_can_take_one_cut_back() {
         zones(&band, 0),
         [(0, 24000, (36, 36)), (24000, 48000, (37, 37))]
     );
+}
+
+/// A recording through an effect that hears a bus. The fader of a track that goes there moves
+/// where logarithms count, and the ones of a Mac round both ends of the passage to another
+/// digit.
+fn ducked() -> (Editor, TrackId, ClipId) {
+    let mut e = editor(0);
+    let [(voice, clip), (kick, _)] = [1, 2].map(|file| {
+        let track = e.audio_track();
+        let clip = e.add_recording(track, two_bars(file), BAR, 0, "").unwrap();
+        (track, clip)
+    });
+    let gate = e
+        .add_slot(voice, plugin("Gate", false), None, None)
+        .unwrap();
+    let drums = e.add_track(TrackKind::Bus, "", None).unwrap();
+    e.set_output(&[kick], drums).unwrap();
+    e.set_side_chain(&[gate], Some(drums)).unwrap();
+    let line = [(0, -43.9), (4 * BAR, -57.4)];
+    e.add_points(Automated::Volume(kick), &line).unwrap();
+    (e, voice, clip)
+}
+
+#[test]
+fn a_moving_fader_gives_the_same_recipe_on_every_computer() {
+    let (mut e, voice, clip) = ducked();
+    let [job] = &mut jobs(&e)[..] else {
+        panic!("one passage")
+    };
+    let hash = |text: &str| text.parse::<FileHash>().unwrap().0;
+    let recipes = [job.recipe, job.effects[0].1];
+    assert_eq!(
+        recipes,
+        [
+            "0a6b9b8d52a7230f2851f81feb22d0bff2537aa3d04cd8b7c2ef32bea90b368d",
+            "b9affddd403a9b8d5eb92bfb120771c1c869a2fd8684821087af3bda509d5f3d"
+        ]
+        .map(hash)
+    );
+
+    // By the real 0.2.11 on a Mac. What it has printed is still right there.
+    [job.recipe, job.effects[0].1] = [
+        "eef23bb8fc6c4e5ac7886ed216817d814c0fd16d0f9d0b075cd5da86ce3b4813",
+        "55be5cdc16d67475b1399f2ea51cdb603cdd053068b686b8f919f475531be343",
+    ]
+    .map(hash);
+    assert!(recipes[0] != job.recipe && recipes[1] != job.effects[0].1);
+    publish(&mut e, job, 7);
+    let is_mac = cfg!(target_os = "macos");
+    assert_eq!(exact(&e, voice), [if is_mac { 7 } else { 0 }]);
+    assert_eq!(jobs(&e).is_empty(), is_mac);
+    e.set_clip_gain(&[clip], -6.0).unwrap();
+    assert_eq!(exact(&e, voice), [0]);
+    assert_eq!(older(&e, voice).is_some(), is_mac);
 }
