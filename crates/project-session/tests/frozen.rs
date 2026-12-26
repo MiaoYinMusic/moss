@@ -253,6 +253,38 @@ fn nothing_is_silent_while_the_plug_ins_start() {
     assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
+/// A recording in another pitch has to be made first, also after an edit in between.
+#[test]
+fn nothing_is_silent_while_a_recording_is_transposed() {
+    for is_edited in [false, true] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = sing(&mut rig);
+        let slot = rig.insert_plugin(track, effect(), None).unwrap();
+        wait_for(&mut rig, slot);
+        let clip = rig.project().clips_on(track).next().unwrap().id;
+        let transpose = |rig: &mut Rig, by| {
+            rig.edit(|e| e.set_region_transpose(&[clip], by)).unwrap();
+        };
+        transpose(&mut rig, 2);
+        freeze(&mut rig, track).unwrap();
+        until_unloaded(&mut rig);
+        rig.plugins.is_slow.set(is_edited);
+        rig.play_from(0);
+        rig.play_for(Duration::from_millis(100));
+        rig.unfreeze_track(track).unwrap();
+        rig.tick();
+        if is_edited {
+            transpose(&mut rig, 3);
+            rig.plugins.is_slow.set(false);
+        }
+        for step in 0..15 {
+            let heard = rig.play_for(Duration::from_millis(100));
+            assert!(peak(&heard) > 0.1, "{is_edited}, {step}");
+        }
+        until_all_play(&mut rig, track);
+    }
+}
+
 /// Then the track says itself why it is silent.
 #[test]
 fn plug_ins_that_do_not_start_any_more_end_the_file_too() {
@@ -441,6 +473,24 @@ fn a_changed_track_can_be_frozen_again() {
     until_unloaded(&mut rig);
     assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
     file_of(&rig, track);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
+}
+
+#[test]
+fn the_plug_ins_play_until_the_file_has_been_read() {
+    let mut rig = Rig::new("Anna");
+    let (track, heard) = frozen_bass(&mut rig);
+    tempo(&mut rig, 90.);
+    until_all_play(&mut rig, track);
+    // Its file goes out of memory.
+    rig.play_for(Duration::from_millis(100));
+    tempo(&mut rig, 120.);
+    rig.tick();
+    assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
+    for slot in rig.project().slots(track) {
+        assert_eq!(rig.slot_state(slot.id).status, SlotStatus::Ready);
+    }
+    until_unloaded(&mut rig);
     assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
