@@ -824,9 +824,10 @@ impl Project {
     }
 
     /// How the levels that a side chain hears may have been calculated in a print that still
-    /// fits: the faders and sends of the tracks that go to its bus. Up to 0.2.11, Moss took
+    /// fits: the faders and sends of the tracks that go to its bus. Up to 0.2.12, Moss took
     /// the logarithms of the system. So what a Mac has printed stays right on a Mac. Another
-    /// computer cannot repeat them, and prints the few anew that differ.
+    /// system cannot repeat them. The few that differ stay outdated there, as they were
+    /// before, until something else makes the Mac print them again.
     fn accepted_logarithms(&self, segment: &Segment) -> &'static [Logarithms] {
         const ALL: [Logarithms; 2] = [Logarithms::SAME_EVERYWHERE, Logarithms::OF_THE_SYSTEM];
         let mut slots = segment.through.iter().filter_map(|id| self.slot(*id));
