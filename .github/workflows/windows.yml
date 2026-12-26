@@ -45,6 +45,13 @@ jobs:
         run: cargo fetch --locked
       - name: What does not compile
         run: cargo clippy --offline --locked --workspace --lib --bins --keep-going --message-format short
+      # The crates without a window, from the bottom up. More of them as they are finished.
+      - name: Tests
+        if: "!cancelled()"
+        run: >-
+          cargo test --offline --locked --no-fail-fast --keep-going
+          -p moss-project-model -p moss-media-files -p moss-sharing-network -p moss-sharing
+          -p moss-audio-engine -p moss-actions -p moss-project-session
       - name: Keep the build for the next runs
         if: always() && steps.built.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
