@@ -821,16 +821,17 @@ impl AudioEditor {
         }
         self.scrolled_at = Some(Instant::now());
         let delta = event.delta.pixel_delta(px(20.0));
+        let extent = self.extent();
         if self.scroll_zoom {
-            let factor = (f64::from(f32::from(delta.y)) * 0.01).exp();
-            self.zoom_at(event.position, factor, cx);
+            let x = (event.position.x - self.areas.lane.left()).into();
+            self.viewport.zoom_by_way(x, delta.y.into(), extent);
         } else {
             if self.pitch_mode() {
                 self.pitch.centre =
                     (self.pitch.centre - f32::from(delta.y) / self.pitch_height()).clamp(0., 127.);
             }
-            self.viewport.pan(delta.x.into(), 0.0, self.extent());
-            cx.notify();
+            self.viewport.pan(delta.x.into(), 0.0, extent);
         }
+        cx.notify();
     }
 }

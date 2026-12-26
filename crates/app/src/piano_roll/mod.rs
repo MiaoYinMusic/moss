@@ -736,16 +736,18 @@ impl PianoRoll {
             .map(|n| row(n.note.key));
         let first = rows.next().unwrap_or(row(60));
         let (top, bottom) = rows.fold((first, first), |(lo, hi), n| (lo.min(n), hi.max(n)));
-        (self.viewport).fit(start..end, top..bottom + 1, 0.0..0.0, extent);
+        // With room for one more key above and below.
         let height = (extent.height / (bottom - top + 3) as f32).clamp(KEY_HEIGHTS.start, 16.0);
-        self.viewport.zoom_rows_at(
-            0.0,
-            height / self.viewport.track_height(),
-            extent,
-            KEY_HEIGHTS,
-        );
-        let center = self.viewport.y_of_track(top) + (bottom - top + 1) as f32 * height * 0.5;
-        self.viewport.pan(0.0, extent.height * 0.5 - center, extent);
+        self.viewport.fit_time(start..end, extent);
+        self.fit_keys(top..bottom + 1, KEY_HEIGHTS.start..height);
+    }
+
+    /// Fills the view with these rows, or puts them in the middle if the keys would be too high.
+    fn fit_keys(&mut self, rows: std::ops::Range<usize>, heights: std::ops::Range<f32>) {
+        let (extent, first, count) = (self.extent(), rows.start, rows.len() as f32);
+        (self.viewport).fit_rows(rows, 0.0..0.0, extent, heights);
+        let middle = self.viewport.y_of_track(first) + count * self.viewport.track_height() / 2.0;
+        self.viewport.pan(0.0, extent.height / 2.0 - middle, extent);
     }
 
     fn tick(&self, x: Pixels) -> f64 {
@@ -1451,12 +1453,14 @@ impl PianoRoll {
         self.scrolled_at = Some(Instant::now());
         let delta = event.delta.pixel_delta(px(20.0));
         let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        let extent = self.extent();
         if self.scroll_zoom {
-            self.zoom_at(event.position, (f64::from(dy) * 0.01).exp(), cx);
+            let x = (event.position.x - self.areas.lanes.left()).into();
+            self.viewport.zoom_by_way(x, dy, extent);
         } else {
-            self.viewport.pan(dx, dy, self.extent());
-            cx.notify();
+            self.viewport.pan(dx, dy, extent);
         }
+        cx.notify();
     }
 }
 

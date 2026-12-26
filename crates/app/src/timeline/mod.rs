@@ -46,7 +46,7 @@ use crate::timeline::regions::{Band, Pasted, RegionDrag};
 use crate::timeline::ruler::{Locators, RangeDrag, SignatureDrag, Strip};
 use crate::timeline::takes::{Swipe, Takes};
 use crate::timeline::track_header::HeaderDrag;
-use crate::timeline::viewport::{Extent, Viewport, ZoomLevels};
+use crate::timeline::viewport::{Extent, FormerViews, Viewport, ZoomLevels};
 use crate::widgets;
 
 pub const HEADER_WIDTH: f32 = 250.0;
@@ -117,8 +117,9 @@ pub struct Timeline {
     pub playing: bool,
     /// A command has moved the playhead, maybe out of view.
     has_jumped: bool,
-    /// The view before and after the last zoom to fit.
-    fitted: Option<(Viewport, Viewport)>,
+    former: FormerViews,
+    /// The view after the last zoom to fit.
+    fitted: Option<Viewport>,
     frames: FrameClock,
     scrolled_at: Option<Instant>,
     scroll_zooms: bool,
@@ -294,6 +295,7 @@ impl Timeline {
             reached: 0,
             playing: false,
             has_jumped: false,
+            former: FormerViews::default(),
             fitted: None,
             frames: FrameClock::default(),
             scrolled_at: None,
@@ -540,8 +542,7 @@ impl Timeline {
         let extent = self.extent(cx);
         if self.scroll_zooms {
             let x = self.lane_position(event.position).x;
-            let factor = (f64::from(dy) * 0.01).exp();
-            self.viewport.zoom_at(x.into(), factor, extent);
+            self.viewport.zoom_by_way(x.into(), dy, extent);
         } else {
             self.viewport.pan(dx, dy, extent);
             // Otherwise the view would jump back at once.
@@ -612,10 +613,10 @@ impl Timeline {
     /// Fills the view with the selection, or else with everything. Doing it
     /// again brings back the view as it was before.
     pub fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
-        if let Some((before, after)) = self.fitted.take()
-            && self.viewport == after
+        let extent = self.extent(cx);
+        if self.fitted.take() == Some(self.viewport)
+            && self.former.go_back(&mut self.viewport, extent)
         {
-            self.viewport = before;
             return cx.notify();
         }
         let before = self.viewport;
@@ -643,10 +644,10 @@ impl Timeline {
                 0..self.document.read(cx).session().visible_tracks(false).len(),
             )
         };
-        let extent = self.extent(cx);
         let between = self.lanes_above(rows.start)..self.lanes_above(rows.end);
         self.viewport.fit(time, rows, between, extent);
-        self.fitted = Some((before, self.viewport));
+        let has_changed = self.former.keep(before, self.viewport);
+        self.fitted = has_changed.then_some(self.viewport);
         self.leave_playhead(cx);
         cx.notify();
     }
