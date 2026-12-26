@@ -2,6 +2,7 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::net::TcpStream;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawSocket, AsSocket};
 use std::path::Path;
@@ -9,6 +10,7 @@ use std::time::Duration;
 
 use windows_sys::Win32::Networking::WinSock::{POLLWRNORM, SOCKET_ERROR, WSAPOLLFD, WSAPoll};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::wire::invalid;
@@ -49,6 +51,12 @@ pub fn has_room(socket: &impl AsSocket, wait: Duration) -> io::Result<bool> {
         SOCKET_ERROR => Err(io::Error::last_os_error()),
         count => Ok(count != 0),
     }
+}
+
+/// Ends the calls that wait on a socket. Here `shutdown` only refuses the next ones.
+pub fn wake(socket: &TcpStream) {
+    // SAFETY: the socket is borrowed, and without an address this means all of its calls.
+    unsafe { CancelIoEx(socket.as_raw_socket() as _, std::ptr::null()) };
 }
 
 /// A file to upload, but not through a link. On macOS and Linux nobody can exchange the folder

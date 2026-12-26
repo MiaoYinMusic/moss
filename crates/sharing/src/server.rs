@@ -293,7 +293,7 @@ impl Server {
         };
         for (socket, id) in clients.active.iter().chain(&clients.voices) {
             if *id == project {
-                let _ = socket.shutdown(Shutdown::Both);
+                wire::hang_up(socket);
             }
         }
         // Each worker finishes what it is writing, and leaves the list.
@@ -394,7 +394,7 @@ impl Clients {
             // Preserve arrival order within each stage of the greeting.
             let index = self.pending.iter().position(|p| !p.ready).unwrap_or(0);
             if let Some(oldest) = self.pending.remove(index) {
-                let _ = oldest.socket.shutdown(Shutdown::Both);
+                wire::hang_up(&oldest.socket);
             }
         }
         self.pending.push_back(Pending {
@@ -505,7 +505,7 @@ fn accept(listener: TcpListener, projects: &Projects) {
             let connection = socket.clone();
             match thread::Builder::new().spawn_scoped(scope, move || {
                 let _ = serve(&connection, projects, deadline);
-                let _ = connection.shutdown(Shutdown::Both);
+                wire::hang_up(&connection);
                 projects
                     .clients
                     .lock()
@@ -527,7 +527,7 @@ fn accept(listener: TcpListener, projects: &Projects) {
             .chain(&clients.checking)
             .chain(clients.active.iter().chain(&clients.voices).map(|(s, _)| s))
         {
-            let _ = socket.shutdown(Shutdown::Both);
+            wire::hang_up(socket);
         }
     });
 }
@@ -974,7 +974,7 @@ impl Project {
                     confirmed: Arc::ptr_eq(&peer.socket, socket),
                 };
                 if enqueue(&peer.tx, reply).is_err() {
-                    let _ = peer.socket.shutdown(Shutdown::Both);
+                    wire::hang_up(&peer.socket);
                 }
             }
         }
@@ -1072,7 +1072,7 @@ impl Live {
         let message = Arc::new(message);
         for peer in &self.peers {
             if peer.tx.push(message.clone()).is_err() {
-                let _ = peer.socket.shutdown(Shutdown::Both);
+                wire::hang_up(&peer.socket);
             }
         }
     }
@@ -1279,7 +1279,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
                 messages,
                 rx,
             );
-            let _ = socket.shutdown(Shutdown::Both);
+            wire::hang_up(socket);
         });
         // A final chunk can take minutes to verify. Keep the reader free
         // for pings and bound queued work to the upload window.
@@ -1289,7 +1289,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
         let stopped = &closed;
         let uploader = thread::Builder::new().spawn_scoped(scope, move || {
             if upload_loop(upload_project, &upload_tx, requests, stopped).is_err() {
-                let _ = socket.shutdown(Shutdown::Both);
+                wire::hang_up(socket);
             }
         });
         if writer.is_ok() && uploader.is_ok() {
@@ -1298,7 +1298,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
             drop(uploads);
         }
         closed.store(true, Ordering::Release);
-        let _ = socket.shutdown(Shutdown::Both);
+        wire::hang_up(socket);
         let mut live = project.live.lock().expect("room");
         live.peers.retain(|p| !Arc::ptr_eq(&p.socket, socket));
         live.presence();
