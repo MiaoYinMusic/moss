@@ -3,8 +3,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, ScrollHandle, SharedString, Stateful, Subscription, Window, div,
+    App, Canvas, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, ScrollHandle, SharedString, Stateful, Subscription, Window, canvas, div,
     prelude::*, px,
 };
 use moss_project_model::{Alternative, ChangeId, Editor};
@@ -76,8 +77,42 @@ impl ProjectWindow {
         self.timeline.update(cx, Timeline::song_changed);
     }
 
+    /// Notes whether something is held. It comes first in the window, so that nobody stops the
+    /// events before.
+    pub(super) fn watch_button(&self) -> Canvas<()> {
+        const LEFT: MouseButton = MouseButton::Left;
+        let is_down = self.is_button_down.clone();
+        let watch = move |_, (), window: &mut Window, _: &mut App| {
+            let [pressed, released, moved, gone] = [(); 4].map(|()| is_down.clone());
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
+                if phase.capture() && event.button == LEFT {
+                    pressed.set(true);
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+                if phase.capture() && event.button == LEFT {
+                    released.set(false);
+                }
+            });
+            // macOS keeps the release for itself when it has moved the window.
+            window.on_mouse_event(move |event: &MouseMoveEvent, _, _, _| {
+                moved.set(moved.get() && event.pressed_button == Some(LEFT));
+            });
+            window.on_mouse_event(move |event: &MouseExitEvent, _, _, _| {
+                gone.set(gone.get() && event.pressed_button == Some(LEFT));
+            });
+        };
+        canvas(|_, _, _| (), watch).absolute()
+    }
+
     /// Says what is in the way. A recording that was interrupted is one more question.
     fn may_leave_song(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        // It has begun in this song, and the release would end it in the other one. A step of
+        // an agent can come at any time.
+        if self.is_button_down.get() || cx.has_active_drag() {
+            self.complain("Let go of what you are dragging first.", cx);
+            return false;
+        }
         let session = self.document.read(cx).session();
         let Err(problem) = session.check_leaving() else {
             return true;

@@ -416,3 +416,34 @@ fn a_file_that_is_dropped_on_a_tab_does_nothing(cx: &mut TestAppContext) {
     r.click_and_draw(TABS[0]);
     assert_eq!(r.open_name(), "Main");
 }
+
+/// The release would write into the other song. A step of an agent can come at any time.
+#[gpui::test]
+fn what_is_held_keeps_the_song_open(cx: &mut TestAppContext) {
+    let mut r = alternatives::demo_song(cx);
+    let (track, start) = r.clip(DRUMS);
+    let from = r.at(start + TICKS_PER_QUARTER, 1);
+    let to = r.at(start + 5 * TICKS_PER_QUARTER, 1);
+    let fader = r.center("volume");
+    for (from, to) in [(from, to), (fader, fader + point(px(0.0), px(30.0)))] {
+        r.drag_moves(from, to, Modifiers::default());
+        r.open_alternative(ChangeId::MAIN);
+        assert_eq!(r.open_name(), "Slow");
+        assert!(r.told().unwrap().contains("Let go"));
+        r.cx.dispatch_action(NewAlternative);
+        r.frames();
+        assert!(!r.is_shown("new-alternative"));
+        r.told();
+        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        r.tick();
+    }
+    let moved = (track, start + 4 * TICKS_PER_QUARTER);
+    assert_eq!(r.clip(DRUMS), moved);
+
+    // Letting go outside of the window counts as well.
+    r.drag(to, point(px(-200.0), px(-200.0)));
+    r.tick();
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
+    assert_eq!(r.clip(DRUMS), (track, start));
+}

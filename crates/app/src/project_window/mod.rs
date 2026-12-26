@@ -24,7 +24,9 @@ mod template_dialog;
 mod title_row;
 use crate::timeline::files::{self, Placement};
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -144,6 +146,8 @@ pub struct ProjectWindow {
     saved_at: Instant,
     title: String,
     pub title_row: title_row::TitleRow,
+    /// Whether the left button is down, also outside of the window.
+    is_button_down: Rc<Cell<bool>>,
     intervals: u64,
     awake: Option<Awake>,
     /// When settings have changed in the session that are not on disk yet.
@@ -367,6 +371,7 @@ impl ProjectWindow {
             saved_at: Instant::now(),
             title: application::title(w, cx),
             title_row: Default::default(),
+            is_button_down: Rc::default(),
             intervals: 0,
             awake: None,
             saving_as: None,
@@ -1977,6 +1982,7 @@ impl Render for ProjectWindow {
             .bg(theme::window())
             .text_color(theme::text())
             .text_size(px(13.0))
+            .child(self.watch_button())
             .child(title_row)
             .child(control_bar)
             .child(
