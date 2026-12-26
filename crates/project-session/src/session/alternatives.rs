@@ -35,7 +35,6 @@ impl Session {
         self.fetch_settings()?;
         self.leave_song();
         let id = self.core.editor.new_alternative(&name)?;
-        self.recording.forget_undone();
         // The song is the same, and so is all that was made of it.
         self.core.changed.project.other = true;
         self.core.changed = self.tick();
@@ -142,6 +141,8 @@ impl Session {
         self.end_audition();
         self.core.end_preview();
         self.recording.audition(&mut self.core, None);
+        // After a crash, it would be offered to the other one.
+        self.recording.forget_undone();
         self.hold_region_gains(Default::default());
         self.sounds.end_parameter_rides(&mut self.core);
         self.automation.close(&mut self.core);
@@ -152,7 +153,6 @@ impl Session {
     /// What opening does, as far as it is not kept. The song that was open had these bars, and
     /// sent these controllers to its instruments.
     fn begin_with_song(&mut self, bars: &Bars, controllers: &BTreeSet<(SlotId, u8)>) {
-        self.recording.forget_undone();
         let missing = controllers - &controllers_of(self.core.editor.project());
         let moved = missing.into_iter().map(|(slot, _)| slot).collect();
         self.sounds.song_changed(&self.core, &moved);
