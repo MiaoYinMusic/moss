@@ -22,7 +22,7 @@ pub(crate) struct Logarithms {
 impl Logarithms {
     /// For hashes.
     pub const SAME_EVERYWHERE: Self = Self { log10, pow10 };
-    /// For all that is heard or seen, and up to 0.2.11 also for hashes.
+    /// For all that is heard or seen, and up to 0.2.12 also for hashes.
     pub const OF_THE_SYSTEM: Self = Self {
         log10: f64::log10,
         pow10: |y| 10f64.powf(y),
