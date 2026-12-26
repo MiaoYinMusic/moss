@@ -254,7 +254,7 @@ impl AlternativeList {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.renaming.is_some() || event.keystroke.modifiers.modified() {
+        if event.keystroke.modifiers.modified() {
             return;
         }
         match event.keystroke.key.as_str() {

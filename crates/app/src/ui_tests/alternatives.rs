@@ -103,8 +103,12 @@ fn a_name_is_typed_in_its_row_until_return_or_escape(cx: &mut TestAppContext) {
     r.type_keys("cmd-a");
     r.cx.simulate_input("Slower");
     r.click_and_draw("alternative-rename-1");
-    // These belong to the field as well.
-    r.type_keys("down enter");
+    // The field has all keys, also after a click beside it. In the list, Backspace deletes.
+    let corner = r.cx.debug_bounds("edit-alternatives").unwrap().origin;
+    r.click(corner + point(px(5.0), px(5.0)));
+    r.type_keys("down backspace");
+    r.cx.simulate_input("r");
+    r.type_keys("enter");
     assert!(!r.is_shown("alternative-name"));
     assert_eq!(r.shown_names(), ["Main", "Slower", "Short"]);
     // The list has the keys again, and still the same one selected.
