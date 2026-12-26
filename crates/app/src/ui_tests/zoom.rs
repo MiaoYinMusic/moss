@@ -15,35 +15,49 @@ const NONE: Modifiers = Modifiers {
 
 /// Presses and releases of the Zoom tool: as on Linux, on the Mac, where GPUI makes a press
 /// with ⌃ one of the right button, and on the Mac if ⌃ is let go before the button.
-const HANDS: [[(MouseButton, Modifiers); 2]; 3] = [
+pub(crate) const HANDS: [[(MouseButton, Modifiers); 2]; 3] = [
     [(MouseButton::Left, ZOOM); 2],
     [(MouseButton::Right, OPTION); 2],
     [(MouseButton::Right, OPTION), (MouseButton::Left, OPTION)],
 ];
 const OPTION: Modifiers = Modifiers { alt: true, ..NONE };
 
+pub(crate) fn draw_around(
+    cx: &mut VisualTestContext,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    hand: usize,
+) {
+    let [(button, keys), _] = HANDS[hand];
+    cx.simulate_mouse_down(from, button, keys);
+    for step in 1..=4 {
+        let at = from + (to - from) * (step as f32 / 4.0);
+        cx.simulate_mouse_move(at, MouseButton::Left, ZOOM);
+    }
+}
+
+pub(crate) fn let_go(cx: &mut VisualTestContext, at: Point<Pixels>, hand: usize) {
+    let [_, (button, keys)] = HANDS[hand];
+    cx.simulate_mouse_up(at, button, keys);
+}
+
+pub(crate) fn zoom_tool(
+    cx: &mut VisualTestContext,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    hand: usize,
+) {
+    draw_around(cx, from, to, hand);
+    let_go(cx, to, hand);
+}
+
 fn view(r: &mut Rig) -> Viewport {
     r.timeline(|t| t.viewport)
 }
 
-fn hold(r: &mut Rig, from: Point<Pixels>, to: Point<Pixels>, hand: usize) {
-    let [(button, keys), _] = HANDS[hand];
-    r.cx.simulate_mouse_down(from, button, keys);
-    for step in 1..=4 {
-        let at = from + (to - from) * (step as f32 / 4.0);
-        r.cx.simulate_mouse_move(at, MouseButton::Left, ZOOM);
-    }
-}
-
-fn let_go(r: &mut Rig, at: Point<Pixels>, hand: usize) {
-    let [_, (button, keys)] = HANDS[hand];
-    r.cx.simulate_mouse_up(at, button, keys);
-    r.frames();
-}
-
 fn zoom(r: &mut Rig, from: Point<Pixels>, to: Point<Pixels>, hand: usize) {
-    hold(r, from, to, hand);
-    let_go(r, to, hand);
+    zoom_tool(r.cx, from, to, hand);
+    r.frames();
 }
 
 /// Whether these times and tracks fill the lanes.
@@ -238,12 +252,12 @@ fn escape_ends_the_zoom_tool_and_the_rest_of_the_drag_does_nothing(cx: &mut Test
     zoom(&mut r, from, to, 1);
     let phrase = view(&mut r);
     assert_ne!(phrase, all);
-    hold(&mut r, from, to, 1);
+    draw_around(r.cx, from, to, 1);
     // The view waits for the release.
     assert_eq!(view(&mut r), phrase);
     r.press("escape", false);
     r.cx.simulate_mouse_move(from, MouseButton::Left, ZOOM);
-    let_go(&mut r, from, 1);
+    let_go(r.cx, from, 1);
     assert_eq!(view(&mut r), phrase);
 }
 

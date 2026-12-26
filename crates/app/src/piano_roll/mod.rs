@@ -27,7 +27,7 @@ pub use paint::key_name;
 
 use crate::menus::{OpenMenu, Popup};
 use crate::timeline::grid::Grid;
-use crate::timeline::viewport::{Extent, Viewport};
+use crate::timeline::viewport::{Extent, FormerViews, Viewport};
 use crate::widgets::{self, Menus};
 use controller_lane::{Strip, StripDrag, Way};
 
@@ -440,6 +440,7 @@ enum Drag {
     Strip(StripDrag),
     /// Makes the strip higher or lower than this.
     Height(f32),
+    Zoom,
 }
 
 struct Gesture {
@@ -471,6 +472,7 @@ pub struct PianoRoll {
     right_limit: Ticks,
     selected: Vec<u128>,
     viewport: Viewport,
+    former: FormerViews,
     areas: Areas,
     fit_pending: bool,
     grid: Grid,
@@ -511,6 +513,7 @@ impl PianoRoll {
             right_limit: MAX_TIME,
             selected: Vec::new(),
             viewport: Viewport::default(),
+            former: FormerViews::default(),
             areas: Areas::default(),
             fit_pending: true,
             grid: Grid::default(),
@@ -574,7 +577,7 @@ impl PianoRoll {
         place(old) == place(new)
             && match &g.drag {
                 Drag::Strip(drag) => self.strip_goes_on(drag, &new.controls),
-                Drag::Keyboard | Drag::Seek(_) | Drag::Height(_) => true,
+                Drag::Keyboard | Drag::Seek(_) | Drag::Height(_) | Drag::Zoom => true,
                 _ => Arc::ptr_eq(&old.notes, &new.notes),
             }
     }
@@ -725,6 +728,7 @@ impl PianoRoll {
         }
         let Some(c) = &self.content else { return };
         self.fit_pending = false;
+        self.former = FormerViews::default();
         let (start, end) = c.region;
         let mut rows = self
             .notes
@@ -744,6 +748,33 @@ impl PianoRoll {
         (self.viewport).fit_rows(rows, 0.0..0.0, extent, heights);
         let middle = self.viewport.y_of_track(first) + count * self.viewport.track_height() / 2.0;
         self.viewport.pan(0.0, extent.height / 2.0 - middle, extent);
+    }
+
+    /// As in the tracks area.
+    fn zoom_to(&mut self, area: Rect) {
+        let lanes = self.areas.lanes;
+        let area = area.intersect(&lanes);
+        let is_long = |side: Pixels| side >= widgets::MIN_ZOOM_AREA;
+        let (is_wide, is_high) = (is_long(area.size.width), is_long(area.size.height));
+        let (before, extent) = (self.viewport, self.extent());
+        if !is_wide && !is_high {
+            self.former.go_back(&mut self.viewport, extent);
+            return;
+        }
+        if is_wide {
+            let time = self.tick(area.left()) as Ticks..self.tick(area.right()).ceil() as Ticks;
+            self.viewport.fit_time(time, extent);
+        }
+        let row_at = |y: Pixels| self.viewport.track_at((y - lanes.top()).into());
+        // Its lowest pixel is still inside.
+        let rows = row_at(area.top()).zip(row_at(area.bottom() - px(1.0)));
+        if is_high
+            && let Some((first, last)) = rows
+            && first < extent.tracks
+        {
+            self.fit_keys(first..extent.tracks.min(last + 1), KEY_HEIGHTS);
+        }
+        self.former.keep(before, self.viewport);
     }
 
     fn tick(&self, x: Pixels) -> f64 {
@@ -898,7 +929,10 @@ impl PianoRoll {
     }
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.press_for_menu(event, window, cx) || event.button != MouseButton::Left {
+        let p = event.position;
+        let zooms =
+            widgets::wants_zoom(event) && self.gesture.is_none() && self.areas.lanes.contains(&p);
+        if !zooms && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left) {
             return;
         }
         self.focus.focus(window, cx);
@@ -906,14 +940,15 @@ impl PianoRoll {
         if self.content.is_none() {
             return;
         }
-        let p = event.position;
         let m = event.modifiers;
         let before = self.selected.clone();
         let controls_before = self.strip.selected.clone();
-        if !self.areas.strip.contains(&p) {
+        if !zooms && !self.areas.strip.contains(&p) {
             self.leave_strip();
         }
-        let drag = if self.on_strip_edge(p) {
+        let drag = if zooms {
+            Drag::Zoom
+        } else if self.on_strip_edge(p) {
             Drag::Height(self.areas.strip.size.height.into())
         } else if self.areas.keys.contains(&p) {
             self.audition(self.key_at(p), self.last_velocity, true, cx);
@@ -1067,8 +1102,15 @@ impl PianoRoll {
         }
     }
 
+    /// Whether the drag goes on while this button is down. The Zoom tool has either one,
+    /// see [`widgets::wants_zoom`].
+    fn is_held_with(&self, button: MouseButton) -> bool {
+        let zooms = matches!(&self.gesture, Some(g) if matches!(g.drag, Drag::Zoom));
+        button == MouseButton::Left || button == MouseButton::Right && zooms
+    }
+
     fn moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if event.pressed_button != Some(MouseButton::Left) && self.gesture.is_some() {
+        if !(event.pressed_button).is_some_and(|button| self.is_held_with(button)) {
             self.release(cx);
         }
         let Some(mut g) = self.gesture.take() else {
@@ -1161,6 +1203,7 @@ impl PianoRoll {
             return self.release_strip(kind, drag, &g, cx);
         }
         match g.drag {
+            Drag::Zoom => self.zoom_to(g.band()),
             Drag::Seek(at) => cx.emit(RollEvent::GoTo(at)),
             Drag::Draw(RollNote {
                 start,

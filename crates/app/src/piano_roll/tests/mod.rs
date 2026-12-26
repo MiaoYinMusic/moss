@@ -2,6 +2,7 @@
 
 use super::*;
 mod controller_lane;
+mod zoom_tool;
 use gpui::{
     Entity, Keystroke, MouseUpEvent, PinchEvent, Render, ScrollDelta, TestAppContext,
     VisualTestContext, div,

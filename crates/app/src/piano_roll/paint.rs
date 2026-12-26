@@ -110,7 +110,7 @@ impl Render for PianoRoll {
                     }
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-                    if phase.capture() && e.button == MouseButton::Left {
+                    if phase.capture() && view.read(cx).is_held_with(e.button) {
                         view.update(cx, Self::release);
                     }
                 });
@@ -489,9 +489,16 @@ impl PianoRoll {
         }
     }
 
-    fn cursor(&self, window: &Window) -> Option<CursorStyle> {
+    pub(super) fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
         let drag = self.gesture.as_ref().map(|g| &g.drag);
+        let has_zoom_tool = match drag {
+            Some(drag) => matches!(drag, Drag::Zoom),
+            None => widgets::has_zoom_tool(window.modifiers()) && self.areas.lanes.contains(&p),
+        };
+        if has_zoom_tool {
+            return Some(CursorStyle::Crosshair);
+        }
         if matches!(drag, Some(Drag::Height(_))) || drag.is_none() && self.on_strip_edge(p) {
             return Some(CursorStyle::ResizeUpDown);
         }
@@ -540,7 +547,7 @@ impl PianoRoll {
             self.paint_notes(window, cx);
             self.paint_strip(window);
             let room = match drag {
-                Some(Drag::Band { .. }) => Some(a.lanes),
+                Some(Drag::Band { .. } | Drag::Zoom) => Some(a.lanes),
                 Some(Drag::Strip(StripDrag::Band { .. })) => Some(a.strip),
                 _ => None,
             };
