@@ -11,70 +11,21 @@ use std::time::Duration;
 
 use freezing::*;
 use moss_project_model::{
-    Automated, EditError, NewTake, NewTakes, StackKind, Tap, TrackId, TrackKind, UndoScope,
+    Automated, NewTake, NewTakes, StackKind, Tap, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    BounceRange, Effect, Format, FreezeState, LiveEvent, OfflineInput, RegionSound, SAMPLE_RATE,
-    Session, SessionError, SharingStatus, SlotStatus,
+    Effect, FreezeState, LiveEvent, OfflineInput, RegionSound, SAMPLE_RATE, Session, SharingStatus,
+    SlotStatus,
 };
 use support::{FakePlugins, Rig, TICK, difference, effect, peak, until};
 
 // ---- helpers ------------------------------------------------------------------------
-
-/// A bass with a Fake Gain, frozen, and what was heard of it before.
-fn frozen_bass(rig: &mut Rig) -> (TrackId, Vec<f32>) {
-    let (track, organ) = bass(rig);
-    turn(rig, organ, 77);
-    let gain = rig.insert_plugin(track, effect(), None).unwrap();
-    wait_for(rig, gain);
-    turn(rig, gain, 100);
-    let heard = listen(rig, 2);
-    assert!(peak(&heard) > 0.02);
-    freeze(rig, track).unwrap();
-    until_unloaded(rig);
-    (track, heard)
-}
 
 fn knobs(plugins: &FakePlugins) -> Vec<u8> {
     let running = plugins.running();
     let mut knobs: Vec<_> = running.iter().map(|plugin| plugin.knob()).collect();
     knobs.sort_unstable();
     knobs
-}
-
-fn bounce(rig: &mut Rig) -> Vec<f32> {
-    let path = rig.folder().join("bounce.wav");
-    let job = rig
-        .bounce(&path, BounceRange::Song, Format::Float32)
-        .unwrap();
-    finish(rig, job).unwrap();
-    read(&path)
-}
-
-/// The same, sample for sample, up to where the file ends. It ends when the last sound has
-/// died away.
-#[track_caller]
-fn assert_same(what: &str, live: &[f32], frozen: &[f32]) {
-    assert!(peak(live) > 0.01, "{what}: there is nothing to hear");
-    let both = live.len().min(frozen.len());
-    let end = (0..both).find(|&n| live[n] != frozen[n]).unwrap_or(both);
-    let most = difference(&live[end..both], &frozen[end..both]);
-    let more = peak(&live[both..]).max(peak(&frozen[both..]));
-    assert!(end >= BAR_SAMPLES, "{what}: it is another one from {end}");
-    assert!(
-        most < 5e-5 && more < 5e-5,
-        "{what}: {most} and {more} from {end}"
-    );
-}
-
-#[track_caller]
-fn assert_frozen(result: Result<(), SessionError>, name: &str) {
-    let error = result.expect_err("it should be refused");
-    let text = format!("“{name}” is frozen. Unfreeze it first.");
-    assert_eq!(error.to_string(), text);
-    // The window offers the way out.
-    let is_offered = matches!(error, SessionError::Edit(EditError::Frozen(_)));
-    assert!(is_offered, "{error:?}");
 }
 
 // ---- what plays ---------------------------------------------------------------------

@@ -1,0 +1,426 @@
+//! Every kind of export and bounce of a song with a frozen track sounds as without the
+//! freeze, also while its plug-ins come back or if they are not there any more.
+
+#[path = "support/freezing.rs"]
+mod freezing;
+mod support;
+
+use std::sync::{Arc, Mutex};
+
+use freezing::*;
+use moss_project_model::{ClipId, NewTake, NewTakes, StackKind, TrackId};
+use moss_project_session::{
+    BounceRange, BounceSource, Destination, Effect, ExportOptions, Format, FreezeState, GainMethod,
+    GainProcess, GainTarget, InPlaceOptions, JobId, Normalize, RenderOptions, SourceAction,
+};
+use support::{Rig, difference, effect, instrument, peak};
+
+// ---- every kind ---------------------------------------------------------------------
+
+struct Song {
+    /// To be frozen. Plays in the first and the third bar.
+    bass: TrackId,
+    regions: Vec<ClipId>,
+    /// Plays longer, and through an effect that listens to the bass.
+    keys: TrackId,
+    /// Gets both.
+    hall: TrackId,
+}
+
+fn song(rig: &mut Rig) -> Song {
+    let (bass, organ) = bass(rig);
+    play_notes(rig, bass, 2 * BAR, BAR);
+    turn(rig, organ, 77);
+    let gain = rig.insert_plugin(bass, effect(), None).unwrap();
+    wait_for(rig, gain);
+    turn(rig, gain, 100);
+
+    let (keys, organ) = rig.add_instrument("Keys");
+    play_notes(rig, keys, BAR / 2, BAR);
+    play_notes(rig, keys, 5 * BAR / 2, 2 * BAR);
+    wait_for(rig, organ);
+    let duck = rig.insert_plugin(keys, effect(), None).unwrap();
+    wait_for(rig, duck);
+    rig.edit(|e| e.set_side_chain(&[duck], Some(bass))).unwrap();
+    until_all_play(rig, keys);
+
+    let (send, hall) = rig.edit(|e| e.add_send_to_new_bus(bass, "Hall")).unwrap();
+    rig.edit(|e| {
+        e.set_send_level(send, -6.)?;
+        let send = e.add_send(keys, hall)?;
+        e.set_send_level(send, -9.)?;
+        e.set_volume(bass, -3.)?;
+        e.set_pan(bass, 0.4)
+    })
+    .unwrap();
+    rig.insert_effect(hall, Effect::Delay, None).unwrap();
+    let clips = rig.project().clips_on(bass).map(|clip| clip.id);
+    Song {
+        bass,
+        regions: clips.collect(),
+        keys,
+        hall,
+    }
+}
+
+/// As the tracks play in the mix, with what rings on.
+fn whole(range: BounceRange) -> ExportOptions {
+    ExportOptions {
+        range,
+        format: Format::Float32,
+        render: RenderOptions {
+            include_tail: true,
+            include_volume_pan: true,
+            ..RenderOptions::default()
+        },
+    }
+}
+
+/// What each of them makes, and how many plug-ins it has loaded for that.
+fn order_all(rig: &mut Rig, song: &Song) -> Vec<(&'static str, bool, Vec<Vec<f32>>, usize)> {
+    type Order = fn(&mut Rig, &Song) -> JobId;
+    const PART: BounceRange = BounceRange::Ticks(BAR / 4, 3 * BAR / 4);
+    fn mix(rig: &mut Rig, range: BounceRange) -> JobId {
+        let path = rig.folder().join("mix.wav");
+        rig.bounce(&path, range, Format::Float32).unwrap()
+    }
+    fn tracks(rig: &mut Rig, song: &Song, options: ExportOptions) -> JobId {
+        let folder = rig.folder().to_owned();
+        let tracks = [song.bass, song.keys, song.hall];
+        rig.export_tracks(&tracks, &folder, options).unwrap()
+    }
+    // With whether the bass can come from its file. One that is cut would lack the end of
+    // the last sounds, and it has the effects in it.
+    let kinds: [(&str, bool, Order); 11] = [
+        ("the song", true, |rig, _| mix(rig, BounceRange::Song)),
+        ("the end of the song", true, |rig, song| {
+            let end = rig.project().clips_on(song.keys).map(|clip| clip.end());
+            let range = BounceRange::Ticks(BAR, end.max().unwrap());
+            mix(rig, range)
+        }),
+        ("a part of the song", false, |rig, _| mix(rig, PART)),
+        ("tracks", true, |rig, song| {
+            tracks(rig, song, whole(BounceRange::Song))
+        }),
+        ("tracks in front of their faders", true, |rig, song| {
+            let mut options = whole(BounceRange::Song);
+            options.render = RenderOptions::default();
+            tracks(rig, song, options)
+        }),
+        ("a part of the tracks", false, |rig, song| {
+            tracks(rig, song, whole(PART))
+        }),
+        ("tracks without effects", false, |rig, song| {
+            let mut options = whole(BounceRange::Song);
+            options.render.bypass_effects = true;
+            tracks(rig, song, options)
+        }),
+        ("normalized tracks", true, |rig, song| {
+            let mut options = whole(BounceRange::Song);
+            options.render.normalize = Normalize::On;
+            tracks(rig, song, options)
+        }),
+        ("a track alone", true, |rig, song| {
+            let folder = rig.folder().to_owned();
+            let options = whole(BounceRange::Song);
+            rig.export_tracks(&[song.bass], &folder, options).unwrap()
+        }),
+        ("a region", false, |rig, song| {
+            let folder = rig.folder().to_owned();
+            let options = whole(BounceRange::Song);
+            rig.export_regions(&song.regions[..1], &folder, options)
+                .unwrap()
+        }),
+        ("regions", false, |rig, song| {
+            let folder = rig.folder().to_owned();
+            let options = whole(BounceRange::Song);
+            rig.export_regions(&song.regions, &folder, options).unwrap()
+        }),
+    ];
+    let mut all = Vec::new();
+    for (what, from_file, order) in kinds {
+        let loads = rig.plugins.loads.get();
+        let job = order(rig, song);
+        let files = finish(rig, job).unwrap().files;
+        let sounds = files.iter().map(|file| read(file)).collect();
+        all.push((what, from_file, sounds, rig.plugins.loads.get() - loads));
+    }
+    all
+}
+
+#[test]
+fn every_export_with_a_frozen_track_sounds_as_without() {
+    let mut rig = Rig::new("Anna");
+    let song = song(&mut rig);
+    let live = order_all(&mut rig, &song);
+    freeze(&mut rig, song.bass).unwrap();
+    let notices = rig.notices().len();
+    let frozen = order_all(&mut rig, &song);
+    for ((what, from_file, live, loads), (.., files, fewer)) in live.iter().zip(&frozen) {
+        assert_eq!(live.len(), files.len(), "{what}");
+        for (number, (live, file)) in live.iter().zip(files).enumerate() {
+            let what = format!("{what}, file {}", number + 1);
+            assert_same(&what, live, file);
+            assert_eq!(live.len(), file.len(), "{what}");
+        }
+        assert_eq!(*from_file, fewer < loads, "{what}: {fewer} of {loads}");
+    }
+    let remarks = rig.notices()[notices..].join(" ");
+    assert!(!remarks.contains("ithout"), "{remarks}");
+    assert_eq!(rig.freeze_state(song.bass), FreezeState::Frozen);
+}
+
+/// The strips of a song as a meter gets them.
+fn measure(rig: &mut Rig, tracks: &[TrackId]) -> Vec<Vec<f32>> {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let all = heard.clone();
+    let job = rig.render_measurements(tracks, BounceRange::Song, move |_, _| {
+        let all = all.clone();
+        Ok(Some(
+            move |samples: &[f32], _: usize, _: &dyn Fn(f32) -> bool| {
+                all.lock().unwrap().push(samples.to_vec());
+                Ok(())
+            },
+        ))
+    });
+    let result = finish(rig, job.unwrap()).unwrap();
+    assert!(result.track_remarks.is_empty(), "{result:?}");
+    std::mem::take(&mut *heard.lock().unwrap())
+}
+
+#[test]
+fn a_meter_measures_a_frozen_track_as_without_the_freeze() {
+    let mut rig = Rig::new("Anna");
+    let song = song(&mut rig);
+    let band = rig.create_track_stack(&[song.bass, song.keys], StackKind::Folder, "Band");
+    let tracks = [song.bass, song.keys, band.unwrap(), TrackId::OUTPUT];
+    let live = measure(&mut rig, &tracks);
+    freeze(&mut rig, song.bass).unwrap();
+    let frozen = measure(&mut rig, &tracks);
+    assert_eq!(live.len(), tracks.len());
+    for (number, (live, frozen)) in live.iter().zip(&frozen).enumerate() {
+        assert_same(&format!("strip {number}"), live, frozen);
+    }
+}
+
+/// A file contains all of a tail. In the mix it can be over sooner.
+#[test]
+fn a_tail_that_nobody_hears_does_not_make_a_bounce_longer() {
+    type Move = fn(&mut Rig, TrackId);
+    let moves: [(&str, Move); 3] = [
+        ("mute", |rig, bass| {
+            rig.edit(|e| e.mute_tracks(&[bass], true)).unwrap()
+        }),
+        ("a low fader", |rig, bass| {
+            rig.edit(|e| e.set_volume(bass, -40.)).unwrap()
+        }),
+        ("a fade-out", |rig, _| {
+            use moss_project_model::{Automated::Volume, MIN_VOLUME_DB};
+            let points = [(BAR / 2, 0.), (BAR - 1, MIN_VOLUME_DB)];
+            let edit = |e: &mut moss_project_model::Editor| {
+                e.write_automation_holding(Volume(TrackId::OUTPUT), BAR / 2..BAR, &points, 0.)
+            };
+            rig.edit(edit).unwrap()
+        }),
+    ];
+    for (what, act) in moves {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = bass(&mut rig);
+        rig.insert_effect(track, Effect::Delay, None).unwrap();
+        let (keys, organ) = rig.add_instrument("Keys");
+        play_notes(&mut rig, keys, 0, BAR);
+        wait_for(&mut rig, organ);
+        let open = bounce(&mut rig);
+        act(&mut rig, track);
+        let live = bounce(&mut rig);
+        assert!(live.len() < open.len(), "{what}");
+        freeze(&mut rig, track).unwrap();
+        let frozen = bounce(&mut rig);
+        assert_same(what, &live, &frozen);
+        assert_eq!(live.len(), frozen.len(), "{what}");
+    }
+}
+
+// ---- while its plug-ins come back, and without them ---------------------------------
+
+/// A bounce takes the sound with it.
+#[test]
+fn a_bounce_sounds_as_when_it_was_ordered() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    let before = bounce(&mut rig);
+    rig.plugins.is_slow.set(true);
+    let path = rig.folder().join("later.wav");
+    let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+    let job = job.unwrap();
+    rig.unfreeze_track(track).unwrap();
+    rig.tick();
+    let clips: Vec<_> = rig.project().clips_on(track).map(|clip| clip.id).collect();
+    rig.edit(|e| e.mute_clips(&clips, true)).unwrap();
+    rig.tick();
+    rig.plugins.is_slow.set(false);
+    finish(&mut rig, job).unwrap();
+    assert_eq!(difference(&before, &read(&path)), 0.0);
+}
+
+#[test]
+fn a_bounce_while_the_plug_ins_come_back_has_the_track() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    let before = bounce(&mut rig);
+    rig.plugins.is_slow.set(true);
+    rig.unfreeze_track(track).unwrap();
+    for _ in 0..5 {
+        rig.tick();
+    }
+    let path = rig.folder().join("later.wav");
+    let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+    // It does not matter whether they start.
+    rig.plugins.is_broken.set(true);
+    rig.plugins.is_slow.set(false);
+    finish(&mut rig, job.unwrap()).unwrap();
+    assert_eq!(difference(&before, &read(&path)), 0.0);
+}
+
+/// Then the file is no use any more.
+#[test]
+fn a_bounce_after_a_change_waits_for_the_plug_ins() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    rig.plugins.is_slow.set(true);
+    tempo(&mut rig, 90.);
+    rig.tick();
+    let path = rig.folder().join("later.wav");
+    let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+    for _ in 0..5 {
+        rig.tick();
+    }
+    rig.plugins.is_slow.set(false);
+    finish(&mut rig, job.unwrap()).unwrap();
+    until_all_play(&mut rig, track);
+    let after = bounce(&mut rig);
+    assert!(peak(&after) > 0.02);
+    assert_eq!(difference(&after, &read(&path)), 0.0);
+}
+
+#[test]
+fn a_frozen_track_without_its_plug_ins_is_in_every_bounce() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    let whole_song = bounce(&mut rig);
+    rig.plugins.uninstall(&instrument());
+    rig.plugins.uninstall(&effect());
+    rig.close();
+    rig.open();
+    // Its file is still being read.
+    assert_eq!(difference(&whole_song, &bounce(&mut rig)), 0.0);
+    let missing = rig.unavailable_for_render(None, BounceRange::Song, None);
+    assert!(missing.unwrap().is_empty());
+
+    let path = rig.folder().join("part.wav");
+    let part = BounceRange::Ticks(BAR / 4, 3 * BAR / 4);
+    let job = rig.bounce(&path, part, Format::Float32).unwrap();
+    finish(&mut rig, job).unwrap();
+    let there = &whole_song[BAR_SAMPLES / 4..3 * BAR_SAMPLES / 4];
+    let sound = read(&path);
+    // Behind the short fade at the start.
+    let from = 2_000;
+    assert_eq!(difference(&sound[from..there.len()], &there[from..]), 0.0);
+    let notices = rig.notices().join(" ");
+    assert!(!notices.contains("ithout"), "{notices}");
+    assert!(!notices.contains("missing"), "{notices}");
+    assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
+}
+
+// ---- what would change its regions --------------------------------------------------
+
+#[test]
+fn a_frozen_track_is_bounced_in_place_if_its_regions_stay() {
+    let mut rig = Rig::new("Anna");
+    let (track, heard) = frozen_bass(&mut rig);
+    let clips: Vec<_> = rig.project().clips_on(track).map(|clip| clip.id).collect();
+    let (keys, organ) = rig.add_instrument("Keys");
+    play_notes(&mut rig, keys, 0, BAR);
+    wait_for(&mut rig, organ);
+    let sum = rig.create_track_stack(&[track, keys], StackKind::Summing, "Band");
+    let sum = sum.unwrap();
+    let options = |destination, source| InPlaceOptions {
+        destination,
+        source,
+        ..InPlaceOptions::default()
+    };
+    let sources = [
+        BounceSource::Tracks(vec![track]),
+        BounceSource::Regions(clips),
+        BounceSource::Tracks(vec![sum]),
+    ];
+    let steps = rig.history().len();
+    for source in &sources {
+        for (destination, action) in [
+            (Destination::NewTrack, SourceAction::Mute),
+            (Destination::NewTrack, SourceAction::Delete),
+            (Destination::Replace, SourceAction::Leave),
+        ] {
+            let job = rig.bounce_in_place(source.clone(), options(destination, action));
+            assert_frozen(job.map(drop), "Bass");
+        }
+    }
+    assert!(rig.bounce_jobs().next().is_none());
+    assert_eq!(rig.history().len(), steps);
+
+    for source in &sources[..2] {
+        let options = options(Destination::NewTrack, SourceAction::Leave);
+        let job = rig.bounce_in_place(source.clone(), options).unwrap();
+        let new = finish(&mut rig, job).unwrap().tracks[0];
+        assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
+        rig.solo_tracks(&[new], true);
+        assert_same("the new track", &heard, &listen(&mut rig, 2));
+        rig.solo_tracks(&[new], false);
+    }
+}
+
+#[test]
+fn regions_of_a_frozen_track_are_neither_joined_nor_changed() {
+    let mut rig = Rig::new("Anna");
+    let (line, _) = bass(&mut rig);
+    play_notes(&mut rig, line, BAR, BAR);
+    let (voice, file) = sing(&mut rig);
+    let clip = rig.project().clips_on(voice).next().unwrap().id;
+    rig.edit(|e| e.split_clips(&[clip], BAR / 2)).unwrap();
+    let takes = NewTakes {
+        file,
+        frames: BAR_SAMPLES as u64 / 2,
+        bpm: rig.project().bpm(),
+        takes: vec![NewTake {
+            start: 2 * BAR,
+            end: 3 * BAR,
+            frame: 0.0,
+        }],
+    };
+    let folder = rig.edit(|e| e.record_takes(voice, &takes, "Take")).unwrap()[0];
+    freeze(&mut rig, line).unwrap();
+    freeze(&mut rig, voice).unwrap();
+    let steps = rig.history().len();
+    let on = |rig: &Rig, track| {
+        let clips = rig.project().clips_on(track).map(|clip| clip.id);
+        let clips = clips.filter(|clip| *clip != folder);
+        clips.collect::<Vec<_>>()
+    };
+    let (notes, parts) = (on(&rig, line), on(&rig, voice));
+    assert_eq!((notes.len(), parts.len()), (2, 2));
+    assert_frozen(rig.join_regions(&notes, None).map(drop), "Bass");
+    assert_frozen(rig.join_regions(&parts, None).map(drop), "Voice");
+    assert_frozen(rig.flatten_and_merge(&[folder], None).map(drop), "Voice");
+    let target = GainTarget {
+        process: GainProcess::Individually,
+        method: GainMethod::Peak,
+        level: -1.,
+    };
+    assert_frozen(rig.normalize_regions(&parts, target).map(drop), "Voice");
+    assert!(rig.jobs().is_empty());
+    assert_eq!(rig.history().len(), steps);
+
+    rig.unfreeze_track(line).unwrap();
+    rig.join_regions(&notes, None).unwrap();
+    assert_eq!(on(&rig, line).len(), 1);
+}
