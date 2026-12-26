@@ -325,11 +325,8 @@ impl AudioEditor {
                 .is_some_and(|c| c.mode == Some(FlexMode::Pitch));
         self.content = content;
         self.refresh_pitch(is_other || mode_changed);
-        self.fit_pending |= mode_changed;
-        if is_other {
-            self.fit_pending = true;
-            self.former = FormerViews::default();
-        } else if was_selected != self.selected && !self.fit_pending {
+        self.fit_pending |= mode_changed || is_other;
+        if was_selected != self.selected && !self.fit_pending {
             let left = self.viewport.tick_at(0.0);
             let right = self.viewport.tick_at(self.areas.lane.size.width.into());
             let is_seen =
@@ -337,6 +334,11 @@ impl AudioEditor {
             let has_some = self.selected_regions().next().is_some();
             let is_out_of_sight = has_some && !self.selected_regions().any(is_seen);
             self.fit_pending = is_out_of_sight;
+        }
+        if self.fit_pending {
+            self.former = FormerViews::default();
+            // Its end would bring back the view of before.
+            (self.gesture).take_if(|g| matches!(g.drag, Drag::Zoom | Drag::RulerZoom { .. }));
         }
         // What is being dragged may be gone, or somebody else may have moved it.
         if let Some(Drag::Marker(held)) = self.gesture.as_ref().map(|g| &g.drag) {
