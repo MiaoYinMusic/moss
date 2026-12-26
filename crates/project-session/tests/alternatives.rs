@@ -994,14 +994,23 @@ fn write_into(path: &PathBuf, bytes: &[u8]) {
 /// What the hands hold could not be written any more.
 #[test]
 fn nothing_ends_on_a_full_disk() {
-    // To a process, a disk is full as well when no file may get any larger.
+    // To a process, a disk is full as well when no file may get any larger. Shells count in
+    // other units, so it finds out the size by itself.
     let small_files = "trap '' XFSZ; ulimit -f 400; exec \"$0\" --exact on_a_full_disk --ignored";
     let done = std::process::Command::new("/bin/sh")
         .args(["-c", small_files])
         .arg(std::env::current_exe().unwrap())
         .env("MOSS_FULL_DISK", "")
-        .status();
-    assert!(done.unwrap().success());
+        // Through a pipe: the log of all tests can be larger than what it may write.
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&done.stdout);
+    let errors = String::from_utf8_lossy(&done.stderr);
+    assert!(
+        done.status.success() && text.contains("1 passed"),
+        "{}\n{text}\n{errors}",
+        done.status
+    );
 }
 
 #[test]
