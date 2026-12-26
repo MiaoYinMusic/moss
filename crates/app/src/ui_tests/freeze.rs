@@ -269,6 +269,12 @@ fn a_refused_cut_keeps_the_points_selected_and_the_clipboard(cx: &mut TestAppCon
         assert!(t.automation.is_selected(knob, point));
         assert_eq!(t.automation.copied, copied);
     });
+    // The same if a double-click should delete it.
+    song.dismiss();
+    song.rig.double_click(end);
+    assert!(song.banner().is_some());
+    song.rig
+        .timeline(|t| assert!(t.automation.is_selected(knob, point)));
 
     let track = song.tracks[BASS];
     song.change(|s| s.unfreeze_track(track).unwrap());

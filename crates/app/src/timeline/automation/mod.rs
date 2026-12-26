@@ -740,9 +740,7 @@ impl Timeline {
             }
             // A double-click on the line only makes a point.
             Under::Point(id) if event.click_count == 2 && made != Some(id) => {
-                self.select_points(of, []);
-                self.document
-                    .update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &[id])));
+                self.delete_points(of, &[id], cx);
                 return true;
             }
             Under::Point(id) => {
@@ -1202,7 +1200,9 @@ impl Timeline {
                 })
             })
         });
-        self.select_points(of, new.into_iter().flatten());
+        if let Some(new) = new {
+            self.select_points(of, new);
+        }
     }
 
     // ---- commands --------------------------------------------------------
@@ -1213,12 +1213,17 @@ impl Timeline {
             return false;
         };
         let ids: Vec<_> = ids.iter().copied().collect();
+        self.delete_points(of, &ids, cx);
+        true
+    }
+
+    /// They stay selected if they cannot go.
+    fn delete_points(&mut self, of: Automated, ids: &[PointId], cx: &mut Context<Self>) {
         let document = self.document.clone();
-        let done = document.update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &ids)));
+        let done = document.update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, ids)));
         if done.is_some() {
             self.select_points(of, []);
         }
-        true
     }
 
     /// Returns false if no points are selected.
