@@ -492,9 +492,7 @@ impl PianoRoll {
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
         let drag = self.gesture.as_ref().map(|g| &g.drag);
-        if matches!(drag, Some(Drag::Height(_) | Drag::Zoom { .. }))
-            || drag.is_none() && self.on_strip_edge(p)
-        {
+        if matches!(drag, Some(Drag::Height(_))) || drag.is_none() && self.on_strip_edge(p) {
             return Some(CursorStyle::ResizeUpDown);
         }
         if let Some(kind) = self.strip.kind
@@ -535,6 +533,10 @@ impl PianoRoll {
             Some(Drag::Seek(t) | Drag::Zoom { at: t, .. }) => *t as f64,
             _ => self.playhead,
         };
+        if let Some(Drag::Zoom { .. }) = drag {
+            // Everywhere, because the way up soon leads out of here.
+            window.set_window_cursor_style(CursorStyle::ResizeUpDown);
+        }
         self.paint_rows(playhead, c, window, cx);
         let field = Rect::from_corners(a.ruler.origin, a.strip.bottom_right());
         window.with_content_mask(Some(ContentMask { bounds: field }), |window| {
