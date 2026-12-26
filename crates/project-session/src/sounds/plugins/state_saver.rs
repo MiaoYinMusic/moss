@@ -323,6 +323,12 @@ impl PluginStateSaver {
         self.schedule.saved == plugin.changes()
     }
 
+    /// Somebody has turned something since the last time that it was saved. Plug-ins also
+    /// report changes of their own.
+    pub fn is_touched(&self, plugin: &dyn LoadedPlugin) -> bool {
+        (self.was_open || plugin.is_editor_open()) && !self.is_saved(plugin)
+    }
+
     pub fn has_failed(&self) -> bool {
         self.schedule.has_failed
     }

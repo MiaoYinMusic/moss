@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use moss_audio_engine::{Engine, MAX_SLOTS};
 use moss_plugin_host::{AudioConfig, Health};
-use moss_project_model::{EditError, FileHash, SlotId, TrackId};
+use moss_project_model::{Automated, EditError, FileHash, Project, SlotId, TrackId};
 
 use super::built_in_effects::SlotIndices;
 use super::live_instance::{Event, Leaving, Live, Phase};
@@ -146,6 +146,10 @@ impl Slots {
                 self.leaving.extend(live.stop(Phase::Waiting));
             }
             let events = live.tick(&core.store, is_shared, arrived, now);
+            if let Some(place) = live.take_curves_to_send() {
+                core.engine
+                    .send_curves_again(key_of(place.track), place.index);
+            }
             if let Some(build) = live.build
                 && let Some(id) = crate::sounds::SystemPlugins::id(&live.device)
             {
@@ -261,6 +265,9 @@ impl Slots {
                     && !self.unset_at_open.contains(&slot.id)
                     && !project.was_rendered_through(slot.id);
                 live.knobs = knobs_of(slot);
+                if plugin.is_some() {
+                    live.set_curves(curves_of(project, slot.id));
+                }
                 // Effects get theirs below.
                 live.place = Some(0);
                 self.live.push(live);
@@ -520,11 +527,9 @@ impl Slots {
     pub fn is_saved(&self) -> bool {
         let mut keepers = self.live.iter().filter_map(Live::keeper);
         // One that has not started yet has nothing to save.
-        let is_first =
-            |live: &Live| live.first_is_due && live.keeper().is_some() && live.waits_for_first();
         keepers.all(PluginStateSaver::is_settled)
             && !self.is_setting()
-            && !self.live.iter().any(is_first)
+            && !self.live.iter().any(Live::owes_first)
     }
 
     pub fn is_setting(&self) -> bool {
@@ -550,6 +555,19 @@ impl Slots {
             }
         }
         changed
+    }
+
+    /// See [`Sounds::unsaved_plugin`](crate::sounds::Sounds::unsaved_plugin).
+    pub fn unsaved_plugin(&self) -> Option<(String, String)> {
+        let live = self.live.iter().find(|live| live.owes_settings())?;
+        Some((live.device.name().to_owned(), live.track_name.clone()))
+    }
+
+    /// See [`Sounds::song_changed`](crate::sounds::Sounds::song_changed).
+    pub fn song_changed(&mut self, project: &Project, moved: &BTreeSet<SlotId>) {
+        for live in &mut self.live {
+            live.song_changed(&curves_of(project, live.slot), moved.contains(&live.slot));
+        }
     }
 
     // ---- requests of the user ---------------------------------------------------
@@ -589,6 +607,18 @@ impl Slots {
         }
         Ok(())
     }
+}
+
+/// The parameters of a plug-in that a song moves.
+fn curves_of(project: &Project, slot: SlotId) -> BTreeSet<u32> {
+    let parameter = |of| match of {
+        Automated::Parameter(_, id) => Some(id),
+        _ => None,
+    };
+    project
+        .automated_knobs(slot)
+        .filter_map(parameter)
+        .collect()
 }
 
 /// Whether the sound goes past it: if the user wants that, and if the instrument

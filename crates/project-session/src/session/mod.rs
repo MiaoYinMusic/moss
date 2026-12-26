@@ -1,5 +1,7 @@
 //! The open project: its life, its edits, and the order in which the parts work.
 
+pub(crate) mod alternatives;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

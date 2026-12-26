@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use moss_media_files::{Format, Sound, Store, write_wav};
 use moss_project_model::{FileHash, NewRecording, TrackId, TrackKind, project_file};
@@ -206,6 +207,8 @@ pub struct FileImport {
     at: i64,
     project: Option<PathBuf>,
     by: crate::AgentEdit,
+    /// As long as this is there, nobody goes to another alternative.
+    _is_under_way: Rc<()>,
 }
 
 enum Content {
@@ -308,6 +311,7 @@ impl FileImport {
             at,
             project: session.path(),
             by,
+            _is_under_way: session.sounds.imports_of_agents.clone(),
         }
     }
 

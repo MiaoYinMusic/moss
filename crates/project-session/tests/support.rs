@@ -434,6 +434,9 @@ impl PluginHost for FakePlugins {
             slow: Cell::default(),
             late_snapshot: Cell::default(),
             refuse: Cell::default(),
+            keeps_settings: Cell::default(),
+            delay_load: Cell::default(),
+            refuse_load: Cell::default(),
             sets: RefCell::default(),
             note_ports: self.note_ports.get(),
         });
@@ -471,6 +474,10 @@ pub struct FakePlugin {
     pub slow: Cell<bool>,
     pub late_snapshot: Cell<bool>,
     pub refuse: Cell<bool>,
+    /// It does not answer when it is asked for its settings, or gets some.
+    pub keeps_settings: Cell<bool>,
+    pub delay_load: Cell<bool>,
+    pub refuse_load: Cell<bool>,
     pub sets: RefCell<Vec<(u32, f64)>>,
     note_ports: [bool; 2],
 }
@@ -641,6 +648,17 @@ impl LoadedPlugin for Loaded {
         }
         bytes.push(id);
         let reply = self.reply(Ok(bytes));
+        if self.0.keeps_settings.get() {
+            let plugin = self.0.clone();
+            return Box::pin(async move {
+                future::poll_fn(|_| match plugin.keeps_settings.get() {
+                    true => std::task::Poll::Pending,
+                    false => std::task::Poll::Ready(()),
+                })
+                .await;
+                reply.await
+            });
+        }
         if !self.0.slow.get() {
             return reply;
         }
@@ -668,10 +686,19 @@ impl LoadedPlugin for Loaded {
         if (a, b) != (id, id) {
             return self.reply(Err("the settings are of another plugin"));
         }
-        // Loading is no change that has to be saved.
-        self.0.settings.knob.store(knob, Relaxed);
-        self.0.settings.other.store(other, Relaxed);
-        self.reply(Ok(()))
+        if self.0.refuse_load.get() {
+            return self.reply(Err("it has no sample"));
+        }
+        let plugin = self.0.clone();
+        Box::pin(future::poll_fn(move |_| {
+            if plugin.delay_load.get() {
+                return std::task::Poll::Pending;
+            }
+            // Loading is no change that has to be saved.
+            plugin.settings.knob.store(knob, Relaxed);
+            plugin.settings.other.store(other, Relaxed);
+            std::task::Poll::Ready(Ok(()))
+        }))
     }
 
     fn open_editor(&self) -> Reply<()> {
@@ -763,7 +790,11 @@ impl FakeOrgan {
                     tone.is_held = tone.is_down || (tone.is_held && self.sustain);
                 }
             }
-            NoteKind::Parameter { id: 7, value } => self
+            NoteKind::Parameter { id: 7, value }
+            | NoteKind::Control {
+                controller: 74,
+                value,
+            } => self
                 .settings
                 .knob
                 .store((value * 255.0).round() as u8, Relaxed),

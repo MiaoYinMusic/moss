@@ -34,6 +34,7 @@ mod background_task;
 mod temporary_file;
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -104,6 +105,8 @@ pub(crate) struct Sounds {
     joins: export::join::Joins,
     finished: Vec<(JobId, Result<BounceResult, String>)>,
     imports: Imports,
+    /// Each [`FileImport`] has a copy.
+    imports_of_agents: Rc<()>,
     /// What the window was told.
     shown: Vec<Job>,
 }
@@ -117,14 +120,7 @@ impl Sounds {
     pub fn open(&mut self, core: &mut Core) {
         // An old project can have settings missing even for a plug-in that
         // never rendered anything. Just looking at it must not make an edit.
-        let project = core.editor.project();
-        self.slots.unset_at_open = project
-            .strips_in_order()
-            .iter()
-            .flat_map(|track| project.slots(track.id))
-            .filter(|slot| slot.device.plugin().is_some() && slot.state.is_none())
-            .map(|slot| slot.id)
-            .collect();
+        self.slots.unset_at_open = unset_slots(core.editor.project());
         self.files.look_into(&core.store);
         self.imports.open(core);
         export::bounce::report_interrupted(core);
@@ -402,6 +398,64 @@ impl Sounds {
             bounce.store_changed(core);
         }
     }
+}
+
+/// Going to another alternative.
+impl Sounds {
+    /// Fails while something is under way that ends with an edit of the song.
+    pub fn check_leaving(&self) -> Result<(), SessionError> {
+        if let Some(import) = self.imports.jobs().next() {
+            return Err(SessionError::Say(format!(
+                "Wait until “{}” is imported.",
+                import.name
+            )));
+        }
+        let mut jobs = self.bouncing.iter().map(Bouncing::job);
+        let job = jobs.next().or_else(|| self.measurements.jobs().next());
+        if let Some(job) = job.or_else(|| self.joins.jobs().next()) {
+            return Err(SessionError::Say(format!(
+                "Moss is still working on “{}”. Wait until it is finished, or cancel it.",
+                job.name
+            )));
+        }
+        // They land when the agent asks for them, so nothing else here knows of them.
+        if Rc::strong_count(&self.imports_of_agents) > 1 {
+            return Err(SessionError::say(
+                "An agent is importing a file. Try again when that is done.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The name and the track of a plug-in that did not give its last settings when it was
+    /// asked, see [`finish_settings`](crate::Session::finish_settings).
+    pub fn unsaved_plugin(&self) -> Option<(String, String)> {
+        self.slots.unsaved_plugin()
+    }
+
+    /// Whoever holds a knob lets go of it, and the ride is written.
+    pub fn end_parameter_rides(&mut self, core: &mut Core) {
+        self.tick_parameters(core, true);
+    }
+
+    /// Another song is open. Plug-ins that both songs have go on running. In those of `moved`,
+    /// the former song has left a controller somewhere of which this one does not know.
+    pub fn song_changed(&mut self, core: &Core, moved: &BTreeSet<SlotId>) {
+        self.renders = Renders::default();
+        self.was_refused = false;
+        self.slots.unset_at_open = unset_slots(core.editor.project());
+        self.slots.song_changed(core.editor.project(), moved);
+    }
+}
+
+/// Plug-ins of which the project does not say how they sound.
+fn unset_slots(project: &Project) -> BTreeSet<SlotId> {
+    let tracks = project.strips_in_order().into_iter();
+    let slots = tracks.flat_map(|track| project.slots(track.id));
+    slots
+        .filter(|slot| slot.device.plugin().is_some() && slot.state.is_none())
+        .map(|slot| slot.id)
+        .collect()
 }
 
 impl crate::Session {
