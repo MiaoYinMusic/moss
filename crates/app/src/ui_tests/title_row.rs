@@ -671,15 +671,12 @@ fn a_release_that_macos_keeps_does_not_keep_the_song_open(cx: &mut TestAppContex
     let mut r = alternatives::song(&["Slow"], cx);
     let slow = r.alternatives()[1].id;
     let (row, none) = (r.beside_the_name(), Modifiers::default());
-    let moves_on = |r: &mut Rig| r.cx.simulate_mouse_move(row, None, none);
-    let goes_out = |r: &mut Rig| r.leaves_the_window();
-    let ways: [(&dyn Fn(&mut Rig), _, _); 2] = [
-        (&moves_on, ChangeId::MAIN, "Main"),
-        (&goes_out, slow, "Slow"),
-    ];
-    for (released, id, name) in ways {
+    for (goes_out, id, name) in [(false, ChangeId::MAIN, "Main"), (true, slow, "Slow")] {
         r.cx.simulate_mouse_down(row, MouseButton::Left, none);
-        released(&mut r);
+        match goes_out {
+            true => r.leaves_the_window(),
+            false => r.cx.simulate_mouse_move(row, None, none),
+        }
         r.open_alternative(id);
         assert_eq!((r.told(), r.open_name()), (None, name.into()));
     }
