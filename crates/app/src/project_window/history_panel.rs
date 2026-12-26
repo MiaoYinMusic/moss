@@ -362,8 +362,30 @@ pub(super) fn file_time(time: SystemTime, now: Option<SystemTime>) -> String {
     format!("{date}, {hour:02}:{min:02}")
 }
 
+/// Accounts for daylight saving at the time of the edit. None before 1970.
+#[cfg(windows)]
+fn local_fields(time: SystemTime) -> Option<[i32; 9]> {
+    let seconds = time.duration_since(UNIX_EPOCH).ok()?.as_secs() as libc::time_t;
+    // SAFETY: all-zero is valid for this plain C struct.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are to locals, and only the call writes into the second.
+    let error = unsafe { libc::localtime_s(&mut tm, &seconds) };
+    (error == 0).then_some([
+        tm.tm_sec,
+        tm.tm_min,
+        tm.tm_hour,
+        tm.tm_mday,
+        tm.tm_mon,
+        tm.tm_year,
+        tm.tm_wday,
+        tm.tm_yday,
+        tm.tm_isdst,
+    ])
+}
+
 /// Darwin's localtime_r accounts for daylight saving at the time of the edit.
 /// The first nine fields of struct tm are ints, followed by the offset and zone.
+#[cfg(unix)]
 fn local_fields(time: SystemTime) -> Option<[i32; 9]> {
     #[repr(C)]
     struct Tm {
