@@ -13,7 +13,7 @@ type Synth
 key enter
 wait-idle
 # Close its panel.
-click 1148,235
+click #effect-close
 key cmd-k
 key enter
 key space

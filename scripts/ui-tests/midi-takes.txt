@@ -9,7 +9,7 @@ type Synth
 key enter
 wait-idle
 # Close its panel, and make the cycle two bars long.
-click 1148,235
+click #effect-close
 drag 953,128 715,128
 wait-idle
 key c

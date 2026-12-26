@@ -68,7 +68,7 @@ click #instrument-slot
 type Synth
 key enter
 wait-idle
-click 1148,235
+click #effect-close
 key cmd-k
 key enter
 key r
