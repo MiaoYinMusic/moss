@@ -620,8 +620,10 @@ impl Bouncing {
                     let tempo = self.snapshot.project.tempo();
                     let (start, end) = piece.range;
                     let length = tempo.frames_between(start, end).round() as usize;
-                    let heard = frames_above(SILENCE, &samples);
-                    samples.truncate(2 * heard.max(length));
+                    if let Some(tail) = samples.get(2 * length..) {
+                        let length = length + frames_above(SILENCE, tail);
+                        samples.truncate(2 * length);
+                    }
                 }
                 if self.request.is_reference(piece) {
                     self.stem_samples = Some(samples.len());
