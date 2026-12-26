@@ -147,8 +147,8 @@ impl Viewport {
         self.clamp(extent);
     }
 
-    /// `between` is what lies between the tracks above the first and the last of `rows`.
-    /// Without any row, only that part comes into view, and the heights stay.
+    /// `between` is how much of the lanes between the tracks is above the start and above the
+    /// end of what is wanted. Without any row, only lanes come into view, and the heights stay.
     pub fn fit_rows(
         &mut self,
         rows: Range<usize>,

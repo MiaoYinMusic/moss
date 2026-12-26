@@ -686,11 +686,12 @@ impl Timeline {
             && let Some((first, last)) = self.row_at(top).zip(self.row_at(bottom.into()))
             && first < extent.tracks
         {
-            let end = extent.tracks.min(last + 1);
+            let last = last.min(extent.tracks - 1);
+            let begin = self.lane_below(first, top);
+            let end = self.lane_below(last, bottom.into());
             // What begins in the lanes below a track does not mean the track itself.
-            let is_below = top >= self.y_of_row(first) + self.viewport.track_height();
-            let rows = first + usize::from(is_below)..end;
-            let between = self.lanes_above(first)..self.lanes_above(end);
+            let rows = first + usize::from(!begin.is_empty())..last + 1;
+            let between = self.lanes_above(first) + begin.start..self.lanes_above(last) + end.end;
             (self.viewport).fit_rows(rows, between, extent, TRACK_HEIGHT);
         }
         self.former.keep(before, self.viewport);
