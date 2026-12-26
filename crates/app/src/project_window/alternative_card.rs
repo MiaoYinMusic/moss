@@ -226,7 +226,6 @@ impl ProjectWindow {
         let card = anchored()
             .anchor(Anchor::TopCenter)
             .offset(point(px(0.0), px(DISTANCE)))
-            .snap_to_window_with_margin(px(8.0))
             .child(card);
         let place = div().absolute().left(relative(0.5)).top_full();
         Some(place.child(deferred(card).priority(1)))

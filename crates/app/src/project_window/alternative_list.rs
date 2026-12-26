@@ -474,7 +474,6 @@ struct Pictures {
 
 impl Pictures {
     fn new<'a>(all: &AlternativePictures, shown: impl Iterator<Item = &'a Alternative>) -> Self {
-        let shown = shown.filter(|it| !it.needs_update);
         let shown = shown.filter_map(|it| Some((it.id, all.get(it.id)?.clone())));
         let all: Vec<_> = shown.collect();
         let songs = || all.iter().map(|(_, it)| &it.picture);
