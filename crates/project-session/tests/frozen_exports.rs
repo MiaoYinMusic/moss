@@ -8,10 +8,11 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use freezing::*;
-use moss_project_model::{ClipId, NewTake, NewTakes, StackKind, TrackId};
+use moss_project_model::{ClipId, NewTake, NewTakes, StackKind, TrackId, UndoScope};
 use moss_project_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, Format, FreezeState, GainMethod,
-    GainProcess, GainTarget, InPlaceOptions, JobId, Normalize, RenderOptions, SourceAction,
+    GainProcess, GainTarget, InPlaceOptions, JobId, Normalize, RenderOptions, SlotStatus,
+    SourceAction,
 };
 use support::{Rig, difference, effect, instrument, peak};
 
@@ -335,6 +336,32 @@ fn a_frozen_track_without_its_plug_ins_is_in_every_bounce() {
     assert!(!notices.contains("ithout"), "{notices}");
     assert!(!notices.contains("missing"), "{notices}");
     assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
+}
+
+/// The file fits again, but nobody has frozen over the armed track yet, and its instrument
+/// has just been turned.
+#[test]
+fn a_bounce_has_the_last_turn_of_a_knob() {
+    let mut rig = Rig::new("Anna");
+    let (track, organ) = bass(&mut rig);
+    turn(&mut rig, organ, 77);
+    freeze(&mut rig, track).unwrap();
+    until_unloaded(&mut rig);
+    tempo(&mut rig, 90.);
+    until_all_play(&mut rig, track);
+    rig.arm_track(track, true);
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.until("the file fits again", |rig| {
+        rig.freeze_state(track) == FreezeState::Frozen && rig.jobs().is_empty()
+    });
+    assert_eq!(rig.slot_state(organ).status, SlotStatus::Ready);
+    rig.plugin().turn_knob(200);
+    rig.tick();
+    let now = bounce(&mut rig);
+    rig.until("the knob is saved", |rig| {
+        rig.freeze_state(track) != FreezeState::Frozen
+    });
+    assert_eq!(difference(&bounce(&mut rig), &now), 0.0);
 }
 
 // ---- what would change its regions --------------------------------------------------

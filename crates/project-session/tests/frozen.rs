@@ -17,7 +17,7 @@ use moss_project_session::{
     Effect, FreezeState, LiveEvent, OfflineInput, RegionSound, SAMPLE_RATE, Session, SharingStatus,
     SlotStatus,
 };
-use support::{FakePlugins, Rig, TICK, difference, effect, peak, until};
+use support::{FakePlugins, Rig, TICK, attempts, difference, effect, peak, until};
 
 // ---- helpers ------------------------------------------------------------------------
 
@@ -262,6 +262,51 @@ fn a_track_that_is_not_frozen_cannot_be_unfrozen() {
     freeze(&mut rig, track).unwrap();
     let error = rig.freeze_track(track).unwrap_err().to_string();
     assert_eq!(error, "“Bass” is frozen already.");
+}
+
+/// The window draws a slot only when it is told.
+#[test]
+fn everybody_hears_of_plug_ins_that_come_and_go() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    let slots: Vec<_> = rig.project().slots(track).iter().map(|s| s.id).collect();
+    let steps: [(SlotStatus, fn(&mut Rig, TrackId)); 3] = [
+        (SlotStatus::Ready, |rig, track| {
+            rig.unfreeze_track(track).unwrap()
+        }),
+        (SlotStatus::Frozen, |rig, track| {
+            rig.freeze_track(track).map(drop).unwrap()
+        }),
+        (SlotStatus::Ready, |rig, _| tempo(rig, 90.)),
+    ];
+    let mut known: Vec<_> = slots.iter().map(|_| SlotStatus::Frozen).collect();
+    for (end, act) in steps {
+        act(&mut rig, track);
+        for _ in attempts() {
+            let told = rig.tick().slots;
+            for (slot, known) in slots.iter().zip(&mut known) {
+                let now = rig.slot_state(*slot).status;
+                assert!(*known == now || told.contains(slot), "{known:?} to {now:?}");
+                *known = now;
+            }
+            if known.iter().all(|status| *status == end) {
+                break;
+            }
+        }
+        assert!(known.iter().all(|status| *status == end), "{known:?}");
+    }
+}
+
+/// Somebody who unfreezes a track and freezes it again wants another file.
+#[test]
+fn a_track_is_rendered_anew_when_it_is_frozen_again() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    let loads = rig.plugins.loads.get();
+    rig.unfreeze_track(track).unwrap();
+    freeze(&mut rig, track).unwrap();
+    // Each of the two here, and once more to render.
+    assert_eq!(rig.plugins.loads.get(), loads + 4);
 }
 
 // ---- what changes it ----------------------------------------------------------------
