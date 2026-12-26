@@ -418,6 +418,27 @@ fn undo_does_not_follow_what_was_pasted_in_another_alternative(cx: &mut TestAppC
     assert_eq!(now, after);
 }
 
+/// The menu bar of macOS lies outside of the window, so a press there closes nothing.
+#[gpui::test]
+fn no_popup_stays_open_over_another_alternative(cx: &mut TestAppContext) {
+    let mut r = demo_song(cx);
+    let slow = r.alternatives()[1].id;
+    r.press("x", false);
+    r.frames();
+    for (button, item) in [
+        ("group-slot", "groups-active"),
+        ("Audio FX", "menu-Gain"),
+        ("quantize", "1/16"),
+    ] {
+        r.click_and_draw(button);
+        assert!(r.is_shown(item), "{button}");
+        r.open_alternative(ChangeId::MAIN);
+        assert_eq!(r.open_name(), "Main", "{button}");
+        assert!(!r.is_shown(item), "{button}");
+        r.open_alternative(slow);
+    }
+}
+
 /// The file panel of macOS does not keep the window waiting.
 #[gpui::test]
 fn the_notes_of_one_alternative_are_not_exported_from_another_one(cx: &mut TestAppContext) {

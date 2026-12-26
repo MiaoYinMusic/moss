@@ -849,6 +849,33 @@ fn sampler_panel_learns_one_new_key_and_ignores_already_held_notes(cx: &mut Test
     assert!(events.try_recv().is_err());
 }
 
+/// The hits can come when another alternative is open, with the same sample.
+#[gpui::test]
+fn sampler_panel_cuts_nothing_in_another_song(cx: &mut TestAppContext) {
+    use moss_project_session::{Analysis, Transient};
+    let (view, cx) = sliced_panel(cx);
+    let mut events = cx.events(&view);
+    let mut data = view.read_with(cx, |v, cx| v.get(7).unwrap().panel.read(cx).data.clone());
+    let transients = [18_000, 24_000].map(|frame| Transient {
+        frame,
+        strength: 0.5,
+    });
+    let hits = std::sync::Arc::new(Analysis {
+        mode: moss_project_model::FlexMode::Slicing,
+        transients: transients.to_vec(),
+    });
+    for zone in &mut data.zones {
+        zone.analysis = Some(hits.clone());
+    }
+    click(cx, "slice-Transients");
+    assert!(cx.debug_bounds("slice-notice").is_some());
+    view.update(cx, |v, cx| v.song_changed(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("slice-notice").is_none());
+    view.update(cx, |v, cx| v.set_data(vec![data], cx));
+    assert!(events.try_recv().is_err());
+}
+
 #[gpui::test]
 fn sampler_panel_sensitivity_previews_cached_hits_and_escape_keeps_the_set(
     cx: &mut TestAppContext,

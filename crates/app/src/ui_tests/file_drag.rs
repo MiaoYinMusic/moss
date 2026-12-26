@@ -640,3 +640,26 @@ fn a_midi_file_that_would_end_too_late_leaves_the_first_tempo_to_the_next_file(
     r.cx.simulate_event(FileDropEvent::Submit { position });
     assert_eq!(r.project(|p| p.clips().len()), 2);
 }
+
+/// The next key that is played would change the sample in the other song.
+#[gpui::test]
+fn a_sampler_does_not_learn_a_key_for_another_alternative(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let path = audio(&r);
+    let slot = open_panel(&mut r, Instrument::Sampler);
+    let position = point(px(710.), px(345.));
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.zones(slot).count() == 1);
+    r.cx.dispatch_action(crate::commands::NewAlternative);
+    r.type_keys("enter");
+    r.click_and_draw("sampler-Slice");
+    r.click_and_draw("slice-learn");
+    r.open_alternative(moss_project_model::ChangeId::MAIN);
+    assert_eq!(r.open_name(), "Main");
+    let song = r.project(Project::clone);
+    r.press("cmd-k", false);
+    r.press("a", false);
+    r.tick();
+    assert!(r.project(|p| *p == song));
+}

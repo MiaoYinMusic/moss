@@ -287,6 +287,8 @@ impl Panels {
         })
     }
 
+    pub fn song_changed(&self, _: &mut App) {}
+
     pub fn close_menus(&self, window: &mut Window, cx: &mut App) {
         for f in &self.stack {
             f.panel.update(cx, |p, cx| {

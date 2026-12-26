@@ -75,6 +75,19 @@ fn a_drag_that_ends_in_the_row_does_not_move_the_window(cx: &mut TestAppContext)
     r.cx.simulate_mouse_move(to, None, Modifiers::default());
 }
 
+/// The first move can come when the pointer is far away already.
+#[gpui::test]
+fn a_press_in_the_row_that_ends_outside_does_not_move_the_window_later(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let row = r.beside_the_name();
+    let (start, none) = (r.clip(DRUMS).1, Modifiers::default());
+    let from = r.at(start + 100 * T, 1);
+    r.cx.simulate_mouse_down(row, MouseButton::Left, none);
+    r.cx.simulate_mouse_move(from, MouseButton::Left, none);
+    r.cx.simulate_mouse_up(from, MouseButton::Left, none);
+    r.drag(from, row);
+}
+
 // ---- the tabs -----------------------------------------------------------------
 
 const TABS: [&str; 13] = [
@@ -232,6 +245,21 @@ fn whoever_records_sees_and_hears_that_no_tab_can_be_opened(cx: &mut TestAppCont
     r.tick();
     r.click_and_draw(TABS[0]);
     assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
+}
+
+/// It would go on with the range of the song that was left.
+#[gpui::test]
+fn no_tab_opens_behind_a_dialog_that_was_faster(cx: &mut TestAppContext) {
+    let mut r = alternatives::demo_song(cx);
+    r.click_widget(TABS[0]);
+    r.cx.update(|window, cx| window.simulate_next_frame(cx));
+    // Both in one frame.
+    r.cx.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::commands::Bounce), cx);
+        window.simulate_next_frame(cx);
+    });
+    assert!(r.shell(|shell| shell.bounce_dialog.is_some()));
+    assert_eq!(r.open_name(), "Slow");
 }
 
 /// What is typed in the LCD is about the song that one leaves.
@@ -395,6 +423,16 @@ fn a_menu_holds_the_tabs_without_a_place(cx: &mut TestAppContext) {
     assert_eq!(r.open_name(), "Longer Take 10");
     assert!(r.has_arrow(10));
     assert_eq!(r.tabs().last(), Some(&10));
+
+    // It goes with its button, and leaves the keys to the song.
+    r.click_and_draw("menu-more-alternatives");
+    r.cx.simulate_resize(size(px(3000.0), MIN_WINDOW.height));
+    r.frames();
+    assert_eq!(r.tabs().len(), 13);
+    assert!(r.shell(|shell| shell.open_popup.is_none()));
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.frames();
+    assert!(!r.is_shown("Longer Take 11"));
 
     // With an open one in the middle, the row begins with Main as before.
     r.click_and_draw(TABS[1]);
