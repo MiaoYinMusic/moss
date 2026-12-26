@@ -101,8 +101,13 @@ fn path_of(url: &str) -> Option<PathBuf> {
         });
     }
     let path = String::from_utf8(path).ok()?;
+    // In `file:///C:/Music`, the last slash is not part of the path.
+    let path = match cfg!(windows) {
+        true => path.strip_prefix('/').unwrap_or(&path),
+        false => &path,
+    };
     // Without the slash at the end that folders have.
-    Some(Path::new(&path).components().collect())
+    Some(Path::new(path).components().collect())
 }
 
 /// What Moss is made of. Tests bring their own.
@@ -2908,20 +2913,19 @@ mod tests {
 
     #[test]
     fn paths_from_the_finder_may_have_spaces_and_other_letters() {
-        let path = |url| path_of(url).map(|path| path.to_string_lossy().into_owned());
+        let root = if cfg!(windows) { "C:/" } else { "/" };
+        let path = |url: &str| path_of(&format!("file:///{}{url}", root.trim_start_matches('/')));
+        let there = |path: &str| Some(PathBuf::from(format!("{root}{path}")));
         assert_eq!(
-            path("file:///Users/jo/My%20Song.moss/").as_deref(),
-            Some("/Users/jo/My Song.moss")
+            path("Users/jo/My%20Song.moss/"),
+            there("Users/jo/My Song.moss")
         );
-        assert_eq!(
-            path("file:///%E9%9D%92%E8%8B%94.moss").as_deref(),
-            Some("/青苔.moss")
-        );
-        assert_eq!(path("moss://invite"), None);
-        assert_eq!(path("file:///a%2"), None);
+        assert_eq!(path("%E9%9D%92%E8%8B%94.moss"), there("青苔.moss"));
+        assert_eq!(path_of("moss://invite"), None);
+        assert_eq!(path("a%2"), None);
         let requests = OpenRequests::default();
         requests.add(vec!["file:///a.moss".into(), "moss://x".into()]);
-        assert_eq!(requests.take(), Some("/a.moss".into()));
+        assert_eq!(requests.take(), path_of("file:///a.moss"));
         assert_eq!(requests.take(), None);
     }
 
