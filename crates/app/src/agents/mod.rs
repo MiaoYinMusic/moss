@@ -529,7 +529,13 @@ impl Status {
         }))
     }
 
-    pub fn popup(&self) -> Option<gpui::Div> {
+    /// A question waits for an answer.
+    pub fn asks(&self) -> bool {
+        self.asking.is_some() || self.plugin.is_some()
+    }
+
+    /// In the Share button. What an agent does right now begins at `top` in the window.
+    pub fn popup(&self, top: f32) -> Option<gpui::Div> {
         use crate::widgets::{self, Floating};
         use gpui::{Anchor, FontWeight, anchored, deferred, div, prelude::*, px};
         let panel = div()
@@ -631,11 +637,7 @@ impl Status {
                 .absolute()
                 // What it does comes up again and again. Show it over the lanes,
                 // where it hides no buttons and clicks go through it.
-                .top(px(if self.asking.is_some() || self.plugin.is_some() {
-                    42.
-                } else {
-                    118.
-                }))
+                .top(px(if self.asks() { 42. } else { top - 12. }))
                 .right_0()
                 .child(deferred(at).priority(3)),
         )

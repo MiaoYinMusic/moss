@@ -20,11 +20,11 @@ use crate::menus::{OpenMenu, Popup};
 use crate::mixer::channel_strip::{db_text, decibels, fraction};
 use crate::musical_time::{Position, time_text};
 use crate::presenters::together::{self, Capsule, Shows, Together};
-use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar_input::Subject;
 use crate::project_window::job_progress;
 use crate::project_window::layout::{CONTROL_BAR_HEIGHT, Lower, Side};
 use crate::project_window::workspace::{self, Workspace};
+use crate::project_window::{ProjectWindow, together_popup};
 use crate::widgets::icons::Icon;
 use crate::{widgets, widgets::theme};
 
@@ -254,16 +254,19 @@ impl ProjectWindow {
         let share = self
             .people
             .share_button(people.as_ref(), room.people)
-            .on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx)))
+            .children(self.people.agent_popup(match self.shows_bubble() {
+                true => together_popup::BELOW_BUBBLE,
+                false => 130.0,
+            }));
         let halves = (self.people.together()).map(|it| self.render_halves(it, room.people, cx));
-        // The question mark comes here.
-        let help = halves.is_some() && room.people != Shows::Halves;
-        let help = help.then(|| {
-            div()
-                .debug_selector(|| "play-together-help".to_owned())
-                .flex_none()
-                .size(px(together::HELP))
-        });
+        let help = match room.people {
+            Shows::Halves => {
+                self.together_popup.take_if(|it| it.is_help());
+                None
+            }
+            _ => self.render_together_help(cx),
+        };
         let microphone = microphone.map(|button| {
             button.on_click(cx.listener(|this, _, _, cx| {
                 (this.document).update(cx, Workspace::toggle_call_microphone);
@@ -330,13 +333,10 @@ impl ProjectWindow {
         let halves = [false, true].map(|on| {
             let tip = together::tip(cx.entity(), on, |window| window.people.together());
             let half = together.half(on, shows).tooltip(tip);
-            half.when(on != together.is_on(), |half| {
-                half.on_click(cx.listener(move |this, _, _, cx| {
-                    this.document.update(cx, |w, cx| {
-                        w.with_session(cx, |session| session.follow(on));
-                    });
-                }))
-            })
+            let half = half.when(on != together.is_on(), |half| {
+                half.on_click(cx.listener(move |this, _, _, cx| this.play_together(on, cx)))
+            });
+            half.children(on.then(|| self.render_bubble(cx)).flatten())
         });
         div()
             .flex_none()

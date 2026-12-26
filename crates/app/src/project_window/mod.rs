@@ -22,6 +22,7 @@ mod export_dialog;
 pub mod new_stack;
 pub mod new_track;
 mod template_dialog;
+pub mod together_popup;
 use crate::timeline::files::{self, Placement};
 
 use std::path::{Path, PathBuf};
@@ -68,6 +69,7 @@ use crate::project_window::layout::{
 use crate::project_window::people_panel::{PeopleEvent, PeoplePanel};
 use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
 use crate::project_window::template_dialog::TemplateDialog;
+use crate::project_window::together_popup::TogetherPopup;
 use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
@@ -126,6 +128,8 @@ pub struct ProjectWindow {
     pub jobs: JobProgress,
     /// A number in the LCD is being dragged.
     pub number_drag: Option<NumberDrag>,
+    /// Below the choice between Alone and Together.
+    pub together_popup: Option<TogetherPopup>,
     /// Something is being typed in the LCD or a dialog.
     pub entry: Option<ControlBarInput>,
     pub open_popup: Option<Popup>,
@@ -355,6 +359,7 @@ impl ProjectWindow {
             status: Status::default(),
             jobs: JobProgress::new(w.session().jobs()),
             number_drag: None,
+            together_popup: None,
             entry: None,
             open_popup: None,
             popup_keys: widgets::MenuKeys::default(),
@@ -399,6 +404,9 @@ impl ProjectWindow {
             self.import_errors.clear();
         }
         self.tell_views(&changed, cx);
+        if self.check_together_popup(cx) {
+            cx.notify();
+        }
         self.keep_focus(window, cx);
         for key in &changed.keys {
             if let Some(command) = commands::from_plugin_window(key) {
@@ -523,6 +531,9 @@ impl ProjectWindow {
         }
         if redraw || changed.devices {
             cx.notify();
+        }
+        if let Some(by) = changed.brought_in {
+            self.show_brought_in(by, cx);
         }
     }
 
@@ -872,6 +883,7 @@ impl ProjectWindow {
 
     /// With the cycle on, playback starts at its beginning.
     pub fn play_or_stop(&mut self, cx: &mut Context<Self>) {
+        self.close_bubble(cx);
         let session = self.document.read(cx).session();
         let ends = session.transport().playing || session.auditioned_take().is_some();
         self.document.update(cx, |w, cx| {
@@ -883,6 +895,7 @@ impl ProjectWindow {
     }
 
     pub fn press_play(&mut self, cx: &mut Context<Self>) {
+        self.close_bubble(cx);
         if !self.is_playing(cx) {
             self.document.update(cx, |w, cx| {
                 w.with_session(cx, |session| session.play());
@@ -893,6 +906,7 @@ impl ProjectWindow {
 
     /// The first press stops. The next one goes back to the beginning.
     pub fn press_stop(&mut self, cx: &mut Context<Self>) {
+        self.close_bubble(cx);
         let session = self.document.read(cx).session();
         let is_alone = !session.transport().playing
             && (session.listening().is_some() || session.auditioned_take().is_some());
@@ -906,6 +920,7 @@ impl ProjectWindow {
     }
 
     pub fn play_from_selection(&mut self, cx: &mut Context<Self>) {
+        self.close_bubble(cx);
         let range = self.timeline.update(cx, |t, cx| {
             t.selected_boxes_range(cx).or_else(|| t.selection_range(cx))
         });
@@ -1596,7 +1611,8 @@ impl ProjectWindow {
             || self.layout.inspector
                 && (self.mixing.inspector).update(cx, |i, cx| i.menu_key(event, window, cx))
             || (self.timeline.read(cx).new_track_form().cloned())
-                .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)));
+                .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)))
+            || event.keystroke.key == "escape" && self.close_together_help(cx);
         if is_taken {
             cx.stop_propagation();
         }
@@ -1730,6 +1746,11 @@ impl ProjectWindow {
         let notice = w.notices.banner()?;
         let offer = notice.offer.clone().filter(|offer| w.is_open(offer));
         let globals = self.timeline.read(cx).globals.height();
+        let top = BANNER_TOP + globals;
+        let top = match self.shows_bubble() {
+            true => top.max(together_popup::BELOW_BUBBLE),
+            false => top,
+        };
         let banner = div()
             .debug_selector(|| "notice".into())
             .occlude()
@@ -1752,7 +1773,7 @@ impl ProjectWindow {
         Some(
             div()
                 .absolute()
-                .top(px(BANNER_TOP + globals))
+                .top(px(top))
                 .left_0()
                 .right_0()
                 .px_4()
@@ -1938,7 +1959,8 @@ impl Render for ProjectWindow {
         });
         let side = (self.layout.side).map(|side| self.render_side(side, cx));
         let typing = (self.typing.clone()).filter(|typing| typing.read(cx).is_visible());
-        // This may close a menu that has no place any more.
+        // These may close what has no place any more.
+        self.check_together_popup(cx);
         let control_bar = self.render_control_bar(window, cx);
         self.show_waiting_cards(window, cx);
         let keeps_keys = self.timeline.read(cx).dialog.is_some() || self.has_menu(cx);

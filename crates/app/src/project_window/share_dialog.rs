@@ -170,7 +170,7 @@ pub fn share_button(has_word: bool, invite: Option<Hsla>, online: &[PersonData])
                 .child(icon(Icon::Invite, 17.0, color))
         })
         .when(!online.is_empty(), |button| {
-            button.child(together::online(online))
+            button.child(together::faces(online, together::FACE, theme::capsule()))
         })
 }
 

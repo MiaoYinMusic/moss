@@ -1,6 +1,8 @@
-//! Alone and Together in the control bar. `presenters/together.rs` has the words.
+//! Alone and Together in the control bar, and what hangs below them.
+//! `presenters/together.rs` has the words.
 
 use super::*;
+use crate::project_window::together_popup::TogetherPopup;
 
 /// It is there as soon as the project is shared, without opening a panel.
 pub(super) fn share(rig: &mut Rig) {
@@ -140,6 +142,43 @@ fn the_share_button_always_opens_the_dialog(cx: &mut TestAppContext) {
     assert!(rig.is_shown("share-close"));
 }
 
+// ---- with Anna --------------------------------------------------------------
+
+/// The window of Ben, and Anna, who has shared the project on the same Mac.
+pub(super) fn with_anna(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
+    let mut anna = support::Rig::new("Anna");
+    anna.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    anna.share().unwrap();
+    anna.until("the invitation", |s| s.sharing().unsent == 0);
+    let mut ben = support::Rig::without_project("Ben");
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    ben.close();
+    let (session, _) = Session::open(&ben.song(), ben.setup()).unwrap();
+    let mut rig = Rig::with(session, ben, cx);
+    until(&mut anna, &mut rig, "both are there", |_, ben| {
+        ben.session(|s| s.people().iter().filter(|p| p.is_online).count()) == 2
+    });
+    (anna, rig)
+}
+
+fn until(
+    anna: &mut support::Rig,
+    ben: &mut Rig,
+    what: &str,
+    done: impl Fn(&support::Rig, &mut Rig) -> bool,
+) {
+    for () in support::attempts() {
+        anna.tick();
+        ben.tick();
+        if done(anna, ben) {
+            return ben.frames();
+        }
+        std::thread::sleep(support::TICK);
+    }
+    panic!("waited for too long: {what}");
+}
+
 impl Rig<'_> {
     fn session<R>(&self, read: impl FnOnce(&Session) -> R) -> R {
         self.cx.read(|cx| read(self.document.read(cx).session()))
@@ -148,6 +187,13 @@ impl Rig<'_> {
     fn is_in(&self) -> bool {
         self.session(|s| s.follow_state().is_following)
     }
+}
+
+/// Also if she has pressed it before.
+fn anna_brings_him_in(anna: &mut support::Rig, ben: &mut Rig) {
+    anna.follow(false);
+    anna.follow(true);
+    until(anna, ben, "Ben is in", |_, ben| ben.is_in());
 }
 
 #[gpui::test]
@@ -169,4 +215,218 @@ fn the_people_panel_has_the_same_choice(cx: &mut TestAppContext) {
         choose(&mut rig, half);
         assert_eq!(rig.is_in(), on, "{half}");
     }
+}
+
+// ---- the help ---------------------------------------------------------------
+
+const HELP: &str = "about-together";
+
+fn open_help(rig: &mut Rig) {
+    rig.click_and_draw("play-together-help");
+    assert!(rig.is_shown(HELP));
+}
+
+#[gpui::test]
+fn the_help_closes_in_each_way(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    assert!(!rig.is_shown(HELP));
+    open_help(&mut rig);
+    rig.click_and_draw("play-together-help");
+    assert!(!rig.is_shown(HELP), "the question mark again");
+
+    open_help(&mut rig);
+    let before = rig.cycle();
+    let beside = rig.center("cycle");
+    rig.click(beside);
+    rig.frames();
+    assert!(!rig.is_shown(HELP), "a press beside it");
+    assert_eq!(rig.cycle(), before, "which does nothing else");
+
+    open_help(&mut rig);
+    rig.press("escape", false);
+    rig.frames();
+    assert!(!rig.is_shown(HELP), "Escape");
+
+    // What wants an answer, or has come from the menu bar.
+    open_help(&mut rig);
+    rig.cx.dispatch_action(crate::commands::Share);
+    rig.frames();
+    assert!(rig.is_shown("share-close") && !rig.is_shown(HELP));
+    rig.click_and_draw("share-close");
+
+    open_help(&mut rig);
+    (rig.document.clone()).update(rig.cx, |w, cx| {
+        w.with_session(cx, |session| session.stop_sharing().unwrap());
+    });
+    rig.tick();
+    rig.frames();
+    assert!(!rig.is_shown("play-together-help") && !rig.is_shown(HELP));
+}
+
+#[gpui::test]
+fn the_help_leaves_the_keys_alone_and_is_never_too_long(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    open_help(&mut rig);
+    for plays in [true, false] {
+        rig.press("space", false);
+        rig.tick();
+        rig.frames();
+        assert_eq!(rig.is_playing(), plays);
+        assert!(rig.is_shown(HELP));
+    }
+    for (width, height) in [(1120., 620.), (1440., 860.)] {
+        rig.cx.simulate_resize(size(px(width), px(height)));
+        rig.frames();
+        let help = rig.cx.debug_bounds(HELP).unwrap();
+        let mark = rig.cx.debug_bounds("play-together-help").unwrap();
+        assert!(
+            help.right() <= px(width) && help.bottom() <= px(height),
+            "{help:?}"
+        );
+        assert!(help.top() >= mark.bottom());
+        assert!((help.left()..help.right()).contains(&mark.center().x));
+    }
+}
+
+#[gpui::test]
+fn the_help_says_what_is_so_now(cx: &mut TestAppContext) {
+    let (mut anna, mut ben) = with_anna(cx);
+    anna_brings_him_in(&mut anna, &mut ben);
+    open_help(&mut ben);
+    assert!(ben.is_shown("You and Anna play together."));
+    anna.follow(false);
+    let status = "Nobody else plays together right now.";
+    until(&mut anna, &mut ben, status, |_, ben| ben.is_shown(status));
+    assert!(ben.is_shown(HELP));
+}
+
+// ---- the bubble -------------------------------------------------------------
+
+const BUBBLE: &str = "brought-in";
+
+#[gpui::test]
+fn a_bubble_says_who_has_brought_me_in(cx: &mut TestAppContext) {
+    let (mut anna, mut ben) = with_anna(cx);
+    choose(&mut ben, "play-together");
+    until(&mut anna, &mut ben, "Anna is in", |anna, _| {
+        anna.follow_state().is_following
+    });
+    assert!(!ben.is_shown(BUBBLE), "it was my own click");
+
+    // It hangs from the half Together, inside of the window.
+    for width in [1120., 1440.] {
+        ben.cx.simulate_resize(size(px(width), px(860.)));
+        choose(&mut ben, "play-alone");
+        anna_brings_him_in(&mut anna, &mut ben);
+        let bubble = ben.cx.debug_bounds(BUBBLE).unwrap();
+        let half = ben.cx.debug_bounds("play-together").unwrap();
+        assert!((bubble.center().x - half.center().x).abs() <= px(1.));
+        assert!(bubble.top() > half.bottom() && bubble.right() <= px(width));
+    }
+
+    // Space plays for both, and then nobody needs the bubble any more.
+    ben.press("space", false);
+    ben.frames();
+    assert!(!ben.is_shown(BUBBLE));
+    until(&mut anna, &mut ben, "both play", |anna, ben| {
+        anna.transport().playing && ben.is_playing()
+    });
+    assert!(!ben.is_shown(BUBBLE));
+}
+
+#[gpui::test]
+fn the_bubble_goes_with_what_it_says(cx: &mut TestAppContext) {
+    let (mut anna, mut ben) = with_anna(cx);
+    for (what, stays_in) in [
+        ("play", true),
+        ("stop", true),
+        ("play-alone", false),
+        ("bubble-alone", false),
+        ("close-bubble", true),
+        ("play-together-help", true),
+    ] {
+        if ben.is_in() {
+            choose(&mut ben, "play-alone");
+        }
+        anna_brings_him_in(&mut anna, &mut ben);
+        assert!(ben.is_shown(BUBBLE), "before {what}");
+        choose(&mut ben, what);
+        ben.frames();
+        assert!(!ben.is_shown(BUBBLE), "{what}");
+        assert_eq!(ben.is_in(), stays_in, "{what}");
+        if what == "play" {
+            until(&mut anna, &mut ben, "both play", |anna, ben| {
+                anna.transport().playing && ben.is_playing()
+            });
+            ben.click_widget("stop");
+            until(&mut anna, &mut ben, "both rest", |anna, ben| {
+                !anna.transport().playing && !ben.is_playing()
+            });
+        }
+    }
+
+    // The help says more, so no bubble comes while it is open.
+    assert!(ben.is_shown(HELP));
+    ben.press("escape", false);
+    choose(&mut ben, "play-alone");
+    ben.click_and_draw("play-together-help");
+    anna_brings_him_in(&mut anna, &mut ben);
+    assert!(ben.is_shown(HELP) && !ben.is_shown(BUBBLE));
+    ben.press("escape", false);
+    ben.frames();
+    assert!(!ben.is_shown(BUBBLE), "it is not made up for");
+
+    // Nobody is there any more.
+    choose(&mut ben, "play-alone");
+    anna_brings_him_in(&mut anna, &mut ben);
+    assert!(ben.is_shown(BUBBLE));
+    anna.follow(false);
+    until(&mut anna, &mut ben, "it is gone", |_, ben| {
+        !ben.is_shown(BUBBLE)
+    });
+    assert!(ben.is_in());
+}
+
+/// Who has just shared a project often still has the dialog open.
+#[gpui::test]
+fn the_bubble_waits_behind_a_dialog_and_hides_no_other_words(cx: &mut TestAppContext) {
+    let (mut anna, mut ben) = with_anna(cx);
+    ben.click_and_draw("show-share");
+    anna_brings_him_in(&mut anna, &mut ben);
+    assert!(ben.is_shown("share-close") && !ben.is_shown(BUBBLE));
+    ben.click_and_draw("share-close");
+    assert!(ben.is_shown(BUBBLE));
+    assert!(ben.is_shown("Anna turned on Play Together."));
+    assert!(ben.is_shown("to play for both of you."));
+
+    // They go up again when it is gone.
+    let document = ben.document.clone();
+    document.update(ben.cx, |w, cx| w.complain("Record something first.", cx));
+    let shell = ben.shell.clone();
+    shell.update(ben.cx, |shell, cx| {
+        shell.people.pretend_work("Listening");
+        cx.notify();
+    });
+    let tops = |ben: &mut Rig| {
+        ben.frames();
+        ["notice", "agent-working"].map(|id| ben.cx.debug_bounds(id).unwrap().top())
+    };
+    let below = tops(&mut ben);
+    let bubble = ben.cx.debug_bounds(BUBBLE).unwrap();
+    assert!(below.iter().all(|top| *top > bubble.bottom()));
+
+    // It has had its time.
+    shell.update(ben.cx, |shell, _| {
+        let Some(TogetherPopup::BroughtIn { until, .. }) = &mut shell.together_popup else {
+            panic!("the bubble is not there");
+        };
+        assert!(until.unwrap() > std::time::Instant::now() + Duration::from_secs(5));
+        *until = Some(std::time::Instant::now());
+    });
+    ben.tick();
+    let above = tops(&mut ben);
+    assert!(!ben.is_shown(BUBBLE));
+    assert!(above[0] < below[0] && above[1] < below[1]);
 }

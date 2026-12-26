@@ -202,6 +202,11 @@ impl People {
         self.agents.connected = vec![(1, "Agent".to_owned())];
     }
 
+    #[cfg(test)]
+    pub fn pretend_work(&mut self, label: &str) {
+        self.agents.working = Some(label.to_owned());
+    }
+
     pub fn share_button(&self, capsule: Option<&Capsule>, shows: Shows) -> Stateful<Div> {
         let is_wide = matches!(shows, Shows::All | Shows::ShareFaces);
         let sign = self.agents.sign(!is_wide);
@@ -234,8 +239,17 @@ impl People {
         button
             .relative()
             .children(sign)
-            .children(self.agents.popup())
             .tooltip(widgets::tip(self.connection.clone()))
+    }
+
+    /// The question of an agent, or what one does right now, which begins at `top` in the
+    /// window. It hangs from the Share button.
+    pub fn agent_popup(&self, top: f32) -> Option<Div> {
+        self.agents.popup(top)
+    }
+
+    pub fn agent_asks(&self) -> bool {
+        self.agents.asks()
     }
 
     pub fn people_event(&self, session: &mut Session, event: &PeopleEvent) {

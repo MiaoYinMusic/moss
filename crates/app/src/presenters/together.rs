@@ -12,7 +12,7 @@ use crate::{widgets, widgets::theme};
 pub const GAP: f32 = 2.0;
 /// The question mark beside the halves.
 pub const HELP: f32 = 28.0;
-const FACE: f32 = 18.0;
+pub const FACE: f32 = 18.0;
 /// From one face to the next. Each lies a little over the one before.
 const STEP: f32 = 16.0;
 /// Around a face, in the colour of what is behind it.
@@ -107,6 +107,9 @@ fn hand_width(count: usize) -> f32 {
 pub struct Together {
     me: Me,
     is_connected: bool,
+    /// The project plays here, for me alone or for everyone in the room.
+    pub is_playing: bool,
+    pub myself: PersonData,
     /// Who is online. First those who play together, then the rest, each by name.
     pub others: Vec<PersonData>,
 }
@@ -133,15 +136,17 @@ impl Together {
             (_, true) => Me::Here,
             _ => Me::Alone,
         };
-        let others = session.people().into_iter();
-        let mut others: Vec<_> = others
-            .filter(|person| person.is_online && !person.is_me)
+        let people = session.people().into_iter();
+        let (myself, mut others): (Vec<_>, Vec<_>) = people
+            .filter(|person| person.is_online || person.is_me)
             .map(|person| people::person(session.project(), person))
-            .collect();
+            .partition(|person| person.you);
         others.sort_by_key(|person| !person.together);
         Some(Self {
             me,
             is_connected: session.sharing().status == SharingStatus::Connected,
+            is_playing: session.transport().playing,
+            myself: myself.into_iter().next()?,
             others,
         })
     }
@@ -195,6 +200,13 @@ impl Together {
     /// I am in it, and somebody else is too.
     pub fn is_with_others(&self) -> bool {
         self.me == Me::Here && !self.parted().0.is_empty()
+    }
+
+    /// Everybody who plays together, me first.
+    pub fn room(&self) -> Vec<PersonData> {
+        let me = (self.me == Me::Here).then_some(&self.myself);
+        let (together, _) = self.parted();
+        me.into_iter().chain(together).cloned().collect()
     }
 
     /// The colour of a half that is lit.
@@ -261,8 +273,8 @@ impl Together {
         let row = match !self.is_on() && !together.is_empty() {
             true => row
                 .child(ring(together))
-                .child(hand(alone, behind).ml(px(1.0))),
-            false => row.child(hand(together.into_iter().chain(alone), behind)),
+                .child(hand(alone, FACE, behind).ml(px(1.0))),
+            false => row.child(hand(together.into_iter().chain(alone), FACE, behind)),
         };
         row.children(more(count).filter(|_| !is_number))
     }
@@ -287,7 +299,7 @@ impl Together {
 
 /// They play together without me.
 fn ring(badges: Vec<Div>) -> Div {
-    hand(badges, theme::accent_soft())
+    hand(badges, FACE, theme::accent_soft())
         .ml(px(-2.0 * EDGE))
         .mr_0()
         .pl(px(EDGE))
@@ -311,25 +323,30 @@ pub fn tip<V: 'static>(
     }
 }
 
-/// Faces on the Share button.
-pub fn online(people: &[PersonData]) -> Div {
+/// The first of them, and how many more there are. `behind` is the colour behind them.
+pub fn faces(people: &[PersonData], size: f32, behind: Hsla) -> Div {
     let badges = people.iter().take(FACES).map(PersonData::badge);
     let row = div().flex().items_center();
-    row.child(hand(badges, theme::capsule()))
+    row.child(hand(badges, size, behind))
         .children(more(people.len()))
 }
 
 /// Like cards in a hand.
-fn hand(badges: impl IntoIterator<Item = Div>, behind: Hsla) -> Div {
+fn hand(badges: impl IntoIterator<Item = Div>, size: f32, behind: Hsla) -> Div {
     let badges = badges.into_iter().enumerate().map(|(index, badge)| {
-        let badge = badge.size(px(FACE)).text_size(px(10.0));
-        let card = div().flex_none().p(px(EDGE)).rounded_full().child(badge);
+        let card = div().flex_none().p(px(EDGE)).rounded_full();
+        let card = card.child(face(badge, size));
         match index {
             0 => card.ml(px(-EDGE)),
             _ => card.ml(px(STEP - FACE - 2.0 * EDGE)).bg(behind),
         }
     });
     div().flex().items_center().mr(px(-EDGE)).children(badges)
+}
+
+/// With letters of 10 in one of 18, and of 11 in one of 22.
+pub fn face(badge: Div, size: f32) -> Div {
+    badge.size(px(size)).text_size(px(5.5 + size / 4.0))
 }
 
 fn more(count: usize) -> Option<Div> {
@@ -360,12 +377,17 @@ fn dots() -> Div {
         .children([dot(), dot(), dot()])
 }
 
-/// "Anna", "Anna and Mei" or "Anna and 2 others".
-fn names(people: &[PersonData]) -> String {
-    let name = |person: &PersonData| match people::short(&person.name) {
+/// Somebody with this name, in a sentence.
+pub fn called(name: &str) -> String {
+    match people::short(name) {
         name if name.is_empty() => "Somebody".to_owned(),
         name => name,
-    };
+    }
+}
+
+/// "Anna", "Anna and Mei" or "Anna and 2 others".
+fn names(people: &[PersonData]) -> String {
+    let name = |person: &PersonData| called(&person.name);
     match people {
         [] => String::new(),
         [one] => name(one),
@@ -386,6 +408,8 @@ impl Together {
         Self {
             me,
             is_connected: true,
+            is_playing: false,
+            myself: crate::project_window::people_panel::person(0),
             others: others.iter().enumerate().map(person).collect(),
         }
     }
