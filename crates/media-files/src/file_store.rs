@@ -175,8 +175,7 @@ impl Store {
         // Serialize just the final lookup and rename. Identical bytes may
         // arrive concurrently with different extensions. A crash releases
         // the advisory lock when the kernel closes this descriptor.
-        let lock = File::open(&self.folder)?;
-        lock.lock()?;
+        let _lock = lock(&self.folder)?;
         // Keep the original extension when replacing damaged contents.
         let path = self.find(&hash)?.unwrap_or_else(|| {
             self.folder
@@ -184,6 +183,40 @@ impl Store {
         });
         temp.publish(&path)?;
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn lock(folder: &Path) -> io::Result<File> {
+    let lock = File::open(folder)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Windows cannot lock a folder. A file does it that only one can have open at a time, and
+/// that is gone when it is closed. `entries` skips it.
+#[cfg(windows)]
+fn lock(folder: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+    /// `FILE_FLAG_DELETE_ON_CLOSE`
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    /// `ERROR_ACCESS_DENIED`, while it is just being deleted, and `ERROR_SHARING_VIOLATION`.
+    const IN_USE: [i32; 2] = [5, 32];
+    let mut options = File::options();
+    options.write(true).create(true).share_mode(0);
+    options.custom_flags(DELETE_ON_CLOSE);
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        match options.open(folder.join(".moss-lock")) {
+            Err(error)
+                if error.raw_os_error().is_some_and(|it| IN_USE.contains(&it))
+                    && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            result => return result,
+        }
     }
 }
 
