@@ -398,6 +398,37 @@ fn a_copy_is_not_made_within_a_gesture() {
     e.save_as(&copy).unwrap();
 }
 
+/// What is half done would end in the other song.
+#[test]
+fn nobody_goes_to_another_one_within_a_gesture() {
+    let scratch = Scratch::new("alternative-within");
+    let mut e = create(&scratch.project(), 0);
+    let slow = e.new_alternative("Slow").unwrap();
+    let mut there = Some(e.read_alternative(ChangeId::MAIN).unwrap());
+    let log = || fs::read(scratch.project().join("changes.log")).unwrap();
+    let before = (e.project().clone(), log());
+    let within = "finish what you are doing first";
+    let mut refused = 0;
+    e.preview(|e| {
+        e.rename_project("Other")?;
+        for tried in [
+            e.go_to(there.take().unwrap()),
+            e.open_alternative(ChangeId::MAIN),
+            e.open_alternative(slow),
+            e.new_alternative("Another").map(|_| ()),
+            e.rename_alternative(slow, "Fast"),
+        ] {
+            assert!(tried.unwrap_err().to_string().contains(within));
+            refused += 1;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(refused, 5);
+    assert_eq!((e.project().clone(), log()), before);
+    assert_eq!(e.alternative(), slow);
+}
+
 #[test]
 fn a_template_has_only_the_alternative_that_is_open() {
     let scratch = Scratch::new("alternative-template");

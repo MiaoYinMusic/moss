@@ -161,6 +161,19 @@ fn the_selected_one_stays_in_sight(cx: &mut TestAppContext) {
     assert!(is_in_sight(&mut r, "alternative-0"));
 }
 
+/// The menu of the Mac stays there while a dialog is open.
+#[gpui::test]
+fn no_other_one_opens_behind_a_dialog(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!(r.open_name(), "Slow");
+    r.type_keys("escape");
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!(r.open_name(), "Main");
+}
+
 #[gpui::test]
 fn whoever_records_hears_why_no_other_one_can_be_opened(cx: &mut TestAppContext) {
     let mut r = song(&["Slow"], cx);
@@ -183,6 +196,59 @@ fn whoever_records_hears_why_no_other_one_can_be_opened(cx: &mut TestAppContext)
 
     r.press("cmd-.", false);
     r.tick();
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
+}
+
+/// Moss would put it into the alternative that is open when it is recovered.
+#[gpui::test]
+fn an_interrupted_recording_is_offered_before_another_one_opens(cx: &mut TestAppContext) {
+    let mut parts = support::Rig::new("window");
+    let (keys, _) = parts.add_instrument("Keys");
+    parts.new_alternative("Slow").unwrap();
+    parts.select_track(Some(keys));
+    parts.record().unwrap();
+    parts.play_for(Duration::from_secs(6));
+    let (key, velocity) = (64, 100);
+    for message in [
+        moss_midi_input::Message::NoteOn { key, velocity },
+        moss_midi_input::Message::NoteOff { key, velocity },
+    ] {
+        parts.keyboards.inject(moss_project_session::MidiEvent {
+            source: 1,
+            host_time: parts.host_time(),
+            channel: 0,
+            message,
+        });
+        parts.play_for(Duration::from_secs(1));
+    }
+    let files = std::fs::read_dir(parts.song().join("unfinished")).unwrap();
+    let mut files = files.map(|it| it.unwrap().path());
+    let notes = files.find(|it| it.extension().is_some_and(|it| it == "notes"));
+    let notes = notes.unwrap();
+    let written = std::fs::read(&notes).unwrap();
+    parts.cancel_recording();
+    parts.close();
+    // As if Moss had stopped in the middle of it.
+    std::fs::write(&notes, written).unwrap();
+    let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
+    assert_eq!(session.interrupted_recordings().len(), 1);
+    let mut r = Rig::with(session, parts, cx);
+    r.tick();
+    r.cx.simulate_prompt_answer("Later");
+    r.frames();
+
+    r.open_alternative(ChangeId::MAIN);
+    let told = r.told().unwrap();
+    assert!(told.starts_with("Moss has found a recording"), "{told}");
+    r.cx.simulate_prompt_answer("Later");
+    r.frames();
+    r.cx.dispatch_action(NewAlternative);
+    r.frames();
+    assert!(!r.is_shown("new-alternative"));
+    r.told().unwrap();
+    r.cx.simulate_prompt_answer("Discard");
+    r.frames();
     r.open_alternative(ChangeId::MAIN);
     assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
 }
