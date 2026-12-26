@@ -546,7 +546,7 @@ fn an_older_copy_never_takes_the_place_of_a_newer_one() {
         copy.choose();
         copy
     });
-    assert_eq!(lower.is_outdated(), cfg!(target_os = "macos"));
+    assert_eq!(lower.is_outdated(), !cfg!(target_os = "linux"));
 }
 
 #[test]

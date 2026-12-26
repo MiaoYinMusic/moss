@@ -2269,7 +2269,9 @@ fn cleanup_returns_both_the_file_slot_and_the_bytes() {
     fs::write(&path, vec![1; CHUNK_SIZE]).unwrap();
     space.refresh().unwrap();
     assert!(store.offer(other, 1).is_err());
-    fs::File::open(&path)
+    fs::File::options()
+        .write(true)
+        .open(&path)
         .unwrap()
         .set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 3600))
         .unwrap();

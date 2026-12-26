@@ -299,7 +299,11 @@ fn a_busy_window_cannot_create_after_slow_connection_setup() {
     // Either way, no byte of a creation request may arrive.
     match socket.read(&mut [0; 1]) {
         Ok(0) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) => {}
         other => panic!("expected the connection to close before creation, got {other:?}"),
     }
     s.tick();
@@ -906,9 +910,14 @@ fn this_mac_has_no_session_list() {
 #[test]
 fn listing_names_come_from_the_folder_and_fit_between_characters() {
     let rig = Rig::without_project("Ben");
+    // Windows allows one control character in a name, and no colon.
+    let (whole, control, clean) = match cfg!(windows) {
+        true => ("  A\u{7f}B🎻  ", "\u{7f}", "AB🎻"),
+        false => ("  A:\nB🎻  ", "\t", "A:B🎻"),
+    };
     for (name, expected) in [
-        ("  A:\nB🎻  ".to_owned(), "A:B🎻".to_owned()),
-        ("\t".to_owned(), "Untitled".to_owned()),
+        (whole.to_owned(), clean.to_owned()),
+        (control.to_owned(), "Untitled".to_owned()),
         ("a".repeat(200), "a".repeat(128)),
         (
             format!("a{}", "🎸".repeat(40)),

@@ -861,6 +861,9 @@ fn a_call_leaves_nothing_on_the_server() {
             if entry.file_type().unwrap().is_dir() {
                 files.push((entry.path(), vec![], changed));
                 files.extend(contents(&entry.path()));
+            } else if cfg!(windows) && entry.file_name() == "server.lock" {
+                // Only the server can read what it has locked.
+                files.push((entry.path(), vec![], changed));
             } else {
                 files.push((entry.path(), fs::read(entry.path()).unwrap(), changed));
             }

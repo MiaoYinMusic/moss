@@ -102,8 +102,8 @@ mod tests {
 
     #[test]
     fn a_save_at_the_file_limit_does_not_blame_disk_space() {
-        // EMFILE on macOS and Linux.
-        let full = || io::Error::from_raw_os_error(24);
+        // EMFILE, and ERROR_TOO_MANY_OPEN_FILES.
+        let full = || io::Error::from_raw_os_error(if cfg!(windows) { 4 } else { 24 });
         for error in [
             SessionError::Edit(EditError::Disk(full())),
             SessionError::Folder(FolderError::Io("Song".into(), full())),
@@ -111,8 +111,8 @@ mod tests {
             SessionError::Io("The project could not be saved", full()),
         ] {
             let message = error.to_string();
-            assert!(message.contains("too many files open"), "{message}");
-            assert!(message.contains("plug-ins"), "{message}");
+            let why = file_limit_message(&full()).unwrap();
+            assert!(message.contains(why), "{message}");
             assert!(!message.contains("free space"), "{message}");
         }
     }

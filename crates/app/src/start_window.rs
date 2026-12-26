@@ -2020,7 +2020,7 @@ mod tests {
             let stage = cx.read(|cx| view.read(cx).stage.clone());
             stage.map(|it| it.display().to_string())
         };
-        let music = |song: &str| Some(format!("Music/{song}"));
+        let music = |song: &str| Some(Path::new("Music").join(song).display().to_string());
         assert_eq!(stage_with(&["New", "Verse", "Bridge"]), music("Verse"));
         assert_eq!(stage_with(&["New", "Chorus", "Bridge"]), music("Bridge"));
         assert_eq!(stage_with(&["New", "Chorus"]), music("New"));
@@ -2473,7 +2473,7 @@ mod tests {
             cx.read(|cx| view.read(cx).error().unwrap_or_default().to_owned())
         };
         assert_eq!(says("", cx), "Enter a name.");
-        assert_eq!(says("a/b", cx), "Enter a name without a slash or colon.");
+        assert_eq!(Some(&*says("a/b", cx)), file_name::problem("a/b"));
         cx.simulate_keystrokes("cmd-j");
         for text in ["", "https://moss.test"] {
             assert_eq!(says(text, cx), "Paste an invitation or a server link.");

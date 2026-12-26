@@ -151,7 +151,10 @@ mod tests {
                 .collect();
             let saved = String::from_utf16_lossy(&units);
             assert_eq!(saved.matches("(A;").count(), 1, "{saved}");
-            assert!(saved.contains(&user().unwrap()), "{saved}");
+            // The administrator that Windows brings along has a short name there.
+            let user = user().unwrap();
+            let is_mine = saved.contains(&user) || user.ends_with("-500") && saved.contains(";LA)");
+            assert!(is_mine, "{saved}");
         }
     }
 }

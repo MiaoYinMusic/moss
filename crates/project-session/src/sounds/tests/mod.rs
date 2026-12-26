@@ -1073,7 +1073,10 @@ fn opening_never_moves_recordings_through_linked_folders() {
     }
     rig.open();
     assert_eq!(fs::read(&path).unwrap(), b"untouched");
-    fs::remove_file(&unfinished).unwrap();
+    match cfg!(windows) {
+        true => fs::remove_dir(&unfinished).unwrap(),
+        false => fs::remove_file(&unfinished).unwrap(),
+    }
     fs::create_dir(&unfinished).unwrap();
     fs::write(unfinished.join("voice.caf"), "damaged").unwrap();
     symlink(&outside, &unfinished.join("discarded"));
