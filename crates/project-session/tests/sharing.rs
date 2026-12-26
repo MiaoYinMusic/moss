@@ -1131,6 +1131,7 @@ fn a_ride_that_belongs_to_somebody_else_does_not_hold_a_switch_up() {
     b.play_for(Duration::from_millis(500));
     assert!(b.being_written(knob).is_some());
     b.open_alternative(ChangeId::MAIN).unwrap();
+    b.tick();
     let why = b.notices().pop().unwrap();
     assert!(why.contains("Anna"), "{why}");
 }

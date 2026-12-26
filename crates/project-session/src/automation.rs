@@ -249,14 +249,19 @@ impl Automation {
         write(core, finished);
     }
 
-    /// Writes everything, because the song closes. If that fails, all rides go on.
+    /// Writes everything, because the song closes. If the disk has no room, all rides go on.
     pub fn close(&mut self, core: &mut Core) -> Result<(), SessionError> {
         let finished = self.rides.iter().filter_map(|(of, ride)| {
             let pass = ride.pass.clone()?;
             let last = pass.last();
             Some((*of, pass, End::At(last)))
         });
-        commit(core, finished.collect(), Vec::new(), None)?;
+        match commit(core, finished.collect(), Vec::new(), None) {
+            Err(error @ EditError::Disk(_)) => return Err(error.into()),
+            // Another try would not help, as with a knob that only somebody else can write.
+            Err(error) => core.notice(SessionError::from(error).to_string()),
+            Ok(()) => {}
+        }
         self.rides.clear();
         Ok(())
     }
