@@ -11,9 +11,9 @@ use moss_project_model::{
     TICKS_PER_QUARTER as Q, TakeId, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    Audition, AutomationMode, BounceRange, FileState, Format, InputMonitoring, JobId, Joined,
-    LiveEvent, OfflineInput, ParameterEdit, Preferences, SAMPLE_RATE, Session, SharingStatus,
-    SlotStatus, Template,
+    Audition, AutomationMode, BounceRange, FileState, Format, FreezeState, InputMonitoring, JobId,
+    Joined, LiveEvent, OfflineInput, ParameterEdit, Preferences, SAMPLE_RATE, Session,
+    SharingStatus, SlotStatus, Template,
 };
 use support::{Rig, TICK, peak, until};
 
@@ -501,6 +501,22 @@ fn a_locked_microphone_follows_the_take_only_with_groups_on() {
     rig.end_audition();
     let heard = rig.play_for(MOMENT);
     assert_eq!(&heard[heard.len() - 2..], &[0.375, 0.5]);
+
+    // A frozen one would go on with its old take.
+    rig.freeze_track(other).unwrap();
+    rig.until("the other microphone is frozen", |s| {
+        s.freeze_state(other) == FreezeState::Frozen
+    });
+    rig.audition_take(clip, id, None, true).unwrap();
+    rig.set_groups_active(true);
+    let why = rig.audition_take(clip, id, None, true).unwrap_err();
+    assert!(
+        why.to_string().ends_with("is frozen. Unfreeze it first."),
+        "{why}"
+    );
+    assert!(rig.auditioned_take().is_none());
+    rig.set_groups_active(false);
+    rig.unfreeze_track(other).unwrap();
 
     // Without the file of the other microphone, one would hear half of the take.
     rig.edit(|e| {

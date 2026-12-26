@@ -8,11 +8,12 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use freezing::*;
+use moss_media_files::write_wav;
 use moss_project_model::{ClipId, NewTake, NewTakes, StackKind, TrackId, UndoScope};
 use moss_project_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, Format, FreezeState, GainMethod,
     GainProcess, GainTarget, InPlaceOptions, JobId, Normalize, RegionSound, RenderOptions,
-    SlotStatus, SourceAction,
+    SAMPLE_RATE, SlotStatus, SourceAction,
 };
 use support::{Rig, difference, effect, instrument, peak};
 
@@ -268,6 +269,26 @@ fn a_bounce_sounds_as_when_it_was_ordered() {
     rig.plugins.is_slow.set(false);
     finish(&mut rig, job).unwrap();
     assert_eq!(difference(&before, &read(&path)), 0.0);
+}
+
+/// Another render of the same track can be another performance.
+#[test]
+fn a_bounce_has_the_file_from_when_it_was_ordered() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    let file = file_of(&rig, track);
+    let quiet: Vec<_> = read(&file).iter().map(|sample| 0.5 * sample).collect();
+    std::fs::remove_file(&file).unwrap();
+    write_wav(&file, &quiet, SAMPLE_RATE, 2, Format::Float32).unwrap();
+    rig.open();
+    rig.until("the file is there", |rig| rig.jobs().is_empty());
+    let before = bounce(&mut rig);
+
+    rig.unfreeze_track(track).unwrap();
+    let new = rig.freeze_track(track).unwrap();
+    let after = bounce(&mut rig);
+    rig.take_finished_job(new).unwrap().unwrap();
+    assert_same("the bounce", &before, &after);
 }
 
 #[test]

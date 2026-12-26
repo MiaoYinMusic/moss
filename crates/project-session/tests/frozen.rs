@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use freezing::*;
 use moss_project_model::{
-    Automated, NewTake, NewTakes, StackKind, Tap, TrackId, TrackKind, UndoScope,
+    Automated, NewTake, NewTakes, StackKind, Tap, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    Effect, FreezeState, LiveEvent, OfflineInput, RegionSound, SAMPLE_RATE, Session, SharingStatus,
-    SlotStatus,
+    AutomationMode, Effect, FreezeState, LiveEvent, OfflineInput, RegionSound, SAMPLE_RATE,
+    Session, SharingStatus, SlotStatus,
 };
 use support::{FakePlugins, Rig, TICK, attempts, difference, effect, peak, until};
 
@@ -333,6 +333,41 @@ fn after_a_change_of_the_tempo_a_track_is_silent_until_its_plug_ins_play() {
     assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
+/// The file still runs in step.
+#[test]
+fn a_new_time_signature_leaves_no_gap() {
+    let mut rig = Rig::new("Anna");
+    let (track, heard) = frozen_bass(&mut rig);
+    rig.plugins.is_slow.set(true);
+    let signature = TimeSignature::new(3, 4);
+    rig.edit(|e| e.set_signature(0, signature)).unwrap();
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
+    assert_eq!(rig.freeze_state(track), FreezeState::Changed);
+    rig.plugins.is_slow.set(false);
+    until_all_play(&mut rig, track);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
+}
+
+/// The project does not know it yet when the file fits again.
+#[test]
+fn a_knob_that_was_turned_while_a_track_played_live_is_kept() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    let states = |rig: &Session| -> Vec<_> {
+        let slots = rig.project().slots(track).iter();
+        slots.map(|slot| slot.state).collect()
+    };
+    let before = states(&rig);
+    tempo(&mut rig, 90.);
+    until_all_play(&mut rig, track);
+    rig.plugin().turn_knob(33);
+    tempo(&mut rig, 120.);
+    rig.until("the settings are saved", |rig| states(rig) != before);
+    assert_eq!(rig.freeze_state(track), FreezeState::Changed);
+    until_all_play(&mut rig, track);
+    assert!(knobs(&rig.plugins).contains(&33));
+}
+
 /// Otherwise an undo much later would freeze it by surprise.
 #[test]
 fn an_edit_of_a_changed_track_makes_it_an_ordinary_one() {
@@ -641,6 +676,31 @@ fn nothing_in_a_hand_changes_a_frozen_track() {
     rig.hold(Automated::Volume(track), -60.0);
     assert!(peak(&listen(&mut rig, 1)) < 0.01);
     rig.release(Automated::Volume(track)).unwrap();
+}
+
+/// Write goes over all curves of a track, but those of the inserts are in the file.
+#[test]
+fn the_fader_of_a_frozen_track_can_be_written() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = sing(&mut rig);
+    let equalizer = rig.insert_effect(track, Effect::Eq, None).unwrap();
+    let (knob, fader) = (Automated::Knob(equalizer, 302), Automated::Volume(track));
+    rig.edit(|e| e.add_points(knob, &[(0, -12.0), (BAR, 12.0)]))
+        .unwrap();
+    freeze(&mut rig, track).unwrap();
+    let curve = rig.project().curve(knob).cloned();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.play_from(0);
+    rig.play_for(Duration::from_millis(300));
+    rig.hold(fader, -20.0);
+    rig.play_for(Duration::from_millis(300));
+    rig.release(fader).unwrap();
+    rig.stop();
+    rig.play_for(Duration::from_millis(100));
+    assert_eq!(rig.notices(), [""; 0]);
+    assert!(rig.project().curve(fader).is_some());
+    assert_eq!(rig.project().curve(knob).cloned(), curve);
+    assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
 }
 
 #[test]

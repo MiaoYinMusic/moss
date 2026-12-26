@@ -6,8 +6,9 @@ use crate::tests::project_folder::Scratch;
 use crate::tests::*;
 use crate::{
     Automated, Bend, Bpm, BuiltIn, Chord, ClipTarget, ControlKind, EditError, FadeType, FlexMode,
-    FlexPoint, FreezeKey, KeySignature, Loop, MidiEffect, NewControl, NewTake, NewTakes, SendId,
-    SlotId, SourceId, StackKind, Stroke, Tap, TimeSignature, UndoScope,
+    FlexPoint, FreezeKey, KeySignature, Loop, MidiEffect, NewControl, NewTake, NewTakes,
+    NewVersion, PitchNote, PitchTarget, SendId, SlotId, SourceId, StackKind, Stroke, Tap,
+    TimeSignature, UndoScope,
 };
 
 /// Of a new project.
@@ -680,6 +681,31 @@ fn a_stretched_recording_that_slips_by_less_than_a_frame_has_another_key() {
     assert_ne!(before.1, after.1);
 }
 
+/// The file of a version can be turned down, so that nothing in it is too loud.
+#[test]
+fn a_version_with_another_gain_has_another_key() {
+    let mut s = Song::new(editor(0));
+    let clip = s.e.project().clip(s.first).unwrap();
+    let recipe = s.e.project().recipe_for(clip).unwrap();
+    let keys = [1.0, 0.5].map(|gain| {
+        let version = s.e.publish_version(NewVersion {
+            is_cut: false,
+            source: s.source,
+            slots: vec![s.organ],
+            recipe,
+            file: hash(77),
+            gain,
+            bpm: Bpm::default(),
+            beat_zero: 0,
+            frames: 1_000,
+            length: 2 * BAR,
+        });
+        s.e.pin_version(s.first, Some(version.unwrap())).unwrap();
+        s.key(s.keys).unwrap()
+    });
+    assert_ne!(keys[0], keys[1]);
+}
+
 #[test]
 fn what_moss_does_by_itself_leaves_the_sound_alone() {
     let mut s = Song::new(editor(0));
@@ -847,6 +873,28 @@ fn the_notes_of_an_alias_belong_to_the_frozen_track_too() {
     s.e.trim_left(&[(alias, 4 * BAR + BEAT)]).unwrap();
     let error = s.e.add_notes(s.source, &[note(0, BEAT, 90)]).unwrap_err();
     s.refused(&[s.keys], error);
+}
+
+/// Each part of a comp plays a recording of its own.
+#[test]
+fn every_take_in_a_comp_belongs_to_the_frozen_track() {
+    let mut s = Song::new(editor(0));
+    s.e.set_track_flex(s.solo, Some(FlexMode::Pitch)).unwrap();
+    let takes = [0, 1].map(|index| s.take(index));
+    let part = |(bar, take)| Stroke {
+        start: bar * BAR,
+        end: (bar + 1) * BAR,
+        take: Some(take),
+    };
+    s.e.comp(s.takes, &[(0, takes[1]), (1, takes[0])].map(part))
+        .unwrap();
+    s.freeze(&[s.solo]);
+    for (take, from) in [(takes[1], 200_000), (takes[0], 100_000)] {
+        let note = PitchNote::new(from, from + 10_000, 6900);
+        let target = PitchTarget(s.takes, Some(take));
+        let result = s.e.shift_pitch(target, &[note], 100);
+        s.refused(&[s.solo], result.unwrap_err());
+    }
 }
 
 #[test]
