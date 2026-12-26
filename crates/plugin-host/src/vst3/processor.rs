@@ -15,7 +15,7 @@ use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessorTrait, ParamID, ParamValue,
     ProcessContext, ProcessData,
 };
-use vst3::Steinberg::kResultOk;
+use vst3::Steinberg::{kResultOk, uint32};
 
 use crate::main_thread::MainThreadDrop;
 use crate::midi::{CONTROLLERS, controller};
@@ -270,7 +270,7 @@ fn process_context(transport: &Transport, sample_rate: f64) -> ProcessContext {
         context.cycleStartMusic = start;
         context.cycleEndMusic = end;
     }
-    context.state = state;
+    context.state = state as uint32;
     context.sampleRate = sample_rate;
     context.projectTimeSamples = transport.position_samples;
     context.continousTimeSamples = transport.continuous_samples;
