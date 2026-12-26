@@ -393,4 +393,11 @@ impl Session {
         self.core.changed.tracks = true;
         result
     }
+
+    /// Unfreezes these tracks and those in their stacks.
+    pub fn unfreeze_tracks(&mut self, tracks: &[TrackId]) -> Result<(), SessionError> {
+        let tracks = self.can_unfreeze(tracks);
+        let results: Vec<_> = tracks.iter().map(|id| self.unfreeze_track(*id)).collect();
+        results.into_iter().collect()
+    }
 }

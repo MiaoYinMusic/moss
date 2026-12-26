@@ -501,6 +501,52 @@ fn many_tracks_that_change_at_once_are_told_together() {
 }
 
 #[test]
+fn a_stack_freezes_the_tracks_in_it() {
+    use FreezeState::{Changed, Frozen, Live};
+    let mut rig = Rig::new("Anna");
+    let (line, _) = bass(&mut rig);
+    let (voice, _) = sing(&mut rig);
+    let (empty, _) = rig.add_instrument("Empty");
+    let all = [line, voice, empty];
+    let stack = rig
+        .create_track_stack(&all, StackKind::Folder, "Band")
+        .unwrap();
+    assert_eq!(rig.freeze_targets(&[stack, line]).len(), 3);
+    assert_eq!(rig.freeze_targets(&[TrackId::OUTPUT]), []);
+    let states = |rig: &Session| [line, voice].map(|id| rig.freeze_state(id));
+
+    rig.arm_track(voice, true);
+    let error = rig.freeze_tracks(&[stack]).unwrap_err().to_string();
+    assert_eq!(error, "Turn off Record Enable on “Voice” to freeze it.");
+    assert_eq!(rig.freeze_job(line).unwrap().1.name, "Bass");
+    assert!(rig.freeze_job(voice).is_none());
+    assert_eq!(
+        rig.can_freeze(&[stack]),
+        [voice, empty],
+        "one is on its way"
+    );
+    rig.until("the bass is frozen", |rig| rig.freeze_state(line) == Frozen);
+
+    rig.arm_track(voice, false);
+    rig.freeze_tracks(&[stack]).unwrap();
+    rig.until("both are frozen", |rig| states(rig) == [Frozen; 2]);
+    assert_eq!(rig.can_unfreeze(&[stack]), [line, voice]);
+    let error = rig.freeze_tracks(&[empty]).unwrap_err().to_string();
+    assert!(error.starts_with("“Empty” has no regions"), "{error}");
+
+    tempo(&mut rig, 90.);
+    rig.until("both have changed", |rig| states(rig) == [Changed; 2]);
+    let changed = rig.changed_since_freeze();
+    assert_eq!(changed, [line, voice]);
+    rig.freeze_tracks(&changed).unwrap();
+    assert_eq!(rig.changed_since_freeze(), []);
+    rig.until("both are frozen again", |rig| states(rig) == [Frozen; 2]);
+
+    rig.unfreeze_tracks(&[stack]).unwrap();
+    assert_eq!(states(&rig), [Live; 2]);
+}
+
+#[test]
 fn a_changed_track_can_be_frozen_again() {
     let mut rig = Rig::new("Anna");
     let (track, _) = frozen_bass(&mut rig);

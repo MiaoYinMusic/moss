@@ -258,7 +258,7 @@ impl Session {
                 piece.name
             )));
         }
-        if self.sounds.freezing().any(|other| other == track) {
+        if self.freeze_job(track).is_some() {
             return Err(SessionError::Say(format!(
                 "“{}” is being frozen already.",
                 piece.name
@@ -277,6 +277,65 @@ impl Session {
                 purpose: Purpose::Freeze(Freeze::new(track)),
             },
         )
+    }
+
+    /// The tracks that can play a file, among these and in their stacks.
+    pub fn freeze_targets(&self, tracks: &[TrackId]) -> Vec<TrackId> {
+        let mut tracks = self.project().with_subtracks(tracks);
+        let project = self.project();
+        tracks.retain(|id| project.track(*id).is_some_and(|it| it.kind.has_clips()));
+        tracks
+    }
+
+    /// Those of them that play live, except what is on its way into a file.
+    pub fn can_freeze(&self, tracks: &[TrackId]) -> Vec<TrackId> {
+        let mut tracks = self.freeze_targets(tracks);
+        tracks.retain(|id| {
+            self.freeze_state(*id) != FreezeState::Frozen && self.freeze_job(*id).is_none()
+        });
+        tracks
+    }
+
+    /// Those of them that have a file, also one that does not fit any more.
+    pub fn can_unfreeze(&self, tracks: &[TrackId]) -> Vec<TrackId> {
+        let mut tracks = self.freeze_targets(tracks);
+        tracks.retain(|id| self.freeze_state(*id) != FreezeState::Live);
+        tracks
+    }
+
+    /// All tracks that have changed since they were frozen, and can be frozen again.
+    pub fn changed_since_freeze(&self) -> Vec<TrackId> {
+        let all = self.project().tracks_in_order().into_iter();
+        let all: Vec<_> = all.map(|track| track.id).collect();
+        let mut tracks = self.can_freeze(&all);
+        tracks.retain(|id| self.freeze_state(*id) == FreezeState::Changed);
+        tracks
+    }
+
+    /// Freezes these tracks and those in their stacks, one after the other. If one cannot
+    /// be frozen, the error says why, and the others are frozen all the same.
+    pub fn freeze_tracks(&mut self, tracks: &[TrackId]) -> Result<(), SessionError> {
+        let mut tracks = self.can_freeze(tracks);
+        let project = self.project();
+        let is_empty = |id: &TrackId| project.clips_on(*id).all(|clip| clip.muted);
+        // Nobody misses the file of an empty track beside others.
+        if !tracks.iter().all(is_empty) {
+            tracks.retain(|id| !is_empty(id));
+        }
+        let results = tracks.iter().map(|&track| self.freeze_track(track));
+        let problems = results.filter_map(|result| Some(result.err()?.to_string()));
+        let problems: Vec<_> = problems.collect();
+        match problems.is_empty() {
+            true => Ok(()),
+            false => Err(SessionError::Say(problems.join(" "))),
+        }
+    }
+
+    /// The way of this track into its file, which can be cancelled.
+    pub fn freeze_job(&self, track: TrackId) -> Option<(JobId, crate::Job)> {
+        let mut jobs = self.sounds.bouncing.iter();
+        let job = jobs.find(|job| job.freezes() == Some(track))?;
+        Some((job.id, job.job()))
     }
 }
 
