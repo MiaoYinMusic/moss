@@ -304,6 +304,9 @@ fn all_tracks_that_have_changed_are_frozen_again_by_one_click(cx: &mut TestAppCo
     song.wait_for([FreezeState::Changed; 2]);
     let (_, offer) = song.banner().expect("it says that they play live again");
     assert_eq!(offer, Some(Offer::FreezeAgain));
+    let document = song.rig.document.clone();
+    let label = document.update(song.rig.cx, |w, _| w.offer_label(&Offer::FreezeAgain));
+    assert_eq!(label, "Freeze 2 Tracks Again");
     song.rig.click_widget("freeze-again");
     song.wait_for([FreezeState::Frozen; 2]);
     assert!(!song.rig.is_shown("freeze-again"));
@@ -324,7 +327,13 @@ fn the_menu_of_a_track_names_what_can_be_done(cx: &mut TestAppContext) {
     assert_eq!(song.freeze_label().as_deref(), Some("Unfreeze 2 Tracks"));
     song.change(|s| s.edit(|e| e.set_tempo_of(None, moss_project_model::Bpm::new(90.).unwrap())))
         .unwrap();
+    assert_eq!(
+        song.freeze_label().as_deref(),
+        Some("Freeze 2 Tracks Again")
+    );
+    song.select(&[BASS]);
     assert_eq!(song.freeze_label().as_deref(), Some("Freeze Again"));
+    song.select(&[BASS, KEYS]);
     let tracks = song.tracks;
     song.change(|s| s.unfreeze_tracks(&tracks).unwrap());
     assert_eq!(song.freeze_label().as_deref(), Some("Freeze 2 Tracks"));

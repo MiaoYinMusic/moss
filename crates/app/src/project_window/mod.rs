@@ -1701,15 +1701,17 @@ impl ProjectWindow {
 
     /// `prefix` tells the one in the banner from those in the list.
     pub(crate) fn offer_button(
+        &self,
         prefix: &str,
         offer: Offer,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (id, label) = match offer {
-            Offer::MonitorAnyway => ("monitor-anyway", "Monitor Anyway"),
-            Offer::Unfreeze(_) => ("unfreeze", "Unfreeze"),
-            Offer::FreezeAgain => ("freeze-again", "Freeze Again"),
+        let id = match offer {
+            Offer::MonitorAnyway => "monitor-anyway",
+            Offer::Unfreeze(_) => "unfreeze",
+            Offer::FreezeAgain => "freeze-again",
         };
+        let label = self.document.read(cx).offer_label(&offer);
         widgets::button(format!("{prefix}{id}"), label)
             .flex_none()
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1736,7 +1738,7 @@ impl ProjectWindow {
             .floating()
             .when(notice.is_problem, |d| d.border_color(theme::alarm()))
             .child(widgets::text("notice-text", notice.text.clone()).py(px(2.0)))
-            .children(offer.map(|offer| Self::offer_button("", offer, cx)))
+            .children(offer.map(|offer| self.offer_button("", offer, cx)))
             .child(
                 widgets::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {
                     this.document.update(cx, Workspace::dismiss_notice);

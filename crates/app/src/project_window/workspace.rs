@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui::{App, Context, EventEmitter, Hsla, rgb};
+use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
 use moss_media_files::Peaks;
 use moss_project_model::{
     Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, InputChannels, PersonId, PointId,
@@ -926,6 +926,15 @@ impl Workspace {
         }
     }
 
+    /// The button takes all that have changed, not only those of the newest message.
+    pub fn offer_label(&self, offer: &Offer) -> SharedString {
+        match offer {
+            Offer::MonitorAnyway => "Monitor Anyway".into(),
+            Offer::Unfreeze(_) => "Unfreeze".into(),
+            Offer::FreezeAgain => freeze_again(self.session().changed_since_freeze().len()),
+        }
+    }
+
     pub fn accept(&mut self, offer: &Offer, cx: &mut Context<Self>) {
         self.dismiss_notice(cx);
         match offer {
@@ -1179,6 +1188,14 @@ impl Workspace {
             .collect();
         clips.sort_by_key(|c| c.height());
         clips.into_iter()
+    }
+}
+
+/// What a menu and a button call it for so many tracks.
+pub fn freeze_again(tracks: usize) -> SharedString {
+    match tracks {
+        0 | 1 => "Freeze Again".into(),
+        n => format!("Freeze {n} Tracks Again").into(),
     }
 }
 

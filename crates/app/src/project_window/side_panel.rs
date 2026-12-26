@@ -61,7 +61,7 @@ impl ProjectWindow {
                         .when(notice.is_problem, |text| text.text_color(theme::alarm()))
                         .child(notice.text.clone()),
                 )
-                .children(offer.map(|offer| Self::offer_button("message-", offer, cx)))
+                .children(offer.map(|offer| self.offer_button("message-", offer, cx)))
         });
         let header = widgets::panel_title("Messages");
         div().flex().flex_col().child(header).child(

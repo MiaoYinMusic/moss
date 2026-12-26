@@ -523,8 +523,7 @@ fn many_tracks_that_change_at_once_are_told_together() {
     for track in [bass, voice] {
         assert_eq!(rig.freeze_state(track), FreezeState::Changed);
     }
-    let text = "2 frozen tracks sound different now, so they play live again. Freeze them again \
-                if you want.";
+    let text = "2 frozen tracks sound different now, so they play live again.";
     assert_eq!(rig.notices()[before..], [text]);
     assert_eq!(rig.offers(), [Offer::FreezeAgain]);
 }

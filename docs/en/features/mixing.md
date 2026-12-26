@@ -164,7 +164,7 @@ A frozen track plays an audio file of its sound in front of the fader. Its plug-
 - Fader, pan, mute, solo and sends stay live, with their automation. So do groups and buses.
 - Moss refuses changes to the regions, notes, plug-ins and plug-in automation of a frozen track. The message offers Unfreeze. In the mixer the plug-ins look bypassed and don’t open. You can still copy regions from a frozen track with ⌥-drag, and edit muted regions.
 - What its [side chains](instruments-and-routing.md#side-chains) hear is in the file, so a kick still ducks a frozen bass. You can go on editing the kick.
-- When a collaborator, an undo, a new tempo or an edit of the kick changes the sound of the track, it plays live again and Moss tells you. Click Freeze Again in the message or choose Track → Freeze Changed Tracks. Moss never freezes by itself.
+- When a collaborator, an undo, a new tempo or an edit of the kick changes the sound of the track, it plays live again and Moss tells you. Click Freeze Again in the message or choose Track → Freeze Changed Tracks. Both take every track that has changed. Moss never freezes by itself.
 - Freezing applies only to your copy of the project. The others don’t notice it. The file stays in the project folder until you unfreeze the track, or edit it after it plays live again.
 - Moss can’t freeze a track without unmuted regions or longer than an hour, with more than one instrument output in use or with a plug-in that is missing here. Turn off Record Enable and Input Monitoring first.
 

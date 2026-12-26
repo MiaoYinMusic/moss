@@ -19,6 +19,7 @@ use crate::musical_typing::transpose_text;
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar::Display;
 use crate::project_window::layout::Lower;
+use crate::project_window::workspace::freeze_again;
 use crate::timeline::Tool;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::{DIVISIONS, Snap};
@@ -1136,7 +1137,7 @@ impl ProjectWindow {
             (0, 0) => return None,
             (0, 1) => command::<UnfreezeTrack>(false),
             (0, n) => renamed::<UnfreezeTrack>(format!("Unfreeze {n} Tracks")),
-            _ if live.iter().all(has_changed) => renamed::<FreezeTrack>("Freeze Again"),
+            _ if live.iter().all(has_changed) => renamed::<FreezeTrack>(freeze_again(live.len())),
             (1, _) => command::<FreezeTrack>(false),
             (n, _) => renamed::<FreezeTrack>(format!("Freeze {n} Tracks")),
         })
