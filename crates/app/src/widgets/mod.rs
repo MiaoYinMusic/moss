@@ -30,9 +30,10 @@ pub fn moves_window(bar: Stateful<Div>, is_grabbed: &Rc<Cell<bool>>) -> Stateful
     if !cfg!(target_os = "macos") {
         return bar;
     }
-    let [pressed, released, moved] = [(); 3].map(|()| is_grabbed.clone());
+    let [pressed, released, outside, moved] = [(); 4].map(|()| is_grabbed.clone());
     bar.on_mouse_down(MouseButton::Left, move |_, _, _| pressed.set(true))
         .on_mouse_up(MouseButton::Left, move |_, _, _| released.set(false))
+        .on_mouse_up_out(MouseButton::Left, move |_, _, _| outside.set(false))
         .on_mouse_move(move |event: &MouseMoveEvent, window, _| {
             let is_down = event.pressed_button == Some(MouseButton::Left);
             if moved.take() && is_down {
