@@ -55,9 +55,11 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | --- | --- | --- |
 | Tracks area | ⌘G / backtick | Toggle Snap to Grid / Catch Playhead Position. Snap offers Smart, Bar, Beat and Division |
 | Tracks area | Z | Fit the selection or show everything if nothing is selected. Press again to restore the view |
-| Tracks area and Piano Roll | ⌘→ / ⌘←, ⌘↓ / ⌘↑ | Zoom in / out horizontally, in / out vertically |
-| Tracks area and Piano Roll | ⌃⌥-scroll or pinch | Zoom horizontally around the pointer |
-| Dragging | Press ⌃ / ⌃⇧ after starting the drag | Snap to a division or a finer step / snap to a single displayed tick. Holding ⌃ before clicking opens a menu |
+| Tracks area and Piano Roll | ⌘→ / ⌘← or ⌘+ / ⌘−, ⌘↓ / ⌘↑ | Zoom in / out horizontally, in / out vertically |
+| Tracks area, Piano Roll and Audio Editor | ⌃⌥-scroll or pinch | Zoom horizontally around the pointer |
+| Tracks area, Piano Roll and Audio Editor | ⌥-drag down / up on the bar numbers in the ruler | Zoom in / out horizontally around the place where you pressed. The playhead goes there. Esc brings back the earlier view |
+| Tracks area, Piano Roll and Audio Editor | ⌃⌥-drag around an area / ⌃⌥-click | The Zoom tool. Fill the view with the area / go back one zoom. In the Tracks area and the Audio Editor, the click also takes back what Z did. It works on regions and notes, too, and changes nothing in the project. A flat area zooms only horizontally and a narrow one only vertically. The Audio Editor zooms only horizontally |
+| Dragging | Press ⌃ / ⌃⇧ after starting the drag | Snap to a division or a finer step / snap to a single displayed tick. Holding ⌃ before clicking opens a menu, and holding ⌃⌥ gives the Zoom tool |
 | Shortcut menus | Two-finger click, right-click or ⌃-click | Open menus on track headers, regions, empty track space, the Piano Roll, channel strips and plug-in slots. Clicking an unselected item selects it first. Clicking a selected item keeps the full selection |
 | Open menus | ↑ / ↓, Return, Esc | Mark an item, choose it, close the menu. ← / → also move the mark in a list with several columns. Until the menu closes, key commands do not reach the project |
 
@@ -280,7 +282,7 @@ The waveform is as high as the region’s Gain makes it. A red line along its lo
 | Audio Editor | Double-click a marker or click it and press ⌫ | Delete the marker |
 | Audio Editor | ⌘A | Select all regions on this track. With several selected, click one to select it alone |
 | Audio Editor | Right-click | Delete a marker, split at this transient, quantize, slice or reset Flex |
-| Audio Editor | ⌘→ / ⌘←, ⌘↓ / ⌘↑, Z, ⌘G | Zoom horizontally, change waveform height, show all, toggle snap. At maximum zoom you can see individual samples |
+| Audio Editor | ⌘→ / ⌘← or ⌘+ / ⌘−, ⌘↓ / ⌘↑, Z, ⌘G | Zoom horizontally, change waveform height, show all, toggle snap. At maximum zoom you can see individual samples |
 | Audio | Functions → Slice at Transient Markers / Slice at Flex Markers | Split selected regions at every transient / flex marker, then select all slices |
 | Audio | Functions → Reset All Flex Edits | Remove all markers from selected regions to restore the original recording. This also works on slices split at markers |
 

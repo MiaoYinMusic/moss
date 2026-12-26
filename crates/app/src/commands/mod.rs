@@ -639,6 +639,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-f", SearchProjectAudio, Some("AudioSearch")),
         KeyBinding::new("cmd-。", DiscardRecording, Some("Daw && !TextField")),
         KeyBinding::new("cmd-，", Settings, Some("!TextField")),
+        // As in most Mac apps. "+" often needs ⇧, and without it the key is "=".
+        KeyBinding::new("cmd-=", ZoomIn, Some("Daw && !TextField")),
+        KeyBinding::new("cmd-+", ZoomIn, Some("Daw && !TextField")),
+        KeyBinding::new("cmd--", ZoomOut, Some("Daw && !TextField")),
         KeyBinding::new(
             "delete",
             DeleteSelection,

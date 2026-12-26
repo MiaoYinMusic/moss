@@ -840,6 +840,45 @@ pub fn wants_menu(event: &MouseDownEvent) -> bool {
     }
 }
 
+/// The rectangle that a drag from `a` to `b` draws.
+pub fn area_between(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
+    Bounds::from_corners(a.min(&b), a.max(&b))
+}
+
+/// Such a rectangle as one sees it, also if it is flat. The edge can be seen over bright notes
+/// and waveforms.
+pub fn drawn_area(mut area: Bounds<Pixels>) -> gpui::PaintQuad {
+    area.size = area.size.max(&size(px(1.0), px(1.0)));
+    gpui::fill(area, theme::text().opacity(0.16))
+        .border_widths(px(1.0))
+        .border_color(theme::text().opacity(0.5))
+}
+
+/// The Zoom tool is there while ⌃⌥ are held, as in Logic.
+pub fn has_zoom_tool(modifiers: gpui::Modifiers) -> bool {
+    let keys = gpui::Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    };
+    modifiers == keys
+}
+
+/// Whether a press is one of the Zoom tool. Ask before [`wants_menu`].
+pub fn wants_zoom(event: &MouseDownEvent) -> bool {
+    match event.button {
+        MouseButton::Left => has_zoom_tool(event.modifiers),
+        // On the Mac GPUI makes a press with ⌃ one of the right button, without the ⌃. So
+        // the right button itself has this tool with ⌥, too.
+        MouseButton::Right => event.modifiers == gpui::Modifiers::alt(),
+        _ => false,
+    }
+}
+
+/// With the Zoom tool, an area with a side shorter than this does not zoom in that
+/// direction. If both sides are, it was a click.
+pub const MIN_ZOOM_AREA: Pixels = px(10.0);
+
 /// A menu above scrolling content. An outside press just dismisses it.
 pub fn popup_at(
     at: Point<Pixels>,
@@ -879,6 +918,7 @@ impl Render for Tip {
         // GPUI puts a tip right at the pointer, where it covers the next button.
         div().pt(px(20.0)).child(
             div()
+                .debug_selector(|| self.0.clone())
                 .px_2()
                 .py_1()
                 .max_w(px(340.))
@@ -894,6 +934,31 @@ impl Render for Tip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_and_option_mean_the_zoom_tool_also_as_gpui_sends_them_on_the_mac() {
+        use gpui::Modifiers;
+        let press = |button, keys: &'static str| MouseDownEvent {
+            button,
+            modifiers: gpui::Keystroke::parse(keys).unwrap().modifiers,
+            ..Default::default()
+        };
+        for (button, keys, zooms) in [
+            (MouseButton::Left, "ctrl-alt-x", true),
+            (MouseButton::Right, "alt-x", true),
+            // These bend a line, open a menu, copy or switch Autopunch.
+            (MouseButton::Right, "alt-shift-x", false),
+            (MouseButton::Right, "shift-x", false),
+            (MouseButton::Right, "x", false),
+            (MouseButton::Left, "ctrl-x", false),
+            (MouseButton::Left, "alt-x", false),
+            (MouseButton::Left, "alt-cmd-x", false),
+            (MouseButton::Middle, "ctrl-alt-x", false),
+        ] {
+            assert_eq!(wants_zoom(&press(button, keys)), zooms, "{button:?} {keys}");
+        }
+        assert!(!has_zoom_tool(Modifiers::alt()));
+    }
 
     struct Menu;
 

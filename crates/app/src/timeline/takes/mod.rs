@@ -4,6 +4,7 @@
 pub(crate) mod paint;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use gpui::{
     App, Bounds, Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window,
@@ -15,6 +16,7 @@ use moss_project_model::{
 
 use crate::menus::{OpenMenu, Popup};
 use crate::project_window::track_dialogs::Dialog;
+use crate::timeline::automation::LANE_HEIGHT;
 use crate::timeline::paint::{clip_inset, clip_title_bottom};
 use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::widgets;
@@ -260,6 +262,22 @@ impl Timeline {
     /// The height of the lanes between a track and the next one.
     pub fn lanes_below(&self, row: usize) -> f32 {
         self.lanes_above(row + 1) - self.lanes_above(row)
+    }
+
+    /// The lane at `y` below a track, from the top of the first one. Empty on the track itself.
+    pub fn lane_below(&self, row: usize, y: f32) -> Range<f32> {
+        let y = y - self.y_of_row(row) - self.viewport.track_height();
+        if y < 0.0 {
+            return 0.0..0.0;
+        }
+        let takes = self.takes_height(row);
+        let (first, height) = match y < takes {
+            true => (0.0, TAKE_HEIGHT),
+            false => (takes, LANE_HEIGHT),
+        };
+        let top = first + ((y - first) / height).floor() * height;
+        let all = self.lanes_below(row);
+        top.min(all)..(top + height).min(all)
     }
 
     /// Where a track begins, from the top of the lanes.

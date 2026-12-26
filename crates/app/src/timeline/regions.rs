@@ -10,9 +10,10 @@ use crate::timeline::paint::clip_title_bottom;
 use crate::timeline::region_automation::Placement;
 use crate::timeline::region_clipboard::Clipboard;
 use crate::timeline::{Copied, Gesture, OpenEditor, Timeline, Tool, passed_threshold};
+use crate::widgets;
 use gpui::{
     App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Window, point,
+    Window,
 };
 use moss_media_files::Peaks;
 use moss_project_model::{
@@ -100,11 +101,7 @@ pub struct Band {
 
 impl Band {
     pub fn bounds(self) -> Bounds<Pixels> {
-        let (a, b) = (self.pressed, self.now);
-        Bounds::from_corners(
-            point(a.x.min(b.x), a.y.min(b.y)),
-            point(a.x.max(b.x), a.y.max(b.y)),
-        )
+        widgets::area_between(self.pressed, self.now)
     }
 }
 
