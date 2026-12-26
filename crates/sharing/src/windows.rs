@@ -3,8 +3,11 @@
 use std::fs::{self, File};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawSocket, AsSocket};
 use std::path::Path;
+use std::time::Duration;
 
+use windows_sys::Win32::Networking::WinSock::{POLLWRNORM, SOCKET_ERROR, WSAPOLLFD, WSAPoll};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
@@ -31,6 +34,21 @@ pub fn available(folder: &Path) -> Option<u64> {
         )
     };
     (done != 0).then_some(bytes)
+}
+
+/// Whether a socket takes bytes, or has failed, within this time. A write that passes the time
+/// limit of its socket does not answer that: its bytes are on the way all the same.
+pub fn has_room(socket: &impl AsSocket, wait: Duration) -> io::Result<bool> {
+    let mut poll = WSAPOLLFD {
+        fd: socket.as_socket().as_raw_socket() as _,
+        events: POLLWRNORM,
+        revents: 0,
+    };
+    // SAFETY: `poll` is one entry, and its socket is borrowed until the call returns.
+    match unsafe { WSAPoll(&mut poll, 1, wait.as_millis() as i32) } {
+        SOCKET_ERROR => Err(io::Error::last_os_error()),
+        count => Ok(count != 0),
+    }
 }
 
 /// A file to upload, but not through a link. On macOS and Linux nobody can exchange the folder
