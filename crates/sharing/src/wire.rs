@@ -563,8 +563,13 @@ mod tests {
                 }
                 Instant::now()
             });
-            // It has written nothing for a while, so it waits.
-            while written.recv_timeout(3 * WRITE_WAIT).is_ok() {}
+            // It has written nothing for a while, so it waits, and it has not ended.
+            let stuck = loop {
+                if let Err(error) = written.recv_timeout(3 * WRITE_WAIT) {
+                    break error;
+                }
+            };
+            assert_eq!(stuck, mpsc::RecvTimeoutError::Timeout);
             let start = Instant::now();
             hang_up(socket);
             let waited = [reader, writer].map(|it| it.join().unwrap() - start);
