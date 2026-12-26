@@ -485,7 +485,7 @@ impl AudioEditor {
         };
         self.fit_pending = false;
         let extent = self.extent();
-        self.viewport.fit(start..end, 0..1, 0.0..0.0, extent);
+        self.viewport.fit_time(start..end, extent);
     }
 
     /// As in the tracks area, but only sideways: there is just one lane.
@@ -721,7 +721,7 @@ impl AudioEditor {
         let (p, m) = (event.position, event.modifiers);
         let Some(mut gesture) = self.gesture.take() else {
             // It shows what a press would do.
-            let inside = self.areas.lane.contains(&p);
+            let inside = self.areas.lane.contains(&p) || self.areas.ruler.contains(&p);
             if self.content.is_some() && (inside || self.pointer_inside) {
                 cx.notify();
             }

@@ -1135,6 +1135,7 @@ impl PianoRoll {
         }
         let Some(mut g) = self.gesture.take() else {
             let inside = self.areas.keys.contains(&event.position)
+                || self.areas.ruler.contains(&event.position)
                 || self.areas.lanes.contains(&event.position)
                 || self.areas.strip.contains(&event.position);
             if self.content.is_some() && (inside || self.pointer_inside) {
