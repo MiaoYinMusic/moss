@@ -120,6 +120,31 @@ fn measure_long_log(alternatives: usize) {
         };
         switch("open another alternative", &ids[1..]);
         switch("open Main", &ids[..1]);
+        let look_at = |id: &ChangeId| {
+            let there = editor.read_alternative(*id).expect("it is there");
+            (editor.last_change(*id), there)
+        };
+        let (_, time) = timed(|| ids.iter().map(look_at).count());
+        println!("{:40} {time:>10.1?}", "read all, one after the other");
+        let (_, time) = timed(|| ids.iter().map(|id| editor.last_change(*id)).max());
+        println!("{:40} {time:>10.1?}", "when each was changed last");
+        let file = NewRecording {
+            file: FileHash([7; 32]),
+            frames: 48_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        (editor.group("Record", |e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let clip = e.add_recording(track, file, 0, 0, "Take")?;
+            e.delete_clips(&[clip])
+        }))
+        .expect("valid edits");
+        for name in ["look for a file in all others", "and again"] {
+            let (_, time) = timed(|| editor.audio_files());
+            println!("{name:40} {time:>10.1?}");
+        }
         let (done, time) = timed(|| editor.new_alternative("Another"));
         done.expect("the disk has room");
         println!("{:40} {time:>10.1?}", "begin an alternative");

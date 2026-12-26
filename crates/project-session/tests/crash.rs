@@ -455,7 +455,8 @@ fn a_switch_that_is_killed_leaves_everything_in_its_own_alternative() {
     let mut seen = [0; 3];
     for attempt in 0..kills {
         let temp = TempFolder::new("kill-switch");
-        let later = Duration::from_micros(attempt * 7919 % 12_000);
+        // Over several switches, also on a slow computer.
+        let later = Duration::from_micros(attempt * 7919 % 60_000);
         kill(temp.path(), "switch", None, later);
         let song = temp.path().join("Song.moss");
         let (mut s, repaired) = Session::open(&song, setup(temp.path())).unwrap();
