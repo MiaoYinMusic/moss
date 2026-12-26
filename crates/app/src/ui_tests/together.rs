@@ -3,7 +3,7 @@
 use super::*;
 
 /// It is there as soon as the project is shared, without opening a panel.
-fn share(rig: &mut Rig) {
+pub(super) fn share(rig: &mut Rig) {
     for id in ["play-alone", "play-together", "play-together-help"] {
         assert!(!rig.is_shown(id));
     }
