@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use freezing::*;
 use moss_project_model::{
-    Automated, NewNote, TICKS_PER_QUARTER as BEAT, Tap, TrackId, TrackKind,
+    Automated, NewNote, NewTake, NewTakes, TICKS_PER_QUARTER as BEAT, Tap, TrackId, TrackKind,
     UndoScope,
 };
 use moss_project_session::{
@@ -307,6 +307,41 @@ fn solo_never_reaches_a_detector() {
     until_frozen(&mut rig, &song);
     check(&mut rig, &heard);
     assert_eq!(rig.freeze_state(song.bass), FreezeState::Frozen);
+}
+
+/// Nothing in the project changes by that, so the frozen track plays its file.
+#[test]
+fn a_take_of_what_steers_a_frozen_track_can_be_heard() {
+    let mut rig = Rig::new("Anna");
+    let (voice, file) = sing(&mut rig);
+    let takes = NewTakes {
+        file,
+        frames: BAR_SAMPLES as u64 / 2,
+        bpm: rig.project().bpm(),
+        takes: vec![NewTake {
+            start: 0,
+            end: BAR,
+            frame: 0.0,
+        }],
+    };
+    rig.edit(|e| e.record_takes(voice, &takes, "Take")).unwrap();
+    let clip = rig.project().clips_on(voice).next().unwrap().clone();
+    let take = rig.project().takes_of(&clip).unwrap().takes[0].id;
+    let (track, _) = bass(&mut rig);
+    let duck = rig.insert_plugin(track, effect(), None).unwrap();
+    wait_for(&mut rig, duck);
+    rig.edit(|e| e.set_side_chain(&[duck], Some(voice)))
+        .unwrap();
+    until_all_play(&mut rig, track);
+    freeze(&mut rig, track).unwrap();
+    until_unloaded(&mut rig);
+    rig.audition_take(clip.id, take, None, true).unwrap();
+    rig.until("the take plays", |rig| {
+        rig.auditioned_take().is_some_and(|take| take.is_playing)
+    });
+    assert!(peak(&rig.play_for(Duration::from_millis(300))) > 0.02);
+    assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
+    rig.end_audition();
 }
 
 // ---- several of them ------------------------------------------------------------------
