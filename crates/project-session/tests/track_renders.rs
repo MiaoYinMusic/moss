@@ -1798,7 +1798,9 @@ fn a_join_refused_at_the_last_moment_leaves_no_row_in_the_list() {
     assert_eq!(list(&rig)[0].0, done.recordings[0]);
 }
 
-/// Ben comes after the join, so he has never had the old recording.
+/// Others get a recording that no region uses only when they select it. Ben comes after the
+/// join, but the song can reach him in parts. If the first one still plays the old recording,
+/// he gets that, too.
 #[test]
 fn the_files_of_a_join_and_of_its_undo_reach_somebody_who_comes_later() {
     let mut anna = Rig::new("Anna");
@@ -1810,6 +1812,20 @@ fn the_files_of_a_join_and_of_its_undo_reach_somebody_who_comes_later() {
     let mut ben = share(&mut anna);
     let after = hear_the_same(&mut anna, &mut ben);
     assert_every_sample(&before, &after);
+    ben.until("the old recording is here, or it does not come", |s| {
+        !matches!(s.file_state(old), FileState::Downloading(_))
+    });
+    // From now on he has the whole song, and not the old recording.
+    ben.close();
+    let store = Store::open(ben.song().join("files")).unwrap();
+    if let Some(path) = store.path(&moss_media_files::Hash(old.0)) {
+        std::fs::remove_file(path).unwrap();
+    }
+    ben.open();
+    agree(&mut anna, &mut ben);
+    ben.until("he knows which files he needs", |s| {
+        s.sharing().uploads == Some(0)
+    });
     assert_eq!(list(&ben), list(&anna));
     let row = |file, name: &str, uses| (file, name.to_owned(), "Anna".to_owned(), uses);
     let new = done.recordings[0];
