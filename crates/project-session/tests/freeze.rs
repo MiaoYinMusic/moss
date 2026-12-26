@@ -279,6 +279,31 @@ fn a_freeze_waits_until_a_recording_is_in_the_song() {
 
 // ---- settings ---------------------------------------------------------------------
 
+/// The plug-in has not answered yet, for example to an agent.
+#[test]
+fn a_freeze_waits_for_a_knob_that_is_being_turned() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = bass(&mut rig);
+    rig.until("the knobs are known", |rig| {
+        rig.plugin_parameters(slot).is_some()
+    });
+    let state = |rig: &Rig| rig.project().slot(slot).unwrap().state;
+    let before = state(&rig);
+    let plugin = rig.plugin();
+    plugin.delay_set.set(true);
+    rig.set_plugin_parameter(slot, 7, 0.5).unwrap();
+    let job = rig.freeze_track(track).unwrap();
+    let start = Instant::now();
+    rig.until("a moment has passed", |_| {
+        start.elapsed() > Duration::from_millis(300)
+    });
+    assert!(rig.bounce_jobs().any(|(id, _)| id == job));
+    plugin.delay_set.set(false);
+    finish(&mut rig, job).unwrap();
+    assert_ne!(state(&rig), before);
+    file_of(&rig, track);
+}
+
 #[test]
 fn a_track_whose_settings_cannot_be_saved_is_not_frozen() {
     use std::os::unix::fs::PermissionsExt;
