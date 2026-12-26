@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::alternatives::Alternatives;
 use crate::project_file;
 use crate::{Change, ChangeError, ChangeId, Document, EditError, PersonId, Project, TrackId};
 
@@ -220,20 +221,31 @@ pub struct Glance {
     pub is_damaged: bool,
 }
 
+/// The alternative that was open last.
+pub(crate) fn last_open(log: &[Logged]) -> ChangeId {
+    let mut log = log.iter().rev();
+    let last = log.find_map(|logged| match logged {
+        Logged::Open(id) => Some(*id),
+        _ => None,
+    });
+    last.unwrap_or(ChangeId::MAIN)
+}
+
 /// What can be read in a project folder.
 pub(crate) struct Contents {
+    /// Of all alternatives.
     pub changes: Vec<Change>,
+    open: ChangeId,
     pub local: Option<Local>,
     pub is_damaged: bool,
 }
 
 impl Contents {
+    /// The song as it opens: the alternative that was open last, or Main if that is not possible.
     pub fn document(&self) -> Document {
-        let mut document = Document::default();
-        for change in &self.changes {
-            document.merge(change);
-        }
-        document
+        let song = |id| Alternatives::song(id, self.changes.iter());
+        let song = song(self.open).or_else(|_| song(ChangeId::MAIN));
+        song.expect("Main is always there")
     }
 }
 
@@ -348,12 +360,14 @@ impl ProjectFolder {
         if let Some(local) = &mut local {
             read_extra(path, local);
         }
+        let open = last_open(&records);
         let changes = records.into_iter().filter_map(|record| match record {
             Logged::Change(change) => Some(change),
             _ => None,
         });
         Ok(Contents {
             changes: changes.collect(),
+            open,
             local,
             is_damaged: length < bytes.len(),
         })
@@ -504,6 +518,11 @@ impl ProjectFolder {
 
     pub(crate) fn append_open(&mut self, alternative: ChangeId) -> io::Result<()> {
         self.append_record(5, &alternative.to_bytes())
+    }
+
+    /// Grows with everything that is written.
+    pub(crate) fn log_length(&self) -> u64 {
+        self.log_length
     }
 
     /// The log again as it is now.

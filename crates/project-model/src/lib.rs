@@ -52,7 +52,7 @@ pub use edit::{
     PitchTarget, QuantizeOptions, RegionAutomation, Retimed, Retiming, SavedMidiTake, Standing,
     Step, Stroke, begins_behind, passed_controls,
 };
-pub use editor::{Clock, EditError, Editor};
+pub use editor::{Clock, EditError, Editor, ReadAlternative};
 pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};
 pub use playback::instrument_renders::{Fit, RenderJob};
 pub use playback::track_renders::{

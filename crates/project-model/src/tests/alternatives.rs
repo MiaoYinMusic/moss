@@ -8,7 +8,7 @@ use super::project_folder::Scratch;
 use super::*;
 use crate::alternatives::with_largest;
 use crate::change::MixEdit;
-use crate::project_folder::read_log;
+use crate::project_folder::{ProjectFolder, read_log};
 use crate::{
     Agent, Alternative, ChangeId, ChangeKind, ControlKind, Document, EditError, NEWEST_FORMAT,
     NewControl, Outcome, UndoScope,
@@ -22,7 +22,7 @@ fn create(path: &Path, index: usize) -> Editor {
     Editor::create_with(path, person(index), session(index), Clock::fixed(1_000_000)).unwrap()
 }
 
-/// Closes the project and opens it again, as `Editor::open_as_left` does with another session.
+/// Closes the project and opens it again, as `Editor::open` does with another session.
 fn reopen(e: Editor, times: u64) -> (Editor, Option<String>) {
     let path = e.folder().unwrap().path().to_owned();
     let (me, session) = (e.project().person(e.me()).unwrap().clone(), e.session());
@@ -411,7 +411,7 @@ fn a_template_has_only_the_alternative_that_is_open() {
     snapshot
         .write(&path, "Rock", "Save as Template", &files, false)
         .unwrap();
-    let (new, repaired) = Editor::open_as_left(&path, person(1)).unwrap();
+    let (new, repaired) = Editor::open(&path, person(1)).unwrap();
     assert_eq!(repaired, None);
     assert_eq!(new.project().tracks_in_order()[0].name, "Lead");
     assert_eq!(new.alternatives().len(), 1);
@@ -1083,22 +1083,96 @@ fn an_alternative_whose_beginning_nobody_could_get_is_refused() {
     );
 }
 
-/// The app cannot show the others yet, so nobody could leave one.
+/// The start window draws a song without opening it.
 #[test]
-fn a_project_opens_in_main() {
-    let scratch = Scratch::new("alternative-first");
+fn a_glance_shows_the_alternative_that_opens() {
+    let scratch = Scratch::new("alternative-glance");
     let mut e = create(&scratch.project(), 0);
+    let track = plain_track(&mut e);
+    let glance = || ProjectFolder::glance(&scratch.project()).unwrap().project;
     let slow = e.new_alternative("Slow").unwrap();
-    e.audio_track();
-    drop(e);
-    let as_left = || Editor::open_as_left(&scratch.project(), person(0)).unwrap();
-    assert_eq!(as_left().0.alternative(), slow);
-    let (e, told) = Editor::open(&scratch.project(), person(0)).unwrap();
-    assert_eq!((e.alternative(), told), (ChangeId::MAIN, None));
-    assert_eq!(e.project().tracks_in_order().len(), 0);
-    drop(e);
-    // What is told and written down from now on is about Main.
-    assert_eq!(as_left().0.alternative(), ChangeId::MAIN);
+    e.rename_track(track, "Lead").unwrap();
+    assert_eq!(&glance(), e.project());
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    e.rename_track(track, "Pad").unwrap();
+    assert_eq!(&glance(), e.project());
+
+    // One that this Moss cannot open is not shown either.
+    e.open_alternative(slow).unwrap();
+    let main = e.look_into(ChangeId::MAIN).unwrap().project().clone();
+    let newer = from_a_newer_moss(&mut e, slow);
+    e.folder_mut().unwrap().append_raw(&newer.to_bytes());
+    assert_eq!(glance(), main);
+    let (e, told) = reopen(e, 1);
+    assert_eq!(e.alternative(), ChangeId::MAIN);
+    assert!(
+        told.unwrap()
+            .starts_with("Moss opened Main instead of “Slow”")
+    );
+}
+
+/// The settings of plug-ins and rides of faders come at the last moment.
+#[test]
+fn what_is_done_after_the_other_one_was_read_is_kept() {
+    let scratch = Scratch::new("alternative-late");
+    let mut e = create(&scratch.project(), 0);
+    let track = plain_track(&mut e);
+    let slow = e.new_alternative("Slow").unwrap();
+    let main = e.read_alternative(ChangeId::MAIN).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+    e.go_to(main).unwrap();
+    assert_eq!(e.alternative(), ChangeId::MAIN);
+    assert_ne!(e.project().track(track).unwrap().name, "Lead");
+    e.open_alternative(slow).unwrap();
+    assert_eq!(e.project().track(track).unwrap().name, "Lead");
+    assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Rename Track");
+}
+
+#[test]
+fn a_file_that_a_closed_alternative_plays_is_used() {
+    let scratch = Scratch::new("alternative-files");
+    let mut e = create(&scratch.project(), 0);
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "Verse").unwrap();
+    let slow = e.new_alternative("Slow").unwrap();
+    e.delete_clips(&[clip]).unwrap();
+    let used_by = |e: &Editor| {
+        let file = e.audio_files().remove(0);
+        assert_eq!(
+            file.is_used(),
+            file.uses() > 0 || !file.alternatives.is_empty()
+        );
+        (file.uses(), file.alternatives)
+    };
+    assert_eq!(used_by(&e), (0, vec![ChangeId::MAIN]));
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(used_by(&e), (1, vec![]));
+    e.delete_clips(&[clip]).unwrap();
+    assert_eq!(used_by(&e), (0, vec![]));
+
+    // Also in one that is deleted, because that can come back.
+    e.open_alternative(slow).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    e.delete_alternative(slow).unwrap();
+    assert_eq!(used_by(&e), (0, vec![slow]));
+}
+
+#[test]
+fn an_alternative_knows_when_it_was_changed_last() {
+    let scratch = Scratch::new("alternative-dates");
+    let mut e = create(&scratch.project(), 0);
+    let track = plain_track(&mut e);
+    let in_main = e.last_change(ChangeId::MAIN);
+    let slow = e.new_alternative("Slow").unwrap();
+    assert_eq!(e.last_change(slow), slow);
+    e.rename_track(track, "Lead").unwrap();
+    let in_slow = e.last_change(slow);
+    assert!(in_slow > slow);
+    e.rename_alternative(slow, "Slower").unwrap();
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(e.last_change(slow), in_slow);
+    assert_eq!(e.last_change(ChangeId::MAIN), in_main);
 }
 
 /// The disk is full right after the others can get it.
@@ -1653,7 +1727,7 @@ fn a_log_that_is_cut_off_anywhere_is_an_earlier_state() {
             e.rename_project("After").unwrap();
             let open = e.alternative();
             drop(e);
-            let (e, repaired) = Editor::open_as_left(&path, person(0)).unwrap();
+            let (e, repaired) = Editor::open(&path, person(0)).unwrap();
             assert_eq!((e.alternative(), repaired), (open, None));
             assert_eq!(e.project().name(), "After");
             drop(e);

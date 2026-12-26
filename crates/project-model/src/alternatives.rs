@@ -30,16 +30,18 @@
 //! change, only at its id and its size, so one that is too new for this Moss has its place,
 //! too.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::change::{MixEdit, NEWEST_FORMAT};
 use crate::edit::slots::FIRST_STATE;
+use crate::editor::NOT_SAVED;
 use crate::history::Step;
 use crate::{
-    Author, Change, ChangeError, ChangeId, ChangeKind, Document, EditError, Editor, PersonId,
-    Project,
+    AudioFile, Author, Change, ChangeError, ChangeId, ChangeKind, Document, EditError, Editor,
+    FileHash, PersonId, Project,
 };
 
 impl ChangeId {
@@ -252,7 +254,12 @@ pub(crate) struct Alternatives {
     too_new: Vec<ChangeId>,
     /// Something in the open one cannot be read.
     locked: Option<ChangeError>,
+    /// The audio files of the closed ones, and what was open and how many changes were closed
+    /// when they were looked up. See [`Editor::add_uses_elsewhere`].
+    files: RefCell<Option<FilesOfClosed>>,
 }
+
+type FilesOfClosed = ((ChangeId, usize), Vec<(FileHash, ChangeId)>);
 
 /// A change that does not belong to the open alternative, as it is stored and sent. The
 /// numbers are those of [`Step`].
@@ -266,6 +273,7 @@ pub(crate) struct Closed {
 }
 
 /// A change of any alternative, as it is stored and sent.
+#[derive(Clone)]
 pub(crate) struct Stored<'a> {
     pub change: &'a Change,
     pub number: Option<u64>,
@@ -470,7 +478,7 @@ impl Alternatives {
 
     /// Every change of every alternative as it is stored and sent, in the order of the log.
     /// `steps` are those of the open one.
-    pub fn with<'a>(&'a self, steps: &'a [Step]) -> impl Iterator<Item = Stored<'a>> {
+    pub fn with<'a>(&'a self, steps: &'a [Step]) -> impl Iterator<Item = Stored<'a>> + Clone {
         let last = std::iter::once(None);
         let mut place = 0;
         self.closed
@@ -509,15 +517,31 @@ impl Alternatives {
 
     /// Fails if nobody can go on in the open alternative.
     pub fn check(&self) -> Result<(), EditError> {
-        match self.locked {
-            None => Ok(()),
-            Some(ChangeError::TooNew) => Err(EditError::Impossible(
-                "this alternative was edited with a newer version of Moss; update Moss to work on it",
-            )),
-            Some(ChangeError::Damaged) => Err(EditError::Impossible(
-                "a change of this alternative is damaged; work in another one",
-            )),
+        self.locked.as_ref().map_or(Ok(()), |why| Err(locked(why)))
+    }
+
+    /// The song of one alternative, from all changes as they are stored. An editor that opens
+    /// it has the same.
+    pub fn song<'a>(
+        id: ChangeId,
+        changes: impl Iterator<Item = &'a Change> + Clone,
+    ) -> Result<Document, EditError> {
+        let all = Self::new(id, changes.clone())?;
+        let mut document = Document::default();
+        for change in changes {
+            let packed = change.packed();
+            let made_in = packed.map_or(ChangeId::MAIN, |(made_in, _)| made_in);
+            if !all.belongs(change, made_in, id) {
+                continue;
+            }
+            match packed {
+                Some((_, bytes)) => {
+                    document.merge(&change.unpack(bytes).map_err(|why| locked(&why))?);
+                }
+                None => document.merge(change),
+            }
         }
+        Ok(document)
     }
 
     /// Main and then the others, the oldest first.
@@ -553,6 +577,15 @@ impl Alternatives {
     }
 }
 
+fn locked(why: &ChangeError) -> EditError {
+    EditError::Impossible(match why {
+        ChangeError::TooNew => {
+            "this alternative was edited with a newer version of Moss; update Moss to work on it"
+        }
+        ChangeError::Damaged => "a change of this alternative is damaged; work in another one",
+    })
+}
+
 /// As much of a name as fits into one line of a menu.
 fn one_line(name: &str) -> String {
     // These break the line, or turn the text around them.
@@ -575,7 +608,8 @@ fn set_later<T>(
     }
 }
 
-const NOT_THERE: EditError = EditError::Impossible("this alternative is not in the project");
+pub(crate) const NOT_THERE: EditError =
+    EditError::Impossible("this alternative is not in the project");
 
 impl Editor {
     /// Main, and then the others, the oldest first, also those that somebody has deleted.
@@ -600,8 +634,7 @@ impl Editor {
     /// Like all that follows, this is no edit of the song. So it fails within a gesture, also
     /// one that only [`Self::with_groups`] has begun.
     pub fn new_alternative(&mut self, name: &str) -> Result<ChangeId, EditError> {
-        self.between_gestures()?;
-        self.alternatives.check()?;
+        self.check_new_alternative(name)?;
         let name = a_name(name)?;
         if self.is_shared() {
             if self.has_more_than_others() {
@@ -647,14 +680,54 @@ impl Editor {
         Project::of(&others) != self.project
     }
 
-    /// Opens another one, as if the project had been closed in between. Anything in
-    /// [`Self::take_dirty`] may be different after this. If it fails, nothing has changed.
+    /// Reads another one and goes there, see [`Self::go_to`].
     pub fn open_alternative(&mut self, id: ChangeId) -> Result<(), EditError> {
+        if id == self.alternatives.open {
+            return self.between_gestures();
+        }
+        let there = self.read_alternative(id)?;
+        self.go_to(there)
+    }
+
+    /// Whether [`Self::new_alternative`] can work: what a person can do something about.
+    pub fn check_new_alternative(&self, name: &str) -> Result<(), EditError> {
         self.between_gestures()?;
-        match self.alternatives.is_there(id) {
-            true if id == self.alternatives.open => Ok(()),
-            true => self.switch_to(id),
-            false => Err(NOT_THERE),
+        self.alternatives.check()?;
+        if self.folder().is_none() {
+            return Err(NOT_SAVED);
+        }
+        a_name(name).map(drop)
+    }
+
+    /// When something was changed last in an alternative, or when it was made.
+    pub fn last_change(&self, id: ChangeId) -> ChangeId {
+        let all = self.alternatives.with(&self.history.steps);
+        let mine = all.filter(|it| it.change.made_in() == id && !it.change.is_of_list());
+        mine.map(|it| it.change.id).max().unwrap_or(id).max(id)
+    }
+
+    /// The files that other alternatives play than the open one, also deleted ones, which can
+    /// come back.
+    pub(crate) fn add_uses_elsewhere(&self, files: &mut HashMap<FileHash, AudioFile>) {
+        let key = (self.alternatives.open, self.alternatives.count());
+        let mut found = self.alternatives.files.borrow_mut();
+        // What is closed does not change while this one is open.
+        if found.as_ref().is_none_or(|(made_for, _)| *made_for != key) {
+            let mut uses = Vec::new();
+            for id in self.alternatives.ids().filter(|id| *id != key.0) {
+                let all = self.alternatives.with(&self.history.steps);
+                // Nobody can say what plays in one that a newer Moss has edited.
+                if let Ok(song) = Alternatives::song(id, all.map(|it| it.change)) {
+                    let files = Project::of(&song).files_heard();
+                    uses.extend(files.into_iter().map(|file| (file, id)));
+                }
+            }
+            *found = Some((key, uses));
+        }
+        for (file, id) in found.iter().flat_map(|(_, uses)| uses) {
+            if let Some(row) = files.get_mut(file) {
+                row.alternatives.push(*id);
+            }
         }
     }
 
