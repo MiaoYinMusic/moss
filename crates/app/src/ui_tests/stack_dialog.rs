@@ -233,11 +233,27 @@ fn the_stack_dialog_gives_the_keys_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn musical_typing_leaves_its_letters_to_the_stack_dialog(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.cx.update(|window, _| window.activate_window());
+    r.double_click(region);
     r.press("cmd-k", false);
-    r.frames();
+    r.tick();
+    let plays = |r: &mut Rig| {
+        r.press("a", false);
+        r.tick();
+        let is_held =
+            r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60));
+        r.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse("a").unwrap(),
+        });
+        is_held
+    };
+    assert!(plays(&mut r));
+    r.open_stack_dialog();
+    assert!(!plays(&mut r));
+    r.press("escape", false);
     for (key, _, kind, _) in KINDS {
         r.ask_for_stack();
-        r.makes_none(|r| r.press("a", false));
         let new = r.makes_one(|r| r.press(key, false));
         assert_eq!(r.about_stack(new).0, kind);
         r.press("cmd-z", false);
@@ -252,6 +268,8 @@ fn the_stack_dialog_counts_a_main_track_once(cx: &mut TestAppContext) {
     r.pick(4, shift());
     assert_eq!(r.tracks().len(), 4);
     r.open_stack_dialog();
+    let shown = (r.timeline).read_with(r.cx, |t, cx| t.tracks_for_stack(cx));
+    assert_eq!(shown, Ok(vec![main, GUITAR]));
     let new = r.makes_one(|r| r.press("s", false));
     let (_, name, inside) = r.about_stack(new);
     assert_eq!((name.as_str(), inside), ("Sum 2", vec![main, GUITAR]));
