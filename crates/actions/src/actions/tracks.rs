@@ -539,6 +539,8 @@ struct CreateStack {
     tracks: Vec<TrackRef>,
     kind: Stack,
     name: Option<String>,
+    /// #RRGGBB or auto.
+    colour: Option<String>,
     r#as: Option<String>,
 }
 impl Act for CreateStack {
@@ -548,9 +550,11 @@ impl Act for CreateStack {
             Stack::Folder => moss_project_model::StackKind::Folder,
             Stack::Summing => moss_project_model::StackKind::Summing,
         };
-        let id =
-            s.editor
-                .create_track_stack(&ids, kind, self.name.as_deref().unwrap_or_default())?;
+        let name = self.name.as_deref().unwrap_or_default();
+        let id = s.editor.create_track_stack(&ids, kind, name)?;
+        if let Some(text) = self.colour {
+            s.editor.set_track_colour(id, colour(&text)?)?;
+        }
         Ok(
             json!({"track":s.made(Thing::Track(id),self.r#as.as_deref())?,"affected":affected(s,&[id])}),
         )

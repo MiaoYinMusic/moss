@@ -112,7 +112,7 @@
 | 要改的 | 操作和参数 |
 | --- | --- |
 | 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
-| 轨道文件夹 | 用 `create_track_stack` 建文件夹，给 `tracks`、`kind`（`folder` 或 `summing`）和可省略的 `name`。`flatten_track_stack` 拆开，`convert_folder_stack` 把 Folder 换成 Summing，两个都给主轨的 `track`。`move_tracks` 的 `stack` 指定放进哪个文件夹，`null` 是最外面一层。复制或删除主轨时包含所有子轨。`delete_track` 的 `tracks` 列出所有删除的轨道 |
+| 轨道文件夹 | 用 `create_track_stack` 建文件夹，给 `tracks`、`kind`（`folder` 或 `summing`），还可以给 `name` 和 `colour`（`#RRGGBB`）。`flatten_track_stack` 拆开，`convert_folder_stack` 把 Folder 换成 Summing，两个都给主轨的 `track`。`move_tracks` 的 `stack` 指定放进哪个文件夹，`null` 是最外面一层。复制或删除主轨时包含所有子轨。`delete_track` 的 `tracks` 列出所有删除的轨道 |
 
 - `set_strip`、`set_output`、`add_send`、`add_effect`、`delete_track`、`duplicate_track` 选 `track` 或 `tracks` 之一。
 - 列表按给出的顺序，不能为空、不能重复。点名的轨道只要有一条不合适，整次请求就不做。原来的单数结果和 `as` 指第一项。复数结果 `tracks`、`sends`、`slots` 给出全部编号。

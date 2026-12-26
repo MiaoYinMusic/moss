@@ -1,0 +1,432 @@
+//! The Create Track Stack dialog. What a stack does is tested in `stacks`.
+
+use super::*;
+use crate::project_window::track_dialogs::Dialog;
+use crate::timeline::Tool;
+use crate::ui_tests::new_track::click_at_once;
+use crate::ui_tests::stacks::{ben_edits, command, shift, stack};
+use crate::widgets::theme;
+use gpui::EntityInputHandler;
+use moss_project_model::StackKind;
+
+/// The letter, the card, and what they make.
+const KINDS: [(&str, &str, StackKind, &str); 2] = [
+    ("f", "folder-stack", StackKind::Folder, "Folder 1"),
+    ("s", "summing-stack", StackKind::Summing, "Sum 1"),
+];
+const DRUMS_TRACK: TrackId = TrackId::from_raw(2);
+const BASS: TrackId = TrackId::from_raw(3);
+const GUITAR: TrackId = TrackId::from_raw(4);
+
+impl Rig<'_> {
+    /// For Drums and Bass.
+    fn ask_for_stack(&mut self) {
+        self.pick(1, Modifiers::default());
+        self.pick(2, shift());
+        self.open_stack_dialog();
+    }
+
+    fn open_stack_dialog(&mut self) {
+        self.press("shift-cmd-d", false);
+        self.frames();
+        assert_eq!(self.chosen_kind(), Some(StackKind::Summing));
+    }
+
+    /// The one with the green edge, as long as the dialog is open.
+    fn chosen_kind(&mut self) -> Option<StackKind> {
+        let edge = self.cx.debug_bounds("chosen-card")?.center();
+        let mut kinds = KINDS.into_iter();
+        let (_, _, kind, _) = kinds.find(|(_, card, ..)| {
+            let card = self.cx.debug_bounds(card).unwrap();
+            card.contains(&edge)
+        })?;
+        Some(kind)
+    }
+
+    /// How wide the names of the tracks are that go in. Without any, it says why.
+    fn names_width(&mut self) -> Option<Pixels> {
+        self.frames();
+        let names = self.cx.debug_bounds("stack-tracks");
+        assert_eq!(self.is_shown("stack-problem"), names.is_none());
+        names.map(|names| names.size.width)
+    }
+
+    fn about_stack(&mut self, id: TrackId) -> (StackKind, String, Vec<TrackId>) {
+        self.project(|p| {
+            let name = p.track(id).unwrap().name.clone();
+            (p.stack_kind(id).unwrap(), name, p.subtracks(id).to_vec())
+        })
+    }
+
+    /// The rows in History.
+    fn steps(&mut self) -> Vec<String> {
+        let history = (self.document).read_with(self.cx, |w, _| w.session().history());
+        history.into_iter().map(|step| step.label).collect()
+    }
+
+    fn focused(&mut self) -> Option<gpui::FocusHandle> {
+        self.cx.update(|window, cx| window.focused(cx))
+    }
+}
+
+#[gpui::test]
+fn stack_dialog_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let inside = vec![DRUMS_TRACK, BASS];
+    for (key, _, kind, name) in KINDS {
+        r.ask_for_stack();
+        r.makes_none(|r| r.press(key, true));
+        for modifier in ["cmd", "ctrl", "alt"] {
+            r.makes_none(|r| r.press(format!("{modifier}-{key}").leak(), false));
+        }
+        assert_eq!(r.chosen_kind(), Some(StackKind::Summing));
+        let new = r.makes_one(|r| r.press(key, false));
+        assert_eq!(r.about_stack(new), (kind, name.into(), inside.clone()));
+        r.press("cmd-z", false);
+    }
+
+    // Return makes the chosen one, and the arrows choose the other.
+    for (keys, kind) in [
+        (&["left"][..], StackKind::Folder),
+        (&["right"], StackKind::Folder),
+        (&["left", "right"], StackKind::Summing),
+    ] {
+        r.ask_for_stack();
+        for key in keys {
+            r.makes_none(|r| r.press(key, false));
+        }
+        assert_eq!(r.chosen_kind(), Some(kind), "{keys:?}");
+        r.makes_none(|r| r.press("enter", true));
+        let new = r.makes_one(|r| r.press("enter", false));
+        assert_eq!(r.about_stack(new).0, kind, "{keys:?}");
+        r.press("cmd-z", false);
+    }
+
+    r.ask_for_stack();
+    r.makes_none(|r| r.press("escape", false));
+    assert_eq!(r.chosen_kind(), None);
+}
+
+#[gpui::test]
+fn a_click_chooses_a_kind_and_a_double_click_creates_the_stack(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for (_, card, kind, _) in KINDS {
+        r.ask_for_stack();
+        r.makes_none(|r| r.click_widget(card));
+        assert_eq!(r.chosen_kind(), Some(kind));
+        let new = r.makes_one(|r| r.click_widget("create-stack"));
+        assert_eq!(r.about_stack(new).0, kind);
+        r.press("cmd-z", false);
+        r.ask_for_stack();
+        let place = r.center(card);
+        let new = r.makes_one(|r| r.double_click(place));
+        assert_eq!(r.about_stack(new).0, kind);
+        r.press("cmd-z", false);
+    }
+    // More clicks before the next frame.
+    r.ask_for_stack();
+    let create = r.center("create-stack");
+    r.makes_one(|r| {
+        r.cx.update(|window, cx| {
+            for click_count in [1, 1, 2] {
+                click_at_once(create, click_count, window, cx);
+            }
+        });
+    });
+}
+
+#[gpui::test]
+fn letters_are_text_in_the_name_of_a_stack(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.ask_for_stack();
+    r.makes_none(|r| r.cx.simulate_keystrokes("tab f->f s->s left right"));
+    assert_eq!(r.chosen_kind(), Some(StackKind::Summing));
+    let new = r.makes_one(|r| r.press("enter", false));
+    let inside = vec![DRUMS_TRACK, BASS];
+    assert_eq!(
+        r.about_stack(new),
+        (StackKind::Summing, "fs".into(), inside)
+    );
+    r.press("cmd-z", false);
+
+    // Tab goes back to the cards.
+    r.ask_for_stack();
+    r.makes_none(|r| r.cx.simulate_keystrokes("tab s->s tab"));
+    let new = r.makes_one(|r| r.press("f", false));
+    let (kind, name, _) = r.about_stack(new);
+    assert_eq!((kind, name.as_str()), (StackKind::Folder, "s"));
+    r.press("cmd-z", false);
+
+    r.ask_for_stack();
+    r.makes_none(|r| r.cx.simulate_keystrokes("tab s->s escape"));
+    assert_eq!(r.chosen_kind(), None);
+}
+
+/// An input method for Chinese gets its own Return.
+#[gpui::test]
+fn a_name_that_is_being_composed_keeps_its_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.ask_for_stack();
+    r.press("tab", false);
+    let name = r.timeline(|t| match &t.dialog {
+        Some(Dialog::Stack(form)) => form.name.clone(),
+        _ => panic!("no dialog"),
+    });
+    name.update_in(r.cx, |name, window, cx| {
+        name.replace_and_mark_text_in_range(None, "gu", None, window, cx);
+    });
+    for key in ["enter", "tab", "escape"] {
+        r.makes_none(|r| r.press(key, false));
+        assert_eq!(r.chosen_kind(), Some(StackKind::Summing), "{key}");
+        assert!(name.update(r.cx, |name, _| name.is_composing()), "{key}");
+    }
+    name.update_in(r.cx, |name, window, cx| {
+        name.replace_text_in_range(None, "鼓", window, cx);
+    });
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(r.about_stack(new).1, "鼓");
+}
+
+#[gpui::test]
+fn the_name_and_the_color_of_a_stack_are_part_of_one_step(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (tracks, mut steps) = (r.all_tracks(), r.steps());
+    r.ask_for_stack();
+    r.click_and_draw("new-stack-name");
+    r.cx.simulate_input("Rhythm");
+    r.click_and_draw("new-color-6");
+    // A press beside the name gives the letters back.
+    let new = r.makes_one(|r| r.press("f", false));
+    let (kind, name, _) = r.about_stack(new);
+    assert_eq!((kind, name.as_str()), (StackKind::Folder, "Rhythm"));
+    let colour = |r: &mut Rig, id| r.project(|p| p.track(id).unwrap().colour);
+    assert_eq!(colour(&mut r, new), Some(theme::person(5)));
+    steps.push("Create Track Stack".into());
+    assert_eq!(r.steps(), steps);
+    r.press("cmd-z", false);
+    assert_eq!(r.all_tracks(), tracks);
+
+    // The first dot takes the choice back. Spaces are no name.
+    r.ask_for_stack();
+    r.click_and_draw("new-color-6");
+    r.click_and_draw("new-color-0");
+    r.click_and_draw("new-stack-name");
+    r.cx.simulate_input("  ");
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(colour(&mut r, new), None);
+    assert_eq!(r.about_stack(new).1, "Sum 1");
+}
+
+#[gpui::test]
+fn the_stack_dialog_gives_the_keys_back(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("x", false);
+    r.frames();
+    let splitter = r.center("splitter");
+    r.click(splitter + point(px(0.), px(60.)));
+    let before = r.focused();
+    r.timeline.update(r.cx, |t, _| t.tool = Tool::Scissors);
+    let (tracks, steps) = (r.tracks(), r.steps());
+    for leave in [
+        (|r: &mut Rig| r.press("escape", false)) as fn(&mut Rig),
+        |r| r.click_widget("cancel-track"),
+        |r| r.click(point(px(5.), px(5.))),
+        |r| r.cx.simulate_keystrokes("tab escape"),
+    ] {
+        r.open_stack_dialog();
+        assert_ne!(r.focused(), before);
+        r.click_widget("folder-stack");
+        r.makes_none(leave);
+        assert_eq!(r.chosen_kind(), None);
+        assert_eq!(r.focused(), before);
+        assert_eq!((r.tracks(), r.steps()), (tracks.clone(), steps.clone()));
+        assert_eq!(r.timeline(|t| t.tool), Tool::Scissors);
+    }
+    r.open_stack_dialog();
+    r.makes_one(|r| r.press("s", false));
+    assert_eq!(r.focused(), before);
+
+    // Its menu has the keys before the dialog.
+    let track = r.header(1, 40., 40.);
+    r.right_click(track);
+    r.press("escape", false);
+    let before = r.focused();
+    r.right_click(track);
+    r.press_all(&["down", "down", "down", "down", "enter"]);
+    r.frames();
+    assert_eq!(r.chosen_kind(), Some(StackKind::Summing));
+    r.press("escape", false);
+    assert_eq!(r.focused(), before);
+}
+
+#[gpui::test]
+fn musical_typing_leaves_its_letters_to_the_stack_dialog(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.cx.update(|window, _| window.activate_window());
+    r.double_click(region);
+    r.press("cmd-k", false);
+    r.tick();
+    let plays = |r: &mut Rig| {
+        r.press("a", false);
+        r.tick();
+        let is_held =
+            r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60));
+        r.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse("a").unwrap(),
+        });
+        is_held
+    };
+    assert!(plays(&mut r));
+    r.open_stack_dialog();
+    assert!(!plays(&mut r));
+    r.press("escape", false);
+    for (key, _, kind, _) in KINDS {
+        r.ask_for_stack();
+        let new = r.makes_one(|r| r.press(key, false));
+        assert_eq!(r.about_stack(new).0, kind);
+        r.press("cmd-z", false);
+    }
+}
+
+#[gpui::test]
+fn the_stack_dialog_counts_a_main_track_once(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let main = stack(&mut r, 1, 2);
+    // With its two subtracks.
+    r.pick(4, shift());
+    assert_eq!(r.tracks().len(), 4);
+    r.open_stack_dialog();
+    let shown = r.timeline.read_with(r.cx, |t, cx| match &t.dialog {
+        Some(Dialog::Stack(form)) => t.tracks_for_stack(form, cx),
+        _ => Err("no dialog"),
+    });
+    assert_eq!(shown, Ok(vec![main, GUITAR]));
+    let new = r.makes_one(|r| r.press("s", false));
+    let (_, name, inside) = r.about_stack(new);
+    assert_eq!((name.as_str(), inside), ("Sum 2", vec![main, GUITAR]));
+}
+
+#[gpui::test]
+fn the_stack_dialog_shows_what_is_left_of_the_selection(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.ask_for_stack();
+    let both = r.names_width();
+    ben_edits(&mut r, |e| e.delete_tracks(&[DRUMS_TRACK]).unwrap());
+    let one = r.names_width();
+    assert!(one.is_some() && one < both, "{one:?} of {both:?}");
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(r.about_stack(new).2, [BASS]);
+
+    r.open_stack_dialog();
+    let all = r.all_tracks();
+    ben_edits(&mut r, |e| e.delete_tracks(&all).unwrap());
+    assert_eq!(r.names_width(), None);
+    let banner = |r: &mut Rig| {
+        let text = |w: &Workspace| w.notices.banner().map(|notice| notice.text.clone());
+        r.document.read_with(r.cx, |w, _| text(w))
+    };
+    let before = banner(&mut r);
+    let card = r.center("folder-stack");
+    for act in [
+        (|r, _| r.press("enter", false)) as fn(&mut Rig, Point<Pixels>),
+        |r, _| r.press("s", false),
+        |r, _| r.click_widget("create-stack"),
+        |r, card| r.double_click(card),
+    ] {
+        r.makes_none(|r| act(r, card));
+        assert_eq!(r.names_width(), None, "it stays and says why");
+    }
+    assert_eq!(banner(&mut r), before);
+}
+
+/// A finished recording selects its track, and another one takes the place of what is gone.
+#[gpui::test]
+fn the_stack_dialog_keeps_the_tracks_it_was_opened_for(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.ask_for_stack();
+    let both = r.names_width();
+    (r.document).update(r.cx, |w, cx| w.select_track(GUITAR, cx));
+    assert_eq!(r.names_width(), both);
+    let new = r.makes_one(|r| r.press("s", false));
+    assert_eq!(r.about_stack(new).2, [DRUMS_TRACK, BASS]);
+    r.press("cmd-z", false);
+
+    r.ask_for_stack();
+    ben_edits(&mut r, |e| e.delete_tracks(&[DRUMS_TRACK, BASS]).unwrap());
+    assert_ne!(r.selected_track(), BASS);
+    assert_eq!(r.names_width(), None);
+    for key in ["f", "s", "enter"] {
+        r.makes_none(|r| r.press(key, false));
+    }
+}
+
+#[gpui::test]
+fn stereo_out_stays_outside_stacks(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let select = |r: &mut Rig, tracks: &[TrackId]| {
+        (r.document).update(r.cx, |w, cx| {
+            w.select_tracks(tracks[0], tracks, false, cx);
+        });
+        r.frames();
+    };
+    // As in the menu.
+    select(&mut r, &[TrackId::OUTPUT]);
+    r.press("shift-cmd-d", false);
+    r.frames();
+    assert_eq!(r.chosen_kind(), None);
+
+    select(&mut r, &[BASS, TrackId::OUTPUT]);
+    r.open_stack_dialog();
+    assert_eq!(r.names_width(), None);
+    r.makes_none(|r| r.press("enter", false));
+    r.makes_none(|r| r.click_widget("create-stack"));
+    r.press("escape", false);
+    r.pick(2, Modifiers::default());
+    r.open_stack_dialog();
+    assert!(r.names_width().is_some());
+}
+
+#[gpui::test]
+fn many_long_names_do_not_change_the_stack_dialog(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.ask_for_stack();
+    let few = r.cx.debug_bounds("new-stack").unwrap().size;
+    r.press("escape", false);
+    (r.document).update(r.cx, |w, cx| {
+        for track in ["Left", "Right", "Middle"] {
+            let name = format!("Background Vocals {track}, Doubled in the Chorus");
+            w.edit(cx, |e| e.add_track(TrackKind::Audio, &name, None));
+        }
+    });
+    r.frames();
+    r.pick(0, Modifiers::default());
+    let all = r.all_tracks();
+    assert_eq!(all.len(), 11);
+    (r.document).update(r.cx, |w, cx| w.select_tracks(all[0], &all, false, cx));
+    r.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    r.open_stack_dialog();
+    let [dialog, names, cancel] =
+        ["new-stack", "stack-tracks", "cancel-track"].map(|id| r.cx.debug_bounds(id).unwrap());
+    assert_eq!(dialog.size, few);
+    assert!(dialog.top() >= px(0.0) && dialog.bottom() <= px(480.0));
+    assert!(names.left() > dialog.left() && names.right() < cancel.left());
+    let new = r.makes_one(|r| r.press("f", false));
+    assert_eq!(r.about_stack(new).2, all);
+}
+
+/// ⇧⌘H and ⇧⌘G stay as fast as they were.
+#[gpui::test]
+fn the_two_commands_ask_nothing(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for (key, (_, _, kind, name)) in ["shift-cmd-h", "shift-cmd-g"].into_iter().zip(KINDS) {
+        r.pick(1, Modifiers::default());
+        r.pick(3, command());
+        let new = r.makes_one(|r| r.press(key, false));
+        assert_eq!(
+            r.about_stack(new),
+            (kind, name.into(), vec![DRUMS_TRACK, GUITAR])
+        );
+        r.press("cmd-z", false);
+    }
+}

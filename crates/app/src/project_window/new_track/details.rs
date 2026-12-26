@@ -2,12 +2,9 @@
 
 use super::*;
 
-const LABEL: u32 = 0xc4c8c9;
-/// In front of the fields on the left, and of those on the right.
-const LABELS: [f32; 2] = [42.0, 101.0];
-const COLOURS: [&str; theme::TRACK_COLOURS] = [
-    "Blue", "Mint", "Apricot", "Purple", "Cyan", "Pink", "Lime", "Coral",
-];
+/// The labels in front of the fields on the left, and of those on the right.
+const LEFT: f32 = 42.0;
+const RIGHT: f32 = 101.0;
 
 impl NewTrack {
     // ---- choosing ----------------------------------------------------------
@@ -79,7 +76,7 @@ impl NewTrack {
         let automatic =
             (self.document.read(cx).session().editor()).automatic_name(self.draft.card.kind());
         (self.name).update(cx, |field, _| field.set_placeholder(automatic));
-        let name = well("new-track-name", &self.name, window, cx)
+        let name = cards::well("new-track-name", &self.name, window, cx)
             .flex_1()
             .h(px(30.0))
             .px(px(8.0))
@@ -90,77 +87,23 @@ impl NewTrack {
             .gap(px(12.0))
             .child(row(
                 30.0,
-                labelled(0, "Name", name),
-                labelled(1, "Color", self.render_colours(cx)),
+                cards::labelled(LEFT, "Name", name),
+                cards::labelled(RIGHT, "Color", self.render_colours(cx)),
             ))
             .child(row(
                 30.0,
-                labelled(0, "Output", self.render_output(cx)),
-                labelled(1, "Number of Tracks", self.render_number(window, cx)),
+                cards::labelled(LEFT, "Output", self.render_output(cx)),
+                cards::labelled(RIGHT, "Number of Tracks", self.render_number(window, cx)),
             ))
             .child(self.render_checks(cx))
     }
 
     fn render_colours(&self, cx: &Context<Self>) -> Div {
-        let colours = (0..theme::TRACK_COLOURS).map(|index| Some(theme::person(index)));
-        let all = [None].into_iter().chain(colours);
-        div().flex_1().flex().justify_between().children(
-            all.enumerate()
-                .map(|(index, colour)| self.render_colour(index, colour, cx)),
-        )
-    }
-
-    fn render_colour(
-        &self,
-        index: usize,
-        colour: Option<u32>,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let id = SharedString::from(format!("new-color-{index}"));
-        let is_chosen = self.draft.colour == colour;
-        let name = match index.checked_sub(1) {
-            None => "Automatic",
-            Some(index) => COLOURS[index],
+        let choose = |this: &mut Self, colour, cx: &mut Context<Self>| {
+            this.change(cx, |draft| draft.colour = colour);
         };
-        let sign = match colour {
-            None => Some(icon(Icon::Reset, 14.0, theme::text())),
-            Some(_) => is_chosen.then(|| icon(Icon::Check, 15.0, rgb(0x101212).into())),
-        };
-        let ring = div()
-            .absolute()
-            .inset(px(-3.5))
-            .rounded_full()
-            .border(px(1.5))
-            .border_color(gpui::white())
-            .when(!is_chosen, |ring| {
-                ring.opacity(0.0)
-                    .group_hover(id.clone(), |ring| ring.opacity(1.0))
-            });
-        let button = div()
-            .id(id.clone())
-            .debug_selector(|| id.to_string())
-            .group(id.clone())
-            .relative()
-            .flex_none()
-            .size(px(18.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .border_1()
-            .border_color(rgba(0xffffff22))
-            .bg(colour.map_or(theme::panel(), |colour| rgb(colour).into()))
-            .shadow(vec![
-                BoxShadow::new(px(0.0), px(0.0), rgba(0x00000066).into()).spread_radius(px(1.0)),
-            ])
-            .cursor_pointer()
-            .tooltip(widgets::tip(name))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.change(cx, |draft| draft.colour = colour);
-            }))
-            .children(sign)
-            .child(ring);
-        widgets::findable(button, id, name)
+        let dots = cards::colour_dots(self.draft.colour, choose, cx);
+        div().flex_1().flex().justify_between().children(dots)
     }
 
     fn render_output(&self, cx: &Context<Self>) -> Div {
@@ -211,7 +154,7 @@ impl NewTrack {
             widgets::findable(button, id, name)
         };
         let digits = self.number.read(cx).text().len().max(1);
-        let number = well("new-track-number", &self.number, window, cx)
+        let number = cards::well("new-track-number", &self.number, window, cx)
             .w(px(34.0))
             .h_full()
             // A digit is 8 wide. The field begins at its left edge.
@@ -249,12 +192,16 @@ impl NewTrack {
         );
         row(
             16.0,
-            labelled(
-                0,
+            cards::labelled(
+                LEFT,
                 "",
                 div().children((card == Card::Audio).then_some(monitoring)),
             ),
-            labelled(1, "", div().children((card != Card::Bus).then_some(armed))),
+            cards::labelled(
+                RIGHT,
+                "",
+                div().children((card != Card::Bus).then_some(armed)),
+            ),
         )
     }
 }
@@ -266,52 +213,6 @@ fn row(height: f32, left: Div, right: Div) -> Div {
         .flex()
         .gap(px(24.0))
         .children([left, right].map(|part| part.flex_1().min_w_0()))
-}
-
-/// In the left column (0) or the right one (1).
-fn labelled(column: usize, label: &'static str, content: impl IntoElement) -> Div {
-    let label = div()
-        .flex_none()
-        .w(px(LABELS[column]))
-        .text_size(px(12.0))
-        .text_color(rgb(LABEL))
-        .child(label);
-    div()
-        .flex()
-        .items_center()
-        .gap(px(12.0))
-        .child(label)
-        .child(content)
-}
-
-/// Around a text field, which it gives the keys wherever it is pressed.
-fn well(id: &'static str, field: &Entity<TextField>, window: &Window, cx: &App) -> Stateful<Div> {
-    let focus = field.focus_handle(cx);
-    let edge = match focus.is_focused(window) {
-        true => theme::accent(),
-        false => gpui::transparent_black(),
-    };
-    let well = div()
-        .id(id)
-        .debug_selector(|| id.into())
-        .relative()
-        .flex_none()
-        .min_w_0()
-        .border_1()
-        .border_color(edge)
-        .bg(rgb(0x151718))
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(1.0), rgba(0x00000044).into())
-                .blur_radius(px(2.0))
-                .inset(),
-            under_light(),
-        ])
-        .on_any_mouse_down(move |_, window, cx| {
-            focus.focus(window, cx);
-            cx.stop_propagation();
-        })
-        .child(field.clone());
-    widgets::findable(well, id, field.read(cx).text().to_owned())
 }
 
 fn check(id: &'static str, label: &'static str, is_on: bool, is_off: bool) -> Stateful<Div> {
