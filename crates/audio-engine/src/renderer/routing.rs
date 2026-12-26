@@ -286,8 +286,8 @@ impl Level {
                     )
                     .any(|curve| {
                         let points = curve.points();
-                        let i = points.partition_point(|&(t, _)| t as f64 <= from);
-                        points.get(i).is_some_and(|&(t, _)| t as f64 <= to)
+                        let i = points.partition_point(|p| p.0 as f64 <= from);
+                        points.get(i).is_some_and(|p| p.0 as f64 <= to)
                     });
             for i in 0..count {
                 let frame = start + i;

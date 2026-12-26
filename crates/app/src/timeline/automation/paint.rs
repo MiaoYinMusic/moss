@@ -10,6 +10,8 @@ use crate::widgets::theme;
 
 /// Of a point.
 const DOT: f32 = 7.0;
+/// From one corner of a bent line to the next. It looks round.
+const CORNER: f64 = 2.0;
 
 /// Each kind has its own colour, the same on every track.
 pub fn colour(of: Automated) -> Hsla {
@@ -75,7 +77,8 @@ fn curve(t: &Timeline, lane: &Lane, track: &Track, p: &mut Painter, cx: &Context
             p.horizontal_line(y, bounds.left(), bounds.right(), colour.opacity(0.7));
         }
     } else {
-        let line: Vec<_> = (course(&shown.points, of, left, right).into_iter())
+        let step = CORNER * t.viewport.ticks_per_px();
+        let line: Vec<_> = (course(&shown.points, of, left, right, step).into_iter())
             .map(|(tick, height)| point(x(tick), y(height)))
             .collect();
         p.area(&line, bottom, colour.opacity(0.13));
@@ -95,6 +98,11 @@ fn curve(t: &Timeline, lane: &Lane, track: &Track, p: &mut Painter, cx: &Context
         if range.size.width > px(0.0) {
             p.rect(range, theme::text().opacity(0.1));
         }
+    }
+    // A ring, so that nobody takes it for a point.
+    for at in t.dots(lane, &shown.points, cx) {
+        p.rounded(around(at, DOT + 2.0), (DOT + 2.0) / 2.0, colour);
+        p.rounded(around(at, DOT - 2.0), (DOT - 2.0) / 2.0, theme::lcd());
     }
     for it in &shown.points {
         // The pencil leaves no points before it is lifted.
@@ -125,6 +133,9 @@ fn curve(t: &Timeline, lane: &Lane, track: &Track, p: &mut Painter, cx: &Context
         }
         p.line(&line, 2.0, theme::alarm());
     }
+    if let Some((at, text)) = t.bend_label(lane) {
+        tag(t, lane, at.x, at.y, text, p);
+    }
     if let Some(grabbed) = shown.grabbed {
         let text = session.text_of(of, grabbed.value);
         tag(
@@ -138,7 +149,7 @@ fn curve(t: &Timeline, lane: &Lane, track: &Track, p: &mut Painter, cx: &Context
     }
 }
 
-/// The value of a point that is dragged, next to it.
+/// The value of what is dragged, next to it.
 fn tag(t: &Timeline, lane: &Lane, x: Pixels, y: Pixels, text: String, p: &mut Painter) {
     let width = px(12.0 + 6.4 * text.chars().count() as f32);
     let height = px(17.0);

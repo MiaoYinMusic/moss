@@ -1,0 +1,80 @@
+# scripts/ui-tests/run-one-window.sh target/automation-bend scripts/ui-tests/automation-bend.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+click #tool-pencil
+click 610,150
+click 850,150
+wait-idle
+click #tool-pointer
+key a
+wait-idle
+# Over two regions: in for four bars, out for two, and a short line.
+double 595,200
+double 1075,150
+double 1315,200
+double 1345,170
+wait-state "0 0.0 dB, 61440 −36.6 dB, 307200 +6.0 dB, 430080 −36.6 dB, 445440 −5.4 dB" 30
+move 1200,300
+shot dots.png
+
+# The line goes along with the pointer, and the project waits for the release.
+down 835,177
+move 835,180
+move 835,188
+wait-state "61440 −36.6 dB, 307200 +6.0 dB, 430080" 30
+shot bending.png
+up 835,188
+wait-state "61440 −36.6 dB bend -53 %, 307200 +6.0 dB, 430080" 30
+# Beside the dot, with the keys of Logic.
+drag 1135,165 1135,157 ctrl-shift
+# Too short for a dot.
+drag 1330,185 1330,178 ctrl-shift
+wait-state "307200 +6.0 dB bend -67 %, 430080 −36.6 dB bend +52 %, 445440 −5.4 dB" 30
+move 1200,300
+shot bent.png
+
+# A new point leaves the course as it was, and it can be moved.
+click 955,175
+wait-state "61440 −36.6 dB bend -36 %, 245760 −9.9 dB bend -21 %, 307200 +6.0 dB bend -67 %" 30
+move 1200,300
+shot cut.png
+drag 955,175 955,160
+wait-state "61440 −36.6 dB bend -36 %, 245760 0.0 dB bend -21 %, 307200 +6.0 dB bend -67 %" 30
+key cmd-z
+key cmd-z
+wait-state "61440 −36.6 dB bend -53 %, 307200 +6.0 dB bend -67 %" 30
+
+# Both ends of a line take its shape along to another track.
+click 595,200
+click 1075,154 shift
+key cmd-c
+click 303,228
+key cmd-v
+wait-state "0 −36.6 dB bend -53 %, 245760 +6.0 dB" 30
+move 1200,300
+shot copied.png
+
+# A double-click on the dot makes the line straight.
+double 835,188
+wait-state "61440 −36.6 dB, 307200 +6.0 dB bend -67 %" 30
+key cmd-z
+wait-state "61440 −36.6 dB bend -53 %, 307200 +6.0 dB bend -67 %" 30
+
+move 1200,600
+key cmd-up
+key cmd-up
+wait-idle
+shot low.png
+key cmd-down
+key cmd-down
+key cmd-down
+key cmd-down
+key cmd-down
+key cmd-down
+wait-idle
+# Back to the first track.
+scroll 900,400 0 3000
+wait-idle
+shot high.png
+quit

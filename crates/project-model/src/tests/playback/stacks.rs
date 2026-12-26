@@ -41,7 +41,9 @@ fn flatten_merges_fader_travel_and_steps_or_changes_nothing() {
     let mut e = editor(0);
     let a = e.audio_track();
     let f = e.create_track_stack(&[a], Folder, "").unwrap();
-    e.add_points(Volume(a), &[(0, -40.), (1200, 3.)]).unwrap();
+    let bent = crate::Bend::new(0.6).unwrap();
+    e.add_course(Volume(a), &[(0, -40., bent), (1200, 3., bent)])
+        .unwrap();
     e.add_points(Volume(f), &[(0, 0.), (1000, 6.)]).unwrap();
     let old = e.project().clone();
     assert!(e.flatten_track_stack(f).is_err());
@@ -55,13 +57,64 @@ fn flatten_merges_fader_travel_and_steps_or_changes_nothing() {
     e.flatten_track_stack(f).unwrap();
     for t in 0..=1200 {
         let db = |p: &Project, of| p.curve(of).unwrap().at(t as f64);
+        // It looks at three places of each new line, so it can miss a little more than 0.01.
         assert!(
-            (db(e.project(), Volume(a)) - db(&old, Volume(f)) - db(&old, Volume(a))).abs() < 0.01
+            (db(e.project(), Volume(a)) - db(&old, Volume(f)) - db(&old, Volume(a))).abs() < 0.02
         );
         assert_eq!(db(e.project(), Mute(a)), f64::from(t < 600));
     }
     e.undo(Edits).unwrap();
     assert_eq!(e.project(), &old);
+}
+
+#[test]
+fn flatten_keeps_the_bends_if_only_one_fader_moves() {
+    let bend = |by| crate::Bend::new(by).unwrap();
+    for folder_moves in [false, true] {
+        // Near silence the sum is no such line any more, and is made of several.
+        for (low, most) in [(-18., 3), (-60., 30)] {
+            let mut e = editor(0);
+            let a = e.audio_track();
+            let f = e.create_track_stack(&[a], Folder, "").unwrap();
+            let (moves, stands) = if folder_moves { (f, a) } else { (a, f) };
+            let course = [
+                (0, low, bend(1.)),
+                (6000, 3., bend(-1.)),
+                (12000, low, bend(0.)),
+            ];
+            e.add_course(Volume(moves), &course).unwrap();
+            e.set_volume(stands, -2.).unwrap();
+            let old = e.project().curve(Volume(moves)).unwrap().clone();
+            e.flatten_track_stack(f).unwrap();
+            let points = e.project().points(Volume(a));
+            assert!(points.len() <= most, "{}", points.len());
+            assert!(points[0].bend.get() > 0.);
+            let new = e.project().curve(Volume(a)).unwrap();
+            for t in 0..=12000 {
+                let off = new.at(t as f64) + 2. - old.at(t as f64);
+                assert!(off.abs() < 0.03, "{low} at {t}: {off}");
+            }
+        }
+    }
+}
+
+/// The places where it looks at a bent line crowd at one end of it, here before the first tick.
+#[test]
+fn flatten_also_looks_into_a_short_bent_line() {
+    let mut e = editor(0);
+    let a = e.audio_track();
+    let f = e.create_track_stack(&[a], Folder, "").unwrap();
+    let bent = crate::Bend::new(1.).unwrap();
+    e.add_course(Volume(a), &[(0, -40., bent), (7, 6., bent)])
+        .unwrap();
+    e.set_volume(f, -10.).unwrap();
+    let old = e.project().curve(Volume(a)).unwrap().clone();
+    e.flatten_track_stack(f).unwrap();
+    let new = e.project().curve(Volume(a)).unwrap();
+    for t in 0..=7 {
+        let off = new.at(t as f64) + 10. - old.at(t as f64);
+        assert!(off.abs() < 0.03, "at {t}: {off}");
+    }
 }
 
 #[test]

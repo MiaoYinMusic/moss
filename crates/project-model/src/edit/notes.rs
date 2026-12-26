@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::automation::passed_points;
+use super::automation::{check_bend, left_out, passed_points};
 use super::{Made, title};
 use crate::project::value::Birth;
 use crate::{
-    ChangeKind, ClipId, Control, ControlId, ControlKind, EditError, Editor, Field, Hold, MAX_TIME,
-    Motion, Note, NoteId, ObjectId, Point, PointId, SourceId, Ticks, Value,
+    Bend, ChangeKind, ClipId, Control, ControlId, ControlKind, EditError, Editor, Field, Hold,
+    MAX_TIME, Motion, Note, NoteId, ObjectId, Point, PointId, SourceId, Ticks, Value,
 };
 
 /// A note to be added. Times are in time of the source; only
@@ -32,6 +32,8 @@ pub struct NewControl {
     /// See [`ControlKind`] for its range.
     pub amount: f32,
     pub hold: Hold,
+    /// See [`Control`].
+    pub bend: Bend,
 }
 
 impl From<&Note> for NewNote {
@@ -47,13 +49,14 @@ impl From<&Note> for NewNote {
 }
 
 impl NewControl {
-    /// One that goes on from no other.
+    /// One that goes on from no other, with a straight line to the next one.
     pub fn new(tick: Ticks, kind: ControlKind, amount: f32) -> Self {
         Self {
             tick,
             kind,
             amount,
             hold: Default::default(),
+            bend: Bend::STRAIGHT,
         }
     }
 }
@@ -65,6 +68,7 @@ impl From<&Control> for NewControl {
             kind: c.kind,
             amount: c.amount,
             hold: c.hold,
+            bend: c.bend,
         }
     }
 }
@@ -630,6 +634,8 @@ impl Editor {
         })
     }
 
+    /// Adds events as they are. Those of a plug-in parameter that has a course already go in
+    /// with [`Self::add_points`], which also cuts bent lines.
     pub fn add_controls(
         &mut self,
         source: SourceId,
@@ -661,6 +667,7 @@ impl Editor {
         ) {
             check_amount(control.kind, f64::from(control.amount))?;
         }
+        check_bend(control.kind.motion(), control.bend)?;
         let id = ControlId(self.new_id());
         let birth = Birth::Control {
             source,
@@ -669,6 +676,7 @@ impl Editor {
             amount: control.kind.limit(control.amount),
         };
         self.put(id, Field::BIRTH, birth);
+        self.put(id, Field::LINE_BEND, control.bend);
         self.put_hold(id.0, control.hold);
         Ok(id)
     }
@@ -718,11 +726,15 @@ impl Editor {
                     ));
                 }
                 check_amount(c.kind, f64::from(c.amount))?;
+                check_bend(c.kind.motion(), c.bend)?;
                 if before.tick != c.tick {
                     editor.put(c.id, Field::START, c.tick);
                 }
                 if before.amount != c.amount {
                     editor.put(c.id, Field::AMOUNT, f64::from(c.amount));
+                }
+                if before.bend != c.bend {
+                    editor.put(c.id, Field::LINE_BEND, c.bend);
                 }
             }
             Ok(())
@@ -874,7 +886,9 @@ impl Editor {
         points: &[(Ticks, f64)],
         fixed: f64,
     ) -> Result<(), EditError> {
-        self.write_controls_since(self.begin_automation(), source, kind, range, points, fixed)
+        let points = points.iter().map(|&(t, value)| (t, value, Bend::STRAIGHT));
+        let points: Vec<_> = points.collect();
+        self.write_controls_since(self.begin_automation(), source, kind, range, &points, fixed)
     }
 
     pub(super) fn write_controls_since(
@@ -883,7 +897,7 @@ impl Editor {
         source: SourceId,
         kind: ControlKind,
         range: Range<Ticks>,
-        points: &[(Ticks, f64)],
+        points: &[(Ticks, f64, Bend)],
         fixed: f64,
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Write Automation", |editor| {
@@ -894,7 +908,7 @@ impl Editor {
                     "choose an increasing range within the source time limits",
                 ));
             }
-            for &(tick, value) in points {
+            for &(tick, value, _) in points {
                 if !range.contains(&tick) {
                     return Err(EditError::OutOfRange(
                         "put every controller event inside the write range",
@@ -902,17 +916,9 @@ impl Editor {
                 }
                 check_amount(kind, value)?;
             }
-            let controls = editor.project.controls(source);
-            let events = controls
-                .iter()
-                .filter(|c| c.kind == kind)
-                .map(|c| crate::Point {
-                    id: crate::PointId(c.id.0),
-                    tick: c.tick,
-                    value: f64::from(c.amount),
-                });
-            let lane = pass.before_write(editor, &range, events);
-            let old = crate::Curve::new(kind.motion(), lane.iter().map(|p| (p.tick, p.value)));
+            let events = lane_of(&editor.project.controls(source), kind);
+            let lane = pass.before_write(editor, &range, events.into_iter());
+            let old = crate::Curve::of(kind.motion(), &lane);
             if old.is_none() && points.is_empty() {
                 return Ok(());
             }
@@ -922,21 +928,30 @@ impl Editor {
                     .filter(|curve| !step || tick >= curve.points()[0].0)
                     .map_or(fixed, |curve| curve.at(tick as f64))
             };
+            let bend = |from, to| (old.as_ref()).map_or(Bend::STRAIGHT, |c| c.bend_at(from, to));
             let (left, right) = (range.start - 1, range.end);
-            let mut new: BTreeMap<_, _> = points.iter().copied().collect();
+            let new = points
+                .iter()
+                .map(|&(tick, value, bend)| (tick, (value, bend)));
+            let mut new: BTreeMap<_, _> = new.collect();
             // Guard both slopes, even when the new point has the same height
             // as the cut. Steps have no incoming slope.
             if !step && left >= 0 && !lane.iter().any(|c| c.tick == left) {
-                new.insert(left, was(left));
+                new.insert(left, (was(left), Bend::STRAIGHT));
+            }
+            if let Some(point) = lane.iter().rfind(|c| c.tick <= left) {
+                editor.bend_line(point, bend(point.tick, left));
             }
             if !lane.iter().any(|c| c.tick == right) {
-                new.insert(right, was(right));
+                // The line that is cut goes on behind the range.
+                new.insert(right, (was(right), bend(right, MAX_TIME)));
             }
             for point in lane.iter().filter(|p| range.contains(&p.tick)) {
                 editor.put(point.id, Field::DELETED, true);
             }
-            for (tick, value) in new {
-                editor.put_control(source, &NewControl::new(tick, kind, value as f32))?;
+            for (tick, (value, bend)) in new {
+                let control = NewControl::new(tick, kind, value as f32);
+                editor.put_control(source, &NewControl { bend, ..control })?;
             }
             Ok(())
         })
@@ -988,19 +1003,19 @@ impl Editor {
                     "choose a thinning tolerance from 0 to 1",
                 ));
             }
-            let list = editor.project.controls(source);
-            let lane = (list.iter()).filter(|c| c.kind == kind && range.contains(&c.tick));
-            let point = |c: &Control| (c.tick, f64::from(c.amount));
-            let points: Vec<_> = lane.clone().map(point).collect();
-            let kept = match kind.motion() {
-                Motion::Step => thinned_steps(kind, &points, tolerance),
-                motion => crate::thinned(&points, motion, |v| v, tolerance),
-            };
-            let count = points.len() - kept.len();
-            let mut kept = kept.into_iter().peekable();
-            for c in lane {
-                if kept.next_if(|p| *p == point(c)).is_none() {
-                    editor.put(c.id, Field::DELETED, true);
+            let mut lane = lane_of(&editor.project.controls(source), kind);
+            lane.retain(|c| range.contains(&c.tick));
+            let mut count = 0;
+            // A bent line keeps both of its ends.
+            for lane in lane.chunk_by(|a, _| a.bend.is_straight()) {
+                let points: Vec<_> = lane.iter().map(|c| (c.tick, c.value)).collect();
+                let kept = match kind.motion() {
+                    Motion::Step => thinned_steps(kind, &points, tolerance),
+                    motion => crate::thinned(&points, motion, |v| v, tolerance),
+                };
+                for id in left_out(lane, kept) {
+                    editor.put(id, Field::DELETED, true);
+                    count += 1;
                 }
             }
             Ok(count)
@@ -1034,23 +1049,26 @@ fn thinned_steps(kind: ControlKind, points: &[(Ticks, f64)], tolerance: f64) -> 
     kept
 }
 
+/// The events of one kind as points of a curve.
+pub(super) fn lane_of(controls: &[Control], kind: ControlKind) -> Vec<Point> {
+    let lane = controls.iter().filter(|c| c.kind == kind);
+    lane.map(|c| Point {
+        id: PointId(c.id.0),
+        tick: c.tick,
+        value: f64::from(c.amount),
+        bend: c.bend,
+    })
+    .collect()
+}
+
 /// The events that [`Editor::place_controls`] deletes: those of the same kind
 /// between where the moved ones were and where they get to, and those that one of
 /// them comes to lie on. Only one of two at the same time is ever heard.
 pub fn passed_controls(list: &[Control], moved: &[Control]) -> BTreeSet<ControlId> {
     let kinds: BTreeSet<_> = moved.iter().map(|c| c.kind).collect();
-    let lane = |controls: &[Control], kind| -> Vec<_> {
-        let lane = controls.iter().filter(|c| c.kind == kind);
-        lane.map(|c| Point {
-            id: PointId(c.id.0),
-            tick: c.tick,
-            value: f64::from(c.amount),
-        })
-        .collect()
-    };
     let passed = kinds
         .into_iter()
-        .flat_map(|kind| passed_points(&lane(list, kind), &lane(moved, kind)));
+        .flat_map(|kind| passed_points(&lane_of(list, kind), &lane_of(moved, kind)));
     let taken: BTreeSet<_> = moved.iter().map(|c| (c.kind, c.tick)).collect();
     let moving: BTreeSet<_> = moved.iter().map(|c| c.id).collect();
     let covered = (list.iter())

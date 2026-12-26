@@ -10,7 +10,7 @@ use crate::{
     short_ids::Thing,
 };
 use moss_effects::Parameter;
-use moss_project_model::{Automated, MAX_VOLUME_DB, MIN_VOLUME_DB, Point, Ticks, TrackKind};
+use moss_project_model::{Automated, Bend, MAX_VOLUME_DB, MIN_VOLUME_DB, Point, Ticks, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -265,8 +265,15 @@ fn check_repeats(s: &mut ActionContext, of: Automated, a: Ticks, b: Ticks) -> Re
     Ok(())
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum Row {
+    Straight(Position, Value),
+    Bent(Position, Value, f64),
+}
+
 /// Ride a fader, pan, mute, send or effect over part of the song. Choose one shape.
-/// Segments are straight in control travel. Use extra points for a curve. Mute steps fade over 4 ms after the point.
+/// Lines between points are straight in control travel. A bend makes one a curve. Mute steps fade over 4 ms after the point.
 /// Return to the old curve unless keep_last is true. A volume of -96 dB is silent immediately.
 /// For region parameters, turn loops into independent copies first.
 #[derive(Deserialize, JsonSchema)]
@@ -279,15 +286,20 @@ struct Write {
     /// Hold the final value until the next later point, or through the rest of the song.
     #[serde(default)]
     keep_last: bool,
-    /// [song position, value] pairs in order. Two values at one position make a jump.
-    /// To copy read automation, use exact instead of value when present (raw knob travel 0 to 1 or pan -1 to 1).
+    /// [song position, value] or [song position, value, bend] in order. Two values at one position make a jump.
+    /// Bend shapes the line to the next point, from -1 (moves late) over 0 (straight) to 1 (moves early). Mute takes none.
+    /// To copy read automation, use exact instead of value when present (raw knob travel 0 to 1 or pan -1 to 1), and its bend.
     #[schemars(length(min = 1))]
-    points: Option<Vec<(Position, Value)>>,
+    points: Option<Vec<Row>>,
     /// [first value, last value] in the units of the target.
     line: Option<[Value; 2]>,
     /// One constant value.
     hold: Option<Value>,
 }
+fn straight(ends: [(Ticks, f64); 2]) -> Vec<(Ticks, f64, Bend)> {
+    ends.map(|(t, value)| (t, value, Bend::STRAIGHT)).into()
+}
+
 impl Act for Write {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let lane = self.target.lane(s)?;
@@ -304,18 +316,23 @@ impl Act for Write {
         };
         let points = match (self.points, self.line, self.hold) {
             (Some(list), None, None) if !list.is_empty() => {
-                let mut points: Vec<(Ticks, f64)> = Vec::new();
-                for (p, v) in list {
+                let mut points: Vec<(Ticks, f64, Bend)> = Vec::new();
+                for row in list {
+                    let (p, v, bend) = match row {
+                        Row::Straight(p, v) => (p, v, 0.),
+                        Row::Bent(p, v, bend) => (p, v, check(bend, -1., 1., "bend")?),
+                    };
                     let t = p.read(s.bars())?;
                     if !(a..=b).contains(&t)
-                        || points.last().is_some_and(|&(prev, _)| prev > t)
+                        || points.last().is_some_and(|prev| prev.0 > t)
                         || points.len() >= 2 && points[points.len() - 2].0 == t
                     {
                         return Err(Problem::new(
                             "Give points in time order inside the range, at most two at one position.",
                         ));
                     }
-                    points.push((t, read("points", &v)?));
+                    let bend = Bend::new(bend).unwrap_or_default();
+                    points.push((t, read("points", &v)?, bend));
                 }
                 // At the excluded end the second value is the return to
                 // the old curve. Keep the incoming value on the last tick.
@@ -330,20 +347,16 @@ impl Act for Write {
                 points
             }
             (None, Some([first, last]), None) => {
-                vec![(a, read("line", &first)?), (b - 1, read("line", &last)?)]
+                straight([(a, read("line", &first)?), (b - 1, read("line", &last)?)])
             }
             (None, None, Some(value)) => {
-                vec![(a, read("hold", &value)?), (b - 1, read("hold", &value)?)]
+                let value = read("hold", &value)?;
+                straight([(a, value), (b - 1, value)])
             }
             _ => return Err(Problem::new("give points, line or hold, just one")),
         };
-        if self.keep_last {
-            s.editor
-                .write_automation_holding(lane.of, a..b, &points, lane.fixed)?;
-        } else {
-            s.editor
-                .write_automation(lane.of, a..b, &points, lane.fixed)?;
-        }
+        s.editor
+            .write_lines(lane.of, a..b, &points, lane.fixed, self.keep_last)?;
         let total = s.project().points(lane.of).len();
         let mut result = json!({"points_on_curve":total});
         if let Automated::Parameter(..) = lane.of
@@ -374,7 +387,7 @@ impl Act for Write {
                 return Ok(result);
             }
         }
-        if let Some(&(_, last)) = points.last()
+        if let Some(&(_, last, _)) = points.last()
             && let Some(curve) = s.project().curve(lane.of)
         {
             let at_end = curve.at(b as f64);

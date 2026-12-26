@@ -25,6 +25,7 @@ fn control(id: u128, tick: Ticks, kind: ControlKind, number: i32) -> Control {
         tick,
         kind,
         amount: controllers::amount(kind, number),
+        bend: Default::default(),
     }
 }
 
@@ -1152,6 +1153,7 @@ fn the_pedal_clipboard_keeps_the_recorded_hold(cx: &mut TestAppContext) {
                 kind: PEDAL,
                 amount: 1.,
                 hold,
+                bend: Default::default(),
             };
             let up = NewControl {
                 tick: 2 * BEAT,

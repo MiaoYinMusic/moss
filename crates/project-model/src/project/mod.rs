@@ -21,7 +21,7 @@ use crate::project::flex::FlexMarker;
 use crate::project::mixing::{MainOutput, Points};
 use crate::project::takes::Members;
 use crate::{
-    Automated, Bars, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
+    Automated, Bars, Bend, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
     Device, FileHash, FlexMap, FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, PointId,
     SendId, SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind,
     VersionId,
@@ -184,6 +184,8 @@ pub struct Control {
     pub kind: ControlKind,
     /// See [`ControlKind`] for its range.
     pub amount: f32,
+    /// Of the line to the next event of this kind. Only plug-in parameters have lines.
+    pub bend: Bend,
 }
 
 /// What a source contains, sorted by time.

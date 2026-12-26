@@ -228,7 +228,7 @@ impl Knobs {
                 let mut at = i;
                 while at < end {
                     let tick = timeline.at(delay, at).tick;
-                    let next = points.partition_point(|&(t, _)| t as f64 <= tick);
+                    let next = points.partition_point(|p| p.0 as f64 <= tick);
                     let due = at != i
                         || position.offset == 0
                         || !last[index].is_finite()
@@ -238,7 +238,7 @@ impl Knobs {
                         self.next = index;
                         return;
                     }
-                    let Some(&(point, _)) = points.get(next) else {
+                    let Some(&(point, ..)) = points.get(next) else {
                         break;
                     };
                     if point as f64 > until {

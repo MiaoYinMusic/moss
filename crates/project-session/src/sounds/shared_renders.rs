@@ -1075,7 +1075,7 @@ pub(super) fn silence_nonsense(samples: &mut [f32]) -> f32 {
 mod tests {
     use super::*;
     use crate::support::Rig;
-    use moss_project_model::{Automated, ControlKind, NewControl, TICKS_PER_WHOLE as BAR};
+    use moss_project_model::{Automated, Bend, ControlKind, NewControl, TICKS_PER_WHOLE as BAR};
 
     #[test]
     fn a_knob_waits_then_starts_the_nearest_regions_together() {
@@ -1164,7 +1164,7 @@ mod tests {
         assert_eq!(strip.automation.parameters.len(), 1);
         let param = &strip.automation.parameters[0];
         assert_eq!((param.slot, param.parameter), (0, 7));
-        assert_eq!(param.curve.points(), &[(0, 0.75)]);
+        assert_eq!(param.curve.points(), &[(0, 0.75, Bend::STRAIGHT)]);
         assert_eq!(strip.controls.len(), 1);
         assert_eq!(strip.controls[0].tick, 0);
         assert_eq!(

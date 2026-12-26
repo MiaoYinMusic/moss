@@ -1096,6 +1096,7 @@ mod tests {
                                 parameter: 1,
                             },
                             amount: 1.0,
+                            bend: Default::default(),
                         },
                     ],
                 )?;
