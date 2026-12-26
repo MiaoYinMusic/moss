@@ -148,14 +148,20 @@ fn backspace_deletes_only_what_can_be_deleted_and_goes_on_from_the_open_one(
     let mut r = song(&["Slow", "Short", "Live"], cx);
     r.cx.dispatch_action(EditAlternatives);
     r.frames();
+    let stays = |r: &mut Rig| {
+        assert!(!r.is_shown("alternative-problem"));
+        assert_eq!(r.shown_names(), ["Main", "Slow", "Short", "Live"]);
+    };
     r.type_keys("backspace");
+    stays(&mut r);
     r.click_and_draw("alternative-delete-3");
+    stays(&mut r);
     r.click_and_draw("alternative-0");
     r.type_keys("backspace");
+    stays(&mut r);
     r.click_and_draw("alternative-1");
     r.type_keys("cmd-backspace");
-    assert!(!r.is_shown("alternative-problem"));
-    assert_eq!(r.shown_names(), ["Main", "Slow", "Short", "Live"]);
+    stays(&mut r);
     r.type_keys("backspace");
     assert_eq!(r.shown_names(), ["Main", "Short", "Live"]);
     r.type_keys("up backspace");
@@ -355,7 +361,7 @@ fn an_interrupted_recording_is_offered_before_another_one_opens(cx: &mut TestApp
 }
 
 /// `mine` was made in an alternative. The same from somebody else, whose Moss is newer.
-fn from_a_newer_moss(mine: &Change) -> Change {
+pub(super) fn from_a_newer_moss(mine: &Change) -> Change {
     let mut bytes = mine.to_bytes();
     // The real change is packed into it, and begins with the same format and date.
     let inside = bytes.windows(8).rposition(|it| *it == bytes[..8]).unwrap();
@@ -553,8 +559,12 @@ fn the_cards_of_an_empty_song_stay_there(cx: &mut TestAppContext) {
     let slow = r.alternatives()[1].id;
     r.open_alternative(slow);
     r.tick();
+    r.frames();
+    r.click_and_draw("new-audio");
     (r.timeline).update(r.cx, |t, _| t.waiting = t.first.take());
     assert!(r.timeline(|t| t.waiting.is_some()));
     r.open_alternative(ChangeId::MAIN);
+    r.tick();
+    r.frames();
     assert!(r.timeline(|t| t.dialog.is_none() && t.waiting.is_none()));
 }

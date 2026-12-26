@@ -99,11 +99,15 @@ impl ProjectWindow {
                 }
             });
             // macOS keeps the release for itself when it has moved the window, and leaving the
-            // window in the middle of a drag looks as if nothing was held.
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
+            // window in the middle of a drag looks as if nothing was held. A file from outside
+            // looks like a held button, but only GPUI hears when it is gone again.
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                 if phase.capture() {
-                    let is_held = event.pressed_button.is_some();
-                    moved.set(if is_held { moved.get().max(1) } else { 0 });
+                    moved.set(match event.pressed_button {
+                        None => 0,
+                        Some(_) if cx.has_active_drag() => moved.get(),
+                        Some(_) => moved.get().max(1),
+                    });
                 }
             });
             window.on_mouse_event(move |event: &MouseExitEvent, _, _, _| {

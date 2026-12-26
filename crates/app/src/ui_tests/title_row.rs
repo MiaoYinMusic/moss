@@ -185,12 +185,14 @@ fn the_open_one_keeps_its_tab_if_it_is_deleted(cx: &mut TestAppContext) {
     r.open_alternative(ChangeId::MAIN);
     let deleted = r.document.update(r.cx, |w, cx| {
         w.change(cx, |session| session.delete_alternative(slow));
-        let last = w.session().editor().unsent().last();
-        let deleted = alternatives::from_ben(last.unwrap().clone());
+        let deleted = w.session().editor().unsent().last().unwrap().clone();
         w.change(cx, |session| session.restore_alternative(slow));
         deleted
     });
     r.open_alternative(slow);
+    // The later one of two counts, and Moss orders them by milliseconds.
+    std::thread::sleep(Duration::from_millis(2));
+    let deleted = alternatives::from_ben(deleted);
     (r.document).update(r.cx, |w, cx| {
         w.edit(cx, |e| e.receive([(100_000, deleted)]))
     });
@@ -252,8 +254,9 @@ fn a_press_on_a_tab_does_not_move_the_window(cx: &mut TestAppContext) {
     let mut r = alternatives::song(&["Slow"], cx);
     r.cx.update(|window, _| window.activate_window());
     // Nor does it take the keys from what has them.
+    r.press("p", false);
     let focused = r.cx.update(|window, cx| window.focused(cx));
-    assert!(focused.is_some());
+    assert_ne!(focused, r.shell(|shell| Some(shell.focus.clone())));
     r.click_and_draw(TABS[1]);
     assert_eq!(r.cx.update(|window, cx| window.focused(cx)), focused);
     let to = r.beside_the_name();
@@ -354,18 +357,21 @@ fn the_menu_of_a_tab_is_about_that_one(cx: &mut TestAppContext) {
     let tab = r.tab(3);
     let menu = r.cx.debug_bounds("menu-open-alternative-list").unwrap();
     assert!(menu.top() >= tab.bottom(), "it does not cover the tab");
+    // It is gray, and says nothing.
     r.click_and_draw("Delete");
+    assert_eq!(r.told(), None);
     r.type_keys("escape");
     r.right_click_tab(3);
     r.click_and_draw("Delete");
+    assert_eq!(r.told(), None);
     r.type_keys("escape");
     // Main keeps its name and its place.
     r.right_click_tab(0);
     r.click_and_draw("Rename");
     r.click_and_draw("Delete");
     assert!(!r.is_shown("alternative-tab-name"));
+    assert_eq!(r.told(), None);
     r.type_keys("escape");
-    assert_eq!(r.told(), None, "these are gray");
     assert_eq!(r.shown_names(), ["Main", "Slow", "Short", "Live"]);
 
     let at = r.tab(1).center();
@@ -463,6 +469,28 @@ fn the_longest_names_give_way_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn one_that_needs_a_newer_moss_is_gray_in_the_menu_of_the_others(cx: &mut TestAppContext) {
+    let names: Vec<_> = (1..=12).map(|n| format!("Longer Take {n}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut r = alternatives::song(&names, cx);
+    let [before, last] = [11, 12].map(|place| r.alternatives()[place].id);
+    r.open_alternative(before);
+    r.press("cmd-d", false);
+    let newer = r.document.read_with(r.cx, |w, _| {
+        alternatives::from_a_newer_moss(w.session().editor().unsent().last().unwrap())
+    });
+    r.open_alternative(last);
+    (r.document).update(r.cx, |w, cx| w.edit(cx, |e| e.receive([(100_000, newer)])));
+    r.tick();
+    assert!(r.alternatives()[11].needs_update);
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.frames();
+    r.click_and_draw("menu-more-alternatives");
+    r.click_and_draw("Longer Take 11");
+    assert_eq!((r.told(), r.open_name()), (None, "Longer Take 12".into()));
+}
+
+#[gpui::test]
 fn a_menu_holds_the_tabs_without_a_place(cx: &mut TestAppContext) {
     let names: Vec<_> = (1..=12).map(|n| format!("Longer Take {n}")).collect();
     let names: Vec<_> = names.iter().map(String::as_str).collect();
@@ -540,6 +568,18 @@ fn a_file_that_is_dropped_on_a_tab_does_nothing(cx: &mut TestAppContext) {
     // Nothing is left of it that keeps the others closed.
     r.click_and_draw(TABS[0]);
     assert_eq!(r.open_name(), "Main");
+}
+
+/// An agent goes on while the pointer is somewhere else.
+#[gpui::test]
+fn a_file_that_is_dragged_over_the_window_does_not_keep_the_song_open(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let paths = gpui::ExternalPaths(vec![r.parts.folder().join("Beat.wav")].into());
+    let position = r.tab(0).center();
+    (r.cx).simulate_event(gpui::FileDropEvent::Entered { position, paths });
+    r.cx.simulate_event(gpui::FileDropEvent::Exited);
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
 }
 
 /// The release would write into the other song. A step of an agent can come at any time.
@@ -669,6 +709,12 @@ fn a_press_takes_the_card_away_until_the_pointer_has_left_the_tab(cx: &mut TestA
     assert!(!r.lets_pass(REST));
     r.type_keys("escape");
     assert!(!r.rests_at(tab + step, REST));
+
+    // One goes past the tabs with a menu that is open.
+    r.click_widget("menu-edit");
+    r.frames();
+    assert!(!r.rests_at(tab, REST));
+    r.type_keys("escape");
 
     // A dialog that a key has opened.
     r.rests_at(aside, REST);
