@@ -852,10 +852,15 @@ impl Session {
         ids: &[TrackId],
         kind: moss_project_model::StackKind,
         name: &str,
+        colour: Option<u32>,
     ) -> Result<TrackId, EditError> {
         self.edit(|e| {
             e.group_within(moss_sharing::MAX_CHANGE, "Create Track Stack", |e| {
-                e.create_track_stack(ids, kind, name)
+                let id = e.create_track_stack(ids, kind, name)?;
+                if colour.is_some() {
+                    e.set_track_colour(id, colour)?;
+                }
+                Ok(id)
             })
         })
     }
@@ -1990,10 +1995,10 @@ mod group_tests {
                 .unwrap()
         });
         let f = s
-            .create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "")
+            .create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "", None)
             .unwrap();
         let bus = s
-            .create_track_stack(&[f], moss_project_model::StackKind::Summing, "")
+            .create_track_stack(&[f], moss_project_model::StackKind::Summing, "", None)
             .unwrap();
         s.solo_tracks(&[f], true);
         assert!(!s.track_state(a).silenced_by_solo);

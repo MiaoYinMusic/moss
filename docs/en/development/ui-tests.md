@@ -259,6 +259,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `regions` | Crossfades, curves, reverse, stretch and normalization | cross.png, curve.png, reverse.png, stretch.png, normalize.png |
 | `server` | Local server key validation, joining, calls, muting, reconnection and migration | settings-sharing.png, join.png, call.png, silenced.png, rejoin.png, moved.png |
 | `song` | Only A has the instrument. Import MIDI and check pitch bend, pedal and simultaneous instrument and vocal recording | imported.png, bend.png, playing.png, watching.png |
+| `stack-dialog` | Both cards of Create Track Stack, letters in the name, a name and a color undone in one step, eleven tracks while Musical Typing is open, and Stereo Out among the selected tracks | summing.png, folder.png, named.png, created.png, many.png, refused.png |
 | `stacks` | Creation, nesting, collapse, expansion, mixer and agent actions | dialog.png, nested.png, closed.png, expanded.png, mixer.png, agent.png |
 | `takes` | Recording, take menu, folder overlap, final pass waveform and punch-in | during.png, menu.png, overlap.png, loop.png, punched.png |
 | `templates` | Save a song as a template, replace it, begin projects from the start window, rename it there and ask before the Trash | dialog.png, begun.png, start.png, menu.png, rename.png |

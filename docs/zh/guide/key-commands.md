@@ -94,7 +94,9 @@
 | 轨道 | ↑ / ↓，M / S | 上一条 / 下一条，静音 / 独奏 |
 | 轨道区 | ⇧↑ / ⇧↓ | 以焦点为起点，移动选择范围的另一端。↑ / ↓ 回到单选 |
 | 轨道头、通道条名称 | 点按 / ⇧ 点 / ⌘ 点 | 单选 / 从焦点选到这里，按当前视图的顺序 / 加选或取消。取消焦点时换到下一条所选轨道，最后一条不能取消 |
-| 轨道文件夹 | ⇧⌘D / ⇧⌘H / ⇧⌘G / ⇧⌘U | 选择类型 / 建 Folder Stack / 建 Summing Stack / 拆开所在文件夹 |
+| 轨道文件夹 | ⇧⌘D / ⇧⌘H / ⇧⌘G / ⇧⌘U | 打开 Create Track Stack / 建 Folder Stack / 建 Summing Stack / 拆开所在文件夹 |
+| Create Track Stack | F / S | 建 Folder Stack / 建 Summing Stack，Musical Typing 打开时也一样 |
+| Create Track Stack | ← / →，回车，Tab，Esc | 换另一张卡片 / 创建 / 到 Name，再回到卡片 / 关闭对话框。双击卡片也能创建。见[轨道文件夹](../features/track-stacks.md#create-track-stack-对话框) |
 | 轨道文件夹 | 点三角，⌥ 点全部 | 展开或收起。关掉 View → Follow Track Stacks 后混音器单独记。双击缩略块展开，单击选择块下所有片段 |
 | 轨道头、通道条名称 | 上述手势同时按 ⌥ | 保留片段选择。不按时选中所选轨道的片段和编组中对应的片段 |
 | 轨道头 | 点所选轨道的编号 / 拖动所选轨道 / 点按不拖 | 只换焦点 / 按原顺序一起移动 / 松手时单选 |

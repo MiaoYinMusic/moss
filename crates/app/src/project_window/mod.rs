@@ -17,7 +17,9 @@ pub(super) mod side_panel;
 pub(super) mod track_dialogs;
 pub mod workspace;
 
+mod cards;
 mod export_dialog;
+pub mod new_stack;
 pub mod new_track;
 mod template_dialog;
 use crate::timeline::files::{self, Placement};
@@ -1506,6 +1508,9 @@ impl ProjectWindow {
         if event.keystroke.key == "escape" {
             (self.timeline).update(cx, |t, cx| match t.dialog {
                 Some(Dialog::New(_)) => t.close_new_track(window, cx),
+                Some(Dialog::Stack(_)) => {
+                    t.close_stack_dialog(window, cx);
+                }
                 _ => t.cancel(cx),
             });
             return cx.stop_propagation();

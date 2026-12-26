@@ -15,6 +15,7 @@ mod menus;
 mod new_track;
 mod project_audio;
 mod ruler_zoom;
+mod stack_dialog;
 mod stacks;
 mod takes;
 pub(crate) mod zoom;

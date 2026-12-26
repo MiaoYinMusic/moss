@@ -425,7 +425,7 @@ fn a_selected_stack_goes_on_playing_its_instruments() {
     let (mut rig, first) = keys();
     let layers = [rig.add_instrument("Pad").0, rig.add_instrument("Bells").0];
     let summing = moss_project_model::StackKind::Summing;
-    let stack = rig.create_track_stack(&layers, summing, "").unwrap();
+    let stack = rig.create_track_stack(&layers, summing, "", None).unwrap();
     rig.select_track(Some(first));
     rig.play();
     wait(&mut rig, 160);

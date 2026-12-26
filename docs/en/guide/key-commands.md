@@ -94,7 +94,9 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Tracks | ↑ / ↓, M / S | Select previous / next track, mute / solo |
 | Tracks area | ⇧↑ / ⇧↓ | Anchor the selection at the focused track and move its other end. ↑ or ↓ alone returns to one track |
 | Track headers and channel strip names | Click / ⇧-click / ⌘-click | Select one / select from focus to here in the current view order / toggle a track. Removing focus shifts it to the next selected track. One track must stay selected |
-| Track stacks | ⇧⌘D / ⇧⌘H / ⇧⌘G / ⇧⌘U | Choose a type / create a Folder Stack / create a Summing Stack / flatten the enclosing stack |
+| Track stacks | ⇧⌘D / ⇧⌘H / ⇧⌘G / ⇧⌘U | Open Create Track Stack / create a Folder Stack / create a Summing Stack / flatten the enclosing stack |
+| Create Track Stack | F / S | Create a Folder Stack / a Summing Stack, also while Musical Typing is open |
+| Create Track Stack | ← / →, Return, Tab, Esc | Choose the other card / create the stack / go to Name and back to the cards / close the dialog. A double-click on a card also creates the stack. See [Track stacks](../features/track-stacks.md#the-create-track-stack-dialog) |
 | Track stacks | Click the triangle, ⌥-click for all | Expand or collapse. Turn off View → Follow Track Stacks to expand and collapse stacks in the mixer separately from the Tracks area. Double-click an overview block to expand or click once to select every region beneath it |
 | Track headers and channel strip names | Hold ⌥ with the selection gestures above | Keep the region selection. Otherwise Moss selects the tracks’ regions and matching regions in their groups |
 | Track headers | Click a selected track’s number / drag selected tracks / click without dragging | Change focus only / move together in order / select one on release |

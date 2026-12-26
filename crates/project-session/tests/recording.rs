@@ -2935,7 +2935,12 @@ fn a_closed_sum_records_one_region_on_each_instrument_without_arming() {
     let (mut rig, keys) = pianist();
     let (pad, _) = rig.add_instrument("Pad");
     let sum = rig
-        .create_track_stack(&[keys, pad], moss_project_model::StackKind::Summing, "")
+        .create_track_stack(
+            &[keys, pad],
+            moss_project_model::StackKind::Summing,
+            "",
+            None,
+        )
         .unwrap();
     rig.select_track(Some(sum));
     rig.toggle_stack(sum, false, false);
