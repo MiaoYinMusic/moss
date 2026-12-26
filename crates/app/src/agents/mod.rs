@@ -65,8 +65,9 @@ struct Call {
     args: Value,
     // "selected" must not follow a later click while waiting for analysis.
     pointing: Option<Pointing>,
-    /// What the agent knew when it sent this. It can read another one while this waits.
-    alternative: Option<ChangeId>,
+    /// What the agent knew when it sent this, or else what was open. It can read another one
+    /// while this waits.
+    alternative: ChangeId,
     measurement: Option<Value>,
     received: Instant,
     progress: u64,
@@ -400,7 +401,8 @@ impl Client {
                         tool,
                         args,
                         pointing: None,
-                        alternative: self.desk.alternative(),
+                        alternative: (self.desk.alternative())
+                            .unwrap_or_else(|| s.editor().alternative()),
                         measurement: None,
                         received: now.checked_sub(waited).unwrap_or(now),
                         progress: 0,
@@ -433,10 +435,9 @@ impl Client {
             }
         }
         let p = call.pointing.get_or_insert_default();
-        let known = *(call.alternative).get_or_insert(s.editor().alternative());
         let is_edit = matches!(call.tool.as_str(), "do" | "measure" | "undo");
         let result = match is_edit {
-            true => self.desk.check_alternative(s, Some(known)),
+            true => self.desk.check_alternative(s, Some(call.alternative)),
             false => Ok(()),
         };
         match result.and_then(|()| self.execute(s, p, &call.tool, &call.args)) {
@@ -666,7 +667,7 @@ mod tests {
             tool: tool.into(),
             args,
             pointing: None,
-            alternative: None,
+            alternative: s.editor().alternative(),
             measurement: None,
             received: Instant::now(),
             progress: 1,
@@ -680,9 +681,75 @@ mod tests {
         answer.unwrap_or_else(|e| e)
     }
 
+    /// A call as it arrives, and then waits until it is its turn.
+    fn sent(
+        c: &mut Client,
+        writer: &mut impl std::io::Write,
+        s: &mut Session,
+        call: &Value,
+    ) -> Call {
+        let (tool, args) = (call[0].as_str().unwrap().into(), call[1].clone());
+        let received_ms = wire::now_ms();
+        let call = Request::Call {
+            key: 1,
+            tool,
+            args,
+            received_ms,
+        };
+        wire::send(writer, &call).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while c.calls.is_empty() {
+            assert!(c.receive(s) && Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let mut call = c.calls.pop_front().unwrap();
+        call.progress = 1;
+        call
+    }
+
     /// While a request waits for something, the agent can already read what is open then.
     #[test]
-    fn a_call_is_for_the_alternative_that_the_agent_knew_when_it_was_sent() {
+    fn a_call_is_for_the_alternative_that_was_open_when_it_was_sent() {
+        let mut rig = crate::presenters::support::Rig::new("Anna");
+        let slow = rig.new_alternative("Slow").unwrap();
+        let add = json!({"label":"Pad","actions":[{"do":"add_track","name":"Pad","kind":"audio"}]});
+        for call in [json!(["do", add]), json!(["undo", {"step":1}])] {
+            for (has_looked, is_late) in [(true, false), (false, false), (true, true)] {
+                let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+                let mut writer = other.try_clone().unwrap();
+                let mut reader = std::io::BufReader::new(other);
+                let peer = Peer::start(peer).unwrap();
+                let shared = SharedRunnerState::default();
+                let mut client = Client::new(1, "Band".into(), peer, true, shared);
+                rig.open_alternative(slow).unwrap();
+                if has_looked {
+                    ask(&mut client, &mut reader, &mut rig, "look", json!({}));
+                }
+                if is_late {
+                    // Sent after that, but the agent does not know it yet.
+                    rig.open_alternative(ChangeId::MAIN).unwrap();
+                }
+                let waiting = sent(&mut client, &mut writer, &mut rig, &call);
+                rig.open_alternative(ChangeId::MAIN).unwrap();
+                ask(&mut client, &mut reader, &mut rig, "look", json!({}));
+                client.run(&mut rig, waiting);
+                let bytes = wire::line(&mut reader, wire::MAX).unwrap().unwrap();
+                let Reply::Answer(1, Err(body)) = serde_json::from_slice(&bytes).unwrap() else {
+                    panic!("{call} went to the other alternative, looked before: {has_looked}")
+                };
+                let why = body["error"].as_str().unwrap();
+                assert!(
+                    why.starts_with("The window shows the alternative “Main” now"),
+                    "{why}"
+                );
+                assert!(rig.project().tracks_in_order().is_empty());
+            }
+        }
+    }
+
+    /// Nothing has happened there meanwhile, so the agent still knows what it edits.
+    #[test]
+    fn a_call_can_wait_until_the_person_is_back() {
         let mut rig = crate::presenters::support::Rig::new("Anna");
         let slow = rig.new_alternative("Slow").unwrap();
         let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -690,39 +757,13 @@ mod tests {
         let mut reader = std::io::BufReader::new(other);
         let peer = Peer::start(peer).unwrap();
         let mut client = Client::new(1, "Band".into(), peer, true, SharedRunnerState::default());
-        let add = json!({"label":"Pad","actions":[{"do":"add_track","name":"Pad","kind":"audio"}]});
         ask(&mut client, &mut reader, &mut rig, "look", json!({}));
-        for (tool, args) in [("do", add), ("undo", json!({"step":1}))] {
-            let call = Request::Call {
-                key: 1,
-                tool: tool.into(),
-                args,
-                received_ms: wire::now_ms(),
-            };
-            wire::send(&mut writer, &call).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while client.calls.is_empty() {
-                assert!(client.receive(&mut rig) && Instant::now() < deadline);
-                std::thread::yield_now();
-            }
-            let mut call = client.calls.pop_front().unwrap();
-            call.progress = 1;
-            rig.open_alternative(ChangeId::MAIN).unwrap();
-            ask(&mut client, &mut reader, &mut rig, "look", json!({}));
-            client.run(&mut rig, call);
-            let bytes = wire::line(&mut reader, wire::MAX).unwrap().unwrap();
-            let Reply::Answer(1, Err(body)) = serde_json::from_slice(&bytes).unwrap() else {
-                panic!("{tool} went to the other alternative")
-            };
-            let why = body["error"].as_str().unwrap();
-            assert!(
-                why.starts_with("The window shows the alternative “Main” now"),
-                "{why}"
-            );
-            assert!(rig.project().tracks_in_order().is_empty());
-            rig.open_alternative(slow).unwrap();
-            ask(&mut client, &mut reader, &mut rig, "look", json!({}));
-        }
+        let add = json!({"label":"Pad","actions":[{"do":"add_track","name":"Pad","kind":"audio"}]});
+        let waiting = sent(&mut client, &mut writer, &mut rig, &json!(["do", add]));
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        rig.open_alternative(slow).unwrap();
+        client.run(&mut rig, waiting);
+        assert_eq!(rig.project().tracks_in_order().len(), 1);
     }
 
     #[test]
@@ -915,7 +956,7 @@ mod tests {
                 tool: "job".into(),
                 args: json!({"job":id}),
                 pointing: None,
-                alternative: None,
+                alternative: ChangeId::MAIN,
                 measurement: None,
                 received: Instant::now(),
                 progress: 1,
@@ -1024,7 +1065,7 @@ mod tests {
             tool: tool.into(),
             args,
             pointing: None,
-            alternative: None,
+            alternative: ChangeId::MAIN,
             measurement: None,
             received: Instant::now().checked_sub(waited).unwrap(),
             progress: 0,
@@ -1073,7 +1114,7 @@ mod tests {
             tool: "measure".into(),
             args: json!({"from":"1","to":"2"}),
             pointing: None,
-            alternative: None,
+            alternative: ChangeId::MAIN,
             measurement: None,
             received: Instant::now(),
             progress: 1,

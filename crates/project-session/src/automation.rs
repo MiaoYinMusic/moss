@@ -62,6 +62,7 @@ struct Ride {
 }
 
 /// A ride over a part of the song, without a jump.
+#[derive(Clone)]
 pub(crate) struct Pass {
     pub(crate) began: AutomationPass,
     pub(crate) start: Ticks,
@@ -248,10 +249,21 @@ impl Automation {
         write(core, finished);
     }
 
-    /// Writes everything, because the project closes.
-    pub fn close(&mut self, core: &mut Core) {
-        self.finish(core, |_, _| true);
+    /// Writes everything, because the song closes. If the disk has no room, all rides go on.
+    pub fn close(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        let finished = self.rides.iter().filter_map(|(of, ride)| {
+            let pass = ride.pass.clone()?;
+            let last = pass.last();
+            Some((*of, pass, End::At(last)))
+        });
+        match commit(core, finished.collect(), Vec::new(), None) {
+            Err(error @ EditError::Disk(_)) => return Err(error.into()),
+            // Another try would not help, as with a knob that only somebody else can write.
+            Err(error) => core.notice(SessionError::from(error).to_string()),
+            Ok(()) => {}
+        }
         self.rides.clear();
+        Ok(())
     }
 
     fn hold(&mut self, core: &mut Core, lead: Automated, of: Automated, value: f64, is_held: bool) {

@@ -190,13 +190,12 @@ impl ListNumbers {
 
     /// Another alternative is open. What had a number has to be read again.
     pub fn forget(&mut self) {
-        let mut previous = std::mem::take(&mut self.previous);
-        previous.extend(self.keys());
-        *self = Self::starting(Some(&previous));
+        *self = Self::starting(Some(&self.keys().collect()));
     }
 
+    /// Also those that have to be read again.
     pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
-        self.lists.keys().copied()
+        self.lists.keys().chain(&self.previous).copied()
     }
 
     /// Only for what was really answered.

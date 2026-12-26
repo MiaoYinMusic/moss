@@ -28,8 +28,8 @@ pub struct AudioFile {
     pub regions: Vec<ClipId>,
     /// The zones of Samplers that play it.
     pub zones: Vec<ZoneId>,
-    /// The other alternatives that play it, also deleted ones, which can come back. Only
-    /// if nothing here does.
+    /// The other alternatives that play it, also deleted ones, which can come back, and
+    /// those that only a newer Moss can read. Only if nothing here does.
     pub alternatives: Vec<ChangeId>,
     /// What the regions and zones play of it, sorted, without overlaps. Without what a
     /// crossfade plays beyond the edge of a region.

@@ -6,7 +6,8 @@
 //! 1. Refuse while something could still land in the wrong song.
 //! 2. Read the other one, see whether the disk has room, and fetch the last settings of the
 //!    plug-ins. Until here, a reason to refuse changes nothing.
-//! 3. End what belongs to the song that is left, and write it there.
+//! 3. End what belongs to the song that is left, and write it there. If a ride does not fit on
+//!    the disk, it goes on, and so does the song.
 //! 4. Go to the other one. The log says so, and there is no way back.
 //! 5. Begin with it as after opening, and go on at the same bar.
 
@@ -33,8 +34,9 @@ impl Session {
         let name = self.core.editor.check_new_alternative(name)?;
         self.check_name(&name, None)?;
         self.fetch_settings()?;
-        self.leave_song();
+        self.leave_song()?;
         let id = self.core.editor.new_alternative(&name)?;
+        self.forget_song();
         // The song is the same, and so is all that was made of it.
         self.core.changed.project.other = true;
         self.core.changed = self.tick();
@@ -50,10 +52,11 @@ impl Session {
         self.check_leaving()?;
         let there = self.core.editor.read_alternative(id)?;
         self.fetch_settings()?;
-        self.leave_song();
+        self.leave_song()?;
         let project = self.core.editor.project();
-        let (bars, controllers) = (project.bars().clone(), controllers_of(project));
+        let (bars, controllers) = (project.bars().clone(), controllers_of(project, true));
         self.core.editor.go_to(there)?;
+        self.forget_song();
         self.begin_with_song(&bars, &controllers);
         Ok(())
     }
@@ -137,22 +140,26 @@ impl Session {
     }
 
     /// Ends what somebody does in this song, and writes it there.
-    fn leave_song(&mut self) {
+    fn leave_song(&mut self) -> Result<(), SessionError> {
         self.end_audition();
         self.core.end_preview();
         self.recording.audition(&mut self.core, None);
-        // After a crash, it would be offered to the other one.
-        self.recording.forget_undone();
         self.hold_region_gains(Default::default());
         self.sounds.end_parameter_rides(&mut self.core);
-        self.automation.close(&mut self.core);
+        self.automation.close(&mut self.core)
+    }
+
+    /// What somebody can go on with as long as this song is open.
+    fn forget_song(&mut self) {
+        // After a crash, it would be offered to the other one.
+        self.recording.forget_undone();
         self.core.mix.modes.clear();
     }
 
     /// What opening does, as far as it is not kept. The song that was open had these bars, and
     /// sent these controllers to its instruments.
     fn begin_with_song(&mut self, bars: &Bars, controllers: &BTreeSet<(SlotId, u8)>) {
-        let missing = controllers - &controllers_of(self.core.editor.project());
+        let missing = controllers - &controllers_of(self.core.editor.project(), false);
         let moved = missing.into_iter().map(|(slot, _)| slot).collect();
         self.sounds.song_changed(&self.core, &moved);
         self.crossings.clear();
@@ -171,17 +178,20 @@ impl Session {
 }
 
 /// The controllers that a song sends to its instruments and that stay where they are when it
-/// ends. The engine puts pedals and wheels back by itself.
-fn controllers_of(project: &Project) -> BTreeSet<(SlotId, u8)> {
+/// ends. The engine puts pedals and wheels back by itself. With `silent`, also those in regions
+/// that are muted or shorter now, because they can have been heard before.
+fn controllers_of(project: &Project, silent: bool) -> BTreeSet<(SlotId, u8)> {
     let mut all = BTreeSet::new();
     for track in project.tracks_in_order() {
         let Some(instrument) = project.instrument(track.id) else {
             continue;
         };
         for clip in project.clips_on(track.id) {
+            let is_heard = |tick| silent || !clip.muted && tick < clip.source_end;
             for control in project.controls(clip.source).iter() {
                 if let ControlKind::Controller(number) = control.kind
                     && !matches!(number, 1 | 64..=69)
+                    && is_heard(control.tick)
                 {
                     all.insert((instrument.id, number));
                 }

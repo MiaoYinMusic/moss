@@ -117,7 +117,7 @@ Try another arrangement or mix without a second project. Every project has **Mai
 - **When Moss asks you to wait.** You can’t change over while you record or drag something, while Moss imports, bounces or writes something, if the disk is full, or if a plug-in doesn’t hand over its settings. Moss says which it is, and nothing has changed.
 - **Organize.** Click the arrow in the open tab, or right-click any tab, for **Rename** and **Delete**. In **Edit Alternatives…**, each row has the same two. There, ↑ / ↓ select a row and Backspace deletes it. Return keeps a new name and Escape the old one. Moss does not ask before it deletes, because nothing is lost: **Deleted Alternatives** below the list shows them all, and **Restore** brings them back. To delete the one that is open, open another one first. Main always stays, with its name.
 - **Gray in the menu**, and with a dim tab, is an alternative that somebody has edited with a newer version of Moss. Update Moss to open it.
-- **Files** are there once for all alternatives. Project Audio says “Not used here” about a file that only another alternative plays, and leaves it out of Unused.
+- **Files** are there once for all alternatives. Project Audio says “Not used here” about a file that only another alternative plays, and leaves it out of Unused. While one is gray in the menu, Moss can’t tell what it plays, so Unused stays empty.
 - **Sharing.** A song with alternatives can’t be shared yet, even after you delete them, and a shared song can’t have any. The dialog says so before you make the first. A later version of Moss will share them.
 
 ### Templates
