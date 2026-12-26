@@ -66,15 +66,21 @@ Moss saves as you work. Press ⌘S to mark a point in History or ⇧⌘S to save
 
 ## Listen together
 
-Click Play together to join a shared room. One person controls playback, stop, cycle and jumps. Everyone else follows. Press play to take control or stop following at any time to listen alone. Each computer plays its own audio. Only playback commands travel over the network for this feature.
+A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time.
 
-When one person turns on Play together, idle collaborators join automatically, including people who open the project later. Anyone already listening independently keeps playing. Their button shows Join followed by a name. Anyone recording joins afterward.
+When somebody chooses Together, idle collaborators join automatically, including people who open the project later. Anyone already listening alone keeps playing. Anyone recording joins afterward. If somebody else has brought you in, a bubble below Together says who turned on Play Together and what Space does now. Its Play Alone button takes you out again.
 
-Others join automatically only when someone clicks Play together to start a room. If you leave, you stay out until someone turns it on again. You can edit during playback. Move a region and hear it on the next pass.
+You can choose Together at the same moment as your collaborator, or one after the other: a click on the half that is lit changes nothing, so you both end up together. Others join automatically only when someone chooses Together. If you choose Alone, you stay out until somebody chooses Together again.
+
+The faces in Together are the other people who are online. Those who play together are bright, and the others are dimmed. A green ring around some of them means that they play together without you. Three dots mean that nobody else is here yet. People has the same two halves.
+
+Click the question mark beside them to see who plays together now and what the two halves mean. Space still plays while this help is open. Press Esc or click anywhere else to close it.
+
+You can edit during playback. Move a region and hear it on the next pass.
 
 ## Calls
 
-Calls need a project shared through a server. A project shared with **This Mac only** has no call: neither copy of Moss joins one, and neither shows the microphone button. Put on headphones. Click the microphone to the left of Play together or choose File → Microphone On/Off in Call. A crossed-out gray microphone means off, green means on and yellow means still connecting. Calls have no key command. Use the buttons on the right of the control bar to open Project Audio, People, History or Messages. A dot marks unread messages.
+Calls need a project shared through a server. A project shared with **This Mac only** has no call: neither copy of Moss joins one, and neither shows the microphone button. Put on headphones. Click the microphone to the left of Alone or choose File → Microphone On/Off in Call. A crossed-out gray microphone means off, green means on and yellow means still connecting. Calls have no key command. Use the buttons on the right of the control bar to open Project Audio, People, History or Messages. A dot marks unread messages.
 
 A green ring in People shows who is speaking. Adjust each person’s volume here or turn off Hear the call. Master volume leaves calls alone. Call audio stays out of recordings, meters and bounce files. Uploads and downloads give speech priority.
 

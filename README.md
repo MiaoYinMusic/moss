@@ -100,7 +100,7 @@ To share across Macs, [set up a sharing server](docs/en/guide/sharing-server.md)
    ```
 
 3. In the second start window, choose **Join**, paste the invitation and click **Continue**. Name the local copy and click **Join**.
-4. Move a region in the second window and watch it move in the first. To listen together, click **Play together** at the top right. Either person can now press Space to start playback for both.
+4. Move a region in the second window and watch it move in the first. To listen together, click **Together** at the top right. Either person can now press Space to start playback for both.
 
 The second copy uses **Second** as your default name. Change its name in **Settings → General**.
 
@@ -129,7 +129,7 @@ Issues are public. Omit invitations (`moss://…` or `moss+tls://…`) and serve
 
 ### Share an arrangement
 
-Work on the verse while your collaborator records a chorus. Listen independently or use **Play together** to follow the same playhead and cycle range. `⌘Z` undoes your own edits. Moss skips the undo if it would overwrite the other person's work.
+Work on the verse while your collaborator records a chorus. Listen independently or use **Play Together** to follow the same playhead and cycle range. `⌘Z` undoes your own edits. Moss skips the undo if it would overwrite the other person's work.
 
 ![Two copies of Moss showing the same arrangement in a shared project](docs/images/together.png)
 
@@ -228,7 +228,7 @@ If you have the same instrument plug-in, right-click the track and choose the co
 
 ### Talk while you work
 
-In a project shared through a server, click the microphone beside **Play together**. Anyone listening in the open project can hear you. The call microphone starts off. It switches off when you close the project, when Moss detects sleep, after more than 10 seconds offline or after more than 2 seconds without microphone input from the device. Agents can switch it off but cannot turn it on.
+In a project shared through a server, click the microphone beside **Alone** and **Together**. Anyone listening in the open project can hear you. The call microphone starts off. It switches off when you close the project, when Moss detects sleep, after more than 10 seconds offline or after more than 2 seconds without microphone input from the device. Agents can switch it off but cannot turn it on.
 
 - **Wear headphones.** Otherwise your microphone can pick up the song and send other people’s voices back to them.
 - A green ring in **People** shows who’s speaking. Adjust each person’s volume there, mute someone or turn off **Hear the call**.

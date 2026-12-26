@@ -1978,7 +1978,7 @@ fn a_recording_leaves_the_room() {
     play_together(&mut a, &mut b, BAR, 2 * BAR);
 }
 
-/// Play together was switched on by somebody else while she recorded.
+/// Play Together was switched on by somebody else while she recorded.
 #[test]
 fn after_a_recording_it_is_not_too_late() {
     let (mut a, mut b) = together();
