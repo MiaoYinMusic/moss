@@ -1002,9 +1002,11 @@ fn the_list_does_not_join_the_regions_of_the_song(cx: &mut TestAppContext) {
     let before = r.project(Clone::clone);
     r.press("cmd-j", false);
     r.tick();
+    // A file of the song may still be loading.
+    let jobs = r.document.read_with(r.cx, |w, _| w.session().jobs());
     assert!(
-        r.document
-            .read_with(r.cx, |w, _| w.session().jobs().is_empty())
+        jobs.iter().all(|job| job.name != "Joined Regions"),
+        "{jobs:?}"
     );
     assert!(r.project(|p| *p == before));
 

@@ -687,10 +687,7 @@ impl PianoRoll {
             }
             StripDrag::Band { before } => {
                 let mut selected = before.clone();
-                let band = Rect::from_corners(
-                    point(pressed.x.min(to.x), pressed.y.min(to.y)),
-                    point(pressed.x.max(to.x), pressed.y.max(to.y)),
-                );
+                let band = widgets::area_between(pressed, to);
                 let is_inside = |c: &&Control| {
                     let at = point(self.strip_x(c.tick), self.strip_y(kind, c.amount));
                     band.dilate(px(2.0)).contains(&at)

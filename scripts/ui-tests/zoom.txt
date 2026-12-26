@@ -1,0 +1,66 @@
+# scripts/ui-tests/run-one-window.sh target/zoom scripts/ui-tests/zoom.txt --demo --clips 8
+# A click hits something only if the view is where it should be.
+window main
+size 1440,900
+wait-idle
+
+# Behind the end of Keys, until it is longer.
+key cmd-=
+key cmd-=
+click 1000,508
+wait-state 0 "regions []"
+key cmd--
+key cmd--
+click 1000,508
+wait-state "regions []"
+move #zoom-horizontal
+wait 1
+shot hint.png
+
+# Around bar 3 in the ruler. Up is the way back.
+down 716,118 alt
+move 716,150 alt
+move 760,188 alt
+shot ruler.png
+up 760,188 alt
+click 1000,508
+wait-state 0 "regions []"
+down 716,118 alt
+move 716,48 alt
+up 716,48 alt
+click 1000,508
+wait-state "regions []"
+
+# Bass, Guitar and Keys fill the lanes. A click goes back, and FX is there again.
+down 620,340 ctrl-alt
+move 700,400 ctrl-alt
+move 790,500 ctrl-alt
+shot drag.png
+up 790,500 ctrl-alt
+click 900,770
+wait-state 0 "regions []"
+shot zoomed.png
+click 900,770 ctrl-alt
+click 900,770
+wait-state "regions []"
+
+# The second bar in the Piano Roll. Its first note is at another place each time.
+double 700,190
+wait-for #roll-close
+wait-idle
+down 570,655 ctrl-alt
+move 700,700 ctrl-alt
+move 833,792 ctrl-alt
+shot notes-drag.png
+up 833,792 ctrl-alt
+shot notes.png
+click 397,820
+key backspace
+wait-state 0 "note 61440+5760 key 53"
+key cmd-z
+wait-state "note 61440+5760 key 53"
+click 700,700 ctrl-alt
+click 587,782
+key backspace
+wait-state 0 "note 61440+5760 key 53"
+quit
