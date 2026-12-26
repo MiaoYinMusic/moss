@@ -418,13 +418,17 @@ impl AudioEditor {
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
         let drag = self.gesture.as_ref().map(|g| &g.drag);
-        let has_zoom_tool = match drag {
+        let m = window.modifiers();
+        match drag {
+            Some(Drag::Zoom) => return Some(CursorStyle::Crosshair),
             Some(Drag::RulerZoom { .. }) => return Some(CursorStyle::ResizeUpDown),
-            Some(drag) => matches!(drag, Drag::Zoom),
-            None => widgets::has_zoom_tool(window.modifiers()) && self.areas.lane.contains(&p),
-        };
-        if has_zoom_tool {
-            return Some(CursorStyle::Crosshair);
+            None if widgets::has_zoom_tool(m) && self.areas.lane.contains(&p) => {
+                return Some(CursorStyle::Crosshair);
+            }
+            None if m == Modifiers::alt() && self.areas.ruler.contains(&p) => {
+                return Some(CursorStyle::ResizeUpDown);
+            }
+            _ => {}
         }
         if self.pitch_mode() {
             return None;

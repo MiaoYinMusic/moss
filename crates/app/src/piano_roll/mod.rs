@@ -935,6 +935,10 @@ impl PianoRoll {
         true
     }
 
+    fn is_on_bar_numbers(&self, p: Pt) -> bool {
+        self.areas.ruler.contains(&p) && p.y >= self.areas.ruler.center().y
+    }
+
     fn wants_zoom(&self, event: &MouseDownEvent) -> bool {
         widgets::wants_zoom(event) && self.areas.lanes.contains(&event.position)
     }
@@ -963,7 +967,7 @@ impl PianoRoll {
         } else if self.areas.keys.contains(&p) {
             self.audition(self.key_at(p), self.last_velocity, true, cx);
             Drag::Keyboard
-        } else if self.areas.ruler.contains(&p) && p.y >= self.areas.ruler.center().y {
+        } else if self.is_on_bar_numbers(p) {
             let at = self.snap(self.tick(p.x), m);
             if m == Modifiers::alt() {
                 let view = self.viewport;

@@ -950,6 +950,8 @@ impl Timeline {
     ) -> Option<CursorStyle> {
         if widgets::has_zoom_tool(modifiers) && self.areas.lanes.contains(&position) {
             Some(CursorStyle::Crosshair)
+        } else if modifiers == Modifiers::alt() && self.areas.seek.contains(&position) {
+            Some(CursorStyle::ResizeUpDown)
         } else if let Some(strip) = self.areas.strip_at(position) {
             self.range_cursor(strip, position)
         } else if self.areas.globals.contains(&position) {

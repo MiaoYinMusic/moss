@@ -495,14 +495,18 @@ impl PianoRoll {
 
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
+        let m = window.modifiers();
         let drag = self.gesture.as_ref().map(|g| &g.drag);
-        let has_zoom_tool = match drag {
+        match drag {
+            Some(Drag::Zoom) => return Some(CursorStyle::Crosshair),
             Some(Drag::RulerZoom { .. }) => return Some(CursorStyle::ResizeUpDown),
-            Some(drag) => matches!(drag, Drag::Zoom),
-            None => widgets::has_zoom_tool(window.modifiers()) && self.areas.lanes.contains(&p),
-        };
-        if has_zoom_tool {
-            return Some(CursorStyle::Crosshair);
+            None if widgets::has_zoom_tool(m) && self.areas.lanes.contains(&p) => {
+                return Some(CursorStyle::Crosshair);
+            }
+            None if m == Modifiers::alt() && self.is_on_bar_numbers(p) => {
+                return Some(CursorStyle::ResizeUpDown);
+            }
+            _ => {}
         }
         if matches!(drag, Some(Drag::Height(_))) || drag.is_none() && self.on_strip_edge(p) {
             return Some(CursorStyle::ResizeUpDown);
