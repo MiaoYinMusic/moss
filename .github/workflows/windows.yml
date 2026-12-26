@@ -92,11 +92,10 @@ jobs:
         include:
           - part: sharing
             run: |
-              cargo test --locked -p moss-sharing --lib --no-run
-              stuck() { cargo test --locked -q -p moss-sharing --lib -- --nocapture a_stuck_reader_holds 2>&1 | grep -E "^way|panicked" -A1 || true; }
-              echo "ALONE"; for i in {1..60}; do stuck; done
-              echo "WITH OTHERS"; (for i in 1 2 3 4; do cargo test --locked -q -p moss-sharing --lib -- --skip a_stuck_reader > /dev/null 2>&1; done) & busy=$!
-              while kill -0 $busy 2> /dev/null; do stuck; done
+              for i in {1..12}; do cargo test --locked --no-fail-fast -p moss-sharing --lib || true; done
+          - part: model
+            run: |
+              for i in {1..25}; do cargo test --locked --no-fail-fast -p moss-project-model --lib -- template a_folder_gets_its_name || true; done
     defaults:
       run:
         shell: bash
