@@ -4,7 +4,17 @@
 
 想一起控制几条轨道时，先按信号是否需要经过一条总线选择文件夹。
 
-⇧⌘D 打开对话框选一种。⇧⌘H 直接建 Folder Stack，⇧⌘G 直接建 Summing Stack，⇧⌘U 拆开。Track 菜单和轨道头右键菜单里有 Create Track Stack…、Convert Folder Stack to Summing Stack、Flatten Track Stack。后两项在选中主轨或子轨时可用。⇧⌘U 在 Apple 的页面上没有写，见[待核对的键位](logic-pro.md#还要核对的)。
+先选轨道，再按 ⇧⌘D 打开 Create Track Stack。⇧⌘H 建 Folder Stack，⇧⌘G 建 Summing Stack，都不经过对话框。⇧⌘U 拆开。Track 菜单和轨道头右键菜单里有 Create Track Stack…、Convert Folder Stack to Summing Stack、Flatten Track Stack。后两项在选中主轨或子轨时可用。⇧⌘U 在 Apple 的页面上没有写，见[待核对的键位](logic-pro.md#还要核对的)。
+
+## Create Track Stack 对话框
+
+每种文件夹一张卡片，打开时选中的是 Summing Stack。
+
+- 按 F 或 S 直接建 Folder Stack 或 Summing Stack。也可以单击卡片或按 ←、→ 选一种，再按回车或点 Create。双击卡片也能创建。Esc 关闭对话框。
+- Name 里的灰字是留空时 Moss 起的名字。按 Tab 到 Name，再按回到卡片。
+- 选第一个颜色（箭头）时由 Moss 配色。名字和颜色以后都能改。
+- 底部列出会放进去的轨道，也就是打开对话框之前选中的那几条。协作者删掉其中一条时，它也从列表里消失。
+- 如果同时选了 Stereo Out，Create 不可用，对话框里写着原因。
 
 ## 两种文件夹的区别
 

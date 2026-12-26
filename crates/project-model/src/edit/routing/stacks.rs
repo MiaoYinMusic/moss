@@ -64,6 +64,15 @@ impl Editor {
         Ok(self.project.track_roots(ids))
     }
 
+    /// What a new stack is called if nobody gives it a name.
+    pub fn automatic_stack_name(&self, kind: StackKind) -> String {
+        match kind {
+            StackKind::Folder => self.automatic_name(TrackKind::Folder),
+            // As a main track it is more than a bus.
+            StackKind::Summing => self.unused_name("Sum"),
+        }
+    }
+
     pub fn create_track_stack(
         &mut self,
         tracks: &[TrackId],
@@ -76,21 +85,15 @@ impl Editor {
                 .first()
                 .ok_or(EditError::Impossible("select tracks to put in a stack"))?;
             let parent = e.find_track(first)?.stack;
-            let id = match kind {
-                StackKind::Folder => e.add_track(TrackKind::Folder, name, None)?,
-                StackKind::Summing => {
-                    let name = if name.trim().is_empty() {
-                        let existing = e.project.strips_in_order();
-                        (1..)
-                            .map(|n| format!("Sum {n}"))
-                            .find(|s| existing.iter().all(|t| t.name != *s))
-                            .expect("more numbers than tracks")
-                    } else {
-                        name.to_owned()
-                    };
-                    e.add_track(TrackKind::Bus, &name, None)?
-                }
+            let name = match name.trim() {
+                "" => e.automatic_stack_name(kind),
+                name => name.to_owned(),
             };
+            let track = match kind {
+                StackKind::Folder => TrackKind::Folder,
+                StackKind::Summing => TrackKind::Bus,
+            };
+            let id = e.add_track(track, &name, None)?;
             e.place_in(id, parent);
             e.order_tracks(&[id], parent, Some(first));
             for &track in &roots {

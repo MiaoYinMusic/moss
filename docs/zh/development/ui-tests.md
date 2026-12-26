@@ -258,6 +258,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `regions` | 交叉渐变、曲线、倒放、拉伸和归一化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |
 | `server` | 本机服务器验证密钥、加入、通话、静音、重连和迁移 | settings-sharing.png、join.png、call.png、silenced.png、rejoin.png、moved.png |
 | `song` | 只有甲有乐器，导入 MIDI，检查弯音、踏板和同时录乐器与人声 | imported.png、bend.png、playing.png、watching.png |
+| `stack-dialog` | Create Track Stack 的两张卡片，名字里的字母，名字和颜色一步撤销，Musical Typing 打开时选十一条轨道，以及选择里有 Stereo Out | summing.png、folder.png、named.png、created.png、many.png、refused.png |
 | `stacks` | 创建、嵌套、收起、展开、混音器和智能体操作 | dialog.png、nested.png、closed.png、expanded.png、mixer.png、agent.png |
 | `takes` | 录音、分段菜单、文件夹遮挡、末圈波形和补录 | during.png、menu.png、overlap.png、loop.png、punched.png |
 | `templates` | 把歌曲存成模板、替换模板、从启动窗口开始工程、在那里改名、移到废纸篓前先问 | dialog.png、begun.png、start.png、menu.png、rename.png |

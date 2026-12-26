@@ -787,7 +787,12 @@ fn a_stack_outlives_a_print_without_its_effect() {
     let mut anna = Rig::new("Anna");
     let (track, clip) = sing(&mut anna, 1);
     let stack = anna
-        .create_track_stack(&[track], moss_project_model::StackKind::Summing, "Pair")
+        .create_track_stack(
+            &[track],
+            moss_project_model::StackKind::Summing,
+            "Pair",
+            None,
+        )
         .unwrap();
     add_effect(&mut anna, stack, effect(), 128);
     let mut ben = share(&mut anna);
@@ -4053,7 +4058,7 @@ fn stack_exports_follow_remote_faders_and_capture_a_single_bus() {
     let (a, _) = sing(&mut rig, 1);
     let (b, _) = sing(&mut rig, 1);
     let f = rig
-        .create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "Pair")
+        .create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "Pair", None)
         .unwrap();
     rig.edit(|e| e.set_volume(f, -9.)).unwrap();
     let reference = bounce(&mut rig);
@@ -4083,7 +4088,7 @@ fn stack_exports_follow_remote_faders_and_capture_a_single_bus() {
     assert_eq!(files.len(), 1);
     assert_same_sound(&reference, &read(&files[0]));
     let outer = rig
-        .create_track_stack(&[bus], moss_project_model::StackKind::Folder, "Outer")
+        .create_track_stack(&[bus], moss_project_model::StackKind::Folder, "Outer", None)
         .unwrap();
     rig.edit(|e| e.set_volume(outer, -3.)).unwrap();
     let before = bounce(&mut rig);
@@ -4105,10 +4110,10 @@ fn stack_flatten_keeps_one_folder_gain_on_each_output_and_send() {
     let mut rig = Rig::new("Anna");
     let (a, _) = sing(&mut rig, 1);
     let sum = rig
-        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Sum")
+        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Sum", None)
         .unwrap();
     let f = rig
-        .create_track_stack(&[sum], moss_project_model::StackKind::Folder, "F")
+        .create_track_stack(&[sum], moss_project_model::StackKind::Folder, "F", None)
         .unwrap();
     rig.edit(|e| {
         e.set_volume(sum, -1.)?;
@@ -4150,6 +4155,7 @@ fn stack_combined_bounce_prints_only_unshared_folder_controls() {
                 &[if first_inside { a } else { b }],
                 moss_project_model::StackKind::Folder,
                 "G",
+                None,
             )
             .unwrap();
         let f = rig
@@ -4157,6 +4163,7 @@ fn stack_combined_bounce_prints_only_unshared_folder_controls() {
                 &[if first_inside { b } else { a }, g],
                 moss_project_model::StackKind::Folder,
                 "F",
+                None,
             )
             .unwrap();
         rig.edit(|e| {
@@ -4193,7 +4200,7 @@ fn converting_a_folder_keeps_dry_and_wet_levels() {
         let mut rig = Rig::new("Anna");
         let (a, _) = sing(&mut rig, 1);
         let f = rig
-            .create_track_stack(&[a], moss_project_model::StackKind::Folder, "Vox")
+            .create_track_stack(&[a], moss_project_model::StackKind::Folder, "Vox", None)
             .unwrap();
         let room = rig
             .edit(|e| {
@@ -4220,7 +4227,12 @@ fn a_send_that_nobody_has_opened_does_not_stop_a_stack_bounce() {
     let mut rig = Rig::new("Anna");
     let (voice, clip) = sing(&mut rig, 1);
     let choir = rig
-        .create_track_stack(&[voice], moss_project_model::StackKind::Summing, "Choir")
+        .create_track_stack(
+            &[voice],
+            moss_project_model::StackKind::Summing,
+            "Choir",
+            None,
+        )
         .unwrap();
     rig.edit(|e| {
         let hall = e.add_track(TrackKind::Bus, "Hall", None)?;
@@ -4255,7 +4267,12 @@ fn two_bounces_of_one_sound_at_the_same_moment_leave_one() {
         let mut anna = Rig::new("Anna");
         let (voice, clip) = sing(&mut anna, 2);
         let choir = anna
-            .create_track_stack(&[voice], moss_project_model::StackKind::Summing, "Choir")
+            .create_track_stack(
+                &[voice],
+                moss_project_model::StackKind::Summing,
+                "Choir",
+                None,
+            )
             .unwrap();
         let mut ben = share(&mut anna);
         agree(&mut anna, &mut ben);
@@ -4306,7 +4323,7 @@ fn stack_bounce_never_doubles_sources_with_outside_sends() {
         let mut rig = Rig::new("Anna");
         let (a, clip) = sing(&mut rig, 1);
         let choir = rig
-            .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Choir")
+            .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Choir", None)
             .unwrap();
         rig.edit(|e| {
             let hall = e.add_track(TrackKind::Bus, "Hall", None)?;

@@ -542,7 +542,7 @@ fn new_tracks_go_where_the_chosen_track_is() {
     let kick = add_track(&mut rig, "Kick");
     let last = add_track(&mut rig, "Last");
     let drums = rig
-        .create_track_stack(&[kick], StackKind::Summing, "Drums")
+        .create_track_stack(&[kick], StackKind::Summing, "Drums", None)
         .unwrap();
     let mut new = TracksToAdd {
         setup: TrackSetup::Audio,

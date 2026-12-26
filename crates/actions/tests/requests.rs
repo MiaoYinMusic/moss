@@ -424,6 +424,32 @@ fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
 }
 
 #[test]
+fn an_agent_can_give_a_new_stack_its_color() {
+    let (mut d, mut rig) = prepare();
+    let before = rig.project().clone();
+    let mut create = |rig: &mut Rig, colour: Value| {
+        let stack = json!({
+            "do":"create_track_stack","kind":"summing","tracks":["Organ"],"name":"Layers","colour":colour
+        });
+        perform(&mut d, rig, &request(json!([stack])))
+    };
+    assert!(create(&mut rig, json!("bright")).is_err());
+    same_song(&before, rig.project(), "a colour that does not exist");
+    for (colour, expected) in [
+        (json!("#225588"), Some(0x225588)),
+        (json!("auto"), None),
+        (Value::Null, None),
+    ] {
+        create(&mut rig, colour).unwrap();
+        let project = rig.project();
+        let tracks = project.tracks_in_order();
+        let organ = tracks.iter().find(|track| track.name == "Organ").unwrap();
+        let stack = project.track(organ.stack.unwrap()).unwrap();
+        assert_eq!((stack.name.as_str(), stack.colour), ("Layers", expected));
+    }
+}
+
+#[test]
 fn agents_read_nested_levels_and_move_back_to_the_root() {
     let (mut d, mut rig) = prepare();
     let answer = perform(
@@ -4030,7 +4056,7 @@ fn stack_measurement_sums_strips_and_removes_the_render() {
     assert_eq!(measure(&mut rig, "Vocals"), one);
     // The retained bus and its source are both members, but form one path.
     let sum = rig
-        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Submix")
+        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Submix", None)
         .unwrap();
     rig.edit(|e| e.set_volume(sum, -3.)).unwrap();
     let submix = measure(&mut rig, "Vocals");
@@ -4072,8 +4098,13 @@ fn stack_selection_at_completion_does_not_steer_agent_midi_import() {
         .find(|t| t.name == "Clicks")
         .unwrap()
         .id;
-    rig.create_track_stack(&[clicks], moss_project_model::StackKind::Summing, "Drums")
-        .unwrap();
+    rig.create_track_stack(
+        &[clicks],
+        moss_project_model::StackKind::Summing,
+        "Drums",
+        None,
+    )
+    .unwrap();
     let before = rig.project().clone();
     let job = perform(
         &mut d,
