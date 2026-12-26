@@ -61,7 +61,7 @@ clippy() {
             cargo clippy $(linux_host) -- -D warnings
         return
     fi
-    if [[ $OSTYPE == msys* ]]; then
+    if [[ ${OS:-} == Windows_NT ]]; then
         cargo clippy --workspace --lib --bins -- -D warnings
         return
     fi
@@ -175,7 +175,7 @@ run() {
         # Run the check and all its build steps under one deadline.
         local limited=(python3 -I scripts/run-limited.py "$name")
         # Python knows no process groups on Windows.
-        [[ $OSTYPE != msys* ]] || limited=(timeout 3600)
+        [[ ${OS:-} != Windows_NT ]] || limited=(timeout 3600)
         "${limited[@]}" bash -uo pipefail -c \
             "$(declare -f cargo linux_host linux_tests windows_tests "$name")"$'\n'"$name" \
             </dev/null >"$log" 2>&1 &
@@ -198,7 +198,7 @@ run() {
 }
 
 checks=(format docs clippy tests host)
-[[ $OSTYPE != msys* ]] || checks=(format docs clippy app songs sharing sound)
+[[ ${OS:-} != Windows_NT ]] || checks=(format docs clippy app songs sharing sound)
 stories=()
 for file in scripts/ui-tests/*.py scripts/ui-tests/*.txt; do
     [[ -f $file ]] || continue
@@ -230,7 +230,7 @@ if [[ $OSTYPE == linux* ]]; then
         grep -qxF "$name" scripts/linux-skips.txt || working+=("$name")
     done
     stories=("${working[@]}")
-elif [[ $OSTYPE == msys* ]]; then
+elif [[ ${OS:-} == Windows_NT ]]; then
     # Nobody has worked a window of Moss on Windows yet.
     all=("${checks[@]}")
     stories=()
