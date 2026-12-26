@@ -63,6 +63,20 @@ fn a_click_on_what_is_lit_changes_nothing(cx: &mut TestAppContext) {
     assert!(state(&rig).is_following);
 }
 
+/// Moving there and clicking takes less time than a tooltip waits.
+#[gpui::test]
+fn after_a_quick_click_the_tooltip_says_what_is_so(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    let half = rig.center("play-together");
+    (rig.cx).simulate_mouse_move(half, None, Modifiers::default());
+    choose(&mut rig, "play-together");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+    rig.frames();
+    assert!(rig.is_shown("Nobody else is here right now."));
+    assert!(!rig.is_shown("Wait for the others"));
+}
+
 /// They are at the end of the half Together, if there is room for them.
 pub(super) fn faces_fit(rig: &mut Rig) {
     let half = rig.cx.debug_bounds("play-together").unwrap();

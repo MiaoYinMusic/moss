@@ -211,7 +211,6 @@ impl Together {
         widgets::bar_text(id, label, lit)
             .px_0()
             .w(px(half_width(on, self.others.len(), shows)))
-            .tooltip(widgets::tip(self.tip(on)))
             .when(is_lit, |half| half.cursor_default())
             .map(|half| match has_faces {
                 true => half
@@ -249,7 +248,7 @@ impl Together {
                 )
             }
         };
-        let dimmed = dimmed.into_iter().map(|badge| badge.opacity(0.45));
+        let dimmed = dimmed.into_iter().map(|badge| badge.opacity(0.6));
         let row = match !self.is_on() && !together.is_empty() {
             true => {
                 let ring = hand(bright, theme::accent_soft())

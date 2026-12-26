@@ -328,7 +328,14 @@ impl ProjectWindow {
     /// everybody can choose at any moment, and nobody switches it off for the other one.
     fn render_halves(&self, together: &Together, shows: Shows, cx: &Context<Self>) -> Div {
         let halves = [false, true].map(|on| {
-            let half = together.half(on, shows);
+            // Made when it is shown. After a quick click that is later than the click.
+            let window = cx.entity();
+            let tip = move |view: &mut Window, cx: &mut App| {
+                let together = window.read(cx).people.together();
+                let text = together.map(|it| it.tip(on)).unwrap_or_default();
+                widgets::tip(text)(view, cx)
+            };
+            let half = together.half(on, shows).tooltip(tip);
             half.when(on != together.is_on(), |half| {
                 half.on_click(cx.listener(move |this, _, _, cx| {
                     this.document.update(cx, |w, cx| {
