@@ -349,15 +349,15 @@ pub(super) fn file_time(time: SystemTime, now: Option<SystemTime>) -> String {
         Some([_, _, _, _, _, y, _, n, _]) if i64::from(y) + 1900 == year => match n - ordinal {
             0 => "Today".into(),
             1 => "Yesterday".into(),
-            _ => format!("{day} {}", &month[..3]),
+            _ => format!("{} {day}", &month[..3]),
         },
         Some([_, _, _, _, _, y, _, 0, _])
             if i64::from(y) + 1900 == year + 1 && month == "December" && day == 31 =>
         {
             "Yesterday".into()
         }
-        Some(_) => format!("{day} {} {year}", &month[..3]),
-        None => format!("{day} {month} {year}"),
+        Some(_) => format!("{} {day}, {year}", &month[..3]),
+        None => format!("{month} {day}, {year}"),
     };
     format!("{date}, {hour:02}:{min:02}")
 }
@@ -422,11 +422,11 @@ mod tests {
         for (made, now, date) in [
             (day(1), day(1), "Today, 12:"),
             (before, day(1), "Yesterday, 12:"),
-            (before - 24 * hour, day(1), "30 Dec 2026, 12:"),
+            (before - 24 * hour, day(1), "Dec 30, 2026, 12:"),
             (day(1), day(2), "Yesterday, 12:"),
             // Two days ago.
-            (before, day(2), "31 Dec 2026, 12:"),
-            (day(1), day(3), "1 Jan, 12:"),
+            (before, day(2), "Dec 31, 2026, 12:"),
+            (day(1), day(3), "Jan 1, 12:"),
         ] {
             let text = file_time(made, Some(now));
             assert!(text.starts_with(date), "{text}");
