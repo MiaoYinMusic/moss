@@ -28,7 +28,7 @@ pub struct NewStack {
     tracks: Vec<TrackId>,
     kind: StackKind,
     colour: Option<u32>,
-    name: Entity<TextField>,
+    pub name: Entity<TextField>,
     focus: FocusHandle,
     /// Had the keys before the dialog.
     previous: Option<FocusHandle>,

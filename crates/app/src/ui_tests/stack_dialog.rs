@@ -6,6 +6,7 @@ use crate::timeline::Tool;
 use crate::ui_tests::new_track::click_at_once;
 use crate::ui_tests::stacks::{ben_edits, command, shift, stack};
 use crate::widgets::theme;
+use gpui::EntityInputHandler;
 use moss_project_model::StackKind;
 
 /// The letter, the card, and what they make.
@@ -57,9 +58,10 @@ impl Rig<'_> {
         })
     }
 
-    fn steps(&mut self) -> usize {
-        self.cx
-            .read(|cx| self.document.read(cx).session().history().len())
+    /// The rows in History.
+    fn steps(&mut self) -> Vec<String> {
+        let history = (self.document).read_with(self.cx, |w, _| w.session().history());
+        history.into_iter().map(|step| step.label).collect()
     }
 
     fn focused(&mut self) -> Option<gpui::FocusHandle> {
@@ -160,10 +162,35 @@ fn letters_are_text_in_the_name_of_a_stack(cx: &mut TestAppContext) {
     assert_eq!(r.chosen_kind(), None);
 }
 
+/// An input method for Chinese gets its own Return.
+#[gpui::test]
+fn a_name_that_is_being_composed_keeps_its_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.ask_for_stack();
+    r.press("tab", false);
+    let name = r.timeline(|t| match &t.dialog {
+        Some(Dialog::Stack(form)) => form.name.clone(),
+        _ => panic!("no dialog"),
+    });
+    name.update_in(r.cx, |name, window, cx| {
+        name.replace_and_mark_text_in_range(None, "gu", None, window, cx);
+    });
+    for key in ["enter", "tab", "escape"] {
+        r.makes_none(|r| r.press(key, false));
+        assert_eq!(r.chosen_kind(), Some(StackKind::Summing), "{key}");
+        assert!(name.update(r.cx, |name, _| name.is_composing()), "{key}");
+    }
+    name.update_in(r.cx, |name, window, cx| {
+        name.replace_text_in_range(None, "鼓", window, cx);
+    });
+    let new = r.makes_one(|r| r.press("enter", false));
+    assert_eq!(r.about_stack(new).1, "鼓");
+}
+
 #[gpui::test]
 fn the_name_and_the_color_of_a_stack_are_part_of_one_step(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let (tracks, steps) = (r.all_tracks(), r.steps());
+    let (tracks, mut steps) = (r.all_tracks(), r.steps());
     r.ask_for_stack();
     r.click_and_draw("new-stack-name");
     r.cx.simulate_input("Rhythm");
@@ -174,7 +201,8 @@ fn the_name_and_the_color_of_a_stack_are_part_of_one_step(cx: &mut TestAppContex
     assert_eq!((kind, name.as_str()), (StackKind::Folder, "Rhythm"));
     let colour = |r: &mut Rig, id| r.project(|p| p.track(id).unwrap().colour);
     assert_eq!(colour(&mut r, new), Some(theme::person(5)));
-    assert_eq!(r.steps(), steps + 1);
+    steps.push("Create Track Stack".into());
+    assert_eq!(r.steps(), steps);
     r.press("cmd-z", false);
     assert_eq!(r.all_tracks(), tracks);
 
@@ -211,7 +239,7 @@ fn the_stack_dialog_gives_the_keys_back(cx: &mut TestAppContext) {
         r.makes_none(leave);
         assert_eq!(r.chosen_kind(), None);
         assert_eq!(r.focused(), before);
-        assert_eq!((r.tracks(), r.steps()), (tracks.clone(), steps));
+        assert_eq!((r.tracks(), r.steps()), (tracks.clone(), steps.clone()));
         assert_eq!(r.timeline(|t| t.tool), Tool::Scissors);
     }
     r.open_stack_dialog();
