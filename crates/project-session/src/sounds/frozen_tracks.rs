@@ -48,8 +48,8 @@ enum Plays {
     Live,
     /// Silence as long as it is not in memory.
     File,
-    /// The file as well, until the plug-ins play and all that they need is there. `None` if
-    /// nobody has looked yet what that is.
+    /// The file as well, until the plug-ins play and all that they need is there. `None` until
+    /// they play.
     FileUntil(Option<Vec<Need>>),
 }
 
@@ -364,17 +364,13 @@ fn is_ready(
     track: TrackId,
     needs: &mut Option<Vec<Need>>,
 ) -> bool {
-    // A file that cannot be stretched does not get better with time.
-    let are_there = |needs: &[Need]| sounds.files.is_settled(needs).unwrap_or(true);
-    let has_started = sounds.slots.has_started_on(track);
-    if needs
-        .as_deref()
-        .is_none_or(|it| has_started && are_there(it))
-    {
-        // Once more in the end: with the plug-ins, it can need other files.
-        *needs = Some(needs_of(project, sounds, track));
+    // Without its plug-ins, it can need other files.
+    if !sounds.slots.has_started_on(track) {
+        return false;
     }
-    has_started && needs.as_deref().is_some_and(are_there)
+    let needs = needs.get_or_insert_with(|| needs_of(project, sounds, track));
+    // A file that cannot be stretched does not get better with time.
+    sounds.files.is_settled(needs).unwrap_or(true)
 }
 
 impl Session {

@@ -269,36 +269,45 @@ fn the_file_goes_past_the_effects_that_are_there_already() {
     assert_eq!(rig.slot_state(delay).status, SlotStatus::Ready);
 }
 
-/// A recording in another pitch has to be made first, also after an edit in between.
+/// The recording has to be brought into its pitch first. Before that, it plays as it is.
 #[test]
-fn nothing_is_silent_while_a_recording_is_transposed() {
-    for is_edited in [false, true] {
-        let mut rig = Rig::new("Anna");
-        let (track, _) = sing(&mut rig);
-        let slot = rig.insert_plugin(track, effect(), None).unwrap();
-        wait_for(&mut rig, slot);
-        let clip = rig.project().clips_on(track).next().unwrap().id;
-        let transpose = |rig: &mut Rig, by| {
-            rig.edit(|e| e.set_region_transpose(&[clip], by)).unwrap();
-        };
-        transpose(&mut rig, 2);
-        freeze(&mut rig, track).unwrap();
-        until_unloaded(&mut rig);
-        rig.plugins.is_slow.set(is_edited);
-        rig.play_from(0);
-        rig.play_for(Duration::from_millis(100));
-        rig.unfreeze_track(track).unwrap();
-        rig.tick();
-        if is_edited {
-            transpose(&mut rig, 3);
-            rig.plugins.is_slow.set(false);
-        }
-        for step in 0..15 {
-            let heard = rig.play_for(Duration::from_millis(100));
-            assert!(peak(&heard) > 0.1, "{is_edited}, {step}");
-        }
-        until_all_play(&mut rig, track);
-    }
+fn a_transposed_recording_never_falls_back_into_its_old_pitch() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = sing(&mut rig);
+    let clip = rig.project().clips_on(track).next().unwrap().id;
+    rig.edit(|e| e.set_region_transpose(&[clip], 2)).unwrap();
+    freeze(&mut rig, track).unwrap();
+    let heard = listen(&mut rig, 1);
+    // This also forgets the recording in its pitch.
+    rig.open();
+    rig.until("the file is there", |rig| rig.jobs().is_empty());
+    rig.play_for(Duration::from_millis(200));
+    rig.play_from(0);
+    let mut now = rig.play_for(Duration::from_millis(100));
+    rig.unfreeze_track(track).unwrap();
+    now.extend(rig.play_for(Duration::from_millis(1_500)));
+    assert_same("the voice", &heard[..now.len()], &now);
+    // It does not play its file for ever.
+    rig.edit(|e| e.mute_clips(&[clip], true)).unwrap();
+    let is_over = attempts().any(|_| peak(&listen(&mut rig, 1)) == 0.0);
+    assert!(is_over);
+}
+
+/// It plays at its own tempo, as on every other track.
+#[test]
+fn a_recording_that_cannot_be_stretched_ends_the_file_too() {
+    let mut rig = Rig::new("Anna");
+    tempo(&mut rig, 40.);
+    let (track, _) = sing(&mut rig);
+    let clip = rig.project().clips_on(track).next().unwrap().id;
+    rig.edit(|e| e.set_follow_tempo(&[clip], true)).unwrap();
+    freeze(&mut rig, track).unwrap();
+    // Ten times as fast.
+    tempo(&mut rig, 400.);
+    let is_heard = attempts().any(|_| peak(&listen(&mut rig, 4)) > 0.1);
+    assert!(is_heard);
+    let notices = rig.notices().join(" ");
+    assert!(notices.contains("could not stretch"), "{notices}");
 }
 
 /// Then the track says itself why it is silent.
@@ -436,6 +445,14 @@ fn a_knob_that_was_turned_while_a_track_played_live_is_kept() {
     tempo(&mut rig, 120.);
     rig.play_for(Duration::from_secs(3));
     assert!(knobs(&rig.plugins).contains(&33));
+    for () in attempts() {
+        rig.play_for(Duration::from_millis(100));
+        if rig.notices().join(" ").contains("cannot be saved") {
+            break;
+        }
+    }
+    rig.play_for(Duration::from_secs(1));
+    assert!(knobs(&rig.plugins).contains(&33), "after it has failed");
     rig.plugin().saving.set(Saving::Works);
     rig.until("the settings are saved", |rig| states(rig) != before);
     rig.tick();
@@ -729,7 +746,11 @@ fn a_frozen_track_takes_no_recording() {
     rig.select_track(Some(bass));
     assert_frozen(rig.record(), "Bass");
     assert_frozen(rig.set_monitoring(voice, true), "Voice");
-    let other = rig.edit(|e| e.add_track(TrackKind::Audio, "Other", None));
+    let other = rig.edit(|e| {
+        let other = e.add_track(TrackKind::Audio, "Other", None)?;
+        e.move_tracks(&[other], Some(voice))?;
+        Ok(other)
+    });
     let other = other.unwrap();
     assert_frozen(rig.monitor_tracks(&[other, voice], true), "Voice");
     for track in [other, voice] {
