@@ -454,11 +454,7 @@ struct Gesture {
 
 impl Gesture {
     fn band(&self) -> Rect {
-        let (a, b) = (self.pressed, self.now);
-        Rect::from_corners(
-            point(a.x.min(b.x), a.y.min(b.y)),
-            point(a.x.max(b.x), a.y.max(b.y)),
-        )
+        widgets::area_between(self.pressed, self.now)
     }
 }
 

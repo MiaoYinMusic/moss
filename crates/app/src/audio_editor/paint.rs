@@ -1,5 +1,5 @@
 //! One canvas for the ruler, the waveforms, the hits and the flex markers.
-use super::pitch::{band, handles};
+use super::pitch::handles;
 use super::*;
 use crate::commands;
 use crate::commands::{
@@ -453,7 +453,8 @@ impl AudioEditor {
         if self.pitch_mode() {
             if let Some(d) = &self.pitch.drag {
                 if d.handle.is_none() {
-                    rect(window, band(d.start, d.now), theme::accent().opacity(0.25));
+                    let area = widgets::area_between(d.start, d.now);
+                    rect(window, area, theme::accent().opacity(0.25));
                 } else if d.action.is_some() {
                     paint_tag(d.label.clone(), d.now, bounds, window, cx);
                 }

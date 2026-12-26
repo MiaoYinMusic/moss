@@ -840,6 +840,11 @@ pub fn wants_menu(event: &MouseDownEvent) -> bool {
     }
 }
 
+/// The rectangle that a drag from `a` to `b` draws.
+pub fn area_between(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
+    Bounds::from_corners(a.min(&b), a.max(&b))
+}
+
 /// The Zoom tool is there while ⌃⌥ are held, as in Logic.
 pub fn has_zoom_tool(modifiers: gpui::Modifiers) -> bool {
     let keys = gpui::Modifiers {
