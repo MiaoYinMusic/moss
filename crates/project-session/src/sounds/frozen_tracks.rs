@@ -221,11 +221,12 @@ impl FrozenTracks {
                     }
                     frozen.plays = Plays::FileUntil(None);
                 }
-                // A knob that has just been turned must not get lost.
+                // A knob that has been turned must not get lost.
                 Plays::Live | Plays::FileUntil(_)
                     if is_wanted
                         && frozen.sound.is_some()
-                        && sounds.slots.is_settled_on(id)
+                        && sounds.slots.unknown_on(id).is_none()
+                        && !sounds.slots.is_unsaved(id)
                         && why_in_use(core, id).is_none() =>
                 {
                     frozen.plays = Plays::File;

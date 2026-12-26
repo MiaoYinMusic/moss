@@ -17,7 +17,7 @@ use moss_project_session::{
     AutomationMode, Effect, FreezeState, LiveEvent, OfflineInput, RegionSound, SAMPLE_RATE,
     Session, SharingStatus, SlotStatus,
 };
-use support::{FakePlugins, Rig, TICK, attempts, difference, effect, peak, until};
+use support::{FakePlugins, Rig, Saving, TICK, attempts, difference, effect, peak, until};
 
 // ---- helpers ------------------------------------------------------------------------
 
@@ -360,11 +360,16 @@ fn a_knob_that_was_turned_while_a_track_played_live_is_kept() {
     let before = states(&rig);
     tempo(&mut rig, 90.);
     until_all_play(&mut rig, track);
+    rig.plugin().saving.set(Saving::Refused);
     rig.plugin().turn_knob(33);
+    rig.tick();
     tempo(&mut rig, 120.);
+    rig.play_for(Duration::from_secs(3));
+    assert!(knobs(&rig.plugins).contains(&33));
+    rig.plugin().saving.set(Saving::Works);
     rig.until("the settings are saved", |rig| states(rig) != before);
+    rig.tick();
     assert_eq!(rig.freeze_state(track), FreezeState::Changed);
-    until_all_play(&mut rig, track);
     assert!(knobs(&rig.plugins).contains(&33));
 }
 
