@@ -201,11 +201,13 @@ fn lock(folder: &Path) -> io::Result<File> {
     use std::time::{Duration, Instant};
     /// `FILE_FLAG_DELETE_ON_CLOSE`
     const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`. Without it, a link here would delete what it leads to.
+    const NO_FOLLOW: u32 = 0x0020_0000;
     /// `ERROR_ACCESS_DENIED`, while it is just being deleted, and `ERROR_SHARING_VIOLATION`.
     const IN_USE: [i32; 2] = [5, 32];
     let mut options = File::options();
     options.write(true).create(true).share_mode(0);
-    options.custom_flags(DELETE_ON_CLOSE);
+    options.custom_flags(DELETE_ON_CLOSE | NO_FOLLOW);
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         match options.open(folder.join(".moss-lock")) {
