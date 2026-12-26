@@ -1,11 +1,12 @@
-# Moss on Windows, while it is being built up. Runs on its own branch only, so that the other
-# checks do not start each time. When all of it passes, this becomes a line in tests.yml.
-# It has no secrets and may only read.
+# Tests Moss on Windows for every pull request, as tests.yml does on macOS and Linux.
+# It has no secrets and may only read, because anybody can open a pull request.
 name: Windows
 
 on:
+  pull_request:
+    paths-ignore: ['docs/**', 'README*.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
   push:
-    branches: [windows-step-1]
+    branches: [main]
     paths-ignore: ['docs/**', 'README*.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
 
 permissions:
@@ -13,10 +14,11 @@ permissions:
 
 concurrency:
   group: windows-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: 0
+  # Keeps the build small enough to store it for the next run.
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
@@ -24,30 +26,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Nearly all of the time goes into compiling Moss's own crates, again for each line below,
+        # because the lines need different features of them. So the lines are spread over machines.
         include:
-          - part: compile
-            run: cargo clippy --offline --locked --workspace --lib --bins --keep-going --message-format short
-          - part: tests
-            # The crates without a window first. One that does not compile stops only its own line.
-            # A command line has at most 32,767 characters here, too few for all names of the two
-            # lists. So each line gets those that its tests have.
+          - part: app
             run: |
-              sed '/^#/d; /^$/d; s/\r$//' scripts/{linux,windows}-skips.txt | sort -u >"$RUNNER_TEMP/skips"
-              cargo() {
-                  local skip
-                  mapfile -t skip < <(command cargo "$1" --offline --locked "${@:2}" -- --list 2>/dev/null |
-                      sed -n 's/: test\r*$//p' | sort -u | comm -12 - "$RUNNER_TEMP/skips")
-                  echo "Left out: ${#skip[@]}"
-                  command cargo "$1" --offline --locked --no-fail-fast "${@:2}" -- --exact "${skip[@]/#/--skip=}" || failed=1
-              }
-              cargo test -p moss-project-model -p moss-media-files -p moss-sharing-network
-              cargo test -p moss-sharing -p moss-audio-engine -p moss-actions
-              cargo test -p moss-project-session
-              cargo test -p moss-effects -p moss-midi-input -p moss-voice-chat --lib
-              cargo test -p moss-plugin-host --lib --bins
-              cargo test -p moss-ui-kit -p moss --lib --bins
-              command cargo build --offline --locked -p moss -p moss-sharing --bins || failed=1
-              exit ${failed:-0}
+              cargo clippy --offline --locked --workspace --lib --bins --keep-going -- -D warnings || failed=1
+              tests -p moss-ui-kit -p moss --lib --bins
+              cargo build --offline --locked -p moss -p moss-sharing --bins || failed=1
+              target/debug/moss --version || failed=1
+          - part: songs
+            run: |
+              tests -p moss-project-model -p moss-media-files -p moss-sharing-network
+              tests -p moss-project-session
+          - part: sharing and sound
+            run: |
+              tests -p moss-sharing -p moss-audio-engine -p moss-actions
+              tests -p moss-effects -p moss-instruments -p moss-sound-kit -p moss-time-stretch
+              tests -p moss-midi-input -p moss-voice-chat --lib
+              tests -p moss-plugin-host --lib --bins
     name: Windows ${{ matrix.part }}
     runs-on: windows-2025
     timeout-minutes: 75
@@ -60,7 +57,7 @@ jobs:
           persist-credentials: false
       - name: Get Rust
         run: rustup toolchain install
-      - name: What earlier runs have built
+      - name: What earlier runs on main have built
         id: built
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -71,9 +68,39 @@ jobs:
       - name: Get the crates
         run: cargo fetch --locked
       - name: ${{ matrix.part }}
-        run: ${{ matrix.run }}
+        timeout-minutes: 65
+        run: |
+          sed '/^#/d; /^$/d; s/\r$//' scripts/{linux,windows}-skips.txt | sort -u >"$RUNNER_TEMP/skips"
+          cat >>"$GITHUB_STEP_SUMMARY" <<'END'
+          These tests are left out, because Moss lacks something on Windows. `scripts/linux-skips.txt`
+          and `scripts/windows-skips.txt` say what. The stories in `scripts/ui-tests` and the tests in
+          `crates/plugin-host/tests` do not run here either. Tests that are declared for other systems
+          only are in no list.
+          END
+          # Runs tests without those that cannot pass here yet. A command line has at most 32,767
+          # characters on Windows, too few for all names of the two lists. So each line gets those
+          # that its tests have.
+          tests() {
+              local skip
+              mapfile -t skip < <(cargo test --offline --locked "$@" -- --list 2>/dev/null |
+                  sed -n 's/: test\r*$//p' | sort -u | comm -12 - "$RUNNER_TEMP/skips")
+              {
+                  printf '\n<details><summary>%s of <code>%s</code></summary>\n\n' "${#skip[@]}" "$*"
+                  ((${#skip[@]} == 0)) || printf -- '- `%s`\n' "${skip[@]}"
+                  printf '\n</details>\n'
+              } >>"$GITHUB_STEP_SUMMARY"
+              cargo test --offline --locked --no-fail-fast "$@" -- --exact "${skip[@]/#/--skip=}" || failed=1
+          }
+          ${{ matrix.run }}
+          exit ${failed:-0}
+      - name: Leave Moss's own crates out of what is kept
+        if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        # They are compiled anew each time, because a checkout makes all files new.
+        run: |
+          shopt -s nullglob
+          rm -rf target/debug/{*.exe,*.pdb,*.d,build/moss*,deps/{,lib}moss*,.fingerprint/moss*,incremental}
       - name: Keep the build for the next runs
-        if: always() && steps.built.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

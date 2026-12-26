@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Another system, such as windows-2025, is another line here.
+        # Windows has a file of its own, windows.yml.
         include:
           - {part: lints and app, os: macos-26, checks: format clippy}
           - {part: tests, os: macos-26, checks: tests}
