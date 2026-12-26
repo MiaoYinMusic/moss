@@ -739,7 +739,8 @@ fn slot_status(status: SlotStatus) -> SlotState {
     match status {
         SlotStatus::NeedsUpdate => SlotState::NeedsUpdate,
         SlotStatus::Loading => SlotState::Loading,
-        SlotStatus::Ready | SlotStatus::Frozen | SlotStatus::SomebodyElses(_) => SlotState::Ready,
+        SlotStatus::Ready | SlotStatus::SomebodyElses(_) => SlotState::Ready,
+        SlotStatus::Frozen => SlotState::Frozen,
         SlotStatus::Late => SlotState::Late,
         SlotStatus::Crashed(reason) => SlotState::Crashed(reason),
         SlotStatus::NotInstalled => {

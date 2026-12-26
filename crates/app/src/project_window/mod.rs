@@ -1440,13 +1440,17 @@ impl ProjectWindow {
     }
 
     /// The window of a plug-in, or the panel of one of Moss's own effects.
-    fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
+    pub(crate) fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             let is_own = w.session().midi_effect(slot).is_some()
                 || w.session().effect(slot).is_some()
                 || w.session().instrument(slot).is_some();
             if is_own {
-                return self.effects.open(w.session(), slot, cx);
+                let track = w.project().slot(slot).map(|slot| slot.track);
+                return match w.session().editor().check_not_frozen(track) {
+                    Ok(()) => self.effects.open(w.session(), slot, cx),
+                    Err(error) => w.complain(error, cx),
+                };
             }
             // Not `change`: what a new track is missing is still to be read.
             if let Err(error) = w.with_session(cx, |s| s.open_plugin_window(slot)) {

@@ -47,7 +47,8 @@ impl Effects {
                 .update(cx, |p, cx| p.held_keys(session.held_keys(), cx));
         }
         let slots = self.slots(cx);
-        if slots.is_empty() || (changed.project.is_empty() && changed.files.is_empty()) {
+        let is_same = changed.project.is_empty() && changed.files.is_empty() && !changed.tracks;
+        if slots.is_empty() || is_same {
             return;
         }
         let data = slots.iter().filter_map(|slot| panel(session, *slot));
@@ -131,8 +132,12 @@ impl Effects {
     }
 }
 
-/// `None` if it is none of Moss's own effects, or has been removed.
+/// `None` if it is none of Moss's own effects, or has been removed, or its track is frozen.
 fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
+    let found = session.project().slot(slot)?;
+    if session.editor().is_frozen(found.track) {
+        return None;
+    }
     let effect = session
         .effect(slot)
         .map(Face::Fx)
@@ -166,7 +171,6 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         })
         .collect();
     let project = session.project();
-    let found = project.slot(slot)?;
     let has_curve = |id: &u16| project.curve(Automated::Knob(slot, *id)).is_some();
     let ids = parameters(session, slot)
         .iter()

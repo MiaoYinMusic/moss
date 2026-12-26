@@ -1,7 +1,7 @@
 //! Test what a frozen track refuses, and how somebody freezes and unfreezes from the window.
 
 use super::*;
-use moss_project_model::{Automated, NewNote, StackKind};
+use moss_project_model::{Automated, NewNote, SlotId, StackKind};
 use moss_project_session::{Effect, FreezeState, Instrument, Offer};
 
 use crate::commands::{FreezeChangedTracks, FreezeTrack, UnfreezeTrack};
@@ -132,6 +132,11 @@ impl<'a> Song<'a> {
             );
         }
         self.rig.frames();
+    }
+
+    fn slot(&mut self, track: usize) -> SlotId {
+        let track = self.tracks[track];
+        self.rig.project(|p| p.instrument(track).unwrap().id)
     }
 
     /// In the region of a track, a quarter from its start.
@@ -346,4 +351,27 @@ fn the_commands_freeze_the_selected_tracks(cx: &mut TestAppContext) {
     song.select(&[KEYS]);
     song.rig.cx.dispatch_action(UnfreezeTrack);
     assert_eq!(song.states(), [FreezeState::Frozen, FreezeState::Live]);
+}
+
+#[gpui::test]
+fn the_plug_ins_of_a_frozen_track_do_not_open(cx: &mut TestAppContext) {
+    let mut song = Song::new(cx);
+    let (slot, shell) = (song.slot(BASS), song.rig.shell.clone());
+    shell.update(song.rig.cx, |s, cx| s.open_plugin(slot, cx));
+    let open = |song: &Song| song.rig.cx.read(|cx| shell.read(cx).effects.slots(cx));
+    assert_eq!(open(&song), [slot]);
+
+    song.select(&[BASS]);
+    song.rig.cx.dispatch_action(FreezeTrack);
+    song.wait_for([FreezeState::Frozen, FreezeState::Live]);
+    assert_eq!(open(&song), [], "no knob is left that does nothing");
+    song.dismiss();
+    shell.update(song.rig.cx, |s, cx| s.open_plugin(slot, cx));
+    assert_eq!(open(&song), []);
+    let (text, _) = song.banner().expect("it says why");
+    assert_eq!(text, "“Bass” is frozen. Unfreeze it first.");
+    song.rig.frames();
+    song.rig.click_widget("unfreeze");
+    shell.update(song.rig.cx, |s, cx| s.open_plugin(slot, cx));
+    assert_eq!(open(&song), [slot]);
 }
