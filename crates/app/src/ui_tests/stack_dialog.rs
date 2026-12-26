@@ -308,6 +308,27 @@ fn the_stack_dialog_shows_what_is_left_of_the_selection(cx: &mut TestAppContext)
     assert_eq!(banner(&mut r), before);
 }
 
+/// A finished recording selects its track, and another one takes the place of what is gone.
+#[gpui::test]
+fn the_stack_dialog_keeps_the_tracks_it_was_opened_for(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.ask_for_stack();
+    let both = r.names_width();
+    (r.document).update(r.cx, |w, cx| w.select_track(GUITAR, cx));
+    assert_eq!(r.names_width(), both);
+    let new = r.makes_one(|r| r.press("s", false));
+    assert_eq!(r.about_stack(new).2, [DRUMS_TRACK, BASS]);
+    r.press("cmd-z", false);
+
+    r.ask_for_stack();
+    ben_edits(&mut r, |e| e.delete_tracks(&[DRUMS_TRACK, BASS]).unwrap());
+    assert_ne!(r.selected_track(), BASS);
+    assert_eq!(r.names_width(), None);
+    for key in ["f", "s", "enter"] {
+        r.makes_none(|r| r.press(key, false));
+    }
+}
+
 #[gpui::test]
 fn stereo_out_stays_outside_stacks(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
