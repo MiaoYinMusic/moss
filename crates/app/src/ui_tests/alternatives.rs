@@ -86,7 +86,7 @@ fn a_name_is_typed_in_its_row_until_return_or_escape(cx: &mut TestAppContext) {
     let mut r = song(&["Slow", "Short"], cx);
     r.cx.dispatch_action(EditAlternatives);
     r.click_and_draw("alternative-1");
-    r.click_and_draw("alternative-rename");
+    r.click_and_draw("alternative-rename-1");
     // A click into the name only moves the cursor.
     r.click_and_draw("alternative-name");
     r.type_keys("cmd-a");
@@ -99,10 +99,10 @@ fn a_name_is_typed_in_its_row_until_return_or_escape(cx: &mut TestAppContext) {
     assert_eq!(r.shown_names(), ["Main", "Slow", "Short"]);
 
     // Once more on the button changes nothing.
-    r.click_and_draw("alternative-rename");
+    r.click_and_draw("alternative-rename-1");
     r.type_keys("cmd-a");
     r.cx.simulate_input("Slower");
-    r.click_and_draw("alternative-rename");
+    r.click_and_draw("alternative-rename-1");
     r.type_keys("enter");
     assert!(!r.is_shown("alternative-name"));
     assert_eq!(r.shown_names(), ["Main", "Slower", "Short"]);
@@ -117,7 +117,7 @@ fn done_keeps_a_name_that_is_typed(cx: &mut TestAppContext) {
     let mut r = song(&["Slow"], cx);
     r.cx.dispatch_action(EditAlternatives);
     r.frames();
-    r.click_and_draw("alternative-rename");
+    r.click_and_draw("alternative-rename-1");
     for (name, is_shown) in [("Main", true), ("Slower", false)] {
         r.type_keys("cmd-a");
         r.cx.simulate_input(name);
@@ -131,9 +131,8 @@ fn done_keeps_a_name_that_is_typed(cx: &mut TestAppContext) {
 fn deleting_ends_what_is_typed_and_gives_the_keys_back_to_the_list(cx: &mut TestAppContext) {
     let mut r = song(&["Slow", "Short"], cx);
     r.cx.dispatch_action(EditAlternatives);
-    r.click_and_draw("alternative-1");
-    r.click_and_draw("alternative-rename");
-    r.click_and_draw("alternative-delete");
+    r.click_and_draw("alternative-rename-1");
+    r.click_and_draw("alternative-delete-1");
     assert!(!r.is_shown("alternative-name"));
     assert_eq!(r.shown_names(), ["Main", "Short"]);
     r.type_keys("escape");
@@ -159,6 +158,45 @@ fn the_selected_one_stays_in_sight(cx: &mut TestAppContext) {
         r.type_keys("up");
     }
     assert!(is_in_sight(&mut r, "alternative-0"));
+}
+
+/// Its buttons are for the row in which they are, whatever is selected.
+#[gpui::test]
+fn a_name_that_is_typed_ends_with_the_next_one(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow", "Short"], cx);
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    r.click_and_draw("alternative-rename-1");
+    r.cx.simulate_input("Slower");
+    r.click_and_draw("alternative-rename-2");
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Shorter");
+    r.type_keys("enter");
+    assert_eq!(r.shown_names(), ["Main", "Slow", "Shorter"]);
+    // The list has the keys.
+    r.type_keys("up backspace");
+    assert_eq!(r.shown_names(), ["Main", "Shorter"]);
+    assert_eq!(r.open_name(), "Shorter");
+}
+
+#[gpui::test]
+fn the_list_has_room_in_the_smallest_window(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow", "Short", "Acoustic", "Live", "Radio"], cx);
+    let slow = r.alternatives()[1].id;
+    r.document.update(r.cx, |w, cx| {
+        w.change(cx, |session| session.delete_alternative(slow));
+    });
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    let dialog = r.cx.debug_bounds("edit-alternatives").unwrap();
+    assert!(dialog.top() > px(TITLE_ROW_HEIGHT / 2.0) && dialog.bottom() < MIN_WINDOW.height);
+    // Those that were deleted come at the end, and into sight.
+    assert!(!r.is_shown("alternative-restore-1"));
+    r.click_and_draw("alternatives-deleted");
+    r.click_and_draw("alternative-restore-1");
+    assert_eq!(r.shown_names().len(), 6);
+    assert!(!r.is_shown("alternatives-deleted"));
 }
 
 /// The menu of the Mac stays there while a dialog is open.

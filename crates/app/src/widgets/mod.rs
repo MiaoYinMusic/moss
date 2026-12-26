@@ -48,18 +48,23 @@ pub fn moves_window(bar: Stateful<Div>, is_grabbed: &Rc<Cell<bool>>) -> Stateful
 
 /// A small dialog that asks for a name or shows a list, see [`over_window`].
 pub fn dialog(selector: &'static str, title: &'static str) -> Div {
+    empty_dialog(selector)
+        .w(px(400.0))
+        .p_4()
+        .gap_3()
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+}
+
+/// From top to bottom, whatever is put into it.
+pub fn empty_dialog(selector: &'static str) -> Div {
     div()
         .debug_selector(|| selector.into())
         .occlude()
-        .w(px(400.0))
-        .p_4()
         .flex()
         .flex_col()
-        .gap_3()
         .floating()
         .key_context("TextField")
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
 }
 
 /// Darkens the whole window, and shows a dialog in its middle.

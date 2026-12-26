@@ -3,6 +3,7 @@
 //! its news here, and what a view wants goes from here to the session.
 
 pub mod alternative_card;
+mod alternative_list;
 pub mod alternative_pictures;
 mod alternatives;
 pub(crate) mod audio_panel;

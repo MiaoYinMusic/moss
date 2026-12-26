@@ -2547,23 +2547,24 @@ mod tests {
         };
         window.dispatch_action(commands::EditAlternatives);
         // Neither Main nor the open one can go, and Main has its name for ever.
-        for name in ["alternative-delete", "alternative-0", "alternative-delete"] {
-            click(&mut window, name);
+        click(&mut window, "alternative-delete-2");
+        for name in ["alternative-rename-0", "alternative-delete-0"] {
+            assert!(window.debug_bounds(name).is_none());
         }
-        click(&mut window, "alternative-rename");
+        click(&mut window, "alternative-0");
         window.simulate_keystrokes("backspace");
         let all = ["Main", "Slow", "✓ Short"];
         assert_eq!(alternatives(cx), shown("Low Tide – Short", &all));
 
         window.simulate_keystrokes("down");
-        click(&mut window, "alternative-rename");
+        click(&mut window, "alternative-rename-1");
         window.simulate_keystrokes("cmd-a backspace enter");
         window.simulate_input("Slower");
         window.simulate_keystrokes("enter");
         let all = ["Main", "Slower", "✓ Short"];
         assert_eq!(alternatives(cx), shown("Low Tide – Short", &all));
         assert!(window.debug_bounds("alternatives-deleted").is_none());
-        click(&mut window, "alternative-delete");
+        window.simulate_keystrokes("backspace");
         let rest = ["Main", "✓ Short"];
         assert_eq!(alternatives(cx), shown("Low Tide – Short", &rest));
         assert!(window.debug_bounds("alternative-1").is_none());
