@@ -23,6 +23,8 @@ pub fn since_start_ms() -> i64 {
 
 /// The bytes that this user may still write to the disk of a folder.
 pub fn available(folder: &Path) -> Option<u64> {
+    // This is also how Windows takes a name of more than 260 characters.
+    let folder = folder.canonicalize().ok()?;
     let folder: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
     let mut bytes = 0;
     // SAFETY: the name ends with a zero, `bytes` has room for the answer, and the other two

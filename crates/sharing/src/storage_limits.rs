@@ -358,5 +358,9 @@ mod tests {
         assert_eq!(available(&folder), None);
         fs::create_dir(&folder).unwrap();
         assert!(available(&folder).is_some_and(|bytes| bytes > 0));
+        // Windows once took no more than 260 characters.
+        let long = folder.join("a".repeat(200)).join("b".repeat(200));
+        fs::create_dir_all(&long).unwrap();
+        assert!(available(&long).is_some_and(|bytes| bytes > 0));
     }
 }
