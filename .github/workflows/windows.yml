@@ -37,6 +37,11 @@ jobs:
               target/debug/moss --version || failed=1
           - part: songs
             run: |
+              # The files of these tests get longer names than the 260 characters that Windows
+              # once took.
+              temp="$RUNNER_TEMP\\$(printf 'a folder with a long name %.0s' {1..9})"
+              temp=${temp:0:225}x
+              mkdir "$temp"
               tests -p moss-project-model -p moss-media-files -p moss-sharing-network
               tests -p moss-project-session
           - part: sharing and sound
@@ -46,31 +51,12 @@ jobs:
               tests -p moss-midi-input -p moss-voice-chat --lib
               tests -p moss-plugin-host --lib --bins
           # Only for this once.
-          - part: trip
+          - part: before
             run: |
-              cp -r crates/project-session/tests/fixtures/travelled "$RUNNER_TEMP/trip"
-              export MOSS_TRAVEL=continue MOSS_TRAVEL_FOLDER="$RUNNER_TEMP\\trip"
-              cargo test --offline --locked -p moss-project-session --test travelling -- --ignored --exact travel --nocapture || failed=1
-              unset MOSS_TRAVEL MOSS_TRAVEL_FOLDER
-              cargo test --offline --locked -p moss-sharing --lib --no-run
-              for i in 1 2 3 4 5 6; do (while :; do :; done) & done
-              for i in $(seq 50); do
-                  cargo test --offline --locked -p moss-sharing --lib listing_updates_never 2>&1 | grep '^test result' | cut -c1-40 || true
-              done | sort | uniq -c
-              kill $(jobs -p)
-          - part: long
-            run: |
-              deep="$RUNNER_TEMP\\$(printf 'a folder with a long name %.0s' {1..9})"
-              deep=${deep:0:225}x
-              mkdir "$deep"
-              echo "${#deep} characters"
-              long() {
-                  cargo test --offline --locked --no-run "$@"
-                  TMP=$deep TEMP=$deep tests "$@"
-              }
-              long -p moss-project-model -p moss-media-files
-              long -p moss-sharing -p moss-actions
-              long -p moss-project-session
+              sed -i '/let folder = folder.canonicalize/d' crates/sharing/src/windows.rs
+              cargo test --offline --locked -p moss-sharing --lib free_space && failed=1
+              git checkout crates/sharing/src/windows.rs
+              cargo test --offline --locked -p moss-sharing --lib free_space || failed=1
     name: Windows ${{ matrix.part }}
     runs-on: windows-2025
     timeout-minutes: 75
@@ -115,18 +101,12 @@ jobs:
                   ((${#skip[@]} == 0)) || printf -- '- `%s`\n' "${skip[@]}"
                   printf '\n</details>\n'
               } >>"$GITHUB_STEP_SUMMARY"
-              cargo test --offline --locked --no-fail-fast "$@" -- --exact "${skip[@]/#/--skip=}" || failed=1
+              TMP=$temp TEMP=$temp cargo test --offline --locked --no-fail-fast "$@" -- \
+                  --exact "${skip[@]/#/--skip=}" || failed=1
           }
+          temp=$TMP
           ${{ matrix.run }}
           exit ${failed:-0}
-      - name: The song that has been on Windows
-        if: matrix.part == 'trip'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: trip
-          path: ${{ runner.temp }}/trip
-          include-hidden-files: true
-          retention-days: 7
       - name: Leave Moss's own crates out of what is kept
         if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
         # They are compiled anew each time, because a checkout makes all files new.

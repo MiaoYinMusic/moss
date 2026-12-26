@@ -362,7 +362,8 @@ fn copying_refuses_a_link_at_the_destination() {
     if symlink(&target, &dest) {
         assert!(crate::project_file::copy(&source, &dest).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"private");
-        assert_eq!(fs::read_link(&dest).unwrap(), target);
+        assert!(dest.is_symlink());
+        assert_eq!(dest.canonicalize().unwrap(), target.canonicalize().unwrap());
         fs::remove_file(&dest).unwrap();
     }
     fs::hard_link(&target, &dest).unwrap();
