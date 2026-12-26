@@ -481,7 +481,7 @@ fn a_new_track_in_a_closed_stack_opens_it(cx: &mut TestAppContext) {
     let first = r.all_tracks()[0];
     r.document.update(r.cx, |w, cx| {
         let stack = w.change(cx, |s| {
-            s.create_track_stack(&[first], StackKind::Folder, "Band")
+            s.create_track_stack(&[first], StackKind::Folder, "Band", None)
         });
         let stack = stack.unwrap();
         w.session_mut().follow_stacks(false);
@@ -598,7 +598,7 @@ fn a_bus_goes_to_the_chosen_output_as_long_as_that_exists(cx: &mut TestAppContex
     // By itself it goes where its stack goes.
     let stack = r.document.update(r.cx, |w, cx| {
         let stack = w.change(cx, |s| {
-            s.create_track_stack(&[first], StackKind::Summing, "Sum")
+            s.create_track_stack(&[first], StackKind::Summing, "Sum", None)
         });
         w.select_track(first, cx);
         stack.unwrap()

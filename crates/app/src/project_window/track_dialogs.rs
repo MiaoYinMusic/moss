@@ -72,7 +72,7 @@ impl Timeline {
         self.dialog = None;
         self.document.update(cx, |w, cx| {
             let tracks = w.session().selected_tracks();
-            if let Some(id) = w.change(cx, |s| s.create_track_stack(&tracks, kind, "")) {
+            if let Some(id) = w.change(cx, |s| s.create_track_stack(&tracks, kind, "", None)) {
                 w.select_track(id, cx);
             }
         });

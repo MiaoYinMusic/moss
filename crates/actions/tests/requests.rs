@@ -4030,7 +4030,7 @@ fn stack_measurement_sums_strips_and_removes_the_render() {
     assert_eq!(measure(&mut rig, "Vocals"), one);
     // The retained bus and its source are both members, but form one path.
     let sum = rig
-        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Submix")
+        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Submix", None)
         .unwrap();
     rig.edit(|e| e.set_volume(sum, -3.)).unwrap();
     let submix = measure(&mut rig, "Vocals");
@@ -4072,8 +4072,13 @@ fn stack_selection_at_completion_does_not_steer_agent_midi_import() {
         .find(|t| t.name == "Clicks")
         .unwrap()
         .id;
-    rig.create_track_stack(&[clicks], moss_project_model::StackKind::Summing, "Drums")
-        .unwrap();
+    rig.create_track_stack(
+        &[clicks],
+        moss_project_model::StackKind::Summing,
+        "Drums",
+        None,
+    )
+    .unwrap();
     let before = rig.project().clone();
     let job = perform(
         &mut d,

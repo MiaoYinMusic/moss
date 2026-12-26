@@ -476,7 +476,9 @@ fn a_recording_leaves_the_keyboard_at_its_instrument(cx: &mut TestAppContext) {
             r.document.update(r.cx, |w, cx| {
                 let folder = moss_project_model::StackKind::Folder;
                 let session = w.session_mut();
-                let stack = session.create_track_stack(&[keys], folder, "").unwrap();
+                let stack = session
+                    .create_track_stack(&[keys], folder, "", None)
+                    .unwrap();
                 session.follow_stacks(false);
                 w.toggle_stack(stack, false, false, cx);
             });
@@ -1546,7 +1548,7 @@ fn joining_in_a_closed_stack_selects_the_new_region(cx: &mut TestAppContext) {
         let mut ids = w.selection().regions.clone();
         ids.retain(|&id| w.project().clip(id).is_some_and(|c| c.track == track));
         let folder = moss_project_model::StackKind::Folder;
-        let main = w.change(cx, |s| s.create_track_stack(&[track], folder, ""));
+        let main = w.change(cx, |s| s.create_track_stack(&[track], folder, "", None));
         let main = main.unwrap();
         w.toggle_stack(main, false, false, cx);
         assert!(w.session().closed(main, false));
