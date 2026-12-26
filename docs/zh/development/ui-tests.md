@@ -253,6 +253,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
 | `new-track` | 搜索乐器并一次建几条轨道、撤销、只在一台电脑上开的麦克风、选好的输出被别人删除、两人同时面对空歌的卡片、拖入文件，以及代理准备录音 | anna/search.png、details.png、microphones.png、no-output.png、empty.png、file.png |
+| `play-together` | 每个人都选一次 Together 把对方带进来，再两个人同时选。气泡或说明打开时，空格仍为两个人播放。有人离开时说明会跟着变。谁在一起听由故事自己检查 | ben/alone.png、together.png、invited.png、help-alone.png、anna/brought-in.png、help-together.png、narrow-brought-in.png、narrow-help.png、people.png |
 | `plugins` | 用指南的例子编译 CLAP，同意、检查、插入、换版、拒绝坏版本，比较双方导出 | agents.png、question.png、plugins.png |
 | `prints` | 只有甲装了效果器时，比较乙收到新声音前后的播放和并轨 | older.png、printed.png |
 | `project-audio` | 循环录音、统计使用次数、试听未使用的文件、添加和撤销、搜索、展开并拖入歌曲 | empty.png、files.png、takes.png、copies.png、unused.png、playing.png、added.png、undone.png、search.png、open.png、dragged.png、small.png |
