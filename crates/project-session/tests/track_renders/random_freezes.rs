@@ -10,7 +10,7 @@ use super::random_joins::{change, one_of, place, sorted};
 use super::*;
 use moss_project_model::demo::SplitMix64;
 use moss_project_model::{
-    Bpm, ControlKind, EditError, Editor, FlexMode, FlexPoint, FreezeKey, Loop, MidiEffect,
+    Bend, Bpm, ControlKind, EditError, Editor, FlexMode, FlexPoint, FreezeKey, Loop, MidiEffect,
     NewControl, StackKind, Tap, TimeSignature, UndoScope,
 };
 use moss_project_session::{Instrument, RenderOptions};
@@ -74,8 +74,12 @@ impl Song {
             7..=9 => self.play(e, random, on),
             10 => {
                 let curve = Automated::Knob(one_of(random, &slots), one_of(random, &[302, 3001]));
-                let value = random.below(100) as f64 / 100.;
-                e.add_points(curve, &[(tick, value)]).map(drop)
+                let mut point = |tick| {
+                    let [value, bend] = [0; 2].map(|_| random.below(100) as f64 / 100.);
+                    (tick, value, Bend::new(bend).unwrap())
+                };
+                let line = [point(tick), point(tick + BAR)];
+                e.add_course(curve, &line).map(drop)
             }
             11 => {
                 let slot = one_of(random, &slots);

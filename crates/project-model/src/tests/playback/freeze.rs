@@ -5,7 +5,7 @@ use Changes::*;
 use crate::tests::project_folder::Scratch;
 use crate::tests::*;
 use crate::{
-    Automated, Bpm, BuiltIn, Chord, ClipTarget, ControlKind, EditError, FadeType, FlexMode,
+    Automated, Bend, Bpm, BuiltIn, Chord, ClipTarget, ControlKind, EditError, FadeType, FlexMode,
     FlexPoint, FreezeKey, KeySignature, Loop, MidiEffect, NewControl, NewTake, NewTakes, SendId,
     SlotId, SourceId, StackKind, Stroke, Tap, TimeSignature, UndoScope,
 };
@@ -219,6 +219,10 @@ fn pedal(tick: Ticks, amount: f32) -> NewControl {
     NewControl::new(tick, ControlKind::Controller(64), amount)
 }
 
+fn bent(tick: Ticks, value: f64) -> (Ticks, f64, Bend) {
+    (tick, value, Bend::new(0.5).unwrap())
+}
+
 fn three_four() -> Option<TimeSignature> {
     TimeSignature::new(3, 4)
 }
@@ -312,6 +316,15 @@ const KEYS: &[Row] = &[
         let of = Automated::Parameter(s.gain, 7);
         s.e.add_points(of, &[(0, 0.1), (BAR, 0.8)]).map(drop)
     }),
+    ("a bent line of a knob", Own, |s| {
+        let line = [bent(0, 0.2), bent(BAR, 0.6)];
+        s.e.add_course(Automated::Knob(s.eq, 302), &line).map(drop)
+    }),
+    ("a bent line of a plug-in in a region", Own, |s| {
+        let line = [bent(0, 0.1), bent(BAR, 0.8)];
+        s.e.add_course(Automated::Parameter(s.gain, 7), &line)
+            .map(drop)
+    }),
     ("knobs that ignore their curves", Own, |s| {
         s.e.ignore_automation(&[s.keys], true)
     }),
@@ -329,6 +342,12 @@ const KEYS: &[Row] = &[
     ("a tempo curve", Around, |s| {
         s.e.add_points(Automated::Tempo, &[(BAR, 100.0), (4 * BAR, 140.0)])
             .map(drop)
+    }),
+    ("a bent tempo ramp", Around, |s| {
+        let bend = Some(0.5);
+        let ramp = [(0, 100.0, bend), (4 * BAR, 140.0, None)];
+        let ramp = ramp.map(|(tick, bpm, bend)| (tick, Bpm::new(bpm).unwrap(), bend));
+        s.e.write_tempo(&ramp).map(drop)
     }),
     ("the time signature", Around, |s| {
         s.e.set_signature(BAR, three_four())
@@ -352,6 +371,10 @@ const KEYS: &[Row] = &[
         s.e.hand_over_slot(s.organ, person(1).id)
     }),
     ("the fader", Nothing, |s| s.e.set_volume(s.keys, -7.0)),
+    ("a bent line of the fader", Nothing, |s| {
+        let line = [bent(0, -9.0), bent(BAR, 0.0)];
+        s.e.add_course(Automated::Volume(s.keys), &line).map(drop)
+    }),
     ("the curve of the fader", Nothing, |s| {
         s.e.add_points(Automated::Volume(s.keys), &[(0, -9.0), (BAR, 0.0)])
             .map(drop)
