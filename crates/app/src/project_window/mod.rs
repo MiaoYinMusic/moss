@@ -151,8 +151,8 @@ pub struct ProjectWindow {
     title: String,
     pub title_row: title_row::TitleRow,
     pub alternatives: Entity<AlternativePictures>,
-    /// Whether the left button is down, also outside of the window.
-    is_button_down: Rc<Cell<bool>>,
+    /// How many buttons of the mouse are held, also outside of the window.
+    buttons_down: Rc<Cell<usize>>,
     intervals: u64,
     awake: Option<Awake>,
     /// When settings have changed in the session that are not on disk yet.
@@ -379,7 +379,7 @@ impl ProjectWindow {
             title: application::title(w, cx),
             title_row: Default::default(),
             alternatives,
-            is_button_down: Rc::default(),
+            buttons_down: Rc::default(),
             intervals: 0,
             awake: None,
             saving_as: None,
@@ -1238,6 +1238,8 @@ impl ProjectWindow {
         let w = self.document.read(cx);
         // Keep the exact selection even if it changes while the panel is open.
         let clips: Vec<_> = w.midi_selection().collect();
+        let editor = w.session().editor();
+        let (song, song_name) = (editor.alternative(), editor.alternative_name());
         let folder = w
             .session()
             .path()
@@ -1259,9 +1261,18 @@ impl ProjectWindow {
                         return;
                     }
                     this.document.update(cx, |w, cx| {
-                        if !w.is_closed() {
-                            w.change(cx, |s| s.export_midi_file_with_notice(&clips, &path));
+                        if w.is_closed() {
+                            return;
                         }
+                        // The same regions can have other notes there.
+                        if w.session().editor().alternative() != song {
+                            let text = format!(
+                                "Nothing was exported, because another alternative is open now. \
+                                 Open “{song_name}” and export again."
+                            );
+                            return w.complain(text, cx);
+                        }
+                        w.change(cx, |s| s.export_midi_file_with_notice(&clips, &path));
                     });
                 }
                 Ok(None) => {}
@@ -1992,7 +2003,7 @@ impl Render for ProjectWindow {
             .bg(theme::window())
             .text_color(theme::text())
             .text_size(px(13.0))
-            .child(self.watch_button())
+            .child(self.watch_buttons())
             .child(title_row)
             .child(control_bar)
             .child(

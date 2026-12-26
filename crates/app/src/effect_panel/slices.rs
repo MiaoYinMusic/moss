@@ -179,6 +179,16 @@ impl Panel {
         }
     }
 
+    /// Neither the next key nor the hits that come are for a sample any more.
+    pub(in crate::effect_panel) fn stop_waiting(&mut self, cx: &mut Context<Self>) {
+        self.selection.learn = None;
+        let slices = &mut self.selection.wave.slices;
+        if slices.waiting.take().is_some() {
+            slices.notice.clear();
+        }
+        cx.notify();
+    }
+
     pub(in crate::effect_panel::instrument) fn toggle_slices(&mut self, id: ZoneId) {
         let state = &mut self.selection.wave.slices;
         self.selection.learn = None;

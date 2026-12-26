@@ -541,8 +541,11 @@ impl Timeline {
         }
     }
 
-    /// Another alternative is open. What is missing there was not undone.
+    /// Another alternative is open. The cards for the first track were about the empty song, and
+    /// what is missing here was not undone.
     pub(crate) fn song_changed(&mut self, cx: &mut Context<Self>) {
+        self.first = None;
+        self.waiting = None;
         let project = self.document.read(cx).project();
         for p in &mut self.pasted {
             p.is_there = p.range(project).is_some();

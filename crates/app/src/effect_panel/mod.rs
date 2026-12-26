@@ -287,7 +287,12 @@ impl Panels {
         })
     }
 
-    pub fn song_changed(&self, _: &mut App) {}
+    /// The same samples can be in the other song.
+    pub fn song_changed(&self, cx: &mut App) {
+        for f in &self.stack {
+            f.panel.update(cx, |p, cx| p.stop_waiting(cx));
+        }
+    }
 
     pub fn close_menus(&self, window: &mut Window, cx: &mut App) {
         for f in &self.stack {

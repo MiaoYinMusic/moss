@@ -651,15 +651,24 @@ fn a_sampler_does_not_learn_a_key_for_another_alternative(cx: &mut TestAppContex
     r.enter_files(position, vec![path]);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     r.wait_import(|p| p.zones(slot).count() == 1);
-    r.cx.dispatch_action(crate::commands::NewAlternative);
-    r.type_keys("enter");
+    let make_one = |r: &mut Rig| {
+        r.cx.dispatch_action(crate::commands::NewAlternative);
+        r.type_keys("enter");
+        assert_eq!(r.open_name(), "Alternative 1");
+    };
+    let go_back = |r: &mut Rig| {
+        r.open_alternative(moss_project_model::ChangeId::MAIN);
+        assert_eq!(r.open_name(), "Main");
+    };
     r.click_and_draw("sampler-Slice");
-    r.click_and_draw("slice-learn");
-    r.open_alternative(moss_project_model::ChangeId::MAIN);
-    assert_eq!(r.open_name(), "Main");
-    let song = r.project(Project::clone);
     r.press("cmd-k", false);
-    r.press("a", false);
-    r.tick();
-    assert!(r.project(|p| *p == song));
+    let ways: [(&dyn Fn(&mut Rig), _); 2] = [(&make_one, "a"), (&go_back, "s")];
+    for (leave, key) in ways {
+        r.click_and_draw("slice-learn");
+        leave(&mut r);
+        let song = r.project(Project::clone);
+        r.press(key, false);
+        r.tick();
+        assert!(r.project(|p| *p == song), "{key}");
+    }
 }

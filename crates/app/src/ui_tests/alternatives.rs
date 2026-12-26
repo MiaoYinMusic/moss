@@ -444,7 +444,7 @@ fn no_popup_stays_open_over_another_alternative(cx: &mut TestAppContext) {
 fn the_notes_of_one_alternative_are_not_exported_from_another_one(cx: &mut TestAppContext) {
     let mut r = demo_song(cx);
     let path = r.parts.folder().join("Bass.mid");
-    let mut export = |r: &mut Rig, meanwhile: ChangeId| {
+    let export = |r: &mut Rig, meanwhile: ChangeId| {
         r.cx.dispatch_action(ExportMidi);
         r.open_alternative(meanwhile);
         (r.cx).simulate_new_path_selection(|_| Some(path.clone()));
