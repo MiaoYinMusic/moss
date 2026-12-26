@@ -2078,6 +2078,8 @@ fn a_line_that_is_bent_with_the_right_button_keeps_the_song_open(cx: &mut TestAp
     let from = r.on_line(lane, 2 * BEAT);
     let to = from + point(px(0.), px(6.));
     r.cx.simulate_mouse_down(from, MouseButton::Right, Modifiers::shift());
+    r.open_alternative(ChangeId::MAIN);
+    assert!(r.told().unwrap().contains("Let go"));
     r.cx.simulate_mouse_move(to, MouseButton::Left, BENDS);
     r.open_alternative(ChangeId::MAIN);
     assert_eq!(r.open_name(), "Slow");

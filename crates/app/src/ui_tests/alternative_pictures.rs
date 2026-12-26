@@ -9,7 +9,7 @@ use super::*;
 use crate::project_window::alternative_pictures::Known;
 
 impl Rig<'_> {
-    fn known(&self, id: ChangeId) -> Option<Rc<Known>> {
+    pub(super) fn known(&self, id: ChangeId) -> Option<Rc<Known>> {
         let shell = self.shell.clone();
         (self.cx).read(|cx| shell.read(cx).alternatives.read(cx).get(id).cloned())
     }
@@ -89,7 +89,10 @@ fn a_region_has_a_wave_once_its_file_is_in_memory(cx: &mut TestAppContext) {
         known.waves[0].iter().any(Option::is_some)
     };
     assert!(!has_wave(&r));
-    r.open_alternative(slow);
+    // The open one begins to play it as well.
+    (r.document).update(r.cx, |w, cx| {
+        w.change(cx, |session| session.import_audio(&path, None, 0))
+    });
     let started = Instant::now();
     while !has_wave(&r) {
         assert!(started.elapsed() < support::LIMIT);

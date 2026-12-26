@@ -57,7 +57,7 @@ impl Rig<'_> {
         })
     }
 
-    fn tempo(&mut self) -> Vec<(Ticks, f64, Option<f64>)> {
+    pub(super) fn tempo(&mut self) -> Vec<(Ticks, f64, Option<f64>)> {
         let shown = |p: TempoPoint| (p.tick, p.bpm.get(), p.bend);
         self.project(|p| p.tempo_points().map(shown).collect())
     }
