@@ -121,7 +121,9 @@ impl Element for TimelineElement {
         });
         self.0.update(cx, |timeline, cx| {
             match &timeline.gesture {
-                Some(Gesture::Gain(_)) => window.set_window_cursor_style(CursorStyle::ResizeUpDown),
+                Some(Gesture::Gain(_) | Gesture::RulerZoom { .. }) => {
+                    window.set_window_cursor_style(CursorStyle::ResizeUpDown);
+                }
                 Some(Gesture::Region(d)) => window.set_window_cursor_style(d.cursor()),
                 Some(Gesture::Band(_)) => window.set_window_cursor_style(CursorStyle::Crosshair),
                 Some(Gesture::Header(_) | Gesture::Signature(_)) => {
