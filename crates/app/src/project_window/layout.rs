@@ -14,7 +14,11 @@ const VERSION: u8 = 1;
 
 pub const INSPECTOR_WIDTH: f32 = 224.0;
 pub const SIDE_WIDTH: f32 = 280.0;
+/// The name of the song and its alternatives. On a Mac, this is the title bar.
+pub const TITLE_ROW_HEIGHT: f32 = 28.0;
 pub const CONTROL_BAR_HEIGHT: f32 = 56.0;
+/// Both, one above the other.
+pub const BARS_HEIGHT: f32 = TITLE_ROW_HEIGHT + CONTROL_BAR_HEIGHT;
 /// The tracks stay at least this high.
 const MIN_TRACKS_HEIGHT: f32 = 160.0;
 const MIN_LOWER_HEIGHT: f32 = 180.0;

@@ -1,8 +1,8 @@
 # scripts/ui-tests/run-one-window.sh target/roll crates/app/src/piano_roll/controllers.drive --demo --clips 8
 window main
-size 1180,780
+size 1180,808
 wait-idle
-double 520,170
+double 520,198
 wait-idle
 text controls.txt
 

@@ -1,6 +1,6 @@
 # scripts/ui-tests/run-one-window.sh target/capture-midi scripts/ui-tests/capture-midi.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
 # Nobody has played yet. A notice says so, no dialog.
 key shift-r
@@ -13,7 +13,7 @@ type Synth
 key enter
 wait-idle
 # Close its panel.
-click 1148,207
+click 1148,235
 key cmd-k
 key enter
 key space
@@ -41,7 +41,7 @@ wait-idle
 state undone.txt
 # Now round a cycle of two bars, with a take for each pass. C is a key of Musical Typing.
 key cmd-k
-drag 953,100 715,100
+drag 953,128 715,128
 wait-idle
 key c
 right #record

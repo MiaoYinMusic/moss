@@ -7,9 +7,9 @@ import re
 import wave
 
 BAR = 61_440
-# At 1600 x 960, zoomed out three times, below the ruler: the sections, the markers, the
+# At 1600 x 988, zoomed out three times, below the ruler: the sections, the markers, the
 # tempo, signatures and chords, and after that the tracks, each 84 high.
-SECTIONS, MARKERS, TEMPO, TRACKS = 141, 163, (174, 240), 304
+SECTIONS, MARKERS, TEMPO, TRACKS = 169, 191, (202, 268), 332
 MARGIN = 9
 
 
@@ -66,8 +66,8 @@ def heard_at(player, name):
 
 
 print("1  Anna sings two bars and divides the song into sections")
-both("size 1600,960")
-anna.do("click 359,688", "microphone 330", "key enter", "key cmd-k", "key r")
+both("size 1600,988")
+anna.do("click 359,716", "microphone 330", "key enter", "key cmd-k", "key r")
 anna.until("recording true")
 # After a bar of count-in.
 anna.do("wait 6.8", "key space", "wait-recorded", "microphone off", "key cmd-k", "key enter")
@@ -75,7 +75,7 @@ anna.until("recording false")
 both("key g")
 for _ in range(3):
     both("key cmd-left")
-anna.do("click 460,141", "click 460,141", "wait-idle",
+anna.do("click 460,169", "click 460,169", "wait-idle",
         f"drag {at(9, SECTIONS)} {at(4, SECTIONS)}", "wait-idle")
 project = agree()
 assert starting(project, "section") == [f'0+{3 * BAR} "Section 1"', f'{3 * BAR}+{13 * BAR} "Section 2"']
@@ -110,7 +110,7 @@ print(f"The voice ends after {end:.2f} s instead of {before:.2f} s")
 assert end > before + 0.2
 
 print("3  Ben moves the chorus to the front while Anna marks a place")
-anna.do(f"click {at(3, 115)}", "wait-idle")
+anna.do(f"click {at(3, 143)}", "wait-idle")
 # Further left the notice of the bounce lies over the track.
 together("key alt-'", f"drag {at(11, SECTIONS)} {at(1.2, SECTIONS)} 400")
 project = agree()

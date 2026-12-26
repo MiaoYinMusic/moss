@@ -468,7 +468,7 @@ fn a_press_beside_the_dialog_only_closes_it(cx: &mut TestAppContext) {
     r.timeline.update(r.cx, |t, _| t.tool = Tool::Scissors);
     (r.document).update(r.cx, |w, cx| w.complain("Something", cx));
     r.open_cards(Place::Dialog);
-    r.click(point(px(5.), px(5.)));
+    r.click(point(px(5.), px(TITLE_ROW_HEIGHT + 5.)));
     assert!(!r.has_dialog());
     assert_eq!(focus(&mut r), before);
     assert_eq!(r.timeline(|t| t.tool), Tool::Scissors);
@@ -626,7 +626,7 @@ fn rig_with_plugins<'a>(folder: &support::TempFolder, cx: &'a mut TestAppContext
     cx.update(|cx| plugins_tab::share(library, cx));
     let r = Rig::new(cx);
     // They all have room in the browser, also in an empty song.
-    r.cx.simulate_resize(size(px(1440.0), px(1000.0)));
+    r.cx.simulate_resize(size(px(1440.0), px(1000.0 + TITLE_ROW_HEIGHT)));
     r
 }
 
@@ -1554,7 +1554,7 @@ fn the_dialog_fits_into_the_smallest_window(cx: &mut TestAppContext) {
     r.open_details(Place::Dialog);
     r.click_widget("new-audio");
     let high = r.bounds("new-audio").size.height;
-    r.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    r.cx.simulate_resize(MIN_WINDOW);
     r.frames();
     // Without the drawing.
     assert_eq!(r.bounds("new-audio").size.height, high - px(70.0));
@@ -1563,7 +1563,7 @@ fn the_dialog_fits_into_the_smallest_window(cx: &mut TestAppContext) {
     for id in all.into_iter().chain(["new-bus", "create-track"]) {
         let bounds = r.bounds(id);
         assert!(
-            bounds.top() >= px(0.0) && bounds.bottom() <= px(480.0),
+            bounds.top() >= px(0.0) && bounds.bottom() <= MIN_WINDOW.height,
             "{id} {bounds:?}"
         );
     }
@@ -1579,7 +1579,7 @@ fn in_a_small_empty_song_one_can_scroll_to_create(cx: &mut TestAppContext) {
     let middle = |r: &mut Rig| r.bounds("new-audio").center().x;
     assert_eq!(middle(&mut r), lanes.center().x);
 
-    r.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    r.cx.simulate_resize(MIN_WINDOW);
     (r.shell.clone()).update(r.cx, |shell, cx| {
         shell.layout.inspector = true;
         shell.layout.show_side(Side::People);
@@ -1625,8 +1625,9 @@ fn in_a_small_empty_song_one_can_scroll_to_create(cx: &mut TestAppContext) {
 fn the_browser_leaves_its_field_free(cx: &mut TestAppContext) {
     let folder = support::TempFolder::new("new-track-room");
     let mut r = rig_with_plugins(&folder, cx);
-    for (width, height) in [(1440.0, 860.0), (1440.0, 700.0), (1120.0, 480.0)] {
-        r.cx.simulate_resize(size(px(width), px(height)));
+    for window in [WINDOW, size(px(1440.0), px(700.0)), MIN_WINDOW] {
+        r.cx.simulate_resize(window);
+        let height = window.height;
         for place in PLACES {
             r.open_cards(place);
             r.open_browser();
@@ -1636,8 +1637,8 @@ fn the_browser_leaves_its_field_free(cx: &mut TestAppContext) {
                 !browser.intersects(&field),
                 "{place:?} {height}: {browser:?}"
             );
-            assert!(browser.top() >= px(0.0) && browser.bottom() <= px(height));
-            assert!(browser.right() <= px(width));
+            assert!(browser.top() >= px(0.0) && browser.bottom() <= height);
+            assert!(browser.right() <= window.width);
             assert!(r.is_shown("menu-Sampler"), "{place:?} {height}");
             // The marked row stays in view at any height.
             for _ in 0..8 {
@@ -1659,7 +1660,7 @@ fn the_browser_leaves_its_field_free(cx: &mut TestAppContext) {
 fn the_cards_have_room_beside_all_global_tracks(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.open_cards(Place::EmptySong);
-    r.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    r.cx.simulate_resize(MIN_WINDOW);
     r.timeline.update(r.cx, |t, cx| {
         t.globals.is_shown = true;
         cx.notify();
@@ -1682,7 +1683,7 @@ fn the_cards_and_the_punch_range_share_an_empty_song(cx: &mut TestAppContext) {
     assert_eq!(r.bounds("first-track"), cards);
     for (globals, is_low) in [(false, false), (true, false), (true, true)] {
         if is_low {
-            r.cx.simulate_resize(size(px(1120.0), px(480.0)));
+            r.cx.simulate_resize(MIN_WINDOW);
             r.click_and_draw("mixer-toggle");
         }
         r.timeline.update(r.cx, |t, cx| {

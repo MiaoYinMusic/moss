@@ -45,8 +45,8 @@ def bounce(name):
 
 
 print("Record a 330 Hz tone on Drums")
-both("size 1600,960")
-both("click 303,243")
+both("size 1600,988")
+both("click 303,271")
 anna.do("microphone 330", "key r")
 anna.until("recording true")
 anna.do("wait 7.6", "key space", "wait-recorded", "microphone off", "key enter")
@@ -72,10 +72,10 @@ assert max(abs(a - b) for a, b in zip(dry, wet)) > 0.01 * 2**23, "The effect doe
 assert db <= -50, "Ben hears something else"
 
 print("2  He cuts the region, which changes nothing, and throws the first bar away")
-ben.do("key enter", "key .", "click 540,243", "key cmd-t", "key enter")
+ben.do("key enter", "key .", "click 540,271", "key cmd-t", "key enter")
 agree()
 heard(ben, "UpToDate", "UpToDate")
-ben.do("click 350,400", "click 540,243", "key backspace")
+ben.do("click 350,428", "click 540,271", "key backspace")
 heard(ben, "Older")
 ben.do("shot older.png")
 heard(ben, "UpToDate")

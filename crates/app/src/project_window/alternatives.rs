@@ -20,12 +20,14 @@ use crate::widgets::{dialog, over_window};
 use crate::{widgets, widgets::theme};
 
 impl ProjectWindow {
-    pub(super) fn alternative_actions(&self, root: Div, cx: &Context<Self>) -> Div {
-        if self.bounce_dialog.is_some()
+    pub(super) fn has_dialog(&self, cx: &Context<Self>) -> bool {
+        self.bounce_dialog.is_some()
             || self.share_dialog.is_some()
-            || self.entry.is_some()
             || self.timeline.read(cx).dialog.is_some()
-        {
+    }
+
+    pub(super) fn alternative_actions(&self, root: Div, cx: &Context<Self>) -> Div {
+        if self.has_dialog(cx) || self.entry.is_some() {
             return root;
         }
         let can_have_some = self.document.read(cx).session().can_have_alternatives();

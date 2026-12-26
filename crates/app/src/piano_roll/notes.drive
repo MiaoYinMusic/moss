@@ -1,11 +1,11 @@
 # scripts/ui-tests/run-one-window.sh target/roll crates/app/src/piano_roll/notes.drive --demo --clips 8
 window main
-size 1180,780
+size 1180,808
 wait-idle
 state start.txt
-click 520,170
+click 520,198
 key cmd-c
-double 520,170
+double 520,198
 wait-idle
 key cmd-v
 state region-disabled.txt
@@ -29,7 +29,7 @@ shot edit.png
 key escape
 
 # The first note spans the second sixteenth. Split leaves 33 notes.
-click 315,500
+click 315,528
 wait-idle
 clock split-clock.txt
 key cmd-t
@@ -42,12 +42,12 @@ state joined.txt
 shot joined.png
 key cmd-z
 wait-idle
-click 310,625
+click 310,653
 key ;
 state moved.txt
 key cmd-z
 wait-idle
-drag 310,625 336,625 alt 120
+drag 310,653 336,653 alt 120
 state option-copy.txt
 key cmd-z
 wait-idle
@@ -62,14 +62,14 @@ shot repeat.png
 key cmd-z
 wait-idle
 key p
-click 520,170
+click 520,198
 key cmd-v
 state notes-disabled.txt
 
 # Paste on a new instrument track, first too early, then at bar 2.
 key alt-cmd-s
 wait-idle
-double 565,250
+double 565,278
 wait-idle
 key p
 wait-idle

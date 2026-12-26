@@ -1,9 +1,9 @@
 # scripts/ui-tests/run-one-window.sh target/takes scripts/ui-tests/takes.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
-click 303,663
-drag 953,100 715,100
+click 303,691
+drag 953,128 715,128
 wait-idle
 key c
 microphone 330
@@ -19,13 +19,13 @@ wait-recorded
 wait-state 3 "    take "
 state takes.txt
 key space
-drag 515,825 600,825
-drag 630,776 680,776
+drag 515,853 600,853
+drag 630,804 680,804
 wait 0.7
 state live.txt
 key space
 wait-idle
-right 540,825
+right 540,853
 wait-for "Rename “Take 1”…"
 text menu.txt
 shot menu.png
@@ -35,7 +35,7 @@ key cmd-a
 type Soft verse
 key enter
 wait-idle
-right 540,775
+right 540,803
 wait-for "Delete “Take 2”"
 click "Delete “Take 2”"
 wait-idle
@@ -49,7 +49,7 @@ key cmd-shift-z
 key cmd-shift-z
 key cmd-shift-z
 wait-idle
-drag 500,675 530,675 alt
+drag 500,703 530,703 alt
 key alt-f
 wait-idle
 # The front folder must cover the names behind it.
@@ -57,7 +57,7 @@ shot overlap.png
 state overlap.txt
 key cmd-z
 wait-idle
-click 302,423
+click 302,451
 microphone 550
 key r
 wait 10.35
@@ -67,14 +67,14 @@ wait-state 2 "    plays "
 shot two.png
 state two.txt
 # The waveform must stop at the end of the partial repeat.
-drag 712,393 798,393
+drag 712,421 798,421
 wait-idle
 shot loop.png
 state loop.txt
 key cmd-z
 wait-idle
 key c
-click 482,117
+click 482,145
 microphone 660
 key r
 wait 3.6

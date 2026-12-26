@@ -1,9 +1,9 @@
 # scripts/ui-tests/run-one-window.sh target/join scripts/ui-tests/join.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
-click 303,663
-drag 953,100 715,100
+click 303,691
+drag 953,128 715,128
 wait-idle
 key c
 microphone 330
@@ -18,11 +18,11 @@ wait-recorded
 wait-state 3 "    take "
 wait-idle
 # Take 3 plays. Take 1 goes into its middle.
-drag 515,825 600,825
+drag 515,853 600,853
 wait-idle
 shot comp.png
 state comp.txt
-right 540,675
+right 540,703
 wait-for "Flatten and Merge"
 shot menu.png
 click "Flatten Take Folder"
@@ -40,7 +40,7 @@ wait-state 2 "Take 3"
 key cmd-z
 wait-state "Comp A"
 # The same from the folder, in one step.
-right 540,675
+right 540,703
 click "Flatten and Merge"
 wait 2
 wait-idle
@@ -59,10 +59,10 @@ wait-for #file-facts "kHz"
 shot unused.png
 click #files-all
 click #file-0
-size 1120,480
+size 1120,508
 wait-idle
 shot files-small.png
-size 1440,900
+size 1440,928
 key cmd-z
 wait-state "Comp A"
 wait-for #file-uses "Unused"

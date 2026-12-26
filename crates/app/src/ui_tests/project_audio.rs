@@ -63,7 +63,7 @@ fn f_is_a_plain_key_and_find_selects_the_search(cx: &mut TestAppContext) {
     r.press("enter", false);
     r.frames();
     assert!(r.cx.debug_bounds("file-wave").is_some());
-    r.cx.simulate_resize(size(px(1120.), px(480.)));
+    r.cx.simulate_resize(MIN_WINDOW);
     r.frames();
     assert!(r.cx.debug_bounds("file-wave").is_none());
     lie_apart(&mut r, 1120., &["file-0", "file-1", "file-2", "file-add"]);
@@ -880,7 +880,7 @@ fn the_toolbar_fits_beside_the_list_in_the_smallest_window(cx: &mut TestAppConte
         let all = [&words.concat()[..], &icons, &[more, Popup::Snap.id()]].concat();
         // From 1200 on there is as much room as beside People in the smallest window.
         for width in (1120..1480).step_by(4) {
-            r.cx.simulate_resize(size(px(width as f32), px(480.)));
+            r.cx.simulate_resize(size(px(width as f32), MIN_WINDOW.height));
             r.frames();
             let end = width as f32 - Side::Audio.width();
             lie_apart(&mut r, end, &all);
@@ -903,7 +903,7 @@ fn the_cards_of_new_track_fit_beside_the_list(cx: &mut TestAppContext) {
     // Enough for the longest name and its key.
     let card = r.cx.debug_bounds("new-instrument").unwrap();
     assert!(card.size.width > px(184.), "{card:?}");
-    r.cx.simulate_resize(size(px(1120.), px(480.)));
+    r.cx.simulate_resize(MIN_WINDOW);
     r.frames();
     for (card, key) in [
         ("new-instrument", "key-S"),

@@ -90,6 +90,7 @@ use gpui::{
 };
 use moss_effects::{Effect, Meters, Parameter};
 
+use crate::project_window::layout::TITLE_ROW_HEIGHT;
 use crate::{widgets, widgets::theme};
 use paint::Monitor;
 use spectrum::Spectrum;
@@ -393,6 +394,11 @@ fn dimensions(effect: Face) -> Size<Pixels> {
 
 const TITLE: f32 = 34.;
 
+/// Below the title of the window. A panel that is higher scrolls.
+fn room(window: &Window) -> Pixels {
+    window.viewport_size().height - px(TITLE_ROW_HEIGHT)
+}
+
 impl Render for Panels {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
@@ -413,7 +419,7 @@ impl Render for Panels {
                 .left(at.x)
                 .top(at.y)
                 .w(extent.width)
-                .h(extent.height.min(viewport.height))
+                .h(extent.height.min(room(window)))
                 .id(format!("effect-{slot}"))
                 .debug_selector(move || format!("effect-{slot}"))
                 .rounded(px(10.))
@@ -452,7 +458,7 @@ impl Render for Panels {
             let full = StyleRefinement::default().size_full();
             layer = layer.child(
                 frame
-                    .when(extent.height <= viewport.height, |d| {
+                    .when(extent.height <= room(window), |d| {
                         d.child(f.panel.read(cx).displays())
                     })
                     .child(f.panel.clone().cached(full)),

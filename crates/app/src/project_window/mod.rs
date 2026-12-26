@@ -21,6 +21,7 @@ pub mod workspace;
 mod export_dialog;
 pub mod new_track;
 mod template_dialog;
+mod title_row;
 use crate::timeline::files::{self, Placement};
 
 use std::path::{Path, PathBuf};
@@ -61,7 +62,7 @@ use crate::project_window::history_panel::{HistoryEvent, HistoryPanel};
 use crate::project_window::inspector::{Quantize, RegionEvent};
 use crate::project_window::job_progress::JobProgress;
 use crate::project_window::layout::{
-    CONTROL_BAR_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side,
+    BARS_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side,
 };
 use crate::project_window::people_panel::{PeopleEvent, PeoplePanel};
 use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
@@ -80,7 +81,7 @@ const METERS_EVERY: u64 = 3;
 /// How long the display tells that the sound was interrupted.
 const DROPOUTS_SHOWN: Duration = Duration::from_secs(10);
 /// Below the bars and the ruler.
-const BANNER_TOP: f32 = CONTROL_BAR_HEIGHT + 84.0;
+const BANNER_TOP: f32 = BARS_HEIGHT + 84.0;
 /// The state of the window is kept at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 /// How often a copy that waits for files looks whether they are here.
@@ -142,6 +143,7 @@ pub struct ProjectWindow {
     saved: SavedWindow,
     saved_at: Instant,
     title: String,
+    title_row: title_row::TitleRow,
     intervals: u64,
     awake: Option<Awake>,
     /// When settings have changed in the session that are not on disk yet.
@@ -364,6 +366,7 @@ impl ProjectWindow {
             saved,
             saved_at: Instant::now(),
             title: application::title(w, cx),
+            title_row: Default::default(),
             intervals: 0,
             awake: None,
             saving_as: None,
@@ -1862,7 +1865,7 @@ impl Render for ProjectWindow {
         }
         self.audio_panel
             .update(cx, |panel, cx| panel.remember_focus(window, cx));
-        let room = window.viewport_size().height - px(CONTROL_BAR_HEIGHT);
+        let room = window.viewport_size().height - px(BARS_HEIGHT);
         let full = StyleRefinement::default().size_full();
         let tracks = div()
             .id("tracks")
@@ -1961,6 +1964,7 @@ impl Render for ProjectWindow {
             .bg(theme::window())
             .text_color(theme::text())
             .text_size(px(13.0))
+            .child(self.render_title_row(cx))
             .child(control_bar)
             .child(
                 div()
@@ -1995,6 +1999,7 @@ impl Render for ProjectWindow {
             .children(self.render_dialog(cx))
             .children(self.bounce_dialog.clone())
             .children(self.share_dialog.clone())
+            .children(self.render_handle(cx))
     }
 }
 

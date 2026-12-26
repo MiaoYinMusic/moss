@@ -1,9 +1,9 @@
 //! The upper and the lower edge of the start window.
 
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseMoveEvent,
-    SharedString, Stateful, canvas, div, fill, linear_color_stop, linear_gradient, point,
-    prelude::*, px, rgb, size,
+    App, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, SharedString,
+    Stateful, canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb,
+    size,
 };
 
 use super::{Page, StartEvent, StartWindow, Step, soft};
@@ -72,29 +72,7 @@ impl StartWindow {
             .when(!self.is_first() || !matches!(self.page, Page::New), |bar| {
                 bar.child(open).child(back)
             });
-        // Linux has a bar of its own above this one.
-        bar.when(cfg!(target_os = "macos"), |bar| self.moves_window(bar, cx))
-    }
-
-    /// As every title bar on a Mac does.
-    fn moves_window(&self, bar: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
-        let release = cx.listener(|this, _, _, _| this.is_grabbed = false);
-        bar.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, _| this.is_grabbed = true),
-        )
-        .on_mouse_up(MouseButton::Left, release)
-        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
-            let is_down = event.pressed_button == Some(MouseButton::Left);
-            if std::mem::take(&mut this.is_grabbed) && is_down {
-                window.start_window_move();
-            }
-        }))
-        .on_click(|click: &ClickEvent, window, _| {
-            if click.click_count() == 2 {
-                window.titlebar_double_click();
-            }
-        })
+        widgets::moves_window(bar, &self.is_grabbed)
     }
 
     /// At the first start there is nothing to reopen.

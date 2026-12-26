@@ -31,23 +31,23 @@ def bounce(name):
     return left, right
 
 
-together("size 1440,900", "size 1440,900")
+together("size 1440,928", "size 1440,928")
 (anna.folder / "riff.mid").write_bytes(chord())
 anna.do("key enter", "choose riff.mid", "key cmd-i", "wait-idle", "shot start.png")
 expect('"Line" Instrument')
-anna.do("click 300,844", "key enter", 'click "Instrument"', "type Synth", "key enter",
+anna.do("click 300,872", "key enter", 'click "Instrument"', "type Synth", "key enter",
         "wait-idle", "click #effect-close", "click #midi-fx-add", "shot menu.png",
         "type Arpeggiator", "key enter", "wait-idle", "click #instrument-presets",
-        "click #preset-2", "move 410,130", "shot Arpeggiator.png", "click #effect-close")
+        "click #preset-2", "move 410,158", "shot Arpeggiator.png", "click #effect-close")
 before = expect('slot "Arpeggiator" of "everybody"')
-ben.do("click 300,844", "click #midi-fx-slot", "click #knob-3001", "shot rate.png",
-       'click "1/8"', "click #effect-close", "double 504,845", "wait-idle",
-       "click #roll-pencil", "click 620,735", "click #roll-Q-Strength", "key cmd-a",
-       "type 75", "key enter", "move 410,130", "shot notes.png")
+ben.do("click 300,872", "click #midi-fx-slot", "click #knob-3001", "shot rate.png",
+       'click "1/8"', "click #effect-close", "double 504,873", "wait-idle",
+       "click #roll-pencil", "click 620,763", "click #roll-Q-Strength", "key cmd-a",
+       "type 75", "key enter", "move 410,158", "shot notes.png")
 after = expect('knob "" "Rate" 1/8')
 assert after.count("    note ") > before.count("    note "), after
 # Start inside the held chord on both computers.
-for command in ("click 614,121", "key space", "wait 0.2", "clock middle.txt",
+for command in ("click 614,149", "key space", "wait 0.2", "clock middle.txt",
                 "shot middle.png", "key space"):
     together(command, command)
 for player in (anna, ben):
@@ -58,18 +58,18 @@ assert after.count("Controller(64)") == 2, after
 # keyboard to another track must leave the arrangement playing.
 together("key enter", "key enter")
 together("key space", "key space")
-anna.do("drag 425,855 415,855 350", "click 300,170")
+anna.do("drag 425,883 415,883 350", "click 300,198")
 assert 'selected track Some("Synth")' in anna.state()
 for player in (anna, ben):
     assert "transport playing true" in player.state()
 together("key space", "key space")
-anna.do("click 300,844")
+anna.do("click 300,872")
 line = next(row for row in agree().splitlines() if '"Line" Instrument' in row)
 assert "0.0 dB" not in line, line
 original = bounce("shared.wav")
 
-anna.do("key x", "wait-idle", "shot mixer.png", "key x", "click 504,845", "click #region-more",
-        "double #Q-Swing", "key cmd-a", "type 60", "key enter", "move 410,130",
+anna.do("key x", "wait-idle", "shot mixer.png", "key x", "click 504,873", "click #region-more",
+        "double #Q-Swing", "key cmd-a", "type 60", "key enter", "move 410,158",
         "wait-idle", "shot inspector.png", "click #apply-midi-fx", "wait-idle", "shot applied.png")
 written = expect('slot "Arpeggiator" of "everybody" settings none bypassed')
 assert written.count("    note ") == 16, written
@@ -88,20 +88,20 @@ for effect in ("Chord", "Transposer", "Velocity", "Note Repeater", "Randomizer")
     if effect == "Chord":
         anna.do("click #instrument-presets", "click #preset-2", "click #store-chord")
         expect('knob "" "Mode" Per Key')
-    anna.do("move 410,130", "shot " + effect.replace(" ", "") + ".png", "click #effect-close")
+    anna.do("move 410,158", "shot " + effect.replace(" ", "") + ".png", "click #effect-close")
     expect(f'slot "{effect}" of "everybody"')
 anna.do('drag "Chord" "Arpeggiator" 420', "wait-idle", "shot moved.png")
 moved = agree()
 assert moved.index('slot "Chord"') < moved.index('slot "Arpeggiator"'), moved
 for effect in ("Transposer", "Velocity"):
     anna.do("click #midi-fx-add", "type " + effect, "key enter", "wait-idle", "click #effect-close")
-anna.do("key x", "wait-idle", "move 410,130", "shot chain.png", "key x",
+anna.do("key x", "wait-idle", "move 410,158", "shot chain.png", "key x",
         'right "Chord"', 'click "No Plug-in"')
 assert 'slot "Chord"' not in agree()
 
 
 # Record MIDI into the second bar after the default one-bar count-in.
-anna.do("click 300,844", "click 614,121", "clock start.txt", "key cmd-k", "key r")
+anna.do("click 300,872", "click 614,149", "clock start.txt", "key cmd-k", "key r")
 anna.until("recording true")
 anna.do("clock counting.txt", "wait 2.6", "clock recording.txt",
         "keydown a", "wait 0.2", "keyup a", "key space", "key cmd-k")

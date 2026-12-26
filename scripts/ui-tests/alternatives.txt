@@ -1,6 +1,6 @@
 # scripts/ui-tests/run-one-window.sh target/alternatives scripts/ui-tests/alternatives.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
 choose Low Tide.moss
 key cmd-shift-s
@@ -15,7 +15,7 @@ key enter
 wait-gone #alternative-create
 wait-state "alternative Slow"
 # Only Slow gets this tempo.
-double 621,25
+double 621,53
 key cmd-a
 type 84
 key enter

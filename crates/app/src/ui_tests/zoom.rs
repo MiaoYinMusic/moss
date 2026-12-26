@@ -116,7 +116,7 @@ fn the_zoom_sliders_name_their_keys(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     // The bar is narrow between two panels in the smallest window.
     for (width, side) in [(1440., None), (1120., Some(Side::People))] {
-        r.cx.simulate_resize(size(px(width), px(480.)));
+        r.cx.simulate_resize(size(px(width), MIN_WINDOW.height));
         r.shell.clone().update(r.cx, |shell, cx| {
             shell.layout.side = side;
             cx.notify();

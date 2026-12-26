@@ -1,6 +1,6 @@
 # scripts/ui-tests/run-one-window.sh target/midi-takes scripts/ui-tests/midi-takes.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
 key alt-cmd-s
 wait-idle
@@ -9,8 +9,8 @@ type Synth
 key enter
 wait-idle
 # Close its panel, and make the cycle two bars long.
-click 1148,207
-drag 953,100 715,100
+click 1148,235
+drag 953,128 715,128
 wait-idle
 key c
 right #record
@@ -47,16 +47,16 @@ wait-state 3 " with 1 notes"
 wait-state 3 "Take 3"
 shot open.png
 state recorded.txt
-click 576,397
+click 576,425
 wait-state 3 "Take 1"
-right 576,397
+right 576,425
 wait-for "Flatten"
 wait-gone "New Comp" 0
 wait-gone "Quick Swipe" 0
 shot take-menu.png
 key escape
 # As in Logic, two clicks open the notes.
-double 576,358
+double 576,386
 wait-state 3 "Take 2"
 wait-idle
 shot editor.png

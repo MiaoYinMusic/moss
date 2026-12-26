@@ -124,7 +124,7 @@ impl Render for Panel {
             .read(cx)
             .panel(body, extent)
             .children(preview.map(|v| v.wave(self.data.zones.is_empty())));
-        if height > w.viewport_size().height {
+        if height > room(w) {
             let content = div().relative().w_full().h(height - px(TITLE)).child(
                 div()
                     .absolute()

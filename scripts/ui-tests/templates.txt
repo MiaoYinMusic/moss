@@ -1,6 +1,6 @@
 # scripts/ui-tests/run-one-window.sh target/templates scripts/ui-tests/templates.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
 state song.txt
 menu File > Save as Template…

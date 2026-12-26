@@ -45,13 +45,13 @@ def check(*expected):
 
 
 def pictures(person, scene):
-    for size in ("1440,900", "1120,480"):
+    for size in ("1440,928", "1120,508"):
         name = f"{scene}-{size.split(',')[0]}"
-        person.do("size " + size, "move 465,90", "wait-idle")
+        person.do("size " + size, "move 465,118", "wait-idle")
         # Keep the comp lanes and the one short bar in the smaller viewport.
         dx, dy = {"comp": (0, -252), "arrangement": (-320, 0)}.get(scene, (0, 0))
-        scroll = size == "1120,480" and (dx or dy)
-        y = 390 if scene == "arrangement" else 350
+        scroll = size == "1120,508" and (dx or dy)
+        y = 418 if scene == "arrangement" else 378
         if scroll:
             person.do(f"scroll 700,{y} {dx} {dy}", "wait-idle")
         person.do(f"text {name}.txt", f"shot {name}.png")
@@ -60,10 +60,10 @@ def pictures(person, scene):
     if scene == "pitch":
         person.do("click #audio-snap", "click #audio-snap", "click #audio-menu", "click #audio-Smart")
     if scene == "mixer":
-        person.do("scroll 590,249 0 -200", "wait-idle")
+        person.do("scroll 590,277 0 -200", "wait-idle")
         person.slot(3, "send-level")
-        person.do("scroll 590,249 0 200")
-    person.do("size 1440,900", "wait-idle")
+        person.do("scroll 590,277 0 200")
+    person.do("size 1440,928", "wait-idle")
 
 
 def rpc(method, params, first=False):
@@ -197,12 +197,12 @@ def wait_files():
 def keys():
     print("1  Ben brings four chords. Anna adds an arpeggiator.")
     (ben.folder / "Glass.mid").write_bytes(midi())
-    ben.do("click 267,747", "key enter", "choose Glass.mid", "key cmd-i", "wait-idle")
+    ben.do("click 267,775", "key enter", "choose Glass.mid", "key cmd-i", "wait-idle")
     assert check('"Glass" Instrument').count("    note ") == 12
     both("key cmd-a", "choose back.mid", "key alt-cmd-e")
     a, b = [p.exported("back.mid") for p in players]
     assert a == b and a.startswith(b"MThd") and b"Glass" in a
-    anna.do("click 300,844", "key enter", "click #instrument-slot", "type Synth",
+    anna.do("click 300,872", "key enter", "click #instrument-slot", "type Synth",
             "key enter", "wait-idle", "click #effect-close", "click #midi-fx-add",
             "type Arpeggiator", "key enter", "wait-idle")
     pictures(anna, "arp")
@@ -215,14 +215,14 @@ def microphones():
     print("2  Three microphones. Anna links two strips while Ben renames one.")
     for i, (p, name) in enumerate([(anna, "Close"), (ben, "Snare"), (anna, "Room")]):
         record(p, name, drums(i))
-        import_take(p, 243 + 84 * i, name)
+        import_take(p, 271 + 84 * i, name)
     wait_files()
     assert check().count("    file ") == 3
-    anna.do("click 267,243", "click 267,327 shift")
-    ben.do("click 267,327", "key shift-enter", "key cmd-a", "type Snare")
+    anna.do("click 267,271", "click 267,355 shift")
+    ben.do("click 267,355", "key shift-enter", "key cmd-a", "type Snare")
     together("key m", "key enter")
     assert check('"Snare" Audio').count(" muted") == 2
-    anna.do("key m", "key x", "wait-idle", "right 504,881", 'wait-for "Delete 2 Tracks"',
+    anna.do("key m", "key x", "wait-idle", "right 504,909", 'wait-for "Delete 2 Tracks"',
             'click "Track Color…"', 'wait-for "Purple"', 'click "Purple"', "wait-idle")
     colour = strip("Drums")["colour"]
     assert colour == strip("Snare")["colour"] and colour.upper() == "#9874D9", colour
@@ -277,9 +277,9 @@ def vocals():
     print("3  Tune the first vocal pass, then comp it with the second.")
     record(anna, "Air", voice(1))
     record(ben, "Reed", voice(2))
-    import_take(anna, 495, "Air")
+    import_take(anna, 523, "Air")
     wait_files()
-    anna.do("click 560,510", "key e", "wait-idle", "click #audio-mode", 'click "Flex Pitch"')
+    anna.do("click 560,538", "key e", "wait-idle", "click #audio-mode", 'click "Flex Pitch"')
     anna.until("here pitch notes 8")
     first = region("Keys")
     edit("Tune the first pass", dict(do="correct_pitch", region=first,
@@ -291,9 +291,9 @@ def vocals():
     anna.do("click #pitch-note-2")
     pictures(anna, "pitch")
     anna.do("click #audio-close", "wait-idle")
-    import_take(ben, 495, "Reed")
+    import_take(ben, 523, "Reed")
     wait_files()
-    anna.do("click 267,495", "key ctrl-cmd-f", "wait-idle")
+    anna.do("click 267,523", "key ctrl-cmd-f", "wait-idle")
     assert check("    plays ").count("    take ") == 2
     folder = region("Keys")
     edit("Trade phrases and lift the comp",
@@ -307,15 +307,15 @@ def vocals():
 
 def stacks():
     print("4  Ben drags the room mic as Anna edits it, first online and then offline.")
-    ben.do("click 267,243", "click 267,327 shift", "key cmd-shift-g", "wait-idle")
+    ben.do("click 267,271", "click 267,355 shift", "key cmd-shift-g", "wait-idle")
     assert check().count('  stack "Sum 1"') == 2
     # Make sure both edits actually reach Ben between mouse down and mouse up.
-    ben.do("down 267,495", "move 272,440", "move 287,290")
-    anna.do("click 267,495", "key shift-enter", "key cmd-a", "type Far", "key enter")
+    ben.do("down 267,523", "move 272,468", "move 287,318")
+    anna.do("click 267,523", "key shift-enter", "key cmd-a", "type Far", "key enter")
     edit("Lower the distant mic", dict(do="set_strip", track="Far", volume_db=-3))
     before = check('"Far" Audio -3.0 dB')
     assert before.count('  stack "Sum 1"') == 2
-    ben.do("up 287,290", "wait-idle")
+    ben.do("up 287,318", "wait-idle")
     assert check('"Far" Audio -3.0 dB').count('  output "Sum 1"') == 3
     ben.do("key cmd-z")
     assert check() == before
@@ -323,13 +323,13 @@ def stacks():
         p.until(f"sharing Connected host {'true' if p is anna else 'false'} unsent 0")
     anna.do("click #show-share", "click #stop-sharing", "click #confirm-stop")
     anna.until("sharing not shared")
-    anna.do("click #share-close", "click 267,495", "key shift-enter", "key cmd-a", "type Room")
+    anna.do("click #share-close", "click 267,523", "key shift-enter", "key cmd-a", "type Room")
     ben.until("sharing Offline")
-    together("key enter", "drag 267,495 287,290 350")
+    together("key enter", "drag 267,523 287,318 350")
     assert '"Room" Audio' in anna.state()
     offline = ben.state()
     assert '"Far" Audio' in offline and offline.count('  stack "Sum 1"') == 3, offline
-    anna.do("click 267,243", "key cmd-shift-h", "wait-idle", "click 239,243")
+    anna.do("click 267,271", "key cmd-shift-h", "wait-idle", "click 239,271")
     anna.do("click #show-share+17,0", "click #share")
     anna.until("sharing Connected host true unsent 0")
     anna.do("click #share-close")
@@ -342,7 +342,7 @@ def stacks():
         t = strip(name)
         assert t["stack"] == t["output"] == bus["id"], t
     # The same row below Folder 1 is a different track on each screen.
-    both("click 280,327")
+    both("click 280,355")
     assert 'selected track Some("Voice")' in anna.state()
     assert 'selected track Some("Sum 1")' in ben.state()
     pictures(anna, "closed")
@@ -352,17 +352,17 @@ def stacks():
     project, = (ben.folder / "settings" / "Projects").glob("*.moss")
     ben.restart(project)
     ben.until("sharing Connected host false unsent 0")
-    ben.do("size 1440,900", "wait-idle")
+    ben.do("size 1440,928", "wait-idle")
     assert check() == state
     wait_files()
 
 
 def layers():
     print("6  One keyboard records a phrase on two armed tracks.")
-    anna.do("key enter", "click 267,159", "click #instrument-slot", "type Synth", "key enter",
-            "wait-idle", "click #effect-close", "click 267,159", "key cmd-d", "wait-idle",
-            "click 267,243", "key shift-enter", "key cmd-a", "type Echo", "key enter",
-            "click 267,159", "click 267,243 shift", "key ctrl-r")
+    anna.do("key enter", "click 267,187", "click #instrument-slot", "type Synth", "key enter",
+            "wait-idle", "click #effect-close", "click 267,187", "key cmd-d", "wait-idle",
+            "click 267,271", "key shift-enter", "key cmd-a", "type Echo", "key enter",
+            "click 267,187", "click 267,271 shift", "key ctrl-r")
     assert all(strip(t)["armed"] for t in ("Synth", "Echo"))
     before = check().count("    note ")
     anna.do("key cmd-k", "key r")
@@ -375,7 +375,7 @@ def layers():
     assert check().count("    note ") == before + 4
     events = [tool("read", kind="region", region=region(t))["events"] for t in ("Synth", "Echo")]
     assert events[0] == events[1] and len(events[0]) == 2, events
-    anna.do("click 267,159", "click 267,243 shift", "key ctrl-r")
+    anna.do("click 267,187", "click 267,271 shift", "key ctrl-r")
     edit("Separate the two layers", dict(do="set_strip", track="Synth", pan=-35, volume_db=-10),
          dict(do="set_strip", track="Echo", pan=35, volume_db=-12),
          dict(do="add_effect", track="Echo", effect="Delay"))
@@ -389,7 +389,7 @@ def sampler():
     # Import with an instrument selected to make a fresh audio track.
     edit("Clear the unused demo tracks",
          dict(do="delete_track", tracks=["Strings", "Vocals", "FX"]))
-    anna.do("click 267,159", "key enter", "choose Pulse.wav", "key cmd-shift-i", "wait-idle")
+    anna.do("click 267,187", "key enter", "choose Pulse.wav", "key cmd-shift-i", "wait-idle")
     for p in players:
         p.until('region "Pulse"')
     wait_files()
@@ -423,7 +423,7 @@ def arrangement():
     check(f'marker {bar} "Answer"')
     # Two sections fit after three zoom steps. Ben drags the intro left.
     ben.do("key enter", "key g", "key cmd-left", "key cmd-left", "key cmd-left", "wait-idle",
-           "drag 1060,141 490,141 400", "wait-idle")
+           "drag 1060,169 490,169 400", "wait-idle")
     check(f'section 0+{8 * bar} "Intro"', f'marker {9 * bar} "Answer"')
     assert strip("Voice")["regions"][0]["at"] == "9"
     edit("Bring back the verse before the bridge",
@@ -544,7 +544,7 @@ def export():
         if "global Arrangement" in p.state():
             p.do("key g", "wait-idle")
         (p.folder / "stems").mkdir()
-        p.do("click 267,159", "click 267,243 shift", "key cmd-e", "wait-idle")
+        p.do("click 267,187", "click 267,271 shift", "key cmd-e", "wait-idle")
     pictures(ben, "export")
     both("choose stems", "click #audio-ok")
     for p in players:
@@ -552,7 +552,7 @@ def export():
     for name in ("Synth", "Echo"):
         same_audio(f"stems/{name}.wav", 0)
     check()
-    anna.do("click 267,243", "key ctrl-cmd-b", "wait-idle", "click #audio-ok")
+    anna.do("click 267,271", "key ctrl-cmd-b", "wait-idle", "click #audio-ok")
     anna.until('"Echo_bip" Audio')
     check('"Echo_bip" Audio')
     wait_files()
@@ -571,7 +571,7 @@ def bounce():
     check()
 
 
-both("size 1440,900", "wait-idle")
+both("size 1440,928", "wait-idle")
 with mcp(cwd=anna.folder, env=dict(os.environ, HOME=str(anna.folder))) as client:
     connect()
     keys()

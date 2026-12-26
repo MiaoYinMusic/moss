@@ -16,14 +16,14 @@ def open_slot(player):
 
 
 both = lambda *commands: [together(command, command) for command in commands]
-both("size 1440,900", "wait-idle", "key x", "wait-idle")
+both("size 1440,928", "wait-idle", "key x", "wait-idle")
 before = agree()
 
 print("1  Ben stars Reverb and puts EQ into a new group")
 open_slot(ben)
 plain = rows(ben)
 assert plain[0] == "Moss", plain
-ben.do("move 700,20", 'click "Star Reverb"')
+ben.do("move 700,48", 'click "Star Reverb"')
 assert rows(ben) == plain, "A star moved the rows"
 ben.do("shot star.png", 'right "EQ"', 'wait-for "New Group…"', "shot plug-in.png",
        'click "New Group…"', "wait-for #text-field", "type Vocals", "shot name.png",
@@ -47,7 +47,7 @@ project, = (ben.folder / "settings" / "Projects").glob("*.moss")
 ben.restart(project)
 ben.until("sharing Connected host false unsent 0")
 # The mixer is still open.
-ben.do("size 1440,900", "wait-idle")
+ben.do("size 1440,928", "wait-idle")
 open_slot(ben)
 assert rows(ben) == ["Favorites", "Reverb", "Vocals", *plain], rows(ben)
 # The favorite is the first to choose.

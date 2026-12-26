@@ -1,6 +1,7 @@
 //! Exercise effect panel gestures.
 
 use super::*;
+use crate::application::MIN_WINDOW;
 use gpui::{FocusHandle, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 use std::{cell::Cell, rc::Rc};
 
@@ -23,7 +24,7 @@ fn setup(cx: &mut TestAppContext, effect: Effect) -> (Entity<Panels>, &mut Visua
         layer.open(data(effect), cx);
         layer
     });
-    cx.simulate_resize(size(px(1120.), px(480.)));
+    cx.simulate_resize(MIN_WINDOW);
     (view, cx)
 }
 
@@ -285,10 +286,10 @@ fn raise_move_resize_and_reconcile(cx: &mut TestAppContext) {
         cx.debug_bounds("effect-7").unwrap().bottom_right(),
         point(px(1600.), px(920.))
     );
-    cx.simulate_resize(size(px(1120.), px(480.)));
+    cx.simulate_resize(MIN_WINDOW);
     assert_eq!(
         cx.debug_bounds("effect-7").unwrap().bottom_right(),
-        point(px(1120.), px(480.))
+        point(px(1120.), MIN_WINDOW.height)
     );
     view.update(cx, |v, cx| {
         v.open(
@@ -390,7 +391,7 @@ fn click_through_and_project_space_except_during_entry(cx: &mut TestAppContext) 
             plays: 0,
         }
     });
-    cx.simulate_resize(size(px(1120.), px(480.)));
+    cx.simulate_resize(MIN_WINDOW);
     click(cx, "knob-0");
     cx.simulate_keystrokes("space");
     double(cx, "knob-1");
@@ -408,7 +409,7 @@ fn click_through_and_project_space_except_during_entry(cx: &mut TestAppContext) 
 fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestAppContext) {
     for &effect in Effect::ALL {
         let (_, cx) = cx.add_window_view(|_, cx| capture::example(effect, cx));
-        cx.simulate_resize(size(px(1120.), px(480.)));
+        cx.simulate_resize(MIN_WINDOW);
         let controls = cx.update(|w, cx| {
             cx.set_global(widgets::Registry::default());
             w.refresh();
@@ -416,7 +417,7 @@ fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestA
             cx.remove_global::<widgets::Registry>().0
         });
         let frame = cx.debug_bounds("effect-1").unwrap();
-        let screen = Rect::new(Pos::default(), size(px(1120.), px(480.)));
+        let screen = Rect::new(Pos::default(), MIN_WINDOW);
         assert_eq!(screen.intersect(&frame), frame);
         let mut seen = vec![];
         for param in effect.parameters() {
@@ -1793,7 +1794,7 @@ fn the_spectrum_and_slope_menu_scroll_with_the_eq(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_drop_preview_scrolls_with_the_sample(cx: &mut TestAppContext) {
     let (view, cx) = sampler_panel(cx, 0);
-    cx.simulate_resize(size(px(1120.), px(480.)));
+    cx.simulate_resize(MIN_WINDOW);
     view.update(cx, |v, cx| {
         v.show_sample(
             Some(SamplePreview::new(
@@ -1821,7 +1822,7 @@ fn minimum_window_scroll_reaches_the_envelope_and_leaves_controls_the_wheel(
 ) {
     let (view, cx) = sampler_panel(cx, 0);
     let mut events = cx.events(&view);
-    cx.simulate_resize(size(px(1120.), px(480.)));
+    cx.simulate_resize(MIN_WINDOW);
     let scroll = |cx: &mut VisualTestContext, position, dy| {
         cx.simulate_event(ScrollEvent {
             position,
@@ -1833,7 +1834,7 @@ fn minimum_window_scroll_reaches_the_envelope_and_leaves_controls_the_wheel(
     scroll(cx, point(px(550.), px(175.)), -300.);
     assert_eq!(center(cx, "tab-2040-0"), tab);
     scroll(cx, point(px(550.), px(420.)), -300.);
-    assert!(cx.debug_bounds("knob-2009").unwrap().bottom() <= px(480.));
+    assert!(cx.debug_bounds("knob-2009").unwrap().bottom() <= MIN_WINDOW.height);
     let at = center(cx, "knob-2009");
     scroll(cx, at, 50.);
     assert!(matches!(events.try_recv(), Ok(PanelEvent::Turn { knobs, .. }) if knobs[0].0 == 2009));
@@ -1996,7 +1997,7 @@ fn another_pad_cancels_text_and_finishes_a_drag_before_play(cx: &mut TestAppCont
             );
             layer
         });
-        cx.simulate_resize(size(px(1120.), px(480.)));
+        cx.simulate_resize(MIN_WINDOW);
         let mut events = cx.events(&view);
         let none = Modifiers::none();
         if drag {

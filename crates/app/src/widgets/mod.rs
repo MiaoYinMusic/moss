@@ -4,16 +4,46 @@ pub(super) mod editor_paint;
 mod menus;
 pub(super) mod text_field;
 
-use gpui::{Div, FontWeight, MouseButton, Pixels, Point, Size, div, point, prelude::*, px};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::project_window::layout::TITLE_ROW_HEIGHT;
+use gpui::{
+    ClickEvent, Div, FontWeight, MouseButton, MouseMoveEvent, Pixels, Point, Size, Stateful, div,
+    point, prelude::*, px,
+};
 pub use menus::{MenuLine, Menus};
 pub use moss_ui_kit::*;
 
-/// Keep the top left in reach even if the panel no longer fits.
+/// Keep the top left in reach even if the panel no longer fits, and leave the title bar alone.
 pub fn inside(at: Point<Pixels>, panel: Size<Pixels>, window: Size<Pixels>) -> Point<Pixels> {
     point(
         at.x.min(window.width - panel.width).max(px(0.)),
-        at.y.min(window.height - panel.height).max(px(0.)),
+        (at.y.min(window.height - panel.height)).max(px(TITLE_ROW_HEIGHT)),
     )
+}
+
+/// `bar` is where a Mac has the title of the window, so it moves the window and does what a
+/// double-click does there. Linux and Windows have a bar of their own for that.
+/// `is_grabbed` belongs to the window. Whatever can be pressed in the bar stops the press.
+pub fn moves_window(bar: Stateful<Div>, is_grabbed: &Rc<Cell<bool>>) -> Stateful<Div> {
+    if !cfg!(target_os = "macos") {
+        return bar;
+    }
+    let [pressed, released, moved] = [(); 3].map(|()| is_grabbed.clone());
+    bar.on_mouse_down(MouseButton::Left, move |_, _, _| pressed.set(true))
+        .on_mouse_up(MouseButton::Left, move |_, _, _| released.set(false))
+        .on_mouse_move(move |event: &MouseMoveEvent, window, _| {
+            let is_down = event.pressed_button == Some(MouseButton::Left);
+            if moved.take() && is_down {
+                window.start_window_move();
+            }
+        })
+        .on_click(|click: &ClickEvent, window, _| {
+            if click.click_count() == 2 {
+                window.titlebar_double_click();
+            }
+        })
 }
 
 /// A small dialog that asks for a name or shows a list, see [`over_window`].

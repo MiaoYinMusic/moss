@@ -50,8 +50,8 @@ def same_sound(player, one, other):
 
 
 print("1  Anna records a tone and puts a reverb on it")
-both("size 1600,960")
-both("click 303,243")
+both("size 1600,988")
+both("click 303,271")
 anna.do("microphone 330", "key r")
 anna.until("recording true")
 anna.do("wait 3.4", "key space", "wait-recorded", "microphone off", "key enter")
@@ -60,7 +60,7 @@ for player in (anna, ben):
 # The slider is in the header of the track. In the mixer Drums is the second strip of 112 px.
 both("key x")
 anna.do("click " + anna.slot(1, "effect-slot"), 'wait-for "Reverb"', 'click "Reverb"', "click #effect-close",
-        "drag 425,267 415,267")
+        "drag 425,295 415,295")
 project = expect('slot "Reverb"')
 assert "0.0 dB" not in strip(project, "Drums").splitlines()[0], "The fader did not move"
 mix("before.wav")
@@ -77,7 +77,7 @@ assert agree() == project
 
 print("3  Anna bounces it in place while Ben turns the bass down")
 anna.do("key ctrl-cmd-b", 'wait-for "Restore Defaults"', "shot dialog.png")
-together("click #audio-ok", "drag 425,351 405,351 300")
+together("click #audio-ok", "drag 425,379 405,379 300")
 anna.until('"Drums_bip" Audio')
 after = expect('"Drums_bip" Audio')
 assert "0.0 dB" not in strip(after, "Bass").splitlines()[0], "Where is the change of Ben?"

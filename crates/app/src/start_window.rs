@@ -19,6 +19,7 @@ use moss_project_model::PersonId;
 use moss_project_session::{Profile, SavedServer, SharedCopy, Template};
 use moss_sharing::{Invite, ListedSession, ServerLink};
 use picture::{Picture, Stamp};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 use waves::Waves;
@@ -249,7 +250,7 @@ pub struct StartWindow {
     /// What Moss does or has done, until there is something else to say.
     note: Option<SharedString>,
     /// The toolbar is pressed, and moves the window with the pointer.
-    is_grabbed: bool,
+    is_grabbed: Rc<Cell<bool>>,
 }
 
 impl EventEmitter<StartEvent> for StartWindow {}
@@ -323,7 +324,7 @@ impl StartWindow {
             error: None,
             is_about_new: false,
             note: None,
-            is_grabbed: false,
+            is_grabbed: Rc::default(),
         };
         this.read_pictures(cx);
         this

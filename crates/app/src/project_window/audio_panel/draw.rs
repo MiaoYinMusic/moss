@@ -10,7 +10,7 @@ use moss_project_session::FileState;
 use super::*;
 use crate::commands::{ImportAudio, PlayProjectAudio, hint};
 use crate::project_window::history_panel::file_time;
-use crate::project_window::layout::CONTROL_BAR_HEIGHT;
+use crate::project_window::layout::BARS_HEIGHT;
 use crate::project_window::workspace::person_colour;
 use crate::timeline::files::MovingFile;
 use crate::widgets::icons::{Icon, icon};
@@ -746,8 +746,7 @@ impl Render for AudioPanel {
                 .child(widgets::panel_title("Project Audio"))
                 .child(self.empty(cx));
         }
-        let large =
-            window.viewport_size().height >= px(CONTROL_BAR_HEIGHT + HEADER + 3. * LINE + DETAIL);
+        let large = window.viewport_size().height >= px(BARS_HEIGHT + HEADER + 3. * LINE + DETAIL);
         let mut body = div()
             .flex_1()
             .min_h_0()
