@@ -20,10 +20,11 @@ impl ProjectWindow {
         self.bounce_dialog.is_some()
             || self.share_dialog.is_some()
             || self.timeline.read(cx).dialog.is_some()
+            || self.entry.as_ref().is_some_and(|entry| entry.in_dialog)
     }
 
     pub(super) fn alternative_actions(&self, root: Div, cx: &Context<Self>) -> Div {
-        if self.has_dialog(cx) || self.entry.is_some() {
+        if self.has_dialog(cx) {
             return root;
         }
         let can_have_some = self.document.read(cx).session().can_have_alternatives();
@@ -79,7 +80,10 @@ impl ProjectWindow {
             return;
         }
         (self.document).update(cx, |w, cx| w.change(cx, |s| s.open_alternative(id)));
-        self.song_changed(cx);
+        // After a refusal, everything goes on here.
+        if self.document.read(cx).session().editor().alternative() == id {
+            self.song_changed(cx);
+        }
     }
 
     /// Counts the buttons that are held. With Control, macOS makes the right one of the left

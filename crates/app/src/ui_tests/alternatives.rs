@@ -240,23 +240,20 @@ fn no_other_one_opens_behind_a_dialog(cx: &mut TestAppContext) {
     r.frames();
     r.open_alternative(ChangeId::MAIN);
     assert_eq!(r.open_name(), "Slow");
+    r.type_keys("escape");
+    r.press("/", false);
+    r.open_alternative(ChangeId::MAIN);
+    assert!(r.is_shown("dialog"));
+    assert_eq!(r.open_name(), "Slow");
+    r.type_keys("escape");
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
     r.cx.dispatch_action(NewAlternative);
     r.frames();
     assert!(r.is_shown("edit-alternatives") && !r.is_shown("new-alternative"));
     r.type_keys("escape");
     r.open_alternative(ChangeId::MAIN);
     assert_eq!(r.open_name(), "Main");
-}
-
-#[gpui::test]
-fn no_other_one_opens_while_a_number_is_typed_in_the_lcd(cx: &mut TestAppContext) {
-    let mut r = song(&["Slow"], cx);
-    r.edit_tempo();
-    r.cx.simulate_input("77");
-    r.open_alternative(ChangeId::MAIN);
-    assert_eq!((r.open_name(), r.typed()), ("Slow".into(), "77".into()));
-    r.type_keys("enter");
-    assert_eq!(r.tempo()[0].1, 77.0);
 }
 
 /// Or the menu would keep the keys from the dialog, and a field would have them afterwards.
@@ -458,7 +455,15 @@ fn what_is_typed_does_not_land_in_the_alternative_that_is_opened(cx: &mut TestAp
         r.type_keys("enter");
     };
     let ways: [&dyn Fn(&mut Rig); 2] = [&go_to_main, &make_one];
-    for field in ["region-name", "Transpose", "track-name", "volume", "pan"] {
+    let fields = [
+        "region-name",
+        "Transpose",
+        "track-name",
+        "volume",
+        "pan",
+        "lcd-tempo",
+    ];
+    for field in fields {
         for leave in ways {
             let mut cx = cx.new_app();
             let mut r = demo_song(&mut cx);
@@ -553,6 +558,20 @@ fn the_cards_of_an_empty_song_stay_there(cx: &mut TestAppContext) {
     r.tick();
     r.frames();
     r.click_and_draw("new-audio");
+    assert_eq!(r.chosen_card(), Some(1));
+    // A refusal at the last moment leaves everything as it was.
+    let none = r.document.read_with(r.cx, |w, _| {
+        w.session()
+            .editor()
+            .changes_since(0)
+            .next_back()
+            .unwrap()
+            .id
+    });
+    r.open_alternative(none);
+    r.told().unwrap();
+    r.tick();
+    r.frames();
     assert_eq!(r.chosen_card(), Some(1));
     r.open_alternative(ChangeId::MAIN);
     r.tick();

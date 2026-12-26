@@ -65,6 +65,18 @@ fn the_row_moves_the_window_behind_a_dialog_as_well(cx: &mut TestAppContext) {
     r.drag(from, from + point(px(20.0), px(0.0)));
 }
 
+/// This dialog belongs to the control bar.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+#[should_panic(expected = "not implemented")]
+fn the_row_moves_the_window_behind_go_to_position_as_well(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("/", false);
+    assert!(r.is_shown("dialog"));
+    let from = r.beside_the_name();
+    r.drag(from, from + point(px(20.0), px(0.0)));
+}
+
 #[gpui::test]
 fn a_drag_that_ends_in_the_row_does_not_move_the_window(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -344,6 +356,43 @@ fn a_click_on_a_tab_ends_what_is_typed(cx: &mut TestAppContext) {
     assert!(r.project(|p| *p == song));
     r.click_and_draw(TABS[1]);
     assert!(r.project(|p| *p == song), "neither in the other one");
+}
+
+/// Until it ends, nobody can go to another one or make one.
+#[gpui::test]
+fn the_other_buttons_of_the_row_end_what_is_typed_as_well(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow", "Short"], cx);
+    r.cx.update(|window, _| window.activate_window());
+    let song = r.project(Project::clone);
+    let ways: [(&[&str], _); 2] = [
+        (&["add-alternative"], "new-alternative"),
+        (
+            &["alternative-menu", "Edit Alternatives…"],
+            "edit-alternatives",
+        ),
+    ];
+    for (clicks, dialog) in ways {
+        r.edit_tempo();
+        r.cx.simulate_input("77");
+        for click in clicks {
+            r.click_and_draw(click);
+        }
+        assert!(r.is_shown(dialog), "{dialog}");
+        r.type_keys("escape");
+        assert!(r.shell(|shell| shell.entry.is_none()));
+    }
+    assert!(r.project(|p| *p == song));
+
+    // The name of another tab, too. Afterwards, the song has the keys.
+    r.right_click_tab(1);
+    r.click_and_draw("Rename");
+    r.cx.simulate_input("Slower");
+    r.click_and_draw("alternative-menu");
+    r.click_and_draw("Rename");
+    r.type_keys("escape");
+    assert!(!r.is_shown("alternative-tab-name"));
+    r.press("space", false);
+    assert!(r.is_playing());
 }
 
 #[gpui::test]
