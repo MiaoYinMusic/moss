@@ -215,7 +215,7 @@ fn the_open_one_keeps_its_tab_if_it_is_deleted(cx: &mut TestAppContext) {
     assert!(r.has_arrow(1));
 }
 
-/// An agent can delete it meanwhile.
+/// Once alternatives are shared, somebody else can delete it meanwhile.
 #[gpui::test]
 fn a_name_that_is_typed_goes_with_its_tab(cx: &mut TestAppContext) {
     let mut r = alternatives::song(&["Slow", "Short"], cx);
@@ -619,7 +619,7 @@ fn a_file_that_is_dropped_on_a_tab_does_nothing(cx: &mut TestAppContext) {
     assert_eq!(r.open_name(), "Main");
 }
 
-/// An agent goes on while the pointer is somewhere else.
+/// The pointer does not have to come back for the menu bar.
 #[gpui::test]
 fn a_file_that_is_dragged_over_the_window_does_not_keep_the_song_open(cx: &mut TestAppContext) {
     let mut r = alternatives::song(&["Slow"], cx);
@@ -631,7 +631,7 @@ fn a_file_that_is_dragged_over_the_window_does_not_keep_the_song_open(cx: &mut T
     assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
 }
 
-/// The release would write into the other song. A step of an agent can come at any time.
+/// The release would write into the other song. The menu bar works with the keys as well.
 #[gpui::test]
 fn what_is_held_keeps_the_song_open(cx: &mut TestAppContext) {
     let mut r = alternatives::demo_song(cx);

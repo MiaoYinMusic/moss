@@ -131,8 +131,8 @@ impl ProjectWindow {
 
     /// Says what is in the way. A recording that was interrupted is one more question.
     fn may_leave_song(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        // It has begun in this song, and the release would end it in the other one. A step of
-        // an agent can come at any time.
+        // It has begun in this song, and the release would end it in the other one. The menu bar
+        // works with the keys as well.
         if self.buttons_down.get() > 0 || cx.has_active_drag() {
             self.complain("Let go of what you are dragging first.", cx);
             return false;
