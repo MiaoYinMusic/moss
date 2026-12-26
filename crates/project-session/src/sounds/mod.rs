@@ -247,9 +247,6 @@ impl Sounds {
         self.tick_levels(core, around.sharing);
         self.tick_joins(core, around.sharing, &mut files);
         self.tell_jobs(core);
-        let project = core.editor.project();
-        let slots = moved.iter().flat_map(|&track| project.slots(track));
-        core.changed.slots.extend(slots.map(|slot| slot.id));
         core.changed.tracks |= !moved.is_empty();
         tracks.extend(moved);
         News { files, tracks }

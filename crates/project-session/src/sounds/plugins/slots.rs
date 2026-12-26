@@ -449,6 +449,8 @@ impl Slots {
         let is_new = |(slot, state): &(&SlotId, &SlotState)| self.shown.get(slot) != Some(state);
         let changed = shown.iter().filter(is_new).map(|(slot, _)| *slot);
         core.changed.slots.extend(changed);
+        let gone = self.shown.keys().filter(|slot| !shown.contains_key(slot));
+        core.changed.slots.extend(gone);
         self.shown = shown;
     }
 

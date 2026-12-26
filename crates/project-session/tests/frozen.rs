@@ -354,6 +354,24 @@ fn an_edit_of_a_changed_track_makes_it_an_ordinary_one() {
     assert_eq!(rig.plugins.running().len(), 2);
 }
 
+/// One sentence, not one for each.
+#[test]
+fn many_tracks_that_change_at_once_are_told_together() {
+    let mut rig = Rig::new("Anna");
+    let (bass, _) = frozen_bass(&mut rig);
+    let (voice, _) = sing(&mut rig);
+    freeze(&mut rig, voice).unwrap();
+    let before = rig.notices().len();
+    tempo(&mut rig, 90.);
+    until_all_play(&mut rig, bass);
+    rig.until("both play live", |rig| rig.jobs().is_empty());
+    for track in [bass, voice] {
+        assert_eq!(rig.freeze_state(track), FreezeState::Changed);
+    }
+    let text = "2 frozen tracks have changed and play live again. Freeze them again if you want.";
+    assert_eq!(rig.notices()[before..], [text]);
+}
+
 #[test]
 fn a_changed_track_can_be_frozen_again() {
     let mut rig = Rig::new("Anna");

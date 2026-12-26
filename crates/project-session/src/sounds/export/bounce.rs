@@ -975,6 +975,7 @@ mod tests {
             let file = TemporaryFile::beside(&folder.join("test")).unwrap();
             job.written.push(Written {
                 hits: vec![],
+                samples: None,
                 _folder: None,
                 file,
                 recording: None,
