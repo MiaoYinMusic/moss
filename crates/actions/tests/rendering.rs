@@ -959,6 +959,35 @@ fn an_edit_of_a_frozen_track_tells_an_agent_which_tracks_refuse_it() {
     );
 }
 
+#[test]
+fn an_agent_reads_which_tracks_are_still_frozen() {
+    let mut song = Song::new();
+    song.edit(json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Bass"},
+        {"do":"add_region","track":"Bass","at":"1","length":"1 bar","notes":[["1","1 bar","C2",96]]}
+    ]))
+    .unwrap();
+    song.render(json!({"do":"freeze_track","track":"Pad"}));
+    // Something is in the place of its file that cannot be deleted like one.
+    let folder = std::fs::read_dir(song.1.song().join("freeze")).unwrap();
+    for file in folder {
+        let path = file.unwrap().path();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(path).unwrap();
+    }
+    song.render(json!({"do":"freeze_track","track":"Bass"}));
+    let both = json!({"do":"unfreeze_track","tracks":["Pad","Bass"]});
+    let done = song.edit(both).unwrap()["done"][0].clone();
+    assert_eq!(done["tracks"], json!(["t2"]), "{done}");
+    let remarks = done["remarks"].to_string();
+    assert!(
+        remarks.contains("t1 — The file could not be deleted"),
+        "{done}"
+    );
+    let states = freeze_states(&mut song);
+    assert_eq!(states[..2], ["frozen".into(), Value::Null]);
+}
+
 /// Its parameters are known only while it runs, but that is not what helps.
 #[test]
 fn an_agent_that_turns_a_knob_of_a_frozen_plug_in_reads_why_it_cannot() {
