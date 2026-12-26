@@ -79,6 +79,8 @@ const NO_PLUGIN: &str = "This recording has only knob movements, and their plug-
                          it over, then open the project again to recover the recording.";
 const NO_INPUT: &str = "Nothing comes from the input. Check whether the \
                         microphone is switched on, or choose another input in the settings.";
+/// On Windows, Moss cannot read yet what it would record.
+const HAS_INPUTS: bool = !cfg!(windows);
 const NO_CALL_INPUT: &str = "The input for calls is not on this device. Choose another one in \
                              Settings → Audio.";
 
@@ -1187,6 +1189,7 @@ impl Recording {
         if (old.input != core.preferences.input
             || (old.buffer_frames != core.preferences.buffer_frames && !self.is_recording_audio()))
             && self.needs_input(core)
+            && HAS_INPUTS
             && !core.is_offline
             && !self.input_is_fed
         {
@@ -1673,6 +1676,11 @@ fn find_input(core: &Core, id: &str) -> Option<AudioInput> {
 }
 
 fn open_input(core: &Core) -> Result<AudioInput, SessionError> {
+    if !HAS_INPUTS {
+        return Err(SessionError::say(
+            "Recording audio is not available on Windows yet.",
+        ));
+    }
     let mut input = (core.engine).open_input(core.preferences.input.as_deref())?;
     correct(&mut input, &core.preferences);
     Ok(input)
