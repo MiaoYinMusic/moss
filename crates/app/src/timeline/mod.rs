@@ -705,11 +705,13 @@ impl Timeline {
         }
     }
 
+    fn wants_zoom(&self, event: &MouseDownEvent) -> bool {
+        widgets::wants_zoom(event) && self.areas.lanes.contains(&event.position)
+    }
+
     pub fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let position = event.position;
-        let zooms = widgets::wants_zoom(event)
-            && self.gesture.is_none()
-            && self.areas.lanes.contains(&position);
+        let zooms = self.wants_zoom(event) && self.gesture.is_none();
         let is_meant = zooms || self.bends_with_keys(event, cx);
         if !is_meant
             && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left)
@@ -769,7 +771,8 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) -> bool {
         let at = event.position;
-        if !widgets::wants_menu(event) || self.gesture.is_some() || self.dialog.is_some() {
+        let asks = widgets::wants_menu(event) && !self.wants_zoom(event);
+        if !asks || self.gesture.is_some() || self.dialog.is_some() {
             return false;
         }
         let track = self.track_under(at, cx);

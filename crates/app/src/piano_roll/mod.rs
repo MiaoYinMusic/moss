@@ -909,7 +909,8 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) -> bool {
         let at = event.position;
-        if !widgets::wants_menu(event) || self.gesture.is_some() || self.content.is_none() {
+        let asks = widgets::wants_menu(event) && !self.wants_zoom(event);
+        if !asks || self.gesture.is_some() || self.content.is_none() {
             return false;
         }
         if let Some(kind) = self.strip.kind.filter(|_| self.areas.strip.contains(&at)) {
@@ -934,10 +935,13 @@ impl PianoRoll {
         true
     }
 
+    fn wants_zoom(&self, event: &MouseDownEvent) -> bool {
+        widgets::wants_zoom(event) && self.areas.lanes.contains(&event.position)
+    }
+
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let p = event.position;
-        let zooms =
-            widgets::wants_zoom(event) && self.gesture.is_none() && self.areas.lanes.contains(&p);
+        let zooms = self.wants_zoom(event) && self.gesture.is_none();
         if !zooms && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left) {
             return;
         }

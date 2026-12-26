@@ -597,7 +597,8 @@ impl AudioEditor {
         cx: &mut Context<Self>,
     ) -> bool {
         let at = event.position;
-        if !widgets::wants_menu(event) || self.gesture.is_some() {
+        let asks = widgets::wants_menu(event) && !self.wants_zoom(event);
+        if !asks || self.gesture.is_some() {
             return false;
         }
         if self.pitch_mode() && self.pitch_press(at, event.modifiers, true, window, cx) {
@@ -623,12 +624,14 @@ impl AudioEditor {
         true
     }
 
+    fn wants_zoom(&self, event: &MouseDownEvent) -> bool {
+        widgets::wants_zoom(event) && self.areas.lane.contains(&event.position)
+    }
+
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (p, m) = (event.position, event.modifiers);
-        let zooms = widgets::wants_zoom(event)
-            && self.gesture.is_none()
-            && self.pitch.drag.is_none()
-            && self.areas.lane.contains(&p);
+        let is_free = self.gesture.is_none() && self.pitch.drag.is_none();
+        let zooms = is_free && self.wants_zoom(event);
         if !zooms && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left) {
             return;
         }
