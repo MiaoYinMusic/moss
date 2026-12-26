@@ -54,7 +54,7 @@ impl Session {
         self.fetch_settings()?;
         self.leave_song()?;
         let project = self.core.editor.project();
-        let (bars, controllers) = (project.bars().clone(), controllers_of(project));
+        let (bars, controllers) = (project.bars().clone(), controllers_of(project, true));
         self.core.editor.go_to(there)?;
         self.forget_song();
         self.begin_with_song(&bars, &controllers);
@@ -159,7 +159,7 @@ impl Session {
     /// What opening does, as far as it is not kept. The song that was open had these bars, and
     /// sent these controllers to its instruments.
     fn begin_with_song(&mut self, bars: &Bars, controllers: &BTreeSet<(SlotId, u8)>) {
-        let missing = controllers - &controllers_of(self.core.editor.project());
+        let missing = controllers - &controllers_of(self.core.editor.project(), false);
         let moved = missing.into_iter().map(|(slot, _)| slot).collect();
         self.sounds.song_changed(&self.core, &moved);
         self.crossings.clear();
@@ -178,17 +178,20 @@ impl Session {
 }
 
 /// The controllers that a song sends to its instruments and that stay where they are when it
-/// ends. The engine puts pedals and wheels back by itself.
-fn controllers_of(project: &Project) -> BTreeSet<(SlotId, u8)> {
+/// ends. The engine puts pedals and wheels back by itself. With `silent`, also those in regions
+/// that are muted or shorter now, because they can have been heard before.
+fn controllers_of(project: &Project, silent: bool) -> BTreeSet<(SlotId, u8)> {
     let mut all = BTreeSet::new();
     for track in project.tracks_in_order() {
         let Some(instrument) = project.instrument(track.id) else {
             continue;
         };
         for clip in project.clips_on(track.id) {
+            let is_heard = |tick| silent || !clip.muted && tick < clip.source_end;
             for control in project.controls(clip.source).iter() {
                 if let ControlKind::Controller(number) = control.kind
                     && !matches!(number, 1 | 64..=69)
+                    && is_heard(control.tick)
                 {
                     all.insert((instrument.id, number));
                 }

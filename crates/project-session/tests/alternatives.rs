@@ -607,7 +607,7 @@ fn a_curve_that_is_switched_off_does_not_hold_a_knob() {
 /// Both songs have the controller, but Main does not play it.
 #[test]
 fn a_controller_that_nobody_hears_does_not_hold_a_knob() {
-    for is_muted in [true, false] {
+    for (is_muted, hides_again) in [(true, false), (false, false), (true, true), (false, true)] {
         let (mut rig, keys, _) = song();
         turn(&mut rig, 40);
         let region = rig.project().clips_on(keys).next().unwrap().clone();
@@ -633,9 +633,10 @@ fn a_controller_that_nobody_hears_does_not_hold_a_knob() {
         hide(&mut rig, false);
         listen(&mut rig);
         assert_eq!(organ(&rig).knob(), 255);
+        hide(&mut rig, hides_again);
         rig.open_alternative(ChangeId::MAIN).unwrap();
         wait(&mut rig);
-        assert_eq!(organ(&rig).knob(), 40, "muted: {is_muted}");
+        assert_eq!(organ(&rig).knob(), 40, "{is_muted} {hides_again}");
     }
 }
 
