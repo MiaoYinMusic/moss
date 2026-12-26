@@ -1,0 +1,60 @@
+# scripts/ui-tests/run-one-window.sh target/freeze scripts/ui-tests/freeze.txt --demo --clips 8
+window main
+size 1440,900
+wait-idle
+
+# The notes on the first track get a synth.
+click #instrument-slot
+type Synth
+key enter
+wait-state "here Ready"
+wait-for #effect-close
+
+# The panel of the synth goes away.
+menu Track > Freeze Track
+wait-state "here Frozen"
+wait-gone #effect-close
+wait-idle
+state frozen.txt
+shot frozen.png
+right 300,160
+wait-for "Unfreeze Track"
+shot menu.png
+key escape
+wait-gone "Unfreeze Track"
+
+# The region stays, although the button is still down.
+down 535,150
+move 545,150
+move 595,150
+wait-for #unfreeze
+shot refused.png
+up 655,150
+wait-state "start 0 length 245760"
+click #instrument-slot
+wait-gone #effect-close 0
+shot plug-in.png
+
+# After one click it moves by a bar.
+click #unfreeze
+wait-state "here Ready"
+wait-gone #unfreeze
+drag 535,150 655,150
+wait-state "start 61440 length 245760"
+shot moved.png
+
+# Taking that back changes a track that is frozen again.
+menu Track > Freeze Track
+wait-state "here Frozen"
+key cmd-z
+wait-state "start 0 length 245760"
+wait-state "has changed and plays live again."
+wait-state "here Ready"
+wait-for #freeze-again
+shot changed.png
+click #freeze-again
+wait-state "here Frozen"
+wait-gone #freeze-again
+state again.txt
+shot again.png
+quit
