@@ -715,6 +715,30 @@ fn a_version_with_another_file_or_gain_has_another_key() {
     assert_ne!(first, key(78, 1.0));
 }
 
+/// They are the names of the files, and those stay for months.
+#[test]
+fn a_track_without_a_side_chain_keeps_its_key_in_every_moss() {
+    let mut s = Song::new(editor(0));
+    s.e.set_signature(BAR, three_four()).unwrap();
+    s.e.add_points(Automated::Tempo, &[(9 * BAR, 100.0)])
+        .unwrap();
+    let keys = s.tracks().map(|track| s.key(track).unwrap());
+    let own = keys.map(|key| crate::FileHash(key.own).to_string());
+    let kept = [
+        "413ffaa705d2c823f0973257c41f2a355bb731bdac661728a546b3abf3b06cc1",
+        "8662087cf32b726f54dc5ea8a7b96a31e520270d905efdcfadcae7adf1721907",
+        "a6889be57f3f932332dac9232218f2c466d4d63dc7624f0ce40a0801961529a2",
+        "b4d43a01e0308115d1a04de9371fd962cc5fa5353c639c59b37ce1739596307e",
+        "3945df37caa8d7d63bb160c8670521b44e377c3c8ed65caabf36c3a146d7f8ec",
+        "949c6f9b6fad9c0441578f62aeaa267b11b290a3960f8f3d2f05a3d5b75f9030",
+    ];
+    assert_eq!(own, kept);
+    for key in keys {
+        let kept = "99c5d0a5a0429ed4544d407d003f66e0d5b58de7fa7c60d105f86e602c255751";
+        assert_eq!(crate::FileHash(key.around).to_string(), kept);
+    }
+}
+
 #[test]
 fn a_controller_or_signature_with_another_value_has_another_key() {
     let mut s = Song::new(editor(0));
