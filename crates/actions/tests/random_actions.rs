@@ -1072,7 +1072,7 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
         "delete_track" => json!({"do":op,"track":named(v,"Copy")["id"]}),
         "move_tracks" => json!({"do":op,"tracks":[named(v,"Copy")["id"]],"before":t,"stack":null}),
         "create_track_stack" => {
-            json!({"do":op,"tracks":[mic,named(v,"Copy")["id"]],"name":"Layers","kind":"folder"})
+            json!({"do":op,"tracks":[mic,named(v,"Copy")["id"]],"name":"Layers","kind":"folder","colour":colour})
         }
         "flatten_track_stack" | "convert_folder_stack" => {
             json!({"do":op,"track":named(v,"Layers")["id"]})

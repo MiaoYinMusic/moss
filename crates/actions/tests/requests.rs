@@ -424,6 +424,32 @@ fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
 }
 
 #[test]
+fn an_agent_can_give_a_new_stack_its_color() {
+    let (mut d, mut rig) = prepare();
+    let before = rig.project().clone();
+    let mut create = |rig: &mut Rig, colour: Value| {
+        let stack = json!({
+            "do":"create_track_stack","kind":"summing","tracks":["Organ"],"name":"Layers","colour":colour
+        });
+        perform(&mut d, rig, &request(json!([stack])))
+    };
+    assert!(create(&mut rig, json!("bright")).is_err());
+    same_song(&before, rig.project(), "a colour that does not exist");
+    for (colour, expected) in [
+        (json!("#225588"), Some(0x225588)),
+        (json!("auto"), None),
+        (Value::Null, None),
+    ] {
+        create(&mut rig, colour).unwrap();
+        let project = rig.project();
+        let tracks = project.tracks_in_order();
+        let organ = tracks.iter().find(|track| track.name == "Organ").unwrap();
+        let stack = project.track(organ.stack.unwrap()).unwrap();
+        assert_eq!((stack.name.as_str(), stack.colour), ("Layers", expected));
+    }
+}
+
+#[test]
 fn agents_read_nested_levels_and_move_back_to_the_root() {
     let (mut d, mut rig) = prepare();
     let answer = perform(
