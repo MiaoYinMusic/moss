@@ -536,7 +536,19 @@ impl ActionRunner {
                 }
                 Err(problem)
             }
-            (None, Err(error)) => Err(error.into()),
+            (None, Err(error)) => {
+                let frozen = match &error {
+                    EditError::Frozen(tracks) => {
+                        let ids = tracks.iter().map(|(id, _)| Thing::Track(*id));
+                        ids.map(|id| self.names().of(id)).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                Err(Problem {
+                    frozen,
+                    ..error.into()
+                })
+            }
             (None, Ok(())) => {
                 let mut answer = json!({"done":reports,"names_are_data":true});
                 if let Some(work) = work {

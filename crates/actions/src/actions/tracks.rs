@@ -40,6 +40,8 @@ pub(super) const ACTIONS: &[Action] = &[
         GROUP,
         r#"{"tracks":["Clicks"],"on":true}"#,
     ),
+    action::<Freeze>("freeze_track", GROUP, r#"{"track":"Clicks"}"#),
+    action::<Unfreeze>("unfreeze_track", GROUP, r#"{"track":"Clicks"}"#),
     action::<Output>("add_output_bus", GROUP, r#"{"track":"Organ","all":true}"#),
     action::<RemoveOutput>("remove_output_bus", GROUP, r#"{"track":"Organ"}"#),
     action::<DeleteTrack>("delete_track", GROUP, r#"{"track":"t1"}"#),
@@ -727,6 +729,44 @@ impl Act for Monitor {
             tracks,
             crate::jobs::Local::Monitor(self.on),
         ));
+        Ok(json!({"local":true}))
+    }
+}
+
+/// Let tracks play a file of their sound in front of the fader, so that their plug-ins need
+/// no processor on this Mac. For a stack, freeze the tracks in it. Fader, pan, mute, solo and
+/// sends stay live. Everything else of a frozen track refuses edits until unfreeze_track.
+/// Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Freeze {
+    track: Option<TrackRef>,
+    #[schemars(length(min = 1))]
+    tracks: Option<Vec<TrackRef>>,
+}
+
+impl Act for Freeze {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let tracks = s.targets(self.track, self.tracks)?;
+        *s.work = Some(crate::jobs::Work::Freeze(tracks));
+        Ok(json!({"local":true}))
+    }
+}
+
+/// Delete the files of frozen tracks on this Mac, so that they play live and can be edited
+/// again. For a stack, unfreeze the tracks in it. Send alone, before the edits.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Unfreeze {
+    track: Option<TrackRef>,
+    #[schemars(length(min = 1))]
+    tracks: Option<Vec<TrackRef>>,
+}
+
+impl Act for Unfreeze {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let tracks = s.targets(self.track, self.tracks)?;
+        *s.work = Some(crate::jobs::Work::Unfreeze(tracks));
         Ok(json!({"local":true}))
     }
 }

@@ -45,6 +45,8 @@ pub struct Problem {
     pub text: String,
     /// Kept separate from advice because this is project text.
     pub owner: Option<String>,
+    /// The ids of the frozen tracks that refuse the edit. See `unfreeze_track`.
+    pub frozen: Vec<String>,
     /// Only something that takes time is missing. Ask again after some ticks.
     pub is_early: bool,
 }
@@ -54,6 +56,7 @@ impl Problem {
         Self {
             text: text.into(),
             owner: None,
+            frozen: Vec::new(),
             is_early: false,
         }
     }

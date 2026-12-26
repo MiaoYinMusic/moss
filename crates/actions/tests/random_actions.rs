@@ -1424,6 +1424,8 @@ fn random_requests() {
                 | "import_audio"
                 | "import_midi"
                 | "bounce_in_place"
+                | "freeze_track"
+                | "unfreeze_track"
                 | "export"
                 | "measure"
                 | "save_template"

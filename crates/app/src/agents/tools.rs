@@ -83,9 +83,8 @@ impl Client {
                 match self.desk.perform(s, p, &req)? {
                     Outcome::Done(result) => Ok(result),
                     Outcome::NotYet(why) => Err(Problem {
-                        text: why,
-                        owner: None,
                         is_early: true,
+                        ..Problem::new(why)
                     }),
                 }
             }

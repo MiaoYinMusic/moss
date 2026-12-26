@@ -111,12 +111,12 @@ impl Act for AddRegion {
             .and_then(|slot| s.editor.slot_locked_by(slot.id))
         {
             let name = s.editor.name_of(owner);
+            let text = format!(
+                "This instrument belongs to {name}. Add the region on an instrument track of your own, or use take_over if this Mac has the plug-in."
+            );
             return Err(Problem {
-                text: format!(
-                    "This instrument belongs to {name}. Add the region on an instrument track of your own, or use take_over if this Mac has the plug-in."
-                ),
                 owner: Some(name),
-                is_early: false,
+                ..Problem::new(text)
             });
         }
         let start = self.at.read(s.bars())?;

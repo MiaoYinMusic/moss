@@ -18,8 +18,10 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+mod freezing;
 mod measure;
 mod meter;
+use freezing::Freezing;
 use measure::Measure;
 
 pub(crate) const ACTIONS: &[Action] = &[
@@ -138,6 +140,8 @@ pub(crate) enum Work {
     Parameters(SlotId, Vec<(u32, f64)>),
     TakeOver(Vec<SlotId>),
     Capture,
+    Freeze(Vec<TrackId>),
+    Unfreeze(Vec<TrackId>),
     Local(Vec<TrackId>, Local),
     Join { ids: Vec<ClipId>, flatten: bool },
     Place(BounceSource, InPlaceOptions, bool),
@@ -523,6 +527,7 @@ enum Pending {
     Sample(Box<FileImport>, SlotId, u64),
     Import(Box<FileImport>, u64, Option<TrackId>),
     Cancelled,
+    Freezing(Freezing),
     Levels(JobId, Option<u64>, String),
     Rendering(
         JobId,
@@ -811,6 +816,14 @@ impl Jobs {
             Work::TakeOver(slots) => {
                 s.take_over_plugins_for(&slots, Some(by))
                     .map_err(|e| Problem::new(e.to_string()))?;
+                return Ok(None);
+            }
+            Work::Freeze(tracks) => {
+                let freezing = Freezing::start(s, &tracks, names)?;
+                return Ok(self.queue(owner, Pending::Freezing(freezing)));
+            }
+            Work::Unfreeze(tracks) => {
+                report["tracks"] = json!(freezing::unfreeze(s, &tracks, names)?);
                 return Ok(None);
             }
             Work::Capture => {
@@ -1108,6 +1121,14 @@ impl Jobs {
                 Ok(reply)
             }
             Pending::Cancelled => Ok(done(Err("Cancelled".into()))),
+            Pending::Freezing(mut freezing) => {
+                let Some(result) = freezing.poll(s, names) else {
+                    let progress = freezing.progress(s);
+                    self.pending.insert(number, Pending::Freezing(freezing));
+                    return Ok(running(progress));
+                };
+                Ok(done(result))
+            }
             Pending::Template(saving) => {
                 let Some(result) = saving.poll() else {
                     self.pending.insert(number, Pending::Template(saving));
@@ -1283,6 +1304,7 @@ impl Jobs {
             }
             // It is there in a moment.
             Some(Pending::Cancelled | Pending::Template(_)) => false,
+            Some(Pending::Freezing(freezing)) => freezing.cancel(s),
             Some(Pending::Levels(id, ..) | Pending::Rendering(id, ..)) => s.cancel(*id),
             None => false,
         }
