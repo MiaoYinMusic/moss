@@ -1,7 +1,7 @@
 //! Exercise audio editor input.
 
 use super::*;
-use crate::commands::{DeleteSelection, SliceAtTransients, ZoomIn};
+use crate::commands::{DeleteSelection, SliceAtTransients, ZoomIn, ZoomToFit};
 use crate::ui_tests::zoom::{HANDS, cursor_style, draw_around, let_go, zoom_tool};
 use gpui::{Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
 use moss_project_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
@@ -793,6 +793,23 @@ fn what_is_shown_anew_ends_a_zoom_and_has_no_former_views(cx: &mut TestAppContex
     let fitted = rig.read(|e| e.viewport);
     zoom_tool(rig.cx, from, from, 0);
     assert_eq!(rig.read(|e| e.viewport), fitted);
+}
+
+#[gpui::test]
+fn a_click_of_the_zoom_tool_goes_back_from_zoom_to_fit(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (from, to) = (rig.at(16_000, 0.5), rig.at(88_000, 0.5));
+    let all = rig.read(|e| e.viewport);
+    zoom_tool(rig.cx, from, to, 0);
+    let phrase = rig.read(|e| e.viewport);
+    zoom_tool(rig.cx, from, to, 0);
+    let closer = rig.read(|e| e.viewport);
+    rig.cx.dispatch_action(ZoomToFit);
+    assert_eq!(rig.read(|e| e.viewport), all);
+    for wanted in [closer, phrase, all] {
+        zoom_tool(rig.cx, from, from, 0);
+        assert_eq!(rig.read(|e| e.viewport), wanted);
+    }
 }
 
 /// So a press next to an open menu, which asks for the next one, does no harm.
