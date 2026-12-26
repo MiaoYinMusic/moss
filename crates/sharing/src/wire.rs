@@ -223,7 +223,8 @@ impl<S: Write + Handle> TimedWrite for Output<'_, S> {
     }
 }
 
-/// Ends a connection, also for the threads that wait on it.
+/// Ends a connection and wakes who reads from it. Who writes looks at the sign of its
+/// [`Output`], which the reader sets when it is done.
 pub fn hang_up(socket: &TcpStream) {
     let _ = socket.shutdown(Shutdown::Both);
     #[cfg(windows)]
@@ -537,58 +538,38 @@ mod tests {
     }
 
     #[test]
-    fn a_stuck_reader_holds_nobody_longer_than_one_wait() {
+    fn a_stuck_partner_holds_nobody_after_hanging_up() {
         use std::{sync::mpsc, thread};
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ways: [fn(&TcpStream, &AtomicBool); 2] = [
-            // Another thread has seen that it is over.
-            |_, closed| closed.store(true, Ordering::Release),
-            |socket, _| hang_up(socket),
-        ];
-        for (way, end_it) in ways.into_iter().enumerate() {
-            let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-            let _peer = listener.accept().unwrap();
-            socket.set_write_timeout(Some(WRITE_WAIT)).unwrap();
-            let closed = AtomicBool::new(false);
-            thread::scope(|scope| {
-                let (tx, written) = mpsc::channel();
-                let (socket, closed) = (&socket, &closed);
-                let writer = scope.spawn(move || {
-                    let mut output = Output(socket, closed);
-                    let until = Instant::now() + SILENCE;
-                    while output.write_until(&[0; 64 * 1024], until).is_ok() {
-                        tx.send(()).unwrap();
-                    }
-                    Instant::now()
-                });
-                // It has written nothing for a while, so it waits.
-                while written.recv_timeout(3 * WRITE_WAIT).is_ok() {}
-                let start = Instant::now();
-                end_it(socket, closed);
-                let waited = writer.join().unwrap() - start;
-                println!("way {way} waited {waited:?}");
-                assert!(waited < 2 * WRITE_WAIT, "way {way}: {waited:?}");
-            });
-        }
-    }
-
-    #[test]
-    fn hanging_up_wakes_a_reader() {
-        use std::thread;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let _peer = listener.accept().unwrap();
+        socket.set_write_timeout(Some(WRITE_WAIT)).unwrap();
+        let closed = AtomicBool::new(false);
         thread::scope(|scope| {
-            let reader = scope.spawn(|| {
-                let result = socket.read_until(&mut [0], Instant::now() + SILENCE);
+            let (tx, written) = mpsc::channel();
+            let (socket, closed) = (&socket, &closed);
+            let until = Instant::now() + SILENCE;
+            // As the server and a call do it.
+            let reader = scope.spawn(move || {
+                let result = socket.read_until(&mut [0], until);
                 assert!(!matches!(result, Ok(1..)));
+                closed.store(true, Ordering::Release);
                 Instant::now()
             });
-            thread::sleep(WRITE_WAIT);
+            let writer = scope.spawn(move || {
+                let mut output = Output(socket, closed);
+                while output.write_until(&[0; 64 * 1024], until).is_ok() {
+                    tx.send(()).unwrap();
+                }
+                Instant::now()
+            });
+            // It has written nothing for a while, so it waits.
+            while written.recv_timeout(3 * WRITE_WAIT).is_ok() {}
             let start = Instant::now();
-            hang_up(&socket);
-            let waited = reader.join().unwrap() - start;
-            assert!(waited < WRITE_WAIT, "{waited:?}");
+            hang_up(socket);
+            let waited = [reader, writer].map(|it| it.join().unwrap() - start);
+            assert!(waited[0] < WRITE_WAIT, "the reader: {waited:?}");
+            assert!(waited[1] < 2 * WRITE_WAIT, "the writer: {waited:?}");
         });
     }
 }
