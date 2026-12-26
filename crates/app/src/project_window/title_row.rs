@@ -143,6 +143,11 @@ impl ProjectWindow {
                 let room = room - song - LINE - ADD - 3.0 * GAP;
                 self.render_tabs(row, &all, open, room, window, cx)
             });
+        // With more room, the button of this menu is gone.
+        if self.title_row.rest.is_empty() && self.open_popup == Some(Popup::MoreAlternatives) {
+            self.open_popup = None;
+            self.popup_keys.reset();
+        }
         widgets::moves_window(row, &self.title_row.is_grabbed)
     }
 
@@ -307,6 +312,9 @@ impl ProjectWindow {
                 true => tab
                     .bg(theme::accent_soft())
                     .pr(px(ARROW + PADDING))
+                    // Or GPUI does not notice that the pointer leaves it, and the name stays
+                    // bright when another one is open.
+                    .hover(|style| style)
                     .child(name)
                     .child(self.render_arrow(cx))
                     .children(menu),
