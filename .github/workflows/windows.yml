@@ -49,7 +49,7 @@ jobs:
       - name: Tests
         if: "!cancelled()"
         run: >-
-          cargo test --offline --locked --no-fail-fast --keep-going
+          cargo test --offline --locked --no-fail-fast
           -p moss-project-model -p moss-media-files -p moss-sharing-network -p moss-sharing
           -p moss-audio-engine -p moss-actions -p moss-project-session
       - name: Keep the build for the next runs
