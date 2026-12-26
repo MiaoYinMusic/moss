@@ -25,6 +25,8 @@ struct Chain {
     hits: ClipId,
     /// Not to the drums.
     kick_to_hall: SendId,
+    /// Beside its output.
+    kick_to_drums: SendId,
     /// A recording that goes to the drums behind its fader and its pan.
     snare: TrackId,
     bright: SlotId,
@@ -33,6 +35,8 @@ struct Chain {
     /// One that goes there in front of them.
     hat: TrackId,
     drums: TrackId,
+    /// Another way to the drums.
+    room: TrackId,
     glue: SlotId,
     voice: TrackId,
     word: ClipId,
@@ -66,6 +70,9 @@ impl Chain {
         let drums = e.add_track(TrackKind::Bus, "Drums", None).unwrap();
         e.set_output(&[kick], drums).unwrap();
         let glue = add(&mut e, drums, plugin("Glue", false));
+        let kick_to_drums = e.add_send(kick, drums).unwrap();
+        let room = e.add_track(TrackKind::Bus, "Room", None).unwrap();
+        e.set_output(&[room], drums).unwrap();
         let mut record = |file, start| {
             let track = e.audio_track();
             let clip = e.add_recording(track, two_bars(file), start, start, "");
@@ -97,12 +104,14 @@ impl Chain {
             asleep,
             hits,
             kick_to_hall,
+            kick_to_drums,
             snare,
             bright,
             crack,
             snare_send,
             hat,
             drums,
+            room,
             glue,
             voice,
             word,
@@ -135,6 +144,9 @@ const STEERING: &[Row] = &[
     ("a track that goes nowhere", Around, |s| {
         s.e.set_output(&[s.kick], None)
     }),
+    ("a track that takes another way", Around, |s| {
+        s.e.set_output(&[s.kick], s.room)
+    }),
     ("another track that goes there", Around, |s| {
         s.e.set_output(&[s.lead], s.drums)
     }),
@@ -143,6 +155,9 @@ const STEERING: &[Row] = &[
     }),
     ("a send that goes elsewhere", Around, |s| {
         s.e.set_send_target(s.snare_send, s.hall)
+    }),
+    ("a send that takes another way", Around, |s| {
+        s.e.set_send_target(s.snare_send, s.room)
     }),
     ("a bypassed send", Around, |s| {
         s.e.bypass_send(s.snare_send, true)
@@ -161,6 +176,9 @@ const STEERING: &[Row] = &[
     }),
     ("a send in front of the fader", Around, |s| {
         s.e.set_send_tap(s.snare_send, Tap::PreFader)
+    }),
+    ("the tap of a send beside the output", Around, |s| {
+        s.e.set_send_tap(s.kick_to_drums, Tap::PreFader)
     }),
     // Levels.
     ("the fader of a track", Around, |s| {
