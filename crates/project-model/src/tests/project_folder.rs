@@ -435,6 +435,20 @@ fn save_as_makes_a_project_of_its_own() {
 }
 
 #[test]
+fn save_as_leaves_out_what_somebody_is_just_writing() {
+    let scratch = Scratch::new("save-as-while-writing");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let files = e.folder().unwrap().files();
+    for name in ["take.caf", ".moss-1-2.tmp", ".moss-lock"] {
+        fs::write(files.join(name), b"sound").unwrap();
+    }
+    e.save_as(&scratch.0.join("Copy.moss")).unwrap();
+    let copied = fs::read_dir(e.folder().unwrap().files()).unwrap();
+    let copied: Vec<_> = copied.map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(copied, ["take.caf"]);
+}
+
+#[test]
 fn what_cannot_be_written_does_not_happen() {
     let scratch = Scratch::new("full-disk");
     let path = scratch.project();

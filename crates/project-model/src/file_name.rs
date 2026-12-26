@@ -87,11 +87,13 @@ mod tests {
     #[test]
     fn a_cleaned_name_is_allowed() {
         for name in [
-            "What?", "a/b:c", " CON", "aux.wav", "Com1", "a\tb", "Rock", "",
+            "What?", "a/b:c", " CON", ".CON", ". nul.", "aux.wav", "Com1", "a\tb", "Rock", "",
         ] {
             for windows in [true, false] {
                 let clean = cleaned_on(windows, name, '-');
-                assert_eq!(problem_on(windows, &clean), None, "{name} -> {clean}");
+                for clean in [&clean[..], clean.trim_matches([' ', '.'])] {
+                    assert_eq!(problem_on(windows, clean), None, "{name} -> {clean}");
+                }
             }
         }
         assert_eq!(cleaned_on(true, "What? 1/2", '-'), "What- 1-2");

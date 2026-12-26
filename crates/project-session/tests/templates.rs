@@ -635,6 +635,28 @@ fn templates_are_replaced_and_renamed_by_their_names() {
     assert_eq!(names(&rig), sorted, "as in the Finder");
 }
 
+/// Not every disk can exchange the old one with the new one in one step.
+#[test]
+fn a_crash_between_two_templates_loses_none() {
+    let mut rig = Rig::new("Anna");
+    let rock = save(&mut rig, "Rock");
+    let folder = rock.path.parent().unwrap();
+    // ULIDs from the year 2016 and from 2283, as if it had just happened.
+    let [old, now] = ["01ARZ3NDEKTSV4RRFFQ69G5FAV", "08ZZZZZZZZTSV4RRFFQ69G5FAV"]
+        .map(|id| folder.join(format!(".moss-aside-{id}-Rock.moss")));
+    fs::rename(&rock.path, &now).unwrap();
+    assert!(names(&rig).is_empty(), "another Moss may be exchanging it");
+    fs::rename(&now, &old).unwrap();
+    assert_eq!(names(&rig), ["Rock"]);
+    assert_eq!(begin(&rig, &rock, "Song").project().track_count(), 0);
+
+    // Here the new one is there already, and only the old one was not deleted any more.
+    let jazz = save(&mut rig, "Jazz");
+    fs::rename(&jazz.path, &old).unwrap();
+    assert_eq!(names(&rig), ["Rock"]);
+    assert!(rock.path.exists() && !old.exists());
+}
+
 #[test]
 fn a_song_can_begin_while_its_template_is_replaced() {
     // Each has files of its own, so a mixture of both is found.
