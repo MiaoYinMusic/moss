@@ -26,30 +26,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Nearly all of the time goes into compiling Moss's own crates, again for each line below,
-        # because the lines need different features of them. So the lines are spread over machines.
+        # Nearly all of the time goes into compiling Moss's own crates, again for each line of
+        # tests in scripts/test-all.sh. So the lines are spread over machines.
         include:
-          - part: app
-            run: |
-              cargo clippy --offline --locked --workspace --lib --bins --keep-going -- -D warnings || failed=1
-              tests -p moss-ui-kit -p moss --lib --bins
-              cargo build --offline --locked -p moss -p moss-sharing --bins || failed=1
-              target/debug/moss --version || failed=1
-          - part: songs
-            run: |
-              # The files of these tests get longer names than the 260 characters that Windows
-              # once took.
-              temp="$RUNNER_TEMP\\$(printf 'a folder with a long name %.0s' {1..9})"
-              temp=${temp:0:225}x
-              mkdir "$temp"
-              tests -p moss-project-model -p moss-media-files -p moss-sharing-network
-              tests -p moss-project-session
-          - part: sharing and sound
-            run: |
-              tests -p moss-sharing -p moss-audio-engine -p moss-actions
-              tests -p moss-effects -p moss-instruments -p moss-sound-kit -p moss-time-stretch
-              tests -p moss-midi-input -p moss-voice-chat --lib
-              tests -p moss-plugin-host --lib --bins
+          - {part: app, checks: clippy app}
+          - {part: songs, checks: songs}
+          - {part: sharing and sound, checks: sharing sound}
     name: Windows ${{ matrix.part }}
     runs-on: windows-2025
     timeout-minutes: 75
@@ -72,34 +54,32 @@ jobs:
           key: windows-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Get the crates
         run: cargo fetch --locked
-      - name: ${{ matrix.part }}
+      - name: scripts/test-all.sh ${{ matrix.checks }}
         timeout-minutes: 65
+        run: scripts/test-all.sh ${{ matrix.checks }}
+      - name: The programs say what they are
+        if: matrix.part == 'app'
         run: |
-          sed '/^#/d; /^$/d; s/\r$//' scripts/{linux,windows}-skips.txt | sort -u >"$RUNNER_TEMP/skips"
+          cargo build --offline --locked -p moss -p moss-sharing --bins
+          target/debug/moss --version
+      - name: What is left out
+        if: always()
+        run: |
           cat >>"$GITHUB_STEP_SUMMARY" <<'END'
           These tests are left out, because Moss lacks something on Windows. `scripts/linux-skips.txt`
           and `scripts/windows-skips.txt` say what. The stories in `scripts/ui-tests` and the tests in
           `crates/plugin-host/tests` do not run here either. Tests that are declared for other systems
           only are in no list.
+
           END
-          # Runs tests without those that cannot pass here yet. A command line has at most 32,767
-          # characters on Windows, too few for all names of the two lists. So each line gets those
-          # that its tests have.
-          tests() {
-              local skip
-              mapfile -t skip < <(cargo test --offline --locked "$@" -- --list 2>/dev/null |
-                  sed -n 's/: test\r*$//p' | sort -u | comm -12 - "$RUNNER_TEMP/skips")
-              {
-                  printf '\n<details><summary>%s of <code>%s</code></summary>\n\n' "${#skip[@]}" "$*"
-                  ((${#skip[@]} == 0)) || printf -- '- `%s`\n' "${skip[@]}"
-                  printf '\n</details>\n'
-              } >>"$GITHUB_STEP_SUMMARY"
-              TMP=$temp TEMP=$temp cargo test --offline --locked --no-fail-fast "$@" -- \
-                  --exact "${skip[@]/#/--skip=}" || failed=1
-          }
-          temp=$TMP
-          ${{ matrix.run }}
-          exit ${failed:-0}
+          cat target/test-all/*.log | sed -n 's/^left out: \(.*\)/- `\1`/p' >>"$GITHUB_STEP_SUMMARY"
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows ${{ matrix.part }}
+          path: target/test-all/*.log
+          retention-days: 7
       - name: Leave Moss's own crates out of what is kept
         if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
         # They are compiled anew each time, because a checkout makes all files new.
