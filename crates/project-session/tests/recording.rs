@@ -2734,6 +2734,7 @@ fn samples_that_are_no_numbers_do_not_end_a_take() {
     assert!(samples[24_000 + 12_000] > 0.1);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_recording_is_not_lost_when_the_disk_refuses_it() {
     let (mut singer, keys) = duet();

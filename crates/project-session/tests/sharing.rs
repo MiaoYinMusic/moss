@@ -3,6 +3,8 @@
 
 mod support;
 
+#[path = "../../test-support/links.rs"]
+mod links;
 #[path = "../../test-support/timing.rs"]
 mod timing;
 
@@ -1981,7 +1983,9 @@ fn a_link_among_the_recordings_is_skipped_and_reported() {
     let path = path_of(&rig, file).unwrap();
     let private = rig.folder().join("private");
     fs::rename(&path, &private).unwrap();
-    std::os::unix::fs::symlink(&private, path).unwrap();
+    if !links::symlink(&private, &path) {
+        return;
+    }
     rig.share().unwrap();
     until([&mut rig], "notice about the skipped link", |[rig]| {
         rig.notices().concat().contains("symbolic link")
@@ -2002,13 +2006,19 @@ fn a_linked_media_folder_is_refused_before_opening_the_store() {
     rig.close();
     let folder = rig.song().join("files");
     fs::remove_dir(&folder).unwrap();
-    std::os::unix::fs::symlink(rig.folder(), &folder).unwrap();
+    if !links::symlink(rig.folder(), &folder) {
+        return;
+    }
     let error = Session::open(&rig.song(), rig.setup())
         .err()
         .expect("opened a link");
     assert!(error.to_string().contains("symbolic link"));
-    fs::remove_file(&folder).unwrap();
-    std::os::unix::fs::symlink(rig.folder().join("absent"), &folder).unwrap();
+    // Windows has two kinds of links.
+    match cfg!(windows) {
+        true => fs::remove_dir(&folder).unwrap(),
+        false => fs::remove_file(&folder).unwrap(),
+    }
+    links::symlink(&rig.folder().join("absent"), &folder);
     let error = Session::open(&rig.song(), rig.setup())
         .err()
         .expect("opened a broken link");
