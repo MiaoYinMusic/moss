@@ -14,14 +14,17 @@ use crate::{Clip, FileHash, MAX_TIME, ParseHashError, Project, Slot, TrackId, Tr
 pub struct FreezeKey {
     /// What lies on the track: its regions as they are heard, its instrument and its inserts.
     pub(crate) own: [u8; 32],
-    /// What it follows: the tempo and the time signatures.
+    /// What it follows: the tempo in the first half, and the time signatures.
     pub(crate) around: [u8; 32],
 }
+
+/// This many bytes of [`FreezeKey::around`] are about the tempo.
+const TEMPO: usize = 16;
 
 impl FreezeKey {
     /// Whether a file with this key keeps to the tempo of the project.
     pub fn is_in_time(&self, project: &Project) -> bool {
-        self.around == project.freeze_key_around()
+        self.around[..TEMPO] == project.freeze_key_around()[..TEMPO]
     }
 }
 
@@ -77,14 +80,17 @@ impl Project {
     }
 
     fn freeze_key_around(&self) -> [u8; 32] {
-        let mut hash = Sha256::new();
-        hash.update(self.tempo.first().get().to_le_bytes());
-        self.tempo.hash_changes(&mut hash);
+        let mut tempo = Sha256::new();
+        tempo.update(self.tempo.first().get().to_le_bytes());
+        self.tempo.hash_changes(&mut tempo);
+        let mut bars = Sha256::new();
         for (start, signature) in self.bars().signatures() {
-            hash.update(start.to_le_bytes());
-            hash.update([signature.beats(), signature.unit()]);
+            bars.update(start.to_le_bytes());
+            bars.update([signature.beats(), signature.unit()]);
         }
-        hash.finalize().into()
+        let mut around = <[u8; 32]>::from(tempo.finalize());
+        around[TEMPO..].copy_from_slice(&bars.finalize()[TEMPO..]);
+        around
     }
 
     /// Recordings, and regions of notes that play a version.
@@ -104,7 +110,11 @@ impl Project {
             hash.update(postcard::to_stdvec(&self.hashed_pieces(passage)?).ok()?);
             match &passage.sound {
                 // Another render of the same notes can be another performance.
-                PassageSound::Notes { version, .. } => hash.update(self.version(*version)?.file.0),
+                PassageSound::Notes { version, .. } => {
+                    let version = self.version(*version)?;
+                    hash.update(version.file.0);
+                    hash.update(version.gain.to_le_bytes());
+                }
                 PassageSound::Audio(spans) => {
                     for span in spans {
                         // Fine enough for a tick at any tempo, and without the last bits.
