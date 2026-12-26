@@ -1,4 +1,4 @@
-//! No Opus codec on Linux yet: an encoder or decoder can't be made.
+//! No Opus codec on Linux and Windows yet: an encoder or decoder can't be made.
 
 use std::convert::Infallible;
 use std::fmt;
@@ -13,7 +13,10 @@ pub struct CodecError(pub i32);
 
 impl fmt::Display for CodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Voice calls are not available on Linux yet.")
+        f.write_str(match cfg!(windows) {
+            true => "Voice calls are not available on Windows yet.",
+            false => "Voice calls are not available on Linux yet.",
+        })
     }
 }
 
