@@ -112,9 +112,10 @@ Try another arrangement or mix without a second project. Every project has **Mai
 - **Make one.** **File → Project Alternatives → New Alternative…** asks for a name. The new one begins with the song as it is, and you go on in it. Its name is behind the name of the song in the window title, as in “Low Tide – Slow”. While Main is open, there is only the name of the song.
 - **Change over.** Choose one in **File → Project Alternatives**. Playback goes on in the same bar, and plug-ins that both have go on running, each time with the settings of that alternative. Undo and History belong to the one that is open. Moss opens a project with the one that was open last.
 - **When Moss asks you to wait.** You can’t change over while you record or while Moss imports, bounces or writes something, if the disk is full, or if a plug-in doesn’t hand over its settings. Moss says which it is, and nothing has changed.
-- **Organize.** **Edit Alternatives…** lists all with the time of their last change, renames and deletes them. To delete the one that is open, open another one first. Deleted ones stay below the list, where **Restore** brings them back. Main always stays, with its name.
+- **Organize.** **Edit Alternatives…** lists all with the time of their last change. Select one with a click or ↑ / ↓, then choose **Rename** or **Delete**. Return keeps the new name and Escape the old one. Moss does not ask before it deletes, because nothing is lost: **Deleted Alternatives** below the list has them all, and **Restore** brings them back. To delete the one that is open, open another one first. Main always stays, with its name.
+- **Gray in the menu** is an alternative that somebody has edited with a newer version of Moss. Update Moss to open it.
 - **Files** are there once for all alternatives. Project Audio says “Not used here” about a file that only another alternative plays, and leaves it out of Unused.
-- **Sharing.** A song with alternatives can’t be shared yet, also after you delete them, and a shared song can’t have any. The dialog says so before you make the first. A later version of Moss will share them.
+- **Sharing.** A song with alternatives can’t be shared yet, even after you delete them, and a shared song can’t have any. The dialog says so before you make the first. A later version of Moss will share them.
 
 ### Templates
 

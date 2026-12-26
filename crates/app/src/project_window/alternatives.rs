@@ -146,7 +146,7 @@ impl Render for NewDialog {
         let all = self.document.read(cx).session().editor().alternatives();
         let hint = "It begins with the song as it is now. What you change in it stays out of the \
             other alternatives.";
-        let warning = "A song with alternatives cannot be shared yet, also after you delete them. \
+        let warning = "A song with alternatives cannot be shared yet, even after you delete them. \
             A later version of Moss will share them.";
         let name = div()
             .flex()
@@ -342,24 +342,30 @@ impl AlternativeList {
     ) -> Div {
         let (id, is_open) = (it.id, it.id == self.open);
         let is_selected = self.selected == id;
-        let name = match &self.renaming {
-            Some(renaming) if is_selected => div()
-                .debug_selector(|| "alternative-name".into())
-                .flex_1()
-                .min_w_0()
-                // Or the row would take the keys away from it.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(renaming.field.clone()),
-            _ => div()
-                .min_w_0()
-                .truncate()
-                .when(is_open, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .child(it.name.clone()),
-        };
         let note = match it {
             _ if is_open => "Open",
             it if it.needs_update => "Needs a newer Moss",
             _ => "",
+        };
+        let name = match &self.renaming {
+            Some(renaming) if is_selected => div()
+                .debug_selector(|| "alternative-name".into())
+                .text_color(theme::text())
+                // Or the row would take the keys away from it.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(renaming.field.clone()),
+            _ => div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme::text())
+                        .when(is_open, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(it.name.clone()),
+                )
+                .child(div().flex_none().child(note)),
         };
         let row = div()
             .debug_selector(move || format!("alternative-{index}"))
@@ -388,9 +394,7 @@ impl AlternativeList {
             .child(div().w(px(14.0)).flex_none().when(is_open, |d| {
                 d.child(icon(Icon::Check, 13.0, theme::accent()))
             }))
-            .child(name.text_color(theme::text()))
-            .child(div().flex_none().child(note))
-            .child(div().flex_1())
+            .child(name.flex_1().min_w_0())
             .child(right);
         widgets::findable(row, format!("alternative-{index}"), it.name.clone())
     }
@@ -449,6 +453,7 @@ impl AlternativeList {
         let rows = deleted.into_iter().map(|(index, (it, _))| {
             let id = it.id;
             let restore = widgets::button(format!("alternative-restore-{index}"), "Restore")
+                .text_color(theme::text())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit(cx, |session| session.restore_alternative(id));
                 }));
