@@ -1942,10 +1942,11 @@ impl Render for ProjectWindow {
                 false => "Daw",
             })
             .track_focus(&self.focus)
+            // They change where files land, and the tool under the pointer.
             .on_modifiers_changed(cx.listener(|this, _, _, cx| {
-                if this.timeline.read(cx).files.is_some() {
-                    this.timeline.update(cx, |_, cx| cx.notify());
-                }
+                this.timeline.update(cx, |_, cx| cx.notify());
+                this.roll.update(cx, |_, cx| cx.notify());
+                this.audio.update(cx, |_, cx| cx.notify());
             }))
             .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::key_down))

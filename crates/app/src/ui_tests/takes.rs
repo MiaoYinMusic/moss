@@ -2422,3 +2422,40 @@ fn pasting_takes_of_notes_restores_what_was_copied_before_the_edits(cx: &mut Tes
         assert_eq!(p.notes(clip.source)[0].key, 64);
     });
 }
+
+#[gpui::test]
+fn the_zoom_tool_shows_the_takes_it_was_drawn_around(cx: &mut TestAppContext) {
+    use super::zoom::zoom_tool;
+    // More takes than fit into the window.
+    let mut f = Folder::with_passes(cx, &[8; 30]);
+    f.rig.press("alt-f", false);
+    assert!(f.is_open());
+    let row = f.row;
+    let lanes = f.rig.timeline(|t| t.areas.lanes);
+    let scroll = |f: &mut Folder, dy: f32| {
+        let delta = point(px(0.), px(dy));
+        f.rig.scroll(lanes.center(), delta, Modifiers::default());
+        f.rig.frames();
+    };
+    scroll(&mut f, -900.);
+
+    // Around two lanes far below the track.
+    let (from, to) = (f.in_lane(12, 1.), f.in_lane(11, 3.));
+    assert!(lanes.contains(&from) && lanes.contains(&to));
+    let height = f.rig.view().track_height();
+    zoom_tool(f.rig.cx, from, to, 1);
+    f.rig.frames();
+    let top = f.in_lane(12, 1.).y - px(TAKE_HEIGHT / 2.);
+    assert!((top - lanes.top()).abs() < px(0.5), "{top:?}");
+    assert_eq!(f.rig.view().track_height(), height);
+
+    // Only the region, not the takes that begin below it.
+    scroll(&mut f, 5000.);
+    let y = f.rig.timeline(|t| t.y_of_row(row));
+    scroll(&mut f, 20. - y);
+    let from = f.rig.at(f.start + 2 * BEAT, row);
+    zoom_tool(f.rig.cx, from, from + point(px(60.), px(20.)), 1);
+    f.rig.frames();
+    assert!(f.rig.view().track_height() > height);
+    assert!(f.rig.timeline(|t| t.y_of_row(row)).abs() < 0.5);
+}

@@ -1,7 +1,8 @@
 //! Exercise audio editor input.
 
 use super::*;
-use crate::commands::{DeleteSelection, SliceAtTransients, ZoomIn};
+use crate::commands::{DeleteSelection, SliceAtTransients, ZoomIn, ZoomToFit};
+use crate::ui_tests::zoom::{HANDS, cursor_style, draw_around, let_go, zoom_tool};
 use gpui::{Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
 use moss_project_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
 use moss_project_session::Transient;
@@ -575,6 +576,19 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
         (e.bar(r, note, 0).center(), e.pitch_height())
     });
     rig.take();
+    // ⌃⌥ during a drag is not the Zoom tool, so its pointer must not show.
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    let keys = Modifiers {
+        control: true,
+        ..ALT
+    };
+    for to in [at - point(px(0.), px(height)), at] {
+        rig.cx.simulate_mouse_move(to, MouseButton::Left, keys);
+        assert_ne!(cursor_style(rig.cx), "Crosshair");
+    }
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, NONE);
+    assert_eq!(rig.take(), []);
     rig.drag(at, at - point(px(0.), px(height)), NONE);
     assert!(matches!(
         &rig.take()[..],
@@ -627,4 +641,253 @@ fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAp
         })
         .collect();
     assert_eq!(shifts, [(1200, 2), (-1200, 2), (1200, 2), (100, 2)]);
+}
+
+#[gpui::test]
+fn the_zoom_tool_zooms_sideways_and_changes_nothing_in_the_project(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let editor = rig.editor.clone();
+    rig.cx.update(|_, cx| {
+        cx.subscribe(&editor, |_, _: &OpenMenu, _| panic!("opened a menu"))
+            .detach();
+    });
+    rig.double_click(rig.at(24_000, 0.25));
+    rig.apply();
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    for mode in [FlexMode::Slicing, FlexMode::Pitch] {
+        rig.project.set_track_flex(track, Some(mode)).unwrap();
+        rig.show(&[DRUMS]);
+        rig.take();
+        let all = rig.read(|e| e.viewport);
+        for hand in 0..HANDS.len() {
+            // Both begin on something that one can drag: a marker, or else a note.
+            let on_note = |e: &AudioEditor| {
+                let region = e.region(DRUMS).unwrap();
+                e.bar(region, region.notes().next().unwrap(), 0).center()
+            };
+            let from = match mode {
+                FlexMode::Pitch => rig.read(on_note),
+                _ => rig.at(24_000, 0.25),
+            };
+            let to = point(rig.at(72_000, 0.0).x, from.y + px(40.));
+            let [start, end] = [from.x, to.x].map(|x| rig.read(|e| e.tick(x)));
+            zoom_tool(rig.cx, from, to, hand);
+            let [left, right] = [start, end].map(|tick| rig.read(|e| e.x(tick)));
+            let lane = rig.read(|e| e.areas.lane);
+            let margin = lane.size.width * 0.03;
+            assert!(
+                (lane.left()..lane.left() + margin).contains(&left),
+                "{hand}"
+            );
+            assert!(
+                (lane.right() - margin..lane.right()).contains(&right),
+                "{hand}"
+            );
+            let phrase = rig.read(|e| e.viewport);
+            // One cannot zoom upright here, and that is no click either.
+            zoom_tool(rig.cx, from, from + point(px(3.), px(30.)), hand);
+            assert_eq!(rig.read(|e| e.viewport), phrase);
+            for _ in 0..2 {
+                zoom_tool(rig.cx, from, from, hand);
+                assert_eq!(rig.read(|e| e.viewport), all, "{hand}");
+            }
+        }
+        assert_eq!(rig.take(), []);
+    }
+
+    let from = rig.at(12_000, 0.5);
+    let to = rig.at(48_000, 0.5);
+    draw_around(rig.cx, from, to, 1);
+    assert_eq!(cursor_style(rig.cx), "Crosshair");
+    let before = rig.read(|e| e.viewport);
+    rig.cx.simulate_keystrokes("escape");
+    let_go(rig.cx, to, 1);
+    assert_eq!(rig.read(|e| e.viewport), before);
+
+    // Another track. Two zooms, because the view before the first one is what it shows.
+    zoom_tool(rig.cx, from, to, 1);
+    zoom_tool(rig.cx, from, to, 1);
+    let mut other = rig.read(|e| e.content.clone().unwrap());
+    other.track = TrackId::from_raw(99);
+    editor.update(rig.cx, |e, cx| {
+        e.set_content(Some(other), vec![DRUMS], cx);
+    });
+    rig.cx.run_until_parked();
+    let fitted = rig.read(|e| e.viewport);
+    zoom_tool(rig.cx, from, from, 1);
+    assert_eq!(rig.read(|e| e.viewport), fitted);
+}
+
+#[gpui::test]
+fn option_drag_in_the_ruler_zooms_around_the_pressed_time_and_goes_there_once(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = Rig::new(cx);
+    let view = |rig: &Rig| rig.read(|e| e.viewport);
+    let lane = rig.read(|e| e.areas.lane);
+    // Closer, so that nothing holds the view at the start of the song.
+    zoom_tool(rig.cx, rig.at(16_000, 0.5), rig.at(88_000, 0.5), 0);
+    let before = view(&rig);
+    let ruler = rig.read(|e| e.areas.ruler);
+    let at = point(rig.at(25_000, 0.5).x, ruler.center().y);
+    let time = rig.read(|e| e.tick(at.x));
+    let beat = rig.read(|e| e.seek(at, NONE)).unwrap();
+    let hold = |rig: &mut Rig, right: f32, down: f32| {
+        let to = at + point(px(right), px(down));
+        // ⌥ may be let go.
+        rig.cx.simulate_mouse_move(to, MouseButton::Left, NONE);
+    };
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, ALT);
+    for down in [70., -70.] {
+        hold(&mut rig, 100., down);
+        let factor = before.ticks_per_px() / view(&rig).ticks_per_px();
+        assert!((factor.ln() - f64::from(down) * 0.01).abs() < 1e-3);
+        assert!((rig.read(|e| e.x(time)) - at.x).abs() < px(0.01));
+        assert_eq!(cursor_style(rig.cx), "ResizeUpDown");
+        hold(&mut rig, 100., 2.);
+        assert_eq!(view(&rig), before);
+    }
+    hold(&mut rig, 100., 70.);
+    let zoomed = view(&rig);
+    assert_eq!(rig.take(), []);
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, NONE);
+    assert_eq!(rig.take(), [AudioEvent::GoTo(beat)]);
+    assert_eq!(view(&rig), zoomed);
+
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, ALT);
+    hold(&mut rig, 0., 50.);
+    assert_ne!(view(&rig), zoomed);
+    rig.cx.simulate_keystrokes("escape");
+    hold(&mut rig, 0., 90.);
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, NONE);
+    assert_eq!(view(&rig), zoomed);
+    assert_eq!(rig.take(), []);
+
+    // Without ⌥ at the press, the playhead goes along.
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    let to = point(lane.left(), at.y + px(50.));
+    rig.cx.simulate_mouse_move(to, MouseButton::Left, ALT);
+    rig.cx.simulate_mouse_up(to, MouseButton::Left, ALT);
+    assert_eq!(view(&rig), zoomed);
+    assert!(matches!(rig.take()[..], [AudioEvent::GoTo(tick)] if tick < beat));
+}
+
+#[gpui::test]
+fn what_is_shown_anew_ends_a_zoom_and_has_no_former_views(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let (from, to) = (rig.at(16_000, 0.5), rig.at(88_000, 0.5));
+    let ruler = point(from.x, rig.read(|e| e.areas.ruler.center().y));
+    let show = |rig: &mut Rig, track: u128| {
+        let mut other = rig.read(|e| e.content.clone().unwrap());
+        other.track = TrackId::from_raw(track);
+        let editor = rig.editor.clone();
+        editor.update(rig.cx, |e, cx| e.set_content(Some(other), vec![DRUMS], cx));
+        rig.cx.run_until_parked();
+        rig.read(|e| e.viewport)
+    };
+    zoom_tool(rig.cx, from, to, 0);
+    rig.cx.simulate_mouse_down(ruler, MouseButton::Left, ALT);
+    let fitted = show(&mut rig, 98);
+    let down = ruler + point(px(0.), px(1.));
+    rig.cx.simulate_mouse_move(down, MouseButton::Left, ALT);
+    assert_eq!(rig.read(|e| e.viewport), fitted);
+    rig.cx.simulate_mouse_up(down, MouseButton::Left, ALT);
+
+    draw_around(rig.cx, from, to, 0);
+    show(&mut rig, 99);
+    let_go(rig.cx, to, 0);
+    assert_eq!(rig.read(|e| e.viewport), fitted);
+
+    // Another region of the same track, out of sight.
+    let far = rig.copy();
+    rig.show(&[DRUMS]);
+    zoom_tool(rig.cx, from, from + point(px(40.), px(0.)), 0);
+    rig.show(&[far]);
+    let fitted = rig.read(|e| e.viewport);
+    zoom_tool(rig.cx, from, from, 0);
+    assert_eq!(rig.read(|e| e.viewport), fitted);
+}
+
+#[gpui::test]
+fn a_click_of_the_zoom_tool_goes_back_from_zoom_to_fit(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (from, to) = (rig.at(16_000, 0.5), rig.at(88_000, 0.5));
+    let all = rig.read(|e| e.viewport);
+    zoom_tool(rig.cx, from, to, 0);
+    let phrase = rig.read(|e| e.viewport);
+    zoom_tool(rig.cx, from, to, 0);
+    let closer = rig.read(|e| e.viewport);
+    rig.cx.dispatch_action(ZoomToFit);
+    assert_eq!(rig.read(|e| e.viewport), all);
+    for wanted in [closer, phrase, all] {
+        zoom_tool(rig.cx, from, from, 0);
+        assert_eq!(rig.read(|e| e.viewport), wanted);
+    }
+}
+
+#[gpui::test]
+fn another_height_of_the_editor_is_no_zoom(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (from, to) = (rig.at(16_000, 0.5), rig.at(88_000, 0.5));
+    let left = |rig: &Rig| rig.read(|e| (e.viewport.tick_at(0.), e.viewport.ticks_per_px()));
+    zoom_tool(rig.cx, from, to, 0);
+    let phrase = left(&rig);
+    rig.cx.dispatch_action(ZoomToFit);
+    rig.cx.simulate_resize(size(px(1040.), px(400.)));
+    rig.cx.dispatch_action(ZoomToFit);
+    zoom_tool(rig.cx, from, from, 0);
+    assert_eq!(left(&rig), phrase);
+}
+
+#[gpui::test]
+fn the_pointer_shows_the_zoom_over_the_ruler(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (ruler, lane) = rig.read(|e| (e.areas.ruler, e.areas.lane));
+    for (y, zooms) in [
+        (ruler.top() - px(10.), false),
+        (ruler.center().y, true),
+        (lane.center().y, false),
+    ] {
+        let at = point(lane.center().x, y);
+        rig.cx.simulate_mouse_move(at, None, ALT);
+        assert_eq!(cursor_style(rig.cx) == "ResizeUpDown", zooms, "{y}");
+    }
+}
+
+/// So a press next to an open menu, which asks for the next one, does no harm.
+#[gpui::test]
+fn the_zoom_tool_asks_for_no_menu_and_resets_no_handle(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    (rig.project.set_track_flex(track, Some(FlexMode::Pitch))).unwrap();
+    rig.show(&[DRUMS]);
+    let position = rig.read(|e| {
+        let region = e.region(DRUMS).unwrap();
+        let note = region.notes().next().unwrap();
+        super::pitch::handles(e.bar(region, note, 0))[1].1
+    });
+    let editor = rig.editor.clone();
+    let press = MouseDownEvent {
+        position,
+        button: MouseButton::Right,
+        modifiers: ALT,
+        ..Default::default()
+    };
+    let is_done = rig
+        .cx
+        .update(|window, cx| editor.update(cx, |e, cx| e.press_for_menu(&press, window, cx)));
+    assert!(!is_done);
+    assert_eq!(rig.take(), []);
+}
+
+#[gpui::test]
+fn command_plus_zooms_in_here_and_not_in_the_tracks(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.click(rig.at(24_000, 0.25), 1);
+    let before = rig.read(|e| e.viewport.ticks_per_px());
+    rig.cx.simulate_keystrokes("cmd-=");
+    assert!(rig.read(|e| e.viewport.ticks_per_px()) < before);
+    rig.cx.simulate_keystrokes("cmd--");
+    assert!((rig.read(|e| e.viewport.ticks_per_px()) - before).abs() < 0.001);
+    assert!(rig.passed_on.borrow().is_empty());
 }

@@ -2,6 +2,8 @@
 
 use super::*;
 mod controller_lane;
+mod ruler_zoom;
+mod zoom_tool;
 use gpui::{
     Entity, Keystroke, MouseUpEvent, PinchEvent, Render, ScrollDelta, TestAppContext,
     VisualTestContext, div,
@@ -99,6 +101,10 @@ impl<'a> Rig<'a> {
 
     fn read<T>(&self, f: impl FnOnce(&PianoRoll) -> T) -> T {
         self.cx.read(|cx| f(self.roll.read(cx)))
+    }
+
+    fn view(&self) -> Viewport {
+        self.read(|r| r.viewport)
     }
 
     fn at(&self, t: Ticks, k: u8) -> Pt {
@@ -568,9 +574,16 @@ fn scrolling_zoom_and_refitting_a_different_region(cx: &mut TestAppContext) {
     r.cx.simulate_click(a, NONE);
     let view = |r: &Rig| r.read(|v| v.viewport);
     let before = view(&r);
-    r.key("cmd-right");
-    assert!(view(&r).ticks_per_px() < before.ticks_per_px());
-    r.key("cmd-left");
+    for (closer, back) in [
+        ("cmd-right", "cmd-left"),
+        ("cmd-=", "cmd--"),
+        ("cmd-+", "cmd--"),
+    ] {
+        r.key(closer);
+        assert!(view(&r).ticks_per_px() < before.ticks_per_px(), "{closer}");
+        r.key(back);
+        assert!((view(&r).ticks_per_px() - before.ticks_per_px()).abs() < 0.001);
+    }
     r.key("cmd-down");
     assert!(view(&r).track_height() > before.track_height());
     r.key("cmd-up");
