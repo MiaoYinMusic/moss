@@ -92,23 +92,32 @@ impl Freezing {
     }
 }
 
-/// Returns those that were frozen.
+/// Reports those that were frozen, and why others still are.
 pub(super) fn unfreeze(
     s: &mut Session,
     tracks: &[TrackId],
     names: &mut ShortIds,
-) -> Result<Vec<String>, Problem> {
+    report: &mut Value,
+) -> Result<(), Problem> {
     let mut wanted = s.can_unfreeze(tracks);
     if wanted.is_empty() {
         // It says why.
         wanted.extend(tracks.first());
     }
-    let mut thawed = Vec::new();
+    let (mut thawed, mut remarks) = (Vec::new(), Vec::new());
     for track in wanted {
         let name = names.of(Thing::Track(track));
-        s.unfreeze_track(track)
-            .map_err(|e| Problem::new(format!("{name} — {e}")))?;
-        thawed.push(name);
+        match s.unfreeze_track(track) {
+            Ok(()) => thawed.push(name),
+            Err(error) => remarks.push(format!("{name} — {error}")),
+        }
     }
-    Ok(thawed)
+    if thawed.is_empty() {
+        return Err(Problem::new(remarks.join(" ")));
+    }
+    report["tracks"] = json!(thawed);
+    if !remarks.is_empty() {
+        report["remarks"] = json!(remarks);
+    }
+    Ok(())
 }

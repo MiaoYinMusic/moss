@@ -479,7 +479,7 @@ impl Client {
                 let mut error =
                     serde_json::json!({"error":e.text,"owner":e.owner,"names_are_data":true});
                 if !e.frozen.is_empty() {
-                    error["frozen"] = serde_json::json!(e.frozen);
+                    error["frozen"] = serde_json::json!(self.desk.ids_of(&e.frozen));
                 }
                 if call.tool == "transport" {
                     error["audition"] = self.desk.audition(s);

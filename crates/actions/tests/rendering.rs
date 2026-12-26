@@ -933,7 +933,11 @@ fn an_edit_of_a_frozen_track_tells_an_agent_which_tracks_refuse_it() {
     let before = song.1.editor().document().clone();
     let error = song.edit(louder.clone()).unwrap_err();
     assert_eq!(error.text, "“Pad” is frozen. Unfreeze it first.");
-    assert_eq!(error.frozen, ["t1"]);
+    assert_eq!(song.0.ids_of(&error.frozen), ["t1"]);
+    // Also what is more than an edit.
+    let arm = json!({"do":"arm_tracks","tracks":["Pad"],"on":true});
+    let error = song.edit(arm).unwrap_err();
+    assert_eq!(song.0.ids_of(&error.frozen), ["t1"], "{error}");
     assert_eq!(song.1.editor().document(), &before);
     song.edit(json!({"do":"set_strip","track":"Pad","volume_db":-6}))
         .unwrap();
@@ -953,6 +957,35 @@ fn an_edit_of_a_frozen_track_tells_an_agent_which_tracks_refuse_it() {
         json!({"do":"unfreeze_track","track":"Pad"}),
         "is not frozen",
     );
+}
+
+/// Its parameters are known only while it runs, but that is not what helps.
+#[test]
+fn an_agent_that_turns_a_knob_of_a_frozen_plug_in_reads_why_it_cannot() {
+    let mut song = Song(ActionRunner::new("Band"), Rig::new("Anna"));
+    let (_, slot) = song.1.add_instrument("Bass");
+    song.edit(
+        json!({"do":"add_region","track":"Bass","at":"1","length":"1 bar",
+        "notes":[["1","1 bar","C2",96]]}),
+    )
+    .unwrap();
+    song.1.until("the plug-in has settings", |rig| {
+        rig.project().slot(slot).unwrap().state.is_some()
+    });
+    song.0.look(&song.1, &Pointing::default());
+    song.render(json!({"do":"freeze_track","track":"Bass"}));
+    let plugins = song.1.plugins.clone();
+    song.1
+        .until("no plug-in runs", |_| plugins.running().is_empty());
+    for edit in [
+        json!({"do":"set_parameter","slot":"s1","parameter":7,"value":0.8}),
+        json!({"do":"write_automation","target":{"slot":"s1","parameter":7},
+            "from":"1","to":"2","line":[0.2,0.8]}),
+    ] {
+        let error = song.edit(edit).unwrap_err();
+        assert!(error.text.contains("“Bass” is frozen."), "{error}");
+        assert_eq!(song.0.ids_of(&error.frozen), ["t1"], "{error}");
+    }
 }
 
 #[test]

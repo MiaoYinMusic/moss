@@ -735,6 +735,8 @@ impl Act for SetParameter {
             ));
         }
         let id = slot.id;
+        // Then the plug-in does not run, and nobody knows its parameters.
+        s.editor.check_not_frozen([slot.track])?;
         let slot = s.name_of(Thing::Slot(id));
         let wanted: Vec<_> = match (self.parameter, self.value, self.parameters) {
             (Some(parameter), Some(value), None) => {

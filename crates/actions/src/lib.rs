@@ -21,8 +21,8 @@ mod short_ids;
 
 use std::fmt;
 
-use moss_project_model::Device;
-use moss_project_session::Session;
+use moss_project_model::{Device, EditError, TrackId};
+use moss_project_session::{Session, SessionError};
 
 pub use action_context::Pointing;
 pub use action_runner::{ActionRunner, Outcome, Request, SharedRunnerState, Undo};
@@ -45,8 +45,8 @@ pub struct Problem {
     pub text: String,
     /// Kept separate from advice because this is project text.
     pub owner: Option<String>,
-    /// The ids of the frozen tracks that refuse the edit. See `unfreeze_track`.
-    pub frozen: Vec<String>,
+    /// The frozen tracks that refuse the edit. See `unfreeze_track`.
+    pub frozen: Vec<TrackId>,
     /// Only something that takes time is missing. Ask again after some ticks.
     pub is_early: bool,
 }
@@ -77,11 +77,15 @@ impl fmt::Display for Problem {
 
 impl std::error::Error for Problem {}
 
-impl From<moss_project_model::EditError> for Problem {
-    fn from(error: moss_project_model::EditError) -> Self {
+impl From<EditError> for Problem {
+    fn from(error: EditError) -> Self {
         let owner = match &error {
-            moss_project_model::EditError::Locked { owner_name, .. } => Some(owner_name.clone()),
+            EditError::Locked { owner_name, .. } => Some(owner_name.clone()),
             _ => None,
+        };
+        let frozen = match &error {
+            EditError::Frozen(tracks) => tracks.iter().map(|(id, _)| *id).collect(),
+            _ => Vec::new(),
         };
         let mut text = error.to_string();
         if owner.is_some() {
@@ -89,7 +93,17 @@ impl From<moss_project_model::EditError> for Problem {
         }
         Self {
             owner,
+            frozen,
             ..Self::new(text)
+        }
+    }
+}
+
+impl From<SessionError> for Problem {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Edit(error) => error.into(),
+            error => Self::new(error.to_string()),
         }
     }
 }

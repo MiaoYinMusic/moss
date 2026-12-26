@@ -159,7 +159,7 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 ```
 
 - A [frozen track](../features/mixing.md#freeze-tracks) plays a file of its sound in front of the fader, on this Mac only. Give `track` or `tracks`. With the main track of a stack, Moss freezes the tracks in it. Send `freeze_track` alone and [check the job](mcp.md#check-or-cancel-a-job). `result.tracks` lists the frozen tracks, and `remarks` says why others stay live. There is no `step`, because the song does not change.
-- An edit of the regions, notes, plug-ins or plug-in automation of a frozen track fails as a whole. The error names the tracks, and `frozen` lists their IDs. Send `unfreeze_track` alone, then the edit again. If the person froze the track, say that you unfroze it, or freeze it again when you are done.
+- An edit of the regions, notes, plug-ins or plug-in automation of a frozen track fails as a whole. The error names the tracks, and `frozen` lists their IDs. Send `unfreeze_track` alone, then the edit again. It answers at once with `tracks`, and with `remarks` for those that stay frozen. If the person froze the track, say that you unfroze it, or freeze it again when you are done.
 - `set_strip` for volume, pan and mute, the sends and their automation work as before.
 - A frozen track plays live again when others, an undo, a new tempo or an edit of a track that its side chain hears change its sound. Moss does not refuse such an edit. `read project` then shows `"freeze":"changed"`. Use `freeze_track` to freeze the track again.
 
