@@ -134,6 +134,15 @@ impl<'a> Song<'a> {
         self.rig.frames();
     }
 
+    /// What the menu of the selected tracks says about it.
+    fn freeze_label(&mut self) -> Option<String> {
+        let labels = self.rig.labels(Popup::Track);
+        let mut found = labels.into_iter().filter(|label| label.contains("reeze"));
+        let label = found.next();
+        assert_eq!(found.next(), None);
+        label
+    }
+
     fn slot(&mut self, track: usize) -> SlotId {
         let track = self.tracks[track];
         self.rig.project(|p| p.instrument(track).unwrap().id)
@@ -303,46 +312,48 @@ fn all_tracks_that_have_changed_are_frozen_again_by_one_click(cx: &mut TestAppCo
 #[gpui::test]
 fn the_menu_of_a_track_names_what_can_be_done(cx: &mut TestAppContext) {
     let mut song = Song::new(cx);
-    let about_freezing = |song: &mut Song| {
-        let labels = song.rig.labels(Popup::Track);
-        let mut found = labels.into_iter().filter(|label| label.contains("reeze"));
-        let label = found.next();
-        assert_eq!(found.next(), None);
-        label
-    };
     song.select(&[BASS]);
-    assert_eq!(about_freezing(&mut song).as_deref(), Some("Freeze Track"));
+    assert_eq!(song.freeze_label().as_deref(), Some("Freeze Track"));
     song.rig.choose(Popup::Track, "Freeze Track");
     song.wait_for([FreezeState::Frozen, FreezeState::Live]);
-    assert_eq!(about_freezing(&mut song).as_deref(), Some("Unfreeze Track"));
+    assert_eq!(song.freeze_label().as_deref(), Some("Unfreeze Track"));
     song.select(&[BASS, KEYS]);
-    assert_eq!(about_freezing(&mut song).as_deref(), Some("Freeze Track"));
+    assert_eq!(song.freeze_label().as_deref(), Some("Freeze Track"));
     song.rig.choose(Popup::Track, "Freeze Track");
     song.wait_for([FreezeState::Frozen; 2]);
-    assert_eq!(
-        about_freezing(&mut song).as_deref(),
-        Some("Unfreeze 2 Tracks")
-    );
+    assert_eq!(song.freeze_label().as_deref(), Some("Unfreeze 2 Tracks"));
     song.change(|s| s.edit(|e| e.set_tempo_of(None, moss_project_model::Bpm::new(90.).unwrap())))
         .unwrap();
-    assert_eq!(about_freezing(&mut song).as_deref(), Some("Freeze Again"));
+    assert_eq!(song.freeze_label().as_deref(), Some("Freeze Again"));
     let tracks = song.tracks;
     song.change(|s| s.unfreeze_tracks(&tracks).unwrap());
-    assert_eq!(
-        about_freezing(&mut song).as_deref(),
-        Some("Freeze 2 Tracks")
-    );
+    assert_eq!(song.freeze_label().as_deref(), Some("Freeze 2 Tracks"));
     song.rig.press("shift-cmd-d", false);
     song.rig.click_widget("folder-stack");
     let main = song.rig.selected_track();
     let kind = song.rig.project(|p| p.stack_kind(main));
     assert_eq!(kind, Some(StackKind::Folder));
-    assert_eq!(
-        about_freezing(&mut song).as_deref(),
-        Some("Freeze 2 Tracks")
-    );
+    assert_eq!(song.freeze_label().as_deref(), Some("Freeze 2 Tracks"));
     song.rig.choose(Popup::Track, "Freeze 2 Tracks");
     song.wait_for([FreezeState::Frozen; 2]);
+}
+
+#[gpui::test]
+fn the_menu_of_a_track_counts_only_what_it_will_freeze(cx: &mut TestAppContext) {
+    let mut song = Song::new(cx);
+    let bass = song.tracks[BASS];
+    song.select(&[BASS, KEYS]);
+    // Without a tick, so that it is still on its way.
+    let document = song.rig.document.clone();
+    document.update(song.rig.cx, |w, _| {
+        w.session_mut().freeze_track(bass).unwrap();
+    });
+    assert_eq!(song.freeze_label().as_deref(), Some("Freeze Track"));
+    song.select(&[BASS]);
+    assert_eq!(song.freeze_label(), None);
+    song.wait_for([FreezeState::Frozen, FreezeState::Live]);
+    song.select(&[BASS, KEYS]);
+    assert_eq!(song.freeze_label().as_deref(), Some("Freeze Track"));
 }
 
 #[gpui::test]

@@ -309,6 +309,12 @@ impl Session {
         tracks.retain(|id| {
             self.freeze_state(*id) != FreezeState::Frozen && self.freeze_job(*id).is_none()
         });
+        let project = self.project();
+        let is_empty = |id: &TrackId| project.clips_on(*id).all(|clip| clip.muted);
+        // Nobody misses the file of an empty track beside others.
+        if !tracks.iter().all(is_empty) {
+            tracks.retain(|id| !is_empty(id));
+        }
         tracks
     }
 
@@ -331,13 +337,7 @@ impl Session {
     /// Freezes these tracks and those in their stacks, one after the other. If one cannot
     /// be frozen, the error says why, and the others are frozen all the same.
     pub fn freeze_tracks(&mut self, tracks: &[TrackId]) -> Result<(), SessionError> {
-        let mut tracks = self.can_freeze(tracks);
-        let project = self.project();
-        let is_empty = |id: &TrackId| project.clips_on(*id).all(|clip| clip.muted);
-        // Nobody misses the file of an empty track beside others.
-        if !tracks.iter().all(is_empty) {
-            tracks.retain(|id| !is_empty(id));
-        }
+        let tracks = self.can_freeze(tracks);
         let results = tracks.iter().map(|&track| self.freeze_track(track));
         let problems = results.filter_map(|result| Some(result.err()?.to_string()));
         let problems: Vec<_> = problems.collect();

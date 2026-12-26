@@ -551,8 +551,8 @@ fn a_stack_freezes_the_tracks_in_it() {
     assert!(rig.freeze_job(voice).is_none());
     assert_eq!(
         rig.can_freeze(&[stack]),
-        [voice, empty],
-        "one is on its way"
+        [voice],
+        "one is on its way, and one is empty"
     );
     rig.until("the bass is frozen", |rig| rig.freeze_state(line) == Frozen);
 

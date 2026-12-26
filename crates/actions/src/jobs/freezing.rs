@@ -23,7 +23,7 @@ impl Freezing {
         tracks: &[TrackId],
         names: &mut ShortIds,
     ) -> Result<Self, Problem> {
-        let mut wanted = s.can_freeze(tracks);
+        let mut wanted = s.freeze_targets(tracks);
         if wanted.is_empty() {
             // It says why.
             wanted.extend(tracks.first());

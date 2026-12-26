@@ -1129,17 +1129,16 @@ impl ProjectWindow {
     /// Named after what the selected tracks and those in their stacks do now.
     fn freeze_item(&self, tracks: &[TrackId], cx: &Context<Self>) -> Option<Item> {
         let session = self.document.read(cx).session();
-        let all = session.freeze_targets(tracks);
-        let is = |state: FreezeState| move |id: &&TrackId| session.freeze_state(**id) == state;
-        let live = all.len() - all.iter().filter(is(FreezeState::Frozen)).count();
-        let changed = all.iter().filter(is(FreezeState::Changed)).count();
-        Some(match (all.len(), live) {
-            (0, _) => return None,
-            (1, 0) => command::<UnfreezeTrack>(false),
-            (n, 0) => renamed::<UnfreezeTrack>(format!("Unfreeze {n} Tracks")),
-            (_, n) if n == changed => renamed::<FreezeTrack>("Freeze Again"),
-            (_, 1) => command::<FreezeTrack>(false),
-            (_, n) => renamed::<FreezeTrack>(format!("Freeze {n} Tracks")),
+        let live = session.can_freeze(tracks);
+        let has_changed = |id: &TrackId| session.freeze_state(*id) == FreezeState::Changed;
+        Some(match (live.len(), session.can_unfreeze(tracks).len()) {
+            // None can be frozen, or all are on their way.
+            (0, 0) => return None,
+            (0, 1) => command::<UnfreezeTrack>(false),
+            (0, n) => renamed::<UnfreezeTrack>(format!("Unfreeze {n} Tracks")),
+            _ if live.iter().all(has_changed) => renamed::<FreezeTrack>("Freeze Again"),
+            (1, _) => command::<FreezeTrack>(false),
+            (n, _) => renamed::<FreezeTrack>(format!("Freeze {n} Tracks")),
         })
     }
 
