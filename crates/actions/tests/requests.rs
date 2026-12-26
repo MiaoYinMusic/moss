@@ -1,6 +1,8 @@
 //! Requests as an agent sends them, in JSON, to a project without a window that two
 //! people share.
 
+#[path = "../../test-support/links.rs"]
+mod links;
 #[path = "../../project-session/tests/support.rs"]
 mod support;
 
@@ -1592,9 +1594,12 @@ fn hidden_import_targets_folders_and_cancelled_imports_make_no_edit() {
     let path = s.folder().join("Clicks.wav");
     std::fs::copy(&path, hidden.join("Song.wav")).unwrap();
     let link = s.folder().join("Visible.wav");
-    std::os::unix::fs::symlink(hidden.join("Song.wav"), &link).unwrap();
+    let mut files = vec![s.folder().to_path_buf(), path.clone()];
+    if links::symlink(&hidden.join("Song.wav"), &link) {
+        files.push(link);
+    }
     let before = s.editor().document().clone();
-    for file in [link, s.folder().to_path_buf(), path.clone()] {
+    for file in files {
         let req = request(json!([{"do":"import_audio","path":file,"at":"1"}]));
         let id = perform(&mut d, &mut s, &req).unwrap()["job"]
             .as_u64()
