@@ -15,7 +15,8 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    DACL_SECURITY_INFORMATION, GetTokenInformation, OWNER_SECURITY_INFORMATION,
+    SECURITY_ATTRIBUTES, SetFileSecurityW, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -69,13 +70,16 @@ fn user() -> io::Result<String> {
 }
 
 /// Makes a folder that only this user can open, and the same goes for all that comes into it.
+/// One that is there already becomes like that: it can be a copy, or somebody else's.
 pub fn create_private(dir: &Path) -> io::Result<()> {
     // Protected from the rules of the folder around it. Allow full access, also to what is
-    // inside, for one user.
-    let rule = wide(format!("D:P(A;OICI;FA;;;{})", user()?).as_ref());
-    let dir = wide(dir.as_os_str());
+    // inside, for one user, who owns it.
+    let user = user()?;
+    let rule = wide(format!("O:{user}D:P(A;OICI;FA;;;{user})").as_ref());
+    let name = wide(dir.as_os_str());
     let mut descriptor = null_mut();
-    // SAFETY: both texts end with a zero. The descriptor is freed once, after its last use.
+    // SAFETY: both texts end with a zero. The descriptor has an owner and a list of rules, and is
+    // freed once, after its last use.
     unsafe {
         done(ConvertStringSecurityDescriptorToSecurityDescriptorW(
             rule.as_ptr(),
@@ -88,7 +92,12 @@ pub fn create_private(dir: &Path) -> io::Result<()> {
             lpSecurityDescriptor: descriptor,
             bInheritHandle: 0,
         };
-        let result = done(CreateDirectoryW(dir.as_ptr(), &attributes));
+        let mut result = done(CreateDirectoryW(name.as_ptr(), &attributes));
+        if matches!(&result, Err(e) if e.kind() == io::ErrorKind::AlreadyExists) {
+            let parts = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+            result = check(dir, false)
+                .and_then(|()| done(SetFileSecurityW(name.as_ptr(), parts, descriptor)));
+        }
         LocalFree(descriptor);
         result
     }
@@ -156,8 +165,7 @@ mod tests {
         let folder = TempFolder::new("private");
         let dir = folder.path().join("Agents");
         create_private(&dir).unwrap();
-        let again = create_private(&dir).unwrap_err();
-        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        create_private(&dir).unwrap();
         fs::write(dir.join("mine"), "still for me").unwrap();
         assert_eq!(fs::read(dir.join("mine")).unwrap(), b"still for me");
         is_only_for_this_user([&dir, &dir.join("mine")], &folder.path().join("rules"));
