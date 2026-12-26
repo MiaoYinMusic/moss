@@ -394,7 +394,8 @@ fn show_chooser(problem: Option<String>, to_join: bool, cx: &mut App) {
                 }
                 Err(error) => {
                     eprintln!("Moss could not open its window. {error}");
-                    #[cfg(target_os = "linux")]
+                    // Without a menu bar, nobody could end it.
+                    #[cfg(not(target_os = "macos"))]
                     if cx.windows().is_empty() {
                         std::process::exit(1);
                     }
