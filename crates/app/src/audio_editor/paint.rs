@@ -227,7 +227,9 @@ impl Render for AudioEditor {
                 cx.notify();
             }))
             .on_action(Self::on::<ZoomToFit>(cx, |editor, cx| {
+                let before = editor.viewport;
                 editor.fit();
+                editor.former.keep(before, editor.viewport);
                 cx.notify();
             }))
             .on_action(Self::on::<ZoomIn>(cx, |e, cx| e.zoom_by(ZOOM_STEP, cx)))
