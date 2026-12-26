@@ -11,7 +11,7 @@ use super::*;
 use moss_project_model::demo::SplitMix64;
 use moss_project_model::{
     Bend, Bpm, ControlKind, EditError, Editor, FlexMode, FlexPoint, FreezeKey, Loop, MidiEffect,
-    NewControl, StackKind, Tap, TimeSignature, UndoScope,
+    NewControl, PitchNote, StackKind, Tap, TimeSignature, UndoScope, Zone,
 };
 use moss_project_session::{Instrument, RenderOptions};
 
@@ -29,12 +29,25 @@ impl Song {
         let [keys, other] = ["Keys", "Other"].map(|name| {
             let track = rig.edit(|e| e.add_track(TrackKind::Instrument, name, None));
             let track = track.unwrap();
-            rig.insert_instrument(track, Instrument::Synth).unwrap();
+            let sampler = random.below(3) == 0;
+            let instrument = match sampler {
+                true => Instrument::Sampler,
+                false => Instrument::Synth,
+            };
+            let slot = rig.insert_instrument(track, instrument).unwrap();
+            if sampler {
+                let zone = Zone::new(file, 96_000);
+                rig.edit(|e| e.add_chromatic_zone(slot, zone, "Hit"))
+                    .unwrap();
+            }
             play_notes(rig, track, 0, &[60, 64, 67, 72]);
             track
         });
         for track in [voice, keys] {
-            rig.insert_effect(track, Effect::Eq, None).unwrap();
+            let effects = [Effect::Delay, Effect::Reverb, Effect::Limiter];
+            for effect in [Effect::Eq, one_of(random, &effects)] {
+                rig.insert_effect(track, effect, None).unwrap();
+            }
         }
         rig.edit(|e| {
             if random.below(3) == 0 {
@@ -69,7 +82,7 @@ impl Song {
         let slots = p.slots(on).iter().chain(p.midi_slots(on));
         let slots: Vec<_> = slots.map(|slot| slot.id).collect();
         let tick = place(random, e.project(), on);
-        match random.below(24) {
+        match random.below(28) {
             0..=6 => change(e, random, on, self.file),
             7..=9 => self.play(e, random, on),
             10 => {
@@ -121,6 +134,7 @@ impl Song {
                 e.loop_clips(&[clip], one_of(random, &[Loop::Off, Loop::UntilNext]))
             }
             21 => e.duplicate_track(on, |_| true).map(drop),
+            22..=25 => self.stretch(e, random),
             _ => e.undo(UndoScope::Everything).map(drop),
         }
     }
@@ -157,6 +171,31 @@ impl Song {
                 let amount = one_of(random, &[0., 0.5, 1.]);
                 let control = NewControl::new(start, kind, amount);
                 e.add_controls(source, &[control]).map(drop)
+            }
+        }
+    }
+
+    /// Everything here sends a recording through another algorithm.
+    fn stretch(&self, e: &mut Editor, random: &mut SplitMix64) -> Result<(), EditError> {
+        let clip = one_of(random, &sorted(e.project().clips_on(self.voice))).id;
+        let frame = random.below(6) * 20_000;
+        match random.below(7) {
+            0 => e.set_region_transpose(&[clip], one_of(random, &[0, 1, -2])),
+            1 => e.set_region_fine_tune(&[clip], one_of(random, &[0, 20])),
+            2 => e.set_region_stretch(&[clip], one_of(random, &[80., 100., 125.])),
+            3 => e.set_follow_tempo(&[clip], random.below(2) == 0),
+            4 => {
+                let modes = [FlexMode::Slicing, FlexMode::Polyphonic, FlexMode::Pitch];
+                e.set_track_flex(self.voice, Some(one_of(random, &modes)))
+            }
+            5 => {
+                let note = PitchNote::new(frame, frame + 24_000, 6900);
+                e.shift_pitch(clip, &[note], one_of(random, &[0, 100, -200]))
+            }
+            _ => {
+                let to = frame + random.below(5_000);
+                let hit = FlexPoint::new(frame as i64, to as i64);
+                e.flex(clip, &[hit], "Move Hit").map(drop)
             }
         }
     }
