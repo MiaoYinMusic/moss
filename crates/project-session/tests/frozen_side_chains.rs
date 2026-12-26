@@ -547,6 +547,15 @@ fn a_track_is_not_frozen_without_a_recording_that_steers_it() {
 }
 
 #[test]
+fn a_track_is_not_frozen_behind_a_device_of_a_newer_moss() {
+    let mut rig = Rig::new("Anna");
+    let song = song(&mut rig);
+    support::future_slot(&mut rig, song.kick, true);
+    let why = rig.freeze_track(song.bass).unwrap_err().to_string();
+    assert!(why.contains("needs a newer Moss"), "{why}");
+}
+
+#[test]
 fn a_track_that_steers_changes_while_the_file_is_made() {
     let mut rig = Rig::new("Anna");
     let song = song(&mut rig);

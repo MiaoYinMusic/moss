@@ -176,7 +176,7 @@ impl Freeze {
         match self.key == Some(key) {
             true => Ok(()),
             false => Err(SessionError::say(
-                "The track or the tempo changed meanwhile. Freeze the track again.",
+                "The track, the tempo or its side chain changed meanwhile. Freeze it again.",
             )),
         }
     }
@@ -239,11 +239,13 @@ fn look_at(core: &Core, id: TrackId) -> Result<(Piece, FreezeKey), SessionError>
             "The instrument on “{name}” plays into more than one output. Moss cannot freeze that."
         ));
     }
-    for slot in project.slots(id).iter().filter(|slot| !slot.bypassed) {
+    let strips = strips_of(project, id).into_iter();
+    let mut slots = strips
+        .flat_map(|id| project.slots(id))
+        .filter(|slot| !slot.bypassed);
+    if let Some(slot) = slots.find(|slot| slot.device.needs_update()) {
         let plugin = slot.device.name();
-        if slot.device.needs_update() {
-            return error(format!("“{plugin}” needs a newer Moss."));
-        }
+        return error(format!("“{plugin}” needs a newer Moss."));
     }
     let Some(key) = project.freeze_key(id) else {
         return error(format!("Moss cannot freeze “{name}”."));
