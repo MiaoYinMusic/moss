@@ -547,9 +547,10 @@ impl ProjectFolder {
     /// Whether there is room for some more edits. A crash in here leaves zeros at the end, and
     /// those are no record.
     pub(crate) fn check_log(&mut self) -> io::Result<()> {
-        let result = self.log.write_all(&[0; 16 * 1024]);
+        use std::os::unix::fs::FileExt;
+        // The next record begins at the same place, even if the zeros stay.
+        let result = self.log.write_all_at(&[0; 16 * 1024], self.log_length);
         self.log.set_len(self.log_length)?;
-        self.log.seek(SeekFrom::Start(self.log_length))?;
         result
     }
 
