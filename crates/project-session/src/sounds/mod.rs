@@ -51,6 +51,7 @@ pub use export::join::Joined;
 pub use export::levels::*;
 pub use file_overviews::FileOverview;
 pub use freeze::FreezeState;
+use freeze::strips_of;
 pub(crate) use plugins::parameter_recording::RecordedAutomation;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
 pub use preview::Listening;
@@ -191,7 +192,8 @@ impl Sounds {
         self.frozen = frozen;
         self.slots.set_frozen(self.frozen.without_plugins());
         let mut asked = self.renders.wait_for_first.clone();
-        asked.extend(self.freezing());
+        let project = core.editor.project();
+        asked.extend(self.freezing().flat_map(|id| strips_of(project, id)));
         let mut tracks = self.slots.tick(
             core,
             changed || has_edits || !files.is_empty(),
@@ -222,7 +224,9 @@ impl Sounds {
         }
         if let Some(mut bouncing) = self.bouncing.pop_front() {
             if let Some(track) = bouncing.asks_for_settings(around.is_recording) {
-                self.slots.hurry_on(track);
+                for strip in strips_of(core.editor.project(), track) {
+                    self.slots.hurry_on(strip);
+                }
             }
             if let Some(result) = bouncing.tick(core, self, around.sharing) {
                 if result.is_ok()

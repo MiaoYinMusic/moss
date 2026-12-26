@@ -7,7 +7,7 @@ use std::str::FromStr;
 use sha2::{Digest, Sha256};
 
 use crate::playback::track_renders::PassageSound;
-use crate::{Clip, FileHash, MAX_TIME, ParseHashError, Project, Slot, TrackId, TrackKind};
+use crate::{Clip, FileHash, MAX_TIME, ParseHashError, Project, Slot, Ticks, TrackId, TrackKind};
 
 /// What a track plays in front of its fader, as two hashes. Where they stay the same, a new
 /// file would sound the same.
@@ -110,6 +110,19 @@ impl Project {
     pub fn steering(&self, track: TrackId) -> BTreeSet<TrackId> {
         let slots = self.slots(track).iter().filter(|slot| !slot.bypassed);
         self.upstream(slots.filter_map(|slot| slot.side_chain))
+    }
+
+    /// Whether the inserts of a track can still do something else after this, although none of
+    /// its regions plays any more.
+    pub fn moves_after(&self, track: TrackId, tick: Ticks) -> bool {
+        let mut slots = self.slots(track).iter().filter(|slot| !slot.bypassed);
+        slots.any(|slot| {
+            let mut curves = self
+                .automated_knobs(slot.id)
+                .filter_map(|of| self.heard_curve(of));
+            slot.side_chain.is_some()
+                || curves.any(|curve| curve.points().last().is_some_and(|p| p.0 > tick))
+        })
     }
 
     /// What one of the strips of [`Self::steering`] plays, and how the others hear it. A freeze

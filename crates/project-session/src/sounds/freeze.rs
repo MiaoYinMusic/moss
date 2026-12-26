@@ -1,5 +1,6 @@
 //! A frozen track plays one finished file: what it sounds like in front of its fader, from
-//! the start of the song until its last sound has died away.
+//! the start of the song until its last sound has died away. What steers its effects is in that
+//! too, also behind its last region.
 //!
 //! The files are in `<project>/freeze`, and their names say for which track they are and how
 //! that sounded. This folder is the only list of frozen tracks. It belongs to one copy of the
@@ -8,12 +9,14 @@
 //!
 //! `export/bounce.rs` renders the file like any other bounce, and `frozen_tracks.rs` plays it.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{fs, io};
 
+use moss_audio_engine::LONGEST_TAIL_SECONDS;
 use moss_media_files::Format;
-use moss_project_model::{Editor, FreezeKey, TrackId, project_file};
+use moss_project_model::{Editor, FreezeKey, Project, Ticks, TrackId, project_file};
 
 use crate::sounds::Sounds;
 use crate::sounds::export::{JobId, Piece, Purpose, RenderOptions, Request};
@@ -40,6 +43,14 @@ pub(crate) fn folder_in(project: &Path) -> PathBuf {
 
 pub(super) fn name_of(track: TrackId, key: FreezeKey) -> String {
     format!("{:032x}-{key}.wav", track.raw())
+}
+
+/// The strips whose plug-ins make the sound in the file of a track: its own, and those that steer
+/// it.
+pub(super) fn strips_of(project: &Project, track: TrackId) -> BTreeSet<TrackId> {
+    let mut strips = project.steering(track);
+    strips.insert(track);
+    strips
 }
 
 /// Which track a file is for, and how that sounded. `None` if it is none of ours.
@@ -128,14 +139,19 @@ impl Freeze {
     }
 
     /// Whether the project knows how the track sounds.
-    pub fn is_settled(&self, sounds: &Sounds) -> Result<bool, SessionError> {
+    pub fn is_settled(&self, core: &Core, sounds: &Sounds) -> Result<bool, SessionError> {
         let Some(asked) = self.asked else {
             return Ok(false);
         };
-        if !sounds.slots.is_settled_on(self.track) && asked.elapsed() < PATIENCE {
+        let project = core.editor.project();
+        let strips = strips_of(project, self.track);
+        // A frozen track that steers this one plays its file.
+        let is_settled = !sounds.frozen.is_reading(project)
+            && strips.iter().all(|id| sounds.slots.is_settled_on(*id));
+        if !is_settled && asked.elapsed() < PATIENCE {
             return Ok(false);
         }
-        match sounds.slots.unknown_on(self.track) {
+        match strips.iter().find_map(|id| sounds.slots.unknown_on(*id)) {
             None => Ok(true),
             Some(plugin) => Err(SessionError::Say(format!(
                 "The settings of “{plugin}” could not be saved. Check that it works and that \
@@ -226,17 +242,11 @@ fn look_at(core: &Core, id: TrackId) -> Result<(Piece, FreezeKey), SessionError>
         if slot.device.needs_update() {
             return error(format!("“{plugin}” needs a newer Moss."));
         }
-        if slot.side_chain.is_some() {
-            return error(format!(
-                "“{plugin}” listens to another track. Turn off its side chain or bypass it to \
-                 freeze “{name}”."
-            ));
-        }
     }
     let Some(key) = project.freeze_key(id) else {
         return error(format!("Moss cannot freeze “{name}”."));
     };
-    let piece = Piece {
+    let mut piece = Piece {
         name: name.clone(),
         range: (0, end),
         lead: Default::default(),
@@ -244,6 +254,11 @@ fn look_at(core: &Core, id: TrackId) -> Result<(Piece, FreezeKey), SessionError>
         clips: clips().map(|clip| clip.id).collect(),
         path: None,
     };
+    if project.moves_after(id, end) {
+        let frames = LONGEST_TAIL_SECONDS * SAMPLE_RATE;
+        let ticks = project.tempo().after_frames(end, frames).ceil();
+        piece.lead.plays_on_to = Some(end + ticks as Ticks);
+    }
     Ok((piece, key))
 }
 

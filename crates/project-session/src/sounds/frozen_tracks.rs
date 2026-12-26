@@ -39,6 +39,8 @@ struct Frozen {
     plays: Plays,
     /// Whether it sounds like the track.
     fits: bool,
+    /// What steered the track at the last look. An edit can take that away from it.
+    steering: BTreeSet<TrackId>,
     is_in_time: bool,
     /// Somebody has unfrozen it, or it could not be read.
     is_deleted: bool,
@@ -61,6 +63,7 @@ impl Frozen {
             reading: None,
             plays: Plays::File,
             fits: true,
+            steering: BTreeSet::new(),
             is_in_time: true,
             is_deleted: false,
         }
@@ -83,6 +86,14 @@ impl Frozen {
     fn look_at(&mut self, project: &Project, track: TrackId) {
         self.is_in_time = self.key.is_in_time(project);
         self.fits = self.is_in_time && project.freeze_key(track) == Some(self.key);
+        self.steering = project.steering(track);
+    }
+
+    fn has_to_look(&self, track: TrackId, dirty: &Dirty) -> bool {
+        dirty.time
+            || dirty.other
+            || dirty.tracks.contains(&track)
+            || !self.steering.is_disjoint(&dirty.tracks)
     }
 
     /// What is different for the plan after a step.
@@ -161,7 +172,7 @@ impl FrozenTracks {
             if project.track(id).is_none() {
                 frozen.sound = None;
                 frozen.reading = None;
-            } else if dirty.time || dirty.other || dirty.tracks.contains(&id) {
+            } else if frozen.has_to_look(id, dirty) {
                 frozen.look_at(project, id);
             }
         }
@@ -268,7 +279,9 @@ impl FrozenTracks {
 
     /// Its file is there, and its plug-ins have nothing left to say.
     pub fn insert(&mut self, core: &mut Core, track: TrackId, key: FreezeKey, sound: Arc<[f32]>) {
-        self.tracks.insert(track, Frozen::new(key, Some(sound)));
+        let mut frozen = Frozen::new(key, Some(sound));
+        frozen.look_at(core.editor.project(), track);
+        self.tracks.insert(track, frozen);
         self.tell(core);
     }
 
