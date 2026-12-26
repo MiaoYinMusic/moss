@@ -256,6 +256,61 @@ fn paste_keeps_the_real_tracks_across_stack_disclosure(cx: &mut TestAppContext) 
     }
 }
 
+#[gpui::test]
+fn paste_onto_a_closed_stack_goes_behind_the_original_inside(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let drums = TrackId::from_raw(2);
+    let main = stack(&mut r, 1, 2);
+    // Copied from the open stack, and from the closed one.
+    for row in [2, 1] {
+        let region = r.at(10, row);
+        r.click(region);
+        let original = r.selected();
+        let end = r.project(|p| {
+            let clips = original.iter().map(|&id| p.clip(id).unwrap());
+            clips.map(|c| c.repeats_until).max().unwrap()
+        });
+        r.press("cmd-c", false);
+        if row == 2 {
+            let arrow = r.header(1, 15., 39.);
+            r.click(arrow);
+        }
+        assert_eq!(r.selected_track(), main);
+        r.document
+            .update(r.cx, |w, cx| w.with_session(cx, |s| s.seek(10)));
+        r.press("cmd-v", false);
+        let places: Vec<_> = r.selected().iter().map(|&id| r.clip(id)).collect();
+        assert!(places.contains(&(drums, end)), "{places:?}, not at {end}");
+        r.press("cmd-z", false);
+    }
+}
+
+#[gpui::test]
+fn a_moved_original_leaves_its_place_in_a_closed_stack(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let [drums, bass] = [2, 3].map(TrackId::from_raw);
+    stack(&mut r, 1, 2);
+    let region = r.at(10, 2);
+    r.click(region);
+    r.press("cmd-c", false);
+    let clip = r.selected()[0];
+    r.document.update(r.cx, |w, cx| {
+        let target = moss_project_model::ClipTarget {
+            clip,
+            track: bass,
+            start: 0,
+        };
+        w.edit(cx, |e| e.move_clips(&[target])).unwrap();
+    });
+    let arrow = r.header(1, 15., 39.);
+    r.click(arrow);
+    r.document
+        .update(r.cx, |w, cx| w.with_session(cx, |s| s.seek(10)));
+    r.press("cmd-v", false);
+    let pasted = r.selected()[0];
+    assert_eq!(r.clip(pasted), (drums, 10));
+}
+
 fn closed_drums(r: &mut Rig) -> TrackId {
     let main = stack(r, 1, 1);
     let arrow = r.header(1, 15., 39.);
