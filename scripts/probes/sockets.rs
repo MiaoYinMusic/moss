@@ -34,27 +34,42 @@ fn first_wrong(bytes: &[u8]) -> Option<usize> {
     (0..bytes.len()).find(|&i| bytes[i] != byte(i as u64))
 }
 
-/// Reads with a limit of 1 ms go on after each limit.
-fn reads(rounds: u64) {
+/// Reads that go on after each limit, while bytes come at about the moment when it passes.
+fn reads(limit: Duration, rounds: u64) {
+    let pairs = (0..48).map(|seed| thread::spawn(move || read_on(limit, rounds, seed)));
+    let pairs: Vec<_> = pairs.collect();
+    let (mut late, mut sent, mut got, mut bad) = (0, 0, 0, Vec::new());
+    for (number, pair) in pairs.into_iter().enumerate() {
+        let (l, s, bytes, error) = pair.join().unwrap();
+        (late, sent, got) = (late + l, sent + s, got + bytes.len() as u64);
+        if bytes.len() as u64 != s || first_wrong(&bytes).is_some() || error.is_some() {
+            bad.push(format!("pair {number}: sent {s}, got {}, first wrong {:?}, {error:?}", bytes.len(), first_wrong(&bytes)));
+        }
+    }
+    println!("reads ({limit:?}): {late} limits passed, sent {sent}, got {got}, {} bad pairs", bad.len());
+    bad.iter().take(5).for_each(|line| println!("  {line}"));
+}
+
+fn read_on(limit: Duration, rounds: u64, seed: u64) -> (u64, u64, Vec<u8>, Option<std::io::Error>) {
     let (mut a, mut b) = pair();
-    b.set_read_timeout(Some(ms(1))).unwrap();
+    b.set_read_timeout(Some(limit)).unwrap();
+    let start = Instant::now();
+    let late = (0..5).filter(|_| b.read(&mut [0]).is_err()).count() as u64;
+    // Windows rounds the limit up.
+    let real = (start.elapsed() / 5).as_micros() as u64;
     let writer = thread::spawn(move || {
-        let (mut sent, mut seed) = (0_u64, 7_u64);
+        let (mut sent, mut seed) = (0_u64, seed + 7);
         for _ in 0..rounds {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             let size = 1 + (seed >> 40) % 3000;
             let part: Vec<u8> = (sent..sent + size).map(byte).collect();
             a.write_all(&part).unwrap();
             sent += size;
-            // Around the limit of the other end.
-            let pause = Instant::now() + Duration::from_micros(200 + (seed >> 20) % 2600);
-            while Instant::now() < pause {
-                std::hint::spin_loop();
-            }
+            thread::sleep(Duration::from_micros(real * 7 / 10 + (seed >> 20) % (real * 6 / 10)));
         }
         sent
     });
-    let (mut got, mut buffer, mut late) = (Vec::new(), [0; 8192], 0);
+    let (mut got, mut buffer, mut late) = (Vec::new(), [0; 8192], late);
     let error = loop {
         match b.read(&mut buffer) {
             Ok(0) => break None,
@@ -63,8 +78,7 @@ fn reads(rounds: u64) {
             Err(e) => break Some(e),
         }
     };
-    let sent = writer.join().unwrap();
-    println!("reads: {late} limits, sent {sent}, got {}, first wrong {:?}, error {error:?}", got.len(), first_wrong(&got));
+    (late, writer.join().unwrap(), got, error)
 }
 
 /// Writes with a limit send the same bytes again after each limit, to a slow reader.
@@ -295,7 +309,8 @@ fn main() {
     });
     println!("{}", std::env::consts::OS);
     naps();
-    (0..3).for_each(|_| reads(8000));
+    reads(ms(1), 2000);
+    reads(ms(30), 1000);
     (0..2).for_each(|_| writes(ms(20), 400));
     writes(ms(200), 100);
     for (shut, wait) in [(false, false), (false, true), (true, false), (true, true)] {

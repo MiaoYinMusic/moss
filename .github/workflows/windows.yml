@@ -85,7 +85,7 @@ jobs:
   sockets:
     name: Windows sockets
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -95,7 +95,35 @@ jobs:
           persist-credentials: false
       - name: Sockets
         run: rustup toolchain install && rustc -O --edition 2024 scripts/probes/sockets.rs -o sockets.exe && ./sockets.exe
-      - name: The same in Moss
-        run: >-
-          cargo test --locked --no-fail-fast -p moss-sharing --lib --test isolation --
-          a_slow_reader_gets_each_byte_once torn_record_prefix restart_recovers_a_torn_tail
+      - name: Sharing
+        run: cargo test --locked --no-fail-fast -p moss-sharing
+
+  # Which repair explains the wrong checksum? Goes away again.
+  take:
+    name: Windows take ${{ matrix.state }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { state: before, ref: 28a77026c32fd0ed6809f60ee1a6281ccfb190b6 }
+          - { state: first, ref: 933881e6889fe90e02e4e4f52413b47337101082 }
+          - { state: both, ref: fccd75420de269435ee975f54ebda76c3e3818df }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+      - name: Forty times
+        run: |
+          rustup toolchain install
+          cargo test --locked -p moss-project-session --test sharing --no-run
+          bad=0
+          for i in {1..40}; do
+            cargo test --locked -q -p moss-project-session --test sharing -- a_remote_server_keeps_the_project_when_anna_closes > out.txt 2>&1 || { bad=$((bad + 1)); grep -A1 panicked out.txt; }
+          done
+          echo "RESULT $bad of 40 failed"
