@@ -341,6 +341,12 @@ fn a_take_of_what_steers_a_frozen_track_can_be_heard() {
     });
     assert!(peak(&rig.play_for(Duration::from_millis(300))) > 0.02);
     assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
+    // The bass itself plays no other take, so it can also be frozen meanwhile.
+    rig.unfreeze_track(track).unwrap();
+    let job = rig.freeze_track(track).unwrap();
+    assert!(rig.cancel(job));
+    let why = rig.freeze_track(voice).unwrap_err().to_string();
+    assert!(why.contains("Stop listening to the take"), "{why}");
     rig.end_audition();
 }
 

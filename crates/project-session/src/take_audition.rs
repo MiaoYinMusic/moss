@@ -5,6 +5,7 @@
 //! once while the transport goes on saying that it stands. So nothing is written, and nobody
 //! else is told.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::host_time_from_nanos;
@@ -134,7 +135,7 @@ impl Session {
         let range = self.audition_range(&project, region, range);
         let at = if rest.is_some() { range.0 as f64 } else { here };
         self.check_mix(region, at)?;
-        self.check_takes(&project, &dirty, region, take)?;
+        let tracks = self.check_takes(&project, &dirty, region, take)?;
         if range.0 >= range.1 {
             return Err(SessionError::say(
                 "The take is not in this range. Choose a range inside the take.",
@@ -162,7 +163,7 @@ impl Session {
             here,
         };
         self.core.audition = Some(run);
-        self.hears_takes_on(&dirty, run);
+        self.core.audition_tracks = tracks;
         self.core.changed.transport = true;
         if let Err(error) = self.start_when_ready(run) {
             self.end_audition();
@@ -198,13 +199,14 @@ impl Session {
     }
 
     /// The other microphones that change with it must be there too, and none may play a file.
+    /// Returns the tracks of all of them.
     fn check_takes(
         &self,
         project: &Project,
         dirty: &Dirty,
         clip: &Clip,
         take: TakeId,
-    ) -> Result<(), SessionError> {
+    ) -> Result<BTreeSet<TrackId>, SessionError> {
         // Not the tracks that only hear these.
         let others = dirty.tracks.iter().flat_map(|id| project.clips_on(*id));
         let is_new = |other: &&Clip| {
@@ -212,16 +214,17 @@ impl Session {
             before != other.chosen
         };
         let others: Vec<_> = others.filter(is_new).collect();
-        let tracks = || others.iter().map(|other| other.track).chain([clip.track]);
-        self.core.editor.check_not_frozen(tracks())?;
-        self.core.check_thawed(tracks())?;
+        let tracks = others.iter().map(|other| other.track);
+        let tracks: BTreeSet<_> = tracks.chain([clip.track]).collect();
+        self.core.editor.check_not_frozen(tracks.iter().copied())?;
+        self.core.check_thawed(tracks.iter().copied())?;
         self.sounds.check_take(project, clip, take)?;
         for other in &others {
             if let Some(Choice::Take(take)) = other.chosen.map(|c| c.choice) {
                 self.sounds.check_take(project, other, take)?;
             }
         }
-        Ok(())
+        Ok(tracks)
     }
 
     fn check_mix(&self, clip: &Clip, at: f64) -> Result<(), SessionError> {
@@ -350,16 +353,9 @@ impl Session {
                 "The region moved. Listen to it in its new place.",
             ));
         }
-        self.check_takes(&project, &dirty, clip, run.info.take)?;
+        self.core.audition_tracks = self.check_takes(&project, &dirty, clip, run.info.take)?;
         self.planner.try_take(&project, &dirty, &self.sounds);
-        self.hears_takes_on(&dirty, run);
         Ok(())
-    }
-
-    /// The other microphones of the take are among them.
-    fn hears_takes_on(&mut self, dirty: &Dirty, run: TakeAudition) {
-        let tracks = dirty.tracks.iter().copied().chain([run.place.0]);
-        self.core.audition_tracks = tracks.collect();
     }
 
     fn start_when_ready(&mut self, mut run: TakeAudition) -> Result<(), SessionError> {
