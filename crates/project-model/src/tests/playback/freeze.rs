@@ -1,5 +1,7 @@
 //! A frozen track plays one file. Which edits make that file old.
 
+mod side_chain;
+
 use Changes::*;
 
 use crate::tests::project_folder::Scratch;
@@ -334,9 +336,6 @@ const KEYS: &[Row] = &[
         Own,
         |s| s.e.add_output_bus(s.keys).map(drop),
     ),
-    ("a side chain", Own, |s| {
-        s.e.set_side_chain(&[s.gain], Some(s.voice))
-    }),
     ("the tempo", Around, |s| {
         s.e.set_bpm(Bpm::new(97.0).unwrap())
     }),
