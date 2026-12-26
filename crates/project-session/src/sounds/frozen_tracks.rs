@@ -277,7 +277,8 @@ impl FrozenTracks {
             tracks.map(|(id, _)| *id).collect()
         };
         core.editor.set_frozen(those(Frozen::is_frozen));
-        (core.editor).set_changed_since_freeze(those(|it| !it.fits && !it.is_deleted));
+        let has_changed = |it: &Frozen| !it.is_frozen() && !it.is_deleted;
+        core.editor.set_changed_since_freeze(those(has_changed));
         core.thawing = those(|it| !it.is_frozen() && !matches!(it.plays, Plays::Live));
     }
 
@@ -348,7 +349,7 @@ impl FrozenTracks {
     pub fn state(&self, track: TrackId) -> FreezeState {
         match self.tracks.get(&track).filter(|it| !it.is_deleted) {
             None => FreezeState::Live,
-            Some(it) if it.fits => FreezeState::Frozen,
+            Some(it) if it.is_frozen() => FreezeState::Frozen,
             Some(_) => FreezeState::Changed,
         }
     }

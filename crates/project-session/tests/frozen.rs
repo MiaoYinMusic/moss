@@ -401,7 +401,7 @@ fn after_a_change_of_the_tempo_a_track_is_silent_until_its_plug_ins_play() {
     assert_eq!(peak(&listen(&mut rig, 2)), 0.0);
     assert_eq!(rig.freeze_state(track), FreezeState::Changed);
     let notices = rig.notices().join(" ");
-    assert!(notices.contains("“Bass” has changed"), "{notices}");
+    assert!(notices.contains("“Bass” sounds different now"), "{notices}");
     rig.plugins.is_slow.set(false);
     until_all_play(&mut rig, track);
     assert!(peak(&listen(&mut rig, 2)) > 0.02);
@@ -456,7 +456,7 @@ fn a_knob_that_was_turned_while_a_track_played_live_is_kept() {
     rig.plugin().saving.set(Saving::Works);
     rig.until("the settings are saved", |rig| states(rig) != before);
     rig.tick();
-    assert_eq!(rig.freeze_state(track), FreezeState::Changed);
+    assert_eq!(rig.freeze_state(track), FreezeState::Live);
     assert!(knobs(&rig.plugins).contains(&33));
 }
 
@@ -480,6 +480,33 @@ fn an_edit_of_a_changed_track_makes_it_an_ordinary_one() {
     rig.play_for(Duration::from_millis(100));
     assert_eq!(rig.freeze_state(track), FreezeState::Live);
     assert_eq!(rig.plugins.running().len(), 2);
+}
+
+/// It has to play live as long as it is armed. So it says that, and can be edited.
+#[test]
+fn an_undo_does_not_freeze_a_track_that_is_armed() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    let fits_again_while_armed = |rig: &mut Rig| {
+        tempo(rig, 90.);
+        until_all_play(rig, track);
+        rig.arm_track(track, true);
+        rig.undo(UndoScope::Edits).unwrap();
+        rig.play_for(Duration::from_millis(300));
+        assert_eq!(rig.freeze_state(track), FreezeState::Changed);
+    };
+    fits_again_while_armed(&mut rig);
+    let why = rig.freeze_track(track).unwrap_err().to_string();
+    assert_eq!(why, "Turn off Record Enable on “Bass” to freeze it.");
+    rig.arm_track(track, false);
+    until_unloaded(&mut rig);
+    assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
+
+    fits_again_while_armed(&mut rig);
+    play_notes(&mut rig, track, 4 * BAR, BAR);
+    rig.tick();
+    assert_eq!(rig.freeze_state(track), FreezeState::Live);
+    assert_eq!(names(&rig.song()), [""; 0]);
 }
 
 /// One sentence, not one for each.
@@ -572,11 +599,12 @@ fn the_plug_ins_play_until_the_file_has_been_read() {
     rig.play_for(Duration::from_millis(100));
     tempo(&mut rig, 120.);
     rig.tick();
-    assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
+    assert_eq!(rig.freeze_state(track), FreezeState::Changed);
     for slot in rig.project().slots(track) {
         assert_eq!(rig.slot_state(slot.id).status, SlotStatus::Ready);
     }
     until_unloaded(&mut rig);
+    assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
     assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
@@ -1051,7 +1079,7 @@ fn somebody_else_can_change_a_frozen_track() {
     assert_same("until the plug-ins play", &heard, &listen(&mut anna, 2));
     assert_eq!(anna.freeze_state(track), FreezeState::Changed);
     let notices = anna.notices().join(" ");
-    assert!(notices.contains("“Bass” has changed"), "{notices}");
+    assert!(notices.contains("“Bass” sounds different now"), "{notices}");
     anna.plugins.is_slow.set(false);
     until_all_play(&mut anna, track);
     assert_eq!(peak(&listen(&mut anna, 2)), 0.0);

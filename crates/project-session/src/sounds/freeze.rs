@@ -362,6 +362,7 @@ pub enum FreezeState {
     #[default]
     Live,
     Frozen,
-    /// It has one, but plays live again, because it has changed since.
+    /// It has one, but plays live again: it sounds different since, or it fits its file once
+    /// more and is in use.
     Changed,
 }

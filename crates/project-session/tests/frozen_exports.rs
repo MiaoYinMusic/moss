@@ -6,6 +6,7 @@ mod freezing;
 mod support;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use freezing::*;
 use moss_media_files::write_wav;
@@ -15,7 +16,7 @@ use moss_project_model::{
 use moss_project_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, Format, FreezeState, GainMethod,
     GainProcess, GainTarget, InPlaceOptions, JobId, Normalize, RegionSound, RenderOptions,
-    SAMPLE_RATE, SampleTarget, SliceAt, SlotStatus, SourceAction,
+    SAMPLE_RATE, SampleTarget, Session, SliceAt, SlotStatus, SourceAction,
 };
 use support::{Rig, difference, effect, instrument, peak};
 
@@ -511,16 +512,17 @@ fn a_bounce_has_the_last_turn_of_a_knob() {
     until_all_play(&mut rig, track);
     rig.arm_track(track, true);
     rig.undo(UndoScope::Edits).unwrap();
-    rig.until("the file fits again", |rig| {
-        rig.freeze_state(track) == FreezeState::Frozen && rig.jobs().is_empty()
-    });
+    // The file fits again, and is in memory.
+    rig.play_for(Duration::from_millis(300));
+    assert!(rig.jobs().is_empty());
     assert_eq!(rig.slot_state(organ).status, SlotStatus::Ready);
+    let state = |rig: &Session| rig.project().slot(organ).unwrap().state;
+    let before = state(&rig);
     rig.plugin().turn_knob(200);
     rig.tick();
+    assert_eq!(state(&rig), before);
     let now = bounce(&mut rig);
-    rig.until("the knob is saved", |rig| {
-        rig.freeze_state(track) != FreezeState::Frozen
-    });
+    rig.until("the knob is saved", |rig| state(rig) != before);
     assert_eq!(difference(&bounce(&mut rig), &now), 0.0);
 }
 
