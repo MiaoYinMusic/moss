@@ -40,6 +40,7 @@
 `read audio` 的 `items` 每页最多 100 个文件。`more` 大于 0 时，用返回的 `skip` 续读。每行有和 `details`、`zones` 一样的录音编号 `recording`、名字 `name`，还有和历史里一样的 `person` 和 `unix_ms`。
 
 - `uses` 是用到这个文件的片段 `regions` 和 Sampler 采样区 `zones` 的总数。这两项和轨道 `tracks` 都列短编号。一个分段文件夹里，同一文件只算一次。没选来听的那一遍也算。
+- `used_in` 列出用到这个文件的其他[备选项](mcp.md#用户打开另一个备选项时)，删掉的也算。这样的文件即使 `uses` 是 0，也不算 `unused`。
 - `seconds` 是整个文件的秒数。只知道采样区的起止位置时为 `null`。Moss 读过文件概况后，还列出格式 `format`、采样率 `sample_rate`（Hz）、位深 `bits`（已知时）、声道数 `channels` 和字节数 `bytes`。
 - 没用到的文件在本机磁盘上，`state` 也是 `ready`。其他状态有 `loading`、`downloading`（这两种都给进度 `percent`）、`damaged`、`missing` 和 `with others`。最后一种表示别人可能有这个文件。读清单不会下载。用 [`add_audio`](editing.md#写入片段) 把它加到歌里就会取回来。
 

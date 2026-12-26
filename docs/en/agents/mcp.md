@@ -150,6 +150,15 @@ Each connection remembers its own list numbers and which changes `others` has re
 
 The client supplies its own name. Moss displays `title` when available. Connections with the same name share permission to work in the project but remember list numbers separately. Permission to add plug-ins goes by a key instead. An ordinary disconnect preserves permission for that name. Closing the project, turning off agent access or disconnecting the client in Settings → Agents clears the corresponding permission.
 
+## When the person opens another alternative
+
+A project can hold [alternatives](../guide/key-commands.md#project-alternatives), versions of the song beside each other. Agents work in the one that the window shows, and only the person changes over. Once a song has several, `look` and `read project` give the name of the open one in `alternative`. Any other `read` gives it when it is not the one that this connection read last.
+
+- After a change, `do` and `undo` change nothing until this connection has called `look` or `read`. The error names the alternative that is open now. This also holds for a new connection that has not read anything yet.
+- Short IDs mean the same track or region in every alternative that has it. The numbers of notes, takes and transients count anew, so read those lists again.
+- `undo` and `read history` are about the open alternative. A repeated request with the same ID gets the old reply only in the alternative where it was sent.
+- The person can’t change over while a job of an agent bounces, measures or imports.
+
 ## Protocol
 
 The client starts `moss mcp [--profile DIR]` and exchanges one JSON-RPC 2.0 message per line over standard input and output. Moss supports 2025-06-18, 2025-03-26 and 2024-11-05. Version 2025-03-26 also accepts a batch of requests as an array on one line. Input lines can be up to 1 MiB each.

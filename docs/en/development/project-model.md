@@ -347,7 +347,7 @@ Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second p
 
 ## Project alternatives
 
-A project can hold several versions of a song beside each other, like the branches of git. So far only the model has them. The app does not offer them yet.
+A project can hold several versions of a song beside each other, like the branches of git. A person finds them in **File → Project Alternatives**, see [the guide](../guide/key-commands.md#project-alternatives). Songs with alternatives are not shared yet.
 
 All alternatives share one `changes.log`, one room and one sequence of server numbers. An `Editor` has one of them open, and its project, history and undo are about that one. Every project has **Main**, which is stored as it always was. Versions up to 0.2.11 know nothing else. [alternatives.rs](../../../crates/project-model/src/alternatives.rs) holds the rule and the format below. Both are permanent.
 
@@ -400,6 +400,22 @@ A name is one line of at most 128 bytes. Moss shows as much of a longer one, and
 
 - Opening an alternative is the same as closing the project and opening it with that one, so both show and tell the same. Moss reads the log again. With 100,000 changes and ten alternatives, that took 59–68 ms on a Mac mini (`examples/speed.rs`). If each of the ten begins in the one before, the last one takes about twice as long. The folder, the session, the clock, the counter of object IDs and the changes to send stay. If Moss cannot read the log, nothing changes, and it asks the person to use Save As: that writes a copy from memory, where everything still is.
 - Changes that do not belong to the open alternative stay in memory as they are stored. They count in `Editor::seen`, `Editor::unsent` and `Editor::take_outgoing` like all others.
-- `Editor::open` opens Main and stays there, because the app cannot show or leave another alternative yet. `Editor::open_as_left` opens the one that was open last. If that cannot be opened, it opens Main and says why.
+- `Editor::open` opens the one that was open last. If that cannot be opened, it opens Main and says why.
+- `Editor::read_alternative` reads another one and changes nothing. `Editor::go_to` then writes record 5 and opens it. The session needs the two apart, see [Going to another alternative](#going-to-another-alternative).
 - [Crossed edits](#when-two-people-edit-at-once) are settled in the open alternative only. In another one, they are settled as soon as their author opens it. `Editor::is_settled` and `Editor::awaited` speak of the open one, too. That is enough as long as nobody can make an alternative in a shared song. It has to change before that, because in a copy or on another server it can be too late.
 - Save As copies all alternatives and gives each of them the new name. This works also while one is open that is locked because it holds something newer.
+- Until alternatives can be shared, `Session::share`, joining with an old copy and moving to another server refuse a song that has any, also deleted ones. New Alternative refuses in a shared song. A version that does not know alternatives can share such a song all the same. Moss then does not connect it.
+
+### Going to another alternative
+
+[session/alternatives.rs](../../../crates/project-session/src/session/alternatives.rs) does what closing and opening does, but the window, the lock of the folder, the engine and the plug-in processes stay. A test goes through random songs and compares both ways. The order matters:
+
+1. Check that nothing is under way that would write into the wrong song: recording, recovery, import, bounce, bounce in place, a measurement or an agent’s import.
+2. Read the other alternative. After this step nothing about it can fail any more.
+3. Ask the plug-ins for settings that have changed, for at most two seconds. If one gives none, refuse and name it. Up to here nothing has changed, also not on the disk.
+4. End what a hand holds or listens to: fader and knob rides, auditions, previews. What they write belongs to the song that is left. Automation goes to Read.
+5. Write record 5 and open the other one.
+6. Give the plug-ins their settings, or start and end them. A plug-in whose settings are the same in both gets them again if a curve, a knob or a controller has moved something that the other song does not set. Then the engine sends the automation curves again, because it skips values that it has sent already.
+7. Go on in the same bar, if the song plays.
+
+Solo, record enable, the selection, the cycle and the zoom stay, as with Go Back. A key that is held down goes on.
