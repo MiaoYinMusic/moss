@@ -122,7 +122,7 @@ impl Render for AudioEditor {
                     }
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-                    if phase.capture() && e.button == MouseButton::Left {
+                    if phase.capture() && view.read(cx).is_held_with(e.button) {
                         view.update(cx, Self::release);
                     }
                 });
@@ -150,6 +150,7 @@ impl Render for AudioEditor {
             .border_color(theme::border())
             .focus(|s| s.border_color(theme::focus()))
             .on_key_down(cx.listener(Self::key_down))
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             // Over a region, these are about the marker and the view in here.
             .when(self.pitch_mode(), |view| {
                 view.on_action(Self::on::<DeleteSelection>(cx, |e, cx| {
@@ -410,8 +411,15 @@ impl AudioEditor {
         })
     }
 
-    fn cursor(&self, window: &Window) -> Option<CursorStyle> {
+    pub(super) fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
+        let has_zoom_tool = match &self.gesture {
+            Some(gesture) => matches!(gesture.drag, Drag::Zoom),
+            None => widgets::has_zoom_tool(window.modifiers()) && self.areas.lane.contains(&p),
+        };
+        if has_zoom_tool {
+            return Some(CursorStyle::Crosshair);
+        }
         if self.pitch_mode() {
             return None;
         }
@@ -741,6 +749,11 @@ impl AudioEditor {
                 format!("{}    {ms:+.1} ms", position(tick.round() as Ticks))
             }
             Drag::Marker(_) => return,
+            Drag::Zoom => {
+                let area = widgets::area_between(gesture.pressed, gesture.now);
+                let area = area.intersect(&self.areas.lane);
+                return rect(window, area, theme::text().opacity(0.16));
+            }
         };
         paint_tag(text, gesture.now, bounds, window, cx);
     }

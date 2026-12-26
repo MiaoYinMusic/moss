@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::commands::{DeleteSelection, SliceAtTransients, ZoomIn};
-use gpui::{Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
+use crate::ui_tests::zoom::{HANDS, draw_around, let_go, zoom_tool};
+use gpui::{CursorStyle, Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
 use moss_project_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
 use moss_project_session::Transient;
 use std::cell::RefCell;
@@ -627,4 +628,79 @@ fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAp
         })
         .collect();
     assert_eq!(shifts, [(1200, 2), (-1200, 2), (1200, 2), (100, 2)]);
+}
+
+#[gpui::test]
+fn the_zoom_tool_zooms_sideways_and_changes_nothing_in_the_project(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let editor = rig.editor.clone();
+    rig.cx.update(|_, cx| {
+        cx.subscribe(&editor, |_, _: &OpenMenu, _| panic!("opened a menu"))
+            .detach();
+    });
+    rig.double_click(rig.at(24_000, 0.25));
+    rig.apply();
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    for mode in [FlexMode::Slicing, FlexMode::Pitch] {
+        rig.project.set_track_flex(track, Some(mode)).unwrap();
+        rig.show(&[DRUMS]);
+        rig.take();
+        let all = rig.read(|e| e.viewport);
+        for hand in 0..HANDS.len() {
+            // Both begin on something that one can drag: a marker, or else a note.
+            let on_note = |e: &AudioEditor| {
+                let region = e.region(DRUMS).unwrap();
+                e.bar(region, region.notes().next().unwrap(), 0).center()
+            };
+            let from = match mode {
+                FlexMode::Pitch => rig.read(on_note),
+                _ => rig.at(24_000, 0.25),
+            };
+            let to = point(rig.at(72_000, 0.0).x, from.y + px(40.));
+            let [start, end] = [from.x, to.x].map(|x| rig.read(|e| e.tick(x)));
+            zoom_tool(rig.cx, from, to, hand);
+            let [left, right] = [start, end].map(|tick| rig.read(|e| e.x(tick)));
+            let lane = rig.read(|e| e.areas.lane);
+            let margin = lane.size.width * 0.03;
+            assert!(
+                (lane.left()..lane.left() + margin).contains(&left),
+                "{hand}"
+            );
+            assert!(
+                (lane.right() - margin..lane.right()).contains(&right),
+                "{hand}"
+            );
+            let phrase = rig.read(|e| e.viewport);
+            // One cannot zoom upright here, and that is no click either.
+            zoom_tool(rig.cx, from, from + point(px(3.), px(30.)), hand);
+            assert_eq!(rig.read(|e| e.viewport), phrase);
+            for _ in 0..2 {
+                zoom_tool(rig.cx, from, from, hand);
+                assert_eq!(rig.read(|e| e.viewport), all, "{hand}");
+            }
+        }
+        assert_eq!(rig.take(), []);
+    }
+
+    let from = rig.at(12_000, 0.5);
+    let to = rig.at(48_000, 0.5);
+    draw_around(rig.cx, from, to, 1);
+    let cursor = |rig: &mut Rig| rig.cx.update(|w, cx| editor.read(cx).cursor(w));
+    assert_eq!(cursor(&mut rig), Some(CursorStyle::Crosshair));
+    let before = rig.read(|e| e.viewport);
+    rig.cx.simulate_keystrokes("escape");
+    let_go(rig.cx, to, 1);
+    assert_eq!(rig.read(|e| e.viewport), before);
+}
+
+#[gpui::test]
+fn command_plus_zooms_in_here_and_not_in_the_tracks(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.click(rig.at(24_000, 0.25), 1);
+    let before = rig.read(|e| e.viewport.ticks_per_px());
+    rig.cx.simulate_keystrokes("cmd-=");
+    assert!(rig.read(|e| e.viewport.ticks_per_px()) < before);
+    rig.cx.simulate_keystrokes("cmd--");
+    assert!((rig.read(|e| e.viewport.ticks_per_px()) - before).abs() < 0.001);
+    assert!(rig.passed_on.borrow().is_empty());
 }

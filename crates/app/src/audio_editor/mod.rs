@@ -29,7 +29,7 @@ use moss_project_session::Analysis;
 
 use crate::menus::{OpenMenu, Popup};
 use crate::timeline::grid::{Grid, Snap};
-use crate::timeline::viewport::{Extent, Viewport};
+use crate::timeline::viewport::{Extent, FormerViews, Viewport};
 use crate::widgets::theme::TrackColors;
 use crate::widgets::{self, Menus};
 
@@ -227,6 +227,7 @@ impl Held {
 enum Drag {
     Seek(Ticks),
     Marker(Held),
+    Zoom,
 }
 
 struct Gesture {
@@ -261,6 +262,7 @@ pub struct AudioEditor {
     /// The marker at the pointer when a double click began.
     first_click: Option<(ClipId, i64)>,
     viewport: Viewport,
+    former: FormerViews,
     areas: Areas,
     fit_pending: bool,
     wave_zoom: f32,
@@ -285,6 +287,7 @@ impl AudioEditor {
             marker: None,
             first_click: None,
             viewport: Viewport::default(),
+            former: FormerViews::default(),
             areas: Areas::default(),
             fit_pending: true,
             wave_zoom: WAVE_ZOOM.start,
@@ -320,6 +323,7 @@ impl AudioEditor {
         self.fit_pending |= mode_changed;
         if is_other {
             self.fit_pending = true;
+            self.former = FormerViews::default();
         } else if was_selected != self.selected && !self.fit_pending {
             let left = self.viewport.tick_at(0.0);
             let right = self.viewport.tick_at(self.areas.lane.size.width.into());
@@ -477,6 +481,19 @@ impl AudioEditor {
         self.viewport.fit(start..end, 0..1, 0.0..0.0, extent);
     }
 
+    /// As in the tracks area, but only sideways: there is just one lane.
+    fn zoom_to(&mut self, area: Rect) {
+        let area = area.intersect(&self.areas.lane);
+        let (before, extent) = (self.viewport, self.extent());
+        if area.size.width >= widgets::MIN_ZOOM_AREA {
+            let time = self.tick(area.left()) as Ticks..self.tick(area.right()).ceil() as Ticks;
+            self.viewport.fit_time(time, extent);
+            self.former.keep(before, self.viewport);
+        } else if area.size.height < widgets::MIN_ZOOM_AREA {
+            self.former.go_back(&mut self.viewport, extent);
+        }
+    }
+
     fn tick(&self, x: Pixels) -> f64 {
         let x = x - self.areas.lane.left();
         self.viewport.tick_at(x.into())
@@ -602,17 +619,23 @@ impl AudioEditor {
     }
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.press_for_menu(event, window, cx) || event.button != MouseButton::Left {
+        let (p, m) = (event.position, event.modifiers);
+        let zooms = widgets::wants_zoom(event)
+            && self.gesture.is_none()
+            && self.pitch.drag.is_none()
+            && self.areas.lane.contains(&p);
+        if !zooms && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left) {
             return;
         }
         self.focus.focus(window, cx);
         self.cancel(cx);
-        let (p, m) = (event.position, event.modifiers);
-        if self.pitch_mode() && self.waves().contains(&p) {
+        if !zooms && self.pitch_mode() && self.waves().contains(&p) {
             self.pitch_press(p, m, false, window, cx);
             return;
         }
-        let drag = if self.areas.ruler.contains(&p) {
+        let drag = if zooms {
+            Some(Drag::Zoom)
+        } else if self.areas.ruler.contains(&p) {
             self.seek(p, m).map(Drag::Seek)
         } else if let Some(region) = self.region_at(p) {
             let clip = region.clip.id;
@@ -659,6 +682,13 @@ impl AudioEditor {
         Some(self.grid.snap(self.tick(p.x), bars, scale, modifiers))
     }
 
+    /// Whether the drag goes on while this button is down. The Zoom tool has either one,
+    /// see [`widgets::wants_zoom`].
+    fn is_held_with(&self, button: MouseButton) -> bool {
+        let zooms = matches!(&self.gesture, Some(g) if matches!(g.drag, Drag::Zoom));
+        button == MouseButton::Left || button == MouseButton::Right && zooms
+    }
+
     fn moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if self.pitch.drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
@@ -668,7 +698,7 @@ impl AudioEditor {
             }
             return;
         }
-        if event.pressed_button != Some(MouseButton::Left) && self.gesture.is_some() {
+        if !(event.pressed_button).is_some_and(|button| self.is_held_with(button)) {
             self.release(cx);
         }
         let (p, m) = (event.position, event.modifiers);
@@ -687,7 +717,7 @@ impl AudioEditor {
         match &mut gesture.drag {
             Drag::Seek(tick) => *tick = self.seek(p, m).unwrap_or(*tick),
             Drag::Marker(held) if gesture.moved => self.drag_marker(held, gesture.pressed, p, m),
-            Drag::Marker(_) => {}
+            Drag::Marker(_) | Drag::Zoom => {}
         }
         self.gesture = Some(gesture);
         cx.notify();
@@ -729,6 +759,7 @@ impl AudioEditor {
         };
         cx.notify();
         match gesture.drag {
+            Drag::Zoom => self.zoom_to(widgets::area_between(gesture.pressed, gesture.now)),
             Drag::Seek(tick) => cx.emit(AudioEvent::GoTo(tick)),
             Drag::Marker(held) => {
                 let region = self.region(held.clip);
