@@ -365,8 +365,29 @@ fn auditions_end_and_what_was_undone_does_not_come_back() {
     rig.play_file(file, 0).unwrap();
     rig.play_for(MOMENT);
     rig.audition(Some(keys));
+    let region = rig.project().clips().last().unwrap().clone();
+    rig.hold_region_gains([(region.id, -20.0)].into());
     rig.open_alternative(ChangeId::MAIN).unwrap();
     assert_eq!(rig.listening(), None);
+    assert_eq!(rig.region_gain(&region), region.gain_db);
+    // The keyboard plays what is selected again, and that is nothing.
+    rig.select_track(None);
+    rig.play_for(MOMENT);
+    send(
+        &rig,
+        Message::NoteOn {
+            key: 64,
+            velocity: 100,
+        },
+    );
+    assert_eq!(peak(&rig.play_for(MOMENT)), 0.0);
+    send(
+        &rig,
+        Message::NoteOff {
+            key: 64,
+            velocity: 0,
+        },
+    );
 
     // A recording that Undo has hidden is not in any song.
     rig.select_track(Some(keys));
@@ -801,6 +822,60 @@ fn write_into(path: &PathBuf, bytes: &[u8]) {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
     file.write_all(bytes).unwrap();
+}
+
+/// What the hands hold could not be written any more.
+#[test]
+fn nothing_ends_on_a_full_disk() {
+    // To a process, a disk is full as well when no file may get any larger.
+    let small_files = "trap '' XFSZ; ulimit -f 400; exec \"$0\" --exact on_a_full_disk --ignored";
+    let done = std::process::Command::new("/bin/sh")
+        .args(["-c", small_files])
+        .arg(std::env::current_exe().unwrap())
+        .env("MOSS_FULL_DISK", "")
+        .status();
+    assert!(done.unwrap().success());
+}
+
+#[test]
+#[ignore = "runs in a process that can only write small files"]
+fn on_a_full_disk() {
+    if std::env::var_os("MOSS_FULL_DISK").is_none() {
+        return;
+    }
+    let (mut rig, keys, _) = song();
+    let slow = rig.new_alternative("Slow").unwrap();
+    let largest = {
+        use std::io::Write;
+        let mut file = std::fs::File::create(rig.folder().join("Large")).unwrap();
+        while file.write_all(&[0; 512]).is_ok() {}
+        file.metadata().unwrap().len()
+    };
+    let mut beat = 0;
+    // Still enough for a ride.
+    while (log(&rig).len() as u64) < largest - 10 * 1024 {
+        beat += BEAT;
+        rig.edit(|e| e.add_marker(beat, &"Verse ".repeat(100)))
+            .unwrap();
+    }
+    let of = Automated::Volume(keys);
+    rig.set_automation_mode(&[keys], AutomationMode::Latch);
+    rig.play_from(0);
+    rig.play_for(BEAT_TIME);
+    rig.hold(of, -20.0);
+    rig.play_for(BEAT_TIME);
+    let before = (shown(&rig), log(&rig));
+    let why = rig.open_alternative(ChangeId::MAIN).unwrap_err();
+    assert!(why.to_string().contains("disk"), "{why}");
+    let why = rig.new_alternative("Short").unwrap_err();
+    assert!(why.to_string().contains("disk"), "{why}");
+    assert!((shown(&rig), log(&rig)) == before);
+    rig.play_for(BEAT_TIME);
+    rig.release(of).unwrap();
+    rig.stop();
+    rig.tick();
+    assert!(rig.project().points(of).len() > 1);
+    assert_eq!(rig.editor().alternative(), slow);
 }
 
 #[test]

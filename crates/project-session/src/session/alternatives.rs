@@ -42,7 +42,7 @@ impl Session {
     }
 
     /// Opens another alternative, as if the song had been closed in between, but goes on
-    /// playing. If it fails, the old one is still open, as it was.
+    /// playing. If it fails, the old one is still open.
     pub fn open_alternative(&mut self, id: ChangeId) -> Result<(), SessionError> {
         if id == self.core.editor.alternative() {
             return Ok(());
@@ -147,7 +147,6 @@ impl Session {
         self.sounds.end_parameter_rides(&mut self.core);
         self.automation.close(&mut self.core);
         self.core.mix.modes.clear();
-        self.sharing.follow(&mut self.core, false);
     }
 
     /// What opening does, as far as it is not kept. The song that was open had these bars, and
@@ -202,7 +201,44 @@ fn same_place(before: &Bars, after: &Bars, tick: Ticks) -> Ticks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moss_project_model::{TICKS_PER_WHOLE, TimeSignature};
+    use crate::session::job_edit;
+    use crate::support::Rig;
+    use moss_project_model::{EditConflict, Outcome, TICKS_PER_WHOLE, TimeSignature, TrackKind};
+
+    /// Not even the last number of an agent, or its next step would be one of an old one.
+    #[test]
+    fn nothing_is_known_of_the_song_that_is_left() {
+        let mut rig = Rig::new("Anna");
+        let slow = rig.new_alternative("Slow").unwrap();
+        for _ in 0..3 {
+            let by = rig.agent_edit("Codex", "Add a Track");
+            job_edit(&mut rig.core.editor, Some(&by), "", |e| {
+                e.add_track(TrackKind::Audio, "Voice", None)
+            })
+            .unwrap();
+        }
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        let song = rig.song();
+        rig.open_song(&song);
+        let author = rig.agent_edit("Codex", "Look").agent;
+        assert_eq!(author.task, 1);
+        let crossing = EditConflict {
+            changes: Vec::new(),
+            author: moss_project_model::Author {
+                person: rig.editor().me(),
+                agent: Some(author),
+            },
+            outcome: Outcome::TakenBack,
+            text: "It was taken back.".to_owned(),
+        };
+        rig.crossings.push(crossing);
+        rig.loops_failed = true;
+
+        rig.open_alternative(slow).unwrap();
+        assert_eq!(rig.agent_edit("Codex", "Look").agent.task, 4);
+        assert_eq!(rig.take_crossings(9, |_| true), (Vec::new(), 0));
+        assert!(!rig.loops_failed);
+    }
 
     #[test]
     fn the_same_place_is_in_the_same_bar() {
