@@ -14,12 +14,17 @@ const NO_FOLLOW: i32 = 0x100;
 #[cfg(target_os = "linux")]
 const NO_FOLLOW: i32 = 0o400000;
 
-/// On Windows, a new file is as private as its folder, and `check_file` keeps links out.
+#[cfg(unix)]
 pub(crate) fn options() -> OpenOptions {
     let mut options = File::options();
-    #[cfg(unix)]
     options.custom_flags(NO_FOLLOW).mode(0o600);
     options
+}
+
+/// A new file is as private as its folder, and `check_file` keeps links out.
+#[cfg(windows)]
+pub(crate) fn options() -> OpenOptions {
+    File::options()
 }
 
 /// A disk and a number there. A file or folder keeps them when it gets another name.
