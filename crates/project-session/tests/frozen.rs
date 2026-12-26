@@ -14,10 +14,10 @@ use moss_project_model::{
     Automated, EditError, NewTake, NewTakes, StackKind, Tap, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    BounceRange, Effect, Format, FreezeState, LiveEvent, OfflineInput, SAMPLE_RATE, Session,
-    SessionError, SlotStatus,
+    BounceRange, Effect, Format, FreezeState, LiveEvent, OfflineInput, RegionSound, SAMPLE_RATE,
+    Session, SessionError, SharingStatus, SlotStatus,
 };
-use support::{FakePlugins, Rig, TICK, difference, effect, peak};
+use support::{FakePlugins, Rig, TICK, difference, effect, peak, until};
 
 // ---- helpers ------------------------------------------------------------------------
 
@@ -661,4 +661,76 @@ fn listening_to_a_take_needs_a_live_track() {
     // It is not frozen while somebody listens.
     let why = rig.freeze_track(track).unwrap_err().to_string();
     assert!(why.starts_with("Stop listening to the take"), "{why}");
+}
+
+// ---- others -------------------------------------------------------------------------
+
+/// Ben joins Anna's song. He has none of her plug-ins.
+fn ben_joins(anna: &mut Rig) -> Rig {
+    anna.share().unwrap();
+    let mut ben = Rig::without_project("Ben");
+    ben.plugins.uninstall(&effect());
+    ben.plugins.uninstall(&support::instrument());
+    anna.until("Anna can invite him", |anna| {
+        anna.sharing().status == SharingStatus::Connected && anna.sharing().unsent == 0
+    });
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    ben
+}
+
+#[test]
+fn somebody_without_the_plug_ins_hears_a_frozen_track() {
+    let mut anna = Rig::new("Anna");
+    let (track, heard) = frozen_bass(&mut anna);
+    let mut ben = ben_joins(&mut anna);
+    let clip = anna.project().clips_on(track).next().unwrap().id;
+    until([&mut anna, &mut ben], "Ben has the sound", |[_, ben]| {
+        ben.region_sound(clip) == Some(RegionSound::UpToDate)
+    });
+    let his = listen(&mut ben, 2);
+    let most = difference(&heard, &his);
+    assert!(most < 1e-4, "{most}");
+    assert_eq!(anna.freeze_state(track), FreezeState::Frozen);
+    assert_eq!(ben.freeze_state(track), FreezeState::Live);
+    assert!(anna.plugins.running().is_empty());
+}
+
+#[test]
+fn somebody_else_can_change_a_frozen_track() {
+    let mut anna = Rig::new("Anna");
+    let (track, heard) = frozen_bass(&mut anna);
+    let mut ben = ben_joins(&mut anna);
+    let clip = anna.project().clips_on(track).next().unwrap().id;
+    let see = |anna: &mut Rig, ben: &mut Rig, is_muted| {
+        until([anna, ben], "both have it", |rigs| {
+            let mut rigs = rigs.iter();
+            rigs.all(|rig| {
+                rig.project()
+                    .clip(clip)
+                    .is_some_and(|c| c.muted == is_muted)
+            })
+        })
+    };
+    see(&mut anna, &mut ben, false);
+    let steps = anna.editor().changes_since(0).count();
+    anna.plugins.is_slow.set(true);
+    ben.edit(|e| e.mute_clips(&[clip], true)).unwrap();
+    see(&mut anna, &mut ben, true);
+    // Better an old sound than none.
+    assert_same("until the plug-ins play", &heard, &listen(&mut anna, 2));
+    assert_eq!(anna.freeze_state(track), FreezeState::Changed);
+    let notices = anna.notices().join(" ");
+    assert!(notices.contains("“Bass” has changed"), "{notices}");
+    anna.plugins.is_slow.set(false);
+    until_all_play(&mut anna, track);
+    assert_eq!(peak(&listen(&mut anna, 2)), 0.0);
+
+    ben.edit(|e| e.mute_clips(&[clip], false)).unwrap();
+    see(&mut anna, &mut ben, false);
+    until_unloaded(&mut anna);
+    assert_eq!(anna.freeze_state(track), FreezeState::Frozen);
+    assert_same("as before", &heard, &listen(&mut anna, 2));
+    let new = anna.editor().changes_since(0).skip(steps);
+    let labels: Vec<_> = new.map(|change| change.label.as_str()).collect();
+    assert_eq!(labels, ["Mute Region", "Unmute Region"]);
 }
