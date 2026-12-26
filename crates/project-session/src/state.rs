@@ -244,6 +244,8 @@ pub(crate) struct Core {
     pub thawing: BTreeSet<TrackId>,
     pub transport: Transport,
     pub audition: Option<crate::take_audition::TakeAudition>,
+    /// The tracks that play another take for it.
+    pub audition_tracks: BTreeSet<TrackId>,
     /// When takes were heard from rest. Plug-in moves can arrive late, even after the
     /// next one has begun.
     pub private: Vec<std::ops::Range<u64>>,

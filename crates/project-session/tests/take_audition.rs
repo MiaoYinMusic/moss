@@ -494,10 +494,14 @@ fn a_locked_microphone_follows_the_take_only_with_groups_on() {
     rig.set_groups_active(true);
     rig.audition_take(clip, id, None, true).unwrap();
     levels(&rig.play_for(MOMENT), 0.125);
+    let why = rig.freeze_track(other).unwrap_err().to_string();
+    assert!(why.contains("Stop listening to the take"), "{why}");
     rig.set_groups_active(false);
     rig.audition_take(clip, id, None, true).unwrap();
     let heard = rig.play_for(MOMENT);
     assert_eq!(&heard[heard.len() - 2..], &[0.125, 0.5]);
+    let job = rig.freeze_track(other).unwrap();
+    assert!(rig.cancel(job));
     rig.end_audition();
     let heard = rig.play_for(MOMENT);
     assert_eq!(&heard[heard.len() - 2..], &[0.375, 0.5]);

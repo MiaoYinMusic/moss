@@ -77,7 +77,7 @@ impl Core {
 
     /// A take on this track is played instead of the chosen one.
     pub fn auditions_on(&self, track: TrackId) -> bool {
-        self.audition.is_some_and(|run| run.place.0 == track)
+        self.audition.is_some() && self.audition_tracks.contains(&track)
     }
 
     /// Something is auditioned from rest.
@@ -162,6 +162,7 @@ impl Session {
             here,
         };
         self.core.audition = Some(run);
+        self.hears_takes_on(&dirty, run);
         self.core.changed.transport = true;
         if let Err(error) = self.start_when_ready(run) {
             self.end_audition();
@@ -347,7 +348,14 @@ impl Session {
         }
         self.check_takes(&project, &dirty, clip, run.info.take)?;
         self.planner.try_take(&project, &dirty, &self.sounds);
+        self.hears_takes_on(&dirty, run);
         Ok(())
+    }
+
+    /// The other microphones of the take are among them.
+    fn hears_takes_on(&mut self, dirty: &Dirty, run: TakeAudition) {
+        let tracks = dirty.tracks.iter().copied().chain([run.place.0]);
+        self.core.audition_tracks = tracks.collect();
     }
 
     fn start_when_ready(&mut self, mut run: TakeAudition) -> Result<(), SessionError> {

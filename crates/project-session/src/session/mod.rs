@@ -302,6 +302,7 @@ impl Session {
                 thawing: Default::default(),
                 transport: Transport::default(),
                 audition: None,
+                audition_tracks: Default::default(),
                 private: Vec::new(),
                 mix: Mix {
                     is_new: true,
