@@ -98,16 +98,18 @@ fn whoever_joins_a_song_with_alternatives_learns_that_they_cannot_be_shared() {
     let mut a = shared();
     let mut b = Rig::without_project("Ben");
     b.join(&a.sharing().invite.clone().unwrap());
-    // As Moss 0.2.10 sends it: it passes on what it does not know.
+    // As Moss 0.2.10 sends it: it passes on what it does not know. This one would give up as
+    // soon as anything arrives, so it goes out before Anna looks.
     a.core.editor.new_alternative("Slow").unwrap();
+    let session: &mut Session = &mut a;
+    session.sharing.catch_up(&mut session.core);
     let refused = |rig: &Rig| match &rig.sharing().status {
         SharingStatus::Refused(why) => why.contains("has alternatives"),
         _ => false,
     };
-    // Anna also gets back what she has sent.
-    until([&mut a, &mut b], "both are told", |rigs| {
-        rigs.iter().all(|rig| refused(rig))
-    });
+    until([&mut b], "Ben is told", |rigs| refused(rigs[0]));
+    // Anna gets back what she has sent.
+    until([&mut a], "Anna is told", |rigs| refused(rigs[0]));
     assert!(b.sharing.client.is_none());
     b.open();
     assert!(matches!(b.sharing().status, SharingStatus::Refused(_)));
