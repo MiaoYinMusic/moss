@@ -227,7 +227,8 @@ fn go_there_and_back(path: &Path, mut setup: Setup) {
         s.project().instrument(keys).unwrap().state.is_some()
     });
     s.new_alternative("Slow").unwrap();
-    for round in 0.. {
+    let mut round = 0;
+    loop {
         until(|| {
             s.tick();
             s.slot_state(organ).status == SlotStatus::Ready
@@ -248,6 +249,7 @@ fn go_there_and_back(path: &Path, mut setup: Setup) {
         s.advance(TICK);
         s.open_alternative(other).unwrap();
         other = here;
+        round += 1;
     }
 }
 
