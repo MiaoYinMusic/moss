@@ -17,7 +17,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 
 use moss_media_files::Store;
 use moss_project_model::{
-    Editor, FileHash, FolderError, Person, PersonId, ProjectFolder, Snapshot,
+    Editor, FileHash, FolderError, Person, PersonId, ProjectFolder, Snapshot, bring_back,
 };
 
 use moss_project_model::file_name;
@@ -74,6 +74,7 @@ impl Template {
 
     /// Those that are there, sorted by name.
     pub fn all(profile: &Path) -> Vec<Self> {
+        bring_back(&Self::folder(profile));
         let entries = fs::read_dir(Self::folder(profile)).into_iter().flatten();
         let template = |entry: io::Result<fs::DirEntry>| {
             let path = entry.ok()?.path();

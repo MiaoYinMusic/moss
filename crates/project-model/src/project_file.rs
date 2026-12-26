@@ -2,6 +2,7 @@
 //! after the complete new contents have been written beside it.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 #[cfg(unix)]
@@ -291,20 +292,29 @@ fn rename(from: &Path, to: &Path, can_work: impl Fn() -> bool) -> io::Result<()>
     }
 }
 
+/// A project that [`exchange`] has put aside. A ULID follows, which has the time in it, then a
+/// hyphen and the name.
+pub(crate) const ASIDE: &str = ".moss-aside-";
+
 /// Each of two folders gets the name of the other, so that there is never none of a name.
-/// Where the disk cannot do that, there is none for a moment.
+/// Where the disk cannot do that, there is none for a moment. If Moss ends in this moment,
+/// `bring_back` in `template.rs` finds the old one.
 pub(crate) fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     if exchange_names(a, b).is_ok() {
         return Ok(());
     }
-    let aside = temporary(b);
+    let mut aside = OsString::from(format!("{ASIDE}{}-", ulid::Ulid::generate()));
+    aside.push(b.file_name().unwrap_or_default());
+    let aside = b.with_file_name(aside);
     rename_folder(b, &aside)?;
     if let Err(error) = rename_folder(a, b) {
         rename_folder(&aside, b)?;
         return Err(error);
     }
-    rename_folder(&aside, a)
+    // The new one is there, and that counts. `bring_back` deletes what is left.
+    let _ = rename_folder(&aside, a);
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

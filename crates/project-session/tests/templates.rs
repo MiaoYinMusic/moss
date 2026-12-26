@@ -648,7 +648,7 @@ fn a_crash_between_two_templates_loses_none() {
     assert!(names(&rig).is_empty(), "another Moss may be exchanging it");
     fs::rename(&now, &old).unwrap();
     assert_eq!(names(&rig), ["Rock"]);
-    assert_eq!(begin(&rig, &rock, "Song").project().track_count(), 0);
+    assert_eq!(begin(&rig, &rock, "New").project().track_count(), 0);
 
     // Here the new one is there already, and only the old one was not deleted any more.
     let jazz = save(&mut rig, "Jazz");

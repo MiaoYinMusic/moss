@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::change::{Author, Change, ChangeKind, Write};
 use crate::change_table::Record;
@@ -25,6 +26,7 @@ use crate::edit::slots::FIRST_STATE;
 use crate::history::is_quiet;
 use crate::project::id::random_session;
 use crate::project::value::{Birth, Value};
+use crate::project_file::ASIDE;
 use crate::project_folder::{LOG, Settings, remove_folder};
 use crate::{
     Automated, ChangeId, Clip, Clock, Document, EditError, Editor, Field, FileHash, FolderError,
@@ -141,6 +143,7 @@ impl Snapshot {
         replace: bool,
     ) -> Result<(), FolderError> {
         let folder = path.parent().unwrap_or(Path::new(""));
+        bring_back(folder);
         remove_unfinished(folder);
         let taken = || FolderError::AlreadyExists(path.to_owned());
         let id = || project_file::id_at(path).ok();
@@ -208,13 +211,16 @@ impl Snapshot {
 /// What a crash has left of a project that was being written begins with this.
 const UNFINISHED: &str = ".moss-unfinished-";
 
+/// What is older than this, nobody is just moving to its place.
+const MOVED: Duration = Duration::from_secs(60);
+
 /// Whoever moves a project to its place on Windows cannot lock it meanwhile. Its log has just
 /// been written then, and that of a crash is older.
 #[cfg(windows)]
 fn may_be_left(log: &Path) -> bool {
     let written = log.metadata().and_then(|meta| meta.modified());
     let age = written.ok().and_then(|time| time.elapsed().ok());
-    age.is_some_and(|age| age > std::time::Duration::from_secs(60))
+    age.is_some_and(|age| age > MOVED)
 }
 
 #[cfg(unix)]
@@ -230,6 +236,29 @@ fn remove_unfinished(folder: &Path) {
         let is_unfinished = name.to_str().is_some_and(|it| it.starts_with(UNFINISHED));
         if is_unfinished && may_be_left(&entry.path().join(LOG)) {
             ProjectFolder::remove(&entry.path());
+        }
+    }
+}
+
+/// Where a disk cannot exchange two names, a crash can leave a template under a name that nobody
+/// sees, see [`project_file::exchange`]. It gets its own back, or goes away if the new one is
+/// there.
+pub fn bring_back(folder: &Path) {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    for entry in entries {
+        let name = entry.file_name();
+        let aside = name.to_str().and_then(|name| name.strip_prefix(ASIDE));
+        let Some((id, name)) = aside.and_then(|name| name.split_once('-')) else {
+            continue;
+        };
+        let since = ulid::Ulid::from_string(id).map(|id| id.datetime().elapsed());
+        if !matches!(since, Ok(Ok(age)) if age > MOVED) {
+            continue;
+        }
+        let path = folder.join(name);
+        match project_file::id_at(&path) {
+            Ok(_) => ProjectFolder::remove(&entry.path()),
+            Err(_) => drop(project_file::rename_folder(&entry.path(), &path)),
         }
     }
 }
