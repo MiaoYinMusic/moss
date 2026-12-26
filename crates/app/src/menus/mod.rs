@@ -401,7 +401,7 @@ impl ProjectWindow {
         ]
         .map(Command::key_hint);
         let sideways = format!(
-            "Zoom Horizontal   {out} {closer} or ⌘− ⌘+. Or hold ⌃⌥ and drag around an area"
+            "Zoom Horizontal   {out} {closer} or ⌘− ⌘+. Hold ⌃⌥ and drag around an area, or click to go back"
         );
         let upright = format!("Zoom Vertical   {lower} {higher}");
         let zoom = |id, shape, tip, slider: Div| {

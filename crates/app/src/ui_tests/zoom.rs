@@ -125,7 +125,7 @@ fn the_zoom_sliders_name_their_keys(cx: &mut TestAppContext) {
         for (slider, tip) in [
             (
                 "zoom-horizontal",
-                "Zoom Horizontal   ⌘← ⌘→ or ⌘− ⌘+. Or hold ⌃⌥ and drag around an area",
+                "Zoom Horizontal   ⌘← ⌘→ or ⌘− ⌘+. Hold ⌃⌥ and drag around an area, or click to go back",
             ),
             ("zoom-vertical", "Zoom Vertical   ⌘↑ ⌘↓"),
         ] {
