@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use freezing::*;
 use moss_media_files::write_wav;
-use moss_project_model::{ClipId, NewTake, NewTakes, Plugin, StackKind, TrackId, UndoScope};
+use moss_project_model::{
+    ClipId, NewTake, NewTakes, Plugin, StackKind, TrackId, TrackKind, UndoScope,
+};
 use moss_project_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, Format, FreezeState, GainMethod,
     GainProcess, GainTarget, InPlaceOptions, JobId, Normalize, RegionSound, RenderOptions,
@@ -63,6 +65,28 @@ fn song(rig: &mut Rig) -> Song {
         keys,
         hall,
     }
+}
+
+/// The same, but a kick holds the bass open, so there is a chain of three.
+fn steered_song(rig: &mut Rig) -> Song {
+    let song = song(rig);
+    let (kick, organ) = rig.add_instrument("Kick");
+    for bar in 0..5 {
+        play_notes(rig, kick, bar * BAR, BAR);
+    }
+    wait_for(rig, organ);
+    // Its sound is soft for a gain.
+    let boost = rig.insert_effect(kick, Effect::Gain, None).unwrap();
+    let duck = rig.insert_plugin(song.bass, effect(), None).unwrap();
+    wait_for(rig, duck);
+    rig.edit(|e| {
+        e.turn_knobs(boost, &[(0, Some(24.))])?;
+        e.set_side_chain(&[duck], Some(kick))?;
+        e.set_output(&[kick], None)
+    })
+    .unwrap();
+    until_all_play(rig, song.bass);
+    song
 }
 
 /// As the tracks play in the mix, with what rings on.
@@ -159,10 +183,21 @@ fn order_all(rig: &mut Rig, song: &Song) -> Vec<(&'static str, bool, Vec<Vec<f32
 fn every_export_with_a_frozen_track_sounds_as_without() {
     let mut rig = Rig::new("Anna");
     let song = song(&mut rig);
-    let live = order_all(&mut rig, &song);
+    compare_all(rig, &song);
+}
+
+#[test]
+fn every_export_with_a_steered_frozen_track_sounds_as_without() {
+    let mut rig = Rig::new("Anna");
+    let song = steered_song(&mut rig);
+    compare_all(rig, &song);
+}
+
+fn compare_all(mut rig: Rig, song: &Song) {
+    let live = order_all(&mut rig, song);
     freeze(&mut rig, song.bass).unwrap();
     let notices = rig.notices().len();
-    let frozen = order_all(&mut rig, &song);
+    let frozen = order_all(&mut rig, song);
     for ((what, from_file, live, loads), (.., files, fewer)) in live.iter().zip(&frozen) {
         assert_eq!(live.len(), files.len(), "{what}");
         for (number, (live, file)) in live.iter().zip(files).enumerate() {
@@ -225,6 +260,12 @@ fn measure(rig: &mut Rig, tracks: &[TrackId]) -> Vec<Vec<f32>> {
 
 #[test]
 fn a_meter_measures_a_frozen_track_as_without_the_freeze() {
+    for song in [song, steered_song] {
+        compare_meters(song);
+    }
+}
+
+fn compare_meters(song: fn(&mut Rig) -> Song) {
     let mut rig = Rig::new("Anna");
     let song = song(&mut rig);
     let band = rig.create_track_stack(&[song.bass, song.keys], StackKind::Folder, "Band");
@@ -414,6 +455,40 @@ fn a_frozen_track_without_its_recording_is_in_every_bounce() {
     let notices = rig.notices().join(" ");
     assert!(!notices.contains("missing"), "{notices}");
     is_up_to_date(&rig, track);
+}
+
+/// It is in the file already, so nobody needs it for that track, nor for a bus behind it.
+#[test]
+fn a_recording_that_steered_a_frozen_track_may_be_gone() {
+    let mut rig = Rig::new("Anna");
+    let (voice, file) = sing(&mut rig);
+    let (track, _) = bass(&mut rig);
+    let duck = rig.insert_plugin(track, effect(), None).unwrap();
+    wait_for(&mut rig, duck);
+    let band = rig.edit(|e| {
+        e.set_side_chain(&[duck], Some(voice))?;
+        e.set_output(&[voice], None)?;
+        let band = e.add_track(TrackKind::Bus, "Band", None)?;
+        e.set_output(&[track], band)?;
+        Ok(band)
+    });
+    let tracks = [track, band.unwrap()];
+    until_all_play(&mut rig, track);
+    freeze(&mut rig, track).unwrap();
+    let export = |rig: &mut Rig| {
+        let folder = rig.folder().to_owned();
+        let job = rig.export_tracks(&tracks, &folder, whole(BounceRange::Song));
+        let files = finish(rig, job.unwrap()).unwrap().files;
+        [read(&files[0]), read(&files[1])]
+    };
+    let before = export(&mut rig);
+    assert!(peak(&before[0]) > 1e-3 && peak(&before[1]) > 1e-3);
+    rig.close();
+    std::fs::remove_file(rig.song().join(format!("files/{file}.wav"))).unwrap();
+    rig.open();
+    assert_eq!(before, export(&mut rig));
+    let notices = rig.notices().join(" ");
+    assert!(!notices.contains("missing"), "{notices}");
 }
 
 /// As the regions show it.
