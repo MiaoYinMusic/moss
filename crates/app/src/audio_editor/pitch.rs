@@ -416,7 +416,7 @@ impl AudioEditor {
                 drag.action = Some(PitchAction::Tune(edit));
             }
         } else {
-            let b = band(drag.start, p);
+            let b = widgets::area_between(drag.start, p);
             let selected = r
                 .notes()
                 .filter(|n| self.bar(r, *n, 0).intersects(&b))
@@ -510,11 +510,4 @@ impl AudioEditor {
         cx.notify();
         true
     }
-}
-
-pub(super) fn band(a: Pt, b: Pt) -> Rect {
-    Rect::from_corners(
-        point(a.x.min(b.x), a.y.min(b.y)),
-        point(a.x.max(b.x), a.y.max(b.y)),
-    )
 }

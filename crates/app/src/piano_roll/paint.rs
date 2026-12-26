@@ -81,8 +81,13 @@ impl Render for PianoRoll {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         roll.paint(bounds, window, cx);
                     });
-                    if let Some(cursor) = roll.cursor(window) {
-                        window.set_cursor_style(cursor, &hit);
+                    match roll.cursor(window) {
+                        // A drag goes on outside of the editor.
+                        Some(cursor) if roll.gesture.is_some() => {
+                            window.set_window_cursor_style(cursor);
+                        }
+                        Some(cursor) => window.set_cursor_style(cursor, &hit),
+                        None => {}
                     }
                 });
                 // GPUI's hover flag can be false immediately after a keystroke.
@@ -110,7 +115,7 @@ impl Render for PianoRoll {
                     }
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-                    if phase.capture() && e.button == MouseButton::Left {
+                    if phase.capture() && view.read(cx).is_held_with(e.button) {
                         view.update(cx, Self::release);
                     }
                 });
@@ -134,7 +139,6 @@ impl Render for PianoRoll {
             .focus(|s| s.border_color(theme::focus()))
             .on_key_down(cx.listener(Self::key_down))
             .map(|view| self.with_note_actions(view, cx))
-            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .on_action(note_action::<ToggleSnap>(cx))
             .on_action(note_action::<ZoomIn>(cx))
             .on_action(note_action::<ZoomOut>(cx))
@@ -491,7 +495,19 @@ impl PianoRoll {
 
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
+        let m = window.modifiers();
         let drag = self.gesture.as_ref().map(|g| &g.drag);
+        match drag {
+            Some(Drag::Zoom) => return Some(CursorStyle::Crosshair),
+            Some(Drag::RulerZoom { .. }) => return Some(CursorStyle::ResizeUpDown),
+            None if widgets::has_zoom_tool(m) && self.areas.lanes.contains(&p) => {
+                return Some(CursorStyle::Crosshair);
+            }
+            None if m == Modifiers::alt() && self.is_on_bar_numbers(p) => {
+                return Some(CursorStyle::ResizeUpDown);
+            }
+            _ => {}
+        }
         if matches!(drag, Some(Drag::Height(_))) || drag.is_none() && self.on_strip_edge(p) {
             return Some(CursorStyle::ResizeUpDown);
         }
@@ -530,7 +546,7 @@ impl PianoRoll {
         let a = self.areas;
         let drag = self.gesture.as_ref().map(|g| &g.drag);
         let playhead = match drag {
-            Some(Drag::Seek(t)) => *t as f64,
+            Some(Drag::Seek(t) | Drag::RulerZoom { at: t, .. }) => *t as f64,
             _ => self.playhead,
         };
         self.paint_rows(playhead, c, window, cx);
@@ -540,19 +556,14 @@ impl PianoRoll {
             self.paint_notes(window, cx);
             self.paint_strip(window);
             let room = match drag {
-                Some(Drag::Band { .. }) => Some(a.lanes),
+                Some(Drag::Band { .. } | Drag::Zoom) => Some(a.lanes),
                 Some(Drag::Strip(StripDrag::Band { .. })) => Some(a.strip),
                 _ => None,
             };
             if let Some((g, room)) = self.gesture.as_ref().zip(room)
                 && g.moved
             {
-                let band = g.band().intersect(&room);
-                window.paint_quad(
-                    fill(band, theme::text().opacity(0.16))
-                        .border_widths(px(1.0))
-                        .border_color(theme::text().opacity(0.5)),
-                );
+                window.paint_quad(widgets::drawn_area(g.band().intersect(&room)));
             }
             let [left, right] = [c.region.0, c.region.1].map(|t| self.x(t as f64));
             for (l, r) in [(field.left(), left), (right, field.right())] {
@@ -838,7 +849,7 @@ impl PianoRoll {
             )
         };
         let text = match &g.drag {
-            Drag::Seek(t) => position(*t).to_string(),
+            Drag::Seek(t) | Drag::RulerZoom { at: t, .. } => position(*t).to_string(),
             Drag::Draw(n) => note(*n),
             Drag::Notes(e) => note(e.apply(e.anchor)),
             Drag::Velocity(values) if !values.is_empty() => {
