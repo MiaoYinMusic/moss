@@ -221,10 +221,11 @@ fn a_tail_that_nobody_hears_does_not_make_a_bounce_longer() {
             rig.edit(|e| e.set_volume(bass, -40.)).unwrap()
         }),
         ("a fade-out", |rig, _| {
-            use moss_project_model::{Automated::Volume, MIN_VOLUME_DB};
-            let points = [(BAR / 2, 0.), (BAR - 1, MIN_VOLUME_DB)];
+            use moss_project_model::{Automated::Volume, Bend, MIN_VOLUME_DB};
+            let line = |tick, value| (tick, value, Bend::STRAIGHT);
+            let points = [line(BAR / 2, 0.), line(BAR - 1, MIN_VOLUME_DB)];
             let edit = |e: &mut moss_project_model::Editor| {
-                e.write_automation_holding(Volume(TrackId::OUTPUT), BAR / 2..BAR, &points, 0.)
+                e.write_lines(Volume(TrackId::OUTPUT), BAR / 2..BAR, &points, 0., true)
             };
             rig.edit(edit).unwrap()
         }),
