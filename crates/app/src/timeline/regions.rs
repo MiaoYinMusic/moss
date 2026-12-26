@@ -145,7 +145,6 @@ pub struct RegionDrag {
 #[derive(Debug)]
 pub struct Pasted {
     ids: Vec<ClipId>,
-    track: TrackId,
     /// How the playhead moved.
     start: Ticks,
     end: Ticks,
@@ -157,7 +156,7 @@ impl Pasted {
     /// The main track of a stack stands for those in it.
     fn is_on(&self, track: TrackId, project: &Project) -> bool {
         let mut clips = self.ids.iter().filter_map(|id| project.clip(*id));
-        self.track == track || clips.any(|c| c.track == track)
+        clips.any(|c| c.track == track || project.ancestors(c.track).any(|id| id == track))
     }
 
     /// Where they are now. Somebody else may have moved or deleted them.
@@ -469,14 +468,12 @@ impl Timeline {
     ) {
         self.clipboard = clipboard;
         // Also after a cut, for when it is undone.
-        let copied = selection.track.map(|track| Pasted {
+        self.pasted = vec![Pasted {
             ids: selection.regions,
-            track,
             start: 0,
             end: 0,
             is_there: true,
-        });
-        self.pasted = copied.into_iter().collect();
+        }];
         self.automation.copied.clear();
         self.globals.clear_clipboard();
         cx.emit(Copied);
@@ -527,16 +524,9 @@ impl Timeline {
         self.document.update(cx, |w, cx| w.complain(message, cx));
     }
 
-    pub(super) fn pasted(
-        &mut self,
-        ids: Vec<ClipId>,
-        track: TrackId,
-        at: Ticks,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn pasted(&mut self, ids: Vec<ClipId>, at: Ticks, cx: &mut Context<Self>) {
         let mut pasted = Pasted {
             ids,
-            track,
             start: at,
             end: at,
             is_there: true,

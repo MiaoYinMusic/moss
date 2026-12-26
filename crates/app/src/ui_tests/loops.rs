@@ -346,3 +346,27 @@ fn the_first_copy_is_not_pasted_onto_the_original(cx: &mut TestAppContext) {
     let pasted = r.selected()[0];
     assert_eq!(r.clip(pasted), (track, BAR));
 }
+
+#[gpui::test]
+fn a_box_drawn_from_an_empty_track_does_not_put_the_original_there(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    let track = r.document.update(r.cx, |w, cx| {
+        let track = w.edit(cx, |e| {
+            e.add_track(TrackKind::Instrument, "Shaker", Some(TRACK))
+        });
+        track.unwrap()
+    });
+    r.cx.run_until_parked();
+    let (from, to) = (r.at(BAR / 2, 1), r.at(3 * BAR / 2, 0));
+    r.drag(from, to);
+    assert_eq!((r.selected(), r.selected_track()), (vec![id], track));
+    r.press("cmd-c", false);
+    let strip = r.in_seek_strip(BAR);
+    r.click(strip);
+    for start in [BAR, 2 * BAR] {
+        r.press("cmd-v", false);
+        let pasted = r.selected()[0];
+        assert_eq!(r.clip(pasted), (track, start));
+    }
+}

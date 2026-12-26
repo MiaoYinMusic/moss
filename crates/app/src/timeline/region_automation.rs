@@ -161,7 +161,7 @@ impl Timeline {
                     left_behind(w, &targets, &skipped);
                     Some(ids)
                 })?;
-                self.pasted(ids, track, at, cx);
+                self.pasted(ids, at, cx);
                 Some(())
             }
             Placement::Cut(selection) => self.cut(selection, with, cx),

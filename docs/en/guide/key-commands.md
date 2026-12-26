@@ -124,7 +124,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Regions | Drag the middle / ⌥-drag / ⌥⇧-drag | Move / copy / create a MIDI alias. ⌃A turns an alias into an independent copy |
 | Regions | Drag the lower half of either edge / upper half of the right edge | Trim / loop. Hover for the loop symbol. Drag right to repeat and see the count. The drag snaps to whole passes and stops at the next region on the track. Selected regions loop together. Regions already looping to another position stay unchanged. Drag the right edge of the last pass to change the count or drag back to the first pass to turn looping off |
 | Regions | ⌃M / ⌃L / ⌘R | Mute / loop to the next region or project end / repeat |
-| Regions | ⌘A / ⌘C / ⌘X / ⌘V | Select all / copy / cut / paste on the selected track at the playhead. Repeated pastes follow one another. When stopped, the playhead moves past the pasted material. If it sits inside the original or a copy, the paste follows that region to avoid overlap |
+| Regions | ⌘A / ⌘C / ⌘X / ⌘V | Select all / copy / cut / paste on the selected track at the playhead. Repeated pastes follow one another. When stopped, the playhead moves past the pasted material. If it sits inside the original or a copy on the same track, the paste follows that region to avoid overlap |
 | Regions | ⌘T / ⌘J | Split at the playhead / join selected regions on each track. With no selection, ⌘T splits all regions crossing the playhead |
 | Tracks area | Click Scissors in the toolbar, then click a region | Split at the pointer. Click the arrow next to Scissors to return to the Pointer tool |
 | Regions | Semicolon | Move the start of the selection to the playhead |
