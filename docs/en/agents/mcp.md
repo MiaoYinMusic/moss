@@ -74,9 +74,11 @@ The audition ends at the end of that range or when the cycle repeats, whichever 
 
 `{"action":"overlapping_midi"}` is the same choice for notes. With `take_folder` each pass of the cycle becomes [a MIDI take](../guide/key-commands.md#midi-takes). With `merge`, the default, all passes go into the region.
 
+`{"action":"play_together"}` tells whether the person [plays together](../features/collaboration.md#listen-together) with the others in a shared project. Add `on` to choose Together (`true`) or Alone (`false`). Together also brings in everybody who is not playing or recording, and from then on each of them plays, stops and jumps for all. So the agent should choose it only if the person asks. In the reply, `together` has `on`, the names of the others who play together in `with`, and `after_recording` if Together begins again after the recording. It is `null` if the project is not shared. There’s no undo step.
+
 The action `keyboard_transpose` sets [Keyboard Transpose](../features/instruments-and-routing.md#play-in-another-key). Give `semitones` from −24 to 24, as in `{"action":"keyboard_transpose","semitones":2}`. It applies to keys that the person presses from then on, even during recording. It is no edit of the project and has no undo step. To shift existing notes, use `do`.
 
-Every successful reply gives `playing`, `audition`, `cycle_is_on`, `punch_range`, `punch_is_on`, `overlapping_audio`, `overlapping_midi` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
+Every successful reply gives `playing`, `together`, `audition`, `cycle_is_on`, `punch_range`, `punch_is_on`, `overlapping_audio`, `overlapping_midi` and `keyboard_transpose`. `pointing.keyboard_transpose` in `look` appears only while the value is not 0.
 
 Even a refusal includes `audition`. Its value is `null` or an object such as `{"region":"r4","take":2,"from":"5","to":"7","state":"playing"}`. It gives the range being played and the take number for this connection. While Moss prepares the files, `state` is `"preparing"`. For an audition from rest, `playing` stays `false` even while the take sounds. `look` shows the same information in `pointing.audition`.
 

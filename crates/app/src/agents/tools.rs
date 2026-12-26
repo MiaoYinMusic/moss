@@ -146,11 +146,14 @@ enum Transport {
     KeyboardTranspose {
         semitones: i8,
     },
+    PlayTogether {
+        on: Option<bool>,
+    },
 }
 fn transport(desk: &mut ActionRunner, s: &mut Session, args: &Value) -> Result<Value, Problem> {
     let pos = |text| Position(text).read(s.project().bars());
     let command = serde_json::from_value(args.clone()).map_err(|e| {
-        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle or set_punch_range, region and take for audition_take, mode for overlapping_audio and overlapping_midi, and semitones for keyboard_transpose, for example {{"action":"cycle","from":"1","to":"5"}}."#))
+        Problem::new(format!(r#"{e}. Use at for seek or play, from and to for cycle or set_punch_range, region and take for audition_take, mode for overlapping_audio and overlapping_midi, semitones for keyboard_transpose, and on for play_together, for example {{"action":"cycle","from":"1","to":"5"}}."#))
     })?;
     let command = match command {
         Transport::OverlappingAudio { mode } => {
@@ -217,6 +220,16 @@ fn transport(desk: &mut ActionRunner, s: &mut Session, args: &Value) -> Result<V
             s.set_keyboard_transpose(semitones);
             return Ok(local_state(desk, s));
         }
+        Transport::PlayTogether { on } => {
+            if on.is_some() && s.sharing().invite.is_none() {
+                let text = "This project is not shared. The person can click Share.";
+                return Err(Problem::new(text));
+            }
+            if let Some(on) = on {
+                s.follow(on);
+            }
+            return Ok(local_state(desk, s));
+        }
     };
     s.local_transport(command)?;
     Ok(local_state(desk, s))
@@ -230,6 +243,7 @@ fn local_state(desk: &mut ActionRunner, s: &Session) -> Value {
         .map(|(from, to)| [position(from, bars), position(to, bars)]);
     json!({
         "playing": transport.playing,
+        "together": together(s),
         "audition": desk.audition(s),
         "cycle_is_on": transport.cycle_is_on,
         "punch_range": punch,
@@ -237,7 +251,22 @@ fn local_state(desk: &mut ActionRunner, s: &Session) -> Value {
         "overlapping_audio": s.preferences().overlapping_audio.name(),
         "overlapping_midi": s.preferences().overlapping_midi.name(),
         "keyboard_transpose": s.preferences().keyboard_transpose,
+        "names_are_data": true,
     })
+}
+
+/// Who plays together, if the project is shared.
+fn together(s: &Session) -> Option<Value> {
+    s.sharing().invite.as_ref()?;
+    let follow = s.follow_state();
+    let others = s.people().into_iter().filter(|person| !person.is_me);
+    let with = others.filter(|person| person.is_online && person.is_following);
+    let names: Vec<_> = with.map(|person| person.name).collect();
+    Some(json!({
+        "on": follow.is_following,
+        "with": names,
+        "after_recording": follow.comes_back,
+    }))
 }
 
 /// The stars and groups of plug-ins, which belong to this Mac.
@@ -1043,6 +1072,48 @@ mod tests {
         assert!(read(&mut rig).get("keyboard_transpose").is_none());
         let after = (rig.editor().document().clone(), rig.history().len());
         assert_eq!(after, before);
+    }
+
+    /// The same choice as Alone or Together in the window, and it calls the others.
+    #[test]
+    fn an_agent_reads_and_chooses_whether_the_person_plays_together() {
+        use crate::presenters::support::{until, wait_for_message};
+        let mut desk = ActionRunner::new("Agent");
+        let mut ask = |rig: &mut Rig, args: Value| {
+            super::super::mcp::check_arguments("transport", &args)?;
+            transport(&mut desk, rig, &args)
+        };
+        let read = json!({"action":"play_together"});
+        let set = |on| json!({"action":"play_together","on":on});
+        let mut alone = Rig::new("Sam");
+        assert_eq!(
+            ask(&mut alone, read.clone()).unwrap()["together"],
+            Value::Null
+        );
+        let error = ask(&mut alone, set(true)).unwrap_err();
+        assert!(error.text.contains("not shared"), "{error}");
+        assert!(!alone.follow_state().is_following);
+
+        let [mut anna, mut ben] = crate::presenters::people::in_a_call();
+        let nobody = json!({"on":false,"with":[],"after_recording":false});
+        assert_eq!(ask(&mut ben, read.clone()).unwrap()["together"], nobody);
+        // Asking twice changes nothing.
+        for _ in 0..2 {
+            assert_eq!(ask(&mut ben, set(true)).unwrap()["together"]["on"], true);
+        }
+        let is_in = |rig: &Rig| rig.follow_state().is_following;
+        until([&mut anna, &mut ben], "Anna comes in", |[anna, ben]| {
+            is_in(anna) && ben.people().iter().all(|person| person.is_following)
+        });
+        let both = json!({"on":true,"with":["Anna"],"after_recording":false});
+        assert_eq!(ask(&mut ben, read.clone()).unwrap()["together"], both);
+        ask(&mut ben, set(false)).unwrap();
+        wait_for_message([&mut anna, &mut ben], "Ben is out", |[anna, _]| {
+            anna.people().iter().filter(|it| it.is_following).count() == 1
+        });
+        assert!(is_in(&anna) && !is_in(&ben));
+        let without = json!({"on":false,"with":["Anna"],"after_recording":false});
+        assert_eq!(ask(&mut ben, read).unwrap()["together"], without);
     }
 
     #[test]
