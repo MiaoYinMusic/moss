@@ -430,6 +430,11 @@ impl SelectionInfo {
 enum Drag {
     Keyboard,
     Seek(Ticks),
+    /// In the ruler. The release goes to `at`, and `view` is the one from before.
+    RulerZoom {
+        at: Ticks,
+        view: Viewport,
+    },
     Draw(RollNote),
     Notes(Edit),
     Band {
@@ -577,7 +582,8 @@ impl PianoRoll {
         place(old) == place(new)
             && match &g.drag {
                 Drag::Strip(drag) => self.strip_goes_on(drag, &new.controls),
-                Drag::Keyboard | Drag::Seek(_) | Drag::Height(_) | Drag::Zoom => true,
+                Drag::Keyboard | Drag::Seek(_) | Drag::Height(_) => true,
+                Drag::Zoom | Drag::RulerZoom { .. } => true,
                 _ => Arc::ptr_eq(&old.notes, &new.notes),
             }
     }
@@ -954,7 +960,13 @@ impl PianoRoll {
             self.audition(self.key_at(p), self.last_velocity, true, cx);
             Drag::Keyboard
         } else if self.areas.ruler.contains(&p) && p.y >= self.areas.ruler.center().y {
-            Drag::Seek(self.snap(self.tick(p.x), m))
+            let at = self.snap(self.tick(p.x), m);
+            if m == Modifiers::alt() {
+                let view = self.viewport;
+                Drag::RulerZoom { at, view }
+            } else {
+                Drag::Seek(at)
+            }
         } else if self.areas.strip.contains(&p) {
             if let Some(kind) = self.strip.kind {
                 cx.notify();
@@ -1132,6 +1144,15 @@ impl PianoRoll {
         match &mut g.drag {
             Drag::Keyboard => self.audition(self.key_at(p), self.last_velocity, true, cx),
             Drag::Seek(tick) => *tick = self.snap(self.tick(p.x), m),
+            Drag::RulerZoom { view, .. } => {
+                // As in the tracks area. Not `moved`, which stays true on the way back.
+                self.viewport = *view;
+                let way = p.y - g.pressed.y;
+                if way.abs() > px(3.0) {
+                    let x = g.pressed.x - self.areas.lanes.left();
+                    (self.viewport).zoom_by_way(x.into(), way.into(), self.extent());
+                }
+            }
             Drag::Notes(edit) if g.moved && self.editable() => {
                 self.move_edit(edit, g.pressed, p, m);
                 let n = edit.apply(edit.anchor);
@@ -1183,8 +1204,10 @@ impl PianoRoll {
         if let Some(g) = self.gesture.take() {
             self.selected = g.before;
             self.strip.selected = g.controls_before;
-            if let Drag::Height(was) = g.drag {
-                self.strip.height = was;
+            match g.drag {
+                Drag::Height(was) => self.strip.height = was,
+                Drag::RulerZoom { view, .. } => self.viewport = view,
+                _ => {}
             }
             self.audition(None, 0, false, cx);
         }
@@ -1204,7 +1227,7 @@ impl PianoRoll {
         }
         match g.drag {
             Drag::Zoom => self.zoom_to(g.band()),
-            Drag::Seek(at) => cx.emit(RollEvent::GoTo(at)),
+            Drag::Seek(at) | Drag::RulerZoom { at, .. } => cx.emit(RollEvent::GoTo(at)),
             Drag::Draw(RollNote {
                 start,
                 length,

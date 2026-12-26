@@ -537,9 +537,13 @@ impl PianoRoll {
         let a = self.areas;
         let drag = self.gesture.as_ref().map(|g| &g.drag);
         let playhead = match drag {
-            Some(Drag::Seek(t)) => *t as f64,
+            Some(Drag::Seek(t) | Drag::RulerZoom { at: t, .. }) => *t as f64,
             _ => self.playhead,
         };
+        if let Some(Drag::RulerZoom { .. }) = drag {
+            // Everywhere, because the way up soon leads out of here.
+            window.set_window_cursor_style(CursorStyle::ResizeUpDown);
+        }
         self.paint_rows(playhead, c, window, cx);
         let field = Rect::from_corners(a.ruler.origin, a.strip.bottom_right());
         window.with_content_mask(Some(ContentMask { bounds: field }), |window| {
@@ -845,7 +849,7 @@ impl PianoRoll {
             )
         };
         let text = match &g.drag {
-            Drag::Seek(t) => position(*t).to_string(),
+            Drag::Seek(t) | Drag::RulerZoom { at: t, .. } => position(*t).to_string(),
             Drag::Draw(n) => note(*n),
             Drag::Notes(e) => note(e.apply(e.anchor)),
             Drag::Velocity(values) if !values.is_empty() => {

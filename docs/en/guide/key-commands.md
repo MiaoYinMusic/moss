@@ -57,6 +57,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Tracks area | Z | Fit the selection or show everything if nothing is selected. Press again to restore the view |
 | Tracks area and Piano Roll | ⌘→ / ⌘← or ⌘+ / ⌘−, ⌘↓ / ⌘↑ | Zoom in / out horizontally, in / out vertically |
 | Tracks area and Piano Roll | ⌃⌥-scroll or pinch | Zoom horizontally around the pointer |
+| Tracks area and Piano Roll | ⌥-drag down / up on the bar numbers in the ruler | Zoom in / out horizontally around the place where you pressed. The playhead goes there. Esc brings back the earlier view |
 | Tracks area, Piano Roll and Audio Editor | ⌃⌥-drag around an area / ⌃⌥-click | The Zoom tool. Fill the view with the area / go back one zoom, in the Tracks area also from Z. It works on regions and notes, too, and changes nothing in the project. A flat area zooms only horizontally and a narrow one only vertically. The Audio Editor zooms only horizontally |
 | Dragging | Press ⌃ / ⌃⇧ after starting the drag | Snap to a division or a finer step / snap to a single displayed tick. Holding ⌃ before clicking opens a menu, and holding ⌃⌥ gives the Zoom tool |
 | Shortcut menus | Two-finger click, right-click or ⌃-click | Open menus on track headers, regions, empty track space, the Piano Roll, channel strips and plug-in slots. Clicking an unselected item selects it first. Clicking a selected item keeps the full selection |

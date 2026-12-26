@@ -241,6 +241,11 @@ pub enum Gesture {
         pressed: Point<Pixels>,
         now: Point<Pixels>,
     },
+    /// Down or up from `pressed`. `view` is the one from before.
+    RulerZoom {
+        pressed: Point<Pixels>,
+        view: Viewport,
+    },
 }
 
 impl Timeline {
@@ -733,7 +738,14 @@ impl Timeline {
             self.press_range(strip, event, cx);
         } else if self.areas.seek.contains(&position) {
             let at = self.snapped_tick_under(position, event.modifiers, cx);
-            self.gesture = Some(Gesture::Playhead { at });
+            self.gesture = Some(if event.modifiers == Modifiers::alt() {
+                Gesture::RulerZoom {
+                    pressed: position,
+                    view: self.viewport,
+                }
+            } else {
+                Gesture::Playhead { at }
+            });
             self.seek(at, cx);
         } else if self.areas.globals.contains(&position) {
             self.press_global(event, cx);
@@ -848,6 +860,10 @@ impl Timeline {
         if let Some(Gesture::Header(drag)) = self.gesture {
             self.cancel_header(drag, cx);
         }
+        if let Some(Gesture::RulerZoom { view, .. }) = self.gesture {
+            self.viewport = view;
+            self.leave_playhead(cx);
+        }
         if matches!(
             self.gesture.take(),
             Some(Gesture::Region(_) | Gesture::Gain(_) | Gesture::Band(_) | Gesture::Swipe(_))
@@ -912,6 +928,18 @@ impl Timeline {
                 pressed,
                 now: event.position,
             },
+            Gesture::RulerZoom { pressed, view } => {
+                // From the first view, so that the way back leads to it. Sideways nothing
+                // counts, not even as the beginning of a drag.
+                self.viewport = view;
+                let now = point(pressed.x, event.position.y);
+                if passed_threshold(pressed, now) {
+                    let x = self.lane_position(pressed).x;
+                    let extent = self.extent(cx);
+                    (self.viewport).zoom_by_way(x.into(), (now.y - pressed.y).into(), extent);
+                }
+                Gesture::RulerZoom { pressed, view }
+            }
         });
         cx.notify();
     }
@@ -953,6 +981,12 @@ impl Timeline {
             Some(Gesture::Curve(drag)) => self.release_curve(drag, cx),
             Some(Gesture::Zoom { pressed, now }) => {
                 self.zoom_to(widgets::area_between(pressed, now), cx);
+            }
+            Some(Gesture::RulerZoom { view, .. }) => {
+                // Without a zoom it was a click.
+                if self.viewport != view {
+                    self.leave_playhead(cx);
+                }
             }
             Some(Gesture::Playhead { .. } | Gesture::Listen(_)) => {}
             None => return,
