@@ -17,13 +17,30 @@ async fn relay() -> (Server, RelayConfig) {
     (server, RelayConfig::new(url, None))
 }
 
-// Advance iroh's actual inactive timer, leaving time for real loopback I/O.
+// Advance iroh's actual timers. Other tests may fill the loopback network meanwhile,
+// so each simulated second lasts for a number of real round trips. After a fixed time
+// iroh's deadlines could pass before its packets had arrived.
 async fn advance_seconds(seconds: usize) {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut near = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let mut far = listener.accept().await.unwrap().0;
     for _ in 0..seconds {
         pause();
         advance(Duration::from_secs(1)).await;
         resume();
         sleep(Duration::from_millis(5)).await;
+        for _ in 0..20 {
+            near.write_u8(1).await.unwrap();
+            far.read_u8().await.unwrap();
+            far.write_u8(1).await.unwrap();
+            near.read_u8().await.unwrap();
+            // Data that is there already is read without a pause. The other tasks need their turn too.
+            tokio::task::yield_now().await;
+        }
     }
 }
 
