@@ -1,12 +1,13 @@
 //! The New Track dialog, and the same cards in an empty song.
 
 use super::*;
+use crate::commands::OpenAlternative;
 use crate::settings::plugins_tab;
 use crate::timeline::Tool;
 use crate::timeline::global_tracks::Selected;
 use crate::ui_tests::stacks::ben_edits;
 use gpui::{ScrollDelta, ScrollEvent};
-use moss_project_model::{SlotId, StackKind};
+use moss_project_model::{ChangeId, SlotId, StackKind};
 use moss_project_session::{PluginFavorites, SessionError};
 
 const CARDS: [(&str, &str, TrackKind); 3] = [
@@ -1347,6 +1348,22 @@ fn escape_calls_off_what_waits_for_the_device(cx: &mut TestAppContext) {
     assert_eq!(r.chosen_card(), Some(1));
     let new = r.makes_one(|r| r.press("enter", false));
     assert_eq!(r.inputs(&[new]), ["Input 2"]);
+}
+
+/// The tracks would land in the other song.
+#[gpui::test]
+fn another_alternative_calls_off_what_waits_for_the_device(cx: &mut TestAppContext) {
+    let mut r = alternatives::demo_song(cx);
+    let slow = r.alternatives()[1].id;
+    r.open_alternative(ChangeId::MAIN);
+    r.delete_all_tracks();
+    r.open_alternative(slow);
+    let _interface = r.use_inputs(4);
+    r.open_details(Place::EmptySong);
+    r.choose_input("new-input-1");
+    let leave = OpenAlternative { id: ChangeId::MAIN };
+    r.calls_off(|window, cx| window.dispatch_action(Box::new(leave), cx));
+    assert_eq!(r.open_name(), "Main");
 }
 
 /// Or a microphone would open that was not to be seen when Create was pressed.

@@ -7,7 +7,7 @@ use crate::settings::MoveAutomation;
 use crate::timeline::automation::{LANE_HEIGHT, Lane, course};
 use crate::timeline::global_tracks::Selected;
 use gpui::Focusable;
-use moss_project_model::{Automated, Bend, Chord, Point as CurvePoint, Tap, UndoScope};
+use moss_project_model::{Automated, Bend, ChangeId, Chord, Point as CurvePoint, Tap, UndoScope};
 use moss_project_session::AutomationMode;
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -2067,6 +2067,29 @@ fn control_and_shift_bend_a_line_beside_its_dot_as_in_logic(cx: &mut TestAppCont
         let is_bend = (r.timeline).update(r.cx, |t, cx| t.bends_with_keys(&press, cx));
         assert_eq!(is_bend, bends);
     }
+}
+
+/// The release would bend the line in the other song.
+#[gpui::test]
+fn a_line_that_is_bent_with_the_right_button_keeps_the_song_open(cx: &mut TestAppContext) {
+    let mut r = alternatives::demo_song(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(0, 1.), (8 * BEAT, -1.)]);
+    let from = r.on_line(lane, 2 * BEAT);
+    let to = from + point(px(0.), px(6.));
+    r.cx.simulate_mouse_down(from, MouseButton::Right, Modifiers::shift());
+    r.cx.simulate_mouse_move(to, MouseButton::Left, BENDS);
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!(r.open_name(), "Slow");
+    assert!(r.told().unwrap().contains("Let go"));
+    // The other button does not count as letting go.
+    r.click_and_draw("alternative-tab-0");
+    assert_eq!(r.open_name(), "Slow");
+    r.told();
+    r.cx.simulate_mouse_up(to, MouseButton::Right, Modifiers::shift());
+    assert!(r.bends(PAN)[0] > 0.);
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
 }
 
 #[gpui::test]

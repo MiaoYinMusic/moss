@@ -3,7 +3,7 @@
 use moss_project_model::{Alternative, Change, ChangeId};
 
 use super::*;
-use crate::commands::{EditAlternatives, NewAlternative, OpenAlternative};
+use crate::commands::{EditAlternatives, ExportMidi, NewAlternative, OpenAlternative};
 
 /// A song with an empty audio track and these alternatives. The last one is open.
 pub(super) fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
@@ -416,4 +416,43 @@ fn undo_does_not_follow_what_was_pasted_in_another_alternative(cx: &mut TestAppC
     assert!(r.project(|p| p.markers().is_empty()));
     let now = r.document.read_with(r.cx, |w, _| w.playhead());
     assert_eq!(now, after);
+}
+
+/// The file panel of macOS does not keep the window waiting.
+#[gpui::test]
+fn the_notes_of_one_alternative_are_not_exported_from_another_one(cx: &mut TestAppContext) {
+    let mut r = demo_song(cx);
+    let path = r.parts.folder().join("Bass.mid");
+    let mut export = |r: &mut Rig, meanwhile: ChangeId| {
+        r.cx.dispatch_action(ExportMidi);
+        r.open_alternative(meanwhile);
+        (r.cx).simulate_new_path_selection(|_| Some(path.clone()));
+        r.tick();
+        path.exists()
+    };
+    assert!(!export(&mut r, ChangeId::MAIN));
+    assert!(r.told().unwrap().contains("“Slow”"));
+    assert!(export(&mut r, ChangeId::MAIN), "it was open all the time");
+}
+
+/// They would go on in a dialog, as if somebody else had added the first track.
+#[gpui::test]
+fn the_cards_of_an_empty_song_stay_there(cx: &mut TestAppContext) {
+    let mut parts = support::Rig::new("window");
+    let (keys, _) = parts.add_instrument("Keys");
+    parts.new_alternative("Slow").unwrap();
+    parts.edit(|e| e.delete_tracks(&[keys])).unwrap();
+    parts.close();
+    // In a new session, Moss cannot tell who has made the track of Main.
+    let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
+    let mut r = Rig::with(session, parts, cx);
+    r.tick();
+    r.frames();
+    r.click_and_draw("new-audio");
+    assert_eq!(r.chosen_card(), Some(1));
+    r.open_alternative(ChangeId::MAIN);
+    r.tick();
+    r.frames();
+    assert_eq!(r.all_tracks().len(), 1);
+    assert!(r.timeline(|t| t.dialog.is_none() && t.waiting.is_none()));
 }
