@@ -31,7 +31,7 @@
 //! too.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -259,7 +259,11 @@ pub(crate) struct Alternatives {
     files: RefCell<Option<FilesOfClosed>>,
 }
 
-type FilesOfClosed = ((ChangeId, usize), Vec<(FileHash, ChangeId)>);
+/// `None` for one that a newer Moss has edited: nobody can say what plays in there.
+type FilesOfClosed = (
+    (ChangeId, usize),
+    Vec<(ChangeId, Option<BTreeSet<FileHash>>)>,
+);
 
 /// A change that does not belong to the open alternative, as it is stored and sent. The
 /// numbers are those of [`Step`].
@@ -710,27 +714,26 @@ impl Editor {
         mine.map(|it| it.change.id).max().unwrap_or(id).max(id)
     }
 
-    /// The files that other alternatives play than the open one, also deleted ones, which can
-    /// come back.
+    /// The files that other alternatives play than the open one, or may play, also deleted ones,
+    /// which can come back.
     pub(crate) fn add_uses_elsewhere(&self, files: &mut HashMap<FileHash, AudioFile>) {
         let key = (self.alternatives.open, self.alternatives.count());
         let mut found = self.alternatives.files.borrow_mut();
         // What is closed does not change while this one is open.
         if found.as_ref().is_none_or(|(made_for, _)| *made_for != key) {
-            let mut uses = Vec::new();
-            for id in self.alternatives.ids().filter(|id| *id != key.0) {
+            let closed = self.alternatives.ids().filter(|id| *id != key.0);
+            let heard = closed.map(|id| {
                 let all = self.alternatives.with(&self.history.steps);
-                // Nobody can say what plays in one that a newer Moss has edited.
-                if let Ok(song) = Alternatives::song(id, all.map(|it| it.change)) {
-                    let files = Project::of(&song).files_heard();
-                    uses.extend(files.into_iter().map(|file| (file, id)));
-                }
-            }
-            *found = Some((key, uses));
+                let song = Alternatives::song(id, all.map(|it| it.change)).ok();
+                (id, song.map(|song| Project::of(&song).files_heard()))
+            });
+            *found = Some((key, heard.collect()));
         }
-        for (file, id) in found.iter().flat_map(|(_, uses)| uses) {
-            if let Some(row) = files.get_mut(file).filter(|row| row.uses() == 0) {
-                row.alternatives.push(*id);
+        for row in files.values_mut().filter(|row| row.uses() == 0) {
+            for (id, heard) in found.iter().flat_map(|(_, closed)| closed) {
+                if (heard.as_ref()).is_none_or(|heard| heard.contains(&row.file)) {
+                    row.alternatives.push(*id);
+                }
             }
         }
     }
