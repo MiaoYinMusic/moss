@@ -120,6 +120,33 @@ fn measure_long_log(alternatives: usize) {
         };
         switch("open another alternative", &ids[1..]);
         switch("open Main", &ids[..1]);
+        let look_at = |id: &ChangeId| {
+            let there = editor.read_alternative(*id).expect("it is there");
+            (editor.last_change(*id), there)
+        };
+        let (_, time) = timed(|| ids.iter().map(look_at).count());
+        println!("{:40} {time:>10.1?}", "read all, one after the other");
+        let (_, time) = timed(|| ids.iter().map(|id| editor.last_change(*id)).max());
+        println!("{:40} {time:>10.1?}", "when each was changed last");
+        let file = NewRecording {
+            file: FileHash(std::array::from_fn(|i| i as u8)),
+            frames: 48_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        let track = editor
+            .add_track(TrackKind::Audio, "Voice", None)
+            .expect("a valid edit");
+        let clip = editor
+            .add_recording(track, file, 0, 0, "Take")
+            .expect("a valid edit");
+        editor.delete_clips(&[clip]).expect("it is there");
+        for name in ["look for a file in all others", "and again"] {
+            let (files, time) = timed(|| editor.audio_files());
+            assert!(files.iter().any(|row| row.uses() == 0));
+            println!("{name:40} {time:>10.1?}");
+        }
         let (done, time) = timed(|| editor.new_alternative("Another"));
         done.expect("the disk has room");
         println!("{:40} {time:>10.1?}", "begin an alternative");

@@ -405,7 +405,8 @@ impl Project {
         all
     }
 
-    pub(crate) fn automated_knobs(&self, slot: SlotId) -> impl Iterator<Item = Automated> {
+    /// Everything in a slot that has a curve, on the track or in a region.
+    pub fn automated_knobs(&self, slot: SlotId) -> impl Iterator<Item = Automated> {
         let knobs = Automated::Knob(slot, 0)..=Automated::Knob(slot, u16::MAX);
         let parameters = Automated::Parameter(slot, 0)..=Automated::Parameter(slot, u32::MAX);
         let lanes = self

@@ -2697,6 +2697,15 @@ fn audio_lists_unused_recordings_and_adds_them_without_covering_a_region() {
     d.undo(&mut rig, second["step"].as_u64().unwrap()).unwrap();
     assert_eq!(rig.project().clips().len(), 1);
     assert_eq!(rig.project().tracks_in_order().len(), 1);
+    // Another alternative still plays it.
+    let clip = rig.project().clips().next().unwrap().id;
+    rig.new_alternative("Slow").unwrap();
+    rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+    let unused = json!({"kind":"audio","unused":true});
+    assert_eq!(read(&mut d, &mut rig, unused)["items"], json!([]));
+    let file = read(&mut d, &mut rig, json!({"kind":"audio"}))["items"][0].take();
+    assert_eq!(file["uses"], 0);
+    assert_eq!(file["used_in"], json!(["Main"]));
 }
 
 #[test]

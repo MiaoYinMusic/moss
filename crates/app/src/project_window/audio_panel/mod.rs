@@ -307,7 +307,7 @@ impl AudioPanel {
                 .split_whitespace()
                 .all(|word| row.search.contains(word))
             {
-                let unused = row.audio.uses() == 0;
+                let unused = !row.audio.is_used();
                 self.counts[0] += 1;
                 self.counts[1] += usize::from(unused);
                 if unused || !self.unused {

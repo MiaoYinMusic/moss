@@ -1,5 +1,7 @@
 //! The open project: its life, its edits, and the order in which the parts work.
 
+pub(crate) mod alternatives;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -462,7 +464,9 @@ impl Session {
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
-        self.automation.close(&mut self.core);
+        if let Err(error) = self.automation.close(&mut self.core) {
+            self.core.notice(error.to_string());
+        }
         self.core.engine.stop();
         let mut lost = self.recording.lost();
         lost.extend(self.close_sounds());

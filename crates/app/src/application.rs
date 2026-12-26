@@ -12,7 +12,7 @@ use gpui::{
     AnyWindowHandle, App, Bounds, Entity, Global, Pixels, Size, Task, TitlebarOptions,
     WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
-use moss_project_model::demo;
+use moss_project_model::{Alternative, ChangeId, demo};
 use moss_project_session::{
     Keyboards, Output, PersonState, PluginHost, Profile, Session, Setup, SystemPlugins, Template,
     TemplateCopy,
@@ -56,6 +56,8 @@ pub struct Application {
     recent: Vec<PathBuf>,
     /// What File > New from Template shows.
     templates: Vec<Template>,
+    /// What File > Project Alternatives shows, and which one is open.
+    alternatives: Vec<(bool, Alternative)>,
     /// The names of those that are not written yet.
     saving: Vec<String>,
     project: Option<(WindowHandle<ProjectWindow>, Entity<Workspace>)>,
@@ -168,7 +170,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
     let mut overlapping = commands::Overlapping::of(settings.read(cx));
-    cx.set_menus(commands::app_menus(&[], &[], None, overlapping));
+    cx.set_menus(commands::app_menus(&[], &[], &[], None, overlapping));
     cx.observe(&settings, move |settings, cx| {
         let now = commands::Overlapping::of(settings.read(cx));
         if std::mem::replace(&mut overlapping, now) != now {
@@ -192,6 +194,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         store,
         recent: Vec::new(),
         templates: Vec::new(),
+        alternatives: Vec::new(),
         saving: Vec::new(),
         project: None,
         start: None,
@@ -285,7 +288,35 @@ pub fn project(cx: &App) -> Option<&Entity<Workspace>> {
 /// The title of the window of `workspace`.
 pub fn title(workspace: &Workspace, cx: &App) -> String {
     let name = cx.try_global::<Application>().and_then(Application::name);
-    title_with(name, workspace.project().name())
+    title_with(name, &song_title(workspace.session()))
+}
+
+/// “Song – Slow”, and only the name of the song while Main is open.
+fn song_title(session: &Session) -> String {
+    let (name, editor) = (session.project().name(), session.editor());
+    match editor.alternative() {
+        ChangeId::MAIN => name.to_owned(),
+        _ => format!("{name} – {}", editor.alternative_name()),
+    }
+}
+
+/// For File > Project Alternatives.
+pub fn show_alternatives(workspace: &Entity<Workspace>, cx: &mut App) {
+    if !cx.has_global::<Application>() {
+        return;
+    }
+    let workspace = workspace.read(cx);
+    let mut alternatives = Vec::new();
+    if !workspace.is_closed() {
+        let editor = workspace.session().editor();
+        let all = editor.alternatives().into_iter();
+        alternatives.extend(all.map(|it| (it.id == editor.alternative(), it)));
+    }
+    let program = cx.global_mut::<Application>();
+    if program.alternatives != alternatives {
+        program.alternatives = alternatives;
+        set_menus(cx);
+    }
 }
 
 /// The same for the start window.
@@ -623,14 +654,7 @@ pub fn refresh_recent(cx: &mut App) {
             }
             program.templates = templates.clone();
             let start = program.start.as_ref().map(|start| start.1.clone());
-            let program = cx.global::<Application>();
-            let menus = commands::app_menus(
-                &program.recent,
-                &program.templates,
-                updates::ready(cx),
-                commands::Overlapping::of(program.settings.read(cx)),
-            );
-            cx.set_menus(menus);
+            set_menus(cx);
             if let Some(start) = start {
                 start.update(cx, |start, cx| start.set_templates(templates, cx));
             }
@@ -843,6 +867,18 @@ fn replace_project(event: StartEvent, cx: &mut App) {
     .detach();
 }
 
+fn set_menus(cx: &mut App) {
+    let program = cx.global::<Application>();
+    let menus = commands::app_menus(
+        &program.recent,
+        &program.templates,
+        &program.alternatives,
+        updates::ready(cx),
+        commands::Overlapping::of(program.settings.read(cx)),
+    );
+    cx.set_menus(menus);
+}
+
 fn show_demo(cx: &mut App) {
     let program = cx.global::<Application>();
     let editor = demo::editor(program.args.clips, DEMO_SEED);
@@ -861,7 +897,7 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
     program.is_busy = true;
     let args = program.args.clone();
     let (library, devices) = (program.library.clone(), program.devices.clone());
-    let title = title_with(program.name(), session.project().name());
+    let title = title_with(program.name(), &song_title(&session));
     let saved =
         SavedWindow::read(session.window_state()).map(|w| w.with_extra(session.window_extra()));
     let bounds = saved.as_ref().and_then(|saved| saved.bounds);
@@ -926,7 +962,11 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
             let program = cx.global_mut::<Application>();
             program.is_busy = false;
             match opened {
-                Ok(project) => program.project = Some(project),
+                Ok(project) => {
+                    let workspace = project.1.clone();
+                    program.project = Some(project);
+                    show_alternatives(&workspace, cx);
+                }
                 Err(error) => {
                     let problem = format!("macOS could not open the window. {error}");
                     return show_start(Some(problem), cx);
@@ -1114,6 +1154,7 @@ fn close_session(cx: &mut App) -> Result<(), String> {
     remember(workspace.read(cx).session(), cx);
     cx.set_global(crate::agents::Status::default());
     let result = workspace.update(cx, |workspace, _| workspace.close());
+    show_alternatives(&workspace, cx);
     result.map_err(|error| error.to_string())
 }
 
@@ -2269,17 +2310,29 @@ mod tests {
 
     /// What File > New from Template shows above its line, in brackets if it is grey.
     fn templates_in_menu(cx: &mut TestAppContext) -> Vec<String> {
+        in_file_menu("New from Template", cx)
+    }
+
+    /// The items of a menu in there, up to the first line.
+    fn in_file_menu(menu: &str, cx: &mut TestAppContext) -> Vec<String> {
+        let wanted = menu;
         use gpui::OwnedMenuItem::{Action, Submenu};
         let menus = cx.update(|cx| cx.get_menus()).unwrap();
         let file = menus.into_iter().find(|menu| menu.name == "File").unwrap();
         let menu = file.items.into_iter().find_map(|item| match item {
-            Submenu(menu) if menu.name == "New from Template" => Some(menu),
+            Submenu(menu) if menu.name == wanted => Some(menu),
             _ => None,
         });
         let name = |item| match item {
-            Action { name, disabled, .. } => Some(match disabled {
-                true => format!("({name})"),
-                false => name,
+            Action {
+                name,
+                disabled,
+                checked,
+                ..
+            } => Some(match (disabled, checked) {
+                (true, _) => format!("({name})"),
+                (_, true) => format!("✓ {name}"),
+                _ => name,
             }),
             _ => None,
         };
@@ -2380,6 +2433,135 @@ mod tests {
         assert_eq!(open_project_name(cx).as_deref(), Some("Rock"));
         begin_from(&template(&rig, "Rock"), cx);
         assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 3"));
+    }
+
+    /// The title of the window, and File > Project Alternatives.
+    fn alternatives(cx: &mut TestAppContext) -> (String, Vec<String>) {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        let title = in_project_window(cx).window_title().unwrap_or_else(|| {
+            // The window has opened with this one, and nobody has set another.
+            cx.update(|cx| title(project(cx).unwrap().read(cx), cx))
+        });
+        (title, in_file_menu("Project Alternatives", cx))
+    }
+
+    fn shown(title: &str, menu: &[&str]) -> (String, Vec<String>) {
+        (
+            title.into(),
+            menu.iter().map(|name| (*name).into()).collect(),
+        )
+    }
+
+    #[gpui::test]
+    fn the_file_menu_and_the_title_show_the_alternatives(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let no_song = ["New Alternative…", "Edit Alternatives…"];
+        assert_eq!(in_file_menu("Project Alternatives", cx), no_song);
+        new_project(&rig, "Low Tide", cx);
+        assert_eq!(alternatives(cx), shown("Low Tide", &["✓ Main"]));
+
+        let mut window = in_project_window(cx);
+        window.dispatch_action(commands::NewAlternative);
+        assert!(window.debug_bounds("alternative-warning").is_some());
+        window.simulate_keystrokes("cmd-a backspace enter");
+        assert!(window.debug_bounds("new-alternative").is_some(), "no name");
+        window.simulate_input("Slow");
+        window.simulate_keystrokes("enter");
+        assert!(window.debug_bounds("new-alternative").is_none());
+        assert_eq!(
+            alternatives(cx),
+            shown("Low Tide – Slow", &["Main", "✓ Slow"])
+        );
+        add_track("Pad", cx);
+        // Now everybody knows what it costs.
+        window.dispatch_action(commands::NewAlternative);
+        assert!(window.debug_bounds("new-alternative").is_some());
+        assert!(window.debug_bounds("alternative-warning").is_none());
+        window.simulate_keystrokes("escape");
+
+        let main = commands::OpenAlternative { id: ChangeId::MAIN };
+        window.dispatch_action(main);
+        assert_eq!(alternatives(cx), shown("Low Tide", &["✓ Main", "Slow"]));
+        assert!(tracks(cx).is_empty());
+
+        // It opens as it was left.
+        let slow = cx.update(|cx| {
+            let session = project(cx).unwrap().read(cx).session();
+            session.editor().alternatives()[1].id
+        });
+        window.dispatch_action(commands::OpenAlternative { id: slow });
+        let path = rig.folder().join("Low Tide.moss");
+        cx.update(close_project);
+        cx.run_until_parked();
+        assert_eq!(in_file_menu("Project Alternatives", cx), no_song);
+        perform_and_wait(StartEvent::Open { path }, cx);
+        let expected = shown("Low Tide – Slow", &["Main", "✓ Slow"]);
+        assert_eq!(alternatives(cx), expected);
+        assert_eq!(tracks(cx), ["Pad"]);
+
+        // Nobody can make one in a shared song.
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let is_offered = |cx: &mut TestAppContext| {
+            let mut window = in_project_window(cx);
+            window.update(|window, cx| window.is_action_available(&commands::NewAlternative, cx))
+        };
+        assert!(is_offered(cx));
+        document.update(cx, |w, _| {
+            assert!(w.session_mut().share().is_err());
+        });
+        new_project(&rig, "Together", cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
+        document.update(cx, |w, _| w.session_mut().share().unwrap());
+        assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
+        assert!(!is_offered(cx));
+    }
+
+    #[gpui::test]
+    fn the_list_renames_deletes_and_brings_back(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Low Tide", cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, _| {
+            for name in ["Slow", "Short"] {
+                w.session_mut().new_alternative(name).unwrap();
+            }
+        });
+        let mut window = in_project_window(cx);
+        let click = |window: &mut gpui::VisualTestContext, name: &'static str| {
+            let at = window.debug_bounds(name).expect(name).center();
+            window.simulate_click(at, Default::default());
+        };
+        window.dispatch_action(commands::EditAlternatives);
+        // Neither Main nor the open one can go, and Main has its name for ever.
+        for name in ["alternative-delete", "alternative-0", "alternative-delete"] {
+            click(&mut window, name);
+        }
+        click(&mut window, "alternative-rename");
+        window.simulate_keystrokes("backspace");
+        let all = ["Main", "Slow", "✓ Short"];
+        assert_eq!(alternatives(cx), shown("Low Tide – Short", &all));
+
+        window.simulate_keystrokes("down");
+        click(&mut window, "alternative-rename");
+        window.simulate_keystrokes("cmd-a backspace enter");
+        window.simulate_input("Slower");
+        window.simulate_keystrokes("enter");
+        let all = ["Main", "Slower", "✓ Short"];
+        assert_eq!(alternatives(cx), shown("Low Tide – Short", &all));
+        assert!(window.debug_bounds("alternatives-deleted").is_none());
+        click(&mut window, "alternative-delete");
+        let rest = ["Main", "✓ Short"];
+        assert_eq!(alternatives(cx), shown("Low Tide – Short", &rest));
+        assert!(window.debug_bounds("alternative-1").is_none());
+        click(&mut window, "alternatives-deleted");
+        click(&mut window, "alternative-restore-1");
+        assert_eq!(alternatives(cx), shown("Low Tide – Short", &all));
+        window.simulate_keystrokes("enter");
+        assert!(window.debug_bounds("edit-alternatives").is_none());
     }
 
     /// It comes from somebody else.

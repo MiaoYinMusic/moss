@@ -1,7 +1,7 @@
 //! Recordings and samples, including those the song no longer plays.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::Path;
 
@@ -28,14 +28,23 @@ pub struct AudioFile {
     pub regions: Vec<ClipId>,
     /// The zones of Samplers that play it.
     pub zones: Vec<ZoneId>,
+    /// The other alternatives that play it, also deleted ones, which can come back, and
+    /// those that only a newer Moss can read. Only if nothing here does.
+    pub alternatives: Vec<ChangeId>,
     /// What the regions and zones play of it, sorted, without overlaps. Without what a
     /// crossfade plays beyond the edge of a region.
     pub heard: Vec<Range<u64>>,
 }
 
 impl AudioFile {
+    /// In the open alternative.
     pub fn uses(&self) -> usize {
         self.regions.len() + self.zones.len()
+    }
+
+    /// Whether any alternative of the song plays it.
+    pub fn is_used(&self) -> bool {
+        self.uses() > 0 || !self.alternatives.is_empty()
     }
 
     /// For a region or track: the name without the ending of the file it came from.
@@ -54,6 +63,7 @@ impl AudioFile {
             frames,
             regions: Vec::new(),
             zones: Vec::new(),
+            alternatives: Vec::new(),
             heard: Vec::new(),
         }
     }
@@ -127,6 +137,9 @@ impl Editor {
         self.project.audio_regions(&mut files, &mut tracks);
         if files.values().any(|row| row.name.is_empty()) {
             self.past_names(&mut files, &mut tracks);
+        }
+        if files.values().any(|row| row.uses() == 0) {
+            self.add_uses_elsewhere(&mut files);
         }
 
         let mut rows: Vec<_> = files.into_values().collect();
@@ -290,6 +303,18 @@ impl Project {
             SourceKind::Recording(r) if r.file == file => Some(r.frames),
             _ => None,
         })
+    }
+
+    /// The files that regions and Samplers play.
+    pub(crate) fn files_heard(&self) -> BTreeSet<FileHash> {
+        let regions = self.clips().filter(|clip| clip.kind == TrackKind::Audio);
+        let mut files: BTreeSet<_> = regions.flat_map(|clip| self.files_of(clip)).collect();
+        for track in self.strips_in_order() {
+            if let Some(slot) = self.instrument(track.id) {
+                files.extend(self.zones(slot.id).map(|(_, zone)| zone.file));
+            }
+        }
+        files
     }
 
     fn sample_uses(&self, files: &mut Files) {

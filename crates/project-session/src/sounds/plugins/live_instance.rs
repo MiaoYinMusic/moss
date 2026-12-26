@@ -1,6 +1,7 @@
 //! One plugin, or one of Moss's own effects, that runs here for a slot of the
 //! project.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{AudioProcessor, MAX_LATENCY};
@@ -53,6 +54,8 @@ pub(in crate::sounds) struct Live {
     /// Of one of Moss's own effects.
     pub zones: Vec<moss_instruments::Sample>,
     pub knobs: Vec<(u16, f64)>,
+    /// The parameters of a plug-in that the project moves.
+    curves: BTreeSet<u32>,
 
     // What there is.
     pub phase: Phase,
@@ -80,6 +83,15 @@ pub(in crate::sounds) struct Running {
     pub parameters: super::parameters::Parameters,
     /// The settings of the project that it has.
     pub(in crate::sounds) settings: Option<FileHash>,
+    /// It sounds in another way than these settings: something else has moved its knobs. It
+    /// gets them again, or starts again if there are none.
+    is_moved: bool,
+    /// The parameters that curves have moved since it got them, also curves that are gone.
+    moved: BTreeSet<u32>,
+    /// Another song is open, and it does not have the settings of that one yet.
+    is_of_other_song: bool,
+    /// Its settings have moved knobs that also have curves.
+    curves_are_due: bool,
     restore: Option<Restore>,
     /// `None` until it has its first settings.
     pub(in crate::sounds) keeper: Option<PluginStateSaver>,
@@ -153,6 +165,7 @@ impl Live {
             first_is_due: false,
             zones: Vec::new(),
             knobs: Vec::new(),
+            curves: BTreeSet::new(),
             phase: Phase::Waiting,
             seat: ProcessorConnection::Nowhere,
             own: None,
@@ -202,7 +215,7 @@ impl Live {
         match &self.phase {
             _ if self.place.is_none() => true,
             Phase::Waiting | Phase::Starting(..) => false,
-            Phase::Running(running) => self.is_playing() && running.settings == self.settings,
+            Phase::Running(running) => self.is_playing() && running.has(self.settings),
             Phase::Failed(_) => true,
         }
     }
@@ -216,8 +229,42 @@ impl Live {
     /// Before its first change, a plugin was as it starts. Only a new one is like
     /// that again.
     pub fn has_to_start_again(&self) -> bool {
-        let has = self.running().and_then(|running| running.settings);
-        self.settings.is_none() && has.is_some()
+        let has = |running: &Running| running.settings.is_some() || running.is_moved;
+        self.settings.is_none() && self.running().is_some_and(has)
+    }
+
+    pub fn set_curves(&mut self, curves: BTreeSet<u32>) {
+        if let Phase::Running(running) = &mut self.phase {
+            running.moved.extend(&curves);
+        }
+        self.curves = curves;
+    }
+
+    /// Another song is open, with these curves. This is as after opening it, but what runs goes
+    /// on. `is_moved` says that the former song has moved something here with a controller.
+    pub fn song_changed(&mut self, curves: &BTreeSet<u32>, is_moved: bool) {
+        self.first_is_due = false;
+        self.told_build = None;
+        match &mut self.phase {
+            Phase::Failed(_) => self.phase = Phase::Waiting,
+            Phase::Running(running) if self.device.plugin().is_some() => {
+                let keeper = running.keeper.as_ref();
+                let is_touched = keeper.is_some_and(|it| it.is_touched(&*running.plugin));
+                running.is_moved |= is_moved || is_touched || !running.moved.is_subset(curves);
+                running.is_of_other_song = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Where the engine has to send the curves again, once.
+    pub fn take_curves_to_send(&mut self) -> Option<ProcessorSlot> {
+        let Phase::Running(running) = &mut self.phase else {
+            return None;
+        };
+        std::mem::take(&mut running.curves_are_due).then_some(())?;
+        running.moved.clone_from(&self.curves);
+        self.seat.place()
     }
 
     pub fn state(&self) -> SlotState {
@@ -236,7 +283,10 @@ impl Live {
                     "It does not respond. Wait, or start it again with its last settings."
                         .to_owned(),
                 ),
-                _ if !self.is_loaded() || matches!(self.seat, ProcessorConnection::Waiting(_)) => {
+                _ if !self.is_loaded()
+                    || running.is_of_other_song
+                    || matches!(self.seat, ProcessorConnection::Waiting(_)) =>
+                {
                     SlotStatus::Loading
                 }
                 _ if running.late_at.is_some() => SlotStatus::Late,
@@ -335,7 +385,8 @@ impl Live {
 
         match running.restore(self.settings, store, is_shared, arrived, now) {
             Ok(()) => {}
-            Err(why) if running.keeper.is_none() => {
+            // It must not go on with the sound of another song.
+            Err(why) if running.keeper.is_none() || running.is_of_other_song => {
                 let why =
                     format!("{why}. Try again, or choose the plug-in again to start without them.");
                 return vec![self.failure(why, true)];
@@ -343,6 +394,7 @@ impl Live {
             Err(why) => {
                 // It goes on with what it has.
                 running.settings = self.settings;
+                running.is_moved = false;
                 return vec![Event::Notice(format!(
                     "“{}” on “{}” keeps the sound that it had. {why}.",
                     self.device.name(),
@@ -354,11 +406,16 @@ impl Live {
     }
 
     fn run(&mut self, (plugin, processor): Loaded) {
+        let moved = self.curves.clone();
         self.seat = ProcessorConnection::Waiting(processor);
         self.phase = Phase::Running(Box::new(Running {
             plugin,
             parameters: Default::default(),
             settings: None,
+            is_moved: false,
+            is_of_other_song: false,
+            moved,
+            curves_are_due: false,
             restore: None,
             keeper: None,
             opening: None,
@@ -395,6 +452,7 @@ impl Live {
         let Phase::Running(running) = &mut self.phase else {
             return None;
         };
+        let has_settings = running.has(self.settings);
         let keeper = running.keeper.as_mut().filter(|_| self.is_mine)?;
         let is_due =
             self.first_is_due || running.parameters.is_setting() || keeper.is_changed_by_hand();
@@ -412,7 +470,7 @@ impl Live {
         }
         match keeper.tick(&*running.plugin, store, now)? {
             // What has come from the project meanwhile counts.
-            Ok(_) if running.settings != self.settings => {
+            Ok(_) if !has_settings => {
                 keeper.take_author();
                 None
             }
@@ -463,6 +521,19 @@ impl Live {
             || self.running().is_some_and(|running| {
                 running.plugin.is_editor_open() || running.parameters.is_setting()
             })
+    }
+
+    /// The project needs the first settings, and has to get them.
+    pub fn owes_first(&self) -> bool {
+        self.first_is_due && self.keeper().is_some() && self.waits_for_first()
+    }
+
+    /// Whether the last changes are not in the project, although they were asked for.
+    pub fn owes_settings(&self) -> bool {
+        let is_unsaved = |keeper: &PluginStateSaver| !keeper.is_settled() || keeper.has_failed();
+        self.keeper().is_some_and(is_unsaved)
+            || (self.running()).is_some_and(|running| running.parameters.is_setting())
+            || self.owes_first()
     }
 
     /// See [`PluginStateSaver::hurry`].
@@ -527,6 +598,11 @@ impl Live {
 }
 
 impl Running {
+    /// Whether it sounds as these settings say.
+    fn has(&self, settings: Option<FileHash>) -> bool {
+        self.settings == settings && !self.is_moved
+    }
+
     /// Gives the plugin the settings of the project, if it has others. The error is
     /// the beginning of a sentence.
     fn restore(
@@ -542,10 +618,12 @@ impl Running {
             if is_first {
                 self.keeper = Some(PluginStateSaver::new(&*self.plugin, false, now));
             }
+            self.is_of_other_song = false;
             return Ok(());
         };
-        if self.settings == Some(wanted) {
+        if self.has(Some(wanted)) {
             self.restore = None;
+            self.is_of_other_song = false;
             return Ok(());
         }
         let read = || RestoreStep::Reading(read_settings(store, wanted));
@@ -559,6 +637,8 @@ impl Running {
                 RestoreStep::Reading(task) => match task.poll() {
                     None => None,
                     Some(Ok(Some(bytes))) => {
+                        // Whoever wants the former ones now has to send them again.
+                        self.is_moved = true;
                         Some(RestoreStep::Loading(self.plugin.load_state(bytes)))
                     }
                     Some(Ok(None)) if is_shared => {
@@ -578,6 +658,9 @@ impl Running {
                     None => None,
                     Some(Ok(())) => {
                         self.settings = Some(wanted);
+                        self.is_moved = false;
+                        self.is_of_other_song = false;
+                        self.curves_are_due = true;
                         self.keeper = Some(PluginStateSaver::new(&*self.plugin, true, now));
                         return Ok(());
                     }

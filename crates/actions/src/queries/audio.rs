@@ -11,7 +11,7 @@ use super::{ShortIds, Thing, page, person, recording_id, seconds};
 pub(super) fn files(s: &Session, names: &mut ShortIds, skip: usize, unused: bool) -> Value {
     let mut files = s.editor().audio_files();
     if unused {
-        files.retain(|f| f.uses() == 0);
+        files.retain(|f| !f.is_used());
     }
     page(skip, files.iter().map(|f| row(s, names, f)))
 }
@@ -48,6 +48,12 @@ fn row(s: &Session, names: &mut ShortIds, f: &AudioFile) -> Value {
         "seconds":frames.map(|n| seconds(n, n)), "uses":f.uses(),
         "regions":regions, "zones":zones, "tracks":tracks, "state":name
     });
+    if !f.alternatives.is_empty() {
+        let mut others = s.editor().alternatives();
+        others.retain(|other| f.alternatives.contains(&other.id));
+        let others: Vec<_> = others.into_iter().map(|other| other.name).collect();
+        row["used_in"] = json!(others);
+    }
     if let Some(percent) = state.percent() {
         row["percent"] = json!(percent);
     }

@@ -117,6 +117,7 @@ mod tests {
             cx.set_menus(crate::commands::app_menus(
                 &[],
                 &[],
+                &[],
                 None,
                 Default::default(),
             ));

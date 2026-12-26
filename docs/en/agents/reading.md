@@ -40,6 +40,7 @@ Use `read project` for the main track and subtracks of a [track stack](editing.m
 `read audio` returns up to 100 files in `items`. While `more` is positive, pass the returned `skip`. Each row gives the same `recording` ID as `details` and `zones`, the file’s `name`, and `person` and `unix_ms` as in history.
 
 - `uses` counts the `regions` and Sampler `zones` that use the file. These lists and `tracks` give short IDs. A take folder counts once for each file, even for a take you don’t hear.
+- If `uses` is 0 and other [alternatives](mcp.md#when-the-person-opens-another-alternative) play the file, `used_in` names them, also deleted ones. It also names those that somebody has edited with a newer Moss, because this one cannot tell what they play. Such a file is not `unused`.
 - `seconds` is the length of the whole file. It is `null` if Moss knows only the sample’s trim. Once Moss has read the file overview, the row also gives `format`, `sample_rate` in Hz, `bits` when known, `channels` and `bytes`.
 - `state` is `ready` even for an unused file on disk. Other states are `loading`, `downloading` (both with `percent`), `damaged`, `missing` and `with others`. The last means someone else may have the file. Reading the list does not fetch it. Use [`add_audio`](editing.md#write-regions) to bring it into the song.
 

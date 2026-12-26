@@ -758,6 +758,11 @@ impl Recording {
         }
     }
 
+    /// It was played over another song. Keys that are down go on.
+    pub fn forget_what_was_played(&mut self, core: &Core) {
+        self.capture.reset(core, &self.hands);
+    }
+
     /// The presence protocol has room for two tracks. Show both kinds if possible.
     pub fn main_tracks(&self) -> [Option<TrackId>; 2] {
         let takes = match self.is_being_written() {

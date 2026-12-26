@@ -404,6 +404,8 @@ impl AudioPanel {
             format!("{:.1} MB", overview.facts.bytes as f64 / 1_000_000.)
         } else {
             match uses {
+                // Another alternative needs it.
+                0 if audio.is_used() => "Not used here".into(),
                 0 => "Unused".into(),
                 1 => "1 use".into(),
                 n => format!("{n} uses"),
@@ -439,7 +441,7 @@ impl AudioPanel {
         };
         let fold = widgets::icon_button(format!("file-fold-{index}"), "Show uses", triangle, false)
             .w(px(20.))
-            // An unused file has nothing to show.
+            // A file that is not used here has nothing to show.
             .when(audio.uses() == 0, |d| d.invisible())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();

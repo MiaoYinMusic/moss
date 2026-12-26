@@ -9,18 +9,26 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::alternatives::Alternatives;
+use crate::alternatives::{Alternatives, NOT_THERE};
 use crate::change::Write;
 use crate::change_table::Entry;
 use crate::conflicts::Looked;
 use crate::history::{History, Step};
 use crate::project::id::random_session;
 use crate::project::value::Birth;
-use crate::project_folder::{FolderError, Logged, ProjectFolder};
+use crate::project_folder::{FolderError, Logged, ProjectFolder, last_open};
 use crate::{
     Agent, Author, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field, ObjectId, Person,
     PersonId, Project, SendId, SlotId, SourceId, TrackId, Value,
 };
+
+/// Another alternative, ready to be opened. See [`Editor::read_alternative`].
+pub struct ReadAlternative {
+    id: ChangeId,
+    editor: Box<Editor>,
+    /// Of the log. Whatever was written after this is missing here.
+    length: u64,
+}
 
 /// An open project: what it contains, its history, and all the edits.
 ///
@@ -118,7 +126,7 @@ const PREPARE_TAKES: &str = "Prepare MIDI Takes";
 /// About 2.5 MiB if each of them moves a knob of a plug-in.
 const WRITES_IN_A_PART: usize = 24_000;
 
-const NOT_SAVED: EditError =
+pub(crate) const NOT_SAVED: EditError =
     EditError::Impossible("save the project first; it has nowhere to keep alternatives");
 
 impl Draft {
@@ -466,21 +474,13 @@ impl Editor {
         Ok(editor)
     }
 
-    /// Opens a project, and locks it until the editor is dropped.
+    /// Opens a project with the alternative that was open last, and locks it until the editor
+    /// is dropped. If that one cannot be opened, it opens Main.
     ///
     /// `me` is used if the folder does not say who works here, as when it came
     /// from another computer. Ask [`Self::me`] afterwards. The second value says
     /// what had to be repaired.
-    ///
-    /// This opens Main, because the app cannot show yet that another alternative is open. Until
-    /// it can, nobody could leave that again.
     pub fn open(path: &Path, me: Person) -> Result<(Self, Option<String>), FolderError> {
-        let main = Some(ChangeId::MAIN);
-        Self::open_in(path, me, random_session(), Clock::system(), main)
-    }
-
-    /// The same, but with the alternative that was open last.
-    pub fn open_as_left(path: &Path, me: Person) -> Result<(Self, Option<String>), FolderError> {
         Self::open_with(path, me, random_session(), Clock::system())
     }
 
@@ -490,31 +490,11 @@ impl Editor {
         session: u64,
         clock: Clock,
     ) -> Result<(Self, Option<String>), FolderError> {
-        Self::open_in(path, me, session, clock, None)
-    }
-
-    /// In this alternative, or else in the last one.
-    fn open_in(
-        path: &Path,
-        me: Person,
-        session: u64,
-        clock: Clock,
-        open: Option<ChangeId>,
-    ) -> Result<(Self, Option<String>), FolderError> {
         let (mut folder, opened) = ProjectFolder::open(path, me.id)?;
         let mut repaired = opened.repaired;
         let person = folder.local().person;
         let read = |log, open| Self::read(person, session, clock.clone(), log, open);
-        let last = opened.log.iter().rev().find_map(|logged| match logged {
-            Logged::Open(id) => Some(*id),
-            _ => None,
-        });
-        let last = last.unwrap_or(ChangeId::MAIN);
-        let open = open.unwrap_or(last);
-        // If the disk refuses this, the last one is still the last one after the next start.
-        if open != last {
-            folder.append_open(open).ok();
-        }
+        let open = last_open(&opened.log);
         let mut editor = match read(opened.log, open) {
             Ok(editor) => editor,
             Err(error) => {
@@ -611,10 +591,30 @@ impl Editor {
         Self::read(self.me, self.session, self.clock.clone(), log, id)
     }
 
-    /// Opens another alternative, as if the project had been closed in between. If that
-    /// fails, nothing has changed.
-    pub(crate) fn switch_to(&mut self, id: ChangeId) -> Result<(), EditError> {
-        let mut other = self.look_into(id)?;
+    /// Reads another alternative without going there. This is what takes time, and what fails
+    /// if something is wrong with it.
+    pub fn read_alternative(&self, id: ChangeId) -> Result<ReadAlternative, EditError> {
+        self.between_gestures()?;
+        if !self.alternatives.is_there(id) {
+            return Err(NOT_THERE);
+        }
+        let length = self.folder.as_ref().ok_or(NOT_SAVED)?.log_length();
+        let editor = Box::new(self.look_into(id)?);
+        Ok(ReadAlternative { id, editor, length })
+    }
+
+    /// Opens an alternative that was read, as if the project had been closed in between, with
+    /// all that was done here until now. Anything in [`Self::take_dirty`] may be different
+    /// after this. If it fails, nothing has changed.
+    pub fn go_to(&mut self, there: ReadAlternative) -> Result<(), EditError> {
+        self.between_gestures()?;
+        let ReadAlternative { id, editor, length } = there;
+        let folder = self.saved()?;
+        let is_current = folder.log_length() == length;
+        let mut other = match is_current {
+            true => *editor,
+            false => self.look_into(id)?,
+        };
         self.saved()?.append_open(id).map_err(EditError::Disk)?;
 
         let me = self.project.person(self.me).cloned();
@@ -633,6 +633,11 @@ impl Editor {
         }
         self.agent = agent;
         Ok(())
+    }
+
+    /// Whether the disk takes edits now. Leaves nothing there.
+    pub fn check_disk(&mut self) -> Result<(), EditError> {
+        self.saved()?.check_log().map_err(EditError::Disk)
     }
 
     /// Alternatives are not a part of a gesture.
