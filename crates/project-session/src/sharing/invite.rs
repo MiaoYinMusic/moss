@@ -128,9 +128,9 @@ pub(super) fn keep_former(folder: &ProjectFolder, invite: &Invite) -> Result<(),
 /// that can happen after the server there has been told, perhaps on another disk.
 pub(super) fn flush(folder: &ProjectFolder) -> std::io::Result<()> {
     for path in [former(folder), folder.path().join("local")] {
-        project_file::open(&path)?.sync_all()?;
+        project_file::sync(&path)?;
     }
-    std::fs::File::open(folder.path())?.sync_all()
+    project_file::sync_folder(folder.path())
 }
 
 /// The server that the project has left for the one where it is now, if that has not been

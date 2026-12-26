@@ -555,17 +555,22 @@ fn a_server_that_cannot_start_is_tried_again() {
 
 #[test]
 fn leaving_replaces_a_link_without_disclosing_the_invite() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
     let mut rig = shared();
     let private = rig.folder().join("private");
     fs::write(&private, "unchanged").unwrap();
     let former = rig.song().join("former-invitation");
-    symlink(&private, &former).unwrap();
+    if !crate::links::symlink(&private, &former) {
+        return;
+    }
     rig.stop_sharing().unwrap();
     assert_eq!(fs::read(&private).unwrap(), b"unchanged");
     let meta = former.symlink_metadata().unwrap();
     assert!(meta.is_file());
-    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777,
+        0o600
+    );
 }
 
 #[test]

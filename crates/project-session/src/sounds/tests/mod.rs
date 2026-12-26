@@ -8,9 +8,12 @@ use std::rc::Rc;
 use moss_audio_engine::AudioProcessor;
 use moss_media_files::{Format, write_wav};
 use moss_plugin_host::{AudioConfig, Health, KeyPress, Timing};
-use moss_project_model::{Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind};
+use moss_project_model::{
+    Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind, project_file,
+};
 
 use super::*;
+use crate::links::symlink;
 use crate::state::{file_hash, media_hash};
 use crate::support::{FakePlugins, LIMIT, Rig, TICK, difference, effect, instrument, peak};
 use crate::{BounceRange, JobKind, SAMPLE_RATE, Session, SlotStatus};
@@ -945,7 +948,6 @@ fn imports_go_on_after_the_project_was_closed() {
     );
     // A remounted disk can have a different device number. Only the inode
     // and creation time of the log stay the same.
-    use std::os::unix::fs::MetadataExt;
     let log = rig.song().join("changes.log").metadata().unwrap();
     let birth = log
         .created()
@@ -953,7 +955,8 @@ fn imports_go_on_after_the_project_was_closed() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let list = format!("{}-{birth}.txt", log.ino());
+    let (_, number) = project_file::id_at(&rig.song().join("changes.log")).unwrap();
+    let list = format!("{number}-{birth}.txt");
     assert!(rig.profile.folder().join("imports").join(list).is_file());
     std::fs::remove_file(rig.folder().join("Three.wav")).unwrap();
     rig.open();
@@ -1014,7 +1017,6 @@ fn a_project_import_list_is_ignored_with_one_notice() {
 
 #[test]
 fn a_queue_saved_with_a_former_device_number_still_resumes() {
-    use std::os::unix::fs::MetadataExt;
     let mut rig = Rig::new("Anna");
     let path = rig.folder().join("One.wav");
     write_wav(&path, &[0.5; 4800], SAMPLE_RATE, 2, Format::Float32).unwrap();
@@ -1027,7 +1029,8 @@ fn a_queue_saved_with_a_former_device_number_still_resumes() {
         .as_nanos();
     let folder = rig.profile.folder().join("imports");
     std::fs::create_dir_all(&folder).unwrap();
-    let old = folder.join(format!("{}-{}-{birth}.txt", log.dev() ^ 1, log.ino()));
+    let (disk, number) = project_file::id_at(&rig.song().join("changes.log")).unwrap();
+    let old = folder.join(format!("{}-{number}-{birth}.txt", disk ^ 1));
     std::fs::write(&old, format!("0 0 {}\n", path.display())).unwrap();
     rig.open();
     assert!(rig.jobs().iter().any(|job| job.kind == JobKind::Importing));
@@ -1059,20 +1062,21 @@ fn an_import_queue_belongs_only_to_its_local_copy() {
 #[test]
 fn opening_never_moves_recordings_through_linked_folders() {
     use std::fs;
-    use std::os::unix::fs::symlink;
     let mut rig = Rig::new("Anna");
     let outside = rig.folder().join("private");
     fs::create_dir(&outside).unwrap();
     let path = outside.join("voice.caf");
     fs::write(&path, "untouched").unwrap();
     let unfinished = rig.song().join("unfinished");
-    symlink(&outside, &unfinished).unwrap();
+    if !symlink(&outside, &unfinished) {
+        return;
+    }
     rig.open();
     assert_eq!(fs::read(&path).unwrap(), b"untouched");
     fs::remove_file(&unfinished).unwrap();
     fs::create_dir(&unfinished).unwrap();
     fs::write(unfinished.join("voice.caf"), "damaged").unwrap();
-    symlink(&outside, unfinished.join("discarded")).unwrap();
+    symlink(&outside, &unfinished.join("discarded"));
     rig.open();
     assert_eq!(fs::read(&path).unwrap(), b"untouched");
 }
@@ -1338,9 +1342,9 @@ fn a_copy_that_hangs_or_never_rests_does_not_keep_a_new_build_out() {
     assert_eq!(crashes, ["It did not respond."]);
 }
 
-// ---- Linux, without decoder or plug-ins --------------------------------------------
+// ---- Linux and Windows, without decoder or plug-ins --------------------------------------------
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 mod linux {
     use std::path::Path;
 
@@ -1350,6 +1354,8 @@ mod linux {
     use super::*;
     use crate::support::TempFolder;
     use crate::{FileState, PluginHost};
+
+    const SYSTEM: &str = if cfg!(windows) { "Windows" } else { "Linux" };
 
     #[test]
     fn export_names_that_differ_only_in_case_share_a_key() {
@@ -1390,7 +1396,9 @@ mod linux {
         assert_eq!(rig.file_state(file), FileState::Damaged);
         assert_eq!(
             rig.notices(),
-            ["“Take” is silent. Audio files can't be read on Linux yet."]
+            [format!(
+                "“Take” is silent. Audio files can't be read on {SYSTEM} yet."
+            )]
         );
     }
 

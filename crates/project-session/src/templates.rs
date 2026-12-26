@@ -12,7 +12,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
 
@@ -20,6 +19,9 @@ use moss_media_files::Store;
 use moss_project_model::{
     Editor, FileHash, FolderError, Person, PersonId, ProjectFolder, Snapshot,
 };
+
+use moss_project_model::file_name;
+use moss_project_model::project_file::{FileId, id_at};
 
 use crate::session::check_media_folder;
 use crate::sounds::Task;
@@ -50,10 +52,11 @@ impl Template {
     pub fn named(profile: &Path, name: &str) -> Result<Self, SessionError> {
         let name = name.trim();
         let name = name.strip_suffix(ENDING).unwrap_or(name).trim();
-        if name.is_empty() || name.contains(['/', ':']) || name.chars().any(char::is_control) {
-            return Err(SessionError::say(
-                "Enter a template name without a slash or colon.",
-            ));
+        if name.is_empty() {
+            return Err(SessionError::say("Enter a name for the template."));
+        }
+        if let Some(why) = file_name::problem(name) {
+            return Err(SessionError::say(why));
         }
         if name.starts_with('.') {
             return Err(SessionError::say(
@@ -123,6 +126,9 @@ impl Template {
         let _turn = Turn::wait(self);
         let _closed = self.keep_closed()?;
         let new = self.renamed(name)?;
+        // Windows moves no folder in which a file is open.
+        #[cfg(windows)]
+        drop(_closed);
         fs::rename(&self.path, &new.path)
             .map_err(|error| SessionError::Io("The template could not be renamed", error))?;
         Ok(new)
@@ -182,9 +188,8 @@ impl Template {
     }
 }
 
-fn id_of(path: &Path) -> Option<(u64, u64)> {
-    let meta = path.symlink_metadata().ok()?;
-    Some((meta.dev(), meta.ino()))
+fn id_of(path: &Path) -> Option<FileId> {
+    id_at(path).ok()
 }
 
 /// As in the Finder, "Rock 9" comes before "rock 10": a number with more digits is larger.
@@ -209,12 +214,12 @@ static FREED: Condvar = Condvar::new();
 /// Which copy of each template somebody has wanted last, see [`TemplateCopy::choose`].
 static CHOSEN: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
 
-/// Most Macs take "rock" and "Rock" for the same name, and Linux does not.
+/// Windows and most Macs take "rock" and "Rock" for the same name, and Linux does not.
 fn key_of(template: &Template) -> String {
     let path = template.path.to_string_lossy();
-    match cfg!(target_os = "macos") {
-        true => path.to_lowercase(),
-        false => path.into_owned(),
+    match cfg!(target_os = "linux") {
+        true => path.into_owned(),
+        false => path.to_lowercase(),
     }
 }
 

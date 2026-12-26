@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use moss_media_files::Format;
-use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId};
+use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId, file_name};
 use serde::{Deserialize, Serialize};
 
 use crate::{BounceRange, Session, SessionError};
@@ -862,8 +862,8 @@ pub(super) fn file_key(path: &Path) -> PathBuf {
 }
 
 /// Names that differ only in case count as one, as on a Mac, so that a project
-/// exports the same file names on both.
-#[cfg(target_os = "linux")]
+/// exports the same file names everywhere.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn file_key(path: &Path) -> PathBuf {
     match path.file_name().and_then(|n| n.to_str()) {
         Some(name) => path.with_file_name(name.to_lowercase()),
@@ -872,10 +872,7 @@ pub(super) fn file_key(path: &Path) -> PathBuf {
 }
 
 fn safe_name(name: &str) -> String {
-    let name = name.replace(
-        |c: char| matches!(c, ':' | '/' | '\\') || c.is_control(),
-        "-",
-    );
+    let name = file_name::cleaned(name, '-').replace('\\', "-");
     let name = name.trim().trim_matches('.').trim();
     // Leave space for a sequence number and extension, also for UTF-8 names.
     let end = name.floor_char_boundary(name.len().min(230));

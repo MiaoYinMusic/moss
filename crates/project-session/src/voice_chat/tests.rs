@@ -461,7 +461,7 @@ fn two_copies_of_moss_on_one_mac_never_join_a_call() {
     assert_eq!(anna.call().status, CallStatus::OnlyHere);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 mod linux {
     use super::*;
     use crate::SharingStatus;

@@ -97,6 +97,9 @@ pub const MAX_CHANGE: usize = moss_sharing::MAX_CHANGE;
 #[cfg(test)]
 extern crate self as moss_project_session;
 #[cfg(test)]
+#[path = "../../test-support/links.rs"]
+mod links;
+#[cfg(test)]
 #[path = "../tests/support.rs"]
 mod support;
 #[cfg(test)]

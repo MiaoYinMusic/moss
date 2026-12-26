@@ -288,7 +288,7 @@ mod tests {
         assert!(keyboards.router.target.lock().unwrap().is_none());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn without_a_midi_server_there_are_no_inputs_and_the_reason() {
         let keyboards = Keyboards::open();
@@ -297,9 +297,8 @@ mod tests {
             keyboards.problem(),
             Some(moss_midi_input::MidiError::Unavailable.to_string().as_str())
         );
-        assert_eq!(
-            keyboards.problem(),
-            Some("MIDI keyboards are not available on Linux yet.")
-        );
+        let system = if cfg!(windows) { "Windows" } else { "Linux" };
+        let expected = format!("MIDI keyboards are not available on {system} yet.");
+        assert_eq!(keyboards.problem(), Some(expected.as_str()));
     }
 }
