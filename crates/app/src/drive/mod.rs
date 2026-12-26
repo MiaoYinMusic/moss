@@ -1747,14 +1747,14 @@ key space
 key cmd-m
 state {dir}/before
 project {dir}/original
-drag 521,250 581,418 0
+drag 521,278 581,446 0
 state {dir}/moved
 project {dir}/edited
 shot {dir}/main.png
 key cmd-z
 state {dir}/after
-pinch 500,250 0.25
-click 634,118
+pinch 500,278 0.25
+click 634,146
 clock {dir}/zoom
 key cmd-,
 wait-idle
