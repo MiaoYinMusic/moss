@@ -1145,13 +1145,9 @@ impl PianoRoll {
             Drag::Keyboard => self.audition(self.key_at(p), self.last_velocity, true, cx),
             Drag::Seek(tick) => *tick = self.snap(self.tick(p.x), m),
             Drag::RulerZoom { view, .. } => {
-                // As in the tracks area. Not `moved`, which stays true on the way back.
-                self.viewport = *view;
-                let way = p.y - g.pressed.y;
-                if way.abs() > px(3.0) {
-                    let x = g.pressed.x - self.areas.lanes.left();
-                    (self.viewport).zoom_by_way(x.into(), way.into(), self.extent());
-                }
+                let x = (g.pressed.x - self.areas.lanes.left()).into();
+                let way = (p.y - g.pressed.y).into();
+                self.viewport = view.zoomed_by_drag(x, way, self.extent());
             }
             Drag::Notes(edit) if g.moved && self.editable() => {
                 self.move_edit(edit, g.pressed, p, m);

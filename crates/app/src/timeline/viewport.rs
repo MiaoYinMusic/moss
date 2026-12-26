@@ -5,6 +5,8 @@ use std::ops::Range;
 use moss_project_model::{TICKS_PER_SHOWN_TICK, Ticks};
 use serde::{Deserialize, Serialize};
 
+use crate::timeline::DRAG_THRESHOLD;
+
 /// Zoom limits, in ticks per logical pixel.
 const TICKS_PER_PX: Range<f64> = TICK..3_840.0 * TICK;
 /// Zooming counts in the ticks that people see.
@@ -97,6 +99,15 @@ impl Viewport {
     /// pixels. A way up is negative and makes everything smaller.
     pub fn zoom_by_way(&mut self, x: f32, way: f32, extent: Extent) {
         self.zoom_at(x, (f64::from(way) * 0.01).exp(), extent);
+    }
+
+    /// The view while one drags in the ruler: `self` is the one at the press at `x`, and the
+    /// pointer is `way` pixels below that. The way back leads to `self`, also from a limit.
+    pub fn zoomed_by_drag(mut self, x: f32, way: f32, extent: Extent) -> Self {
+        if way.abs() > DRAG_THRESHOLD {
+            self.zoom_by_way(x, way, extent);
+        }
+        self
     }
 
     /// Makes tracks higher by `factor`, keeping what is at `y` in place unless

@@ -929,15 +929,9 @@ impl Timeline {
                 now: event.position,
             },
             Gesture::RulerZoom { pressed, view } => {
-                // From the first view, so that the way back leads to it. Sideways nothing
-                // counts, not even as the beginning of a drag.
-                self.viewport = view;
-                let now = point(pressed.x, event.position.y);
-                if passed_threshold(pressed, now) {
-                    let x = self.lane_position(pressed).x;
-                    let extent = self.extent(cx);
-                    (self.viewport).zoom_by_way(x.into(), (now.y - pressed.y).into(), extent);
-                }
+                let x = self.lane_position(pressed).x.into();
+                let way = (event.position.y - pressed.y).into();
+                self.viewport = view.zoomed_by_drag(x, way, self.extent(cx));
                 Gesture::RulerZoom { pressed, view }
             }
         });

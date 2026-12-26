@@ -81,8 +81,13 @@ impl Render for PianoRoll {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         roll.paint(bounds, window, cx);
                     });
-                    if let Some(cursor) = roll.cursor(window) {
-                        window.set_cursor_style(cursor, &hit);
+                    match roll.cursor(window) {
+                        // A drag goes on outside of the editor.
+                        Some(cursor) if roll.gesture.is_some() => {
+                            window.set_window_cursor_style(cursor);
+                        }
+                        Some(cursor) => window.set_cursor_style(cursor, &hit),
+                        None => {}
                     }
                 });
                 // GPUI's hover flag can be false immediately after a keystroke.
@@ -493,6 +498,7 @@ impl PianoRoll {
         let p = window.mouse_position();
         let drag = self.gesture.as_ref().map(|g| &g.drag);
         let has_zoom_tool = match drag {
+            Some(Drag::RulerZoom { .. }) => return Some(CursorStyle::ResizeUpDown),
             Some(drag) => matches!(drag, Drag::Zoom),
             None => widgets::has_zoom_tool(window.modifiers()) && self.areas.lanes.contains(&p),
         };
@@ -540,10 +546,6 @@ impl PianoRoll {
             Some(Drag::Seek(t) | Drag::RulerZoom { at: t, .. }) => *t as f64,
             _ => self.playhead,
         };
-        if let Some(Drag::RulerZoom { .. }) = drag {
-            // Everywhere, because the way up soon leads out of here.
-            window.set_window_cursor_style(CursorStyle::ResizeUpDown);
-        }
         self.paint_rows(playhead, c, window, cx);
         let field = Rect::from_corners(a.ruler.origin, a.strip.bottom_right());
         window.with_content_mask(Some(ContentMask { bounds: field }), |window| {
