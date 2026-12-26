@@ -50,13 +50,6 @@ jobs:
               tests -p moss-effects -p moss-instruments -p moss-sound-kit -p moss-time-stretch
               tests -p moss-midi-input -p moss-voice-chat --lib
               tests -p moss-plugin-host --lib --bins
-          # Only for this once.
-          - part: before
-            run: |
-              sed -i '/let folder = folder.canonicalize/d' crates/sharing/src/windows.rs
-              cargo test --offline --locked -p moss-sharing --lib free_space && failed=1
-              git checkout crates/sharing/src/windows.rs
-              cargo test --offline --locked -p moss-sharing --lib free_space || failed=1
     name: Windows ${{ matrix.part }}
     runs-on: windows-2025
     timeout-minutes: 75
