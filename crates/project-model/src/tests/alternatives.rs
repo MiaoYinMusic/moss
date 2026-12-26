@@ -10,8 +10,8 @@ use crate::alternatives::with_largest;
 use crate::change::MixEdit;
 use crate::project_folder::{ProjectFolder, read_log};
 use crate::{
-    Agent, Alternative, ChangeId, ChangeKind, ControlKind, Document, EditError, NEWEST_FORMAT,
-    NewControl, Outcome, UndoScope,
+    Agent, AllSongs, Alternative, ChangeId, ChangeKind, ControlKind, Document, EditError,
+    NEWEST_FORMAT, NewControl, Outcome, UndoScope,
 };
 
 fn session(index: usize) -> u64 {
@@ -1145,6 +1145,49 @@ fn a_glance_shows_the_alternative_that_opens() {
     assert!(
         told.unwrap()
             .starts_with("Moss opened Main instead of “Slow”")
+    );
+}
+
+/// The window draws them without opening them.
+#[test]
+fn all_songs_are_read_at_once_while_the_project_is_open() {
+    let scratch = Scratch::new("alternative-all");
+    let path = scratch.project();
+    let mut e = create(&path, 0);
+    let track = plain_track(&mut e);
+    let slow = e.new_alternative("Slow").unwrap();
+    e.rename_track(track, "Lead").unwrap();
+    let changed = e.last_change(slow);
+    let gone = e.new_alternative("Gone").unwrap();
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    e.delete_alternative(gone).unwrap();
+    let log = || fs::read(path.join("changes.log")).unwrap();
+    let before = log();
+
+    let all = AllSongs::read(&path).unwrap();
+    let last = [
+        (ChangeId::MAIN, e.last_change(ChangeId::MAIN)),
+        (slow, changed),
+        // Nothing was done in there.
+        (gone, gone),
+    ];
+    assert!(all.last_changes().eq(last));
+    let name = |id| all.song(id).unwrap().track(track).unwrap().name.clone();
+    assert_eq!(
+        [ChangeId::MAIN, slow, gone].map(name),
+        ["Inst 1", "Lead", "Lead"]
+    );
+    assert_eq!(log(), before);
+
+    // One that this Moss cannot open has no song, but the others do.
+    let newer = from_a_newer_moss(&mut e, slow);
+    e.folder_mut().unwrap().append_raw(&newer.to_bytes());
+    let all = AllSongs::read(&path).unwrap();
+    assert!(all.last_changes().any(|it| it == (slow, newer.id)));
+    assert_eq!(all.song(slow), None);
+    assert_eq!(
+        all.song(gone).as_ref(),
+        Some(e.look_into(gone).unwrap().project())
     );
 }
 

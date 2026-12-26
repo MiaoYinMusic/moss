@@ -41,7 +41,7 @@ pub use project::sampler_zones::{
     slice_set,
 };
 
-pub use alternatives::Alternative;
+pub use alternatives::{AllSongs, Alternative};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT};
 pub use change_table::Document;
 pub use conflicts::{EditConflict, Outcome};

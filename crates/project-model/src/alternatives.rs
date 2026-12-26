@@ -32,6 +32,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +40,7 @@ use crate::change::{MixEdit, NEWEST_FORMAT};
 use crate::edit::slots::FIRST_STATE;
 use crate::editor::NOT_SAVED;
 use crate::history::Step;
+use crate::project_folder::{FolderError, ProjectFolder};
 use crate::{
     AudioFile, Author, Change, ChangeError, ChangeId, ChangeKind, Document, EditError, Editor,
     FileHash, PersonId, Project,
@@ -232,6 +234,41 @@ pub struct Alternative {
     pub is_gone: bool,
     /// Somebody has worked on it with a newer Moss, so this one cannot open it.
     pub needs_update: bool,
+}
+
+/// All alternatives of a project, for whoever only looks at them. It can be read on any thread,
+/// also while somebody has the project open.
+pub struct AllSongs {
+    changes: Vec<Change>,
+    last: BTreeMap<ChangeId, ChangeId>,
+}
+
+impl AllSongs {
+    /// Reads the log once and writes nothing.
+    pub fn read(path: &Path) -> Result<Self, FolderError> {
+        let changes = ProjectFolder::read(path)?.changes;
+        let mut all = Alternatives::default();
+        changes.iter().for_each(|change| all.read_list(change));
+        let mut last: BTreeMap<_, _> = all.ids().map(|id| (id, id)).collect();
+        for change in changes.iter().filter(|change| !change.is_of_list()) {
+            if let Some(last) = last.get_mut(&change.made_in()) {
+                *last = change.id.max(*last);
+            }
+        }
+        Ok(Self { changes, last })
+    }
+
+    /// Main first, each with what [`Editor::last_change`] says.
+    pub fn last_changes(&self) -> impl Iterator<Item = (ChangeId, ChangeId)> {
+        self.last.iter().map(|(id, last)| (*id, *last))
+    }
+
+    /// The song of one of them. A large one needs a lot of memory, so let it go before the next.
+    /// `None` if this Moss cannot read it.
+    pub fn song(&self, id: ChangeId) -> Option<Project> {
+        let song = Alternatives::song(id, self.changes.iter()).ok()?;
+        Some(Project::of(&song))
+    }
 }
 
 struct Begin {

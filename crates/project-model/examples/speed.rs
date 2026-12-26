@@ -6,9 +6,9 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use moss_project_model::{
-    Bpm, ChangeId, ClipId, ClipTarget, Clock, Device, Editor, FileHash, NewNote, NewRecording,
-    NoteId, Person, PersonId, Plugin, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE, TrackId,
-    TrackKind, UndoScope,
+    AllSongs, Bpm, ChangeId, ClipId, ClipTarget, Clock, Device, Editor, FileHash, NewNote,
+    NewRecording, NoteId, Person, PersonId, Plugin, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE,
+    TrackId, TrackKind, UndoScope,
 };
 
 const CLIPS: i64 = 2_000;
@@ -126,6 +126,13 @@ fn measure_long_log(alternatives: usize) {
         };
         let (_, time) = timed(|| ids.iter().map(look_at).count());
         println!("{:40} {time:>10.1?}", "read all, one after the other");
+        let (_, time) = timed(|| {
+            let all = AllSongs::read(&path).expect("it is there");
+            all.last_changes()
+                .filter_map(|(id, _)| all.song(id))
+                .count()
+        });
+        println!("{:40} {time:>10.1?}", "look at all, reading the log once");
         let (_, time) = timed(|| ids.iter().map(|id| editor.last_change(*id)).max());
         println!("{:40} {time:>10.1?}", "when each was changed last");
         let file = NewRecording {
