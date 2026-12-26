@@ -3,19 +3,19 @@
 
 use crate::mixer::channel_strip::StripEvent;
 use crate::project_window::cards;
+use crate::project_window::new_stack::NewStack;
 use crate::project_window::new_track::{Created, NewTrack, Parts};
 use crate::settings::MoveAutomation;
 use crate::timeline::global_tracks::Selected;
 use crate::timeline::region_automation::Placement;
 use crate::timeline::{HEADER_WIDTH, RULER_HEIGHT, Timeline};
 use crate::widgets::Floating;
-use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 use gpui::{
     Context, Div, Entity, FontWeight, KeyDownEvent, MouseButton, Pixels, Size, Stateful, Window,
     container_query, div, prelude::*, px, rgba,
 };
-use moss_project_model::{StackKind, TrackId};
+use moss_project_model::TrackId;
 
 /// Of the cards, with their margins.
 const NEW_TRACK_WIDTH: f32 = 684.0;
@@ -26,7 +26,7 @@ const LEAST_ROOM: f32 = 100.0;
 
 pub enum Dialog {
     New(Entity<NewTrack>),
-    Stack,
+    Stack(NewStack),
     Delete(Vec<TrackId>),
     Automation(Placement, bool),
     Rename(&'static str, widgets::Editor),
@@ -60,22 +60,6 @@ impl Timeline {
         if self.place_with(placement, choice, cx).is_some() && remember {
             self.set_move_automation(choice, cx);
         }
-        cx.notify();
-    }
-
-    pub fn stack_dialog(&mut self, cx: &mut Context<Self>) {
-        self.dialog = Some(Dialog::Stack);
-        cx.notify();
-    }
-
-    pub fn create_stack(&mut self, kind: StackKind, cx: &mut Context<Self>) {
-        self.dialog = None;
-        self.document.update(cx, |w, cx| {
-            let tracks = w.session().selected_tracks();
-            if let Some(id) = w.change(cx, |s| s.create_track_stack(&tracks, kind, "", None)) {
-                w.select_track(id, cx);
-            }
-        });
         cx.notify();
     }
 
@@ -484,39 +468,7 @@ impl Timeline {
                 .w(px(268.))
                 .child(title(name))
                 .child(editor.field.clone()),
-            Dialog::Stack => panel()
-                .child(title("Create Track Stack"))
-                .child(
-                    div().flex().gap_2().children(
-                        [
-                            (
-                                "folder-stack",
-                                "Folder Stack",
-                                Icon::Folder,
-                                StackKind::Folder,
-                            ),
-                            (
-                                "summing-stack",
-                                "Summing Stack",
-                                Icon::Mixer,
-                                StackKind::Summing,
-                            ),
-                        ]
-                        .map(|(id, label, shape, kind)| {
-                            widgets::button(id, label)
-                                .w(px(154.))
-                                .h(px(84.))
-                                .flex_col_reverse()
-                                .gap_2()
-                                .child(icon(shape, 26., theme::accent()))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.focus.focus(window, cx);
-                                    this.create_stack(kind, cx);
-                                }))
-                        }),
-                    ),
-                )
-                .child(div().flex().justify_end().child(cancel)),
+            Dialog::Stack(form) => self.render_stack_dialog(form, window, cx),
             Dialog::Automation(placement, remember) => {
                 let (verb, leave, count) = match placement {
                     Placement::Cut(s) => ("Cut", "Leave Automation", s.regions.len()),
@@ -592,8 +544,13 @@ impl Timeline {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
-                        if let Some(Dialog::New(_)) = this.dialog {
-                            return this.close_new_track(window, cx);
+                        match this.dialog {
+                            Some(Dialog::New(_)) => return this.close_new_track(window, cx),
+                            Some(Dialog::Stack(_)) => {
+                                this.close_stack_dialog(window, cx);
+                                return;
+                            }
+                            _ => {}
                         }
                         // This question never had the focus.
                         let asks = matches!(this.dialog, Some(Dialog::Automation(..)));

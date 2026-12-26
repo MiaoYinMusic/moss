@@ -84,11 +84,11 @@ impl Rig<'_> {
         new
     }
 
-    fn makes_one(&mut self, act: impl FnOnce(&mut Self)) -> TrackId {
+    pub(super) fn makes_one(&mut self, act: impl FnOnce(&mut Self)) -> TrackId {
         self.makes(1, act)[0]
     }
 
-    fn makes_none(&mut self, act: impl FnOnce(&mut Self)) {
+    pub(super) fn makes_none(&mut self, act: impl FnOnce(&mut Self)) {
         let before = self.all_tracks();
         act(self);
         self.frames();
@@ -392,7 +392,7 @@ fn the_dialog_goes_on_with_the_cards_of_an_empty_song(cx: &mut TestAppContext) {
 }
 
 /// Without the frame that usually follows.
-fn click_at_once(
+pub(super) fn click_at_once(
     position: Point<Pixels>,
     click_count: usize,
     window: &mut gpui::Window,

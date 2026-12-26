@@ -13,6 +13,7 @@ mod loops;
 mod menus;
 mod new_track;
 mod project_audio;
+mod stack_dialog;
 mod stacks;
 mod takes;
 
