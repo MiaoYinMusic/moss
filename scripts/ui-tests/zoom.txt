@@ -17,6 +17,20 @@ move #zoom-horizontal
 wait 1
 shot hint.png
 
+# Around bar 3 in the ruler. Up is the way back.
+down 716,118 alt
+move 716,150 alt
+move 760,188 alt
+shot ruler.png
+up 760,188 alt
+click 1000,508
+wait-state 0 "regions []"
+down 716,118 alt
+move 716,48 alt
+up 716,48 alt
+click 1000,508
+wait-state "regions []"
+
 # Bass, Guitar and Keys fill the lanes. A click goes back, and FX is there again.
 down 620,340 ctrl-alt
 move 700,400 ctrl-alt
