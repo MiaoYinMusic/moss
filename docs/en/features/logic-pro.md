@@ -166,6 +166,8 @@ As in Logic, ⌃⌥⌘P or ⌥⌘-click in the ruler toggles [Autopunch](../guid
 | Bounce in place puts each file on a new audio track. Replacement deletes the original regions or entire track as selected. Moss keeps sources changed during rendering | Can place the result on a selected track | Instrument tracks cannot hold audio. A new track avoids processing the audio twice and preserves concurrent edits |
 | Outside sends from Summing Stack subtracks block muting or deleting sources during bounce in place. Keeping sources mutes new regions | Bounce in place can mute original tracks | The file excludes outside reverb. Muting loses it and playing both doubles the dry signal |
 | Combining regions across tracks into one file always includes each track’s volume, pan, mute and curves. The new track starts centered at 0 dB with the first track’s output and sends | The guide offers volume and pan automation in the file or copied to the track. It does not specify the combined case | One new track cannot control the mixed tracks separately |
+| Freezing starts at once and always takes the sound in front of the fader | Starts with the next playback. Freeze Mode offers Pre Fader and Source Only | One command does one thing. The effects need the processor too |
+| Freezing belongs to one copy of the project. A track that others change plays live until you click Freeze Again | Written for one person | Others can edit the track at any time. An old file would play something else |
 
 ## Still to check
 

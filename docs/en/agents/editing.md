@@ -152,6 +152,17 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 - If macOS has denied microphone access, `monitor_tracks` cannot turn on, and neither can `arm_tracks` if that would enable a hardware audio input. This includes tracks that follow through groups and track stacks. The result and `read strip` show the actual inputs, monitoring and record enable states. `moved_with` also identifies tracks that lost record enable. These actions only prepare for recording.
 - Always send `solo_tracks` alone. It applies only to this Mac. Give `tracks` and `on`. Groups follow by default. Use `alone:true` to change only the named tracks. Send just `on:false` to clear all solos. The `tracks` and `moved_with` fields list named and linked tracks respectively that actually changed, with their `soloed` states.
 
+## Freeze tracks
+
+```json
+{"label":"Freeze the band","actions":[{"do":"freeze_track","tracks":["Bass","Keys"]}]}
+```
+
+- A [frozen track](../features/mixing.md#freeze-tracks) plays a file of its sound in front of the fader, on this Mac only. Give `track` or `tracks`. With the main track of a stack, Moss freezes the tracks in it. Send `freeze_track` alone and [check the job](mcp.md#check-or-cancel-a-job). `result.tracks` lists the frozen tracks, and `remarks` says why others stay live. There is no `step`, because the song does not change.
+- An edit of the regions, notes, plug-ins or plug-in automation of a frozen track fails as a whole. The error names the tracks, and `frozen` lists their IDs. Send `unfreeze_track` alone, then the edit again. If the person froze the track, say that you unfroze it, or freeze it again when you are done.
+- `set_strip` for volume, pan and mute, the sends and their automation work as before.
+- A track that others or a new tempo have changed plays live again. `read project` shows `"freeze":"changed"`. Use `freeze_track` to freeze it again.
+
 ## Groups
 
 For `add_group` and `set_group`, give the full membership in `tracks` and only the switches to change in `settings`. The default for `set_strip` is `take_along:true`. The `moved_with` field lists other strips that changed. Use `alone:true` or `take_along:false` to change just the named strips. The window selection and local master switch for groups have no effect on these actions.
