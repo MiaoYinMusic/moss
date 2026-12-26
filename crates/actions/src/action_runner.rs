@@ -255,14 +255,21 @@ impl ActionRunner {
         }
     }
 
-    /// A person can have opened another alternative since the agent has read.
-    fn check_alternative(&mut self, session: &Session) -> Result<(), Problem> {
-        let open = session.editor().alternative();
+    /// What the agent knows. An edit that it sends now is meant for this alternative.
+    pub fn alternative(&self) -> Option<ChangeId> {
+        self.alternative
+    }
+
+    /// A person can have opened another alternative since the agent has read `known`.
+    pub fn check_alternative(
+        &self,
+        session: &Session,
+        known: Option<ChangeId>,
+    ) -> Result<(), Problem> {
         let Some(name) = open_alternative(session) else {
-            self.alternative = Some(open);
             return Ok(());
         };
-        if self.alternative == Some(open) {
+        if known == Some(session.editor().alternative()) {
             return Ok(());
         }
         Err(Problem::new(format!(
@@ -382,7 +389,8 @@ impl ActionRunner {
         if let Some(answer) = self.repeated(session, request)? {
             return Ok(Outcome::Done(with_sharing(session, answer)));
         }
-        self.check_alternative(session)?;
+        self.check_alternative(session, self.alternative)?;
+        self.alternative = Some(session.editor().alternative());
         if request.actions.is_empty() || request.actions.len() > MOST_ACTIONS {
             return Err(Problem::new(format!(
                 "a request has 1 to {MOST_ACTIONS} actions, not {}",
@@ -666,7 +674,7 @@ impl ActionRunner {
         session: &mut Session,
         wanted: impl Into<Undo>,
     ) -> Result<Value, Problem> {
-        self.check_alternative(session)?;
+        self.check_alternative(session, self.alternative)?;
         let Undo {
             step,
             steps,
