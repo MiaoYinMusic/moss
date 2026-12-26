@@ -812,6 +812,35 @@ fn a_click_of_the_zoom_tool_goes_back_from_zoom_to_fit(cx: &mut TestAppContext) 
     }
 }
 
+#[gpui::test]
+fn another_height_of_the_editor_is_no_zoom(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (from, to) = (rig.at(16_000, 0.5), rig.at(88_000, 0.5));
+    let left = |rig: &Rig| rig.read(|e| (e.viewport.tick_at(0.), e.viewport.ticks_per_px()));
+    zoom_tool(rig.cx, from, to, 0);
+    let phrase = left(&rig);
+    rig.cx.dispatch_action(ZoomToFit);
+    rig.cx.simulate_resize(size(px(1040.), px(400.)));
+    rig.cx.dispatch_action(ZoomToFit);
+    zoom_tool(rig.cx, from, from, 0);
+    assert_eq!(left(&rig), phrase);
+}
+
+#[gpui::test]
+fn the_pointer_shows_the_zoom_over_the_ruler(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (ruler, lane) = rig.read(|e| (e.areas.ruler, e.areas.lane));
+    for (y, zooms) in [
+        (ruler.top() - px(10.), false),
+        (ruler.center().y, true),
+        (lane.center().y, false),
+    ] {
+        let at = point(lane.center().x, y);
+        rig.cx.simulate_mouse_move(at, None, ALT);
+        assert_eq!(cursor_style(rig.cx) == "ResizeUpDown", zooms, "{y}");
+    }
+}
+
 /// So a press next to an open menu, which asks for the next one, does no harm.
 #[gpui::test]
 fn the_zoom_tool_asks_for_no_menu_and_resets_no_handle(cx: &mut TestAppContext) {

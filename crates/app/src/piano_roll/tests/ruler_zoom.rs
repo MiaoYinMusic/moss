@@ -111,3 +111,20 @@ fn a_partner_who_changes_notes_does_not_end_the_zoom_in_the_ruler(cx: &mut TestA
     r.cx.simulate_mouse_up(down(60.0), MouseButton::Left, ALT);
     assert_eq!(r.take(), [BEAT]);
 }
+
+#[gpui::test]
+fn the_pointer_shows_the_zoom_only_over_the_bar_numbers(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    let (ruler, lanes) = r.read(|v| (v.areas.ruler, v.areas.lanes));
+    let x = lanes.center().x;
+    for (y, zooms) in [
+        (ruler.top() - px(10.), false),
+        (ruler.bottom() - px(5.), true),
+        (ruler.top() + px(5.), false),
+        (ruler.bottom() - px(5.), true),
+        (lanes.top() + px(5.), false),
+    ] {
+        r.cx.simulate_mouse_move(point(x, y), None, ALT);
+        assert_eq!(cursor_style(r.cx) == "ResizeUpDown", zooms, "{y}");
+    }
+}
