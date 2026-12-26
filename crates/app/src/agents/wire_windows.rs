@@ -127,25 +127,13 @@ mod tests {
     use super::*;
     use crate::presenters::support::TempFolder;
 
-    #[test]
-    fn the_folder_is_only_for_this_user() {
-        let folder = TempFolder::new("private");
-        let dir = folder.path().join("Agents");
-        create_private(&dir).unwrap();
-        let again = create_private(&dir).unwrap_err();
-        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
-        fs::write(dir.join("mine"), "still for me").unwrap();
-        assert_eq!(fs::read(dir.join("mine")).unwrap(), b"still for me");
-        for path in [dir.clone(), dir.join("mine")] {
-            let rules = std::process::Command::new("icacls")
-                .arg(&path)
-                .arg("/save")
-                .arg(folder.path().join("rules"))
-                .output()
-                .unwrap();
+    /// Fails if anybody else may open one of these.
+    fn is_only_for_this_user(paths: [&Path; 2], scratch: &Path) {
+        for path in paths {
+            let rules = icacls(path, &["/save".as_ref(), scratch.as_os_str()]);
             assert!(rules.status.success(), "{rules:?}");
             // In UTF-16, one line with the name and one with the rules.
-            let saved = fs::read(folder.path().join("rules")).unwrap();
+            let saved = fs::read(scratch).unwrap();
             let units: Vec<_> = (saved.chunks_exact(2))
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
@@ -156,5 +144,34 @@ mod tests {
             let is_mine = saved.contains(&user) || user.ends_with("-500") && saved.contains(";LA)");
             assert!(is_mine, "{saved}");
         }
+    }
+
+    fn icacls(path: &Path, more: &[&OsStr]) -> std::process::Output {
+        let mut command = std::process::Command::new("icacls");
+        command.arg(path).args(more).output().unwrap()
+    }
+
+    #[test]
+    fn the_folder_is_only_for_this_user() {
+        let folder = TempFolder::new("private");
+        let dir = folder.path().join("Agents");
+        create_private(&dir).unwrap();
+        let again = create_private(&dir).unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        fs::write(dir.join("mine"), "still for me").unwrap();
+        assert_eq!(fs::read(dir.join("mine")).unwrap(), b"still for me");
+        is_only_for_this_user([&dir, &dir.join("mine")], &folder.path().join("rules"));
+    }
+
+    #[test]
+    fn a_folder_that_was_open_to_others_is_private_again() {
+        let folder = TempFolder::new("shared");
+        let dir = folder.path().join("Agents");
+        fs::create_dir(&dir).unwrap();
+        // Everyone may do everything there, and with what comes into it.
+        let all = icacls(&dir, &["/grant".as_ref(), "*S-1-1-0:(OI)(CI)F".as_ref()]);
+        assert!(all.status.success(), "{all:?}");
+        let _server = super::super::Server::open(folder.path()).unwrap();
+        is_only_for_this_user([&dir, &dir.join("lock")], &folder.path().join("rules"));
     }
 }

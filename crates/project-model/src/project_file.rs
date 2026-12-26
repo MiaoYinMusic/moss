@@ -398,6 +398,36 @@ fn a_folder_gets_its_name_although_somebody_looks_into_it() {
     fs::remove_dir_all(folder).unwrap();
 }
 
+/// As some virus scanners and backups do it: others may read the file, and nobody may replace it.
+#[cfg(windows)]
+#[test]
+fn a_file_is_replaced_although_somebody_holds_it_for_a_moment() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = std::env::temp_dir().join(ulid::Ulid::generate().to_string());
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("local");
+    write(&path, "old").unwrap();
+    let holder = File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let start = Instant::now();
+    assert!(write(&path, "never").is_err());
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(read(&path).unwrap(), b"old");
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(holder);
+    });
+    let written = write(&path, "new");
+    holder.join().unwrap();
+    written.unwrap();
+    assert_eq!(read(&path).unwrap(), b"new");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn copying_never_writes_through_a_link_at_the_temporary_name() {
     let folder = std::env::temp_dir().join(ulid::Ulid::generate().to_string());

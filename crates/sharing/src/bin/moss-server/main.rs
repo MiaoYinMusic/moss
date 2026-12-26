@@ -228,6 +228,52 @@ fn run() -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// Runs one of these tests in a process of its own that panics, and reads nothing before
+    /// that has ended.
+    fn ends(test: &str, child: &str) -> std::process::Output {
+        let mut child = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", "--test-threads=1", &format!("tests::{test}")])
+            .env(child, "1")
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the server hung after a worker panic");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        output
+    }
+
+    #[test]
+    fn a_panic_ends_the_server_although_nobody_reads_its_log() {
+        const CHILD: &str = "MOSS_FULL_LOG_TEST";
+        if env::var_os(CHILD).is_none() {
+            ends(
+                "a_panic_ends_the_server_although_nobody_reads_its_log",
+                CHILD,
+            );
+            return;
+        }
+        exit_on_panic();
+        let (told, written) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while io::Write::write_all(&mut io::stderr(), &[b'.'; 1024]).is_ok() {
+                let _ = told.send(());
+            }
+        });
+        let wait = std::time::Duration::from_millis(500);
+        while written.recv_timeout(wait).is_ok() {}
+        panic!("the log is full");
+    }
+
     #[test]
     fn worker_panic_exits_without_waiting_for_the_logger() {
         const CHILD: &str = "MOSS_PANIC_TEST";
@@ -244,28 +290,7 @@ mod tests {
             });
             return;
         }
-        let mut child = std::process::Command::new(env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "--test-threads=1",
-                "tests::worker_panic_exits_without_waiting_for_the_logger",
-            ])
-            .env(CHILD, "1")
-            .stderr(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while child.try_wait().unwrap().is_none() {
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("the server hung after a worker panic");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        let output = ends("worker_panic_exits_without_waiting_for_the_logger", CHILD);
         assert!(String::from_utf8_lossy(&output.stderr).contains("failed in a worker"));
     }
 

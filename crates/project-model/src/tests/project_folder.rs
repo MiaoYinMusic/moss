@@ -631,6 +631,28 @@ fn opening_never_writes_through_metadata_links() {
     }
 }
 
+/// Windows marks a folder that has an icon of its own as read-only, and writes into it all the
+/// same.
+#[cfg(windows)]
+#[test]
+fn a_song_in_a_folder_with_an_icon_is_edited_like_any_other() {
+    let scratch = Scratch::new("read-only-folder");
+    let path = scratch.project();
+    let e = Editor::create(&path, person(0)).unwrap();
+    let mark = |path: &Path, read_only| {
+        let mut rights = path.metadata().unwrap().permissions();
+        rights.set_readonly(read_only);
+        fs::set_permissions(path, rights).unwrap();
+    };
+    mark(&path, true);
+    let in_marked_folder = e.can_edit_by_itself();
+    mark(&path, false);
+    mark(&path.join("changes.log"), true);
+    let with_marked_log = e.can_edit_by_itself();
+    mark(&path.join("changes.log"), false);
+    assert_eq!((in_marked_folder, with_marked_log), (true, false));
+}
+
 #[test]
 fn opening_never_repairs_a_linked_log() {
     let scratch = Scratch::new("log-link");
