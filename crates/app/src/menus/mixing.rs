@@ -8,9 +8,6 @@ use crate::settings::MoveAutomation;
 use crate::settings_window;
 use crate::widgets::text_field::TextFieldEvent;
 
-// Nothing carries it out, so that its line is dimmed.
-gpui::actions!(daw, [MoreToFind]);
-
 /// More knobs than this, and one can search them.
 const MANY: usize = 30;
 /// The most that are listed at once.
@@ -314,10 +311,7 @@ impl ProjectWindow {
         let mut others: Vec<_> = without.into_iter().take(LISTED).map(item).collect();
         if more > 0 {
             let label = format!("{more} more. Type a part of the name");
-            others.push(Item {
-                action: Some(|| Box::new(MoreToFind)),
-                ..choice(label, false, |_, _| {})
-            });
+            others.push(dimmed(label));
         }
         vec![with.into_iter().map(item).collect(), others]
     }

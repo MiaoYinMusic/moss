@@ -57,7 +57,7 @@ impl ProjectWindow {
     }
 
     /// Also what is typed somewhere in the window. Return would put it into the other song.
-    fn close_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus(window, cx);
         let mut around = window.context_stack().into_iter();
         if around.any(|it| it.contains("TextField")) {

@@ -143,7 +143,7 @@ pub struct ProjectWindow {
     saved: SavedWindow,
     saved_at: Instant,
     title: String,
-    title_row: title_row::TitleRow,
+    pub title_row: title_row::TitleRow,
     intervals: u64,
     awake: Option<Awake>,
     /// When settings have changed in the session that are not on disk yet.
@@ -1622,6 +1622,18 @@ impl ProjectWindow {
 
     // ---- drawing -----------------------------------------------------------
 
+    pub fn after_the_next_frame(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        // This comes before the next frame is drawn, and what it asks for after that.
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, then);
+            cx.notify();
+        });
+    }
+
     fn render_lower(&mut self, lower: Lower, room: Pixels, cx: &mut Context<Self>) -> Div {
         let mut height = self.layout.lower_height(lower, room);
         // Only grow the default mixer. A musician who moved the splitter
@@ -1931,6 +1943,7 @@ impl Render for ProjectWindow {
         let typing = (self.typing.clone()).filter(|typing| typing.read(cx).is_visible());
         // This may close a menu that has no place any more.
         let control_bar = self.render_control_bar(window, cx);
+        let title_row = self.render_title_row(window, cx);
         self.show_waiting_cards(window, cx);
         let keeps_keys = self.timeline.read(cx).dialog.is_some() || self.has_menu(cx);
         let is_empty_song = self.timeline.read(cx).first.is_some();
@@ -1964,7 +1977,7 @@ impl Render for ProjectWindow {
             .bg(theme::window())
             .text_color(theme::text())
             .text_size(px(13.0))
-            .child(self.render_title_row(cx))
+            .child(title_row)
             .child(control_bar)
             .child(
                 div()

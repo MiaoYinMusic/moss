@@ -233,7 +233,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | Story | What it checks | Screenshots to inspect |
 | --- | --- | --- |
 | `agent` | MCP message length and errors, default off, denial, approval, cancellation, undo across connections with the same name, arranging, measurement, two bounces and disconnection | anna/agents.png, question.png, connected.png, working.png, clients.png |
-| `alternatives` | Make two alternatives, change over while the song plays, undo in each, rename, delete and restore in the list, and open the song as it was left | new.png, slow.png, main.png, second.png, list.png, rename.png, deleted.png, start.png, again.png |
+| `alternatives` | Make two alternatives, change over while the song plays, undo in each, rename, delete and restore in the list. Do the same with the tabs, also in a narrow window. Open the song as it was left | new.png, slow.png, main.png, second.png, list.png, rename.png, deleted.png, tab-menu.png, tab-rename.png, tabs-narrow.png, tabs-more.png, start.png, again.png |
 | `arrangement` | A records and picks takes. B draws a tempo ramp, sets markers and moves sections. Compare exports | ramp.png, moved.png |
 | `audition-takes` | Hold the speaker of a take, from rest and while the song plays. Compare before.txt with after.txt. Try a muted track and a take of notes | from-rest.png, released.png, while-playing.png, comp-again.png, muted.png, notes.png |
 | `au` | Search, the hidden editor and playback of DLSMusicDevice, and reopening its project | search.png, playing.png, reopened.png |

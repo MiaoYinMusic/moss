@@ -6,7 +6,7 @@ use super::*;
 use crate::commands::{EditAlternatives, NewAlternative, OpenAlternative};
 
 /// A song with an empty audio track and these alternatives. The last one is open.
-fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
+pub(super) fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
     let parts = support::Rig::without_project("window");
     let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
     let voice = |e: &mut moss_project_model::Editor| e.add_track(TrackKind::Audio, "Voice", None);
@@ -20,33 +20,33 @@ fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
 }
 
 impl Rig<'_> {
-    fn alternatives(&self) -> Vec<Alternative> {
+    pub(super) fn alternatives(&self) -> Vec<Alternative> {
         let editor = |w: &Workspace| w.session().editor().alternatives();
         self.document.read_with(self.cx, |w, _| editor(w))
     }
 
-    fn shown_names(&self) -> Vec<String> {
+    pub(super) fn shown_names(&self) -> Vec<String> {
         let there = self.alternatives().into_iter().filter(|it| !it.is_gone);
         there.map(|it| it.name).collect()
     }
 
-    fn open_name(&self) -> String {
+    pub(super) fn open_name(&self) -> String {
         (self.document).read_with(self.cx, |w, _| w.session().editor().alternative_name())
     }
 
-    fn open_alternative(&mut self, id: ChangeId) {
+    pub(super) fn open_alternative(&mut self, id: ChangeId) {
         self.cx.dispatch_action(OpenAlternative { id });
         self.frames();
     }
 
     /// What the window says at its top, once.
-    fn told(&mut self) -> Option<String> {
+    pub(super) fn told(&mut self) -> Option<String> {
         let told = (self.document).read_with(self.cx, |w, _| w.notices.banner().cloned());
         self.document.update(self.cx, Workspace::dismiss_notice);
         told.map(|notice| notice.text.to_string())
     }
 
-    fn type_keys(&mut self, keys: &str) {
+    pub(super) fn type_keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.frames();
     }
@@ -308,11 +308,13 @@ fn one_that_a_newer_moss_has_edited_can_be_left_but_not_edited(cx: &mut TestAppC
     // The menu shows it in grey.
     r.open_alternative(slow);
     assert!(r.told().unwrap().contains(newer));
+    r.click_and_draw("alternative-tab-1");
+    assert!(r.told().unwrap().contains(newer));
     assert_eq!(r.open_name(), "Main");
 }
 
 /// Regions on audio tracks and one with notes, in Main and in Slow, which is open.
-fn demo_song(cx: &mut TestAppContext) -> Rig<'_> {
+pub(super) fn demo_song(cx: &mut TestAppContext) -> Rig<'_> {
     let mut r = Rig::new(cx);
     r.cx.update(|window, _| window.activate_window());
     let path = r.parts.song();

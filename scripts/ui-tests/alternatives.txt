@@ -73,9 +73,81 @@ click #alternative-restore-1
 wait-gone #alternatives-deleted
 click #alternatives-done
 wait-gone #alternatives-done
-menu File > Project Alternatives > Slower
+# The same in the tabs.
+click #alternative-tab-0
+wait-state "alternative Main"
+wait-state "tempo 120 "
+click #alternative-tab-2
+wait-state "alternative Alternative 1"
+click #alternative-menu
+wait-for "Edit Alternatives…"
+wait-idle
+shot tab-menu.png
+click "Rename"
+wait-for #text-field
+key cmd-a
+type Loud
+wait-idle
+shot tab-rename.png
+key enter
+wait-for #alternative-tab-2 "Loud"
+wait-state "alternative Loud"
+right #alternative-tab-1
+click "Rename"
+wait-for #text-field
+key cmd-a
+type Fast
+key escape
+wait-for #alternative-tab-1 "Slower"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 1"
+right #alternative-tab-2
+click "Delete"
+wait-gone "Loud"
+# Those that do not fit are in a menu at the end.
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 2"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 3"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 4"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 5"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 6"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 7"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 8"
+size 1120,508
+wait-idle
+shot tabs-narrow.png
+click #menu-more-alternatives
+wait-idle
+shot tabs-more.png
+click "Alternative 7"
+wait-state "alternative Alternative 7"
+wait-for #alternative-menu
+click #alternative-tab-1
 wait-state "alternative Slower"
 wait-state "tempo 84 "
+size 1440,928
 # It opens as it was left.
 key cmd-w
 window start

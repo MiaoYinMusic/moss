@@ -233,7 +233,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | 故事名 | 检查什么 | 看哪些图 |
 | --- | --- | --- |
 | `agent` | MCP 消息长度和错误、默认关闭、拒绝、允许、取消、同名连接撤销、编曲、测量、两份并轨和断开 | anna/agents.png、question.png、connected.png、working.png、clients.png |
-| `alternatives` | 建两个备选项，播放时切换，在各自里面撤销，在列表里改名、删除和恢复，再按上次的样子打开工程 | new.png、slow.png、main.png、second.png、list.png、rename.png、deleted.png、start.png、again.png |
+| `alternatives` | 建两个备选项，播放时切换，在各自里面撤销，在列表里改名、删除和恢复。用标签再做一遍，窄窗口里也试。最后按上次的样子打开工程 | new.png、slow.png、main.png、second.png、list.png、rename.png、deleted.png、tab-menu.png、tab-rename.png、tabs-narrow.png、tabs-more.png、start.png、again.png |
 | `arrangement` | 甲录音、选分段，乙画速度渐变、设标记和移动段落，比较导出 | ramp.png、moved.png |
 | `audition-takes` | 按住分段的扬声器试听，停着和播放时各一次。对比 before.txt 和 after.txt。再试静音的轨道和 MIDI 分段 | from-rest.png、released.png、while-playing.png、comp-again.png、muted.png、notes.png |
 | `au` | DLSMusicDevice 的搜索、隐藏编辑器和播放，以及重新打开工程 | search.png、playing.png、reopened.png |

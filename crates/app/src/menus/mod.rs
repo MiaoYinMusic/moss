@@ -7,8 +7,8 @@ use gpui::{
     Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use moss_project_model::{
-    Automated, Choice, ClipId, InputChannels, Loop, OverlappingAudio, OverlappingMidi, PointId,
-    SendId, SlotId, TakeId, Ticks, TrackId, TrackKind,
+    Automated, ChangeId, Choice, ClipId, InputChannels, Loop, OverlappingAudio, OverlappingMidi,
+    PointId, SendId, SlotId, TakeId, Ticks, TrackId, TrackKind,
 };
 
 use crate::audio_editor::AudioEvent;
@@ -27,6 +27,7 @@ use crate::widgets::text_field::TextField;
 use crate::widgets::{Floating, MenuKey, MenuKeys};
 use crate::{widgets, widgets::theme};
 
+mod alternatives;
 mod global_tracks;
 mod mixing;
 
@@ -49,6 +50,8 @@ pub struct Search {
 }
 
 gpui::actions!(daw, [ForceLegato, RemoveOverlaps]);
+// Nobody carries it out, see `dimmed`.
+gpui::actions!(daw, [NotNow]);
 
 /// A menu that is opened by a button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,9 +68,15 @@ pub enum Popup {
     Division,
     /// What the LCD shows.
     Display,
+    /// Below the tab of the open alternative.
+    OpenAlternative,
+    /// The alternatives without a tab.
+    MoreAlternatives,
     // What the right button opens, at the pointer. Most are about what is selected.
     /// How the Record button records.
     Record,
+    /// The tab of an alternative.
+    Alternative(ChangeId),
     /// The selected track.
     Track,
     TrackColour(TrackId),
@@ -158,6 +167,7 @@ impl Popup {
         matches!(
             self,
             Self::Record
+                | Self::Alternative(_)
                 | Self::Track
                 | Self::TrackColour(_)
                 | Self::GlobalColour
@@ -199,6 +209,9 @@ impl Popup {
             Self::Division => "menu-division",
             Self::Display => "menu-display",
             Self::Record => "menu-record",
+            Self::Alternative(_) => "menu-alternative",
+            Self::OpenAlternative => "menu-open-alternative",
+            Self::MoreAlternatives => "menu-more-alternatives",
             Self::Track => "menu-track",
             Self::GlobalColour => "menu-global-colour",
             Self::Signatures(_) => "menu-signatures",
@@ -299,6 +312,14 @@ fn choice(
         checked,
         is_heading: false,
         run: Rc::new(move |shell, _, cx| run(shell, cx)),
+    }
+}
+
+/// One that is there, but cannot be chosen.
+fn dimmed(label: impl Into<SharedString>) -> Item {
+    Item {
+        action: Some(|| Box::new(NotNow)),
+        ..choice(label, false, |_, _| {})
     }
 }
 
@@ -563,13 +584,9 @@ impl ProjectWindow {
     /// only known once the selection has been drawn.
     pub fn open_menu(&mut self, menu: &OpenMenu, window: &mut Window, cx: &mut Context<Self>) {
         let (popup, at) = (menu.popup, menu.at);
-        // This comes before the next frame is drawn, and what it asks for after that.
-        cx.on_next_frame(window, move |_, window, cx| {
-            cx.on_next_frame(window, move |this, _, cx| {
-                this.open_popup = Some(popup);
-                this.popup_at = at;
-                cx.notify();
-            });
+        Self::after_the_next_frame(window, cx, move |this, _, cx| {
+            this.open_popup = Some(popup);
+            this.popup_at = at;
             cx.notify();
         });
     }
@@ -584,7 +601,7 @@ impl ProjectWindow {
         (popup.is_at_pointer()).then(|| self.render_popup(popup, window, cx))
     }
 
-    fn render_popup(
+    pub fn render_popup(
         &self,
         popup: Popup,
         window: &Window,
@@ -731,6 +748,12 @@ impl ProjectWindow {
         let grid = timeline.grid;
         let roll = self.roll.focus_handle(cx).is_focused(window);
         match popup {
+            Popup::Alternative(id) => self.alternative_items(id, cx),
+            Popup::OpenAlternative => {
+                let editor = self.document.read(cx).session().editor();
+                self.alternative_items(editor.alternative(), cx)
+            }
+            Popup::MoreAlternatives => vec![self.more_alternatives()],
             Popup::Edit => vec![
                 vec![command::<Undo>(false), command::<Redo>(false)],
                 vec![
