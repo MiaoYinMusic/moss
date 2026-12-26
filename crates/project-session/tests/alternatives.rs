@@ -604,6 +604,41 @@ fn a_curve_that_is_switched_off_does_not_hold_a_knob() {
     assert_eq!(organ(&rig).knob(), 40);
 }
 
+/// Both songs have the controller, but Main does not play it.
+#[test]
+fn a_controller_that_nobody_hears_does_not_hold_a_knob() {
+    for is_muted in [true, false] {
+        let (mut rig, keys, _) = song();
+        turn(&mut rig, 40);
+        let region = rig.project().clips_on(keys).next().unwrap().clone();
+        let control = NewControl {
+            tick: BAR,
+            kind: ControlKind::Controller(74),
+            amount: 1.0,
+            hold: Default::default(),
+            bend: Default::default(),
+        };
+        rig.edit(|e| e.add_controls(region.source, &[control]))
+            .unwrap();
+        let hide = |rig: &mut Rig, hides: bool| {
+            let end = if hides { BAR } else { region.end() };
+            rig.edit(|e| match is_muted {
+                true => e.mute_clips(&[region.id], hides),
+                false => e.trim_right(&[(region.id, end)]),
+            })
+            .unwrap();
+        };
+        hide(&mut rig, true);
+        rig.new_alternative("Slow").unwrap();
+        hide(&mut rig, false);
+        listen(&mut rig);
+        assert_eq!(organ(&rig).knob(), 255);
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        wait(&mut rig);
+        assert_eq!(organ(&rig).knob(), 40, "muted: {is_muted}");
+    }
+}
+
 /// Its window goes on while Moss waits for its settings.
 #[test]
 fn a_knob_that_is_turned_during_a_switch_does_not_go_along() {

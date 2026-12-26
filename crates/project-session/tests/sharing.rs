@@ -16,13 +16,13 @@ use moss_media_files::{Store, write_wav};
 use moss_midi_input::Message;
 use moss_project_model::demo::SplitMix64;
 use moss_project_model::{
-    Bpm, Choice, Chord, Clip, ClipId, Control, ControlKind, Device, FileHash, KeySignature,
-    NewControl, NewNote, NewRecording, NewTake, NewTakes, Section, SongSectionId, StackKind,
-    Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
+    Automated, Bpm, ChangeId, Choice, Chord, Clip, ClipId, Control, ControlKind, Device, FileHash,
+    KeySignature, NewControl, NewNote, NewRecording, NewTake, NewTakes, Section, SongSectionId,
+    StackKind, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    FileState, Format, JobKind, MidiEvent, PersonState, Preferences, RegionSound, Session,
-    SharingStatus, SlotStatus, TrackSetup, TracksToAdd,
+    AutomationMode, FileState, Format, JobKind, MidiEffect, MidiEvent, PersonState, Preferences,
+    RegionSound, Session, SharingStatus, SlotStatus, TrackSetup, TracksToAdd, midi_parameters,
 };
 use moss_sharing::Invite;
 use support::{Rig, TICK, TempFolder, difference, instrument, peak, until};
@@ -1111,6 +1111,28 @@ fn a_song_has_alternatives_or_is_shared_but_not_both() {
     b.open();
     assert_eq!(b.sharing().status, SharingStatus::NotShared);
     assert_eq!(b.editor().alternatives().len(), 2);
+}
+
+/// Only Anna can write this knob. Ben would wait in vain until it works.
+#[test]
+fn a_ride_that_belongs_to_somebody_else_does_not_hold_a_switch_up() {
+    let (mut a, mut b) = together();
+    let (track, _) = a.add_instrument("Keys");
+    let effect = MidiEffect::Arpeggiator;
+    let slot = a.insert_midi_effect(track, effect, None).unwrap();
+    let knob = Automated::Knob(slot, midi_parameters(effect)[0].id);
+    a.edit(|e| e.add_points(knob, &[(0, 0.0)])).unwrap();
+    agree(&mut a, &mut b);
+    b.stop_sharing().unwrap();
+    b.new_alternative("Slow").unwrap();
+    // This mode also writes what nobody touches.
+    b.set_automation_mode(&[track], AutomationMode::Write);
+    b.play_from(0);
+    b.play_for(Duration::from_millis(500));
+    assert!(b.being_written(knob).is_some());
+    b.open_alternative(ChangeId::MAIN).unwrap();
+    let why = b.notices().pop().unwrap();
+    assert!(why.contains("Anna"), "{why}");
 }
 
 #[test]
