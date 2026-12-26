@@ -413,7 +413,7 @@ A name is one line of at most 128 bytes. Moss shows as much of a longer one, and
 1. Check that nothing is under way that would write into the wrong song: recording, recovery, import, bounce, bounce in place, a measurement or an agent’s import.
 2. Read the other alternative, and see whether the disk has room for what follows.
 3. Ask the plug-ins for settings that have changed, for at most two seconds. If one gives none, refuse and name it. Up to here nothing has changed. Only settings that a plug-in did give are in the song already, as they would be a moment later.
-4. End what a hand holds or listens to: fader and knob rides, auditions, previews. What they write belongs to the song that is left. Automation goes to Read.
+4. End what a hand holds or listens to: fader and knob rides, auditions, previews. What they write belongs to the song that is left. Automation goes to Read. A recording that was undone before it landed is thrown away, or a crash would offer it to the other song.
 5. Write record 5 and open the other one. If step 3 or 4 has written something, Moss reads the log once more before that.
 6. Give the plug-ins their settings, or start and end them. A plug-in whose settings are the same in both gets them again if a curve, a knob or a controller has moved something that the other song does not set. Then the engine sends the automation curves again, because it skips values that it has sent already.
 7. Go on in the same bar, if the song plays.

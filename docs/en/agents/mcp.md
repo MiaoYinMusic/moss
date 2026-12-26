@@ -154,7 +154,7 @@ The client supplies its own name. Moss displays `title` when available. Connecti
 
 A project can hold [alternatives](../guide/key-commands.md#project-alternatives), versions of the song beside each other. Agents work in the one that the window shows, and only the person changes over. Once a song has several, `look` and `read project` give the name of the open one in `alternative`. Any other `read` gives it when it is not the one that this connection read last.
 
-- After a change, `do` and `undo` change nothing until this connection has called `look` or `read`. The error names the alternative that is open now. This also holds for a new connection that has not read anything yet.
+- After a change, `do` and `undo` change nothing until this connection has called `look` or `read`. The error names the alternative that is open now. This also holds for a new connection that has not read anything yet, and for a request that was sent before the change and waited until after it.
 - Short IDs mean the same track or region in every alternative that has it. The numbers of notes, takes and transients count anew, so read those lists again.
 - `undo` and `read history` are about the open alternative. A repeated request with the same ID gets the old reply only in the alternative where it was sent.
 - The person can’t change over while a job of an agent bounces, measures or imports.
