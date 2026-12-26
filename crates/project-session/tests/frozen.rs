@@ -887,6 +887,30 @@ fn somebody_without_the_plug_ins_hears_a_frozen_track() {
     assert!(anna.plugins.running().is_empty());
 }
 
+/// His own build would make her renders old.
+#[test]
+fn a_build_of_somebody_else_is_not_entered() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut anna);
+    let builds = |rig: &Rig| -> Vec<_> {
+        let slots = rig.project().slots(track).iter();
+        slots.map(|slot| slot.plugin_build).collect()
+    };
+    let hers = builds(&anna);
+    let mut ben = ben_joins(&mut anna);
+    let clip = anna.project().clips_on(track).next().unwrap().id;
+    until([&mut anna, &mut ben], "Ben has the sound", |[_, ben]| {
+        ben.region_sound(clip) == Some(RegionSound::UpToDate)
+    });
+    ben.plugins.install(&effect());
+    ben.plugins.install(&support::instrument());
+    ben.plugins.build.set(3);
+    freeze(&mut ben, track).unwrap();
+    assert_eq!(ben.freeze_state(track), FreezeState::Frozen);
+    ben.play_for(Duration::from_millis(100));
+    assert_eq!(builds(&ben), hers);
+}
+
 #[test]
 fn somebody_else_can_change_a_frozen_track() {
     let mut anna = Rig::new("Anna");

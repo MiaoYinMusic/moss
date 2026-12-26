@@ -222,10 +222,7 @@ impl Slots {
         let (project, me) = (core.editor.project(), core.editor.me());
         let old = self.live.drain(..).map(|live| (live.slot, live));
         let mut old: BTreeMap<_, _> = old.collect();
-        self.to_open.retain(|slot| {
-            let slot = project.slot(*slot);
-            slot.is_some_and(|slot| !self.frozen.contains(&slot.track))
-        });
+        self.to_open.retain(|slot| project.slot(*slot).is_some());
         for track in project.strips_in_order() {
             if self.frozen.contains(&track.id) {
                 continue;
