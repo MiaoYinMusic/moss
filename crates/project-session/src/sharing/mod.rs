@@ -45,8 +45,8 @@ use crate::{FileState, Job, Profile, SessionError};
 use file_transfers::Files;
 use local_server::{Closed, LocalServer};
 use presence::People;
-use shared_playback::SharedPlayback;
 pub(crate) use shared_playback::lead;
+use shared_playback::{AfterRecording, SharedPlayback};
 
 /// After an error that has ended the client.
 const RETRY: Duration = Duration::from_secs(5);
@@ -664,8 +664,8 @@ impl Sharing {
                     );
                 }
                 core.changed.sharing = true;
-                if self.people.is_called() {
-                    self.answer_call(core);
+                if let Some(person) = self.people.called_by() {
+                    self.answer_call(core, person);
                 }
             }
             Event::Room(command) => {
@@ -1273,7 +1273,11 @@ impl Sharing {
     /// I have pressed the button.
     pub fn follow(&mut self, core: &mut Core, on: bool) {
         if core.transport.recording {
-            self.room.comes_back = on;
+            self.room.after_recording = match on {
+                true => AfterRecording::ComesBack,
+                false => AfterRecording::StaysOut,
+            };
+            core.changed.sharing = true;
             return;
         }
         if on != self.room.is_following() {
@@ -1283,11 +1287,14 @@ impl Sharing {
     }
 
     /// Somebody else has pressed it. Whoever plays or records alone is not disturbed.
-    fn answer_call(&mut self, core: &mut Core) {
+    fn answer_call(&mut self, core: &mut Core, person: PersonId) {
         if core.transport.recording {
-            self.room.comes_back = true;
-        } else if !core.transport.playing {
+            if self.room.after_recording == AfterRecording::StaysOut {
+                self.room.after_recording = AfterRecording::BroughtInBy(person);
+            }
+        } else if !core.transport.playing && !self.room.is_following() {
             self.enter_room(core, true);
+            core.changed.brought_in = Some(person);
         }
     }
 
@@ -1300,7 +1307,7 @@ impl Sharing {
     pub fn follow_state(&self) -> FollowState {
         FollowState {
             is_following: self.room.is_following(),
-            comes_back: false,
+            comes_back: self.room.after_recording != AfterRecording::StaysOut,
             leader: self.room.leader(),
         }
     }
@@ -1333,17 +1340,24 @@ impl Sharing {
     pub fn leave_for_recording(&mut self, core: &mut Core) {
         let was_following = self.room.is_following();
         self.room.leave(core);
-        self.room.comes_back = was_following;
+        if was_following {
+            self.room.after_recording = AfterRecording::ComesBack;
+        }
     }
 
     /// The recording has ended, or did not begin.
     pub fn come_back(&mut self, core: &mut Core) {
-        if std::mem::take(&mut self.room.comes_back) {
-            match core.transport.playing {
-                true => self.enter_room(core, true),
-                // Who has just pressed stop does not want to hear something else now.
-                false => self.room.wait(core),
-            }
+        let after = std::mem::take(&mut self.room.after_recording);
+        if after == AfterRecording::StaysOut {
+            return;
+        }
+        match core.transport.playing {
+            true => self.enter_room(core, true),
+            // Who has just pressed stop does not want to hear something else now.
+            false => self.room.wait(core),
+        }
+        if let AfterRecording::BroughtInBy(person) = after {
+            core.changed.brought_in = Some(person);
         }
     }
 }

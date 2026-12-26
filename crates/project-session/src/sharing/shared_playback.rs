@@ -39,11 +39,20 @@ fn lead_time(client: &Client) -> i64 {
 
 type Cycle = Option<(Ticks, Ticks)>;
 
+/// Who records is out of the room until the recording ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum AfterRecording {
+    #[default]
+    StaysOut,
+    ComesBack,
+    /// Was out before, and somebody has pressed Play Together meanwhile.
+    BroughtInBy(PersonId),
+}
+
 #[derive(Default)]
 pub(super) struct SharedPlayback {
     is_following: bool,
-    /// When the recording ends.
-    pub comes_back: bool,
+    pub after_recording: AfterRecording,
     /// The last one, also if nobody follows it here.
     pub command: Option<Command>,
     /// This computer does what the command says.
