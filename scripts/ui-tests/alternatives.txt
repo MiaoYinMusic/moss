@@ -56,14 +56,13 @@ menu File > Project Alternatives > Edit Alternatives…
 wait-for #alternatives-done
 wait-idle
 shot list.png
-click #alternative-1
-click #alternative-rename
+click #alternative-rename-1
 key cmd-a
 type Slower
 shot rename.png
 key enter
 wait-idle
-click #alternative-delete
+click #alternative-delete-1
 wait-for #alternatives-deleted
 click #alternatives-deleted
 wait-for #alternative-restore-1 "Restore"
@@ -73,6 +72,14 @@ click #alternative-restore-1
 wait-gone #alternatives-deleted
 click #alternatives-done
 wait-gone #alternatives-done
+# The card comes when the pointer rests on a tab, and says what is different.
+move #alternative-tab-1
+wait-for #alternative-card "Slower"
+wait-for #alternative-difference "36 BPM slower than Main"
+wait-idle
+shot card.png
+move 700,500
+wait-gone #alternative-card
 # The same in the tabs.
 click #alternative-tab-0
 wait-state "alternative Main"
