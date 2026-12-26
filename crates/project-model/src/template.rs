@@ -208,13 +208,27 @@ impl Snapshot {
 /// What a crash has left of a project that was being written begins with this.
 const UNFINISHED: &str = ".moss-unfinished-";
 
+/// Whoever moves a project to its place on Windows cannot lock it meanwhile. Its log has just
+/// been written then, and that of a crash is older.
+#[cfg(windows)]
+fn may_be_left(log: &Path) -> bool {
+    let written = log.metadata().and_then(|meta| meta.modified());
+    let age = written.ok().and_then(|time| time.elapsed().ok());
+    age.is_some_and(|age| age > std::time::Duration::from_secs(60))
+}
+
+#[cfg(unix)]
+fn may_be_left(log: &Path) -> bool {
+    log.exists()
+}
+
 /// A project that somebody is writing is locked, as soon as it has a log.
 fn remove_unfinished(folder: &Path) {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     for entry in entries {
         let name = entry.file_name();
         let is_unfinished = name.to_str().is_some_and(|it| it.starts_with(UNFINISHED));
-        if is_unfinished && entry.path().join(LOG).exists() {
+        if is_unfinished && may_be_left(&entry.path().join(LOG)) {
             ProjectFolder::remove(&entry.path());
         }
     }

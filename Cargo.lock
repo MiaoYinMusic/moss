@@ -4523,6 +4523,7 @@ dependencies = [
  "sha2",
  "ulid",
  "winapi-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

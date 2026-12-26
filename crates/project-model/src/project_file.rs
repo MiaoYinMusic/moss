@@ -2,7 +2,7 @@
 //! after the complete new contents have been written beside it.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -25,6 +25,38 @@ pub(crate) fn options() -> OpenOptions {
 #[cfg(windows)]
 pub(crate) fn options() -> OpenOptions {
     File::options()
+}
+
+#[cfg(unix)]
+pub(crate) fn try_lock(file: &File) -> Result<(), TryLockError> {
+    file.try_lock()
+}
+
+/// Where Windows locks a part of a file, nobody else can read that. `File::try_lock` takes all
+/// of it, and then nobody could copy the folder of an open project. This is a byte far
+/// behind the end.
+#[cfg(windows)]
+pub(crate) fn try_lock(file: &File) -> Result<(), TryLockError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    let mut place = OVERLAPPED::default();
+    place.Anonymous.Anonymous.OffsetHigh = 1 << 30;
+    let flags = LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY;
+    // SAFETY: the file is open, and Windows is done with `place` when the call returns, because
+    // nobody has opened the file for overlapped calls.
+    if unsafe { LockFileEx(file.as_raw_handle(), flags, 0, 1, 0, &mut place) } != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    Err(match error.raw_os_error() {
+        Some(code) if code == ERROR_LOCK_VIOLATION as i32 => TryLockError::WouldBlock,
+        _ => TryLockError::Error(error),
+    })
 }
 
 /// A disk and a number there. A file or folder keeps them when it gets another name.

@@ -597,7 +597,7 @@ fn lock(path: &Path) -> Result<File, FolderError> {
             .open(&lock)
             .map_err(error)?;
         let is_late = Instant::now() >= until;
-        match file.try_lock() {
+        match project_file::try_lock(&file) {
             // A template can be replaced as a whole meanwhile. Then this is the lock of the
             // old one, and the next try takes that of the new one.
             Ok(()) if is_late || project_file::is_at(&file, &lock) => return Ok(file),
