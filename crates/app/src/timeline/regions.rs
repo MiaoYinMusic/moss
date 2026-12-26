@@ -550,6 +550,14 @@ impl Timeline {
         }
     }
 
+    /// Another alternative is open. What is missing there was not undone.
+    pub(crate) fn song_changed(&mut self, cx: &mut Context<Self>) {
+        let project = self.document.read(cx).project();
+        for p in &mut self.pasted {
+            p.is_there = p.range(project).is_some();
+        }
+    }
+
     /// After undo, the playhead is again where the region was pasted. After redo, it is
     /// behind it.
     pub(crate) fn follow_history(&mut self, cx: &mut Context<Self>) {

@@ -11,7 +11,7 @@ use moss_project_model::{Alternative, ChangeId, Editor};
 use moss_project_session::{Session, SessionError};
 
 use super::history_panel::file_time;
-use super::{ProjectWindow, offer_recordings};
+use super::{ProjectWindow, Timeline, offer_recordings};
 use crate::commands::{EditAlternatives, NewAlternative, OpenAlternative};
 use crate::project_window::workspace::Workspace;
 use crate::widgets::icons::{Icon, icon};
@@ -71,6 +71,7 @@ impl ProjectWindow {
             return;
         }
         (self.document).update(cx, |w, cx| w.change(cx, |s| s.open_alternative(id)));
+        self.timeline.update(cx, Timeline::song_changed);
     }
 
     /// Says what is in the way. A recording that was interrupted is one more question.

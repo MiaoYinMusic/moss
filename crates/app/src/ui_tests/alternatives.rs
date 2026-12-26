@@ -245,6 +245,22 @@ fn one_that_a_newer_moss_has_edited_can_be_left_but_not_edited(cx: &mut TestAppC
     assert_eq!(r.open_name(), "Main");
 }
 
+/// Regions on audio tracks and one with notes, in Main and in Slow, which is open.
+fn demo_song(cx: &mut TestAppContext) -> Rig<'_> {
+    let mut r = Rig::new(cx);
+    r.cx.update(|window, _| window.activate_window());
+    let path = r.parts.song();
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().save_as(&path).unwrap();
+        w.session_mut().new_alternative("Slow").unwrap();
+    });
+    let at = r.at(TICKS_PER_QUARTER, 0);
+    r.click(at);
+    r.tick();
+    r.frames();
+    r
+}
+
 /// The menu works while somebody types. Return must not put it into the other song.
 #[gpui::test]
 fn what_is_typed_does_not_land_in_the_alternative_that_is_opened(cx: &mut TestAppContext) {
@@ -257,17 +273,7 @@ fn what_is_typed_does_not_land_in_the_alternative_that_is_opened(cx: &mut TestAp
     for field in ["region-name", "Transpose", "track-name", "volume", "pan"] {
         for leave in ways {
             let mut cx = cx.new_app();
-            let mut r = Rig::new(&mut cx);
-            r.cx.update(|window, _| window.activate_window());
-            let path = r.parts.song();
-            r.document.update(r.cx, |w, _| {
-                w.session_mut().save_as(&path).unwrap();
-                w.session_mut().new_alternative("Slow").unwrap();
-            });
-            let at = r.at(TICKS_PER_QUARTER, 0);
-            r.click(at);
-            r.tick();
-            r.frames();
+            let mut r = demo_song(&mut cx);
             let at = r.center(field);
             r.double_click(at);
             r.frames();
@@ -285,4 +291,23 @@ fn what_is_typed_does_not_land_in_the_alternative_that_is_opened(cx: &mut TestAp
             assert!(r.is_playing(), "the song has the keys again, {field}");
         }
     }
+}
+
+/// Undo moves the playhead back to where something was pasted, but only in that song.
+#[gpui::test]
+fn undo_does_not_follow_what_was_pasted_in_another_alternative(cx: &mut TestAppContext) {
+    let mut r = demo_song(cx);
+    r.cx.simulate_keystrokes("cmd-c cmd-v");
+    r.tick();
+    let after = r.document.read_with(r.cx, |w, _| w.playhead());
+    assert!(after > 0.0);
+    r.open_alternative(ChangeId::MAIN);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_marker(0, "Chorus")).unwrap();
+    });
+    r.cx.simulate_keystrokes("cmd-z");
+    r.tick();
+    assert!(r.project(|p| p.markers().is_empty()));
+    let now = r.document.read_with(r.cx, |w, _| w.playhead());
+    assert_eq!(now, after);
 }
