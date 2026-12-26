@@ -133,7 +133,7 @@ fn measure_long_log(alternatives: usize) {
                 .count()
         });
         println!("{:40} {time:>10.1?}", "look at all, reading the log once");
-        let (_, time) = timed(|| ids.iter().map(|id| editor.last_change(*id)).max());
+        let (_, time) = timed(|| editor.last_changes());
         println!("{:40} {time:>10.1?}", "when each was changed last");
         let file = NewRecording {
             file: FileHash(std::array::from_fn(|i| i as u8)),

@@ -249,12 +249,7 @@ impl AllSongs {
         let changes = ProjectFolder::read(path)?.changes;
         let mut all = Alternatives::default();
         changes.iter().for_each(|change| all.read_list(change));
-        let mut last: BTreeMap<_, _> = all.ids().map(|id| (id, id)).collect();
-        for change in changes.iter().filter(|change| !change.is_of_list()) {
-            if let Some(last) = last.get_mut(&change.made_in()) {
-                *last = change.id.max(*last);
-            }
-        }
+        let last = last_changes(&all, changes.iter());
         Ok(Self { changes, last })
     }
 
@@ -269,6 +264,20 @@ impl AllSongs {
         let song = Alternatives::song(id, self.changes.iter()).ok()?;
         Some(Project::of(&song))
     }
+}
+
+/// See [`Editor::last_change`].
+fn last_changes<'a>(
+    all: &Alternatives,
+    changes: impl Iterator<Item = &'a Change>,
+) -> BTreeMap<ChangeId, ChangeId> {
+    let mut last: BTreeMap<_, _> = all.ids().map(|id| (id, id)).collect();
+    for change in changes.filter(|change| !change.is_of_list()) {
+        if let Some(last) = last.get_mut(&change.made_in()) {
+            *last = change.id.max(*last);
+        }
+    }
+    last
 }
 
 struct Begin {
@@ -742,9 +751,13 @@ impl Editor {
 
     /// When something was changed last in an alternative, or when it was made.
     pub fn last_change(&self, id: ChangeId) -> ChangeId {
-        let all = self.alternatives.with(&self.history.steps);
-        let mine = all.filter(|it| it.change.made_in() == id && !it.change.is_of_list());
-        mine.map(|it| it.change.id).max().unwrap_or(id).max(id)
+        self.last_changes().get(&id).copied().unwrap_or(id)
+    }
+
+    /// Of all, which needs as much time as for one.
+    pub fn last_changes(&self) -> BTreeMap<ChangeId, ChangeId> {
+        let changes = self.alternatives.with(&self.history.steps);
+        last_changes(&self.alternatives, changes.map(|it| it.change))
     }
 
     /// The files that other alternatives play than the open one, also deleted ones, which can

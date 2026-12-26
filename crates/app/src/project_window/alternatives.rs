@@ -7,7 +7,7 @@ use gpui::{
 };
 use moss_project_model::{Alternative, ChangeId};
 
-use super::alternative_list::AlternativeList;
+use super::alternative_list::{AlternativeList, Kept};
 use super::{ProjectWindow, Timeline, offer_recordings};
 use crate::commands::{EditAlternatives, NewAlternative, OpenAlternative};
 use crate::project_window::workspace::Workspace;
@@ -36,7 +36,8 @@ impl ProjectWindow {
             let document = this.document.clone();
             let pictures = this.alternatives.clone();
             let dialog = cx.new(|cx| AlternativeList::new(document, pictures, window, cx));
-            this.show_bounce(dialog, previous, window, cx);
+            this.show_bounce(dialog.clone(), previous, window, cx);
+            this.bounce_dialog = Some(cx.new(|_| Kept(dialog)).into());
         }))
         // In a shared song the menu shows it in grey.
         .when(can_have_some, |root| {

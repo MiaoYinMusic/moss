@@ -6,12 +6,12 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, FontWeight,
     HighlightStyle, KeyDownEvent, MouseButton, Pixels, ScrollHandle, SharedString, Stateful,
-    StyledText, Subscription, Window, canvas, div, prelude::*, px,
+    StyleRefinement, StyledText, Subscription, Window, canvas, div, prelude::*, px,
 };
 use moss_project_model::{Alternative, ChangeId, Editor, TrackId};
 use moss_project_session::{Session, SessionError};
 
-use super::alternative_card::last_change;
+use super::alternative_card::date;
 use super::alternative_pictures::{AlternativePictures, Known, paint_line, rows_of};
 use super::alternatives::{problem, small};
 use crate::project_window::workspace::Workspace;
@@ -53,10 +53,13 @@ pub(super) struct AlternativeList {
 impl EventEmitter<DismissEvent> for AlternativeList {}
 
 fn rows(editor: &Editor) -> Vec<(Alternative, SharedString)> {
-    let all = editor.alternatives().into_iter();
-    all.map(|it| (last_change(editor, it.id), it))
-        .map(|(time, it)| (it, time))
-        .collect()
+    let last = editor.last_changes();
+    let mut rows = Vec::new();
+    for it in editor.alternatives() {
+        let time = date(last[&it.id]);
+        rows.push((it, time));
+    }
+    rows
 }
 
 /// The time below all pictures: how wide a second is, and how many are between two lines.
@@ -448,6 +451,16 @@ impl AlternativeList {
             .children(deleted)
             .child(middle.children(self.problem.clone().map(problem)))
             .child(done)
+    }
+}
+
+/// Draws it only if something in it has changed, and not in each frame while the song plays.
+pub(super) struct Kept(pub Entity<AlternativeList>);
+
+impl Render for Kept {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let place = StyleRefinement::default().absolute().inset_0();
+        self.0.clone().cached(place)
     }
 }
 

@@ -9,7 +9,7 @@ use gpui::{
     MouseExitEvent, MouseMoveEvent, SharedString, Task, Window, anchored, canvas, deferred, div,
     point, prelude::*, px, relative,
 };
-use moss_project_model::{Alternative, ChangeId, Editor};
+use moss_project_model::{Alternative, ChangeId};
 
 use super::ProjectWindow;
 use super::alternative_pictures::{Known, rows_of};
@@ -37,8 +37,8 @@ pub enum Card {
     Gone,
 }
 
-pub fn last_change(editor: &Editor, id: ChangeId) -> SharedString {
-    let time = Duration::from_millis(editor.last_change(id).unix_ms());
+pub fn date(change: ChangeId) -> SharedString {
+    let time = Duration::from_millis(change.unix_ms());
     file_time(UNIX_EPOCH + time, Some(SystemTime::now())).into()
 }
 
@@ -153,8 +153,8 @@ impl ProjectWindow {
     }
 
     fn show_card(&mut self, id: ChangeId, cx: &mut Context<Self>) {
-        let time = last_change(self.document.read(cx).session().editor(), id);
-        self.title_row.card = Some((id, Card::Shown(time)));
+        let last = (self.document.read(cx).session().editor()).last_change(id);
+        self.title_row.card = Some((id, Card::Shown(date(last))));
         self.alternatives.update(cx, |it, _| it.want());
         cx.notify();
     }
@@ -238,7 +238,7 @@ mod tests {
     use super::*;
     use crate::presenters::support::Rig;
     use moss_project_model::{
-        Bpm, EditError, KeySignature, TICKS_PER_WHOLE as BAR, TimeSignature, TrackKind,
+        Bpm, EditError, Editor, KeySignature, TICKS_PER_WHOLE as BAR, TimeSignature, TrackKind,
     };
 
     fn song(edit: impl FnOnce(&mut Editor) -> Result<(), EditError>) -> Picture {

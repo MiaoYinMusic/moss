@@ -1172,6 +1172,7 @@ fn all_songs_are_read_at_once_while_the_project_is_open() {
         (gone, gone),
     ];
     assert!(all.last_changes().eq(last));
+    assert!(e.last_changes().into_iter().eq(last));
     let name = |id| all.song(id).unwrap().track(track).unwrap().name.clone();
     assert_eq!(
         [ChangeId::MAIN, slow, gone].map(name),
