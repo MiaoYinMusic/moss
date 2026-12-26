@@ -187,8 +187,8 @@ pub fn sync(path: &Path) -> io::Result<()> {
     existing(path, options().write(true))?.sync_all()
 }
 
-/// The same for the names in a folder. Windows has no function for that; its file system keeps
-/// them in order by itself.
+/// The same for the names in a folder. Not on Windows yet: there a power failure can take back
+/// a new name of the last seconds.
 pub fn sync_folder(path: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());

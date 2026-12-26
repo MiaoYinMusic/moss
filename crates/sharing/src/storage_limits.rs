@@ -266,8 +266,8 @@ impl Usage {
     }
 }
 
-/// Write the names in a folder to the disk. Windows has no function for that; its file system
-/// keeps them in order by itself.
+/// Write the names in a folder to the disk. Not on Windows yet: there a power failure can take
+/// back a new name of the last seconds.
 pub fn sync_folder(folder: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
