@@ -266,6 +266,7 @@ pub trait Input {
     fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize>;
 }
 
+#[cfg(unix)]
 impl Input for std::os::unix::net::UnixStream {
     fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize> {
         self.set_read_timeout(Some(remaining(deadline)?))?;

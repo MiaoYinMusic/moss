@@ -1,5 +1,6 @@
 //! Parse server options and start sharing.
 
+#[cfg_attr(windows, path = "network_process_windows.rs")]
 mod network_process;
 use moss_sharing_network::Lookup;
 use std::ffi::OsString;
@@ -117,8 +118,15 @@ fn main() -> ExitCode {
 fn exit_on_panic() {
     panic::set_hook(Box::new(|info| {
         let message = format!("Moss server {info}\n");
+        // SAFETY: as below. Windows has no way to write only if there is room.
+        #[cfg(windows)]
+        unsafe {
+            libc::write(2, message.as_ptr().cast(), message.len() as _);
+            libc::_exit(1);
+        }
         // SAFETY: Use the live buffer for one best-effort write. A full log
         // pipe must not prevent a restart. Restore shared descriptor flags.
+        #[cfg(unix)]
         unsafe {
             let fd = libc::STDERR_FILENO;
             let flags = libc::fcntl(fd, libc::F_GETFL);

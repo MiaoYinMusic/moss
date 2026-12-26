@@ -7,7 +7,7 @@ use super::*;
 use crate::wire::{Hello, Reply, Request};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1056,8 +1056,6 @@ fn losing_the_key_file_cannot_give_away_existing_history() {
 #[test]
 fn an_upload_refuses_links_swapped_in_after_the_offer() {
     use crate::transfers::{Job, Transfers};
-    use std::os::unix::fs::symlink;
-
     for replace_folder in [false, true] {
         let temp = Temp::new();
         let folder = temp.0.join("files");
@@ -1081,7 +1079,9 @@ fn an_upload_refuses_links_swapped_in_after_the_offer() {
         let original = if replace_folder { &folder } else { &path };
         let moved = temp.0.join("moved");
         fs::rename(original, &moved).unwrap();
-        symlink(moved, original).unwrap();
+        if !crate::links::symlink(&moved, original) {
+            return;
+        }
         assert!(
             matches!(transfers.request(), Some(Err(Event::FileError { hash: h, .. })) if h == hash)
         );
@@ -2152,6 +2152,7 @@ fn an_unread_body_times_out_after_ten_seconds_without_progress() {
     panic!("the peer never stopped accepting data");
 }
 
+#[cfg(unix)]
 #[test]
 fn unlimited_server_skips_unrelated_folders() {
     use std::os::unix::fs::PermissionsExt;

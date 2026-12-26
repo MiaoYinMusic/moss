@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
@@ -354,7 +353,7 @@ pub fn retire_project(root: &Path, project: Id) -> io::Result<()> {
     // Without its key, nobody can join it or claim its files.
     match fs::rename(folder.join("key"), folder.join("key.moved")) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result.and_then(|()| File::open(folder)?.sync_all()),
+        result => result.and_then(|()| storage_limits::sync_folder(&folder)),
     }
 }
 
@@ -894,11 +893,11 @@ fn write_listing(
         return space.sync_folder(folder);
     };
     let bytes = wire::encode(&(secret, name))?;
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)?;
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temp)?;
     let result = space
         .grow(bytes.len() as u64, None, || file.write_all(&bytes))
         .and_then(|_| file.sync_all())
