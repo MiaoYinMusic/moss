@@ -586,6 +586,24 @@ fn what_a_song_has_moved_in_a_plugin_is_gone_in_the_other() {
     }
 }
 
+/// Both songs have the curve, but Main does not follow it.
+#[test]
+fn a_curve_that_is_switched_off_does_not_hold_a_knob() {
+    let (mut rig, keys, slot) = song();
+    rig.until("the parameters", |s| s.plugin_parameters(slot).is_some());
+    turn(&mut rig, 40);
+    let of = Automated::Parameter(slot, 7);
+    rig.edit(|e| e.add_points(of, &[(0, 1.0)])).unwrap();
+    rig.edit(|e| e.ignore_automation(&[keys], true)).unwrap();
+    rig.new_alternative("Slow").unwrap();
+    rig.edit(|e| e.ignore_automation(&[keys], false)).unwrap();
+    listen(&mut rig);
+    assert_eq!(organ(&rig).knob(), 255);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    wait(&mut rig);
+    assert_eq!(organ(&rig).knob(), 40);
+}
+
 /// Its window goes on while Moss waits for its settings.
 #[test]
 fn a_knob_that_is_turned_during_a_switch_does_not_go_along() {
@@ -996,10 +1014,11 @@ fn write_into(path: &PathBuf, bytes: &[u8]) {
 fn nothing_ends_on_a_full_disk() {
     // To a process, a disk is full as well when no file may get any larger. Shells count in
     // other units, so it finds out the size by itself.
-    let small_files = "trap '' XFSZ; ulimit -f 400; exec \"$0\" --exact on_a_full_disk --ignored";
+    let small_files = "trap '' XFSZ; ulimit -f 400; exec \"$0\" --ignored --exact \"$@\"";
     let done = std::process::Command::new("/bin/sh")
         .args(["-c", small_files])
         .arg(std::env::current_exe().unwrap())
+        .args(["on_a_full_disk", "on_a_disk_that_a_ride_would_fill"])
         .env("MOSS_FULL_DISK", "")
         // Through a pipe: the log of all tests can be larger than what it may write.
         .output()
@@ -1007,7 +1026,7 @@ fn nothing_ends_on_a_full_disk() {
     let text = String::from_utf8_lossy(&done.stdout);
     let errors = String::from_utf8_lossy(&done.stderr);
     assert!(
-        done.status.success() && text.contains("1 passed"),
+        done.status.success() && text.contains("2 passed"),
         "{}\n{text}\n{errors}",
         done.status
     );
@@ -1021,19 +1040,8 @@ fn on_a_full_disk() {
     }
     let (mut rig, keys, _) = song();
     let slow = rig.new_alternative("Slow").unwrap();
-    let largest = {
-        use std::io::Write;
-        let mut file = std::fs::File::create(rig.folder().join("Large")).unwrap();
-        while file.write_all(&[0; 512]).is_ok() {}
-        file.metadata().unwrap().len()
-    };
-    let mut beat = 0;
     // Still enough for a ride.
-    while (log(&rig).len() as u64) < largest - 10 * 1024 {
-        beat += BEAT;
-        rig.edit(|e| e.add_marker(beat, &"Verse ".repeat(100)))
-            .unwrap();
-    }
+    fill_disk(&mut rig, 10 * 1024);
     let of = Automated::Volume(keys);
     rig.set_automation_mode(&[keys], AutomationMode::Latch);
     rig.play_from(0);
@@ -1051,6 +1059,79 @@ fn on_a_full_disk() {
     rig.stop();
     rig.tick();
     assert!(rig.project().points(of).len() > 1);
+    assert_eq!(rig.editor().alternative(), slow);
+}
+
+/// Leaves room for so many bytes in the log.
+fn fill_disk(rig: &mut Rig, room: u64) {
+    let largest = {
+        use std::io::Write;
+        let mut file = std::fs::File::create(rig.folder().join("Large")).unwrap();
+        while file.write_all(&[0; 512]).is_ok() {}
+        file.metadata().unwrap().len()
+    };
+    let mut beat = 0;
+    while (log(rig).len() as u64) < largest - room {
+        beat += BEAT;
+        rig.edit(|e| e.add_marker(beat, &"Verse ".repeat(100)))
+            .unwrap();
+    }
+}
+
+/// There is room when somebody wants to leave, but less than what has to be written then.
+#[test]
+#[ignore = "runs in a process that can only write small files"]
+fn on_a_disk_that_a_ride_would_fill() {
+    if std::env::var_os("MOSS_FULL_DISK").is_none() {
+        return;
+    }
+    let (mut rig, keys, _) = song();
+    let slow = rig.new_alternative("Slow").unwrap();
+    fill_disk(&mut rig, 20 * 1024);
+    // This recording does not fit either, and Undo has hidden it.
+    let preferences = Preferences {
+        count_in_bars: 0,
+        ..rig.preferences().clone()
+    };
+    rig.set_preferences(preferences).unwrap();
+    rig.select_track(Some(keys));
+    rig.record().unwrap();
+    for _ in 0..200 {
+        for key in 60..70 {
+            let velocity = 100;
+            send(&rig, Message::NoteOn { key, velocity });
+        }
+        rig.play_for(MOMENT / 10);
+        for key in 60..70 {
+            let velocity = 0;
+            send(&rig, Message::NoteOff { key, velocity });
+        }
+        rig.play_for(MOMENT / 10);
+    }
+    rig.stop();
+    rig.until("the disk has refused it", |s| {
+        s.check_leaving()
+            .is_err_and(|why| why.to_string().contains("disk"))
+    });
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.check_leaving().unwrap();
+
+    let of = Automated::Volume(keys);
+    rig.set_automation_mode(&[keys], AutomationMode::Latch);
+    rig.play_from(0);
+    for step in 0..2000 {
+        rig.hold(of, if step % 2 == 0 { -20.0 } else { -5.0 });
+        rig.play_for(MOMENT / 10);
+    }
+    let before = (shown(&rig), log(&rig));
+    let ride = rig.being_written(of).unwrap().to_vec();
+    let why = rig.open_alternative(ChangeId::MAIN).unwrap_err();
+    assert!(why.to_string().contains("disk"), "{why}");
+    let why = rig.new_alternative("Short").unwrap_err();
+    assert!(why.to_string().contains("disk"), "{why}");
+    assert!((shown(&rig), log(&rig)) == before);
+    assert_eq!(rig.being_written(of).unwrap(), ride);
+    assert!(rig.can_redo_recording());
     assert_eq!(rig.editor().alternative(), slow);
 }
 

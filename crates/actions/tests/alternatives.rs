@@ -122,3 +122,24 @@ fn what_an_agent_remembers_belongs_to_one_alternative() {
     let rows = a.others(&mut r).unwrap()["rows"].clone();
     assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
 }
+
+#[test]
+fn numbers_of_another_alternative_stay_forgotten_after_a_reconnect() {
+    let (mut r, mut a) = song();
+    read(&mut a, &mut r, json!({"kind":"region","region":"r1"}));
+    r.new_alternative("Slow").unwrap();
+    let source = r.project().clips().next().unwrap().source;
+    let first = r.project().notes(source).iter().next().unwrap().id;
+    r.edit(|e| e.delete_notes(source, &[first])).unwrap();
+    // It has seen Slow, but not what is in the region there.
+    let tempo = json!({"kind":"tempo"});
+    read(&mut a, &mut r, tempo.clone());
+    let shared = a.shared();
+    drop(a);
+    let mut a = ActionRunner::with_shared("Band", shared);
+    read(&mut a, &mut r, tempo);
+    let second = json!({"do":"delete_notes","regions":"r1","choose":{"numbers":[2]}});
+    let request = json!({"label":"Delete","actions":[second]});
+    let why = send(&mut a, &mut r, request).unwrap_err().text;
+    assert!(why.contains("another alternative"), "{why}");
+}

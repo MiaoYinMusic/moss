@@ -1198,6 +1198,24 @@ fn a_file_that_a_closed_alternative_plays_is_used() {
     assert_eq!(used_by(&e), (0, vec![slow]));
 }
 
+/// Nobody can say what plays in one that a newer Moss has edited. So no file is unused.
+#[test]
+fn a_file_may_play_in_an_alternative_that_this_moss_cannot_read() {
+    let scratch = Scratch::new("alternative-files-new");
+    let mut e = create(&scratch.project(), 0);
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "Verse").unwrap();
+    let slow = e.new_alternative("Slow").unwrap();
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    e.delete_clips(&[clip]).unwrap();
+    let newer = from_a_newer_moss(&mut e, slow);
+    e.folder_mut().unwrap().append_raw(&newer.to_bytes());
+    let (e, _) = reopen(e, 1);
+    assert!(e.alternatives()[1].needs_update);
+    let file = e.audio_files().remove(0);
+    assert_eq!((file.uses(), file.alternatives), (0, vec![slow]));
+}
+
 #[test]
 fn an_alternative_knows_when_it_was_changed_last() {
     let scratch = Scratch::new("alternative-dates");
