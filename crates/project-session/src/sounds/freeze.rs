@@ -202,9 +202,11 @@ fn look_at(core: &Core, id: TrackId) -> Result<(Piece, FreezeKey), SessionError>
         return error("The track has been deleted.".into());
     };
     let name = &track.name;
-    let clips = || project.clips_on(id);
+    let clips = || project.clips_on(id).filter(|clip| !clip.muted);
     let Some(end) = clips().map(|clip| clip.repeats_until).max() else {
-        return error(format!("“{name}” has no regions to freeze."));
+        return error(format!(
+            "“{name}” has no regions to freeze. Muted regions do not count."
+        ));
     };
     if project.tempo().frames_between(0, end) > LONGEST_SECONDS * SAMPLE_RATE {
         return error(format!(
