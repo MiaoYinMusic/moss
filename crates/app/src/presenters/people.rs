@@ -121,6 +121,7 @@ impl People {
             .cloned()
             .collect::<Vec<_>>();
         let together = Together::of(session);
+        data.together.clone_from(&together);
         let redraw = agents_changed
             || online != self.online
             || together != self.together
@@ -390,7 +391,7 @@ pub fn person(project: &Project, state: PersonState) -> PersonData {
         },
         (_, true, true) => "Playing together".to_owned(),
         (_, true, false) => "Playing alone".to_owned(),
-        (_, false, true) => "Play together is on".to_owned(),
+        (_, false, true) => "Play Together is on".to_owned(),
         (_, false, false) => String::new(),
     };
     if let Some(track) = state.selected_track
@@ -521,7 +522,7 @@ fn presence(
     (
         PeopleData {
             people,
-            together: follow.is_following,
+            together: None,
             started_by,
             connection: share.connection(),
             call: None,
@@ -972,8 +973,8 @@ mod tests {
         assert_eq!((result.name.as_str(), result.pan), ("Keys", 0.));
     }
 
-    #[gpui::test]
-    fn room_data_and_one_switch(cx: &mut TestAppContext) {
+    #[test]
+    fn room_data() {
         let mut rig = Rig::new("Sam");
         let vocals = rig
             .edit(|e| e.add_track(TrackKind::Audio, "Vocals", None))
@@ -1025,12 +1026,26 @@ mod tests {
         assert_eq!(data.people[0].colour, Hsla::from(rgb(0x123456)));
         assert_eq!(data.connection, share.connection());
         assert!(data.connection.contains("2 changes waiting"));
-        let (view, cx) = cx.add_window_view(|_, _| PeoplePanel::default());
-        let mut events = cx.events(&view);
-        view.update(cx, |v, cx| v.set_data(data, cx));
-        cx.run_until_parked();
-        let button = cx.debug_bounds("together").unwrap().center();
-        cx.simulate_click(button, Default::default());
-        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(false));
+    }
+
+    /// The words are those of the control bar.
+    #[test]
+    fn the_list_says_who_plays_together() {
+        let rig = Rig::new("Sam");
+        let me = rig.people().remove(0);
+        for (is_playing, is_following, status) in [
+            (true, true, "Playing together"),
+            (true, false, "Playing alone"),
+            (false, true, "Play Together is on"),
+            (false, false, ""),
+        ] {
+            let state = PersonState {
+                selected_track: None,
+                is_playing,
+                is_following,
+                ..me.clone()
+            };
+            assert_eq!(super::person(rig.project(), state).status, status);
+        }
     }
 }

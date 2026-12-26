@@ -5,6 +5,7 @@ use moss_project_model::PersonId;
 use moss_project_session::MOST_VOLUME_DB;
 use std::collections::BTreeSet;
 
+use crate::presenters::together::{self, Together};
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 
@@ -19,7 +20,7 @@ pub struct PersonData {
     pub you: bool,
     pub status: String,
     pub online: bool,
-    /// Has switched on Play together.
+    /// Has chosen Together.
     pub together: bool,
     /// None is not in the call.
     pub voice: Option<VoiceData>,
@@ -57,7 +58,8 @@ pub struct Transfer {
 #[derive(Default, PartialEq)]
 pub struct PeopleData {
     pub people: Vec<PersonData>,
-    pub together: bool,
+    /// None while the project is not shared.
+    pub together: Option<Together>,
     pub started_by: Option<String>,
     pub connection: String,
     /// None while there can be no call.
@@ -282,6 +284,22 @@ impl Transfer {
     }
 }
 
+/// The same choice as in the control bar.
+fn halves(together: &Together, cx: &Context<PeoplePanel>) -> Div {
+    let halves = [false, true].map(|on| {
+        let tip = together::tip(cx.entity(), on, |panel| panel.data.together.as_ref());
+        let half = together.small_half(on).tooltip(tip);
+        half.when(on != together.is_on(), |half| {
+            half.on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::SetTogether(on))))
+        })
+    });
+    div()
+        .flex()
+        .rounded_full()
+        .bg(theme::control())
+        .children(halves)
+}
+
 impl Render for PeoplePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let data = &self.data;
@@ -320,13 +338,10 @@ impl Render for PeoplePanel {
                     .flex_none()
                     .border_b_1()
                     .border_color(theme::divider())
-                    .child(widgets::panel_title("People").child(
-                        widgets::toggle("together", "Play together", data.together).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.emit(PeopleEvent::SetTogether(!this.data.together));
-                            }),
-                        ),
-                    ))
+                    .child(
+                        widgets::panel_title("People")
+                            .children(data.together.as_ref().map(|it| halves(it, cx))),
+                    )
                     .when(!data.connection.is_empty(), |header| {
                         header.child(dim(data.connection.clone()).px_3())
                     })
@@ -366,7 +381,7 @@ impl Render for PeoplePanel {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "capture"))]
 pub(crate) fn person(id: u8) -> PersonData {
     PersonData {
         id: u128::from(id).to_be_bytes(),
@@ -383,13 +398,14 @@ pub(crate) fn person(id: u8) -> PersonData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::presenters::together::Me;
     use gpui::{TestAppContext, size};
 
     #[gpui::test]
-    fn there_is_one_switch_for_the_whole_room(cx: &mut TestAppContext) {
+    fn there_is_one_choice_for_the_whole_room(cx: &mut TestAppContext) {
         let (panel, cx) = cx.add_window_view(|_, _| PeoplePanel::default());
         let mut events = cx.events(&panel);
-        let data = |together| PeopleData {
+        let data = |me| PeopleData {
             people: vec![
                 person(0),
                 person(1),
@@ -398,22 +414,29 @@ mod tests {
                     ..person(2)
                 },
             ],
-            together,
+            together: Some(Together::pretend(me, &["Anna"], 0)),
             ..Default::default()
         };
-        panel.update(cx, |panel, cx| panel.set_data(data(false), cx));
+        panel.update(cx, |panel, cx| panel.set_data(data(Me::Alone), cx));
         cx.simulate_resize(size(px(212.), px(500.)));
         assert!(cx.debug_bounds("follow-0").is_none());
         assert!(cx.debug_bounds("follow-2").is_none());
         assert!(cx.debug_bounds("follow-1").is_none());
-        let p = cx.debug_bounds("together").unwrap().center();
-        cx.simulate_click(p, Default::default());
-        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(true));
-        panel.update(cx, |panel, cx| panel.set_data(data(true), cx));
+        // What is lit already does nothing.
+        for (me, on) in [(Me::Alone, true), (Me::Here, false)] {
+            panel.update(cx, |panel, cx| panel.set_data(data(me), cx));
+            cx.run_until_parked();
+            for half in ["people-alone", "people-together"] {
+                let p = cx.debug_bounds(half).unwrap();
+                assert!(p.right() <= px(212.));
+                cx.simulate_click(p.center(), Default::default());
+            }
+            assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(on));
+            assert!(events.try_recv().is_err());
+        }
+        panel.update(cx, |p, cx| p.set_data(PeopleData::default(), cx));
         cx.run_until_parked();
-        cx.simulate_click(p, Default::default());
-        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(false));
-        assert!(events.try_recv().is_err());
+        assert!(cx.debug_bounds("people-alone").is_none());
     }
 
     #[gpui::test]

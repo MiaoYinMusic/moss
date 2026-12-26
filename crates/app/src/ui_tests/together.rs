@@ -139,3 +139,34 @@ fn the_share_button_always_opens_the_dialog(cx: &mut TestAppContext) {
     rig.frames();
     assert!(rig.is_shown("share-close"));
 }
+
+impl Rig<'_> {
+    fn session<R>(&self, read: impl FnOnce(&Session) -> R) -> R {
+        self.cx.read(|cx| read(self.document.read(cx).session()))
+    }
+
+    fn is_in(&self) -> bool {
+        self.session(|s| s.follow_state().is_following)
+    }
+}
+
+#[gpui::test]
+fn the_people_panel_has_the_same_choice(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.click_and_draw("side-people");
+    assert!(
+        !rig.is_shown("people-together"),
+        "there is nobody to play with"
+    );
+    share(&mut rig);
+    rig.frames();
+    for (half, on) in [
+        ("people-alone", false),
+        ("people-together", true),
+        ("people-together", true),
+        ("people-alone", false),
+    ] {
+        choose(&mut rig, half);
+        assert_eq!(rig.is_in(), on, "{half}");
+    }
+}

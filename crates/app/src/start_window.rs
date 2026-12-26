@@ -1492,6 +1492,7 @@ pub(crate) mod preview {
     use super::*;
     use crate::args::Args;
     use crate::musical_typing::MusicalTyping;
+    use crate::presenters::together::{Me, Together};
     use crate::project_window::history_panel::{HistoryLine, HistoryPanel};
     use crate::project_window::people_panel::{
         CallData, PeopleData, PeoplePanel, PersonData, Transfer, TransferKind, VoiceData,
@@ -1646,7 +1647,7 @@ pub(crate) mod preview {
                         view.set_data(
                             PeopleData {
                                 people,
-                                together: true,
+                                together: Some(Together::pretend(Me::Here, &["Jamie"], 1)),
                                 call: Some(CallData {
                                     on: true,
                                     problem: None,

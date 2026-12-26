@@ -1,7 +1,7 @@
 //! Play Together: who plays together right now, in one value for every view that shows it,
 //! and the two halves in the control bar.
 
-use gpui::{Div, FontWeight, Hsla, Stateful, div, prelude::*, px};
+use gpui::{AnyView, App, Div, Entity, FontWeight, Hsla, Stateful, Window, div, prelude::*, px};
 use moss_project_session::{Session, SharingStatus};
 
 use crate::presenters::people;
@@ -192,32 +192,53 @@ impl Together {
         }
     }
 
-    /// One of the two halves. What is lit is so now, and the window lets only the other one
-    /// be clicked.
-    pub fn half(&self, on: bool, shows: Shows) -> Stateful<Div> {
-        let (together, _) = self.parted();
-        let is_lit = on == self.is_on();
-        let is_with_others = self.me == Me::Here && !together.is_empty();
-        let lit = is_lit.then(|| match on {
+    /// I am in it, and somebody else is too.
+    pub fn is_with_others(&self) -> bool {
+        self.me == Me::Here && !self.parted().0.is_empty()
+    }
+
+    /// The colour of a half that is lit.
+    pub fn light(&self, on: bool) -> Option<Hsla> {
+        (on == self.is_on()).then(|| match on {
             false => theme::lit(),
-            true if is_with_others => theme::accent(),
+            true if self.is_with_others() => theme::accent(),
             true => theme::accent_soft(),
-        });
-        let (id, label) = match on {
-            false => ("play-alone", "Alone"),
-            true => ("play-together", "Together"),
-        };
-        let has_faces = on && shows != Shows::Halves;
+        })
+    }
+
+    /// One of the two halves. What is lit is so now, and the views let only the other one
+    /// be clicked.
+    fn choice(&self, id: &'static str, on: bool) -> Stateful<Div> {
+        let label = if on { "Together" } else { "Alone" };
+        let lit = self.light(on);
         widgets::bar_text(id, label, lit)
             .px_0()
-            .w(px(half_width(on, self.others.len(), shows)))
-            .when(is_lit, |half| half.cursor_default())
-            .map(|half| match has_faces {
-                true => half
-                    .pl(px(7.0))
-                    .child(self.faces(shows, lit.unwrap_or_else(theme::panel))),
-                false => half.justify_center(),
-            })
+            .justify_center()
+            .when(lit.is_some(), |half| half.cursor_default())
+    }
+
+    /// In the People panel, which has the faces in its list.
+    pub fn small_half(&self, on: bool) -> Stateful<Div> {
+        let (id, width) = match on {
+            false => ("people-alone", 48.0),
+            true => ("people-together", 68.0),
+        };
+        self.choice(id, on).h(px(24.0)).w(px(width))
+    }
+
+    /// In the control bar.
+    pub fn half(&self, on: bool, shows: Shows) -> Stateful<Div> {
+        let id = if on { "play-together" } else { "play-alone" };
+        let half = self
+            .choice(id, on)
+            .w(px(half_width(on, self.others.len(), shows)));
+        if !on || shows == Shows::Halves {
+            return half;
+        }
+        let behind = self.light(on).unwrap_or_else(theme::panel);
+        half.justify_start()
+            .pl(px(7.0))
+            .child(self.faces(shows, behind))
     }
 
     /// Who is there, in the half Together. Those who play together are bright, and a ring
@@ -275,6 +296,19 @@ fn ring(badges: Vec<Div>) -> Div {
         .border(px(EDGE))
         .border_color(theme::accent())
         .bg(theme::accent_soft())
+}
+
+/// On a half in this view. Made when it is shown: after a quick click, that is later than the
+/// click.
+pub fn tip<V: 'static>(
+    view: Entity<V>,
+    on: bool,
+    together: impl Fn(&V) -> Option<&Together> + 'static,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| {
+        let text = together(view.read(cx)).map(|it| it.tip(on));
+        widgets::tip(text.unwrap_or_default())(window, cx)
+    }
 }
 
 /// Faces on the Share button.
@@ -340,7 +374,7 @@ fn names(people: &[PersonData]) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "capture"))]
 impl Together {
     /// So many others are online, and the first `together` of them play together.
     pub fn pretend(me: Me, others: &[&str], together: usize) -> Self {
