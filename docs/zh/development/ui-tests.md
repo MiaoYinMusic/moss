@@ -244,6 +244,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |
 | `export` | 比较分轨文件，并轨中继续编辑，并轨前后声音相同 | dialog.png、bounced.png |
 | `flexpitch` | 合成单声部旋律，同时改音高和增益，撤销、六个把手、移动、修剪、拆分接合、校音、转 MIDI 和整段移调，逐采样比较 | 两边的 editor.png 看选中音和把手，anna/menu.png 看右键菜单，anna/tracks.png 看拉高的轨道和片段检查器 |
+| `freeze` | 从菜单冻结轨道，拖动被拒绝，在提示里解冻，移动片段，撤销后重新冻结 | frozen.png、menu.png、refused.png、plug-in.png、moved.png、changed.png、again.png |
 | `groups` | 甲连选、建组、改名，在乙拖推子时加成员。核对片段联选和 ⇧G，再逐采样比较合成测试音 | settings.png、membership.png、drag.png、suspended.png |
 | `instruments` | 甲导入 MIDI，打开三件乐器，拖片段到轨道头。乙改滤波器、加音符。shared.wav 非静音且逐采样相等 | anna/Synth.png、anna/Drums.png、anna/Sampler.png、ben/notes.png |
 | `join` | 录几遍，拼合成，展平后接合，再用展平并合并。每次都得到一个用新文件的片段 Vocals，撤销后各段恢复。工程音频里新文件显示为已使用，原来的录音归入 Unused，撤销后两者互换 | menu.png、flat.png、joined.png、merged.png、files.png、unused.png、files-small.png、undone.png |
