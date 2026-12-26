@@ -240,6 +240,7 @@ fn to_vst3(note: &NoteEvent) -> Option<Event> {
 mod tests {
     use super::*;
     use std::mem;
+    use vst3::Steinberg::Vst::Event_::EventTypes;
 
     const ON: NoteEvent = NoteEvent {
         offset: 7,
@@ -290,7 +291,7 @@ mod tests {
         assert!(list.push_note(&OFF));
     }
 
-    fn sent(kind: u32, offset: i32, data: Event__type0) -> Event {
+    fn sent(kind: EventTypes, offset: i32, data: Event__type0) -> Event {
         Event {
             busIndex: 0,
             sampleOffset: offset,

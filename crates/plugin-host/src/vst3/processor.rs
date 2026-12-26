@@ -864,8 +864,8 @@ pub(crate) mod tests {
     #[test]
     fn describes_the_transport() {
         let context = process_context(&TRANSPORT, 48_000.0);
-        assert_ne!(context.state & flags::kPlaying, 0);
-        assert_ne!(context.state & flags::kCycleActive, 0);
+        assert_ne!(context.state & flags::kPlaying as uint32, 0);
+        assert_ne!(context.state & flags::kCycleActive as uint32, 0);
         assert_eq!(context.barPositionMusic, 3.5);
         assert_eq!(
             (context.timeSigNumerator, context.timeSigDenominator),
@@ -881,7 +881,7 @@ pub(crate) mod tests {
             ..TRANSPORT
         };
         let state = process_context(&stopped, 48_000.0).state;
-        assert_eq!(state & (flags::kPlaying | flags::kCycleActive), 0);
+        assert_eq!(state & (flags::kPlaying | flags::kCycleActive) as uint32, 0);
     }
 
     #[test]
