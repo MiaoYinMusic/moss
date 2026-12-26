@@ -80,30 +80,3 @@ jobs:
             ~/.cargo/registry
             target/debug
           key: ${{ steps.built.outputs.cache-primary-key }}
-
-  # Whether the tests of sharing pass each time. Goes away again.
-  again:
-    name: Windows again ${{ matrix.part }}
-    runs-on: windows-2025
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - part: sharing
-            run: |
-              for i in {1..12}; do cargo test --locked --no-fail-fast -p moss-sharing --lib || true; done
-          - part: model
-            run: |
-              for i in {1..25}; do cargo test --locked --no-fail-fast -p moss-project-model --lib -- template a_folder_gets_its_name || true; done
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Get Rust
-        run: rustup toolchain install
-      - name: ${{ matrix.part }}
-        run: ${{ matrix.run }}
