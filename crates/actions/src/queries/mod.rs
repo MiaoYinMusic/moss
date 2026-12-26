@@ -1813,6 +1813,9 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 ));
             }
             moss_project_session::SlotStatus::Crashed(why) => return Err(Problem::new(why)),
+            moss_project_session::SlotStatus::Frozen => {
+                return Err(Problem::new("Its track is frozen. Unfreeze it first."));
+            }
             _ => {}
         }
         return Err(Problem::early(

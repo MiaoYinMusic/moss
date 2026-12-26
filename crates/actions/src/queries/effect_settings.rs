@@ -98,6 +98,7 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
             }
             SlotStatus::Ready | SlotStatus::Late => None,
             SlotStatus::Loading => Some("It is starting. Read it again in a moment.".into()),
+            SlotStatus::Frozen => Some("Its track is frozen. Unfreeze it first.".into()),
             SlotStatus::Crashed(why) => Some(why),
             SlotStatus::NeedsUpdate => Some("This slot needs a newer Moss.".into()),
             SlotStatus::NotInstalled => Some("It is not installed on this Mac.".into()),

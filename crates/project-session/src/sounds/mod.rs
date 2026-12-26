@@ -47,6 +47,7 @@ pub use controls::{BounceRange, FileState, SlotState, SlotStatus};
 pub use export::join::Joined;
 pub use export::levels::*;
 pub use file_overviews::FileOverview;
+pub use freeze::FreezeState;
 pub(crate) use plugins::parameter_recording::RecordedAutomation;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
 pub use preview::Listening;

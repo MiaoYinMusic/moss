@@ -266,3 +266,24 @@ impl Session {
         )
     }
 }
+
+/// Whether a track plays a file of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FreezeState {
+    /// It has none, or not any more.
+    #[default]
+    Live,
+    Frozen,
+    /// It has one, but plays live again, because it has changed since.
+    Changed,
+}
+
+impl Session {
+    pub fn freeze_state(&self, _track: TrackId) -> FreezeState {
+        FreezeState::Live
+    }
+
+    pub fn unfreeze_track(&mut self, _track: TrackId) -> Result<(), SessionError> {
+        Ok(())
+    }
+}
