@@ -1,0 +1,87 @@
+# scripts/ui-tests/run-one-window.sh target/alternatives scripts/ui-tests/alternatives.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+choose Low Tide.moss
+key cmd-shift-s
+wait-state "Low Tide"
+menu File > Project Alternatives > New Alternative…
+wait-for #alternative-create
+wait-idle
+shot new.png
+key cmd-a
+type Slow
+key enter
+wait-gone #alternative-create
+wait-state "alternative Slow"
+# Only Slow gets this track.
+key alt-cmd-s
+wait-state "Inst 1"
+wait-idle
+shot slow.png
+# Playback goes on.
+key space
+wait-state "playing true"
+wait 1
+clock before.txt
+menu File > Project Alternatives > Main
+wait-state "alternative Main"
+clock after.txt
+wait-state 0 "Inst 1"
+wait-state "playing true"
+wait 0.1
+shot main.png
+key space
+wait-state "playing false"
+# Undo is about the song that is open.
+key cmd-z
+wait-idle
+wait-state 0 "Inst 1"
+menu File > Project Alternatives > Slow
+wait-state "Inst 1"
+key cmd-z
+wait-state 0 "Inst 1"
+key cmd-shift-z
+wait-state "Inst 1"
+# A second one, and the list.
+menu File > Project Alternatives > New Alternative…
+wait-for #alternative-create
+wait-idle
+shot second.png
+key enter
+wait-gone #alternative-create
+wait-state "alternative Alternative 1"
+menu File > Project Alternatives > Edit Alternatives…
+wait-for #alternatives-done
+wait-idle
+shot list.png
+click #alternative-1
+click #alternative-rename
+key cmd-a
+type Slower
+shot rename.png
+key enter
+wait-idle
+click #alternative-delete
+wait-for #alternatives-deleted
+click #alternatives-deleted
+wait-for #alternative-restore-1 "Restore"
+wait-idle
+shot deleted.png
+click #alternative-restore-1
+wait-gone #alternatives-deleted
+click #alternatives-done
+wait-gone #alternatives-done
+menu File > Project Alternatives > Slower
+wait-state "alternative Slower"
+# It opens as it was left.
+key cmd-w
+window start
+wait-idle
+shot start.png
+key cmd-enter
+window main
+wait-state "alternative Slower"
+wait-idle
+shot again.png
+quit

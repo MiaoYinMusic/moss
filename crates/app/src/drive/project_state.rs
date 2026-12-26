@@ -61,6 +61,10 @@ pub fn read(cx: &mut App) -> String {
 fn write_all(out: &mut String, w: &Workspace, include_invite: bool) -> std::fmt::Result {
     let (session, project) = (w.session(), w.project());
     writeln!(out, "project {:?}", project.name())?;
+    let editor = session.editor();
+    if editor.alternatives().len() > 1 {
+        writeln!(out, "alternative {}", editor.alternative_name())?;
+    }
     let signatures = project.bars().signatures();
     let signatures: Vec<_> = signatures
         .map(|(tick, signature)| format!("{signature}@{tick}"))

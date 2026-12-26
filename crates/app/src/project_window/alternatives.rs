@@ -342,8 +342,9 @@ impl AlternativeList {
             it if it.needs_update => "Needs a newer Moss",
             _ => "",
         };
-        div()
+        let row = div()
             .debug_selector(move || format!("alternative-{index}"))
+            .relative()
             .h(px(32.0))
             .px_2()
             .flex()
@@ -366,7 +367,8 @@ impl AlternativeList {
             .child(name)
             .child(div().flex_none().text_color(theme::text_dim()).child(note))
             .child(div().flex_1())
-            .child(right)
+            .child(right);
+        widgets::findable(row, format!("alternative-{index}"), it.name.clone())
     }
 
     fn list(&self, id: &'static str, rows: impl IntoIterator<Item = Div>) -> impl IntoElement {
@@ -393,6 +395,7 @@ impl AlternativeList {
         let title = div()
             .id("alternatives-deleted")
             .debug_selector(|| "alternatives-deleted".into())
+            .relative()
             .flex()
             .items_center()
             .gap_2()
@@ -413,6 +416,7 @@ impl AlternativeList {
             self.row(index, it, restore, cx)
         });
         let rows = self.shows_deleted.then(|| self.list("deleted-rows", rows));
+        let title = widgets::findable(title, "alternatives-deleted", "Deleted Alternatives");
         Some(div().flex().flex_col().gap_2().child(title).children(rows))
     }
 }
