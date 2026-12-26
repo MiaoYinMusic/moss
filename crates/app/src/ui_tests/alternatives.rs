@@ -1,0 +1,246 @@
+//! File > Project Alternatives: the two dialogs, and what is in the way of a switch.
+
+use moss_project_model::{Alternative, Change, ChangeId};
+
+use super::*;
+use crate::commands::{EditAlternatives, NewAlternative, OpenAlternative};
+
+/// A song with an empty audio track and these alternatives. The last one is open.
+fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
+    let parts = support::Rig::without_project("window");
+    let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+    let voice = |e: &mut moss_project_model::Editor| e.add_track(TrackKind::Audio, "Voice", None);
+    session.edit(voice).unwrap();
+    for name in names {
+        session.new_alternative(name).unwrap();
+    }
+    let mut r = Rig::with(session, parts, cx);
+    r.tick();
+    r
+}
+
+impl Rig<'_> {
+    fn alternatives(&self) -> Vec<Alternative> {
+        let editor = |w: &Workspace| w.session().editor().alternatives();
+        self.document.read_with(self.cx, |w, _| editor(w))
+    }
+
+    fn shown_names(&self) -> Vec<String> {
+        let there = self.alternatives().into_iter().filter(|it| !it.is_gone);
+        there.map(|it| it.name).collect()
+    }
+
+    fn open_name(&self) -> String {
+        (self.document).read_with(self.cx, |w, _| w.session().editor().alternative_name())
+    }
+
+    fn open_alternative(&mut self, id: ChangeId) {
+        self.cx.dispatch_action(OpenAlternative { id });
+        self.frames();
+    }
+
+    /// What the window says at its top, once.
+    fn told(&mut self) -> Option<String> {
+        let told = (self.document).read_with(self.cx, |w, _| w.notices.banner().cloned());
+        self.document.update(self.cx, Workspace::dismiss_notice);
+        told.map(|notice| notice.text.to_string())
+    }
+
+    fn type_keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.frames();
+    }
+}
+
+#[gpui::test]
+fn return_is_enough_for_a_new_one_and_a_wrong_name_is_refused_with_the_reason(
+    cx: &mut TestAppContext,
+) {
+    let mut r = song(&[], cx);
+    for made in 1..=2 {
+        r.cx.dispatch_action(NewAlternative);
+        r.type_keys("enter");
+        assert!(!r.is_shown("new-alternative"));
+        assert_eq!(r.open_name(), format!("Alternative {made}"));
+    }
+    let names = ["Main", "Alternative 1", "Alternative 2"];
+    assert_eq!(r.shown_names(), names);
+
+    r.cx.dispatch_action(NewAlternative);
+    let too_long = "a".repeat(129);
+    for wrong in ["", "  ", &too_long, "Main", "Alternative 1"] {
+        r.type_keys("cmd-a backspace");
+        r.cx.simulate_input(wrong);
+        r.frames();
+        assert!(!r.is_shown("alternative-problem"), "{wrong}");
+        r.type_keys("enter");
+        assert!(r.is_shown("alternative-problem"), "{wrong}");
+    }
+    r.type_keys("escape");
+    assert!(!r.is_shown("new-alternative"));
+    assert_eq!(r.shown_names(), names);
+}
+
+#[gpui::test]
+fn a_name_is_typed_in_its_row_until_return_or_escape(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow", "Short"], cx);
+    r.cx.dispatch_action(EditAlternatives);
+    r.click_and_draw("alternative-1");
+    r.click_and_draw("alternative-rename");
+    // A click into the name only moves the cursor.
+    r.click_and_draw("alternative-name");
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Main");
+    r.type_keys("enter");
+    assert!(r.is_shown("alternative-problem"));
+    r.type_keys("escape");
+    assert!(!r.is_shown("alternative-name"));
+    assert!(!r.is_shown("alternative-problem"), "it was about that name");
+    assert_eq!(r.shown_names(), ["Main", "Slow", "Short"]);
+
+    // Once more on the button changes nothing.
+    r.click_and_draw("alternative-rename");
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Slower");
+    r.click_and_draw("alternative-rename");
+    r.type_keys("enter");
+    assert!(!r.is_shown("alternative-name"));
+    assert_eq!(r.shown_names(), ["Main", "Slower", "Short"]);
+    // The list has the keys again.
+    r.type_keys("up");
+    r.type_keys("escape");
+    assert!(!r.is_shown("edit-alternatives"));
+}
+
+#[gpui::test]
+fn done_keeps_a_name_that_is_typed(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    r.click_and_draw("alternative-rename");
+    for (name, is_shown) in [("Main", true), ("Slower", false)] {
+        r.type_keys("cmd-a");
+        r.cx.simulate_input(name);
+        r.click_and_draw("alternatives-done");
+        assert_eq!(r.is_shown("edit-alternatives"), is_shown, "{name}");
+    }
+    assert_eq!(r.shown_names(), ["Main", "Slower"]);
+}
+
+#[gpui::test]
+fn deleting_ends_what_is_typed_and_gives_the_keys_back_to_the_list(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow", "Short"], cx);
+    r.cx.dispatch_action(EditAlternatives);
+    r.click_and_draw("alternative-1");
+    r.click_and_draw("alternative-rename");
+    r.click_and_draw("alternative-delete");
+    assert!(!r.is_shown("alternative-name"));
+    assert_eq!(r.shown_names(), ["Main", "Short"]);
+    r.type_keys("escape");
+    assert!(!r.is_shown("edit-alternatives"));
+    assert_eq!(r.alternatives()[1].name, "Slow");
+}
+
+#[gpui::test]
+fn the_selected_one_stays_in_sight(cx: &mut TestAppContext) {
+    let names: Vec<_> = (1..=12).map(|n| format!("Take {n}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut r = song(&names, cx);
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    let is_in_sight = |r: &mut Rig, row| {
+        let list = r.cx.debug_bounds("alternative-rows").unwrap();
+        let row = r.cx.debug_bounds(row).unwrap();
+        row.top() >= list.top() && row.bottom() <= list.bottom()
+    };
+    assert!(is_in_sight(&mut r, "alternative-12"), "the open one");
+    assert!(!is_in_sight(&mut r, "alternative-0"));
+    for _ in names {
+        r.type_keys("up");
+    }
+    assert!(is_in_sight(&mut r, "alternative-0"));
+}
+
+#[gpui::test]
+fn whoever_records_hears_why_no_other_one_can_be_opened(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    let recording = "Stop recording first";
+    r.document
+        .update(r.cx, |w, _| w.session_mut().use_offline_input(1));
+    r.press("r", false);
+    r.tick();
+    assert!(r.transport().recording);
+    r.open_alternative(ChangeId::MAIN);
+    let told = r.told().unwrap();
+    assert!(told.starts_with(recording), "{told}");
+    r.cx.dispatch_action(NewAlternative);
+    r.frames();
+    assert!(!r.is_shown("new-alternative"));
+    let told = r.told().unwrap();
+    assert!(told.starts_with(recording), "{told}");
+    assert_eq!(r.open_name(), "Slow");
+    assert!(r.transport().recording);
+
+    r.press("cmd-.", false);
+    r.tick();
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
+}
+
+/// `mine` was made in an alternative. The same from somebody else, whose Moss is newer.
+fn from_a_newer_moss(mine: &Change) -> Change {
+    let mut bytes = mine.to_bytes();
+    // The real change is packed into it, and begins with the same format and date.
+    let inside = bytes.windows(8).rposition(|it| *it == bytes[..8]).unwrap();
+    assert_ne!(inside, 0);
+    bytes[inside] = 99;
+    let mut newer = Change::from_bytes(&bytes).unwrap();
+    let ben = moss_project_model::Person {
+        id: moss_project_model::PersonId::from_raw(77),
+        name: "Ben".into(),
+        colour: None,
+    };
+    let clock = moss_project_model::Clock::system();
+    let mut ben = moss_project_model::Editor::with_session(ben, 77, clock);
+    ben.add_track(TrackKind::Audio, "Vocals", None).unwrap();
+    newer.id = ben.take_outgoing().last().unwrap().id;
+    newer
+}
+
+#[gpui::test]
+fn one_that_a_newer_moss_has_edited_can_be_left_but_not_edited(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    let rename = |r: &mut Rig, name: &str| {
+        let track = r.project(|p| p.tracks_in_order()[0].id);
+        r.document.update(r.cx, |w, cx| {
+            w.change(cx, |s| s.edit(|e| e.rename_track(track, name)));
+        });
+        r.tick();
+        r.told()
+    };
+    assert_eq!(rename(&mut r, "Lead"), None);
+    let last = r.document.read_with(r.cx, |w, _| {
+        let last = w.session().editor().unsent().last();
+        from_a_newer_moss(last.unwrap())
+    });
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.receive([(100_000, last)])).unwrap();
+    });
+    r.tick();
+    assert!(r.alternatives()[1].needs_update);
+
+    let newer = "newer version of Moss";
+    assert!(rename(&mut r, "Bass").unwrap().contains(newer));
+    r.cx.dispatch_action(NewAlternative);
+    r.type_keys("enter");
+    assert!(r.is_shown("alternative-problem"));
+    r.type_keys("escape");
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
+    assert_eq!(rename(&mut r, "Bass"), None);
+    // The menu shows it in grey.
+    r.open_alternative(slow);
+    assert!(r.told().unwrap().contains(newer));
+    assert_eq!(r.open_name(), "Main");
+}

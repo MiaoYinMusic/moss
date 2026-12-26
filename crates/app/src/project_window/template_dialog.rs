@@ -1,14 +1,13 @@
 //! File > Save as Template: the name, and what may be in the way.
 
 use gpui::{
-    Context, DismissEvent, Entity, EventEmitter, Focusable, MouseButton, SharedString,
-    Subscription, Task, Window, div, prelude::*, px,
+    Context, DismissEvent, Entity, EventEmitter, Focusable, SharedString, Subscription, Task,
+    Window, div, prelude::*,
 };
 use moss_project_session::{Template, TemplateCopy};
 
 use crate::project_window::ask_to_wait;
 use crate::project_window::workspace::Workspace;
-use crate::widgets::Floating;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{application, file_dialogs, widgets, widgets::theme};
 
@@ -121,22 +120,7 @@ impl Render for TemplateDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hint = "It has everything that the project has now, and none of its history. \
             Find it in File > New from Template.";
-        let dialog = div()
-            .debug_selector(|| "template".into())
-            .occlude()
-            .w(px(400.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .floating()
-            .key_context("TextField")
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Save as Template"),
-            )
+        let dialog = widgets::dialog("template", "Save as Template")
             .child(
                 div()
                     .flex()
@@ -168,16 +152,6 @@ impl Render for TemplateDialog {
                             .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
                     ),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(theme::shade())
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(13.0))
-            .text_color(theme::text())
-            .child(dialog)
+        widgets::over_window(dialog)
     }
 }

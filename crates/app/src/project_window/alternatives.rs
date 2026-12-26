@@ -4,7 +4,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, SharedString, Subscription, Window, div, prelude::*, px,
+    KeyDownEvent, MouseButton, ScrollHandle, SharedString, Stateful, Subscription, Window, div,
+    prelude::*, px,
 };
 use moss_project_model::{Alternative, ChangeId, Editor};
 use moss_project_session::{Session, SessionError};
@@ -13,9 +14,9 @@ use super::history_panel::file_time;
 use super::{ProjectWindow, offer_recordings};
 use crate::commands::{EditAlternatives, NewAlternative, OpenAlternative};
 use crate::project_window::workspace::Workspace;
-use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::{TextField, TextFieldEvent};
+use crate::widgets::{dialog, over_window};
 use crate::{widgets, widgets::theme};
 
 impl ProjectWindow {
@@ -75,42 +76,15 @@ impl ProjectWindow {
     }
 }
 
-fn dialog(selector: &'static str, title: &'static str) -> Div {
-    div()
-        .debug_selector(move || selector.into())
-        .occlude()
-        .w(px(400.0))
-        .p_4()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .floating()
-        .key_context("TextField")
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-}
-
-/// Over the whole window, with the dialog in the middle.
-fn centered(dialog: impl IntoElement) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(theme::shade())
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(13.0))
-        .text_color(theme::text())
-        .child(dialog)
-}
-
-fn small(text: impl Into<SharedString>, is_problem: bool) -> Div {
-    let color = match is_problem {
-        true => theme::alarm(),
-        false => theme::text_dim(),
-    };
+fn small(text: impl Into<SharedString>) -> Div {
+    let color = theme::text_dim();
     div().text_xs().text_color(color).child(text.into())
+}
+
+fn problem(text: SharedString) -> Div {
+    small(text)
+        .debug_selector(|| "alternative-problem".into())
+        .text_color(theme::alarm())
 }
 
 // ---- a new one ----------------------------------------------------------------
@@ -195,15 +169,15 @@ impl Render for NewDialog {
         let dialog = dialog("new-alternative", "New Alternative")
             .child(name)
             .child(match &self.problem {
-                Some(problem) => small(problem.clone(), true),
-                None => small(hint, false),
+                Some(text) => problem(text.clone()),
+                None => small(hint),
             })
             // Afterwards it is too late to say so.
             .when(all.len() == 1, |d| {
-                d.child(small(warning, false).debug_selector(|| "alternative-warning".into()))
+                d.child(small(warning).debug_selector(|| "alternative-warning".into()))
             })
             .child(buttons);
-        centered(dialog)
+        over_window(dialog)
     }
 }
 
@@ -219,6 +193,7 @@ struct AlternativeList {
     shows_deleted: bool,
     renaming: Option<widgets::Editor>,
     problem: Option<SharedString>,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<DismissEvent> for AlternativeList {}
@@ -240,7 +215,7 @@ impl AlternativeList {
         focus.focus(window, cx);
         let editor = document.read(cx).session().editor();
         let open = editor.alternative();
-        Self {
+        let this = Self {
             focus,
             rows: rows(editor),
             open,
@@ -248,8 +223,11 @@ impl AlternativeList {
             shows_deleted: false,
             renaming: None,
             problem: None,
+            scroll: ScrollHandle::new(),
             document,
-        }
+        };
+        this.show_selected();
+        this
     }
 
     fn shown(&self) -> impl Iterator<Item = &(Alternative, SharedString)> {
@@ -262,10 +240,23 @@ impl AlternativeList {
         cx.notify();
     }
 
+    /// Its place in the list.
+    fn place(&self) -> usize {
+        let mut shown = self.shown();
+        shown
+            .position(|(it, _)| it.id == self.selected)
+            .unwrap_or(0)
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let ids: Vec<_> = self.shown().map(|(it, _)| it.id).collect();
-        let here = ids.iter().position(|id| *id == self.selected).unwrap_or(0);
-        self.select(ids[here.saturating_add_signed(by).min(ids.len() - 1)], cx);
+        let there = self.place().saturating_add_signed(by).min(ids.len() - 1);
+        self.select(ids[there], cx);
+        self.show_selected();
+    }
+
+    fn show_selected(&self) {
+        self.scroll.scroll_to_item(self.place());
     }
 
     /// Returns whether it was done.
@@ -284,13 +275,16 @@ impl AlternativeList {
     fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.selected;
         let row = self.rows.iter().find(|(it, _)| it.id == id);
-        let Some((it, _)) = row.filter(|_| id != ChangeId::MAIN) else {
+        let Some((it, _)) = row.filter(|_| id != ChangeId::MAIN && self.renaming.is_none()) else {
             return;
         };
         let accept = move |this: &mut Self, name: &str, cx: &mut Context<Self>| {
             this.edit(cx, |session| session.rename_alternative(id, name))
         };
-        let close = |this: &mut Self| this.renaming = None;
+        let close = |this: &mut Self| {
+            this.renaming = None;
+            this.problem = None;
+        };
         let field = widgets::Editor::open(it.name.clone(), window, cx, accept, close);
         self.renaming = Some(field);
         cx.notify();
@@ -300,12 +294,26 @@ impl AlternativeList {
         self.selected != self.open && self.selected != ChangeId::MAIN
     }
 
-    fn delete(&mut self, cx: &mut Context<Self>) {
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.selected;
         if self.can_delete() && self.edit(cx, |session| session.delete_alternative(id)) {
-            // It is under Deleted Alternatives now.
+            // It is under Deleted Alternatives now, with the name that it had.
+            self.renaming = None;
+            self.focus.focus(window, cx);
             self.selected = self.open;
+            self.show_selected();
         }
+    }
+
+    /// Keeps a name that is still typed, as Return does.
+    fn done(&mut self, cx: &mut Context<Self>) {
+        if let Some(renaming) = &self.renaming {
+            let (id, name) = (self.selected, renaming.field.read(cx).text().to_owned());
+            if !self.edit(cx, |session| session.rename_alternative(id, &name)) {
+                return;
+            }
+        }
+        cx.emit(DismissEvent);
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,7 +324,7 @@ impl AlternativeList {
             "up" => self.step(-1, cx),
             "down" => self.step(1, cx),
             "enter" | "escape" => cx.emit(DismissEvent),
-            "backspace" | "delete" => self.delete(cx),
+            "backspace" | "delete" => self.delete(window, cx),
             // Musical Typing would play it.
             _ => {}
         }
@@ -335,8 +343,18 @@ impl AlternativeList {
         let (id, is_open) = (it.id, it.id == self.open);
         let is_selected = self.selected == id;
         let name = match &self.renaming {
-            Some(renaming) if is_selected => div().flex_1().min_w_0().child(renaming.field.clone()),
-            _ => div().min_w_0().truncate().child(it.name.clone()),
+            Some(renaming) if is_selected => div()
+                .debug_selector(|| "alternative-name".into())
+                .flex_1()
+                .min_w_0()
+                // Or the row would take the keys away from it.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(renaming.field.clone()),
+            _ => div()
+                .min_w_0()
+                .truncate()
+                .when(is_open, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(it.name.clone()),
         };
         let note = match it {
             _ if is_open => "Open",
@@ -346,12 +364,17 @@ impl AlternativeList {
         let row = div()
             .debug_selector(move || format!("alternative-{index}"))
             .relative()
-            .h(px(32.0))
+            .h(px(ROW))
             .px_2()
             .flex()
             .items_center()
             .gap_2()
-            .when(is_selected, |d| d.bg(theme::accent_soft()))
+            .text_color(theme::text_dim())
+            // The dim text cannot be read on the green.
+            .when(is_selected, |d| {
+                d.bg(theme::accent_soft())
+                    .text_color(theme::text().opacity(0.75))
+            })
             .when(!it.is_gone, |d| {
                 d.on_mouse_down(
                     MouseButton::Left,
@@ -365,17 +388,32 @@ impl AlternativeList {
             .child(div().w(px(14.0)).flex_none().when(is_open, |d| {
                 d.child(icon(Icon::Check, 13.0, theme::accent()))
             }))
-            .child(name)
-            .child(div().flex_none().text_color(theme::text_dim()).child(note))
+            .child(name.text_color(theme::text()))
+            .child(div().flex_none().child(note))
             .child(div().flex_1())
             .child(right);
         widgets::findable(row, format!("alternative-{index}"), it.name.clone())
     }
 
-    fn list(&self, id: &'static str, rows: impl IntoIterator<Item = Div>) -> impl IntoElement {
+    /// Rows with lines between them.
+    fn list(&self, id: &'static str, most: f32, rows: Vec<Div>) -> Stateful<Div> {
+        let last = rows.len() - 1;
+        let rows = rows.into_iter().enumerate().map(|(place, row)| {
+            let line = div()
+                .absolute()
+                .bottom_0()
+                .left(px(30.0))
+                .right_2()
+                .h(px(1.0))
+                .bg(theme::divider());
+            row.when(place == 0, |d| d.rounded_t_md())
+                .when(place == last, |d| d.rounded_b_md())
+                .when(place != last, |d| d.child(line))
+        });
         div()
             .id(id)
-            .max_h(px(MOST_ROWS * 32.0))
+            .debug_selector(|| id.into())
+            .max_h(px(most * ROW))
             .overflow_y_scroll()
             .rounded_md()
             .bg(theme::lcd())
@@ -389,9 +427,9 @@ impl AlternativeList {
         if deleted.is_empty() {
             return None;
         }
-        let triangle = match self.shows_deleted {
-            true => Icon::TriangleDown,
-            false => Icon::TriangleRight,
+        let sign = match self.shows_deleted {
+            true => Icon::Chevron,
+            false => Icon::ChevronRight,
         };
         let title = div()
             .id("alternatives-deleted")
@@ -402,7 +440,7 @@ impl AlternativeList {
             .gap_2()
             .text_color(theme::text_dim())
             .cursor_pointer()
-            .child(icon(triangle, 12.0, theme::text_dim()))
+            .child(icon(sign, 14.0, theme::text_dim()))
             .child("Deleted Alternatives")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.shows_deleted = !this.shows_deleted;
@@ -416,14 +454,13 @@ impl AlternativeList {
                 }));
             self.row(index, it, restore, cx)
         });
-        let rows = self.shows_deleted.then(|| self.list("deleted-rows", rows));
+        let rows = (self.shows_deleted).then(|| self.list("deleted-rows", 4.0, rows.collect()));
         let title = widgets::findable(title, "alternatives-deleted", "Deleted Alternatives");
         Some(div().flex().flex_col().gap_2().child(title).children(rows))
     }
 }
 
-/// Before the list scrolls.
-const MOST_ROWS: f32 = 8.0;
+const ROW: f32 = 32.0;
 
 impl Render for AlternativeList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -431,10 +468,7 @@ impl Render for AlternativeList {
         let there = there.filter(|(_, (it, _))| !it.is_gone);
         let rows: Vec<_> = there
             .map(|(index, (it, time))| {
-                let time = div()
-                    .flex_none()
-                    .text_color(theme::text_dim())
-                    .child(time.clone());
+                let time = div().flex_none().child(time.clone());
                 self.row(index, it, time, cx)
             })
             .collect();
@@ -446,7 +480,7 @@ impl Render for AlternativeList {
         let delete = match self.can_delete() {
             false => widgets::placeholder("alternative-delete", "Delete"),
             true => widgets::button("alternative-delete", "Delete")
-                .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
         };
         let buttons = div()
             .flex()
@@ -456,15 +490,20 @@ impl Render for AlternativeList {
             .child(div().flex_1())
             .child(
                 widgets::primary("alternatives-done", "Done")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    .on_click(cx.listener(|this, _, _, cx| this.done(cx))),
             );
         let dialog = dialog("edit-alternatives", "Edit Alternatives")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .child(self.list("alternative-rows", rows))
+            .child(
+                self.list("alternative-rows", 8.0, rows)
+                    .track_scroll(&self.scroll),
+            )
             .children(self.deleted(cx))
-            .children((self.problem.clone()).map(|problem| small(problem, true)))
+            .children((self.problem.clone()).map(problem))
+            // From edge to edge.
+            .child(div().mx(px(-16.0)).h(px(1.0)).bg(theme::divider()))
             .child(buttons);
-        centered(dialog)
+        over_window(dialog)
     }
 }

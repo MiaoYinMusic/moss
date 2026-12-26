@@ -1,6 +1,7 @@
 //! Drives the real window with synthetic input. There is no audio device and no
 //! real plugin involved.
 
+mod alternatives;
 mod audio;
 mod automation;
 mod calls;

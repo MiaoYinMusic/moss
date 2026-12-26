@@ -964,6 +964,50 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_has_the_alternatives_in_their_order_and_none_that_is_deleted() {
+        let one = |name: &str, is_gone, needs_update| {
+            let (id, name) = (ChangeId::MAIN, name.to_owned());
+            Alternative {
+                id,
+                name,
+                is_gone,
+                needs_update,
+            }
+        };
+        let all = [
+            (false, one("Main", false, false)),
+            (true, one("Slow", false, false)),
+            (false, one("No Drums", true, false)),
+            (false, one("Bright", false, true)),
+        ];
+        let menus = app_menus(&[], &[], &all, None, Default::default());
+        let file = menus.into_iter().find(|menu| menu.name == "File").unwrap();
+        let menu = file.items.into_iter().find_map(|item| match item {
+            MenuItem::Submenu(menu) if menu.name == "Project Alternatives" => Some(menu),
+            _ => None,
+        });
+        let rows = menu.unwrap().items.into_iter().map(|item| match item {
+            MenuItem::Action {
+                name,
+                checked,
+                disabled,
+                ..
+            } => format!("{name} {checked} {disabled}"),
+            _ => "line".into(),
+        });
+        let expected = [
+            "Main false false",
+            "Slow true false",
+            // Only a newer Moss can open it.
+            "Bright false true",
+            "line",
+            "New Alternative… false false",
+            "Edit Alternatives… false false",
+        ];
+        assert_eq!(rows.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
     fn midi_file_menus_and_shortcuts() {
         let file = app_menus(&[], &[], &[], None, Default::default())
             .into_iter()

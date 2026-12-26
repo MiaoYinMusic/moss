@@ -2513,8 +2513,9 @@ mod tests {
         });
         new_project(&rig, "Together", cx);
         let document = cx.update(|cx| project(cx).unwrap().clone());
+        assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
         document.update(cx, |w, _| w.session_mut().share().unwrap());
-        alternatives(cx);
+        assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
         assert!(!is_offered(cx));
     }
 
