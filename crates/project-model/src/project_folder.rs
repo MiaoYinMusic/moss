@@ -610,7 +610,12 @@ fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
     project_file::check_directory(from)?;
     for file in fs::read_dir(from)? {
         let file = file?;
-        let to = to.join(file.file_name());
+        let name = file.file_name();
+        // Somebody is just writing it, or it is the lock of the media folder on Windows.
+        if name.as_encoded_bytes().starts_with(b".moss-") {
+            continue;
+        }
+        let to = to.join(name);
         if file.file_type()?.is_dir() {
             fs::create_dir(&to)?;
             copy_files(&file.path(), &to)?;
