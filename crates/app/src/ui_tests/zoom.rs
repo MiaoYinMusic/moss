@@ -12,12 +12,22 @@ pub(crate) const NONE: Modifiers = Modifiers {
     function: false,
 };
 
-/// Presses and releases of the Zoom tool: as on Linux, on the Mac, where GPUI makes a press
-/// with ⌃ one of the right button, and on the Mac if ⌃ is let go before the button.
-pub(crate) const HANDS: [[(MouseButton, Modifiers); 2]; 3] = [
-    [(MouseButton::Left, ZOOM); 2],
-    [(MouseButton::Right, OPTION); 2],
-    [(MouseButton::Right, OPTION), (MouseButton::Left, OPTION)],
+/// Press, moves and release of the Zoom tool: as on Linux, on the Mac, where GPUI makes a
+/// press with ⌃ one of the right button, on the Mac if ⌃ is let go before the button, and
+/// with a real right button.
+pub(crate) const HANDS: [[(MouseButton, Modifiers); 3]; 4] = [
+    [(MouseButton::Left, ZOOM); 3],
+    [
+        (MouseButton::Right, OPTION),
+        (MouseButton::Left, ZOOM),
+        (MouseButton::Right, OPTION),
+    ],
+    [
+        (MouseButton::Right, OPTION),
+        (MouseButton::Left, ZOOM),
+        (MouseButton::Left, OPTION),
+    ],
+    [(MouseButton::Right, OPTION); 3],
 ];
 pub(crate) const OPTION: Modifiers = Modifiers { alt: true, ..NONE };
 
@@ -27,16 +37,16 @@ pub(crate) fn draw_around(
     to: Point<Pixels>,
     hand: usize,
 ) {
-    let [(button, keys), _] = HANDS[hand];
+    let [(button, keys), (held, held_keys), _] = HANDS[hand];
     cx.simulate_mouse_down(from, button, keys);
     for step in 1..=4 {
         let at = from + (to - from) * (step as f32 / 4.0);
-        cx.simulate_mouse_move(at, MouseButton::Left, ZOOM);
+        cx.simulate_mouse_move(at, held, held_keys);
     }
 }
 
 pub(crate) fn let_go(cx: &mut VisualTestContext, at: Point<Pixels>, hand: usize) {
-    let [_, (button, keys)] = HANDS[hand];
+    let [_, _, (button, keys)] = HANDS[hand];
     cx.simulate_mouse_up(at, button, keys);
 }
 
@@ -269,10 +279,8 @@ fn the_zoom_tool_leaves_other_drags_and_the_headers_alone(cx: &mut TestAppContex
     let from = r.at(start + 100 * T, 1);
     let to = from + point(px(200.), px(0.));
     r.drag_moves(from, to, NONE);
-    for (button, keys) in HANDS[1] {
-        r.cx.simulate_mouse_down(to, button, keys);
-        r.cx.simulate_mouse_up(to, button, keys);
-    }
+    r.cx.simulate_mouse_down(to, MouseButton::Right, OPTION);
+    r.cx.simulate_mouse_up(to, MouseButton::Right, OPTION);
     assert_eq!(r.clip(DRUMS), (track, start));
     r.cx.simulate_mouse_up(to, MouseButton::Left, NONE);
     assert_ne!(r.clip(DRUMS), (track, start));
@@ -339,4 +347,55 @@ fn the_crosshair_comes_and_goes_with_the_keys(cx: &mut TestAppContext) {
     let ruler = r.in_seek_strip(BAR);
     r.cx.simulate_mouse_move(ruler, None, ZOOM);
     assert_ne!(cursor(&mut r), Some(CursorStyle::Crosshair));
+}
+
+/// The backdrop of a menu passes a press of the right button on, so that the next menu opens.
+#[gpui::test]
+fn a_press_of_the_zoom_tool_next_to_a_menu_only_closes_it(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.double_click(region);
+    r.tick();
+    r.frames();
+    let editor = r.cx.debug_bounds("region-editor").unwrap();
+    let (track, header) = (r.at(100 * T, 1), r.header(1, 100., 40.));
+    for at in [track, editor.center()] {
+        r.right_click(region);
+        assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Region));
+        let before = r.view();
+        zoom(&mut r, at, at, 1);
+        assert_eq!(r.shell(|s| s.open_popup), None);
+        assert_eq!(r.selected(), [MIDI]);
+        assert_eq!(r.view(), before);
+    }
+    // There is no such tool over the headers.
+    r.right_click(region);
+    zoom(&mut r, header, header, 1);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Track));
+}
+
+#[gpui::test]
+fn the_pointer_follows_the_keys_over_an_editor_without_the_focus(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for (row, key) in [(0, "p"), (1, "e")] {
+        let region = r.at(BAR / 4, row);
+        r.click(region);
+        r.press(key, false);
+        r.tick();
+        r.frames();
+        r.click(region);
+        let lanes = r.cx.debug_bounds("region-editor").unwrap().center() + point(px(0.), px(20.));
+        r.cx.simulate_mouse_move(lanes, None, NONE);
+        r.frames();
+        let before = cursor_style(r.cx);
+        for (keys, has_tool) in [(ZOOM, true), (NONE, false)] {
+            r.cx.simulate_modifiers_change(keys);
+            r.frames();
+            let now = cursor_style(r.cx);
+            assert_eq!(now == "Crosshair", has_tool, "{key}: {now}");
+            assert!(has_tool || now == before);
+        }
+        r.press(key, false);
+        r.frames();
+    }
 }

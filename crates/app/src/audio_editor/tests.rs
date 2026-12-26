@@ -760,6 +760,68 @@ fn option_drag_in_the_ruler_zooms_around_the_pressed_time_and_goes_there_once(
 }
 
 #[gpui::test]
+fn what_is_shown_anew_ends_a_zoom_and_has_no_former_views(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let (from, to) = (rig.at(16_000, 0.5), rig.at(88_000, 0.5));
+    let ruler = point(from.x, rig.read(|e| e.areas.ruler.center().y));
+    let show = |rig: &mut Rig, track: u128| {
+        let mut other = rig.read(|e| e.content.clone().unwrap());
+        other.track = TrackId::from_raw(track);
+        let editor = rig.editor.clone();
+        editor.update(rig.cx, |e, cx| e.set_content(Some(other), vec![DRUMS], cx));
+        rig.cx.run_until_parked();
+        rig.read(|e| e.viewport)
+    };
+    zoom_tool(rig.cx, from, to, 0);
+    rig.cx.simulate_mouse_down(ruler, MouseButton::Left, ALT);
+    let fitted = show(&mut rig, 98);
+    let down = ruler + point(px(0.), px(1.));
+    rig.cx.simulate_mouse_move(down, MouseButton::Left, ALT);
+    assert_eq!(rig.read(|e| e.viewport), fitted);
+    rig.cx.simulate_mouse_up(down, MouseButton::Left, ALT);
+
+    draw_around(rig.cx, from, to, 0);
+    show(&mut rig, 99);
+    let_go(rig.cx, to, 0);
+    assert_eq!(rig.read(|e| e.viewport), fitted);
+
+    // Another region of the same track, out of sight.
+    let far = rig.copy();
+    rig.show(&[DRUMS]);
+    zoom_tool(rig.cx, from, from + point(px(40.), px(0.)), 0);
+    rig.show(&[far]);
+    let fitted = rig.read(|e| e.viewport);
+    zoom_tool(rig.cx, from, from, 0);
+    assert_eq!(rig.read(|e| e.viewport), fitted);
+}
+
+/// So a press next to an open menu, which asks for the next one, does no harm.
+#[gpui::test]
+fn the_zoom_tool_asks_for_no_menu_and_resets_no_handle(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    (rig.project.set_track_flex(track, Some(FlexMode::Pitch))).unwrap();
+    rig.show(&[DRUMS]);
+    let position = rig.read(|e| {
+        let region = e.region(DRUMS).unwrap();
+        let note = region.notes().next().unwrap();
+        super::pitch::handles(e.bar(region, note, 0))[1].1
+    });
+    let editor = rig.editor.clone();
+    let press = MouseDownEvent {
+        position,
+        button: MouseButton::Right,
+        modifiers: ALT,
+        ..Default::default()
+    };
+    let is_done = rig
+        .cx
+        .update(|window, cx| editor.update(cx, |e, cx| e.press_for_menu(&press, window, cx)));
+    assert!(!is_done);
+    assert_eq!(rig.take(), []);
+}
+
+#[gpui::test]
 fn command_plus_zooms_in_here_and_not_in_the_tracks(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     rig.click(rig.at(24_000, 0.25), 1);

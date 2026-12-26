@@ -89,6 +89,22 @@ fn down_zooms_in_and_up_zooms_out_around_the_pressed_time(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_pointer_shows_the_zoom_before_the_press(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.in_seek_strip(BAR);
+    r.cx.simulate_mouse_move(at, None, NONE);
+    r.frames();
+    let before = cursor_style(r.cx);
+    for (keys, zooms) in [(ALT, true), (ZOOM, false), (NONE, false)] {
+        r.cx.simulate_modifiers_change(keys);
+        r.frames();
+        let now = cursor_style(r.cx);
+        assert_eq!(now == "ResizeUpDown", zooms);
+        assert!(zooms || now == before);
+    }
+}
+
+#[gpui::test]
 fn the_way_back_leads_to_the_first_view_also_from_a_limit(cx: &mut TestAppContext) {
     let mut r = Rig::in_the_middle(cx);
     let before = r.view();
