@@ -281,12 +281,9 @@ impl ProjectFolder {
             return Err(FolderError::NotAProject(path.to_owned()));
         }
         let lock = lock(path)?;
-        project_file::check_file(&log_path).map_err(error)?;
-        let mut log = project_file::options()
-            .read(true)
-            .write(true)
-            .open(&log_path)
-            .map_err(error)?;
+        let mut options = project_file::options();
+        options.read(true).write(true);
+        let mut log = project_file::existing(&log_path, &options).map_err(error)?;
         let mut bytes = Vec::new();
         log.read_to_end(&mut bytes).map_err(error)?;
         if !bytes.starts_with(LOG_HEADER) {
@@ -466,6 +463,8 @@ impl ProjectFolder {
         Ok(())
     }
 
+    /// Windows writes into a folder that is marked as read-only. It marks one that has an icon
+    /// of its own.
     pub(crate) fn is_read_only(&self) -> bool {
         let is_marked =
             |meta: io::Result<fs::Metadata>| meta.is_ok_and(|m| m.permissions().readonly());

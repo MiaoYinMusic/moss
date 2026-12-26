@@ -23,7 +23,7 @@ pub(crate) fn options() -> OpenOptions {
     options
 }
 
-/// A new file is as private as its folder, and `check_file` keeps links out.
+/// A new file is as private as its folder, and [`existing`] keeps links out.
 #[cfg(windows)]
 pub(crate) fn options() -> OpenOptions {
     File::options()
@@ -156,9 +156,23 @@ pub(crate) fn is_at(file: &File, path: &Path) -> bool {
     id_of(file).ok() == id_at(path).ok()
 }
 
+/// Opens a file of the project that is there already.
+pub(crate) fn existing(path: &Path, options: &OpenOptions) -> io::Result<File> {
+    // Windows would follow a link that comes in between. Another save can also have replaced
+    // the file, and then this opens the new one.
+    for _ in 0..10 {
+        check_file(path)?;
+        let file = options.open(path)?;
+        if !cfg!(windows) || is_at(&file, path) {
+            return Ok(file);
+        }
+    }
+    let error = format!("{} is being replaced again and again.", path.display());
+    Err(io::Error::other(error))
+}
+
 pub fn open(path: &Path) -> io::Result<File> {
-    check_file(path)?;
-    options().read(true).open(path)
+    existing(path, options().read(true))
 }
 
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
@@ -170,8 +184,7 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 /// Wait until this file is on the disk. Windows does that only for a file that is open for
 /// writing.
 pub fn sync(path: &Path) -> io::Result<()> {
-    check_file(path)?;
-    options().write(true).open(path)?.sync_all()
+    existing(path, options().write(true))?.sync_all()
 }
 
 /// The same for the names in a folder. Windows has no function for that; its file system keeps
@@ -194,7 +207,7 @@ pub fn append(path: &Path) -> io::Result<File> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => create_new(path),
         Err(error) => Err(error),
         Ok(()) => {
-            let file = options().append(true).open(path)?;
+            let file = existing(path, options().append(true))?;
             if names_of(&file)? != 1 {
                 return Err(io::Error::other(
                     "Replace the linked file with a private copy.",

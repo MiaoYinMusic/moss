@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io;
 use std::net::TcpStream;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawSocket, AsSocket};
 use std::path::Path;
 use std::time::Duration;
@@ -62,7 +63,8 @@ pub fn wake(socket: &TcpStream) {
 }
 
 /// A file to upload, but not through a link. On macOS and Linux nobody can exchange the folder
-/// in between. Here only people with special rights can make links.
+/// in between. Here somebody can, so this looks at the end whether the open file is the one
+/// with this name.
 pub fn open_upload(path: &Path) -> io::Result<File> {
     let file = File::open(path)?;
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
@@ -72,6 +74,16 @@ pub fn open_upload(path: &Path) -> io::Result<File> {
                 "Replace the symbolic link with a regular file to share it.",
             ));
         }
+    }
+    // FILE_FLAG_BACKUP_SEMANTICS and FILE_FLAG_OPEN_REPARSE_POINT, to look at the name itself.
+    let mut look = File::options();
+    look.access_mode(0).custom_flags(0x0200_0000 | 0x0020_0000);
+    let id = |file: &File| -> io::Result<_> {
+        let info = winapi_util::file::information(file)?;
+        Ok((info.volume_serial_number(), info.file_index()))
+    };
+    if id(&file)? != id(&look.open(path)?)? {
+        return Err(invalid("The file has just been replaced."));
     }
     Ok(file)
 }
