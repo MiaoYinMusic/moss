@@ -622,14 +622,14 @@ fn a_chain_of_tracks_belongs_to_the_last_one() {
         changed(&|e| e.group("Mute", |e| mute(e, kick))),
         [Own, Around, Around]
     );
-    // Nothing is left that the kick could steer.
+    // Then the file would have no length, and nothing would steer it.
     assert_eq!(
         changed(&|e| e.group("Mute", |e| mute(e, bass))),
         [Nothing, Both, Around]
     );
     assert_eq!(
         changed(&|e| e.group("Mute", |e| mute(e, pad))),
-        [Nothing, Nothing, Own]
+        [Nothing, Nothing, Both]
     );
     // Without the effect of the bass, nobody hears the kick.
     assert_eq!(changed(&|e| bypass(e, bass)), [Nothing, Both, Around]);
