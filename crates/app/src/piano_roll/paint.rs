@@ -492,7 +492,9 @@ impl PianoRoll {
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
         let drag = self.gesture.as_ref().map(|g| &g.drag);
-        if matches!(drag, Some(Drag::Height(_))) || drag.is_none() && self.on_strip_edge(p) {
+        if matches!(drag, Some(Drag::Height(_) | Drag::Zoom { .. }))
+            || drag.is_none() && self.on_strip_edge(p)
+        {
             return Some(CursorStyle::ResizeUpDown);
         }
         if let Some(kind) = self.strip.kind
@@ -530,7 +532,7 @@ impl PianoRoll {
         let a = self.areas;
         let drag = self.gesture.as_ref().map(|g| &g.drag);
         let playhead = match drag {
-            Some(Drag::Seek(t)) => *t as f64,
+            Some(Drag::Seek(t) | Drag::Zoom { at: t, .. }) => *t as f64,
             _ => self.playhead,
         };
         self.paint_rows(playhead, c, window, cx);
@@ -838,7 +840,7 @@ impl PianoRoll {
             )
         };
         let text = match &g.drag {
-            Drag::Seek(t) => position(*t).to_string(),
+            Drag::Seek(t) | Drag::Zoom { at: t, .. } => position(*t).to_string(),
             Drag::Draw(n) => note(*n),
             Drag::Notes(e) => note(e.apply(e.anchor)),
             Drag::Velocity(values) if !values.is_empty() => {
