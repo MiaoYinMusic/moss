@@ -17,6 +17,7 @@ pub(super) mod side_panel;
 pub(super) mod track_dialogs;
 pub mod workspace;
 
+mod cards;
 mod export_dialog;
 pub mod new_track;
 mod template_dialog;

@@ -2,7 +2,8 @@
 //! even if the selection changes before Return.
 
 use crate::mixer::channel_strip::StripEvent;
-use crate::project_window::new_track::{Created, NewTrack, Parts, upper_light};
+use crate::project_window::cards;
+use crate::project_window::new_track::{Created, NewTrack, Parts};
 use crate::settings::MoveAutomation;
 use crate::timeline::global_tracks::Selected;
 use crate::timeline::region_automation::Placement;
@@ -11,8 +12,8 @@ use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 use gpui::{
-    BoxShadow, Context, Div, Entity, FontWeight, KeyDownEvent, MouseButton, Pixels, Size, Stateful,
-    Window, container_query, div, prelude::*, px, rgb, rgba,
+    Context, Div, Entity, FontWeight, KeyDownEvent, MouseButton, Pixels, Size, Stateful, Window,
+    container_query, div, prelude::*, px, rgba,
 };
 use moss_project_model::{StackKind, TrackId};
 
@@ -33,17 +34,6 @@ pub enum Dialog {
 
 fn title(text: &'static str) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(text)
-}
-
-fn new_track_title() -> Div {
-    let title = div()
-        .text_size(px(17.0))
-        .font_weight(FontWeight(650.0))
-        .child("New Track");
-    (div().h(px(52.0)).px(px(20.0)).pt(px(1.0)))
-        .flex()
-        .items_center()
-        .child(title)
 }
 
 fn panel() -> Div {
@@ -333,7 +323,7 @@ impl Timeline {
             .flex_none()
             .flex()
             .flex_col()
-            .child(new_track_title().justify_center())
+            .child(cards::title("New Track").justify_center())
             .child(cards)
             .child(
                 div()
@@ -419,14 +409,7 @@ impl Timeline {
                 form.update(cx, |form, cx| form.take_focus(&tracks, window, cx));
             });
         }
-        let cancel = widgets::button("cancel-track", "Cancel")
-            .h(px(29.0))
-            .w(px(84.0))
-            .rounded(px(7.0))
-            .border_1()
-            .border_color(rgba(0xffffff0e))
-            .bg(rgb(0x393d3f))
-            .font_weight(FontWeight::MEDIUM)
+        let cancel = cards::cancel_button()
             .on_click(cx.listener(|this, _, window, cx| this.close_new_track(window, cx)));
         let details = details.map(|details| {
             details
@@ -440,59 +423,28 @@ impl Timeline {
         let focus = form.read(cx).focus.clone();
         // Where it stays when it gets higher.
         let top = (window.viewport_size().height / 2.0 - px(231.0)).max(px(6.0));
-        div()
+        let content = div()
+            .child(cards::title("New Track"))
+            .child(cards)
+            .child(div().flex().child(disclosure))
+            .children(details)
+            .child(
+                cards::footer()
+                    .children(message)
+                    .child(cancel)
+                    .child(create),
+            );
+        cards::dialog(focus, content)
             .debug_selector(|| "new-track".into())
             .self_start()
             .mt(top)
             .w(px(NEW_TRACK_WIDTH))
-            .flex()
-            .flex_col()
-            .occlude()
-            .rounded(px(16.0))
-            .border_1()
-            .border_color(rgba(0xffffff2e))
-            .bg(theme::raised())
-            .shadow(vec![
-                BoxShadow::new(px(0.0), px(0.0), rgba(0x00000099).into()).spread_radius(px(1.0)),
-                BoxShadow::new(px(0.0), px(18.0), rgba(0x00000099).into()).blur_radius(px(48.0)),
-                BoxShadow::new(px(0.0), px(5.0), rgba(0x00000044).into()).blur_radius(px(12.0)),
-                upper_light(),
-            ])
-            .track_focus(&focus)
-            .key_context("TextField")
             .capture_key_down(cx.listener(move |this, event, window, cx| {
                 if typed.read(cx).ends_typing(event, window, cx) {
                     this.new_track_key(event, window, cx);
                 }
             }))
             .on_key_down(cx.listener(Self::new_track_key))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    // A press beside a text field takes the keys from it.
-                    .on_any_mouse_down(move |_, window, cx| focus.focus(window, cx))
-                    .child(new_track_title())
-                    .child(cards)
-                    .child(div().flex().child(disclosure))
-                    .children(details)
-                    .child(
-                        div()
-                            .h(px(56.0))
-                            .px(px(18.0))
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(9.0))
-                            .rounded_b(px(15.0))
-                            .border_t_1()
-                            .border_color(rgba(0xffffff19))
-                            .bg(theme::panel())
-                            .children(message)
-                            .child(cancel)
-                            .child(create),
-                    ),
-            )
     }
 
     /// Every key ends in the dialog.
