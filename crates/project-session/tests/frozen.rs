@@ -178,12 +178,12 @@ fn everything_behind_the_inserts_stays_live() {
             turn(rig, gain, 50);
         }),
         ("a folder stack", |rig, bass, keys| {
-            let folder = rig.create_track_stack(&[bass, keys], StackKind::Folder, "Band");
+            let folder = rig.create_track_stack(&[bass, keys], StackKind::Folder, "Band", None);
             let folder = folder.unwrap();
             rig.edit(|e| e.set_volume(folder, -5.)).unwrap();
         }),
         ("a summing stack", |rig, bass, keys| {
-            let sum = rig.create_track_stack(&[bass, keys], StackKind::Summing, "Band");
+            let sum = rig.create_track_stack(&[bass, keys], StackKind::Summing, "Band", None);
             let sum = sum.unwrap();
             rig.edit(|e| e.set_volume(sum, -5.)).unwrap();
         }),
@@ -537,7 +537,7 @@ fn a_stack_freezes_the_tracks_in_it() {
     let (empty, _) = rig.add_instrument("Empty");
     let all = [line, voice, empty];
     let stack = rig
-        .create_track_stack(&all, StackKind::Folder, "Band")
+        .create_track_stack(&all, StackKind::Folder, "Band", None)
         .unwrap();
     assert_eq!(rig.freeze_targets(&[stack, line]).len(), 3);
     assert_eq!(rig.freeze_targets(&[TrackId::OUTPUT]), []);
