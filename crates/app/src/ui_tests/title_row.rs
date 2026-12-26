@@ -317,6 +317,13 @@ fn a_name_is_typed_in_its_tab_until_return_or_escape(cx: &mut TestAppContext) {
     r.press("space", false);
     assert!(r.is_playing());
 
+    // A press on the open one ends it as well.
+    r.right_click_tab(1);
+    r.click_and_draw("Rename");
+    assert!(r.is_shown("alternative-tab-name"));
+    r.click_and_draw(TABS[2]);
+    assert!(!r.is_shown("alternative-tab-name"));
+
     // A click on another tab leaves the name as it was.
     r.click_and_draw("alternative-menu");
     r.click_and_draw("Rename");
