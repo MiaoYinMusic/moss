@@ -1519,11 +1519,12 @@ pub(crate) mod preview {
                 .text_color(theme::text())
                 .text_size(px(13.0))
                 .children(self.bar.as_ref().map(|people| {
+                    let invite = people.is_empty().then(theme::accent);
                     div()
                         .flex()
                         .justify_end()
                         .p_2()
-                        .child(share_button(people, true))
+                        .child(share_button(true, invite, &[]))
                 }))
                 .child(self.view.clone())
         }

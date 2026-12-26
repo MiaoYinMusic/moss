@@ -1,0 +1,418 @@
+//! Play Together: who plays together right now, in one value for every view that shows it,
+//! and the two halves in the control bar.
+
+use gpui::{Div, FontWeight, Hsla, Stateful, div, prelude::*, px};
+use moss_project_session::{Session, SharingStatus};
+
+use crate::presenters::people;
+use crate::project_window::people_panel::PersonData;
+use crate::{widgets, widgets::theme};
+
+/// Between the parts of the capsule.
+pub const GAP: f32 = 2.0;
+/// The question mark beside the halves.
+pub const HELP: f32 = 28.0;
+const FACE: f32 = 18.0;
+/// From one face to the next. Each lies a little over the one before.
+const STEP: f32 = 16.0;
+/// Around a face, in the colour of what is behind it.
+const EDGE: f32 = 1.5;
+/// So many have a face, and how many more there are is a number.
+const FACES: usize = 3;
+const MORE: f32 = 22.0;
+/// With the word Together, or the word Share.
+const WORD: f32 = 67.0;
+const SHARE: f32 = 52.0;
+const ICON: f32 = 30.0;
+/// That an agent works here too.
+const SIGN: f32 = 28.0;
+
+/// How much the capsule of the people shows. Each leaves out one thing more than the one
+/// before. The halves always have their words.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Shows {
+    #[default]
+    All,
+    /// Faces on the Share button for its word.
+    ShareFaces,
+    /// An icon for these faces.
+    ShareIcon,
+    /// A number for the faces in the half Together.
+    Number,
+    /// Neither that nor the question mark.
+    Halves,
+}
+
+/// What has to find room in the capsule. Who plays together makes no difference, so that
+/// nothing moves under the pointer.
+pub struct Capsule {
+    /// Those who are online, without me.
+    pub others: usize,
+    pub has_microphone: bool,
+    pub has_agent: bool,
+}
+
+impl Capsule {
+    pub fn width(&self, shows: Shows) -> f32 {
+        let microphone = if self.has_microphone {
+            widgets::BAR_BUTTON + GAP
+        } else {
+            0.0
+        };
+        let help = if shows == Shows::Halves {
+            0.0
+        } else {
+            HELP + GAP
+        };
+        let halves: f32 = [false, true]
+            .map(|on| half_width(on, self.others, shows))
+            .iter()
+            .sum();
+        // Three pixels and a line on each side.
+        8.0 + microphone + halves + GAP + help + self.share_width(shows)
+    }
+
+    pub fn share_width(&self, shows: Shows) -> f32 {
+        match shows {
+            Shows::All => SHARE,
+            Shows::ShareFaces => {
+                let sign = if self.has_agent { SIGN } else { 0.0 };
+                // I have one as well.
+                sign + hand_width(self.others + 1).max(ICON)
+            }
+            _ => ICON,
+        }
+    }
+}
+
+fn half_width(on: bool, others: usize, shows: Shows) -> f32 {
+    // What is beside the last face is also above and below it.
+    let end = 7.0;
+    match (on, shows) {
+        (false, Shows::Halves) => 44.0,
+        (false, _) => 50.0,
+        (true, Shows::Halves) => WORD + end,
+        (true, Shows::Number) => WORD + FACE + end,
+        // With nobody there it waits, which takes the same place as one face.
+        (true, _) => WORD + hand_width(others) + end,
+    }
+}
+
+fn hand_width(count: usize) -> f32 {
+    let steps = count.clamp(1, FACES) - 1;
+    FACE + STEP * steps as f32 + if count > FACES { MORE } else { 0.0 }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Together {
+    me: Me,
+    is_connected: bool,
+    /// Who is online. First those who play together, then the rest, each by name.
+    pub others: Vec<PersonData>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Me {
+    Alone,
+    Here,
+    /// That is for oneself, whatever was chosen.
+    Recording {
+        comes_back: bool,
+    },
+}
+
+impl Together {
+    /// None if the project is not shared.
+    pub fn of(session: &Session) -> Option<Self> {
+        session.sharing().invite.as_ref()?;
+        let follow = session.follow_state();
+        let me = match (session.transport().recording, follow.is_following) {
+            (true, _) => Me::Recording {
+                comes_back: follow.comes_back,
+            },
+            (_, true) => Me::Here,
+            _ => Me::Alone,
+        };
+        let others = session.people().into_iter();
+        let mut others: Vec<_> = others
+            .filter(|person| person.is_online && !person.is_me)
+            .map(|person| people::person(session.project(), person))
+            .collect();
+        others.sort_by_key(|person| !person.together);
+        Some(Self {
+            me,
+            is_connected: session.sharing().status == SharingStatus::Connected,
+            others,
+        })
+    }
+
+    /// What I have chosen, also if it has to wait for the end of a recording.
+    pub fn is_on(&self) -> bool {
+        !matches!(self.me, Me::Alone | Me::Recording { comes_back: false })
+    }
+
+    /// Those who play together, without me, and those who are there but play alone.
+    fn parted(&self) -> (&[PersonData], &[PersonData]) {
+        let count = self.others.iter().filter(|other| other.together).count();
+        self.others.split_at(count)
+    }
+
+    /// One sentence on what is so right now.
+    pub fn status(&self) -> String {
+        let (together, _) = self.parted();
+        let (is_empty, names) = (self.others.is_empty(), names(together));
+        match (self.me, together.len()) {
+            _ if !self.is_connected => "You are not connected to the others right now.".into(),
+            (Me::Recording { comes_back: true }, _) => {
+                "You are recording. Play Together is on afterwards.".into()
+            }
+            (Me::Recording { .. }, _) => "You are recording.".into(),
+            _ if is_empty => "Nobody else is here right now.".into(),
+            (Me::Alone, 0) => "Nobody plays together right now.".into(),
+            (Me::Here, 0) => "Nobody else plays together right now.".into(),
+            (Me::Alone, 1) => format!("{names} chose Together. You listen alone."),
+            (Me::Alone, _) => format!("{names} play together without you."),
+            (Me::Here, 1) => format!("You and {names} play together."),
+            (Me::Here, _) => format!("You, {names} play together."),
+        }
+    }
+
+    /// What is so, on the half that is lit, and on the other one what a click does.
+    pub fn tip(&self, on: bool) -> String {
+        let (together, _) = self.parted();
+        match on {
+            _ if on == self.is_on() => self.status(),
+            false => "Listen on your own".into(),
+            true if matches!(self.me, Me::Recording { .. }) => {
+                "Play together after this recording".into()
+            }
+            true if self.others.is_empty() => "Wait for the others".into(),
+            true if together.is_empty() => "Bring the others in".into(),
+            true => format!("Play together with {}", names(together)),
+        }
+    }
+
+    /// One of the two halves. What is lit is so now, and the window lets only the other one
+    /// be clicked.
+    pub fn half(&self, on: bool, shows: Shows) -> Stateful<Div> {
+        let (together, _) = self.parted();
+        let is_lit = on == self.is_on();
+        let is_with_others = self.me == Me::Here && !together.is_empty();
+        let lit = is_lit.then(|| match on {
+            false => theme::lit(),
+            true if is_with_others => theme::accent(),
+            true => theme::accent_soft(),
+        });
+        let (id, label) = match on {
+            false => ("play-alone", "Alone"),
+            true => ("play-together", "Together"),
+        };
+        let has_faces = on && shows != Shows::Halves;
+        widgets::bar_text(id, label, lit)
+            .px_0()
+            .w(px(half_width(on, self.others.len(), shows)))
+            .tooltip(widgets::tip(self.tip(on)))
+            .when(is_lit, |half| half.cursor_default())
+            .map(|half| match has_faces {
+                true => half
+                    .pl(px(7.0))
+                    .child(self.faces(shows, lit.unwrap_or_else(theme::panel))),
+                false => half.justify_center(),
+            })
+    }
+
+    /// Who is there, in the half Together. Those who play together are bright, and a ring
+    /// is around them while I am not among them.
+    fn faces(&self, shows: Shows, behind: Hsla) -> Div {
+        let row = div()
+            .debug_selector(|| "together-faces".to_owned())
+            .absolute()
+            .left(px(WORD))
+            .h_full()
+            .flex()
+            .items_center();
+        if self.others.is_empty() {
+            return row.when(self.is_on(), |row| row.child(dots()));
+        }
+        let (together, alone) = self.parted();
+        let count = self.others.len();
+        let is_number = shows == Shows::Number && count > 1;
+        let (bright, dimmed): (Vec<_>, Vec<_>) = match is_number {
+            true if together.is_empty() => (vec![], vec![number(count)]),
+            true => (vec![number(together.len())], vec![]),
+            false => {
+                let bright = together.iter().take(FACES);
+                let dimmed = alone.iter().take(FACES.saturating_sub(together.len()));
+                (
+                    bright.map(PersonData::badge).collect(),
+                    dimmed.map(PersonData::badge).collect(),
+                )
+            }
+        };
+        let dimmed = dimmed.into_iter().map(|badge| badge.opacity(0.45));
+        let row = match !self.is_on() && !together.is_empty() {
+            true => {
+                let ring = hand(bright, theme::accent_soft())
+                    .ml(px(-2.0 * EDGE))
+                    .mr_0()
+                    .pl(px(EDGE))
+                    .h(px(FACE + 4.0 * EDGE))
+                    .rounded_full()
+                    .border(px(EDGE))
+                    .border_color(theme::accent())
+                    .bg(theme::accent_soft());
+                row.child(ring).child(hand(dimmed, behind).ml(px(1.0)))
+            }
+            false => row.child(hand(bright.into_iter().chain(dimmed), behind)),
+        };
+        row.children(more(count).filter(|_| !is_number))
+    }
+}
+
+/// Faces on the Share button.
+pub fn online(people: &[PersonData]) -> Div {
+    let badges = people.iter().take(FACES).map(PersonData::badge);
+    let row = div().flex().items_center();
+    row.child(hand(badges, theme::capsule()))
+        .children(more(people.len()))
+}
+
+/// Like cards in a hand.
+fn hand(badges: impl IntoIterator<Item = Div>, behind: Hsla) -> Div {
+    let badges = badges.into_iter().enumerate().map(|(index, badge)| {
+        let badge = badge.size(px(FACE)).text_size(px(10.0));
+        let card = div().flex_none().p(px(EDGE)).rounded_full().child(badge);
+        match index {
+            0 => card.ml(px(-EDGE)),
+            _ => card.ml(px(STEP - FACE - 2.0 * EDGE)).bg(behind),
+        }
+    });
+    div().flex().items_center().mr(px(-EDGE)).children(badges)
+}
+
+fn more(count: usize) -> Option<Div> {
+    let text = div().ml(px(3.0)).text_size(px(11.0));
+    (count > FACES).then(|| text.child(format!("+{}", count - FACES)))
+}
+
+fn number(count: usize) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme::text())
+        .text_color(theme::lcd())
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(count.to_string())
+}
+
+/// It is on, and nobody is there yet.
+fn dots() -> Div {
+    let dot = || div().size(px(2.5)).rounded_full().bg(theme::text());
+    div()
+        .w(px(FACE))
+        .flex()
+        .justify_center()
+        .gap(px(2.5))
+        .children([dot(), dot(), dot()])
+}
+
+/// "Anna", "Anna and Mei" or "Anna and 2 others".
+fn names(people: &[PersonData]) -> String {
+    let name = |person: &PersonData| match people::short(&person.name) {
+        name if name.is_empty() => "Somebody".to_owned(),
+        name => name,
+    };
+    match people {
+        [] => String::new(),
+        [one] => name(one),
+        [one, two] => format!("{} and {}", name(one), name(two)),
+        [one, rest @ ..] => format!("{} and {} others", name(one), rest.len()),
+    }
+}
+
+#[cfg(test)]
+impl Together {
+    /// So many others are online, and the first `together` of them play together.
+    pub fn pretend(me: Me, others: &[&str], together: usize) -> Self {
+        let person = |(index, name): (usize, &&str)| PersonData {
+            name: (*name).to_owned(),
+            together: index < together,
+            ..crate::project_window::people_panel::person(1)
+        };
+        Self {
+            me,
+            is_connected: true,
+            others: others.iter().enumerate().map(person).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_state_says_what_is_so_and_what_a_click_does() {
+        const COMES_BACK: Me = Me::Recording { comes_back: true };
+        const STAYS_OUT: Me = Me::Recording { comes_back: false };
+        let check = |me, others: &[&str], together, status: &str, click: &str| {
+            let it = Together::pretend(me, others, together);
+            assert_eq!(it.is_on(), matches!(me, Me::Here | COMES_BACK), "{status}");
+            assert_eq!([it.status(), it.tip(it.is_on())], [status, status]);
+            assert_eq!(it.tip(!it.is_on()), click, "{status}");
+        };
+        let (anna, mei, all) = (&["Anna"], &["Anna", "Mei"], &["Anna", "Mei", "Ben"]);
+        let nobody = "Nobody else is here right now.";
+        check(Me::Alone, &[], 0, nobody, "Wait for the others");
+        let status = "Nobody plays together right now.";
+        check(Me::Alone, anna, 0, status, "Bring the others in");
+        let status = "Anna chose Together. You listen alone.";
+        check(Me::Alone, mei, 1, status, "Play together with Anna");
+        let (status, click) = (
+            "Anna and Mei play together without you.",
+            "Play together with Anna and Mei",
+        );
+        check(Me::Alone, all, 2, status, click);
+        let (status, click) = (
+            "Anna and 2 others play together without you.",
+            "Play together with Anna and 2 others",
+        );
+        check(Me::Alone, all, 3, status, click);
+
+        let alone = "Listen on your own";
+        check(Me::Here, mei, 1, "You and Anna play together.", alone);
+        check(Me::Here, all, 2, "You, Anna and Mei play together.", alone);
+        let status = "You, Anna and 2 others play together.";
+        check(Me::Here, all, 3, status, alone);
+        let status = "Nobody else plays together right now.";
+        check(Me::Here, all, 0, status, alone);
+        check(Me::Here, &[], 0, nobody, alone);
+
+        let status = "You are recording. Play Together is on afterwards.";
+        check(COMES_BACK, all, 1, status, alone);
+        let click = "Play together after this recording";
+        check(STAYS_OUT, all, 1, "You are recording.", click);
+
+        // First names, and none longer than there is room for.
+        let status = "You and Bartholomew… play together.";
+        check(Me::Here, &["Bartholomews Smith"], 1, status, alone);
+        check(
+            Me::Here,
+            &[" "],
+            1,
+            "You and Somebody play together.",
+            alone,
+        );
+
+        for me in [Me::Alone, Me::Here, COMES_BACK, STAYS_OUT] {
+            let offline = Together {
+                is_connected: false,
+                ..Together::pretend(me, &[], 0)
+            };
+            let status = "You are not connected to the others right now.";
+            assert_eq!(offline.tip(offline.is_on()), status);
+        }
+    }
+}

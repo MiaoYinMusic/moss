@@ -125,24 +125,38 @@ fn whoever_joins_on_the_same_mac_has_no_microphone_either(cx: &mut TestAppContex
 fn the_microphone_has_a_place_in_every_window(cx: &mut TestAppContext) {
     let (_anna, mut rig, _microphone) = window(cx);
     check_bar(&mut rig, true);
+    // An agent has its sign on the Share button.
+    let shell = rig.shell.clone();
+    shell.update(rig.cx, |shell, _| shell.people.pretend_agent());
+    check_bar(&mut rig, true);
+    assert!(rig.is_shown("agents-sign"));
 }
 
 pub(super) fn check_bar(rig: &mut Rig, microphone: bool) {
     let mut controls = CONTROL_BAR.to_vec();
-    controls.push("play-together");
+    controls.extend(["play-alone", "play-together"]);
     if microphone {
         controls.push("call-microphone");
     }
-    for width in [1120., 1200., 1211., 1300., 1440., 1658., 1800.] {
+    for width in (1120..1900).step_by(20).map(|width| width as f32) {
         rig.cx.simulate_resize(size(px(width), px(860.)));
-        for count in 0..=4 {
-            let names = &["Bartholomew", "B", "C", "D"][..count];
+        for count in 0..=6 {
+            let names = &["Bartholomew", "B", "C", "D", "E", "F"][..count];
             for job in [None, Some(JobKind::Rendering), Some(JobKind::Bouncing)] {
                 for drops in [false, true] {
                     pretend(rig, names, job, drops);
                     let mut all = controls.clone();
-                    if rig.cx.debug_bounds("master-volume").is_some() {
-                        all.push("master-volume");
+                    for id in ["master-volume", "play-together-help"] {
+                        if rig.is_shown(id) {
+                            all.push(id);
+                        }
+                    }
+                    together::faces_fit(rig);
+                    if let Some(sign) = rig.cx.debug_bounds("agents-sign") {
+                        let share = rig.cx.debug_bounds("show-share").unwrap();
+                        let is_inside =
+                            sign.left() >= share.left() && sign.right() <= share.right();
+                        assert!(is_inside, "{sign:?} in {share:?}, {count} in {width}");
                     }
                     if drops {
                         assert!(rig.cx.debug_bounds("load").is_some());

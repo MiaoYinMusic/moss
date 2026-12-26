@@ -505,7 +505,8 @@ pub fn access(cx: &mut App, id: u64, allow: bool) {
 }
 
 impl Status {
-    pub fn sign(&self) -> Option<gpui::Stateful<gpui::Div>> {
+    /// On the Share button. Where there is room for nothing else, a click on it is for sharing.
+    pub fn sign(&self, is_alone: bool) -> Option<gpui::Stateful<gpui::Div>> {
         use gpui::{prelude::*, px};
         let (_, name) = self.connected.first()?;
         let text = if self.connected.len() == 1 {
@@ -513,20 +514,19 @@ impl Status {
         } else {
             format!("{} agents", self.connected.len())
         };
-        Some(
-            crate::widgets::button("agents-sign", "AI")
-                .rounded_full()
-                .text_xs()
-                .text_color(crate::widgets::theme::accent())
-                .px(px(6.))
-                .tooltip(crate::widgets::tip(format!(
-                    "{text} · Open Agents settings"
-                )))
-                .on_click(|_, _, cx| {
-                    cx.stop_propagation();
-                    cx.defer(crate::settings_window::open_agents);
-                }),
-        )
+        let sign = crate::widgets::button("agents-sign", "AI")
+            .rounded_full()
+            .text_xs()
+            .text_color(crate::widgets::theme::accent())
+            .px(px(6.));
+        if is_alone {
+            return Some(sign.tooltip(crate::widgets::tip(format!("{text} · Share"))));
+        }
+        let tip = crate::widgets::tip(format!("{text} · Open Agents settings"));
+        Some(sign.tooltip(tip).on_click(|_, _, cx| {
+            cx.stop_propagation();
+            cx.defer(crate::settings_window::open_agents);
+        }))
     }
 
     pub fn popup(&self) -> Option<gpui::Div> {

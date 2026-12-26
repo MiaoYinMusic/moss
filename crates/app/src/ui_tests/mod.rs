@@ -18,6 +18,7 @@ mod ruler_zoom;
 mod stack_dialog;
 mod stacks;
 mod takes;
+mod together;
 pub(crate) mod zoom;
 
 use std::rc::Rc;
@@ -39,6 +40,7 @@ use crate::menus::Popup;
 use crate::presenters::devices::SessionDevices;
 use crate::presenters::library::Library;
 use crate::presenters::support;
+use crate::presenters::together::{Me, Together};
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar_input::Subject;
 use crate::project_window::layout::{SIDE_WIDTH, Side};
@@ -2873,28 +2875,6 @@ fn the_settings_open_once_and_playback_goes_on(cx: &mut TestAppContext) {
     assert!(r.is_playing());
 }
 
-/// It is there as soon as the project is shared, without opening a panel.
-#[gpui::test]
-fn play_together_is_beside_share(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    assert!(rig.cx.debug_bounds("play-together").is_none());
-    let document = rig.document.clone();
-    let path = rig.parts.folder().join("Song.moss");
-    document.update(rig.cx, |w, cx| {
-        w.with_session(cx, |session| {
-            session.save_as(&path).unwrap();
-            session.share().unwrap();
-        });
-    });
-    rig.tick();
-    let is_following =
-        |rig: &mut Rig| document.read_with(rig.cx, |w, _| w.session().follow_state().is_following);
-    rig.click_widget("play-together");
-    assert!(is_following(&mut rig));
-    rig.click_widget("play-together");
-    assert!(!is_following(&mut rig));
-}
-
 /// No two of these lie on each other, and all are within `width`.
 fn lie_apart(rig: &mut Rig, width: f32, selectors: &[&'static str]) {
     let bounds: Vec<_> = (selectors.iter())
@@ -2936,10 +2916,13 @@ const CONTROL_BAR: [&str; 16] = [
     "side-messages",
 ];
 
-/// Shows `people` in the share button, and what the engine might say.
-fn pretend(rig: &mut Rig, people: &[&str], job: Option<JobKind>, has_dropouts: bool) {
+/// As if these others were online in a shared project, and what the engine might say.
+fn pretend(rig: &mut Rig, others: &[&str], job: Option<JobKind>, has_dropouts: bool) {
     rig.shell.clone().update(rig.cx, |shell, cx| {
-        shell.people.pretend_online(people);
+        if shell.people.together().is_some() {
+            let together = Together::pretend(Me::Alone, others, 0);
+            shell.people.pretend(together);
+        }
         shell.has_dropouts = has_dropouts;
         shell.meters.underruns = 128;
         let name = "A song with a long name".to_owned();
