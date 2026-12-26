@@ -6,7 +6,8 @@
 //! 1. Refuse while something could still land in the wrong song.
 //! 2. Read the other one, see whether the disk has room, and fetch the last settings of the
 //!    plug-ins. Until here, a reason to refuse changes nothing.
-//! 3. End what belongs to the song that is left, and write it there.
+//! 3. End what belongs to the song that is left, and write it there. If a ride does not fit on
+//!    the disk, it goes on, and so does the song.
 //! 4. Go to the other one. The log says so, and there is no way back.
 //! 5. Begin with it as after opening, and go on at the same bar.
 
@@ -33,8 +34,9 @@ impl Session {
         let name = self.core.editor.check_new_alternative(name)?;
         self.check_name(&name, None)?;
         self.fetch_settings()?;
-        self.leave_song();
+        self.leave_song()?;
         let id = self.core.editor.new_alternative(&name)?;
+        self.forget_song();
         // The song is the same, and so is all that was made of it.
         self.core.changed.project.other = true;
         self.core.changed = self.tick();
@@ -50,10 +52,11 @@ impl Session {
         self.check_leaving()?;
         let there = self.core.editor.read_alternative(id)?;
         self.fetch_settings()?;
-        self.leave_song();
+        self.leave_song()?;
         let project = self.core.editor.project();
         let (bars, controllers) = (project.bars().clone(), controllers_of(project));
         self.core.editor.go_to(there)?;
+        self.forget_song();
         self.begin_with_song(&bars, &controllers);
         Ok(())
     }
@@ -137,15 +140,19 @@ impl Session {
     }
 
     /// Ends what somebody does in this song, and writes it there.
-    fn leave_song(&mut self) {
+    fn leave_song(&mut self) -> Result<(), SessionError> {
         self.end_audition();
         self.core.end_preview();
         self.recording.audition(&mut self.core, None);
-        // After a crash, it would be offered to the other one.
-        self.recording.forget_undone();
         self.hold_region_gains(Default::default());
         self.sounds.end_parameter_rides(&mut self.core);
-        self.automation.close(&mut self.core);
+        self.automation.close(&mut self.core)
+    }
+
+    /// What somebody can go on with as long as this song is open.
+    fn forget_song(&mut self) {
+        // After a crash, it would be offered to the other one.
+        self.recording.forget_undone();
         self.core.mix.modes.clear();
     }
 
