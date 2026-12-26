@@ -444,6 +444,29 @@ fn some_tracks_are_refused_at_once() {
     refused(&mut rig, bass, "newer Moss");
 }
 
+/// Two hours later.
+#[test]
+fn a_muted_region_does_not_make_the_file_longer() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = bass(&mut rig);
+    freeze(&mut rig, track).unwrap();
+    let before = read(&file_of(&rig, track));
+    unfreeze(&mut rig, track);
+    let clips = |rig: &Rig| -> Vec<_> { rig.project().clips_on(track).map(|c| c.id).collect() };
+    let first = clips(&rig);
+    play_notes(&mut rig, track, 3_600 * BAR, BAR);
+    let all = clips(&rig);
+    let far: Vec<_> = all.into_iter().filter(|id| !first.contains(id)).collect();
+    rig.edit(|e| e.mute_clips(&far, true)).unwrap();
+    freeze(&mut rig, track).unwrap();
+    assert!(before == read(&file_of(&rig, track)));
+
+    unfreeze(&mut rig, track);
+    rig.edit(|e| e.mute_clips(&first, true)).unwrap();
+    let why = rig.freeze_track(track).unwrap_err().to_string();
+    assert!(why.contains("Muted regions do not count."), "{why}");
+}
+
 #[test]
 fn a_track_cannot_be_frozen_twice_at_the_same_time() {
     let mut rig = Rig::new("Anna");

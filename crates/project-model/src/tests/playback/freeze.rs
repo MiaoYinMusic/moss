@@ -729,6 +729,8 @@ fn some_tracks_cannot_be_frozen() {
     assert_eq!(s.key(folder), None);
     s.e.delete_tracks(&[s.voice]).unwrap();
     assert_eq!(s.key(s.voice), None);
+    s.e.delete_clips(&[s.beat]).unwrap();
+    assert_eq!(s.key(s.drums), None, "without regions");
     // This Moss cannot know how a newer one would play it.
     assert!(s.key(s.lead).is_some());
     s.e.group_for_plugins("Add", |e| {
