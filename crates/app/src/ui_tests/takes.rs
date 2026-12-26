@@ -628,7 +628,7 @@ fn both_record_menus_offer_capture_even_before_playback(cx: &mut TestAppContext)
     use crate::commands::{CaptureRecording, Command, app_menus};
 
     let mut r = Rig::new(cx);
-    let record = app_menus(&[], &[], None, Default::default())
+    let record = app_menus(&[], &[], &[], None, Default::default())
         .into_iter()
         .find(|menu| menu.name == "Record")
         .unwrap();

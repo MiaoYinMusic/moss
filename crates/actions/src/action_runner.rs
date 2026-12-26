@@ -193,10 +193,8 @@ pub struct ActionRunner {
 
 /// Its name, if the song has several.
 pub(crate) fn open_alternative(session: &Session) -> Option<String> {
-    let open = session.editor().alternative();
-    let all = session.editor().alternatives();
-    let name = |it: moss_project_model::Alternative| (it.id == open).then_some(it.name);
-    (all.len() > 1).then(|| all.into_iter().find_map(name))?
+    let editor = session.editor();
+    (editor.alternatives().len() > 1).then(|| editor.alternative_name())
 }
 
 impl Drop for ActionRunner {

@@ -12,7 +12,7 @@ use gpui::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, Modifiers,
     actions,
 };
-use moss_project_model::{OverlappingAudio, OverlappingMidi};
+use moss_project_model::{Alternative, ChangeId, OverlappingAudio, OverlappingMidi};
 use moss_project_session::{KeyPress, Template};
 pub use moss_ui_kit::text_field::{Copy, Cut, DeleteSelection, Paste, Redo, SelectAll, Undo};
 
@@ -48,6 +48,8 @@ actions!(
         Save,
         SaveAs,
         SaveAsTemplate,
+        NewAlternative,
+        EditAlternatives,
         NoTemplates,
         ShowTemplates,
         Share,
@@ -189,6 +191,13 @@ pub struct NewFromTemplate {
     pub template: Template,
 }
 
+/// File > Project Alternatives.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = daw, no_json)]
+pub struct OpenAlternative {
+    pub id: ChangeId,
+}
+
 const SHOW_TEMPLATES: &str = match cfg!(target_os = "macos") {
     true => "Show Templates in Finder",
     false => "Show Templates in Files",
@@ -271,6 +280,8 @@ pub const COMMANDS: &[Command] = &[
     command::<Save>("Save", "cmd-s"),
     command::<SaveAs>("Save As…", "cmd-shift-s"),
     command::<SaveAsTemplate>("Save as Template…", ""),
+    command::<NewAlternative>("New Alternative…", ""),
+    command::<EditAlternatives>("Edit Alternatives…", ""),
     command::<Share>("Share…", ""),
     command::<ImportAudio>("Import Audio File…", "cmd-shift-i"),
     command::<ImportMidi>("MIDI File…", "cmd-i"),
@@ -647,10 +658,11 @@ fn item<A: Action + Default>() -> MenuItem {
 
 /// The menu bar at the top of the screen, with the same menus as in Logic Pro.
 /// `recent` are the projects of File > Open Recent, and `templates` those of New from Template.
-/// `update` is the version that is ready to be installed.
+/// Of the alternatives of the open project, one is open. `update` is the version that is ready to be installed.
 pub fn app_menus(
     recent: &[PathBuf],
     templates: &[Template],
+    alternatives: &[(bool, Alternative)],
     update: Option<Version>,
     overlapping: Overlapping,
 ) -> Vec<Menu> {
@@ -674,6 +686,18 @@ pub fn app_menus(
         from_template.push(MenuItem::action("No Templates", NoTemplates).disabled(true));
     }
     from_template.extend([line(), MenuItem::action(SHOW_TEMPLATES, ShowTemplates)]);
+    let mut project_alternatives: Vec<_> = (alternatives.iter())
+        .filter(|(_, it)| !it.is_gone)
+        .map(|(is_open, it)| {
+            MenuItem::action(it.name.clone(), OpenAlternative { id: it.id })
+                .checked(*is_open)
+                .disabled(it.needs_update)
+        })
+        .collect();
+    if !project_alternatives.is_empty() {
+        project_alternatives.push(line());
+    }
+    project_alternatives.extend([item::<NewAlternative>(), item::<EditAlternatives>()]);
     let update = match update {
         Some(version) => MenuItem::action(format!("Update to Moss {version}…"), CheckForUpdates),
         None => item::<CheckForUpdates>(),
@@ -699,6 +723,8 @@ pub fn app_menus(
             item::<Save>(),
             item::<SaveAs>(),
             item::<SaveAsTemplate>(),
+            line(),
+            MenuItem::submenu(Menu::new("Project Alternatives").items(project_alternatives)),
             line(),
             item::<Share>(),
             item::<ToggleCallMicrophone>(),
@@ -925,7 +951,7 @@ mod tests {
     #[test]
     fn whats_new_follows_the_update_command_even_when_a_release_is_ready() {
         for ready in [None, Some(Version::current())] {
-            let moss = &app_menus(&[], &[], ready, Default::default())[0];
+            let moss = &app_menus(&[], &[], &[], ready, Default::default())[0];
             assert_eq!(moss.name, "Moss");
             assert!(
                 matches!(&moss.items[0], MenuItem::Action { action, .. } if action.partial_eq(&CheckForUpdates))
@@ -939,7 +965,7 @@ mod tests {
 
     #[test]
     fn midi_file_menus_and_shortcuts() {
-        let file = app_menus(&[], &[], None, Default::default())
+        let file = app_menus(&[], &[], &[], None, Default::default())
             .into_iter()
             .find(|m| m.name == "File")
             .unwrap();
@@ -1049,7 +1075,7 @@ mod tests {
 
     #[test]
     fn octaves_follow_the_semitones_in_the_functions_menu() {
-        let functions = app_menus(&[], &[], None, Default::default())
+        let functions = app_menus(&[], &[], &[], None, Default::default())
             .into_iter()
             .find(|m| m.name == "Functions")
             .unwrap();

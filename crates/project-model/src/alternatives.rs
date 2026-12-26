@@ -629,6 +629,10 @@ impl Editor {
         self.alternatives.open
     }
 
+    pub fn alternative_name(&self) -> String {
+        self.alternatives.name(self.alternatives.open)
+    }
+
     /// Makes an alternative that begins with what is here now, and opens it.
     ///
     /// Like all that follows, this is no edit of the song. So it fails within a gesture, also

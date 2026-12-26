@@ -109,7 +109,7 @@ fn what_an_agent_remembers_belongs_to_one_alternative() {
     let why = send(&mut a, &mut r, delete(2)).unwrap_err().text;
     assert!(why.contains("another alternative"), "{why}");
     let notes = read(&mut a, &mut r, region);
-    assert_eq!(notes["notes"].as_array().unwrap().len(), 3, "{notes}");
+    assert_eq!(notes["events"].as_array().unwrap().len(), 3, "{notes}");
     send(&mut a, &mut r, delete(2)).unwrap();
     // The same request was carried out, but not here.
     let answer = send(&mut a, &mut r, same.clone()).unwrap();

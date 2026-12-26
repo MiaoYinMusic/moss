@@ -2,6 +2,7 @@
 //! the commands, and brings the views and the session together: every view gets
 //! its news here, and what a view wants goes from here to the session.
 
+mod alternatives;
 pub(crate) mod audio_panel;
 pub(super) mod bounce_dialog;
 pub(super) mod control_bar;
@@ -582,6 +583,7 @@ impl ProjectWindow {
             window.set_window_title(&title);
             self.title = title;
         }
+        application::show_alternatives(&self.document, cx);
     }
 
     // ---- what comes back with the project ----------------------------------
@@ -1949,6 +1951,7 @@ impl Render for ProjectWindow {
             }));
         let root = self.midi_actions(root, cx);
         let root = self.audio_file_actions(root, cx);
+        let root = self.alternative_actions(root, cx);
         self.with_actions(root, window, cx)
             .relative()
             .size_full()

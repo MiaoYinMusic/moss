@@ -85,9 +85,14 @@ impl Session {
         Ok(())
     }
 
+    /// Whether somebody can make one, apart from what is under way now.
+    pub fn can_have_alternatives(&self) -> bool {
+        !self.sharing.is_shared_or_will_be(&self.core)
+    }
+
     /// Why nobody can go to another alternative now, or make one. A plug-in can still refuse.
     pub fn check_leaving(&self) -> Result<(), SessionError> {
-        if self.sharing.is_shared_or_will_be(&self.core) {
+        if !self.can_have_alternatives() {
             return Err(SessionError::say(IS_SHARED));
         }
         self.check_recordings()?;

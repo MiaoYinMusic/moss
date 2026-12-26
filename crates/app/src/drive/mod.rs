@@ -1614,7 +1614,7 @@ mod tests {
 
     #[test]
     fn finds_a_row_of_the_menu_bar_by_its_path() {
-        let menus = crate::commands::app_menus(&[], &[], None, Default::default());
+        let menus = crate::commands::app_menus(&[], &[], &[], None, Default::default());
         let menus: Vec<_> = menus.into_iter().map(|menu| menu.owned()).collect();
         let find = |path| menu_action(menus.clone(), path);
         let action = find("File > Save as Template…").unwrap();
