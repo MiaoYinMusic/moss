@@ -135,14 +135,22 @@ click #add-alternative
 wait-for #alternative-create
 key enter
 wait-state "alternative Alternative 8"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 9"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 10"
 size 1120,508
 wait-idle
 shot tabs-narrow.png
 click #menu-more-alternatives
 wait-idle
 shot tabs-more.png
-click "Alternative 7"
-wait-state "alternative Alternative 7"
+click "Alternative 9"
+wait-state "alternative Alternative 9"
 wait-for #alternative-menu
 click #alternative-tab-1
 wait-state "alternative Slower"
