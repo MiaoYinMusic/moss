@@ -4,7 +4,8 @@ use moss_media_files::{Format, write_wav};
 use moss_project_model::ChangeId;
 
 use super::*;
-use crate::commands::NewAlternative;
+use crate::commands::{EditAlternatives, NewAlternative};
+use crate::project_window::alternative_card::REST;
 
 impl Rig<'_> {
     /// A place in the row where nothing is.
@@ -453,4 +454,112 @@ fn what_is_held_keeps_the_song_open(cx: &mut TestAppContext) {
     r.open_alternative(ChangeId::MAIN);
     assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
     assert_eq!(r.clip(DRUMS), (track, start));
+}
+
+// ---- the card at a tab --------------------------------------------------------
+
+impl Rig<'_> {
+    fn rests_at(&mut self, position: Point<Pixels>, time: Duration) -> bool {
+        let none = Modifiers::default();
+        self.cx.simulate_mouse_move(position, None, none);
+        self.lets_pass(time)
+    }
+
+    fn lets_pass(&mut self, time: Duration) -> bool {
+        self.cx.executor().advance_clock(time);
+        self.frames();
+        self.is_shown("alternative-card")
+    }
+}
+
+#[gpui::test]
+fn the_card_comes_when_the_pointer_rests_and_goes_when_it_leaves(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow", "Short"], cx);
+    let tab = r.tab(1);
+    let step = point(px(3.0), px(0.0));
+    let nearly = REST - Duration::from_millis(1);
+    assert!(!r.rests_at(tab.center(), nearly));
+    // It has gone on.
+    assert!(!r.rests_at(tab.center() + step, nearly));
+    assert!(r.lets_pass(Duration::from_millis(1)));
+    let card = r.cx.debug_bounds("alternative-card").unwrap();
+    assert!(card.top() > tab.bottom());
+    assert_eq!(card.center().x, tab.center().x);
+    assert!(r.rests_at(tab.center(), Duration::ZERO), "it stays");
+
+    // Each tab has its own, and it has to rest there as well.
+    let next = r.tab(2).center();
+    assert!(!r.rests_at(next, nearly));
+    assert!(r.lets_pass(Duration::from_millis(1)));
+    let below = card.center();
+    assert!(!r.rests_at(below, Duration::ZERO));
+    assert!(!r.lets_pass(REST));
+}
+
+#[gpui::test]
+fn a_press_takes_the_card_away_until_the_pointer_has_left_the_tab(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let tab = r.tab(0).center();
+    let aside = r.beside_the_name();
+    let step = point(px(3.0), px(0.0));
+    assert!(r.rests_at(tab, REST));
+    r.click(tab);
+    r.frames();
+    assert_eq!(r.open_name(), "Main");
+    assert!(!r.is_shown("alternative-card"));
+    assert!(!r.rests_at(tab + step, REST));
+    r.rests_at(aside, REST);
+    assert!(r.rests_at(tab, REST));
+
+    // The right button opens the menu.
+    r.right_click(tab);
+    assert!(!r.lets_pass(REST));
+    r.type_keys("escape");
+    assert!(!r.rests_at(tab + step, REST));
+
+    // A dialog that a key has opened.
+    r.rests_at(aside, REST);
+    assert!(r.rests_at(tab, REST));
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    assert!(!r.is_shown("alternative-card"));
+    assert!(!r.rests_at(tab + step, REST));
+}
+
+#[gpui::test]
+fn no_card_comes_in_the_middle_of_a_drag(cx: &mut TestAppContext) {
+    let mut r = alternatives::demo_song(cx);
+    let start = r.clip(DRUMS).1;
+    let from = r.at(start + 100 * T, 1);
+    let tab = r.tab(0).center();
+    r.drag_moves(from, tab, Modifiers::default());
+    assert!(!r.lets_pass(REST));
+    r.cx.simulate_mouse_up(tab, MouseButton::Left, Modifiers::default());
+    assert!(!r.lets_pass(REST));
+
+    let paths = gpui::ExternalPaths(vec![r.parts.folder().join("Beat.wav")].into());
+    r.rests_at(from, REST);
+    r.cx.simulate_event(gpui::FileDropEvent::Entered {
+        position: tab,
+        paths,
+    });
+    assert!(!r.lets_pass(REST));
+    r.cx.simulate_event(gpui::FileDropEvent::Exited);
+}
+
+/// Whatever is there, it is inside of the window, and nothing in it is a button.
+#[gpui::test]
+fn the_card_of_the_last_tab_stays_in_the_smallest_window(cx: &mut TestAppContext) {
+    let names: Vec<_> = (1..9).map(|n| format!("A longer name {n}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut r = alternatives::song(&names, cx);
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.frames();
+    for index in [0, *r.tabs().last().unwrap()] {
+        let tab = r.tab(index);
+        assert!(r.rests_at(tab.center(), REST));
+        let card = r.cx.debug_bounds("alternative-card").unwrap();
+        assert!(card.left() >= px(8.0) && card.right() <= MIN_WINDOW.width - px(8.0));
+        assert!(card.top() > tab.bottom());
+    }
 }

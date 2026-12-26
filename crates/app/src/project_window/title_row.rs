@@ -11,6 +11,7 @@ use gpui::{
 use moss_project_model::{Alternative, ChangeId};
 
 use super::ProjectWindow;
+use super::alternative_card::Card;
 use super::layout::TITLE_ROW_HEIGHT;
 use crate::commands::{NewAlternative, OpenAlternative};
 use crate::menus::{OpenMenu, Popup};
@@ -45,6 +46,8 @@ pub struct TitleRow {
     renaming: Option<(ChangeId, widgets::Editor)>,
     /// Those without a tab, because the window is too narrow.
     pub rest: Vec<Alternative>,
+    /// Of the tab under the pointer.
+    pub card: Option<(ChangeId, Card)>,
 }
 
 /// How wide a tab is: its name, which can become shorter, and what is around it.
@@ -291,7 +294,9 @@ impl ProjectWindow {
         });
         let press = Rc::new(press);
         let other = press.clone();
-        tab.px(px(PADDING))
+        tab.child(self.watch_tab(id, cx))
+            .children(self.render_card(it, cx))
+            .px(px(PADDING))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 press(event, window, cx);
             })

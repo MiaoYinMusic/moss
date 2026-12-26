@@ -2,6 +2,7 @@
 //! the commands, and brings the views and the session together: every view gets
 //! its news here, and what a view wants goes from here to the session.
 
+pub mod alternative_card;
 pub mod alternative_pictures;
 mod alternatives;
 pub(crate) mod audio_panel;

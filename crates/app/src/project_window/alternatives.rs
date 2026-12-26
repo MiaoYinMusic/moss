@@ -123,7 +123,7 @@ impl ProjectWindow {
     }
 }
 
-fn small(text: impl Into<SharedString>) -> Div {
+pub(super) fn small(text: impl Into<SharedString>) -> Div {
     let color = theme::text_dim();
     div().text_xs().text_color(color).child(text.into())
 }
