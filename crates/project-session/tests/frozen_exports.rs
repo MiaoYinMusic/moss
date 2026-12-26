@@ -13,7 +13,7 @@ use moss_project_model::{ClipId, NewTake, NewTakes, Plugin, StackKind, TrackId, 
 use moss_project_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, Format, FreezeState, GainMethod,
     GainProcess, GainTarget, InPlaceOptions, JobId, Normalize, RegionSound, RenderOptions,
-    SAMPLE_RATE, SlotStatus, SourceAction,
+    SAMPLE_RATE, SampleTarget, SliceAt, SlotStatus, SourceAction,
 };
 use support::{Rig, difference, effect, instrument, peak};
 
@@ -540,8 +540,18 @@ fn regions_of_a_frozen_track_are_neither_joined_nor_changed() {
         level: -1.,
     };
     assert_frozen(rig.normalize_regions(&parts, target).map(drop), "Voice");
+    // Its region would be muted for the new one. A copy into another Sampler changes nothing.
+    assert_frozen(rig.slice_region(parts[0], SliceAt::Hits).map(drop), "Voice");
+    let into_bass = rig.add_zone_from_region(SampleTarget::Track(line), parts[0]);
+    assert_frozen(into_bass.map(drop), "Bass");
     assert!(rig.jobs().is_empty());
     assert_eq!(rig.history().len(), steps);
+
+    let copy = rig
+        .add_zone_from_region(SampleTarget::New, parts[0])
+        .unwrap();
+    finish(&mut rig, copy).unwrap();
+    assert_eq!(rig.freeze_state(voice), FreezeState::Frozen);
 
     rig.unfreeze_track(line).unwrap();
     rig.join_regions(&notes, None).unwrap();
