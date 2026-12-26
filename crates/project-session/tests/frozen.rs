@@ -10,9 +10,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use freezing::*;
-use moss_project_model::{EditError, StackKind, Tap, TrackId, UndoScope};
-use moss_project_session::{BounceRange, Format, FreezeState, SessionError, SlotStatus};
-use support::{FakePlugins, Rig, difference, effect, peak};
+use moss_project_model::{
+    Automated, EditError, NewTake, NewTakes, StackKind, Tap, TrackId, TrackKind, UndoScope,
+};
+use moss_project_session::{
+    BounceRange, Effect, Format, FreezeState, LiveEvent, OfflineInput, SAMPLE_RATE, Session,
+    SessionError, SlotStatus,
+};
+use support::{FakePlugins, Rig, TICK, difference, effect, peak};
 
 // ---- helpers ------------------------------------------------------------------------
 
@@ -468,3 +473,192 @@ fn a_new_build_of_a_plug_in_is_entered_for_a_frozen_track() {
 }
 
 // ---- playing and recording ----------------------------------------------------------
+
+/// Sings into the armed tracks for so long, and returns what is heard.
+fn sing_along(rig: &mut Rig, input: &mut OfflineInput, time: Duration) -> Vec<f32> {
+    let mut heard = Vec::new();
+    while heard.len() < 2 * (time.as_secs_f64() * SAMPLE_RATE) as usize {
+        let at = rig.host_time();
+        let part = rig.advance(TICK);
+        input.feed(&vec![0.25; part.len() / 2], at);
+        heard.extend(part);
+        rig.tick();
+    }
+    heard
+}
+
+/// Whoever records hears the same from the first bar to the last.
+#[test]
+fn nothing_changes_over_before_a_recording_is_in_the_song() {
+    let mut rig = Rig::new("Anna");
+    let (track, heard) = frozen_bass(&mut rig);
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    let mut input = rig.use_offline_input(1);
+    rig.arm_track(voice, true);
+    let mut preferences = rig.preferences().clone();
+    preferences.count_in_bars = 0;
+    preferences.metronome_while_recording = false;
+    preferences.software_monitoring = false;
+    rig.set_preferences(preferences).unwrap();
+    rig.play_for(Duration::from_millis(100));
+    rig.seek(0);
+    rig.record().unwrap();
+    rig.unfreeze_track(track).unwrap();
+    let mut now = sing_along(&mut rig, &mut input, Duration::from_secs(4));
+    now.truncate(2 * BAR_SAMPLES);
+    assert_same("while recording", &heard[..2 * BAR_SAMPLES], &now);
+    assert!(rig.plugins.running().is_empty());
+    assert_eq!(rig.project().clips_on(voice).count(), 0);
+    rig.stop();
+    // What was still on its way.
+    sing_along(&mut rig, &mut input, Duration::from_secs(1));
+    until_all_play(&mut rig, track);
+    assert_eq!(rig.project().clips_on(voice).count(), 1);
+    let clip = rig.project().clips_on(voice).next().unwrap().id;
+    rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+    assert_same("afterwards", &heard, &listen(&mut rig, 2));
+}
+
+#[test]
+fn a_frozen_track_takes_no_recording() {
+    let mut rig = Rig::new("Anna");
+    let (bass, _) = frozen_bass(&mut rig);
+    let (voice, _) = sing(&mut rig);
+    freeze(&mut rig, voice).unwrap();
+    rig.use_offline_input(1);
+    for (track, name) in [(bass, "Bass"), (voice, "Voice")] {
+        let text = format!("“{name}” is frozen. Unfreeze it first.");
+        for arm in [Session::arm_track, Session::arm_track_exclusively] {
+            arm(&mut rig, track, true);
+            assert!(!rig.track_state(track).armed);
+            rig.tick();
+            assert_eq!(rig.notices().last(), Some(&text));
+            rig.changes.clear();
+        }
+        assert_frozen(rig.arm_for_recording(&[track], track, true, false), name);
+    }
+    rig.select_track(Some(bass));
+    assert_frozen(rig.record(), "Bass");
+    assert_frozen(rig.set_monitoring(voice, true), "Voice");
+    assert_frozen(rig.monitor_tracks(&[voice], true), "Voice");
+    assert!(!rig.track_state(voice).monitoring);
+    // The I button also goes out while it is on nowhere.
+    rig.monitor_tracks(&[voice], false).unwrap();
+    assert!(!rig.transport().recording);
+}
+
+/// Old notes would sound along with the new ones.
+#[test]
+fn a_recording_waits_for_the_plug_ins_of_its_track() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    rig.select_track(Some(track));
+    rig.plugins.is_slow.set(true);
+    rig.unfreeze_track(track).unwrap();
+    let error = rig.record().unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "“Bass” is still being unfrozen. Try again in a moment."
+    );
+    rig.plugins.is_slow.set(false);
+    until_all_play(&mut rig, track);
+    rig.record().unwrap();
+}
+
+#[test]
+fn keys_on_a_frozen_track_say_why_they_are_silent() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    let press = |rig: &mut Rig| {
+        rig.play_live(LiveEvent::NoteOn {
+            key: 60,
+            velocity: 100,
+        });
+        let heard = rig.play_for(Duration::from_millis(200));
+        rig.play_live(LiveEvent::NoteOff { key: 60 });
+        rig.play_for(Duration::from_secs(2));
+        peak(&heard)
+    };
+    rig.play_for(Duration::from_secs(1));
+    rig.select_track(Some(track));
+    rig.changes.clear();
+    assert_eq!(press(&mut rig), 0.0);
+    assert_eq!(press(&mut rig), 0.0);
+    assert_eq!(rig.notices(), ["“Bass” is frozen. Unfreeze it first."]);
+    assert!(rig.live_tracks().is_empty());
+    assert!(!rig.audition(Some(track)));
+    unfreeze(&mut rig, track);
+    assert!(press(&mut rig) > 0.02);
+    assert!(rig.audition(Some(track)));
+}
+
+/// What moves only in a hand is not heard, and letting go says why.
+#[test]
+fn nothing_in_a_hand_changes_a_frozen_track() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = sing(&mut rig);
+    let equalizer = rig.insert_effect(track, Effect::Eq, None).unwrap();
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    wait_for(&mut rig, gain);
+    let heard = listen(&mut rig, 2);
+    freeze(&mut rig, track).unwrap();
+    until_unloaded(&mut rig);
+
+    let clip = rig.project().clips_on(track).next().unwrap().id;
+    rig.hold_region_gains([(clip, -20.0)].into());
+    assert_same("a region gain", &heard, &listen(&mut rig, 2));
+    let result = rig.edit(|e| e.set_clip_gain(&[clip], -20.0));
+    assert_frozen(result.map_err(Into::into), "Voice");
+    rig.hold_region_gains(Default::default());
+
+    let knob = Automated::Knob(equalizer, 302);
+    rig.hold(knob, 12.0);
+    assert_same("a knob", &heard, &listen(&mut rig, 2));
+    assert_frozen(rig.release(knob), "Voice");
+    assert_frozen(rig.set_value(knob, 12.0), "Voice");
+    assert_frozen(rig.open_plugin_window(gain), "Voice");
+    assert_frozen(rig.restart_plugin(gain), "Voice");
+    assert_frozen(rig.prepare_parameter_edit(gain).map(drop), "Voice");
+    assert_same("in the end", &heard, &listen(&mut rig, 2));
+
+    // The fader is not in the file.
+    rig.hold(Automated::Volume(track), -60.0);
+    assert!(peak(&listen(&mut rig, 1)) < 0.01);
+    rig.release(Automated::Volume(track)).unwrap();
+}
+
+#[test]
+fn listening_to_a_take_needs_a_live_track() {
+    let mut rig = Rig::new("Anna");
+    let (track, file) = sing(&mut rig);
+    let takes = NewTakes {
+        file,
+        frames: BAR_SAMPLES as u64 / 2,
+        bpm: rig.project().bpm(),
+        takes: vec![NewTake {
+            start: 0,
+            end: BAR,
+            frame: 0.0,
+        }],
+    };
+    rig.edit(|e| e.record_takes(track, &takes, "Take")).unwrap();
+    let clip = rig.project().clips_on(track).next().unwrap().clone();
+    let take = rig.project().takes_of(&clip).unwrap().takes[0].id;
+    let heard = listen(&mut rig, 2);
+    freeze(&mut rig, track).unwrap();
+    assert_frozen(rig.audition_take(clip.id, take, None, true), "Voice");
+    // A file of the project plays alone, past all tracks.
+    rig.play_file(file, 0).unwrap();
+    assert!(peak(&rig.play_for(Duration::from_millis(500))) > 0.02);
+    rig.stop_file();
+    assert_same("afterwards", &heard, &listen(&mut rig, 2));
+
+    rig.unfreeze_track(track).unwrap();
+    until_all_play(&mut rig, track);
+    rig.until("the track plays live", |rig| rig.jobs().is_empty());
+    rig.audition_take(clip.id, take, None, true).unwrap();
+    // It is not frozen while somebody listens.
+    let why = rig.freeze_track(track).unwrap_err().to_string();
+    assert!(why.starts_with("Stop listening to the take"), "{why}");
+}
