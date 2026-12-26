@@ -228,6 +228,11 @@ enum Drag {
     Seek(Ticks),
     Marker(Held),
     Zoom,
+    /// In the ruler. The release goes to `at`, and `view` is the one from before.
+    RulerZoom {
+        at: Ticks,
+        view: Viewport,
+    },
 }
 
 struct Gesture {
@@ -636,7 +641,14 @@ impl AudioEditor {
         let drag = if zooms {
             Some(Drag::Zoom)
         } else if self.areas.ruler.contains(&p) {
-            self.seek(p, m).map(Drag::Seek)
+            self.seek(p, m).map(|at| {
+                if m == Modifiers::alt() {
+                    let view = self.viewport;
+                    Drag::RulerZoom { at, view }
+                } else {
+                    Drag::Seek(at)
+                }
+            })
         } else if let Some(region) = self.region_at(p) {
             let clip = region.clip.id;
             let marker = self.marker_at(region, p).map(|frame| (clip, frame));
@@ -717,6 +729,11 @@ impl AudioEditor {
         match &mut gesture.drag {
             Drag::Seek(tick) => *tick = self.seek(p, m).unwrap_or(*tick),
             Drag::Marker(held) if gesture.moved => self.drag_marker(held, gesture.pressed, p, m),
+            Drag::RulerZoom { view, .. } => {
+                let x = (gesture.pressed.x - self.areas.lane.left()).into();
+                let way = (p.y - gesture.pressed.y).into();
+                self.viewport = view.zoomed_by_drag(x, way, self.extent());
+            }
             Drag::Marker(_) | Drag::Zoom => {}
         }
         self.gesture = Some(gesture);
@@ -744,7 +761,9 @@ impl AudioEditor {
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.pitch.drag = None;
-        self.gesture = None;
+        if let Some(Drag::RulerZoom { view, .. }) = self.gesture.take().map(|g| g.drag) {
+            self.viewport = view;
+        }
         self.menu = None;
         self.menu_keys.reset();
         cx.notify();
@@ -760,7 +779,7 @@ impl AudioEditor {
         cx.notify();
         match gesture.drag {
             Drag::Zoom => self.zoom_to(widgets::area_between(gesture.pressed, gesture.now)),
-            Drag::Seek(tick) => cx.emit(AudioEvent::GoTo(tick)),
+            Drag::Seek(at) | Drag::RulerZoom { at, .. } => cx.emit(AudioEvent::GoTo(at)),
             Drag::Marker(held) => {
                 let region = self.region(held.clip);
                 let before = region.map(|r| r.flex.heard_at(held.frame as f64).round() as i64);

@@ -94,8 +94,13 @@ impl Render for AudioEditor {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         editor.paint(bounds, is_hovered, window, cx);
                     });
-                    if let Some(cursor) = editor.cursor(window) {
-                        window.set_cursor_style(cursor, &hit);
+                    match editor.cursor(window) {
+                        // A drag goes on outside of the editor.
+                        Some(cursor) if editor.gesture.is_some() => {
+                            window.set_window_cursor_style(cursor);
+                        }
+                        Some(cursor) => window.set_cursor_style(cursor, &hit),
+                        None => {}
                     }
                 });
                 let (target, area) = (view.clone(), hit.clone());
@@ -413,8 +418,10 @@ impl AudioEditor {
 
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
-        let has_zoom_tool = match &self.gesture {
-            Some(gesture) => matches!(gesture.drag, Drag::Zoom),
+        let drag = self.gesture.as_ref().map(|g| &g.drag);
+        let has_zoom_tool = match drag {
+            Some(Drag::RulerZoom { .. }) => return Some(CursorStyle::ResizeUpDown),
+            Some(drag) => matches!(drag, Drag::Zoom),
             None => widgets::has_zoom_tool(window.modifiers()) && self.areas.lane.contains(&p),
         };
         if has_zoom_tool {
@@ -423,7 +430,7 @@ impl AudioEditor {
         if self.pitch_mode() {
             return None;
         }
-        if self.gesture.is_some() {
+        if drag.is_some() {
             return Some(CursorStyle::ResizeLeftRight);
         }
         let marker = self
@@ -471,7 +478,7 @@ impl AudioEditor {
             self.paint_hint(window);
         }
         let playhead = match self.gesture.as_ref().map(|g| &g.drag) {
-            Some(Drag::Seek(tick)) => *tick as f64,
+            Some(Drag::Seek(tick) | Drag::RulerZoom { at: tick, .. }) => *tick as f64,
             _ => self.playhead,
         };
         let x = window.pixel_snap(self.x(playhead));
@@ -738,7 +745,7 @@ impl AudioEditor {
         let Some(gesture) = &self.gesture else { return };
         let position = |tick| Position::of(tick, &c.bars, self.grid.division_length());
         let text = match &gesture.drag {
-            Drag::Seek(tick) => position(*tick).to_string(),
+            Drag::Seek(tick) | Drag::RulerZoom { at: tick, .. } => position(*tick).to_string(),
             Drag::Marker(held) if gesture.moved => {
                 let Some(region) = self.region(held.clip) else {
                     return;

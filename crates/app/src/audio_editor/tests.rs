@@ -713,10 +713,10 @@ fn option_drag_in_the_ruler_zooms_around_the_pressed_time_and_goes_there_once(
     let view = |rig: &Rig| rig.read(|e| e.viewport);
     let lane = rig.read(|e| e.areas.lane);
     // Closer, so that nothing holds the view at the start of the song.
-    zoom_tool(rig.cx, rig.at(24_000, 0.5), rig.at(72_000, 0.5), 0);
+    zoom_tool(rig.cx, rig.at(16_000, 0.5), rig.at(88_000, 0.5), 0);
     let before = view(&rig);
     let ruler = rig.read(|e| e.areas.ruler);
-    let at = point(rig.at(40_000, 0.5).x, ruler.center().y);
+    let at = point(rig.at(25_000, 0.5).x, ruler.center().y);
     let time = rig.read(|e| e.tick(at.x));
     let beat = rig.read(|e| e.seek(at, NONE)).unwrap();
     let hold = |rig: &mut Rig, right: f32, down: f32| {
