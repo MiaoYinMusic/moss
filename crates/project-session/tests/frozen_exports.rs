@@ -142,7 +142,12 @@ fn order_all(rig: &mut Rig, song: &Song) -> Vec<(&'static str, bool, Vec<Vec<f32
         let loads = rig.plugins.loads.get();
         let job = order(rig, song);
         let files = finish(rig, job).unwrap().files;
-        let sounds = files.iter().map(|file| read(file)).collect();
+        let mut sounds: Vec<_> = files.iter().map(|file| read(file)).collect();
+        if what == "normalized tracks" {
+            // Back to about the level of the others, without rounding.
+            let samples = sounds.iter_mut().flatten();
+            samples.for_each(|sample| *sample /= 16.);
+        }
         all.push((what, from_file, sounds, rig.plugins.loads.get() - loads));
     }
     all
@@ -391,11 +396,13 @@ fn regions_of_a_frozen_track_are_neither_joined_nor_changed() {
         file,
         frames: BAR_SAMPLES as u64 / 2,
         bpm: rig.project().bpm(),
-        takes: vec![NewTake {
-            start: 2 * BAR,
-            end: 3 * BAR,
-            frame: 0.0,
-        }],
+        takes: [0., BAR_SAMPLES as f64 / 4.]
+            .map(|frame| NewTake {
+                start: 2 * BAR,
+                end: 5 * BAR / 2,
+                frame,
+            })
+            .into(),
     };
     let folder = rig.edit(|e| e.record_takes(voice, &takes, "Take")).unwrap()[0];
     freeze(&mut rig, line).unwrap();

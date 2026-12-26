@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{FRAME_EPSILON, LONGEST_TAIL_SECONDS, Plan, Rendered, render_offline};
+use moss_audio_engine::{
+    FRAME_EPSILON, LONGEST_TAIL_SECONDS, Plan, Rendered, SILENCE, render_offline,
+};
 use moss_media_files::{Format, write_wav};
 use moss_project_model::{FreezeKey, NewRecording, Ticks, TrackId, project_file};
 
@@ -442,6 +444,8 @@ impl Bouncing {
             self.request.pieces = vec![freeze.begin(core)?];
             // The one from the order has older settings.
             self.snapshot = Snapshot::new(core, sounds, false, false);
+            // It is to be a new one.
+            self.snapshot.frozen.clear();
             self.snapshot.late = Late::Refuse("");
         }
         let piece = &self.request.pieces[self.done];
@@ -449,11 +453,13 @@ impl Bouncing {
         self.step = match &mut self.step {
             Step::Checking => return Ok(false),
             Step::Settling => {
-                if !matches!(self.request.purpose, Purpose::Freeze(_))
-                    && !sounds.slots.is_settled()
-                    && self.since.elapsed() < PATIENCE
-                {
-                    return Ok(false);
+                if !matches!(self.request.purpose, Purpose::Freeze(_)) {
+                    let is_ready = sounds.slots.is_settled()
+                        && !sounds.frozen.is_reading(core.editor.project());
+                    if !is_ready && self.since.elapsed() < PATIENCE {
+                        return Ok(false);
+                    }
+                    self.snapshot.take_files(sounds);
                 }
                 self.snapshot.settle(core);
                 self.snapshot.skip_unavailable(core, sounds);
@@ -608,6 +614,15 @@ impl Bouncing {
                     Purpose::Sample(_, Some(crate::sounds::SliceAt::Hits), ..)
                 );
                 let mut samples = rendered.samples;
+                if !self.snapshot.frozen.is_empty() {
+                    // The file of a frozen track has all that rings on, also if the mix
+                    // fades out. The plug-ins would have ended with the last sound.
+                    let tempo = self.snapshot.project.tempo();
+                    let (start, end) = piece.range;
+                    let length = tempo.frames_between(start, end).round() as usize;
+                    let heard = frames_above(SILENCE, &samples);
+                    samples.truncate(2 * heard.max(length));
+                }
                 if self.request.is_reference(piece) {
                     self.stem_samples = Some(samples.len());
                     self.begin_stems(sounds);
@@ -615,8 +630,7 @@ impl Bouncing {
                 }
                 if let Some(length) = self.stem_samples {
                     // A muted strip, or a fade on Stereo Out, can end the mix earlier.
-                    let heard = samples.iter().rposition(|s| s.abs() > STEM_END);
-                    let heard = heard.map_or(0, |sample| (sample / 2 + 1) * 2);
+                    let heard = 2 * frames_above(STEM_END, &samples);
                     samples.resize(length.max(heard), 0.);
                 } else if !options.include_tail {
                     samples.truncate(2 * rendered.tail_start);
@@ -837,6 +851,12 @@ impl Bouncing {
         }
         report
     }
+}
+
+/// How many frames there are up to the last one that is louder than this.
+fn frames_above(level: f32, samples: &[f32]) -> usize {
+    let last = samples.iter().rposition(|sample| sample.abs() > level);
+    last.map_or(0, |sample| sample / 2 + 1)
 }
 
 struct Published {

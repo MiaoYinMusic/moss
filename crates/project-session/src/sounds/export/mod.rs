@@ -134,6 +134,12 @@ impl Default for InPlaceOptions {
     }
 }
 
+impl InPlaceOptions {
+    fn changes_sources(&self) -> bool {
+        self.source != SourceAction::Leave || self.destination == Destination::Replace
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum BounceSource {
     Tracks(Vec<TrackId>),
@@ -223,7 +229,7 @@ impl Piece {
     }
 
     fn check_replacement(&self, p: &Project, options: &InPlaceOptions) -> Result<(), SessionError> {
-        if options.source == SourceAction::Leave && options.destination != Destination::Replace {
+        if !options.changes_sources() {
             return Ok(());
         }
         if let Some(name) = self.outside_route(p) {
@@ -601,6 +607,12 @@ impl Session {
     ) -> Result<JobId, SessionError> {
         let tracks = matches!(source, BounceSource::Tracks(_));
         let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files, true)?;
+        if options.changes_sources() {
+            let tracks = pieces.iter().flat_map(|piece| &piece.tracks).copied();
+            let tracks: Vec<_> = tracks.collect();
+            let tracks = self.project().with_subtracks(&tracks);
+            self.core.editor.check_not_frozen(tracks)?;
+        }
         for (index, piece) in pieces.iter_mut().enumerate() {
             piece.check_replacement(self.project(), &options)?;
             piece.name = match options.name.trim() {

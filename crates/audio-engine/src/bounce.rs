@@ -20,7 +20,7 @@ use crate::renderer::{Message, Renderer, Timing};
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// -90 dB. What stays below it is silence.
-const SILENCE: f32 = 3.162e-5;
+pub const SILENCE: f32 = 3.162e-5;
 /// How long it has to be silent, because an echo may follow.
 const SILENCE_SECONDS: f64 = 2.0;
 /// The longest sound after the end of a range.

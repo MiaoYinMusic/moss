@@ -71,6 +71,11 @@ impl Frozen {
         self.fits && !self.is_deleted
     }
 
+    /// Whether it still has to be read.
+    fn is_missing(&self) -> bool {
+        self.is_wanted() && self.sound.is_none()
+    }
+
     fn is_frozen(&self) -> bool {
         self.is_wanted() && matches!(self.plays, Plays::File)
     }
@@ -190,8 +195,7 @@ impl FrozenTracks {
         let free = READERS.saturating_sub(reading.count());
         let project = core.editor.project();
         let waiting = self.tracks.iter_mut().filter(|(id, it)| {
-            let is_missing = it.sound.is_none() && it.reading.is_none();
-            is_missing && it.is_wanted() && project.track(**id).is_some()
+            it.is_missing() && it.reading.is_none() && project.track(**id).is_some()
         });
         for (&id, frozen) in waiting.take(free) {
             let path = folder.join(name_of(id, frozen.key));
@@ -301,6 +305,22 @@ impl FrozenTracks {
         }
         let sound = frozen.sound.as_ref().filter(|_| frozen.is_in_time);
         Some(sound.cloned().unwrap_or_default())
+    }
+
+    /// The files that sound like their tracks in this version of the project, also of those
+    /// that are being unfrozen.
+    pub fn files_for(&self, project: &Project) -> BTreeMap<TrackId, Arc<[f32]>> {
+        let files = self.tracks.iter().filter_map(|(&id, frozen)| {
+            let sound = frozen.sound.clone()?;
+            (project.freeze_key(id) == Some(frozen.key)).then_some((id, sound))
+        });
+        files.collect()
+    }
+
+    /// Whether files that will be played are still on their way from the disk.
+    pub fn is_reading(&self, project: &Project) -> bool {
+        let mut tracks = self.tracks.iter();
+        tracks.any(|(id, frozen)| frozen.is_missing() && project.track(*id).is_some())
     }
 
     /// The tracks whose plug-ins do not run.

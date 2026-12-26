@@ -500,12 +500,14 @@ impl Slots {
 
     /// See [`Material::has_note_effect`](crate::playback_plan::Material).
     pub fn has_note_effect(&self, track: TrackId) -> bool {
-        self.live.iter().any(|live| {
-            live.track == track
-                && !live.device.is_instrument()
-                && !live.bypassed
-                && live.running().is_some_and(|r| r.plugin.takes_notes())
-        })
+        // Only one that runs tells it.
+        self.frozen.contains(&track)
+            || self.live.iter().any(|live| {
+                live.track == track
+                    && !live.device.is_instrument()
+                    && !live.bypassed
+                    && live.running().is_some_and(|r| r.plugin.takes_notes())
+            })
     }
 
     /// Settings that the project has and the store has not.
