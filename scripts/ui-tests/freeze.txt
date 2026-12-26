@@ -48,7 +48,7 @@ menu Track > Freeze Track
 wait-state "here Frozen"
 key cmd-z
 wait-state "start 0 length 245760"
-wait-state "has changed and plays live again."
+wait-state "so it plays live again."
 wait-state "here Ready"
 wait-for #freeze-again
 shot changed.png

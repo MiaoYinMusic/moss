@@ -256,11 +256,14 @@ impl FrozenTracks {
         let text = match changed.as_slice() {
             [] => return,
             [name] => {
-                format!("“{name}” has changed and plays live again. Freeze it again if you want.")
+                format!(
+                    "“{name}” sounds different now, so it plays live again. Freeze it again if \
+                     you want."
+                )
             }
             names => format!(
-                "{} frozen tracks have changed and play live again. Freeze them again if you \
-                 want.",
+                "{} frozen tracks sound different now, so they play live again. Freeze them \
+                 again if you want.",
                 names.len()
             ),
         };

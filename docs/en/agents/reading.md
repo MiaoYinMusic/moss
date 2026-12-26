@@ -35,7 +35,7 @@ You can write numeric values and positions back as you read them. `text` gives a
 
 Use `read project` for the main track and subtracks of a [track stack](editing.md#edit-several-channel-strips-at-once). Each track has `stack`. Main tracks have `stack_kind` and `subtracks`. Tracks in a Folder Stack also have `effective_volume_db`.
 
-A track with `freeze` is [frozen](editing.md#freeze-tracks) on this Mac (`frozen`), on its way there (`freezing`), or plays live again because it has changed since (`changed`). `read strip` gives the same field.
+A track with `freeze` is [frozen](editing.md#freeze-tracks) on this Mac (`frozen`), on its way there (`freezing`), or plays live again because it sounds different since (`changed`). `read strip` gives the same field.
 
 ## Project audio
 

@@ -215,7 +215,8 @@ fn an_edit_of_what_steers_a_frozen_track_lets_it_play_live_again() {
         assert_eq!(rig.freeze_state(song.bass), FreezeState::Changed, "{name}");
         assert_same(name, &heard, &hear(&mut rig, 3));
         let news = rig.notices()[notices..].join(" ");
-        let text = "“Bass” has changed and plays live again. Freeze it again if you want.";
+        let text =
+            "“Bass” sounds different now, so it plays live again. Freeze it again if you want.";
         assert_eq!(news, text, "{name}");
         assert_eq!(rig.slot_state(song.organ).status, SlotStatus::Loading);
         rig.plugins.is_slow.set(false);
@@ -433,7 +434,8 @@ fn a_chain_of_frozen_tracks_changes_together() {
     rig.tick();
     assert_eq!(states(&rig), [FreezeState::Changed; 2]);
     let news = rig.notices()[notices..].join(" ");
-    let text = "2 frozen tracks have changed and play live again. Freeze them again if you want.";
+    let text = "2 frozen tracks sound different now, so they play live again. Freeze them again \
+                if you want.";
     assert_eq!(news, text);
     until_all_play(&mut rig, keys);
     rig.undo(UndoScope::Everything).unwrap();
