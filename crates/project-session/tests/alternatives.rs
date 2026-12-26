@@ -18,7 +18,7 @@ use moss_project_model::{
 };
 use moss_project_session::{
     AutomationMode, BounceRange, FinishedRecording, Format, MidiEvent, Preferences, SAMPLE_RATE,
-    SlotStatus,
+    Session, SlotStatus,
 };
 use support::{FakePlugin, Rig, difference, effect, peak};
 
@@ -67,6 +67,14 @@ fn wait(rig: &mut Rig) {
         plugins.all(|slot| session.slot_state(slot.id).status == SlotStatus::Ready)
             && session.jobs().is_empty()
     });
+}
+
+/// Also gives other threads time to finish what nobody waits for.
+fn rest(rig: &mut Rig) {
+    for _ in 0..50 {
+        rig.play_for(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// Turns the knob of the only instrument, and waits until the song has it.
@@ -578,6 +586,78 @@ fn what_a_song_has_moved_in_a_plugin_is_gone_in_the_other() {
     }
 }
 
+/// Its window goes on while Moss waits for its settings.
+#[test]
+fn a_knob_that_is_turned_during_a_switch_does_not_go_along() {
+    let (mut rig, _, slot) = song();
+    let plugin = turn(&mut rig, 40);
+    rig.new_alternative("Slow").unwrap();
+    rig.open_plugin_window(slot).unwrap();
+    rig.until("its window", |s| s.slot_state(slot).window_is_open);
+    plugin.turn_knob(40);
+    plugin.turned_meanwhile.set(Some(200));
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    wait(&mut rig);
+    assert_eq!(plugin.knob(), 40);
+}
+
+#[test]
+fn a_plugin_that_has_crashed_starts_again_in_the_other_song() {
+    let (mut rig, _, slot) = song();
+    rig.new_alternative("Slow").unwrap();
+    organ(&rig).crash();
+    rig.until("it has crashed", |s| {
+        matches!(s.slot_state(slot).status, SlotStatus::Crashed(_))
+    });
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    wait(&mut rig);
+}
+
+/// Only what was done in a song belongs there, even if the other one has it already.
+#[test]
+fn looking_at_an_alternative_does_not_give_it_the_first_settings_of_a_plugin() {
+    let (mut rig, keys, _) = song();
+    rig.plugins.is_slow.set(true);
+    let slot = rig.insert_plugin(keys, effect(), None).unwrap();
+    let state = |s: &Session| s.project().slot(slot).unwrap().state;
+    rig.new_alternative("Slow").unwrap();
+    let before = rig.project().clone();
+    rig.plugins.is_slow.set(false);
+    rig.until("its first settings", |s| state(s).is_some());
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    wait(&mut rig);
+    rest(&mut rig);
+    assert_eq!(state(&rig), None);
+    assert_eq!(rig.project(), &before);
+}
+
+#[test]
+fn each_song_says_which_build_of_a_plugin_it_has_played_with() {
+    let (mut rig, _, slot) = song();
+    rig.new_alternative("Slow").unwrap();
+    rig.plugins.build.set(1);
+    let has_build = |s: &Session| s.project().slot(slot).unwrap().plugin_build == Some([1; 16]);
+    rig.until("Slow says it", has_build);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    rig.until("Main says it", has_build);
+}
+
+#[test]
+fn what_is_rendered_for_others_in_one_song_does_not_land_in_the_other() {
+    let (mut rig, keys, _) = song();
+    rig.new_alternative("Slow").unwrap();
+    // The copy that renders does not start before the other song is open.
+    rig.plugins.is_slow.set(true);
+    rig.render_track(keys).unwrap();
+    rig.until("it renders", |s| !s.jobs().is_empty());
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    let before = rig.project().clone();
+    rig.plugins.is_slow.set(false);
+    wait(&mut rig);
+    rest(&mut rig);
+    assert_eq!(rig.project(), &before);
+}
+
 /// The engine sends a flat curve only once. Settings that come later must not stay above it.
 #[test]
 fn a_flat_curve_wins_over_settings_that_were_loaded_later() {
@@ -610,10 +690,7 @@ fn a_quick_way_there_and_back_ends_with_the_right_settings() {
     plugin.delay_load.set(true);
     rig.open_alternative(slow).unwrap();
     // The settings of Slow are on their way when nobody wants them any more.
-    for _ in 0..50 {
-        rig.play_for(Duration::from_millis(10));
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    rest(&mut rig);
     rig.open_alternative(ChangeId::MAIN).unwrap();
     rig.play_for(MOMENT);
     plugin.finish_loading();
@@ -696,6 +773,33 @@ fn nobody_leaves_a_song_in_which_something_still_has_to_land() {
         "An agent is importing a file. Try again when that is done.",
     );
     drop(import);
+
+    let working_on = |rig: &Rig| {
+        let jobs = rig.jobs();
+        assert_eq!(jobs.len(), 1);
+        let name = &jobs[0].name;
+        format!("Moss is still working on “{name}”. Wait until it is finished, or cancel it.")
+    };
+    rig.render_measurements(&[voice], BounceRange::Ticks(0, BAR), |_, _| {
+        let measure = |_: &[f32], _: usize, _: &dyn Fn(f32) -> bool| Ok(());
+        Ok(Some(measure))
+    })
+    .unwrap();
+    let why = working_on(&rig);
+    assert_refused(&mut rig, main, &why);
+    rig.until("it is measured", |s| s.jobs().is_empty());
+
+    let first = rig.project().clips_on(voice).next().unwrap().id;
+    let second = rig.edit(|e| e.split_clips(&[first], BEAT)).unwrap();
+    let both: Vec<_> = rig.project().clips_on(voice).map(|it| it.id).collect();
+    assert_eq!((both.len(), second.len()), (2, 1));
+    // With another gain there has to be a new recording.
+    rig.edit(|e| e.set_clip_gain(&both[1..], -6.0)).unwrap();
+    rig.join_regions(&both, None).unwrap();
+    let why = working_on(&rig);
+    assert_refused(&mut rig, main, &why);
+    rig.until("they are joined", |s| s.jobs().is_empty());
+    assert_eq!(rig.project().clips_on(voice).count(), 1);
     rig.open_alternative(main).unwrap();
 }
 
@@ -747,6 +851,14 @@ fn an_interrupted_recording_is_answered_first() {
     rig.open_alternative(ChangeId::MAIN).unwrap();
 }
 
+/// Why nobody leaves the song before this plug-in has given its settings.
+fn keeps_settings(plugin: &str) -> String {
+    format!(
+        "“{plugin}” on “Keys” does not give Moss its settings, so your last changes there would \
+         be lost. Try again. If that does not help, close the song and open it again."
+    )
+}
+
 #[test]
 fn a_plugin_that_does_not_give_its_settings_is_named() {
     let (mut rig, keys, _) = song();
@@ -756,18 +868,72 @@ fn a_plugin_that_does_not_give_its_settings_is_named() {
     plugin.keeps_settings.set(true);
     plugin.turn_knob(99);
     let start = std::time::Instant::now();
-    assert_refused(
-        &mut rig,
-        ChangeId::MAIN,
-        "“Fake Organ” on “Keys” does not give Moss its settings, so your last changes there \
-         would be lost. Try again. If that does not help, close the song and open it again.",
-    );
+    assert_refused(&mut rig, ChangeId::MAIN, &keeps_settings("Fake Organ"));
     assert!(start.elapsed() < Duration::from_secs(6));
     assert_eq!(rig.automation_mode(keys), AutomationMode::Latch);
     assert_eq!(plugin.knob(), 99);
     plugin.keeps_settings.set(false);
     rig.open_alternative(ChangeId::MAIN).unwrap();
     wait(&mut rig);
+    rig.open_alternative(slow).unwrap();
+    wait(&mut rig);
+    assert_eq!(plugin.knob(), 99);
+}
+
+#[test]
+fn nobody_leaves_before_a_plugin_has_taken_a_value() {
+    let (mut rig, _, slot) = song();
+    rig.until("the parameters", |s| s.plugin_parameters(slot).is_some());
+    let slow = rig.new_alternative("Slow").unwrap();
+    let plugin = organ(&rig);
+    plugin.delay_set.set(true);
+    rig.set_plugin_parameter(slot, 7, 0.2).unwrap();
+    assert_refused(&mut rig, ChangeId::MAIN, &keeps_settings("Fake Organ"));
+    plugin.delay_set.set(false);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    wait(&mut rig);
+    assert_eq!(plugin.knob(), 0);
+    rig.open_alternative(slow).unwrap();
+    wait(&mut rig);
+    assert_eq!(plugin.knob(), 51);
+}
+
+/// Some start with another sound each time.
+#[test]
+fn nobody_leaves_before_a_plugin_has_told_how_it_starts() {
+    let (mut rig, keys, _) = song();
+    rig.new_alternative("Slow").unwrap();
+    rig.plugins.is_slow.set(true);
+    let slot = rig.insert_plugin(keys, effect(), None).unwrap();
+    let host = rig.plugins.clone();
+    rig.until("it starts", |_| host.loads.get() == 2);
+    let plugin = rig.plugin();
+    plugin.keeps_settings.set(true);
+    rig.plugins.is_slow.set(false);
+    wait(&mut rig);
+    assert_refused(&mut rig, ChangeId::MAIN, &keeps_settings("Fake Gain"));
+    plugin.keeps_settings.set(false);
+    rig.new_alternative("Another").unwrap();
+    assert!(rig.project().slot(slot).unwrap().state.is_some());
+}
+
+#[test]
+fn nobody_leaves_before_the_settings_are_on_the_disk() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut rig, _, _) = song();
+    let slow = rig.new_alternative("Slow").unwrap();
+    let files = rig.song().join("files");
+    let lock = |mode| {
+        std::fs::set_permissions(&files, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o500);
+    let plugin = organ(&rig);
+    plugin.turn_knob(99);
+    assert_refused(&mut rig, ChangeId::MAIN, &keeps_settings("Fake Organ"));
+    lock(0o700);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    wait(&mut rig);
+    assert_eq!(plugin.knob(), 0);
     rig.open_alternative(slow).unwrap();
     wait(&mut rig);
     assert_eq!(plugin.knob(), 99);

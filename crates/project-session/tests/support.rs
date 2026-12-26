@@ -439,6 +439,7 @@ impl PluginHost for FakePlugins {
             late_snapshot: Cell::default(),
             refuse: Cell::default(),
             keeps_settings: Cell::default(),
+            turned_meanwhile: Cell::default(),
             loads_late: RefCell::default(),
             delay_load: Cell::default(),
             refuse_load: Cell::default(),
@@ -481,6 +482,8 @@ pub struct FakePlugin {
     pub refuse: Cell<bool>,
     /// It does not answer when it is asked for its settings, or gets some.
     pub keeps_settings: Cell<bool>,
+    /// Somebody turns the knob to this when it has just read its settings, but not told them.
+    pub turned_meanwhile: Cell<Option<u8>>,
     /// It takes settings only in [`finish_loading`](Self::finish_loading), also those that
     /// nobody waits for any more.
     pub delay_load: Cell<bool>,
@@ -672,6 +675,13 @@ impl LoadedPlugin for Loaded {
         }
         bytes.push(id);
         let reply = self.reply(Ok(bytes));
+        if let Some(knob) = self.0.turned_meanwhile.take() {
+            let plugin = self.0.clone();
+            return Box::pin(async move {
+                plugin.turn_knob(knob);
+                reply.await
+            });
+        }
         if self.0.keeps_settings.get() {
             let plugin = self.0.clone();
             return Box::pin(async move {

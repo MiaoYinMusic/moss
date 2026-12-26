@@ -442,7 +442,6 @@ impl Sounds {
     /// the former song has left a controller somewhere of which this one does not know.
     pub fn song_changed(&mut self, core: &Core, moved: &BTreeSet<SlotId>) {
         self.renders = Renders::default();
-        self.was_refused = false;
         self.slots.unset_at_open = unset_slots(core.editor.project());
         self.slots.song_changed(core.editor.project(), moved);
     }
