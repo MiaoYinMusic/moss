@@ -445,6 +445,9 @@ impl Timeline {
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if cut && self.cut_points(cx) {
+            return cx.notify();
+        }
         if self.copy_chords(cx) || self.copy_tempo(cx) || self.copy_points(cx) {
             if cut {
                 self.delete_selected(cx);

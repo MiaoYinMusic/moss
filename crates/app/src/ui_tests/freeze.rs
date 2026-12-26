@@ -245,6 +245,37 @@ fn curves_of_a_frozen_plug_in_are_refused_and_those_of_the_fader_are_not(cx: &mu
 }
 
 #[gpui::test]
+fn a_refused_cut_keeps_the_points_selected_and_the_clipboard(cx: &mut TestAppContext) {
+    let (mut song, knob) = Song::with_curves(cx);
+    song.show(knob);
+    let lane = song.rig.lanes(0)[0];
+    let end = song.rig.on_curve(lane, 10 * TICKS_PER_QUARTER, 0.9);
+    song.rig.click(end);
+    let point = song.rig.project(|p| p.points(knob)[2].id);
+    let copied = vec![(0, 0.25, moss_project_model::Bend::STRAIGHT)];
+    let timeline = song.rig.timeline.clone();
+    timeline.update(song.rig.cx, |t, _| {
+        assert!(t.automation.is_selected(knob, point));
+        t.automation.copied = copied.clone();
+    });
+    song.rig.press("cmd-x", false);
+    assert!(song.banner().is_some());
+    song.rig.timeline(|t| {
+        assert!(t.automation.is_selected(knob, point));
+        assert_eq!(t.automation.copied, copied);
+    });
+
+    let track = song.tracks[BASS];
+    song.change(|s| s.unfreeze_track(track).unwrap());
+    song.rig.press("cmd-x", false);
+    assert_eq!(song.rig.project(|p| p.points(knob).len()), 2);
+    song.rig
+        .timeline(|t| assert_eq!(t.automation.copied.len(), 1));
+    song.rig
+        .timeline(|t| assert_ne!(t.automation.copied, copied));
+}
+
+#[gpui::test]
 fn all_tracks_that_have_changed_are_frozen_again_by_one_click(cx: &mut TestAppContext) {
     let mut song = Song::frozen(cx);
     // Nobody is asked before the tempo of the whole song changes.
