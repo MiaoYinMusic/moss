@@ -80,3 +80,18 @@ jobs:
             ~/.cargo/registry
             target/debug
           key: ${{ steps.built.outputs.cache-primary-key }}
+
+  # For finding out how the sockets of Windows differ. Goes away again.
+  sockets:
+    name: Windows sockets
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sockets
+        run: rustup toolchain install && rustc -O --edition 2024 scripts/probes/sockets.rs -o sockets.exe && ./sockets.exe
