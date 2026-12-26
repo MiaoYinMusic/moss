@@ -99,6 +99,12 @@ devices::tests::an_unknown_device_is_an_error_that_tells_what_to_do
 process::shared_memory::tests::waiting_ends_on_time
 
 # Reading an audio file, also one that Moss has recorded or rendered.
+a_bounce_has_the_file_from_when_it_was_ordered
+a_changed_track_says_nothing_when_the_song_is_opened_again
+a_knob_that_was_turned_while_a_track_played_live_is_kept
+a_muted_region_does_not_make_the_file_longer
+a_new_time_signature_leaves_no_gap
+a_track_without_a_file_in_the_copy_is_not_frozen_there
 agent
 arrangement
 audition-takes
@@ -112,14 +118,18 @@ flexpitch
 groups
 instruments
 join
+links_and_foreign_names_do_not_count
 loops
 mixing
 new-track
+nothing_is_silent_while_a_recording_is_transposed
 prints
 project-audio
 regions
 server
 stacks
+the_fader_of_a_frozen_track_can_be_written
+the_plug_ins_play_until_the_file_has_been_read
 tracks
 a_bad_knob_leaves_automation_untouched
 a_band_is_recorded_at_the_same_time
