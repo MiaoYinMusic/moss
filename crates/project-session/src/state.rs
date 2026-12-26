@@ -413,6 +413,21 @@ impl Core {
         saved.map_err(|error| SessionError::Io("The input could not be remembered. Check that the project folder is writable and try again", error))
     }
 
+    /// Whether none of these tracks still plays the file from when it was frozen.
+    pub fn check_thawed(
+        &self,
+        tracks: impl IntoIterator<Item = TrackId>,
+    ) -> Result<(), SessionError> {
+        let mut tracks = tracks.into_iter().filter(|id| self.thawing.contains(id));
+        match tracks.next().and_then(|id| self.editor.project().track(id)) {
+            None => Ok(()),
+            Some(track) => Err(SessionError::Say(format!(
+                "“{}” is still being unfrozen. Try again in a moment.",
+                track.name
+            ))),
+        }
+    }
+
     pub fn track_kind(&self, track: TrackId) -> Option<TrackKind> {
         Some(self.editor.project().track(track)?.kind)
     }

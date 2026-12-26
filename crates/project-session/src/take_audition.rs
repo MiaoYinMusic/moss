@@ -236,6 +236,8 @@ impl Session {
                 )));
             }
         }
+        self.core.editor.check_not_frozen([clip.track])?;
+        self.core.check_thawed([clip.track])?;
         if self.recording.replaces_regions(clip.track)
             && let Some(track) = project.track(clip.track)
         {

@@ -1188,6 +1188,10 @@ impl Session {
                 "Select an audio track to monitor its input.",
             ));
         }
+        if on {
+            // Before the first of them is on.
+            (self.core.editor).check_not_frozen(audio.iter().copied())?;
+        }
         for track in audio {
             self.set_monitoring(track, on)?;
         }
@@ -1665,7 +1669,7 @@ impl Session {
         let changed = core.tidy_up(&dirty);
         if self.recording.tidy_monitors(core) || changed {
             self.recording.track_changed(core);
-        } else if !dirty.tracks.is_empty() {
+        } else if !(dirty.tracks.is_empty() && news.tracks.is_empty()) {
             self.recording.update_keyboard(core);
         }
         add(&mut self.unplanned.0, &dirty);

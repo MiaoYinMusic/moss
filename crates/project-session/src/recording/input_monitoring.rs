@@ -28,6 +28,9 @@ impl Session {
                 "Select an audio track to monitor its input.",
             ));
         }
+        if on {
+            self.core.editor.check_not_frozen([track])?;
+        }
         // An agent can ask for what is so already. That lets no input through again that was
         // too loud, and takes no other one for one that was unplugged.
         if self.recording.explicit(track) != on {
