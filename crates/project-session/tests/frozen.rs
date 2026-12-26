@@ -253,6 +253,22 @@ fn nothing_is_silent_while_the_plug_ins_start() {
     assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
+/// An effect of Moss is there at once, and is in the file already.
+#[test]
+fn the_file_goes_past_the_effects_that_are_there_already() {
+    let mut rig = Rig::new("Anna");
+    let (track, organ) = bass(&mut rig);
+    let delay = rig.insert_effect(track, Effect::Delay, None).unwrap();
+    let heard = listen(&mut rig, 2);
+    freeze(&mut rig, track).unwrap();
+    until_unloaded(&mut rig);
+    rig.plugins.is_slow.set(true);
+    rig.unfreeze_track(track).unwrap();
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
+    assert_eq!(rig.slot_state(organ).status, SlotStatus::Loading);
+    assert_eq!(rig.slot_state(delay).status, SlotStatus::Ready);
+}
+
 /// A recording in another pitch has to be made first, also after an edit in between.
 #[test]
 fn nothing_is_silent_while_a_recording_is_transposed() {
@@ -330,10 +346,15 @@ fn everybody_hears_of_plug_ins_that_come_and_go() {
         (SlotStatus::Ready, |rig, _| tempo(rig, 90.)),
     ];
     let mut known: Vec<_> = slots.iter().map(|_| SlotStatus::Frozen).collect();
+    let mut state = FreezeState::Frozen;
     for (end, act) in steps {
         act(&mut rig, track);
         for _ in attempts() {
-            let told = rig.tick().slots;
+            let changed = rig.tick();
+            let now = rig.freeze_state(track);
+            assert!(now == state || changed.tracks, "{now:?}");
+            state = now;
+            let told = changed.slots;
             for (slot, known) in slots.iter().zip(&mut known) {
                 let now = rig.slot_state(*slot).status;
                 assert!(*known == now || told.contains(slot), "{known:?} to {now:?}");
@@ -708,8 +729,12 @@ fn a_frozen_track_takes_no_recording() {
     rig.select_track(Some(bass));
     assert_frozen(rig.record(), "Bass");
     assert_frozen(rig.set_monitoring(voice, true), "Voice");
-    assert_frozen(rig.monitor_tracks(&[voice], true), "Voice");
-    assert!(!rig.track_state(voice).monitoring);
+    let other = rig.edit(|e| e.add_track(TrackKind::Audio, "Other", None));
+    let other = other.unwrap();
+    assert_frozen(rig.monitor_tracks(&[other, voice], true), "Voice");
+    for track in [other, voice] {
+        assert!(!rig.track_state(track).monitoring);
+    }
     // The I button also goes out while it is on nowhere.
     rig.monitor_tracks(&[voice], false).unwrap();
     assert!(!rig.transport().recording);
@@ -731,6 +756,26 @@ fn a_recording_waits_for_the_plug_ins_of_its_track() {
     rig.plugins.is_slow.set(false);
     until_all_play(&mut rig, track);
     rig.record().unwrap();
+}
+
+#[test]
+fn a_recording_waits_for_all_armed_tracks() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = sing(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    wait_for(&mut rig, gain);
+    freeze(&mut rig, track).unwrap();
+    until_unloaded(&mut rig);
+    let _input = rig.use_offline_input(1);
+    rig.plugins.is_slow.set(true);
+    rig.unfreeze_track(track).unwrap();
+    rig.arm_track(track, true);
+    assert!(rig.track_state(track).armed);
+    let error = rig.record().unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "“Voice” is still being unfrozen. Try again in a moment."
+    );
 }
 
 #[test]

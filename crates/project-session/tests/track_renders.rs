@@ -795,12 +795,20 @@ fn an_owner_who_cannot_print_does_not_stop_a_bounce_for_ever() {
                 && ben.people().iter().all(|p| p.is_online)
         },
     );
+    // A file that lacks something does not count, however often he asks.
+    let not_frozen = |ben: &mut Rig| {
+        let job = ben.freeze_track(track).unwrap();
+        done(ben);
+        assert!(ben.take_finished_job(job).unwrap().is_err());
+    };
     for _ in 0..2 {
+        not_frozen(&mut ben);
         let path = ben.folder().join("Song.wav");
         let job = ben.bounce(&path, BounceRange::Song, Format::Float32);
         done(&mut ben);
         let why = ben.take_finished_job(job.unwrap()).unwrap().unwrap_err();
         assert!(why.contains("try again"), "{why}");
+        not_frozen(&mut ben);
         // The volume of a region needs no new print.
         let level = 0.4 * 10f32.powf(-6. / 20.) * left(128);
         assert_loud(&bounce(&mut ben), 0, 4, level);

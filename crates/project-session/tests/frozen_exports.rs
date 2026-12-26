@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use freezing::*;
 use moss_media_files::write_wav;
-use moss_project_model::{ClipId, NewTake, NewTakes, StackKind, TrackId, UndoScope};
+use moss_project_model::{ClipId, NewTake, NewTakes, Plugin, StackKind, TrackId, UndoScope};
 use moss_project_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, Format, FreezeState, GainMethod,
     GainProcess, GainTarget, InPlaceOptions, JobId, Normalize, RegionSound, RenderOptions,
@@ -93,7 +93,7 @@ fn order_all(rig: &mut Rig, song: &Song) -> Vec<(&'static str, bool, Vec<Vec<f32
     }
     // With whether the bass can come from its file. One that is cut would lack the end of
     // the last sounds, and it has the effects in it.
-    let kinds: [(&str, bool, Order); 11] = [
+    let kinds: [(&str, bool, Order); 12] = [
         ("the song", true, |rig, _| mix(rig, BounceRange::Song)),
         ("the end of the song", true, |rig, song| {
             let end = rig.project().clips_on(song.keys).map(|clip| clip.end());
@@ -126,6 +126,12 @@ fn order_all(rig: &mut Rig, song: &Song) -> Vec<(&'static str, bool, Vec<Vec<f32
             let folder = rig.folder().to_owned();
             let options = whole(BounceRange::Song);
             rig.export_tracks(&[song.bass], &folder, options).unwrap()
+        }),
+        // The bass only steers it, and plays on behind the end.
+        ("a part of the keys", false, |rig, song| {
+            let folder = rig.folder().to_owned();
+            let options = whole(BounceRange::Ticks(BAR / 2, 21 * BAR / 8));
+            rig.export_tracks(&[song.keys], &folder, options).unwrap()
         }),
         ("a region", false, |rig, song| {
             let folder = rig.folder().to_owned();
@@ -333,11 +339,21 @@ fn a_bounce_after_a_change_waits_for_the_plug_ins() {
 
 #[test]
 fn a_frozen_track_without_its_plug_ins_is_in_every_bounce() {
+    without_plug_ins(&[instrument(), effect()]);
+}
+
+#[test]
+fn a_frozen_track_without_its_effect_is_in_every_bounce() {
+    without_plug_ins(&[effect()]);
+}
+
+fn without_plug_ins(plugins: &[Plugin]) {
     let mut rig = Rig::new("Anna");
     let (track, _) = frozen_bass(&mut rig);
     let whole_song = bounce(&mut rig);
-    rig.plugins.uninstall(&instrument());
-    rig.plugins.uninstall(&effect());
+    for plugin in plugins {
+        rig.plugins.uninstall(plugin);
+    }
     rig.close();
     rig.open();
     // Its file is still being read.
@@ -358,6 +374,20 @@ fn a_frozen_track_without_its_plug_ins_is_in_every_bounce() {
     assert!(!notices.contains("ithout"), "{notices}");
     assert!(!notices.contains("missing"), "{notices}");
     assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
+}
+
+#[test]
+fn a_frozen_track_without_its_recording_is_in_every_bounce() {
+    let mut rig = Rig::new("Anna");
+    let (track, file) = sing(&mut rig);
+    freeze(&mut rig, track).unwrap();
+    let whole_song = bounce(&mut rig);
+    rig.close();
+    std::fs::remove_file(rig.song().join(format!("files/{file}.wav"))).unwrap();
+    rig.open();
+    assert_eq!(difference(&whole_song, &bounce(&mut rig)), 0.0);
+    let notices = rig.notices().join(" ");
+    assert!(!notices.contains("missing"), "{notices}");
 }
 
 /// The file fits again, but nobody has frozen over the armed track yet, and its instrument

@@ -229,7 +229,6 @@ impl Sounds {
                     && let Some((track, key, sound)) = bouncing.take_frozen()
                 {
                     self.frozen.insert(core, track, key, sound);
-                    self.slots.set_frozen(self.frozen.without_plugins());
                     moved.push(track);
                 }
                 if let Ok(result) = &result {

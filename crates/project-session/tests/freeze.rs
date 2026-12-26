@@ -370,8 +370,13 @@ fn a_freeze_changes_nothing_on_other_tracks() {
     let has_settings =
         |rig: &Rig| slots.map(|(_, id)| rig.project().slot(id).unwrap().state.is_some());
     assert_eq!(has_settings(&rig), [false, false]);
+    // Somebody has it in hand. Its settings are saved after a second of rest.
+    let turned = Instant::now();
+    rig.plugin().turn_knob(9);
     freeze(&mut rig, slots[0].0).unwrap();
-    assert_eq!(has_settings(&rig), [true, false]);
+    if turned.elapsed() < Duration::from_millis(900) {
+        assert_eq!(has_settings(&rig), [true, false]);
+    }
     file_of(&rig, slots[0].0);
 }
 
@@ -589,6 +594,8 @@ fn a_track_is_not_frozen_without_one_of_its_files() {
     for track in [voice, drums] {
         let why = freeze(&mut rig, track).unwrap_err();
         assert!(why.contains("is missing here"), "{why}");
+        // It says where that file could be.
+        assert!(!why.contains("Not in it"), "{why}");
         assert_eq!(names(&rig.song()), [""; 0]);
     }
 }
