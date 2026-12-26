@@ -135,32 +135,128 @@ fn last_words(shut: bool, wait: bool) {
 }
 
 /// How long a blocked call takes to notice that another thread shuts the socket down.
-fn wake() {
+fn wake(name: &str, after: fn(&TcpStream)) {
     let (a, _b) = pair();
     let mut reader = a.try_clone().unwrap();
-    let blocked = thread::spawn(move || (reader.read(&mut [0; 9]).map_err(|e| e.kind()), Instant::now()));
+    reader.set_read_timeout(Some(ms(5000))).unwrap();
+    let blocked = thread::spawn(move || (reader.read(&mut [0; 9]).map_err(|e| e.raw_os_error()), Instant::now()));
     thread::sleep(ms(100));
     let start = Instant::now();
     a.shutdown(Shutdown::Both).unwrap();
+    after(&a);
     let (result, end) = blocked.join().unwrap();
-    println!("shutdown wakes a read after {:?}: {result:?}", end - start);
+    println!("{name} wakes a read (limit 5 s) after {:?}: {result:?}", end - start);
 
     let (a, _b) = pair();
-    a.set_write_timeout(Some(ms(2000))).unwrap();
+    a.set_write_timeout(Some(ms(5000))).unwrap();
     let mut writer = a.try_clone().unwrap();
     let blocked = thread::spawn(move || {
         let bytes = [0; 65536];
         loop {
             if let Err(e) = writer.write(&bytes) {
-                return (e.kind(), Instant::now());
+                return (e.raw_os_error(), Instant::now());
             }
         }
     });
     thread::sleep(ms(300));
     let start = Instant::now();
     a.shutdown(Shutdown::Both).unwrap();
+    after(&a);
     let (result, end) = blocked.join().unwrap();
-    println!("shutdown wakes a write (limit 2 s) after {:?}: {result:?}", end - start);
+    println!("{name} wakes a write (limit 5 s) after {:?}: {result:?}", end - start);
+}
+
+/// Says goodbye, and hears the other end out for a moment before it closes.
+fn patient_last_words() {
+    let mut read = 0;
+    let mut errors = Vec::new();
+    for _ in 0..50 {
+        let (mut a, mut b) = pair();
+        a.write_all(&[1; 5000]).unwrap();
+        thread::sleep(ms(2));
+        let closing = thread::spawn(move || {
+            b.write_all(b"goodbye").unwrap();
+            b.shutdown(Shutdown::Write).unwrap();
+            b.set_read_timeout(Some(ms(500))).unwrap();
+            while b.read(&mut [0; 8192]).is_ok_and(|n| n > 0) {}
+        });
+        thread::sleep(ms(5));
+        let mut words = Vec::new();
+        match a.read_to_end(&mut words) {
+            Ok(_) if words == b"goodbye" => read += 1,
+            other => errors.push(format!("{other:?} after {}", words.len())),
+        }
+        drop(a);
+        closing.join().unwrap();
+    }
+    errors.dedup();
+    println!("last words, then listening: {read} of 50 arrive; {errors:?}");
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawSocket;
+
+    #[repr(C)]
+    struct Poll {
+        socket: usize,
+        events: i16,
+        happened: i16,
+    }
+    const WRITABLE: i16 = 0x10;
+
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn WSAPoll(polls: *mut Poll, count: u32, limit: i32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CancelIoEx(handle: *mut c_void, overlapped: *mut c_void) -> i32;
+    }
+
+    pub fn cancel(socket: &TcpStream) {
+        unsafe { CancelIoEx(socket.as_raw_socket() as _, std::ptr::null_mut()) };
+    }
+
+    /// Waits for room first, so that no write has a limit that can pass.
+    pub fn polled_writes(rounds: usize) {
+        let (mut a, mut b) = pair();
+        let reader = thread::spawn(move || {
+            let (mut got, mut buffer) = (Vec::new(), vec![0; 256 * 1024]);
+            loop {
+                thread::sleep(ms(60));
+                for _ in 0..4 {
+                    match b.read(&mut buffer).unwrap() {
+                        0 => return got,
+                        n => got.extend(&buffer[..n]),
+                    }
+                }
+            }
+        });
+        let (mut sent, mut late, mut partial, mut longest) = (0_u64, 0, 0, Duration::ZERO);
+        for _ in 0..rounds {
+            let part: Vec<u8> = (sent..sent + 64 * 1024).map(byte).collect();
+            let mut left = &part[..];
+            while !left.is_empty() {
+                let mut poll = Poll { socket: a.as_raw_socket() as usize, events: WRITABLE, happened: 0 };
+                if unsafe { WSAPoll(&mut poll, 1, 20) } == 0 {
+                    late += 1;
+                    continue;
+                }
+                let start = Instant::now();
+                let n = a.write(left).unwrap();
+                longest = longest.max(start.elapsed());
+                partial += usize::from(n < left.len());
+                sent += n as u64;
+                left = &left[n..];
+            }
+        }
+        drop(a);
+        let got = reader.join().unwrap();
+        println!("writes after a poll: {late} limits, {partial} partial, longest write {longest:?}, sent {sent}, got {}, first wrong {:?}", got.len(), first_wrong(&got));
+    }
 }
 
 fn refused() {
@@ -205,7 +301,14 @@ fn main() {
     for (shut, wait) in [(false, false), (false, true), (true, false), (true, true)] {
         last_words(shut, wait);
     }
-    wake();
+    patient_last_words();
+    wake("shutdown", |_| {});
+    #[cfg(windows)]
+    {
+        wake("shutdown and cancel", windows::cancel);
+        windows::polled_writes(400);
+        windows::polled_writes(400);
+    }
     refused();
     done.store(true, Ordering::Relaxed);
 }

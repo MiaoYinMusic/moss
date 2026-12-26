@@ -95,3 +95,7 @@ jobs:
           persist-credentials: false
       - name: Sockets
         run: rustup toolchain install && rustc -O --edition 2024 scripts/probes/sockets.rs -o sockets.exe && ./sockets.exe
+      - name: The same in Moss
+        run: >-
+          cargo test --locked --no-fail-fast -p moss-sharing --lib --test isolation --
+          a_slow_reader_gets_each_byte_once torn_record_prefix restart_recovers_a_torn_tail
