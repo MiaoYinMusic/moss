@@ -107,8 +107,9 @@ fn a_name_is_typed_in_its_row_until_return_or_escape(cx: &mut TestAppContext) {
     r.type_keys("down enter");
     assert!(!r.is_shown("alternative-name"));
     assert_eq!(r.shown_names(), ["Main", "Slower", "Short"]);
-    // The list has the keys again.
-    r.type_keys("up");
+    // The list has the keys again, and still the same one selected.
+    r.type_keys("backspace");
+    assert_eq!(r.shown_names(), ["Main", "Short"]);
     r.type_keys("escape");
     assert!(!r.is_shown("edit-alternatives"));
 }

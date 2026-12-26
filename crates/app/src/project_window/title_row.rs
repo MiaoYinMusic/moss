@@ -289,7 +289,6 @@ impl ProjectWindow {
             div().absolute().left_0().top_full().child(menu)
         });
         let press = cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-            window.prevent_default();
             cx.stop_propagation();
             this.close_fields(window, cx);
             if widgets::wants_menu(event) {

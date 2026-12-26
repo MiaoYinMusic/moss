@@ -172,7 +172,7 @@ impl ProjectWindow {
         else {
             return None;
         };
-        if self.has_menu(cx) || self.has_dialog(cx) {
+        if self.has_dialog(cx) {
             return None;
         }
         let pictures = self.alternatives.read(cx);
