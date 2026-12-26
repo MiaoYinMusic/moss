@@ -46,7 +46,7 @@ use crate::timeline::regions::{Band, Pasted, RegionDrag};
 use crate::timeline::ruler::{Locators, RangeDrag, SignatureDrag, Strip};
 use crate::timeline::takes::{Swipe, Takes};
 use crate::timeline::track_header::HeaderDrag;
-use crate::timeline::viewport::{Extent, Viewport, ZoomLevels};
+use crate::timeline::viewport::{Extent, FormerViews, TRACK_HEIGHT, Viewport, ZoomLevels};
 use crate::widgets;
 
 pub const HEADER_WIDTH: f32 = 250.0;
@@ -117,8 +117,9 @@ pub struct Timeline {
     pub playing: bool,
     /// A command has moved the playhead, maybe out of view.
     has_jumped: bool,
-    /// The view before and after the last zoom to fit.
-    fitted: Option<(Viewport, Viewport)>,
+    former: FormerViews,
+    /// The view after the last zoom to fit.
+    fitted: Option<Viewport>,
     frames: FrameClock,
     scrolled_at: Option<Instant>,
     scroll_zooms: bool,
@@ -235,6 +236,16 @@ pub enum Gesture {
     Playhead {
         at: Ticks,
     },
+    /// An area drawn with the Zoom tool.
+    Zoom {
+        pressed: Point<Pixels>,
+        now: Point<Pixels>,
+    },
+    /// Down or up from `pressed`. `view` is the one from before.
+    RulerZoom {
+        pressed: Point<Pixels>,
+        view: Viewport,
+    },
 }
 
 impl Timeline {
@@ -294,6 +305,7 @@ impl Timeline {
             reached: 0,
             playing: false,
             has_jumped: false,
+            former: FormerViews::default(),
             fitted: None,
             frames: FrameClock::default(),
             scrolled_at: None,
@@ -540,8 +552,7 @@ impl Timeline {
         let extent = self.extent(cx);
         if self.scroll_zooms {
             let x = self.lane_position(event.position).x;
-            let factor = (f64::from(dy) * 0.01).exp();
-            self.viewport.zoom_at(x.into(), factor, extent);
+            self.viewport.zoom_by_way(x.into(), dy, extent);
         } else {
             self.viewport.pan(dx, dy, extent);
             // Otherwise the view would jump back at once.
@@ -612,10 +623,10 @@ impl Timeline {
     /// Fills the view with the selection, or else with everything. Doing it
     /// again brings back the view as it was before.
     pub fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
-        if let Some((before, after)) = self.fitted.take()
-            && self.viewport == after
+        let extent = self.extent(cx);
+        if self.fitted.take() == Some(self.viewport)
+            && self.former.go_back(&mut self.viewport, extent)
         {
-            self.viewport = before;
             return cx.notify();
         }
         let before = self.viewport;
@@ -643,12 +654,48 @@ impl Timeline {
                 0..self.document.read(cx).session().visible_tracks(false).len(),
             )
         };
-        let extent = self.extent(cx);
         let between = self.lanes_above(rows.start)..self.lanes_above(rows.end);
         self.viewport.fit(time, rows, between, extent);
-        self.fitted = Some((before, self.viewport));
+        let has_changed = self.former.keep(before, self.viewport);
+        self.fitted = has_changed.then_some(self.viewport);
         self.leave_playhead(cx);
         cx.notify();
+    }
+
+    /// Fills the view with what the Zoom tool has drawn around. A click brings back the
+    /// view before.
+    fn zoom_to(&mut self, area: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let area = area.intersect(&self.areas.lanes);
+        let is_long = |side: Pixels| side >= widgets::MIN_ZOOM_AREA;
+        let (is_wide, is_high) = (is_long(area.size.width), is_long(area.size.height));
+        let (before, extent) = (self.viewport, self.extent(cx));
+        if !is_wide && !is_high {
+            if self.former.go_back(&mut self.viewport, extent) {
+                self.leave_playhead(cx);
+            }
+            return;
+        }
+        if is_wide {
+            let [start, end] = [area.origin, area.bottom_right()].map(|at| self.tick_under(at));
+            (self.viewport).fit_time(start as Ticks..end.ceil() as Ticks, extent);
+        }
+        // Its lowest pixel is still inside.
+        let bottom = area.bottom() - self.areas.lanes.top() - px(1.0);
+        let top = f32::from(area.top() - self.areas.lanes.top());
+        if is_high
+            && let Some((first, last)) = self.row_at(top).zip(self.row_at(bottom.into()))
+            && first < extent.tracks
+        {
+            let last = last.min(extent.tracks - 1);
+            let begin = self.lane_below(first, top);
+            let end = self.lane_below(last, bottom.into());
+            // What begins in the lanes below a track does not mean the track itself.
+            let rows = first + usize::from(!begin.is_empty())..last + 1;
+            let between = self.lanes_above(first) + begin.start..self.lanes_above(last) + end.end;
+            (self.viewport).fit_rows(rows, between, extent, TRACK_HEIGHT);
+        }
+        self.former.keep(before, self.viewport);
+        self.leave_playhead(cx);
     }
 
     /// Otherwise the view would go back to the playhead at once.
@@ -659,29 +706,49 @@ impl Timeline {
         }
     }
 
+    fn wants_zoom(&self, event: &MouseDownEvent) -> bool {
+        widgets::wants_zoom(event) && self.areas.lanes.contains(&event.position)
+    }
+
     pub fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let is_bend = self.bends_with_keys(event, cx);
-        if !is_bend && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left)
+        let position = event.position;
+        let zooms = self.wants_zoom(event) && self.gesture.is_none();
+        let is_meant = zooms || self.bends_with_keys(event, cx);
+        if !is_meant
+            && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left)
         {
             return;
         }
         self.focus.focus(window, cx);
         self.hover = None;
         self.document.update(cx, Workspace::dismiss_notice);
-        let position = event.position;
         let strip = self.areas.strip_at(position);
         let toggle = Modifiers {
             alt: true,
             platform: true,
             ..Modifiers::default()
         };
-        if event.modifiers == toggle && (strip.is_some() || self.areas.seek.contains(&position)) {
+        if zooms {
+            self.gesture = Some(Gesture::Zoom {
+                pressed: position,
+                now: position,
+            });
+        } else if event.modifiers == toggle
+            && (strip.is_some() || self.areas.seek.contains(&position))
+        {
             self.toggle_autopunch(cx);
         } else if let Some(strip) = strip {
             self.press_range(strip, event, cx);
         } else if self.areas.seek.contains(&position) {
             let at = self.snapped_tick_under(position, event.modifiers, cx);
-            self.gesture = Some(Gesture::Playhead { at });
+            self.gesture = Some(if event.modifiers == Modifiers::alt() {
+                Gesture::RulerZoom {
+                    pressed: position,
+                    view: self.viewport,
+                }
+            } else {
+                Gesture::Playhead { at }
+            });
             self.seek(at, cx);
         } else if self.areas.globals.contains(&position) {
             self.press_global(event, cx);
@@ -705,7 +772,8 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) -> bool {
         let at = event.position;
-        if !widgets::wants_menu(event) || self.gesture.is_some() || self.dialog.is_some() {
+        let asks = widgets::wants_menu(event) && !self.wants_zoom(event);
+        if !asks || self.gesture.is_some() || self.dialog.is_some() {
             return false;
         }
         let track = self.track_under(at, cx);
@@ -796,6 +864,10 @@ impl Timeline {
         if let Some(Gesture::Header(drag)) = self.gesture {
             self.cancel_header(drag, cx);
         }
+        if let Some(Gesture::RulerZoom { view, .. }) = self.gesture {
+            self.viewport = view;
+            self.leave_playhead(cx);
+        }
         if matches!(
             self.gesture.take(),
             Some(Gesture::Region(_) | Gesture::Gain(_) | Gesture::Band(_) | Gesture::Swipe(_))
@@ -821,7 +893,7 @@ impl Timeline {
         }
         // The scale of the tempo stays as it is while one drags.
         let Some(gesture) = self.gesture.clone() else {
-            let cursor = self.cursor_over(event.position, cx);
+            let cursor = self.cursor_over(event.position, event.modifiers, cx);
             let hover = self
                 .clip_under(event.position, cx)
                 .map(|c| (c.id, event.position));
@@ -856,6 +928,16 @@ impl Timeline {
                 }
                 Gesture::Playhead { at: to }
             }
+            Gesture::Zoom { pressed, .. } => Gesture::Zoom {
+                pressed,
+                now: event.position,
+            },
+            Gesture::RulerZoom { pressed, view } => {
+                let x = self.lane_position(pressed).x.into();
+                let way = (event.position.y - pressed.y).into();
+                self.viewport = view.zoomed_by_drag(x, way, self.extent(cx));
+                Gesture::RulerZoom { pressed, view }
+            }
         };
         let tracks = self.tracks_in_hand(&gesture, cx);
         self.gesture = Some(gesture);
@@ -889,8 +971,17 @@ impl Timeline {
         clips.filter(|c| !c.muted).map(|c| c.track).collect()
     }
 
-    pub fn cursor_over(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<CursorStyle> {
-        if let Some(strip) = self.areas.strip_at(position) {
+    pub fn cursor_over(
+        &self,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &Context<Self>,
+    ) -> Option<CursorStyle> {
+        if widgets::has_zoom_tool(modifiers) && self.areas.lanes.contains(&position) {
+            Some(CursorStyle::Crosshair)
+        } else if modifiers == Modifiers::alt() && self.areas.seek.contains(&position) {
+            Some(CursorStyle::ResizeUpDown)
+        } else if let Some(strip) = self.areas.strip_at(position) {
             self.range_cursor(strip, position)
         } else if self.areas.globals.contains(&position) {
             self.global_cursor(position, cx)
@@ -917,6 +1008,15 @@ impl Timeline {
             Some(Gesture::Tempo(drag)) => self.release_tempo(drag, cx),
             Some(Gesture::Swipe(swipe)) => self.release_swipe(swipe, cx),
             Some(Gesture::Curve(drag)) => self.release_curve(drag, cx),
+            Some(Gesture::Zoom { pressed, now }) => {
+                self.zoom_to(widgets::area_between(pressed, now), cx);
+            }
+            Some(Gesture::RulerZoom { view, .. }) => {
+                // Without a zoom it was a click.
+                if self.viewport != view {
+                    self.leave_playhead(cx);
+                }
+            }
             Some(Gesture::Playhead { .. } | Gesture::Listen(_)) => {}
             None => return,
         }

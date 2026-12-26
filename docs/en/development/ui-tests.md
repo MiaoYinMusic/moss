@@ -263,3 +263,4 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `takes` | Recording, take menu, folder overlap, final pass waveform and punch-in | during.png, menu.png, overlap.png, loop.png, punched.png |
 | `templates` | Save a song as a template, replace it, begin projects from the start window, rename it there and ask before the Trash | dialog.png, begun.png, start.png, menu.png, rename.png |
 | `tracks` | Multiple selection, moves, linked faders, routing, record enable and export | selected.png, moved.png, faders.png, routed.png, armed.png, export.png |
+| `zoom` | Zoom with ⌘+ and ⌘−, by dragging in the ruler, and with the Zoom tool in the Tracks area and the Piano Roll, and go back. The story checks the views itself by what a click hits | hint.png, ruler.png, drag.png, zoomed.png, notes-drag.png, notes.png |
