@@ -609,7 +609,7 @@ impl Slots {
     }
 }
 
-/// The parameters of a plug-in that a song moves.
+/// The parameters of a plug-in that a song moves. A curve that is switched off moves nothing.
 fn curves_of(project: &Project, slot: SlotId) -> BTreeSet<u32> {
     let parameter = |of| match of {
         Automated::Parameter(_, id) => Some(id),
@@ -617,6 +617,7 @@ fn curves_of(project: &Project, slot: SlotId) -> BTreeSet<u32> {
     };
     project
         .automated_knobs(slot)
+        .filter(|of| project.heard_curve(*of).is_some())
         .filter_map(parameter)
         .collect()
 }
