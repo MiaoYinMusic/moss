@@ -84,7 +84,8 @@ impl Song {
     }
 
     /// The keys hear the voice or a bus, and the voice hears another track or the bus. Another
-    /// track and one that nobody hears otherwise play into the bus, which can hear a third.
+    /// track and one that nobody hears otherwise play into the bus, perhaps from a folder. The
+    /// bus can have an effect of its own.
     fn steer_all(rig: &mut Rig, random: &mut SplitMix64, [voice, keys, other]: [TrackId; 3]) {
         let hidden = rig.edit(|e| e.duplicate_track(other, |_| true)).unwrap();
         let bus = rig.edit(|e| {
@@ -94,6 +95,9 @@ impl Song {
             match random.below(2) {
                 0 => e.set_output(&[other], bus)?,
                 _ => e.add_send(other, bus).map(drop)?,
+            }
+            if random.below(2) == 0 {
+                e.create_track_stack(&[other, hidden], StackKind::Folder, "Band")?;
             }
             Ok(bus)
         });
