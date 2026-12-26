@@ -269,7 +269,7 @@ fn a_meter_measures_a_frozen_track_as_without_the_freeze() {
 fn compare_meters(song: fn(&mut Rig) -> Song) {
     let mut rig = Rig::new("Anna");
     let song = song(&mut rig);
-    let band = rig.create_track_stack(&[song.bass, song.keys], StackKind::Folder, "Band");
+    let band = rig.create_track_stack(&[song.bass, song.keys], StackKind::Folder, "Band", None);
     let tracks = [song.bass, song.keys, band.unwrap(), TrackId::OUTPUT];
     let live = measure(&mut rig, &tracks);
     freeze(&mut rig, song.bass).unwrap();
@@ -536,7 +536,7 @@ fn a_frozen_track_is_bounced_in_place_if_its_regions_stay() {
     let (keys, organ) = rig.add_instrument("Keys");
     play_notes(&mut rig, keys, 0, BAR);
     wait_for(&mut rig, organ);
-    let sum = rig.create_track_stack(&[track, keys], StackKind::Summing, "Band");
+    let sum = rig.create_track_stack(&[track, keys], StackKind::Summing, "Band", None);
     let sum = sum.unwrap();
     let options = |destination, source| InPlaceOptions {
         destination,
