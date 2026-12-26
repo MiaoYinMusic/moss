@@ -166,7 +166,8 @@ impl ListNumbers {
             rows.iter().position(|r| r == row)
         } else if self.previous.contains(&key) {
             return Err(Problem::new(
-                "These numbers belonged to an earlier connection. Please read takes again.",
+                "These numbers belong to an earlier connection or another alternative. Please \
+                 read takes again.",
             ));
         } else if known
             .is_some_and(|l| l.has_gaps || l.rows.iter().any(|(&i, r)| rows.get(i - 1) != Some(r)))
@@ -185,6 +186,13 @@ impl ListNumbers {
             previous: previous.cloned().unwrap_or_default(),
             ..Self::default()
         }
+    }
+
+    /// Another alternative is open. What had a number has to be read again.
+    pub fn forget(&mut self) {
+        let mut previous = std::mem::take(&mut self.previous);
+        previous.extend(self.keys());
+        *self = Self::starting(Some(&previous));
     }
 
     pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
@@ -325,7 +333,7 @@ impl ActionContext<'_> {
                 Some(row) => *row,
                 None if self.known.previous.contains(&key) => {
                     return Err(Problem::new(format!(
-                        "These numbers belonged to an earlier connection. Please read the region again. {again}"
+                        "These numbers belong to an earlier connection or another alternative. Please read the region again. {again}"
                     )));
                 }
                 None if !stands => {

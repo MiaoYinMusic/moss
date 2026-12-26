@@ -152,6 +152,8 @@ impl From<u64> for Undo {
 
 struct Answer {
     person: moss_project_model::PersonId,
+    /// In another one, the same request is another edit.
+    alternative: ChangeId,
     agent: String,
     request: Request,
     value: Value,
@@ -183,8 +185,18 @@ pub struct ActionRunner {
     pub(crate) steps: BTreeSet<u64>,
     /// What “note 3” means to it.
     pub(crate) numbers: ListNumbers,
-    /// How much of the history it has heard of, see [`Self::others`].
-    pub(crate) told: Option<usize>,
+    /// The alternative that it has read last. It cannot edit another one.
+    alternative: Option<ChangeId>,
+    /// How much of the history of which alternative it has heard of, see [`Self::others`].
+    pub(crate) told: Option<(ChangeId, usize)>,
+}
+
+/// Its name, if the song has several.
+pub(crate) fn open_alternative(session: &Session) -> Option<String> {
+    let open = session.editor().alternative();
+    let all = session.editor().alternatives();
+    let name = |it: moss_project_model::Alternative| (it.id == open).then_some(it.name);
+    (all.len() > 1).then(|| all.into_iter().find_map(name))?
 }
 
 impl Drop for ActionRunner {
@@ -221,8 +233,44 @@ impl ActionRunner {
             answered: VecDeque::new(),
             steps: BTreeSet::new(),
             numbers,
+            alternative: None,
             told: None,
         }
+    }
+
+    /// Before an answer that shows the song. Numbers of another alternative mean nothing here.
+    pub(crate) fn begin_reading(&mut self, session: &Session) {
+        let open = session.editor().alternative();
+        if self.alternative.is_some_and(|known| known != open) {
+            self.numbers.forget();
+        }
+    }
+
+    /// The agent has seen the open alternative, so it may edit it. The answer names it if it
+    /// was another one before.
+    pub(crate) fn has_read(&mut self, session: &Session, answer: &mut Value) {
+        let open = session.editor().alternative();
+        if self.alternative.replace(open) != Some(open)
+            && let Some(name) = open_alternative(session)
+        {
+            answer["alternative"] = json!(name);
+        }
+    }
+
+    /// A person can have opened another alternative since the agent has read.
+    fn check_alternative(&mut self, session: &Session) -> Result<(), Problem> {
+        let open = session.editor().alternative();
+        let Some(name) = open_alternative(session) else {
+            self.alternative = Some(open);
+            return Ok(());
+        };
+        if self.alternative == Some(open) {
+            return Ok(());
+        }
+        Err(Problem::new(format!(
+            "The window shows the alternative “{name}” now, and nothing was changed. Look at it or \
+             read it first, because it can differ from what you know."
+        )))
     }
 
     pub(crate) fn names(&mut self) -> RefMut<'_, ShortIds> {
@@ -275,7 +323,9 @@ impl ActionRunner {
             return Ok(None);
         }
         let person = session.editor().me();
-        let mut here = self.answered.iter().filter(|a| a.person == person);
+        let open = session.editor().alternative();
+        let is_here = |a: &&Rc<Answer>| a.person == person && a.alternative == open;
+        let mut here = self.answered.iter().filter(is_here);
         let saved = match here.find(|a| a.request.id == request.id).cloned() {
             Some(saved) if saved.request != *request => {
                 return Err(Problem::new(
@@ -284,9 +334,8 @@ impl ActionRunner {
             }
             Some(saved) => saved,
             None => {
-                let is_same = |a: &&Rc<Answer>| {
-                    a.person == person && a.agent == self.agent && a.request == *request
-                };
+                let is_same =
+                    |a: &&Rc<Answer>| is_here(a) && a.agent == self.agent && a.request == *request;
                 let shared = self
                     .shared
                     .answered
@@ -335,6 +384,7 @@ impl ActionRunner {
         if let Some(answer) = self.repeated(session, request)? {
             return Ok(Outcome::Done(with_sharing(session, answer)));
         }
+        self.check_alternative(session)?;
         if request.actions.is_empty() || request.actions.len() > MOST_ACTIONS {
             return Err(Problem::new(format!(
                 "a request has 1 to {MOST_ACTIONS} actions, not {}",
@@ -592,6 +642,7 @@ impl ActionRunner {
                 if request.id.is_some() {
                     let saved = Rc::new(Answer {
                         person: session.editor().me(),
+                        alternative: session.editor().alternative(),
                         agent: self.agent.clone(),
                         request: request.clone(),
                         value: answer.clone(),
@@ -617,6 +668,7 @@ impl ActionRunner {
         session: &mut Session,
         wanted: impl Into<Undo>,
     ) -> Result<Value, Problem> {
+        self.check_alternative(session)?;
         let Undo {
             step,
             steps,

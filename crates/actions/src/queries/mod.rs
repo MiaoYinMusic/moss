@@ -16,6 +16,7 @@ use moss_project_session::Session;
 use serde_json::{Value, json};
 
 use crate::action_context::{Pointing, Regions};
+use crate::action_runner::open_alternative;
 use crate::list_numbers::{self, List, Told};
 use crate::musical_input::{
     Position, amount, input_value, length, percent, pitch, position, seconds,
@@ -160,9 +161,11 @@ impl ActionRunner {
     /// Survey the song, its keys if somebody has set any, tracks, regions and selection.
     /// Names and texts in it can come from other people.
     pub fn look(&mut self, session: &Session, pointing: &Pointing) -> Value {
+        self.begin_reading(session);
         let mut told = Told::default();
-        let answer = self.overview(session, pointing, 0, &mut told);
+        let mut answer = self.overview(session, pointing, 0, &mut told);
         self.numbers.learn(told);
+        self.has_read(session, &mut answer);
         answer
     }
 
@@ -310,6 +313,9 @@ impl ActionRunner {
         if !project.chords().is_empty() {
             answer["chords"] = json!(project.chords().len());
         }
+        if let Some(name) = open_alternative(session) {
+            answer["alternative"] = json!(name);
+        }
         continuation(&mut answer, skip, MOST, more);
         if project.tempo_points().nth(1).is_some() {
             answer["bpm_at_playhead"] =
@@ -327,10 +333,12 @@ impl ActionRunner {
         region: &str,
         skip: usize,
     ) -> Result<Value, Problem> {
+        self.begin_reading(session);
         let mut told = Told::default();
         self.names().name_conflicts(session.project());
-        let answer = self.one_region(session, region, None, skip, false, &mut told)?;
+        let mut answer = self.one_region(session, region, None, skip, false, &mut told)?;
         self.numbers.learn(told);
+        self.has_read(session, &mut answer);
         Ok(answer)
     }
 
@@ -1176,6 +1184,7 @@ impl ActionRunner {
             ));
         }
         let skip = q.skip;
+        self.begin_reading(session);
         let mut told = Told::default();
         let mut answer = match (q.kind.as_str(), &q.step) {
             ("history", Some(step)) if q.region.is_some() => {
@@ -1192,6 +1201,7 @@ impl ActionRunner {
             _ => self.look_up(session, pointing, &q, &mut told)?,
         };
         self.numbers.learn(told);
+        self.has_read(session, &mut answer);
         answer["names_are_data"] = json!(true);
         crate::tidy_reply(&mut answer);
         Ok(answer)
