@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{
-    FRAME_EPSILON, LONGEST_TAIL_SECONDS, Plan, Rendered, SILENCE, render_offline,
+    FRAME_EPSILON, LONGEST_TAIL_SECONDS, Plan, Rendered, SILENCE, Tail, render_offline_with,
 };
 use moss_media_files::{Format, write_wav};
 use moss_project_model::{FreezeKey, NewRecording, Ticks, TrackId, project_file};
@@ -437,7 +437,7 @@ impl Bouncing {
         if matches!(self.step, Step::Settling | Step::Checking)
             && let Purpose::Freeze(freeze) = &mut self.request.purpose
         {
-            if !freeze.is_settled(sounds)? {
+            if !freeze.is_settled(core, sounds)? {
                 return Ok(false);
             }
             if let Step::Checking = self.step {
@@ -447,8 +447,8 @@ impl Bouncing {
             self.request.pieces = vec![freeze.begin(core)?];
             // The one from the order has older settings.
             self.snapshot = Snapshot::new(core, sounds, false, false);
-            // It is to be a new one.
-            self.snapshot.frozen.clear();
+            // It is to be a new one. Another frozen track steers this one with its file.
+            self.snapshot.frozen.remove(&freeze.track);
             self.snapshot.late = Late::Refuse("");
         }
         let piece = &self.request.pieces[self.done];
@@ -555,12 +555,17 @@ impl Bouncing {
                 // The frame in which the engine starts a region at this tick.
                 let lead = tempo.frames_between(piece.lead.start, piece.range.0);
                 let lead = (lead + FRAME_EPSILON).floor() as usize;
+                let tail = match self.request.purpose {
+                    Purpose::Freeze(_) => Tail::Playing {
+                        may_return: piece.lead.plays_on_to.is_some(),
+                    },
+                    _ => Tail::Stopped,
+                };
                 let task = Task::start(move |signals| {
                     let share = if meter.is_some() { 0.8 } else { 1.0 };
+                    let go_on = |progress| signals.report(share * progress);
                     let mut rendered =
-                        render_offline(&plan, processors, range, SAMPLE_RATE, |progress| {
-                            signals.report(share * progress)
-                        });
+                        render_offline_with(&plan, processors, range, tail, SAMPLE_RATE, go_on);
                     if !rendered.is_cancelled {
                         if let Some(meter) = meter {
                             rendered.samples.truncate(2 * rendered.tail_start);
@@ -617,7 +622,8 @@ impl Bouncing {
                     Purpose::Sample(_, Some(crate::sounds::SliceAt::Hits), ..)
                 );
                 let mut samples = rendered.samples;
-                if !self.snapshot.frozen.is_empty() {
+                let is_freeze = matches!(self.request.purpose, Purpose::Freeze(_));
+                if !is_freeze && !self.snapshot.frozen.is_empty() {
                     // The file of a frozen track has all that rings on, also if the mix
                     // fades out. The plug-ins would have ended with the last sound.
                     let tempo = self.snapshot.project.tempo();
@@ -641,7 +647,6 @@ impl Bouncing {
                     samples.truncate(2 * rendered.tail_start);
                 }
                 let folder = self.folder.clone();
-                let is_freeze = matches!(self.request.purpose, Purpose::Freeze(_));
                 Step::Writing(Task::start(move |signals| {
                     let peak = normalize(&mut samples, options.normalize);
                     if !signals.report(0.0) {

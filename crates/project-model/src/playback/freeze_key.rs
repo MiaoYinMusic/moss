@@ -1,12 +1,13 @@
 //! Whether the file of a frozen track still sounds like the track.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
 use sha2::{Digest, Sha256};
 
 use crate::playback::track_renders::PassageSound;
-use crate::{Clip, FileHash, MAX_TIME, ParseHashError, Project, Slot, TrackId, TrackKind};
+use crate::{Clip, FileHash, MAX_TIME, ParseHashError, Project, Slot, Ticks, TrackId, TrackKind};
 
 /// What a track plays in front of its fader, as two hashes. Where they stay the same, a new
 /// file would sound the same.
@@ -14,7 +15,8 @@ use crate::{Clip, FileHash, MAX_TIME, ParseHashError, Project, Slot, TrackId, Tr
 pub struct FreezeKey {
     /// What lies on the track: its regions as they are heard, its instrument and its inserts.
     pub(crate) own: [u8; 32],
-    /// What it follows: the tempo in the first half, and the time signatures.
+    /// What it follows: the tempo in the first half, and the time signatures and everything that
+    /// its side chains hear in the second.
     pub(crate) around: [u8; 32],
 }
 
@@ -24,7 +26,7 @@ const TEMPO: usize = 16;
 impl FreezeKey {
     /// Whether a file with this key keeps to the tempo of the project.
     pub fn is_in_time(&self, project: &Project) -> bool {
-        self.around[..TEMPO] == project.freeze_key_around()[..TEMPO]
+        self.around[..TEMPO] == project.hash_tempo()
     }
 }
 
@@ -55,11 +57,11 @@ fn plays_live(clip: &Clip) -> bool {
 
 impl Project {
     /// `None` if this track cannot be frozen: it has no regions, sends a part of its
-    /// instrument elsewhere, listens to a side chain, or has a slot that needs a newer Moss.
+    /// instrument elsewhere, or plays or hears something that needs a newer Moss.
     pub fn freeze_key(&self, track: TrackId) -> Option<FreezeKey> {
         Some(FreezeKey {
             own: self.freeze_key_of(track)?,
-            around: self.freeze_key_around(),
+            around: self.freeze_key_around(track)?,
         })
     }
 
@@ -80,18 +82,69 @@ impl Project {
         Some(hash.finalize().into())
     }
 
-    fn freeze_key_around(&self) -> [u8; 32] {
-        let mut tempo = Sha256::new();
-        tempo.update(self.tempo.first().get().to_le_bytes());
-        self.tempo.hash_changes(&mut tempo);
-        let mut bars = Sha256::new();
+    fn freeze_key_around(&self, track: TrackId) -> Option<[u8; 32]> {
+        let mut rest = Sha256::new();
         for (start, signature) in self.bars().signatures() {
-            bars.update(start.to_le_bytes());
-            bars.update([signature.beats(), signature.unit()]);
+            rest.update(start.to_le_bytes());
+            rest.update([signature.beats(), signature.unit()]);
         }
-        let mut around = <[u8; 32]>::from(tempo.finalize());
-        around[TEMPO..].copy_from_slice(&bars.finalize()[TEMPO..]);
-        around
+        let strips = self.steering(track);
+        for &id in &strips {
+            self.hash_steering(id, &strips, &mut rest)?;
+        }
+        let mut around = [0; 32];
+        around[..TEMPO].copy_from_slice(&self.hash_tempo());
+        around[TEMPO..].copy_from_slice(&rest.finalize()[TEMPO..]);
+        Some(around)
+    }
+
+    fn hash_tempo(&self) -> [u8; TEMPO] {
+        let mut hash = Sha256::new();
+        hash.update(self.tempo.first().get().to_le_bytes());
+        self.tempo.hash_changes(&mut hash);
+        let hash = <[u8; 32]>::from(hash.finalize());
+        std::array::from_fn(|i| hash[i])
+    }
+
+    /// The strips that the side chains of a track hear, directly or through others.
+    pub fn steering(&self, track: TrackId) -> BTreeSet<TrackId> {
+        let slots = self.slots(track).iter().filter(|slot| !slot.bypassed);
+        self.upstream(slots.filter_map(|slot| slot.side_chain))
+    }
+
+    /// Whether the inserts of a track can still do something else after this, although none of
+    /// its regions plays any more.
+    pub fn moves_after(&self, track: TrackId, tick: Ticks) -> bool {
+        let mut slots = self.slots(track).iter().filter(|slot| !slot.bypassed);
+        slots.any(|slot| {
+            let mut curves = self
+                .automated_knobs(slot.id)
+                .filter_map(|of| self.heard_curve(of));
+            slot.side_chain.is_some()
+                || curves.any(|curve| curve.points().last().is_some_and(|p| p.0 > tick))
+        })
+    }
+
+    /// What one of the strips of [`Self::steering`] plays, and how the others hear it. A freeze
+    /// plays the instruments, so the notes count and not the versions of them.
+    fn hash_steering(
+        &self,
+        id: TrackId,
+        strips: &BTreeSet<TrackId>,
+        hash: &mut Sha256,
+    ) -> Option<()> {
+        self.hash_route(id, strips, 0, MAX_TIME, hash)?;
+        if let Some((from, pair)) = self.track(id)?.input {
+            hash.update(from.raw().to_le_bytes());
+            hash.update([pair]);
+        }
+        hash.update(self.output_mask(id).to_le_bytes());
+        self.hash_files(id, hash)?;
+        self.hash_music(id, hash)?;
+        for slot in self.slots(id).iter().filter(|slot| !slot.bypassed) {
+            self.hash_slot(slot, hash)?;
+        }
+        Some(())
     }
 
     /// Recordings, and regions of notes that play a version.
@@ -114,6 +167,9 @@ impl Project {
                 PassageSound::Notes { version, .. } => {
                     let version = self.version(*version)?;
                     hash.update(version.file.0);
+                    if self.output_mask(track) != 0 {
+                        hash.update(postcard::to_stdvec(&version.outputs).ok()?);
+                    }
                     hash.update(version.gain.to_le_bytes());
                 }
                 PassageSound::Audio(spans) => {
@@ -154,7 +210,7 @@ impl Project {
             // The notes have been through it.
             return Some(());
         }
-        if slot.device.needs_update() || slot.side_chain.is_some() {
+        if slot.device.needs_update() {
             return None;
         }
         // The file stays as it is when somebody installs another build.
@@ -163,6 +219,10 @@ impl Project {
             ..slot.clone()
         };
         hash.update(self.settings_hash(&slot, 0, MAX_TIME)?);
+        if let Some(source) = slot.side_chain {
+            hash.update(b"side chain");
+            hash.update(source.raw().to_le_bytes());
+        }
         Some(())
     }
 }

@@ -205,15 +205,19 @@ impl Session {
         clip: &Clip,
         take: TakeId,
     ) -> Result<(), SessionError> {
-        let tracks = || dirty.tracks.iter().copied().chain([clip.track]);
+        // Not the tracks that only hear these.
+        let others = dirty.tracks.iter().flat_map(|id| project.clips_on(*id));
+        let is_new = |other: &&Clip| {
+            let before = self.project().clip(other.id).and_then(|c| c.chosen);
+            before != other.chosen
+        };
+        let others: Vec<_> = others.filter(is_new).collect();
+        let tracks = || others.iter().map(|other| other.track).chain([clip.track]);
         self.core.editor.check_not_frozen(tracks())?;
         self.core.check_thawed(tracks())?;
         self.sounds.check_take(project, clip, take)?;
-        for other in dirty.tracks.iter().flat_map(|id| project.clips_on(*id)) {
-            let before = self.project().clip(other.id).and_then(|c| c.chosen);
-            if let Some(Choice::Take(take)) = other.chosen.map(|c| c.choice)
-                && before != other.chosen
-            {
+        for other in &others {
+            if let Some(Choice::Take(take)) = other.chosen.map(|c| c.choice) {
                 self.sounds.check_take(project, other, take)?;
             }
         }

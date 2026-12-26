@@ -3,7 +3,7 @@
 use crate::tests::*;
 use crate::{
     Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, Passage,
-    PassageSound, PrintId, PrintJob, Printed, SAMPLE_RATE, SlotId,
+    PassageSound, PrintId, PrintJob, Printed, SAMPLE_RATE, SlotId, Tap,
 };
 
 const ANYTHING: fn(&Device) -> bool = |_| true;
@@ -452,6 +452,45 @@ fn constant_tempo_keeps_existing_render_and_print_keys() {
             "f244199a2baa6748014c929faaaf5fc3a0e6bcde29ff4c6c54beee456bf11d65"
         ]
     );
+}
+
+/// The detector hears a bus, with one track that plays into it and two that send to it.
+#[test]
+fn a_side_chain_keeps_existing_print_keys() {
+    let mut e = editor(0);
+    let [ducked, kick, snare, hat] = [1, 2, 3, 4].map(|file| {
+        let track = e.audio_track();
+        e.add_recording(track, two_bars(file), 0, 0, "").unwrap();
+        track
+    });
+    let gate = e
+        .add_slot(ducked, plugin("Gate", false), None, None)
+        .unwrap();
+    let drums = e.add_track(TrackKind::Bus, "Drums", None).unwrap();
+    e.set_side_chain(&[gate], Some(drums)).unwrap();
+    e.set_output(&[kick], drums).unwrap();
+    for (track, tap, level) in [(snare, Tap::PostPan, -6.0), (hat, Tap::PreFader, -9.0)] {
+        let send = e.add_send(track, drums).unwrap();
+        e.set_send_tap(send, tap).unwrap();
+        e.set_send_level(send, level).unwrap();
+    }
+    let eq = Device::BuiltIn(crate::BuiltIn {
+        effect: 1,
+        name: "Channel EQ".to_owned(),
+    });
+    e.add_slot(drums, eq, None, None).unwrap();
+    let band = e
+        .create_track_stack(&[kick, snare], crate::StackKind::Folder, "Band")
+        .unwrap();
+    e.set_volume(band, -2.0).unwrap();
+    e.set_volume(kick, -3.0).unwrap();
+    e.set_pan(snare, 0.5).unwrap();
+    let mute = [(0, 1.0), (BEAT, 0.0)];
+    e.add_points(Automated::Mute(hat), &mute).unwrap();
+    let p = e.project();
+    let recipe = p.print_recipe(&p.passages(ducked)[0], &p.segments(ducked)[0]);
+    let kept = "8e6edb5d159d559c65eeb7f09fcbaafe0ff6c2a956436c4bea8505096f9cc039";
+    assert_eq!(FileHash(recipe.unwrap()).to_string(), kept);
 }
 
 #[test]

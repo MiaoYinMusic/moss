@@ -9,6 +9,7 @@ use crate::playback_plan::{
     region_sound,
 };
 use crate::sounds::availability::unavailable;
+use crate::sounds::freeze::strips_of;
 use crate::sounds::{FileState, SlotStatus, Sounds};
 use crate::state::{Core, Mix, key_of};
 use crate::{SAMPLE_RATE, SessionError};
@@ -18,6 +19,7 @@ use moss_project_model::{
     Ticks, TrackId, TrackKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -27,9 +29,17 @@ pub(in crate::sounds) struct LeadIn {
     /// Earlier halves of a split. Only the notes that they hold over the split
     /// are rendered, and they are never replaced.
     pub clips: BTreeSet<ClipId>,
+    /// The song plays on up to here behind the range, because that changes how the last sounds
+    /// die away. Only for a freeze.
+    pub plays_on_to: Option<Ticks>,
 }
 
 impl Piece {
+    /// All that something of the song is needed for.
+    fn played(&self) -> Range<Ticks> {
+        self.lead.start..self.lead.plays_on_to.unwrap_or(self.range.1)
+    }
+
     /// Start early enough for everything that still sounds at the start:
     /// held and pedalled notes from their attack, and `tail` seconds of
     /// releases and effects.
@@ -335,11 +345,14 @@ impl Snapshot {
     /// Why a file of this track would not be all of it. A plug-in says more than the remarks.
     pub fn lacks(&self, track: TrackId, remarks: &[String]) -> Option<String> {
         let remark = remarks.first()?;
-        let slots = self.project.slots(track).iter();
-        let mut silent = slots
+        let strips = strips_of(&self.project, track).into_iter();
+        let slots = strips.flat_map(|id| self.project.slots(id));
+        let silent = slots
             .filter(|slot| !slot.bypassed)
-            .filter_map(|slot| self.silent.get(&slot.id));
-        Some(silent.next().unwrap_or(remark).clone())
+            .filter_map(|slot| Some((slot.id, self.silent.get(&slot.id)?)));
+        // What somebody else plays is here as a file.
+        let why = silent.min_by_key(|(slot, _)| self.theirs.contains_key(slot));
+        Some(why.map_or(remark, |(_, why)| why).clone())
     }
 
     pub fn same_slots(&self, now: &Project, track: TrackId) -> bool {
@@ -385,12 +398,18 @@ impl Snapshot {
             input.files = files.map(|(id, sound)| (*id, sound.clone())).collect();
             input
         };
+        // What steers a track is in the file that this plays.
+        let upstream = |roots: Vec<TrackId>, role| {
+            let all = input(self.project.upstream(roots.iter().copied()), role);
+            let plays_file = |id| all.files.contains_key(&id);
+            input(self.project.upstream_of_files(roots, plays_file), role)
+        };
         if mix {
             return vec![input(BTreeSet::new(), Role::Mix)];
         }
         if let Some(folder) = piece.measured_folder(&self.project) {
             let strips = self.project.controlled_strips(folder);
-            return vec![input(self.project.upstream(strips), Role::Folder)];
+            return vec![upstream(strips, Role::Folder)];
         }
         if let [id] = piece.tracks.as_slice()
             && self
@@ -398,15 +417,17 @@ impl Snapshot {
                 .track(*id)
                 .is_some_and(|t| t.kind == moss_project_model::TrackKind::Bus)
         {
-            return vec![input(self.project.upstream([*id]), Role::File)];
+            return vec![upstream(vec![*id], Role::File)];
         }
         let mut inputs = vec![input(piece.tracks.iter().copied().collect(), Role::File)];
         if !options.bypass_effects {
-            let slots = piece.tracks.iter().flat_map(|id| self.project.slots(*id));
+            let tracks = piece.tracks.iter();
+            let live = tracks.filter(|id| !inputs[0].files.contains_key(id));
+            let slots = live.flat_map(|id| self.project.slots(*id));
             let keys = slots.filter(|s| !s.bypassed).filter_map(|s| s.side_chain);
-            let keys = self.project.upstream(keys);
+            let keys: Vec<_> = keys.collect();
             if !keys.is_empty() {
-                inputs.push(input(keys, Role::Key));
+                inputs.push(upstream(keys, Role::Key));
             }
         }
         inputs
@@ -464,7 +485,7 @@ impl Snapshot {
     }
 
     pub fn needs(&self, sounds: &Sounds, piece: &Piece, options: RenderOptions) -> Vec<Need> {
-        let (start, end) = (piece.lead.start, piece.range.1);
+        let Range { start, end } = piece.played();
         let isolated = Mix::default();
         let mix = if piece.tracks.is_empty() {
             &self.mix
@@ -764,8 +785,8 @@ impl Material for Input<'_> {
             )
         }
     }
-    fn range(&self) -> std::ops::Range<Ticks> {
-        self.piece.lead.start..self.piece.range.1
+    fn range(&self) -> Range<Ticks> {
+        self.piece.played()
     }
     fn bypass_effects(&self) -> bool {
         self.bypass
@@ -815,8 +836,9 @@ impl Input<'_> {
             return false;
         }
         let frames = (sound.len() / 2) as f64;
-        // What only steers an effect gets no time to ring out.
+        // What only steers an effect gets no time to ring out. A song that plays on needs none.
         let is_whole = project.tempo().after_frames(0, frames) <= self.piece.range.1 as f64
+            || self.piece.lead.plays_on_to.is_some()
             || (self.role != Role::Key && self.snapshot.rings_out(self.piece));
         let mut slots = project.slots(track).iter().filter(|slot| !slot.bypassed);
         is_whole || slots.any(|slot| !self.snapshot.places.contains_key(&slot.id))
@@ -860,7 +882,7 @@ fn remarks<'a>(
     let mut no_instrument = Vec::new();
     let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
     for (sounds, planner) in inputs {
-        let (start, end) = (sounds.piece.lead.start, sounds.piece.range.1);
+        let Range { start, end } = sounds.range();
         if let Some(measured) = measured.as_mut()
             && sounds.role == Role::File
             && let [id] = sounds.piece.tracks.as_slice()

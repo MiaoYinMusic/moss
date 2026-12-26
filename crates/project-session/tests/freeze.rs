@@ -443,10 +443,8 @@ fn some_tracks_are_refused_at_once() {
     rig.tick();
 
     let gain = rig.insert_plugin(bass, effect(), None).unwrap();
-    rig.edit(|e| e.set_side_chain(&[gain], Some(voice)))
-        .unwrap();
-    refused(&mut rig, bass, "“Fake Gain” listens to another track");
-    rig.bypass_plugin(gain, true).unwrap();
+    let steered = rig.edit(|e| e.set_side_chain(&[gain], Some(voice)));
+    steered.unwrap();
     accepted(&mut rig, bass);
     let names = ["Main".to_owned(), "Room".to_owned()];
     rig.edit(|e| {
