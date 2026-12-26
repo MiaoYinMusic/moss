@@ -649,7 +649,9 @@ fn a_knob_that_is_turned_during_a_switch_does_not_go_along() {
     rig.open_plugin_window(slot).unwrap();
     rig.until("its window", |s| s.slot_state(slot).window_is_open);
     plugin.turn_knob(40);
-    plugin.turned_meanwhile.set(Some(200));
+    let turned = plugin.clone();
+    let turn = move || turned.turn_knob(200);
+    plugin.meanwhile.set(Some(Box::new(turn)));
     rig.open_alternative(ChangeId::MAIN).unwrap();
     wait(&mut rig);
     assert_eq!(plugin.knob(), 40);
@@ -1036,6 +1038,27 @@ fn an_error_leaves_everything_as_it_was() {
     rig.stop();
     rig.tick();
     assert!(rig.project().points(of).len() > 1);
+}
+
+/// Nothing was wrong when Moss looked into the other song, but then it waited for a plug-in.
+#[test]
+fn a_switch_that_fails_at_the_end_does_not_forget_the_song() {
+    let (mut rig, keys, _) = song();
+    let slow = rig.new_alternative("Slow").unwrap();
+    rig.set_automation_mode(&[keys], AutomationMode::Latch);
+    let plugin = organ(&rig);
+    plugin.turn_knob(40);
+    let path = rig.song().join("changes.log");
+    let damage = move || {
+        let mut log = std::fs::read(&path).unwrap();
+        log[40] ^= 1;
+        write_into(&path, &log);
+    };
+    plugin.meanwhile.set(Some(Box::new(damage)));
+    let why = rig.open_alternative(ChangeId::MAIN).unwrap_err();
+    assert!(why.to_string().contains("is damaged"), "{why}");
+    assert_eq!(rig.editor().alternative(), slow);
+    assert_eq!(rig.automation_mode(keys), AutomationMode::Latch);
 }
 
 /// Into the same file, which is open and locked.

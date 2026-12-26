@@ -714,7 +714,7 @@ mod tests {
         let slow = rig.new_alternative("Slow").unwrap();
         let add = json!({"label":"Pad","actions":[{"do":"add_track","name":"Pad","kind":"audio"}]});
         for call in [json!(["do", add]), json!(["undo", {"step":1}])] {
-            for has_looked in [true, false] {
+            for (has_looked, is_late) in [(true, false), (false, false), (true, true)] {
                 let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
                 let mut writer = other.try_clone().unwrap();
                 let mut reader = std::io::BufReader::new(other);
@@ -724,6 +724,10 @@ mod tests {
                 rig.open_alternative(slow).unwrap();
                 if has_looked {
                     ask(&mut client, &mut reader, &mut rig, "look", json!({}));
+                }
+                if is_late {
+                    // Sent after that, but the agent does not know it yet.
+                    rig.open_alternative(ChangeId::MAIN).unwrap();
                 }
                 let waiting = sent(&mut client, &mut writer, &mut rig, &call);
                 rig.open_alternative(ChangeId::MAIN).unwrap();
