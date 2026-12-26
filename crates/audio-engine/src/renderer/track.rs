@@ -442,6 +442,12 @@ impl Track {
         std::mem::replace(&mut place.processor, processor)
     }
 
+    pub fn send_curves_again(&mut self, slot: usize) {
+        if let Some(place) = self.slots.get_mut(slot) {
+            place.knobs.forget();
+        }
+    }
+
     pub fn set_bypass(&mut self, slot: usize, bypassed: bool) {
         let Some(place) = self.slots.get_mut(slot) else {
             return;

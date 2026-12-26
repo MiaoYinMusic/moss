@@ -569,6 +569,13 @@ impl Engine {
         self.send(Message::Bypass(track, slot, bypassed));
     }
 
+    /// The processor in a slot has got other settings, so what its curves say has to be sent
+    /// again, also where they are flat.
+    pub fn send_curves_again(&mut self, track: TrackKey, slot: usize) {
+        self.know_track(track);
+        self.send(Message::Curves(track, slot));
+    }
+
     // ---- playing live -----------------------------------------------------
 
     /// Routes new strikes to every listed instrument. Releases follow the
