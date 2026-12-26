@@ -23,10 +23,8 @@ shot slow.png
 key space
 wait-state "playing true"
 wait 1
-clock before.txt
 menu File > Project Alternatives > Main
 wait-state "alternative Main"
-clock after.txt
 wait-state 0 "Inst 1"
 wait-state "playing true"
 wait 0.1

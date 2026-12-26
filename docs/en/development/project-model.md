@@ -404,17 +404,17 @@ A name is one line of at most 128 bytes. Moss shows as much of a longer one, and
 - `Editor::read_alternative` reads another one and changes nothing. `Editor::go_to` then writes record 5 and opens it. The session needs the two apart, see [Going to another alternative](#going-to-another-alternative).
 - [Crossed edits](#when-two-people-edit-at-once) are settled in the open alternative only. In another one, they are settled as soon as their author opens it. `Editor::is_settled` and `Editor::awaited` speak of the open one, too. That is enough as long as nobody can make an alternative in a shared song. It has to change before that, because in a copy or on another server it can be too late.
 - Save As copies all alternatives and gives each of them the new name. This works also while one is open that is locked because it holds something newer.
-- Until alternatives can be shared, `Session::share`, joining with an old copy and moving to another server refuse a song that has any, also deleted ones. New Alternative refuses in a shared song. A version that does not know alternatives can share such a song all the same. Moss then does not connect it.
+- Until alternatives can be shared, `Session::share`, joining with an old copy and moving to another server refuse a song that has any, also deleted ones. New Alternative refuses in a shared song. A version that does not know alternatives can share such a song all the same. Moss then does not connect it, says why, and offers to leave. Somebody who joins such a song stays in Main, and is disconnected as soon as the alternatives arrive.
 
 ### Going to another alternative
 
 [session/alternatives.rs](../../../crates/project-session/src/session/alternatives.rs) does what closing and opening does, but the window, the lock of the folder, the engine and the plug-in processes stay. A test goes through random songs and compares both ways. The order matters:
 
 1. Check that nothing is under way that would write into the wrong song: recording, recovery, import, bounce, bounce in place, a measurement or an agent’s import.
-2. Read the other alternative. After this step nothing about it can fail any more.
-3. Ask the plug-ins for settings that have changed, for at most two seconds. If one gives none, refuse and name it. Up to here nothing has changed, also not on the disk.
+2. Read the other alternative, and see whether the disk has room for what follows.
+3. Ask the plug-ins for settings that have changed, for at most two seconds. If one gives none, refuse and name it. Up to here nothing has changed. Only settings that a plug-in did give are in the song already, as they would be a moment later.
 4. End what a hand holds or listens to: fader and knob rides, auditions, previews. What they write belongs to the song that is left. Automation goes to Read.
-5. Write record 5 and open the other one.
+5. Write record 5 and open the other one. If step 3 or 4 has written something, Moss reads the log once more before that.
 6. Give the plug-ins their settings, or start and end them. A plug-in whose settings are the same in both gets them again if a curve, a knob or a controller has moved something that the other song does not set. Then the engine sends the automation curves again, because it skips values that it has sent already.
 7. Go on in the same bar, if the song plays.
 

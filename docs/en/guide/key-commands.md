@@ -75,7 +75,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Project | File → Project Alternatives | Keep several versions of the song beside each other. See [Project alternatives](#project-alternatives) |
 | Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
 | Window | ⌘, / ⌘Q | Open Settings / quit. In Settings, ⌘W closes Settings. ⌘， also opens Settings |
-| Project Audio | F / ⌘F | Show or hide the file list / open it and select the search text. Search for words in the file name or the person’s name. Unused shows files with no regions or Sampler zones |
+| Project Audio | F / ⌘F | Show or hide the file list / open it and select the search text. Search for words in the file name or the person’s name. Unused shows files with no regions or Sampler zones in any alternative |
 | Project Audio | ↑ / ↓, ← / → | Select a file, collapse or expand its uses and takes. Click a region to find it in the song. Selecting a region in the song also selects its file. While the list has the focus, keys such as Delete, ⌘Delete and ⌘R leave regions and tracks alone |
 | Project Audio | ⌥Space / click the large waveform | Play or stop the selected file / listen from that point. A take’s button starts at that take and plays through to the end of the file. Space still controls the song |
 | Project Audio | ⌘Return in the list / Add at Playhead | Place the file on the selected audio track. If it won’t fit or you selected another kind of track, Moss creates a track below it. ⌘Z undoes both steps |
@@ -111,8 +111,8 @@ Try another arrangement or mix without a second project. Every project has **Mai
 
 - **Make one.** **File → Project Alternatives → New Alternative…** asks for a name. The new one begins with the song as it is, and you go on in it. Its name is behind the name of the song in the window title, as in “Low Tide – Slow”. While Main is open, there is only the name of the song.
 - **Change over.** Choose one in **File → Project Alternatives**. Playback goes on in the same bar, and plug-ins that both have go on running, each time with the settings of that alternative. Undo and History belong to the one that is open. Moss opens a project with the one that was open last.
-- **When Moss asks you to wait.** You can’t change over while you record or while Moss imports, bounces or writes something, or if a plug-in doesn’t hand over its settings. Moss says which it is, and nothing has changed.
-- **Organize.** **Edit Alternatives…** lists all with the time of their last change, renames and deletes them. Deleted ones stay below the list, where **Restore** brings them back. Main always stays.
+- **When Moss asks you to wait.** You can’t change over while you record or while Moss imports, bounces or writes something, if the disk is full, or if a plug-in doesn’t hand over its settings. Moss says which it is, and nothing has changed.
+- **Organize.** **Edit Alternatives…** lists all with the time of their last change, renames and deletes them. To delete the one that is open, open another one first. Deleted ones stay below the list, where **Restore** brings them back. Main always stays, with its name.
 - **Files** are there once for all alternatives. Project Audio says “Not used here” about a file that only another alternative plays, and leaves it out of Unused.
 - **Sharing.** A song with alternatives can’t be shared yet, also after you delete them, and a shared song can’t have any. The dialog says so before you make the first. A later version of Moss will share them.
 
