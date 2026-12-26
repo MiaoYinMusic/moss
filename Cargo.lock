@@ -4427,6 +4427,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "uds_windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4453,6 +4455,7 @@ dependencies = [
  "moss-project-model",
  "objc2-core-audio",
  "rtrb",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4481,6 +4484,7 @@ dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "sha2",
+ "winapi-util",
 ]
 
 [[package]]
@@ -4518,6 +4522,7 @@ dependencies = [
  "serde",
  "sha2",
  "ulid",
+ "winapi-util",
 ]
 
 [[package]]
@@ -4542,6 +4547,7 @@ dependencies = [
 name = "moss-sharing"
 version = "0.2.11"
 dependencies = [
+ "getrandom 0.4.4",
  "libc",
  "moss-sharing-network",
  "postcard",
@@ -4551,6 +4557,8 @@ dependencies = [
  "sha2",
  "subtle",
  "webpki-roots",
+ "winapi-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
