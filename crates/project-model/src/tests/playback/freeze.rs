@@ -762,16 +762,23 @@ fn some_tracks_cannot_be_frozen() {
     s.e.delete_clips(&[s.beat]).unwrap();
     assert_eq!(s.key(s.drums), None, "without regions");
     // This Moss cannot know how a newer one would play it.
-    assert!(s.key(s.lead).is_some());
-    s.e.group_for_plugins("Add", |e| {
-        let slot = SlotId(e.new_id());
-        let unknown = crate::project::value::Birth::Slot(Box::new(Device::Unknown));
-        e.put(slot, crate::Field::BIRTH, unknown);
-        e.put(slot, crate::Field::STRIP, crate::Value::Strip(s.lead, 0));
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(s.key(s.lead), None);
+    let mut next = plugin("Echo", false);
+    if let Device::Plugin(plugin) = &mut next {
+        plugin.format = crate::PluginFormat::Other("next".into());
+    }
+    for device in [Device::Unknown, next] {
+        assert!(s.key(s.lead).is_some());
+        s.e.group_for_plugins("Add", |e| {
+            let slot = SlotId(e.new_id());
+            let device = crate::project::value::Birth::Slot(Box::new(device));
+            e.put(slot, crate::Field::BIRTH, device);
+            e.put(slot, crate::Field::STRIP, crate::Value::Strip(s.lead, 0));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.key(s.lead), None);
+        s.e.undo(UndoScope::Everything).unwrap();
+    }
 }
 
 // ---- the gate --------------------------------------------------------------

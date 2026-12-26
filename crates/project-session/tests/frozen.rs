@@ -6,6 +6,7 @@ mod freezing;
 mod support;
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::time::Duration;
 
@@ -68,6 +69,22 @@ fn a_frozen_track_is_still_frozen_when_the_song_is_opened_again() {
     until_all_play(&mut rig, track);
     assert_eq!(knobs(&rig.plugins), [77, 100]);
     assert_same("the bass", &heard, &listen(&mut rig, 2));
+}
+
+/// Who has read it once does not have to read it at each start.
+#[test]
+fn a_changed_track_says_nothing_when_the_song_is_opened_again() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = frozen_bass(&mut rig);
+    tempo(&mut rig, 90.);
+    until_all_play(&mut rig, track);
+    let heard = listen(&mut rig, 2);
+    rig.changes.clear();
+    rig.open();
+    until_all_play(&mut rig, track);
+    assert_eq!(rig.freeze_state(track), FreezeState::Changed);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
+    assert_eq!(rig.notices(), [""; 0]);
 }
 
 /// A freeze belongs to this copy of the song.
@@ -498,6 +515,39 @@ fn a_damaged_or_missing_file_unfreezes_its_track() {
     }
 }
 
+/// Whoever sends a song could let one lead to other files of the reader.
+#[test]
+fn links_and_foreign_names_do_not_count() {
+    type Change = fn(&Path, &Path);
+    let ways: [(&str, Change); 3] = [
+        ("a link", |file, elsewhere| {
+            fs::rename(file, elsewhere).unwrap();
+            symlink(elsewhere, file).unwrap();
+        }),
+        ("a folder that is a link", |file, elsewhere| {
+            let folder = file.parent().unwrap();
+            fs::rename(folder, elsewhere).unwrap();
+            symlink(elsewhere, folder).unwrap();
+        }),
+        ("another name", |file, _| {
+            let name = file.file_stem().unwrap().to_str().unwrap();
+            let name = format!("{}.wav", name.to_uppercase());
+            fs::rename(file, file.with_file_name(name)).unwrap();
+        }),
+    ];
+    for (what, change) in ways {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = frozen_bass(&mut rig);
+        let file = file_of(&rig, track);
+        rig.close();
+        change(&file, &rig.folder().join("Elsewhere"));
+        rig.open();
+        assert_eq!(rig.freeze_state(track), FreezeState::Live, "{what}");
+        until_all_play(&mut rig, track);
+        assert_eq!(rig.notices(), [""; 0], "{what}");
+    }
+}
+
 /// The samples are in memory, and the copy has a file of its own.
 #[test]
 fn a_frozen_track_stays_frozen_in_a_copy() {
@@ -510,6 +560,18 @@ fn a_frozen_track_stays_frozen_in_a_copy() {
     rig.unfreeze_track(track).unwrap();
     assert_eq!(names(&copy), [""; 0]);
     assert_eq!(names(&rig.song()).len(), 1);
+}
+
+#[test]
+fn a_track_without_a_file_in_the_copy_is_not_frozen_there() {
+    let mut rig = Rig::new("Anna");
+    let (track, heard) = frozen_bass(&mut rig);
+    fs::remove_file(file_of(&rig, track)).unwrap();
+    let copy = rig.folder().join("Copy.moss");
+    rig.save_as(&copy).unwrap();
+    assert_eq!(rig.freeze_state(track), FreezeState::Live);
+    until_all_play(&mut rig, track);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
 /// What the renders for other people trust.
