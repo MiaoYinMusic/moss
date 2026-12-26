@@ -68,8 +68,8 @@ jobs:
           cat >>"$GITHUB_STEP_SUMMARY" <<'END'
           These tests are left out, because Moss lacks something on Windows. `scripts/linux-skips.txt`
           and `scripts/windows-skips.txt` say what. The stories in `scripts/ui-tests` and the tests in
-          `crates/plugin-host/tests` do not run here either. Tests that are declared for other systems
-          only are in no list.
+          `crates/plugin-host/tests` do not run here either. Tests that do not compile
+          on Windows are not below, but at the top of `scripts/windows-skips.txt`.
 
           END
           cat target/test-all/*.log | sed -n 's/^left out: \(.*\)/- `\1`/p' >>"$GITHUB_STEP_SUMMARY"

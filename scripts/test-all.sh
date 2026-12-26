@@ -233,9 +233,10 @@ if [[ $OSTYPE == linux* ]]; then
     done
     stories=("${working[@]}")
 elif [[ ${OS:-} == Windows_NT ]]; then
-    # Nobody has worked a window of Moss on Windows yet.
+    # Nobody has worked a window of Moss on Windows yet, so "stories" is unknown there.
     all=("${checks[@]}")
-    stories=()
+    [[ $# == 0 ]] && set -- "${checks[@]}"
+    stories=(stories)
 fi
 [[ $# == 0 ]] && set -- "${checks[@]}" stories
 chosen=()
