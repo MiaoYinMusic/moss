@@ -123,7 +123,9 @@ impl Element for TimelineElement {
             match &timeline.gesture {
                 Some(Gesture::Gain(_)) => window.set_window_cursor_style(CursorStyle::ResizeUpDown),
                 Some(Gesture::Region(d)) => window.set_window_cursor_style(d.cursor()),
-                Some(Gesture::Band(_)) => window.set_window_cursor_style(CursorStyle::Crosshair),
+                Some(Gesture::Band(_) | Gesture::Zoom { .. }) => {
+                    window.set_window_cursor_style(CursorStyle::Crosshair);
+                }
                 Some(Gesture::Header(_) | Gesture::Signature(_)) => {
                     window.set_window_cursor_style(CursorStyle::ClosedHand);
                 }
@@ -141,7 +143,7 @@ impl Element for TimelineElement {
                     // What is under the pointer also changes when the view scrolls.
                     let pointer = window.mouse_position();
                     if bounds.contains(&pointer) {
-                        timeline.cursor = timeline.cursor_over(pointer, cx);
+                        timeline.cursor = timeline.cursor_over(pointer, window.modifiers(), cx);
                     }
                     if let Some(cursor) = timeline.cursor {
                         window.set_cursor_style(cursor, hitbox);
@@ -584,8 +586,13 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         }
         timeline.paint_gains(w, &tracks, painter);
     });
-    if let Some(Gesture::Band(band)) = timeline.gesture {
-        painter.rect(band.bounds().intersect(&lanes), theme::text().opacity(0.16));
+    let area = match timeline.gesture {
+        Some(Gesture::Band(band)) => Some(band.bounds()),
+        Some(Gesture::Zoom { pressed, now }) => Some(widgets::area_between(pressed, now)),
+        _ => None,
+    };
+    if let Some(area) = area {
+        painter.rect(area.intersect(&lanes), theme::text().opacity(0.16));
     }
 }
 

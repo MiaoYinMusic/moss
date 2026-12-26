@@ -46,7 +46,7 @@ use crate::timeline::regions::{Band, Pasted, RegionDrag};
 use crate::timeline::ruler::{Locators, RangeDrag, SignatureDrag, Strip};
 use crate::timeline::takes::{Swipe, Takes};
 use crate::timeline::track_header::HeaderDrag;
-use crate::timeline::viewport::{Extent, FormerViews, Viewport, ZoomLevels};
+use crate::timeline::viewport::{Extent, FormerViews, TRACK_HEIGHT, Viewport, ZoomLevels};
 use crate::widgets;
 
 pub const HEADER_WIDTH: f32 = 250.0;
@@ -235,6 +235,11 @@ pub enum Gesture {
     Curve(CurveDrag),
     Playhead {
         at: Ticks,
+    },
+    /// An area drawn with the Zoom tool.
+    Zoom {
+        pressed: Point<Pixels>,
+        now: Point<Pixels>,
     },
 }
 
@@ -652,6 +657,41 @@ impl Timeline {
         cx.notify();
     }
 
+    /// Fills the view with what the Zoom tool has drawn around. A click brings back the
+    /// view before.
+    fn zoom_to(&mut self, area: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let area = area.intersect(&self.areas.lanes);
+        let is_long = |side: Pixels| side >= widgets::MIN_ZOOM_AREA;
+        let (is_wide, is_high) = (is_long(area.size.width), is_long(area.size.height));
+        let (before, extent) = (self.viewport, self.extent(cx));
+        if !is_wide && !is_high {
+            if self.former.go_back(&mut self.viewport, extent) {
+                self.leave_playhead(cx);
+            }
+            return;
+        }
+        if is_wide {
+            let [start, end] = [area.origin, area.bottom_right()].map(|at| self.tick_under(at));
+            (self.viewport).fit_time(start as Ticks..end.ceil() as Ticks, extent);
+        }
+        // Its lowest pixel is still inside.
+        let bottom = area.bottom() - self.areas.lanes.top() - px(1.0);
+        let top = f32::from(area.top() - self.areas.lanes.top());
+        if is_high
+            && let Some((first, last)) = self.row_at(top).zip(self.row_at(bottom.into()))
+            && first < extent.tracks
+        {
+            let end = extent.tracks.min(last + 1);
+            // What begins in the lanes below a track does not mean the track itself.
+            let is_below = top >= self.y_of_row(first) + self.viewport.track_height();
+            let rows = first + usize::from(is_below)..end;
+            let between = self.lanes_above(first)..self.lanes_above(end);
+            (self.viewport).fit_rows(rows, between, extent, TRACK_HEIGHT);
+        }
+        self.former.keep(before, self.viewport);
+        self.leave_playhead(cx);
+    }
+
     /// Otherwise the view would go back to the playhead at once.
     pub fn leave_playhead(&mut self, cx: &Context<Self>) {
         let playhead = self.document.read(cx).playhead();
@@ -661,22 +701,33 @@ impl Timeline {
     }
 
     pub fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let is_bend = self.bends_with_keys(event, cx);
-        if !is_bend && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left)
+        let position = event.position;
+        let zooms = widgets::wants_zoom(event)
+            && self.gesture.is_none()
+            && self.areas.lanes.contains(&position);
+        let is_meant = zooms || self.bends_with_keys(event, cx);
+        if !is_meant
+            && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left)
         {
             return;
         }
         self.focus.focus(window, cx);
         self.hover = None;
         self.document.update(cx, Workspace::dismiss_notice);
-        let position = event.position;
         let strip = self.areas.strip_at(position);
         let toggle = Modifiers {
             alt: true,
             platform: true,
             ..Modifiers::default()
         };
-        if event.modifiers == toggle && (strip.is_some() || self.areas.seek.contains(&position)) {
+        if zooms {
+            self.gesture = Some(Gesture::Zoom {
+                pressed: position,
+                now: position,
+            });
+        } else if event.modifiers == toggle
+            && (strip.is_some() || self.areas.seek.contains(&position))
+        {
             self.toggle_autopunch(cx);
         } else if let Some(strip) = strip {
             self.press_range(strip, event, cx);
@@ -822,7 +873,7 @@ impl Timeline {
         }
         // The scale of the tempo stays as it is while one drags.
         let Some(gesture) = self.gesture.clone() else {
-            let cursor = self.cursor_over(event.position, cx);
+            let cursor = self.cursor_over(event.position, event.modifiers, cx);
             let hover = self
                 .clip_under(event.position, cx)
                 .map(|c| (c.id, event.position));
@@ -857,12 +908,23 @@ impl Timeline {
                 }
                 Gesture::Playhead { at: to }
             }
+            Gesture::Zoom { pressed, .. } => Gesture::Zoom {
+                pressed,
+                now: event.position,
+            },
         });
         cx.notify();
     }
 
-    pub fn cursor_over(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<CursorStyle> {
-        if let Some(strip) = self.areas.strip_at(position) {
+    pub fn cursor_over(
+        &self,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &Context<Self>,
+    ) -> Option<CursorStyle> {
+        if widgets::has_zoom_tool(modifiers) && self.areas.lanes.contains(&position) {
+            Some(CursorStyle::Crosshair)
+        } else if let Some(strip) = self.areas.strip_at(position) {
             self.range_cursor(strip, position)
         } else if self.areas.globals.contains(&position) {
             self.global_cursor(position, cx)
@@ -889,6 +951,9 @@ impl Timeline {
             Some(Gesture::Tempo(drag)) => self.release_tempo(drag, cx),
             Some(Gesture::Swipe(swipe)) => self.release_swipe(swipe, cx),
             Some(Gesture::Curve(drag)) => self.release_curve(drag, cx),
+            Some(Gesture::Zoom { pressed, now }) => {
+                self.zoom_to(widgets::area_between(pressed, now), cx);
+            }
             Some(Gesture::Playhead { .. } | Gesture::Listen(_)) => {}
             None => return,
         }

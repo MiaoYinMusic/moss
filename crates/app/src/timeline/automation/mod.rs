@@ -590,8 +590,12 @@ impl Timeline {
                 .is_some_and(|lane| self.line_to_bend(&lane, event, cx).is_some())
     }
 
-    /// Ends a line that was bent with this button. Without a drag the press asked for the menu.
+    /// Ends the Zoom tool, or a line that was bent with this button. Without a drag the press
+    /// on a line asked for the menu.
     pub fn released_right(&mut self, at: Pt, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Gesture::Zoom { .. }) = self.gesture {
+            return self.released(cx);
+        }
         let Some(Gesture::Curve(drag)) = self.gesture else {
             return;
         };

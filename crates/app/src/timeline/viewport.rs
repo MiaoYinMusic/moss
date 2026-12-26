@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 const TICKS_PER_PX: Range<f64> = TICK..3_840.0 * TICK;
 /// Zooming counts in the ticks that people see.
 const TICK: f64 = TICKS_PER_SHOWN_TICK as f64;
-const TRACK_HEIGHT: Range<f32> = 28.0..400.0;
+pub const TRACK_HEIGHT: Range<f32> = 28.0..400.0;
 
 /// Maps ticks and tracks to pixels relative to the top-left of the lanes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
