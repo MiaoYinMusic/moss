@@ -940,3 +940,39 @@ fn the_gate_stays_when_another_alternative_is_opened() {
     let error = s.e.mute_clips(&[s.first], true).unwrap_err();
     s.refused(&[s.keys], error);
 }
+
+/// Its file must not come back into play long after somebody went on with the track.
+#[test]
+fn an_own_edit_of_a_changed_track_is_noted() {
+    for (track, (name, changes, edit)) in rows() {
+        let mut s = Song::new(editor(0));
+        let track = track(&s);
+        s.e.set_changed_since_freeze([track].into());
+        edit(&mut s).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let edited = s.e.take_edited();
+        assert_eq!(edited.contains(&track), *changes == Own, "{name}");
+        assert!(s.e.take_edited().is_empty());
+    }
+}
+
+#[test]
+fn a_region_that_goes_elsewhere_or_away_changes_the_track_where_it_was() {
+    let mut s = Song::new(editor(0));
+    s.e.set_changed_since_freeze([s.keys, s.solo].into());
+    s.e.delete_clips(&[s.first]).unwrap();
+    assert_eq!(s.e.take_edited(), [s.keys].into());
+    s.e.delete_tracks(&[s.keys]).unwrap();
+    s.e.undo(UndoScope::Edits).unwrap();
+    s.e.undo(UndoScope::Edits).unwrap();
+    assert!(s.e.take_edited().is_empty());
+}
+
+#[test]
+fn a_file_is_in_time_until_the_tempo_changes() {
+    let mut s = Song::new(editor(0));
+    let key = s.key(s.keys).unwrap();
+    s.e.mute_clips(&[s.first], true).unwrap();
+    assert!(key.is_in_time(s.e.project()));
+    s.e.set_bpm(crate::Bpm::new(97.0).unwrap()).unwrap();
+    assert!(!key.is_in_time(s.e.project()));
+}

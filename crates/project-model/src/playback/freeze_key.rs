@@ -18,6 +18,13 @@ pub struct FreezeKey {
     pub(crate) around: [u8; 32],
 }
 
+impl FreezeKey {
+    /// Whether a file with this key keeps to the tempo of the project.
+    pub fn is_in_time(&self, project: &Project) -> bool {
+        self.around == project.freeze_key_around()
+    }
+}
+
 /// 128 hexadecimal digits, for the name of the file.
 impl fmt::Display for FreezeKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

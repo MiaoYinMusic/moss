@@ -9,11 +9,57 @@ use crate::{
     Automated, ChangeKind, EditError, Editor, Field, HistoryObject, SlotId, TrackId, Value,
 };
 
+/// The tracks that have a file. Which these are belongs to one copy of the project, so the
+/// session says it.
+#[derive(Default)]
+pub(super) struct Frozen {
+    /// They play it, and it fits them.
+    now: BTreeSet<TrackId>,
+    /// It does not fit them any more.
+    before: BTreeSet<TrackId>,
+    /// Those of them that somebody here has edited since.
+    edited: BTreeSet<TrackId>,
+}
+
 impl Editor {
     /// The tracks that play a file which fits them. From now on an edit that would make such
     /// a file old is refused with [`EditError::Frozen`].
     pub fn set_frozen(&mut self, tracks: BTreeSet<TrackId>) {
-        self.frozen = tracks;
+        self.frozen.now = tracks;
+    }
+
+    pub fn is_frozen(&self, track: TrackId) -> bool {
+        self.frozen.now.contains(&track)
+    }
+
+    /// For what is more than an edit: refused with the same words before anything has begun.
+    pub fn check_not_frozen(
+        &self,
+        tracks: impl IntoIterator<Item = TrackId>,
+    ) -> Result<(), EditError> {
+        let tracks: BTreeSet<_> = tracks
+            .into_iter()
+            .filter(|id| self.is_frozen(*id))
+            .collect();
+        let named = tracks.into_iter().filter_map(|id| {
+            let track = self.project.track(id)?;
+            Some((id, track.name.clone()))
+        });
+        let named: Vec<_> = named.collect();
+        match named.is_empty() {
+            true => Ok(()),
+            false => Err(EditError::Frozen(named)),
+        }
+    }
+
+    /// The tracks with a file that does not fit them any more. See [`Self::take_edited`].
+    pub fn set_changed_since_freeze(&mut self, tracks: BTreeSet<TrackId>) {
+        self.frozen.before = tracks;
+    }
+
+    /// Those of them on which an own edit has changed what they play since the last call.
+    pub fn take_edited(&mut self) -> BTreeSet<TrackId> {
+        std::mem::take(&mut self.frozen.edited)
     }
 
     /// A [`group`](Self::group) for what has been played already. It must not get lost, so it
@@ -22,9 +68,9 @@ impl Editor {
         &mut self,
         edits: impl FnOnce(&mut Self) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
-        let frozen = std::mem::take(&mut self.frozen);
+        let frozen = std::mem::take(&mut self.frozen.now);
         let result = self.group("Record", edits);
-        self.frozen = frozen;
+        self.frozen.now = frozen;
         result
     }
 
@@ -36,12 +82,16 @@ impl Editor {
             draft.change.kind,
             ChangeKind::Edit | ChangeKind::Mixer | ChangeKind::Plugin
         );
-        if self.frozen.is_empty() || draft.stale.is_empty() || !is_by_hand {
+        let Frozen { now, before, .. } = &self.frozen;
+        let has_none = now.is_empty() && before.is_empty();
+        if has_none || draft.stale.is_empty() || !is_by_hand {
             return;
         }
         let shown = draft.change.writes.len() - draft.stale.len();
         let mut touched = self.strips_of(&draft.change.writes[shown..]);
-        touched.retain(|id| self.frozen.contains(id) && !draft.frozen.contains_key(id));
+        touched.retain(|id| {
+            (now.contains(id) || before.contains(id)) && !draft.frozen.contains_key(id)
+        });
         let keys = touched.into_iter();
         let keys: Vec<_> = keys
             .map(|id| (id, self.project.freeze_key_of(id)))
@@ -52,20 +102,22 @@ impl Editor {
     }
 
     /// Whether the edit that ends here leaves the frozen tracks as they were. One that is
-    /// gone does not need its file any more.
-    pub(super) fn check_frozen(&self) -> Result<(), EditError> {
+    /// gone does not need its file any more. Returns those that it has changed.
+    pub(super) fn check_frozen(&self) -> Result<BTreeSet<TrackId>, EditError> {
         let Some(draft) = &self.draft else {
-            return Ok(());
+            return Ok(BTreeSet::new());
         };
         let changed = draft.frozen.iter().filter_map(|(&id, before)| {
-            let track = self.project.track(id)?;
-            (self.project.freeze_key_of(id) != *before).then(|| (id, track.name.clone()))
+            self.project.track(id)?;
+            (self.project.freeze_key_of(id) != *before).then_some(id)
         });
-        let changed: Vec<_> = changed.collect();
-        match changed.is_empty() {
-            true => Ok(()),
-            false => Err(EditError::Frozen(changed)),
-        }
+        let changed: BTreeSet<_> = changed.collect();
+        self.check_not_frozen(changed.iter().copied())?;
+        Ok(changed)
+    }
+
+    pub(super) fn note_edited(&mut self, tracks: BTreeSet<TrackId>) {
+        self.frozen.edited.extend(tracks);
     }
 
     /// The tracks on whose regions, instruments and inserts this was written, where these

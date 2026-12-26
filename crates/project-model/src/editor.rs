@@ -60,7 +60,7 @@ pub struct Editor {
     /// Copies of plug-ins whose settings were not known yet, with their originals.
     pub(crate) unset_copies: Vec<(crate::SlotId, crate::SlotId)>,
     /// See [`Self::set_frozen`].
-    frozen: BTreeSet<TrackId>,
+    frozen: frozen::Frozen,
 }
 
 struct Draft {
@@ -454,7 +454,7 @@ impl Editor {
             ahead: BTreeSet::new(),
             looked: Looked::default(),
             unset_copies: Vec::new(),
-            frozen: BTreeSet::new(),
+            frozen: frozen::Frozen::default(),
         }
     }
 
@@ -1184,9 +1184,13 @@ impl Editor {
         let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
         let marked = self.draft.as_ref().map_or(0, |d| d.change.rest.len());
         let mut result = edit(self);
+        let mut edited = BTreeSet::new();
         if is_whole && result.is_ok() {
             self.settle();
-            result = self.check_frozen().and(result);
+            match self.check_frozen() {
+                Ok(tracks) => edited = tracks,
+                Err(error) => result = Err(error),
+            }
         }
         if result.is_err() {
             if let Some(draft) = &mut self.draft {
@@ -1201,6 +1205,7 @@ impl Editor {
         self.settle();
         if is_whole {
             self.finish()?;
+            self.note_edited(edited);
         }
         result
     }
