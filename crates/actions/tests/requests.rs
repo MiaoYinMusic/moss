@@ -6,7 +6,7 @@ mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all, find};
 use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks};
-use moss_project_session::{Format, SharingStatus, catalog_key};
+use moss_project_session::{Format, FreezeState, SharingStatus, catalog_key};
 use serde_json::{Value, json};
 use support::{Rig, until};
 
@@ -424,6 +424,32 @@ fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
 }
 
 #[test]
+fn an_agent_can_give_a_new_stack_its_color() {
+    let (mut d, mut rig) = prepare();
+    let before = rig.project().clone();
+    let mut create = |rig: &mut Rig, colour: Value| {
+        let stack = json!({
+            "do":"create_track_stack","kind":"summing","tracks":["Organ"],"name":"Layers","colour":colour
+        });
+        perform(&mut d, rig, &request(json!([stack])))
+    };
+    assert!(create(&mut rig, json!("bright")).is_err());
+    same_song(&before, rig.project(), "a colour that does not exist");
+    for (colour, expected) in [
+        (json!("#225588"), Some(0x225588)),
+        (json!("auto"), None),
+        (Value::Null, None),
+    ] {
+        create(&mut rig, colour).unwrap();
+        let project = rig.project();
+        let tracks = project.tracks_in_order();
+        let organ = tracks.iter().find(|track| track.name == "Organ").unwrap();
+        let stack = project.track(organ.stack.unwrap()).unwrap();
+        assert_eq!((stack.name.as_str(), stack.colour), ("Layers", expected));
+    }
+}
+
+#[test]
 fn agents_read_nested_levels_and_move_back_to_the_root() {
     let (mut d, mut rig) = prepare();
     let answer = perform(
@@ -464,12 +490,12 @@ fn agents_read_nested_levels_and_move_back_to_the_root() {
 }
 
 fn organ_track(rig: &Rig) -> moss_project_model::TrackId {
-    rig.project()
-        .strips_in_order()
-        .into_iter()
-        .find(|t| t.name == "Organ")
-        .unwrap()
-        .id
+    track(rig, "Organ")
+}
+
+fn track(rig: &Rig, name: &str) -> moss_project_model::TrackId {
+    let strips = rig.project().strips_in_order();
+    strips.into_iter().find(|t| t.name == name).unwrap().id
 }
 
 fn play_organ(rig: &mut Rig) {
@@ -611,6 +637,18 @@ fn run_every_example_twice_and_restore_the_song() {
             if action.name == "capture_midi" {
                 play_organ(&mut rig);
             }
+            if matches!(action.name, "freeze_track" | "unfreeze_track") {
+                // The example before has turned it on.
+                let clicks = track(&rig, "Clicks");
+                rig.monitor_tracks(&[clicks], false).unwrap();
+            }
+            if action.name == "unfreeze_track" {
+                let clicks = track(&rig, "Clicks");
+                rig.freeze_track(clicks).unwrap();
+                rig.until("a frozen track", |s| {
+                    s.freeze_state(clicks) == FreezeState::Frozen
+                });
+            }
             // Read the list used by this example on the new connection.
             d = ActionRunner::with_shared("Band", d.shared());
             let example = &request.actions[0];
@@ -659,6 +697,11 @@ fn run_every_example_twice_and_restore_the_song() {
                         // The next one asks before it replaces this.
                         let template = rig.template("Rock").unwrap();
                         std::fs::remove_dir_all(template.path).unwrap();
+                    }
+                    "freeze_track" => {
+                        assert_eq!(output["tracks"].as_array().unwrap().len(), 1);
+                        let clicks = track(&rig, "Clicks");
+                        rig.unfreeze_track(clicks).unwrap();
                     }
                     "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi"
                     | "slice_region" | "join_regions" | "flatten_takes" => {
@@ -745,6 +788,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "solo_tracks" => ("tracks", json!(["Stereo Out"])),
             "arm_tracks" | "monitor_tracks" | "set_track_inputs" => ("tracks", json!(["Room"])),
             "delete_track" | "duplicate_track" => ("track", json!("Stereo Out")),
+            "freeze_track" | "unfreeze_track" => ("track", json!("Missing")),
             "flatten_track_stack" | "convert_folder_stack" => ("track", json!("Bass")),
             "create_track_stack" | "move_tracks" | "group_into_bus" | "duplicate_part" => {
                 ("tracks", json!([]))
@@ -877,6 +921,8 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("how loud is the mix peak", "measure"),
         ("print this track to audio", "bounce_in_place"),
         ("save this project as a template", "save_template"),
+        ("freeze the synth to save cpu", "freeze_track"),
+        ("unfreeze the bass", "unfreeze_track"),
     ] {
         let top: Vec<_> = find(words).into_iter().take(3).map(|a| a.name).collect();
         assert!(top.contains(&expected), "{words}: {top:?}");
@@ -4030,7 +4076,7 @@ fn stack_measurement_sums_strips_and_removes_the_render() {
     assert_eq!(measure(&mut rig, "Vocals"), one);
     // The retained bus and its source are both members, but form one path.
     let sum = rig
-        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Submix")
+        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Submix", None)
         .unwrap();
     rig.edit(|e| e.set_volume(sum, -3.)).unwrap();
     let submix = measure(&mut rig, "Vocals");
@@ -4072,8 +4118,13 @@ fn stack_selection_at_completion_does_not_steer_agent_midi_import() {
         .find(|t| t.name == "Clicks")
         .unwrap()
         .id;
-    rig.create_track_stack(&[clicks], moss_project_model::StackKind::Summing, "Drums")
-        .unwrap();
+    rig.create_track_stack(
+        &[clicks],
+        moss_project_model::StackKind::Summing,
+        "Drums",
+        None,
+    )
+    .unwrap();
     let before = rig.project().clone();
     let job = perform(
         &mut d,

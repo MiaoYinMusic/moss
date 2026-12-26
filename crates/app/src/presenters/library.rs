@@ -137,10 +137,9 @@ pub(super) fn choose(
     choice: &PluginChoice,
     cx: &mut App,
     insert: impl FnOnce(Device) -> Result<(), SessionError>,
-) -> Result<(), String> {
-    let device = installed(choice, cx)?;
-    insert(device).map_err(|e| e.to_string())?;
-    count_use(choice, cx)
+) -> Result<(), SessionError> {
+    insert(installed(choice, cx)?)?;
+    Ok(count_use(choice, cx)?)
 }
 
 /// A menu can stay open while someone switches off a bundle. Resolves the class again.

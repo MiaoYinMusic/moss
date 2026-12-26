@@ -90,10 +90,13 @@
 | New Track | 在 Name 或 Number of Tracks 里按回车 / Esc | 创建轨道 / 关闭对话框。见[新建轨道](../features/mixing.md#新建轨道) |
 | 轨道 | ⌘D / ⌘⌫ | 按原顺序复制设置，不复制片段，副本一起放在最后一条所选轨道下面并选中 / 删除所选轨道。多轨或有片段时一次确认轨道和片段数 |
 | 轨道 | ⇧回车 | 给所选轨道改名，和双击轨道名一样 |
+| 轨道 | 菜单 | [Freeze Track / Unfreeze Track](../features/mixing.md#冻结轨道)，对所选轨道和所选轨道文件夹里的轨道有效，右键点轨道头也能选。Track → Freeze Changed Tracks 把冻结以后变过的轨道全部重新冻结 |
 | 轨道 | ↑ / ↓，M / S | 上一条 / 下一条，静音 / 独奏 |
 | 轨道区 | ⇧↑ / ⇧↓ | 以焦点为起点，移动选择范围的另一端。↑ / ↓ 回到单选 |
 | 轨道头、通道条名称 | 点按 / ⇧ 点 / ⌘ 点 | 单选 / 从焦点选到这里，按当前视图的顺序 / 加选或取消。取消焦点时换到下一条所选轨道，最后一条不能取消 |
-| 轨道文件夹 | ⇧⌘D / ⇧⌘H / ⇧⌘G / ⇧⌘U | 选择类型 / 建 Folder Stack / 建 Summing Stack / 拆开所在文件夹 |
+| 轨道文件夹 | ⇧⌘D / ⇧⌘H / ⇧⌘G / ⇧⌘U | 打开 Create Track Stack / 建 Folder Stack / 建 Summing Stack / 拆开所在文件夹 |
+| Create Track Stack | F / S | 建 Folder Stack / 建 Summing Stack，Musical Typing 打开时也一样 |
+| Create Track Stack | ← / →，回车，Tab，Esc | 换另一张卡片 / 创建 / 到 Name，再回到卡片 / 关闭对话框。双击卡片也能创建。见[轨道文件夹](../features/track-stacks.md#create-track-stack-对话框) |
 | 轨道文件夹 | 点三角，⌥ 点全部 | 展开或收起。关掉 View → Follow Track Stacks 后混音器单独记。双击缩略块展开，单击选择块下所有片段 |
 | 轨道头、通道条名称 | 上述手势同时按 ⌥ | 保留片段选择。不按时选中所选轨道的片段和编组中对应的片段 |
 | 轨道头 | 点所选轨道的编号 / 拖动所选轨道 / 点按不拖 | 只换焦点 / 按原顺序一起移动 / 松手时单选 |

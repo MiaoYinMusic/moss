@@ -877,7 +877,7 @@ impl<'a> Song<'a> {
     }
 
     /// Writes what the roll has asked for, as the window does.
-    fn carry_out(&mut self) -> Result<usize, String> {
+    fn carry_out(&mut self) -> Result<usize, moss_project_session::SessionError> {
         let events = std::mem::take(&mut *self.events.borrow_mut());
         let mut edits = 0;
         for event in events {
@@ -1051,7 +1051,7 @@ fn events_are_pasted_only_into_the_region(cx: &mut TestAppContext) {
     song.refresh();
     let old = song.lane(BEND);
     song.cx.simulate_keystrokes("cmd-v");
-    let problem = song.carry_out().unwrap_err();
+    let problem = song.carry_out().unwrap_err().to_string();
     assert!(problem.contains("outside of the region"), "{problem}");
     assert_eq!(song.lane(BEND), old);
     song.session.seek(3 * BAR + PART);

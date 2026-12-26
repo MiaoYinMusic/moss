@@ -17,7 +17,9 @@ pub(super) mod side_panel;
 pub(super) mod track_dialogs;
 pub mod workspace;
 
+mod cards;
 mod export_dialog;
+pub mod new_stack;
 pub mod new_track;
 mod template_dialog;
 use crate::timeline::files::{self, Placement};
@@ -27,14 +29,15 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, DismissEvent, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
-    StyleRefinement, Task, Window, div, prelude::*, px,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, StyleRefinement,
+    Task, Window, div, prelude::*, px,
 };
 use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, Notice, Offer, Session, ShareTarget,
+    SharingStatus,
 };
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
@@ -613,7 +616,7 @@ impl ProjectWindow {
         self.saved = state;
         self.document.update(cx, |w, cx| {
             if let Err(error) = w.session_mut().set_window_state_with_extra(bytes, extra) {
-                w.complain(error.to_string(), cx);
+                w.complain(error, cx);
             }
         });
     }
@@ -651,7 +654,7 @@ impl ProjectWindow {
 
     // ---- what the views want -----------------------------------------------
 
-    pub fn complain(&self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn complain(&self, problem: impl Into<Notice>, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| w.complain(problem, cx));
     }
 
@@ -774,7 +777,7 @@ impl ProjectWindow {
                 finished: false, ..
             } => self.document.update(cx, |w, cx| {
                 if let Err(problem) = Effects::event(w.session_mut(), event) {
-                    w.complain(problem.to_string(), cx);
+                    w.complain(problem, cx);
                 }
             }),
             _ => self.document.update(cx, |w, cx| {
@@ -1439,17 +1442,21 @@ impl ProjectWindow {
     }
 
     /// The window of a plug-in, or the panel of one of Moss's own effects.
-    fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
+    pub(crate) fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             let is_own = w.session().midi_effect(slot).is_some()
                 || w.session().effect(slot).is_some()
                 || w.session().instrument(slot).is_some();
             if is_own {
-                return self.effects.open(w.session(), slot, cx);
+                let track = w.project().slot(slot).map(|slot| slot.track);
+                return match w.session().editor().check_not_frozen(track) {
+                    Ok(()) => self.effects.open(w.session(), slot, cx),
+                    Err(error) => w.complain(error, cx),
+                };
             }
             // Not `change`: what a new track is missing is still to be read.
             if let Err(error) = w.with_session(cx, |s| s.open_plugin_window(slot)) {
-                w.complain(error.to_string(), cx);
+                w.complain(error, cx);
             }
         });
     }
@@ -1501,6 +1508,9 @@ impl ProjectWindow {
         if event.keystroke.key == "escape" {
             (self.timeline).update(cx, |t, cx| match t.dialog {
                 Some(Dialog::New(_)) => t.close_new_track(window, cx),
+                Some(Dialog::Stack(_)) => {
+                    t.close_stack_dialog(window, cx);
+                }
                 _ => t.cancel(cx),
             });
             return cx.stop_propagation();
@@ -1694,23 +1704,31 @@ impl ProjectWindow {
         cx.notify();
     }
 
-    pub(crate) fn monitor_anyway_button(
-        id: &'static str,
+    /// `prefix` tells the one in the banner from those in the list.
+    pub(crate) fn offer_button(
+        &self,
+        prefix: &str,
+        offer: Offer,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        widgets::button(id, "Monitor Anyway")
+        let id = match offer {
+            Offer::MonitorAnyway => "monitor-anyway",
+            Offer::Unfreeze(_) => "unfreeze",
+            Offer::FreezeAgain => "freeze-again",
+        };
+        let label = self.document.read(cx).offer_label(&offer);
+        widgets::button(format!("{prefix}{id}"), label)
             .flex_none()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.document.update(cx, |w, cx| {
-                    w.session_mut().monitor_anyway();
-                    w.dismiss_notice(cx);
-                });
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.document.update(cx, |w, cx| w.accept(&offer, cx));
             }))
     }
 
     /// Lies over the first track, below the global tracks. Nothing moves for it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let notice = self.document.read(cx).notices.banner()?;
+        let w = self.document.read(cx);
+        let notice = w.notices.banner()?;
+        let offer = notice.offer.clone().filter(|offer| w.is_open(offer));
         let globals = self.timeline.read(cx).globals.height();
         let banner = div()
             .debug_selector(|| "notice".into())
@@ -1725,11 +1743,7 @@ impl ProjectWindow {
             .floating()
             .when(notice.is_problem, |d| d.border_color(theme::alarm()))
             .child(widgets::text("notice-text", notice.text.clone()).py(px(2.0)))
-            .when(
-                self.document.read(cx).session().monitoring_blocked()
-                    && notice.text.as_ref() == moss_project_session::MONITORING_NOTICE,
-                |d| d.child(Self::monitor_anyway_button("monitor-anyway", cx)),
-            )
+            .children(offer.map(|offer| self.offer_button("", offer, cx)))
             .child(
                 widgets::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {
                     this.document.update(cx, Workspace::dismiss_notice);

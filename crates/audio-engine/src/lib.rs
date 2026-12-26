@@ -8,7 +8,7 @@ mod renderer;
 mod test_synth;
 mod voice_chat;
 
-pub use bounce::{LONGEST_TAIL_SECONDS, Rendered, render_offline};
+pub use bounce::{Rendered, SILENCE, Tail, render_offline, render_offline_with};
 pub use devices::host_clock::{host_time, host_time_from_nanos, now_nanos};
 pub use devices::input::{
     AudioInput, InputInfo, OfflineInput, Segment, Take, TakeHandle, TakeStatus,

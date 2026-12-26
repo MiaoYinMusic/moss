@@ -10,13 +10,14 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, KeyDownEvent, PathBuilder, Pixels, SharedString, Stateful, Task, Window,
-    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba, size,
+    canvas, div, prelude::*, px, rgb, rgba,
 };
 use moss_project_model::{Device, EditError, InputChannels, TrackId, TrackKind};
 use moss_project_session::{SessionError, TrackSetup, TracksToAdd};
 
 use crate::mixer::plugin_menu::{Dismiss, Picked, PluginCatalog, PluginChoice, PluginMenu};
 use crate::presenters::library;
+use crate::project_window::cards::{self, Drawing};
 use crate::project_window::workspace::{RecordingSetup, Workspace};
 use crate::settings_window;
 use crate::widgets::icons::{Icon, icon};
@@ -321,8 +322,7 @@ impl NewTrack {
 
     /// These keys are for the form, also while somebody types a name.
     pub fn ends_typing(&self, event: &KeyDownEvent, window: &Window, cx: &App) -> bool {
-        matches!(event.keystroke.key.as_str(), "enter" | "escape" | "tab")
-            && (self.typing_in(window, cx)).is_some_and(|field| !field.read(cx).is_composing())
+        (self.typing_in(window, cx)).is_some_and(|field| cards::ends_typing(event, field, cx))
     }
 
     pub fn has_taken_focus(&self) -> bool {
@@ -396,11 +396,7 @@ impl NewTrack {
             (Some(now), true) => now.checked_sub(1),
         };
         if let Some(field) = next.and_then(|next| fields.get(next)) {
-            field.focus_handle(cx).focus(window, cx);
-            field.update(cx, |field, cx| {
-                let text = field.text().to_owned();
-                field.set_value(text, true, cx);
-            });
+            cards::enter_field(field, window, cx);
         } else if self.has_taken_focus() {
             self.focus.focus(window, cx);
         } else {
@@ -808,17 +804,7 @@ impl NewTrack {
     }
 
     fn render_create(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let green = [rgb(0x9cd973), rgb(0x8cc860)];
-        widgets::primary("create-track", "Create")
-            .h(px(29.0))
-            .px(px(15.0))
-            .gap(px(8.0))
-            .rounded(px(7.0))
-            .border_1()
-            .border_color(rgba(0xffffff0e))
-            .bg(downwards(green))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(icon(Icon::Return, 14.0, theme::on(theme::accent())))
+        cards::create_button("create-track")
             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))
     }
 
@@ -830,10 +816,6 @@ impl NewTrack {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let is_chosen = card == self.draft.card;
-        let surface = match is_chosen {
-            true => [rgb(0x3e4143), rgb(0x36393b)],
-            false => [rgb(0x35383a), rgb(0x2d3031)],
-        };
         let device = (self.device.as_ref()).filter(|_| card == Card::Audio);
         let caption = div()
             .h(px(14.3))
@@ -845,33 +827,7 @@ impl NewTrack {
             .text_color(rgb(0xc0c4c6))
             .child(card.setting())
             .children(device.map(|(name, _)| div().min_w_0().truncate().child(name.clone())));
-        let edge = is_chosen.then(|| {
-            div()
-                .debug_selector(|| "chosen-card".into())
-                .absolute()
-                .inset(px(-2.0))
-                .rounded(px(12.0))
-                .border_2()
-                .border_color(theme::accent())
-        });
-        let content = div()
-            .id(card.id())
-            .debug_selector(|| card.id().into())
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .p(px(11.0))
-            .rounded(px(11.0))
-            .border_1()
-            // GPUI would draw it over the green edge.
-            .border_color(rgba(if is_chosen { 0 } else { 0xffffff1f }))
-            .bg(downwards(surface))
-            .when(!is_chosen, |card| card.hover(|s| s.bg(rgb(0x3d4042))))
-            .shadow(vec![
-                BoxShadow::new(px(0.0), px(2.0), rgba(0x00000022).into()).blur_radius(px(3.0)),
-                upper_light(),
-            ])
-            .cursor_pointer()
+        let content = cards::card(card.id(), is_chosen)
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.choose_card(card, cx);
                 if event.click_count() == 2 {
@@ -879,27 +835,9 @@ impl NewTrack {
                 }
             }))
             .children(has_drawing.then(|| drawing(card)))
-            .child(
-                div()
-                    .mt(px(12.0))
-                    .mb(px(13.0))
-                    .h(px(19.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(card.name()),
-                    )
-                    .child(key_sign(card.key(), is_chosen)),
-            )
+            .child(cards::card_name(card.name(), card.key(), is_chosen).mb(px(13.0)))
             .child(caption)
-            .child(self.render_field(card, window, cx).mt(px(4.0)))
-            .children(edge);
+            .child(self.render_field(card, window, cx).mt(px(4.0)));
         widgets::findable(content, card.id(), card.name())
     }
 
@@ -920,7 +858,7 @@ impl NewTrack {
         let field = list_field(id, text, is_open)
             .h(px(27.0))
             .bg(rgba(0x181a1bd1))
-            .shadow(vec![under_light()])
+            .shadow(vec![cards::under_light()])
             .text_size(px(12.0))
             .when(is_missing, |field| field.text_color(theme::text_dim()))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1035,164 +973,62 @@ fn list_field(id: &'static str, text: SharedString, is_open: bool) -> Stateful<D
     widgets::findable(field, id, text)
 }
 
-/// A line along the lower edge of a field.
-fn under_light() -> BoxShadow {
-    BoxShadow::new(px(0.0), px(1.0), rgba(0xffffff12).into())
-}
+/// Of the drawings.
+const GRID: [f32; 2] = [188.0, 58.0];
 
-/// A line along the upper edge, below the border of 1.
-pub fn upper_light() -> BoxShadow {
-    BoxShadow::new(px(0.0), px(2.0), rgba(0xffffff08).into()).inset()
-}
-
-fn downwards(colours: [gpui::Rgba; 2]) -> gpui::Background {
-    let [from, to] = colours;
-    linear_gradient(
-        180.0,
-        linear_color_stop(from, 0.0),
-        linear_color_stop(to, 1.0),
-    )
-}
-
-fn key_sign(key: &'static str, is_chosen: bool) -> Div {
-    let (text, edge): (Hsla, Hsla) = match is_chosen {
-        true => (rgb(0xafe182).into(), theme::accent().opacity(0.44)),
-        false => (rgb(0xd4d8d9).into(), rgba(0xffffff26).into()),
-    };
-    div()
-        .debug_selector(|| format!("key-{key}"))
-        .flex_none()
-        .w(px(20.0))
-        .h(px(19.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(5.0))
-        .border_1()
-        .border_color(edge)
-        .bg(rgba(0xffffff08))
-        .text_size(px(11.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(text)
-        .child(key)
-}
-
-/// A region as such a track has it.
 fn drawing(card: Card) -> Div {
-    const TITLE: f32 = 12.0;
-    let colours = card.colours();
-    let line = Hsla::from(rgba(0xffffff1c));
-    let picture = canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| Drawing { bounds, window }.paint(card, colours.wave),
-    );
-    div()
-        .h(px(70.0))
-        .rounded(px(6.0))
-        .bg(colours.body)
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(1.0), rgba(0x00000033).into()).blur_radius(px(2.0)),
-        ])
-        .child(
-            div()
-                .h(px(TITLE))
-                .rounded_t(px(6.0))
-                .bg(colours.title)
-                .border_b_1()
-                .border_color(line),
-        )
-        .child(picture.w_full().h(px(70.0 - TITLE)))
+    let paint = match card {
+        Card::Instrument => paint_notes,
+        Card::Audio => paint_wave,
+        Card::Bus => paint_bus,
+    };
+    cards::region(card.colours(), GRID, paint)
 }
 
-/// Its places are on a grid of 188 by 58, which gets as wide as the card.
-struct Drawing<'a> {
-    bounds: Bounds<Pixels>,
-    window: &'a mut Window,
+fn paint_notes(to: &mut Drawing, ink: Hsla) {
+    for line in 0..6 {
+        let y = 5.5 + 9.0 * line as f32;
+        to.block([0.0, y, 188.0, 1.0], 0.0, rgba(0xffffff0b).into());
+    }
+    for (bar, offset) in [-1.0, 6.0, -6.0, 1.0].into_iter().enumerate() {
+        for note in 0..3 {
+            let y = 14.0 + offset + 12.0 * note as f32;
+            to.block([47.0 * bar as f32 + 4.0, y, 39.0, 4.5], 1.4, ink);
+        }
+    }
 }
 
-impl Drawing<'_> {
-    fn at(&self, x: f32, y: f32) -> gpui::Point<Pixels> {
-        self.bounds.origin + point(self.bounds.size.width * (x / 188.0), px(y))
+/// As one path. GPUI moves each block to whole pixels, and the gaps would differ.
+fn paint_wave(to: &mut Drawing, ink: Hsla) {
+    let mut wave = PathBuilder::fill();
+    for step in 0..145 {
+        let i = step as f32;
+        let loudness = (i * 0.094 + 0.14).sin().abs().powf(1.4);
+        let grain = 0.42 + 0.58 * (i * 3.7).sin().powi(2);
+        let height = 1.0 + loudness * grain * (33.0 + 17.0 * (i * 0.15).sin().powi(2));
+        let (left, right) = (i * 1.3, (i * 1.3 + 1.27).min(188.0));
+        let (top, bottom) = (29.0 - height / 2.0, 29.0 + height / 2.0);
+        let corners = [(left, top), (right, top), (right, bottom), (left, bottom)];
+        wave.add_polygon(&corners.map(|(x, y)| to.at(x, y)), true);
     }
+    to.path(wave, ink);
+}
 
-    fn block(&mut self, [x, y, width, height]: [f32; 4], radius: f32, colour: Hsla) {
-        let bounds = Bounds::from_corners(self.at(x, y), self.at(x + width, y + height));
-        self.window
-            .paint_quad(fill(bounds, colour).corner_radii(px(radius)));
+/// Three signals come together at a fader.
+fn paint_bus(to: &mut Drawing, ink: Hsla) {
+    let mut cables = PathBuilder::stroke(px(2.5));
+    for y in [11.0, 47.0] {
+        cables.move_to(to.at(18.0, y));
+        cables.line_to(to.at(54.0, y));
+        cables.cubic_bezier_to(to.at(96.0, 29.0), to.at(76.0, y), to.at(73.0, 29.0));
     }
-
-    fn paint(&mut self, card: Card, ink: Hsla) {
-        for bar in 1..4 {
-            let line = Bounds::new(self.at(47.0 * bar as f32, 0.0), size(px(1.0), px(58.0)));
-            let colour = rgba(0xffffff19);
-            (self.window).paint_quad(fill(line - point(px(0.5), px(0.0)), colour));
-        }
-        match card {
-            Card::Instrument => self.paint_notes(ink),
-            Card::Audio => self.paint_wave(ink),
-            Card::Bus => self.paint_bus(ink),
-        }
+    cables.move_to(to.at(18.0, 29.0));
+    cables.line_to(to.at(136.0, 29.0));
+    to.path(cables, ink);
+    for y in [11.0, 29.0, 47.0] {
+        to.block([13.5, y - 4.5, 9.0, 9.0], 4.5, ink);
     }
-
-    fn paint_notes(&mut self, ink: Hsla) {
-        for line in 0..6 {
-            let y = 5.5 + 9.0 * line as f32;
-            self.block([0.0, y, 188.0, 1.0], 0.0, rgba(0xffffff0b).into());
-        }
-        for (bar, offset) in [-1.0, 6.0, -6.0, 1.0].into_iter().enumerate() {
-            for note in 0..3 {
-                let y = 14.0 + offset + 12.0 * note as f32;
-                self.block([47.0 * bar as f32 + 4.0, y, 39.0, 4.5], 1.4, ink);
-            }
-        }
-    }
-
-    /// As one path. GPUI moves each block to whole pixels, and the gaps would differ.
-    fn paint_wave(&mut self, ink: Hsla) {
-        let mut wave = PathBuilder::fill();
-        for step in 0..145 {
-            let i = step as f32;
-            let loudness = (i * 0.094 + 0.14).sin().abs().powf(1.4);
-            let grain = 0.42 + 0.58 * (i * 3.7).sin().powi(2);
-            let height = 1.0 + loudness * grain * (33.0 + 17.0 * (i * 0.15).sin().powi(2));
-            let (left, right) = (i * 1.3, (i * 1.3 + 1.27).min(188.0));
-            let (top, bottom) = (29.0 - height / 2.0, 29.0 + height / 2.0);
-            let corners = [(left, top), (right, top), (right, bottom), (left, bottom)];
-            wave.add_polygon(&corners.map(|(x, y)| self.at(x, y)), true);
-        }
-        self.paint_path(wave, ink);
-    }
-
-    fn paint_path(&mut self, path: PathBuilder, ink: Hsla) {
-        // Fails only for a path without any length.
-        if let Ok(path) = path.build() {
-            self.window.paint_path(path, ink);
-        }
-    }
-
-    /// Three signals come together at a fader.
-    fn paint_bus(&mut self, ink: Hsla) {
-        let mut cables = PathBuilder::stroke(px(2.5));
-        for y in [11.0, 47.0] {
-            cables.move_to(self.at(18.0, y));
-            cables.line_to(self.at(54.0, y));
-            cables.cubic_bezier_to(self.at(96.0, 29.0), self.at(76.0, y), self.at(73.0, 29.0));
-        }
-        cables.move_to(self.at(18.0, 29.0));
-        cables.line_to(self.at(136.0, 29.0));
-        self.paint_path(cables, ink);
-        for y in [11.0, 29.0, 47.0] {
-            self.block([13.5, y - 4.5, 9.0, 9.0], 4.5, ink);
-        }
-        self.block([133.0, 5.0, 38.0, 48.0], 5.0, rgba(0x1a1511b3).into());
-        self.block([151.0, 10.0, 2.0, 38.0], 0.0, ink);
-        for tick in 0..5 {
-            for x in [138.0, 161.0] {
-                let y = 12.5 + 8.0 * tick as f32;
-                self.block([x, y, 5.0, 1.0], 0.0, ink.opacity(0.65));
-            }
-        }
-        self.block([141.0, 20.0, 22.0, 11.0], 3.0, ink);
-        self.block([144.0, 24.5, 16.0, 2.0], 0.0, rgb(0x422a17).into());
-    }
+    let ticks = [[5.0, 5.0], [28.0, 5.0]];
+    let dark = [rgba(0x1a1511b3), rgb(0x422a17)].map(Into::into);
+    to.fader([133.0, 5.0], 20.5, ticks, dark, ink);
 }

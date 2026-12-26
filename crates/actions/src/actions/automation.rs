@@ -88,6 +88,8 @@ impl Target {
                         "Use knob for a built-in effect or instrument. See read knobs.",
                     ));
                 }
+                // Then the plug-in does not run, and nobody knows its parameters.
+                s.editor.check_not_frozen([slot.track])?;
                 let project = s.project();
                 if project
                     .track(slot.track)

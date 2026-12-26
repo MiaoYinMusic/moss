@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use super::*;
-use crate::support::Rig;
+use crate::support::{Rig, texts};
 use crate::test_server::TestServer;
 
 /// Anna with a microphone that is on, in a project that she shares through a server.
@@ -29,7 +29,7 @@ fn mic(session: &Session) -> MutexGuard<'_, Microphone> {
 
 fn is_off_because(rig: &mut Rig, reason: &str) {
     let changed = rig.tick();
-    assert_eq!(changed.notices, [reason]);
+    assert_eq!(texts(&changed), [reason]);
     assert!(changed.sharing);
     assert!(!rig.call().microphone);
     assert_eq!(rig.recording.talks_on(), None);
@@ -394,7 +394,7 @@ fn a_missing_encoder_is_reported_when_someone_tries_to_speak() {
         .collect();
     feed.feed(&voice, 0);
     talk.send(&shared);
-    assert_eq!(rig.tick().notices, [CANNOT_SEND]);
+    assert_eq!(texts(&rig.tick()), [CANNOT_SEND]);
     assert!(rig.tick().notices.is_empty());
 }
 

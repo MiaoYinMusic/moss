@@ -10,6 +10,7 @@ use moss_project_model::{
     Automated, Choice, ClipId, InputChannels, Loop, OverlappingAudio, OverlappingMidi, PointId,
     SendId, SlotId, TakeId, Ticks, TrackId, TrackKind,
 };
+use moss_project_session::FreezeState;
 
 use crate::audio_editor::AudioEvent;
 use crate::commands::*;
@@ -18,6 +19,7 @@ use crate::musical_typing::transpose_text;
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar::Display;
 use crate::project_window::layout::Lower;
+use crate::project_window::workspace::freeze_again;
 use crate::timeline::Tool;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::{DIVISIONS, Snap};
@@ -987,7 +989,7 @@ impl ProjectWindow {
                             });
                             shell.document.update(cx, |w, cx| {
                                 if let Err(error) = w.session().set_drag_mode(mode) {
-                                    w.complain(error.to_string(), cx);
+                                    w.complain(error, cx);
                                 }
                             });
                             cx.notify();
@@ -1125,6 +1127,22 @@ impl ProjectWindow {
         vec![renamed::<TakeOver>(label)]
     }
 
+    /// Named after what the selected tracks and those in their stacks do now.
+    fn freeze_item(&self, tracks: &[TrackId], cx: &Context<Self>) -> Option<Item> {
+        let session = self.document.read(cx).session();
+        let live = session.can_freeze(tracks);
+        let has_changed = |id: &TrackId| session.freeze_state(*id) == FreezeState::Changed;
+        Some(match (live.len(), session.can_unfreeze(tracks).len()) {
+            // None can be frozen, or all are on their way.
+            (0, 0) => return None,
+            (0, 1) => command::<UnfreezeTrack>(false),
+            (0, n) => renamed::<UnfreezeTrack>(format!("Unfreeze {n} Tracks")),
+            _ if live.iter().all(has_changed) => renamed::<FreezeTrack>(freeze_again(live.len())),
+            (1, _) => command::<FreezeTrack>(false),
+            (n, _) => renamed::<FreezeTrack>(format!("Freeze {n} Tracks")),
+        })
+    }
+
     fn track_items(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
         let w = self.document.read(cx);
         let track = w.selection().track.and_then(|id| w.project().track(id));
@@ -1166,6 +1184,7 @@ impl ProjectWindow {
         };
         let take_over = self.take_over_item(cx);
         let record = || switch::<ArmTrack>("Record Enable", state.armed);
+        let freeze = self.freeze_item(&tracks, cx);
         let for_others = || renamed::<RenderTrack>("Render for Others");
         let can_render = tracks.iter().any(|&id| {
             w.project().slots(id).iter().any(|slot| {
@@ -1193,6 +1212,7 @@ impl ProjectWindow {
                     .into_iter()
                     .chain((n > 0).then_some(solo))
                     .chain(can_arm.then(record))
+                    .chain(freeze)
                     .chain(can_render.then(for_others))
                     .collect(),
                 (track.stack.is_none() && w.project().stack_kind(id).is_none())
@@ -1208,6 +1228,7 @@ impl ProjectWindow {
                 Some(switch::<MuteTrack>("Mute", track.muted)),
                 Some(switch::<SoloTrack>("Solo", state.soloed)),
                 can_arm.then(record),
+                freeze,
             ]
             .into_iter()
             .flatten()

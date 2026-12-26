@@ -888,3 +888,149 @@ fn a_template_is_saved_beside_the_project_and_replaced_only_on_purpose() {
     let new = template.begin(&new, song.1.profile.me().clone()).unwrap();
     assert_eq!(new.project().clips().len(), 1);
 }
+
+/// What an agent reads in the overview. `null` for a track that plays live.
+fn freeze_states(song: &mut Song) -> Vec<Value> {
+    let read = json!({"kind":"project"});
+    let overview = (song.0).read(&mut song.1, &Pointing::default(), read);
+    let tracks = overview.unwrap()["tracks"].clone();
+    let tracks = tracks.as_array().unwrap().iter();
+    tracks.map(|track| track["freeze"].clone()).collect()
+}
+
+#[test]
+fn an_agent_freezes_the_tracks_of_a_stack() {
+    let mut song = Song::new();
+    song.edit(json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Bass"},
+        {"do":"add_region","track":"Bass","at":"1","length":"1 bar","notes":[["1","1 bar","C2",96]]},
+        {"do":"add_track","kind":"audio","name":"Voice"},
+        {"do":"create_track_stack","kind":"folder","tracks":["Pad","Bass","Voice"],"name":"Band"}
+    ]))
+    .unwrap();
+    let steps = song.1.history().len();
+    let queued = song
+        .edit(json!({"do":"freeze_track","track":"Band"}))
+        .unwrap();
+    assert!(queued["job"].is_u64(), "{queued}");
+    assert_eq!(
+        freeze_states(&mut song)[1..3],
+        ["freezing", "freezing"].map(Value::from)
+    );
+    let answer = song.finish(&queued);
+    assert_eq!(answer["result"]["tracks"], json!(["t1", "t2"]), "{answer}");
+    let remarks = answer["result"]["remarks"].to_string();
+    assert!(remarks.contains("t3 — “Voice” has no regions"), "{remarks}");
+    assert_eq!(song.1.history().len(), steps, "the song stays as it is");
+}
+
+#[test]
+fn an_edit_of_a_frozen_track_tells_an_agent_which_tracks_refuse_it() {
+    let mut song = Song::new();
+    song.render(json!({"do":"freeze_track","track":"Pad"}));
+    assert_eq!(freeze_states(&mut song), ["frozen".into(), Value::Null]);
+    let louder = json!({"do":"change_notes","regions":"r1","choose":{},"velocity":120});
+    let before = song.1.editor().document().clone();
+    let error = song.edit(louder.clone()).unwrap_err();
+    assert_eq!(error.text, "“Pad” is frozen. Unfreeze it first.");
+    assert_eq!(song.0.ids_of(&error.frozen), ["t1"]);
+    // Also what is more than an edit.
+    let arm = json!({"do":"arm_tracks","tracks":["Pad"],"on":true});
+    let error = song.edit(arm).unwrap_err();
+    assert_eq!(song.0.ids_of(&error.frozen), ["t1"], "{error}");
+    assert_eq!(song.1.editor().document(), &before);
+    song.edit(json!({"do":"set_strip","track":"Pad","volume_db":-6}))
+        .unwrap();
+    song.refuse(json!({"do":"freeze_track","track":"Pad"}), "frozen already");
+
+    // A request that unfreezes does nothing else, so that nobody reads "done" for an edit
+    // that came too early.
+    let both = json!([{"do":"unfreeze_track","track":"Pad"}, louder]);
+    song.refuse(both, "send this action alone");
+    let done = song
+        .edit(json!({"do":"unfreeze_track","track":"Pad"}))
+        .unwrap();
+    assert_eq!(done["done"][0]["tracks"], json!(["t1"]));
+    assert_eq!(freeze_states(&mut song), [Value::Null, Value::Null]);
+    song.edit(louder).unwrap();
+    song.refuse(
+        json!({"do":"unfreeze_track","track":"Pad"}),
+        "is not frozen",
+    );
+}
+
+#[test]
+fn an_agent_reads_which_tracks_are_still_frozen() {
+    let mut song = Song::new();
+    song.edit(json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Bass"},
+        {"do":"add_region","track":"Bass","at":"1","length":"1 bar","notes":[["1","1 bar","C2",96]]}
+    ]))
+    .unwrap();
+    song.render(json!({"do":"freeze_track","track":"Pad"}));
+    // Something is in the place of its file that cannot be deleted like one.
+    let folder = std::fs::read_dir(song.1.song().join("freeze")).unwrap();
+    for file in folder {
+        let path = file.unwrap().path();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(path).unwrap();
+    }
+    song.render(json!({"do":"freeze_track","track":"Bass"}));
+    let both = json!({"do":"unfreeze_track","tracks":["Pad","Bass"]});
+    let done = song.edit(both).unwrap()["done"][0].clone();
+    assert_eq!(done["tracks"], json!(["t2"]), "{done}");
+    let remarks = done["remarks"].to_string();
+    assert!(
+        remarks.contains("t1 — The file could not be deleted"),
+        "{done}"
+    );
+    let states = freeze_states(&mut song);
+    assert_eq!(states[..2], ["frozen".into(), Value::Null]);
+}
+
+/// Its parameters are known only while it runs, but that is not what helps.
+#[test]
+fn an_agent_that_turns_a_knob_of_a_frozen_plug_in_reads_why_it_cannot() {
+    let mut song = Song(ActionRunner::new("Band"), Rig::new("Anna"));
+    let (_, slot) = song.1.add_instrument("Bass");
+    song.edit(
+        json!({"do":"add_region","track":"Bass","at":"1","length":"1 bar",
+        "notes":[["1","1 bar","C2",96]]}),
+    )
+    .unwrap();
+    song.1.until("the plug-in has settings", |rig| {
+        rig.project().slot(slot).unwrap().state.is_some()
+    });
+    song.0.look(&song.1, &Pointing::default());
+    song.render(json!({"do":"freeze_track","track":"Bass"}));
+    let plugins = song.1.plugins.clone();
+    song.1
+        .until("no plug-in runs", |_| plugins.running().is_empty());
+    for edit in [
+        json!({"do":"set_parameter","slot":"s1","parameter":7,"value":0.8}),
+        json!({"do":"write_automation","target":{"slot":"s1","parameter":7},
+            "from":"1","to":"2","line":[0.2,0.8]}),
+    ] {
+        let error = song.edit(edit).unwrap_err();
+        assert!(error.text.contains("“Bass” is frozen."), "{error}");
+        assert_eq!(song.0.ids_of(&error.frozen), ["t1"], "{error}");
+    }
+}
+
+#[test]
+fn an_agent_reads_that_a_track_has_changed_and_can_cancel_a_freeze() {
+    let mut song = Song::new();
+    song.render(json!({"do":"freeze_track","track":"Pad"}));
+    song.edit(json!({"do":"set_tempo","at":"1","bpm":90}))
+        .unwrap();
+    song.1.tick();
+    assert_eq!(freeze_states(&mut song)[0], "changed");
+    let queued = song
+        .edit(json!({"do":"freeze_track","track":"Pad"}))
+        .unwrap();
+    let job = queued["job"].as_u64().unwrap();
+    assert!(song.0.cancel(&mut song.1, job));
+    let answer = song.finish(&queued);
+    assert!(answer["error"].is_string(), "{answer}");
+    assert_eq!(freeze_states(&mut song)[0], "changed");
+}

@@ -229,6 +229,13 @@ impl ActionRunner {
         self.shared.names.borrow_mut()
     }
 
+    /// The ids by which an agent knows these tracks.
+    pub fn ids_of(&mut self, tracks: &[TrackId]) -> Vec<String> {
+        let mut names = self.names();
+        let tracks = tracks.iter().map(|id| Thing::Track(*id));
+        tracks.map(|track| names.of(track)).collect()
+    }
+
     // Unconfirmed requests are known only while this project is open.
     // A confirmed request can also be found in a reopened project's history.
     pub(crate) fn parameter_steps(
@@ -541,10 +548,7 @@ impl ActionRunner {
                 let mut answer = json!({"done":reports,"names_are_data":true});
                 if let Some(work) = work {
                     let parameter = if let crate::jobs::Work::Parameters(slot, _) = work {
-                        if !session
-                            .prepare_parameter_edit(slot)
-                            .map_err(|e| Problem::new(e.to_string()))?
-                        {
+                        if !session.prepare_parameter_edit(slot)? {
                             return Ok(Outcome::NotYet(
                                 "Waiting for the previous plug-in settings to be saved.".into(),
                             ));
@@ -872,11 +876,7 @@ impl ActionRunner {
         });
         let slots = ids.filter_map(|id| session.editor().parameter_slot(*id));
         for slot in slots.collect::<Vec<_>>() {
-            if session.plugin_parameters(slot).is_some()
-                && !session
-                    .prepare_parameter_edit(slot)
-                    .map_err(|e| Problem::new(e.to_string()))?
-            {
+            if session.plugin_parameters(slot).is_some() && !session.prepare_parameter_edit(slot)? {
                 return Err(Problem::new(
                     "Wait for the latest plug-in settings to be saved before undoing.",
                 ));

@@ -51,7 +51,7 @@ impl Rig<'_> {
         slot
     }
 
-    fn press_all(&mut self, keys: &[&'static str]) {
+    pub(super) fn press_all(&mut self, keys: &[&'static str]) {
         for key in keys {
             self.press(key, false);
             self.cx.run_until_parked();
