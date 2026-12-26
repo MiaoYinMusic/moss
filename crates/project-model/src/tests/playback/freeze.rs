@@ -525,6 +525,13 @@ const VOICE: &[Row] = &[
     ("a cut that nobody hears", Nothing, |s| {
         s.e.split_clips(&[s.other], 5 * BAR).map(drop)
     }),
+    ("a crossfade that nobody hears", Nothing, |s| {
+        s.e.group("Fade", |e| {
+            e.split_clips(&[s.other], 5 * BAR)?;
+            e.set_fade_type(&[s.other], FadeType::X)?;
+            e.set_fade_length(&[s.other], false, 50.0)
+        })
+    }),
     ("the fader", Nothing, |s| s.e.set_volume(s.voice, -7.0)),
 ];
 
@@ -681,19 +688,19 @@ fn a_stretched_recording_that_slips_by_less_than_a_frame_has_another_key() {
     assert_ne!(before.1, after.1);
 }
 
-/// The file of a version can be turned down, so that nothing in it is too loud.
+/// The file can be turned down, so that nothing in it is too loud.
 #[test]
-fn a_version_with_another_gain_has_another_key() {
+fn a_version_with_another_file_or_gain_has_another_key() {
     let mut s = Song::new(editor(0));
     let clip = s.e.project().clip(s.first).unwrap();
     let recipe = s.e.project().recipe_for(clip).unwrap();
-    let keys = [1.0, 0.5].map(|gain| {
+    let mut key = |file, gain| {
         let version = s.e.publish_version(NewVersion {
             is_cut: false,
             source: s.source,
             slots: vec![s.organ],
             recipe,
-            file: hash(77),
+            file: hash(file),
             gain,
             bpm: Bpm::default(),
             beat_zero: 0,
@@ -702,8 +709,31 @@ fn a_version_with_another_gain_has_another_key() {
         });
         s.e.pin_version(s.first, Some(version.unwrap())).unwrap();
         s.key(s.keys).unwrap()
+    };
+    let first = key(77, 1.0);
+    assert_ne!(first, key(77, 0.5));
+    assert_ne!(first, key(78, 1.0));
+}
+
+#[test]
+fn a_controller_or_signature_with_another_value_has_another_key() {
+    let mut s = Song::new(editor(0));
+    let mut key = |edit: &dyn Fn(&mut Song)| {
+        edit(&mut s);
+        let key = s.key(s.keys).unwrap();
+        s.e.undo(UndoScope::Everything).unwrap();
+        key
+    };
+    let [half, full] = [0.5, 1.0]
+        .map(|amount| key(&|s| drop(s.e.add_controls(s.source, &[pedal(0, amount)]).unwrap())));
+    assert_ne!(half, full);
+    let [three, four] = [3, 4].map(|beats| {
+        key(&|s| {
+            s.e.set_signature(BAR, TimeSignature::new(beats, 8))
+                .unwrap()
+        })
     });
-    assert_ne!(keys[0], keys[1]);
+    assert_ne!(three, four);
 }
 
 #[test]
@@ -846,6 +876,19 @@ fn an_edit_that_ends_where_it_began_passes() {
         e.rename_clips(&[s.first], "Verse")
     })
     .unwrap();
+}
+
+/// So its file is still there if it comes back.
+#[test]
+fn a_frozen_track_that_goes_away_has_not_changed() {
+    let mut s = Song::new(editor(0));
+    s.freeze(&[s.keys]);
+    s.e.group("Tidy Up", |e| {
+        e.delete_clips(&[s.first])?;
+        e.delete_tracks(&[s.keys])
+    })
+    .unwrap();
+    assert!(s.e.take_edited().is_empty());
 }
 
 #[test]
