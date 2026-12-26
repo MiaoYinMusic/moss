@@ -467,13 +467,9 @@ impl ProjectFolder {
     }
 
     pub(crate) fn is_read_only(&self) -> bool {
-        self.log
-            .metadata()
-            .is_ok_and(|m| m.permissions().readonly())
-            || self
-                .path
-                .metadata()
-                .is_ok_and(|m| m.permissions().readonly())
+        let is_marked =
+            |meta: io::Result<fs::Metadata>| meta.is_ok_and(|m| m.permissions().readonly());
+        is_marked(self.log.metadata()) || cfg!(unix) && is_marked(self.path.metadata())
     }
 
     pub(crate) fn append(&mut self, change: &Change, local: bool) -> io::Result<()> {
