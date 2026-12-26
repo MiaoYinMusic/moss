@@ -10,6 +10,7 @@ use moss_project_model::{
     Automated, Choice, ClipId, InputChannels, Loop, OverlappingAudio, OverlappingMidi, PointId,
     SendId, SlotId, TakeId, Ticks, TrackId, TrackKind,
 };
+use moss_project_session::FreezeState;
 
 use crate::audio_editor::AudioEvent;
 use crate::commands::*;
@@ -1107,6 +1108,23 @@ impl ProjectWindow {
         vec![renamed::<TakeOver>(label)]
     }
 
+    /// Named after what the selected tracks and those in their stacks do now.
+    fn freeze_item(&self, tracks: &[TrackId], cx: &Context<Self>) -> Option<Item> {
+        let session = self.document.read(cx).session();
+        let all = session.freeze_targets(tracks);
+        let is = |state: FreezeState| move |id: &&TrackId| session.freeze_state(**id) == state;
+        let live = all.len() - all.iter().filter(is(FreezeState::Frozen)).count();
+        let changed = all.iter().filter(is(FreezeState::Changed)).count();
+        Some(match (all.len(), live) {
+            (0, _) => return None,
+            (1, 0) => command::<UnfreezeTrack>(false),
+            (n, 0) => renamed::<UnfreezeTrack>(format!("Unfreeze {n} Tracks")),
+            (_, n) if n == changed => renamed::<FreezeTrack>("Freeze Again"),
+            (_, 1) => command::<FreezeTrack>(false),
+            (_, n) => renamed::<FreezeTrack>(format!("Freeze {n} Tracks")),
+        })
+    }
+
     fn track_items(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
         let w = self.document.read(cx);
         let track = w.selection().track.and_then(|id| w.project().track(id));
@@ -1148,6 +1166,7 @@ impl ProjectWindow {
         };
         let take_over = self.take_over_item(cx);
         let record = || switch::<ArmTrack>("Record Enable", state.armed);
+        let freeze = self.freeze_item(&tracks, cx);
         let for_others = || renamed::<RenderTrack>("Render for Others");
         let can_render = tracks.iter().any(|&id| {
             w.project().slots(id).iter().any(|slot| {
@@ -1175,6 +1194,7 @@ impl ProjectWindow {
                     .into_iter()
                     .chain((n > 0).then_some(solo))
                     .chain(can_arm.then(record))
+                    .chain(freeze)
                     .chain(can_render.then(for_others))
                     .collect(),
                 (track.stack.is_none() && w.project().stack_kind(id).is_none())
@@ -1190,6 +1210,7 @@ impl ProjectWindow {
                 Some(switch::<MuteTrack>("Mute", track.muted)),
                 Some(switch::<SoloTrack>("Solo", state.soloed)),
                 can_arm.then(record),
+                freeze,
             ]
             .into_iter()
             .flatten()

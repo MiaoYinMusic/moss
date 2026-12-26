@@ -937,6 +937,18 @@ impl Workspace {
         }
     }
 
+    pub fn freeze_selected(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |session| {
+            session.freeze_tracks(&session.selected_tracks())
+        });
+    }
+
+    pub fn unfreeze_selected(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |session| {
+            session.unfreeze_tracks(&session.selected_tracks())
+        });
+    }
+
     pub fn freeze_changed(&mut self, cx: &mut Context<Self>) {
         self.change(cx, |session| {
             session.freeze_tracks(&session.changed_since_freeze())

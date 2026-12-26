@@ -437,6 +437,23 @@ impl ProjectWindow {
         });
         let selected = w.session().selected_tracks();
         let audio_ids = w.session().audio_tracks(&selected);
+        let session = w.session();
+        let root = root
+            .when(!session.can_freeze(&selected).is_empty(), |root| {
+                root.on_action(in_shell::<FreezeTrack>(cx, |this, cx| {
+                    this.document.update(cx, Workspace::freeze_selected);
+                }))
+            })
+            .when(!session.can_unfreeze(&selected).is_empty(), |root| {
+                root.on_action(in_shell::<UnfreezeTrack>(cx, |this, cx| {
+                    this.document.update(cx, Workspace::unfreeze_selected);
+                }))
+            })
+            .when(!session.changed_since_freeze().is_empty(), |root| {
+                root.on_action(in_shell::<FreezeChangedTracks>(cx, |this, cx| {
+                    this.document.update(cx, Workspace::freeze_changed);
+                }))
+            });
         let root = root.when(audio::flex_track(w).is_some(), |root| {
             root.on_action(in_shell::<ToggleFlex>(cx, Self::toggle_flex))
         });

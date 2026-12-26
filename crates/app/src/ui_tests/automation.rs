@@ -123,13 +123,13 @@ impl Rig<'_> {
         assert_eq!(self.shell(|s| s.open_popup), Some(popup));
     }
 
-    fn labels(&mut self, popup: Popup) -> Vec<String> {
+    pub(super) fn labels(&mut self, popup: Popup) -> Vec<String> {
         let shell = self.shell.clone();
         self.cx
             .update(|window, cx| shell.update(cx, |shell, cx| shell.labels(popup, window, cx)))
     }
 
-    fn choose(&mut self, popup: Popup, label: &'static str) {
+    pub(super) fn choose(&mut self, popup: Popup, label: &'static str) {
         self.open_menu(popup);
         self.click_widget(label);
     }
