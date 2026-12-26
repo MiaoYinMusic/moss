@@ -1300,6 +1300,7 @@ impl Sharing {
     pub fn follow_state(&self) -> FollowState {
         FollowState {
             is_following: self.room.is_following(),
+            comes_back: false,
             leader: self.room.leader(),
         }
     }

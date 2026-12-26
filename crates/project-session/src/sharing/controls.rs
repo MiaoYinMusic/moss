@@ -115,6 +115,8 @@ pub struct PersonState {
 pub struct FollowState {
     /// This computer plays what the room plays.
     pub is_following: bool,
+    /// A recording is for oneself. This one goes back into the room afterwards.
+    pub comes_back: bool,
     /// Who has started or stopped it last.
     pub leader: Option<PersonId>,
 }

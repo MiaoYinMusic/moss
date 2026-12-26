@@ -1023,6 +1023,7 @@ mod tests {
             FollowState {
                 is_following: true,
                 leader: Some(id),
+                ..FollowState::default()
             },
             vec![],
         );
