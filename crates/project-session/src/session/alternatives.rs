@@ -4,8 +4,8 @@
 //! that both songs have:
 //!
 //! 1. Refuse while something could still land in the wrong song.
-//! 2. Read the other one, and fetch the last settings of the plug-ins. Until here, a reason to
-//!    refuse changes nothing.
+//! 2. Read the other one, see whether the disk has room, and fetch the last settings of the
+//!    plug-ins. Until here, a reason to refuse changes nothing.
 //! 3. End what belongs to the song that is left, and write it there.
 //! 4. Go to the other one. The log says so, and there is no way back.
 //! 5. Begin with it as after opening, and go on at the same bar.
@@ -30,10 +30,12 @@ impl Session {
     /// Makes an alternative that begins with the song as it is now, and opens it.
     pub fn new_alternative(&mut self, name: &str) -> Result<ChangeId, SessionError> {
         self.check_leaving()?;
-        self.core.editor.check_new_alternative(name)?;
+        let name = self.core.editor.check_new_alternative(name)?;
+        self.check_name(&name, None)?;
         self.fetch_settings()?;
         self.leave_song();
-        let id = self.core.editor.new_alternative(name)?;
+        let id = self.core.editor.new_alternative(&name)?;
+        self.recording.forget_undone();
         // The song is the same, and so is all that was made of it.
         self.core.changed.project.other = true;
         self.core.changed = self.tick();
@@ -72,7 +74,20 @@ impl Session {
     }
 
     pub fn rename_alternative(&mut self, id: ChangeId, name: &str) -> Result<(), SessionError> {
+        self.check_name(name.trim(), Some(id))?;
         self.edit_alternatives(|editor| editor.rename_alternative(id, name))
+    }
+
+    /// The menu and the answers to agents tell them apart by their names.
+    fn check_name(&self, name: &str, of: Option<ChangeId>) -> Result<(), SessionError> {
+        let all = self.core.editor.alternatives();
+        match all.iter().any(|it| it.name == name && Some(it.id) != of) {
+            true => Err(SessionError::say(
+                "There is an alternative with this name already, or a deleted one. Choose another \
+                 name.",
+            )),
+            false => Ok(()),
+        }
     }
 
     /// The list is no part of any song, so this is no step to undo.
@@ -108,8 +123,10 @@ impl Session {
         self.sounds.check_leaving()
     }
 
-    /// The last movements of knobs belong to the song that is left.
+    /// The last movements of knobs belong to the song that is left. On a full disk, they and
+    /// what [`leave_song`](Self::leave_song) writes would be lost.
     fn fetch_settings(&mut self) -> Result<(), SessionError> {
+        self.core.editor.check_disk()?;
         self.finish_settings(false);
         let Some((plugin, track)) = self.sounds.unsaved_plugin() else {
             return Ok(());

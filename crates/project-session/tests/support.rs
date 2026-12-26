@@ -435,6 +435,7 @@ impl PluginHost for FakePlugins {
             late_snapshot: Cell::default(),
             refuse: Cell::default(),
             keeps_settings: Cell::default(),
+            loads_late: RefCell::default(),
             delay_load: Cell::default(),
             refuse_load: Cell::default(),
             sets: RefCell::default(),
@@ -476,7 +477,10 @@ pub struct FakePlugin {
     pub refuse: Cell<bool>,
     /// It does not answer when it is asked for its settings, or gets some.
     pub keeps_settings: Cell<bool>,
+    /// It takes settings only in [`finish_loading`](Self::finish_loading), also those that
+    /// nobody waits for any more.
     pub delay_load: Cell<bool>,
+    loads_late: RefCell<Vec<(u8, u8)>>,
     pub refuse_load: Cell<bool>,
     pub sets: RefCell<Vec<(u32, f64)>>,
     note_ports: [bool; 2],
@@ -490,11 +494,27 @@ struct Settings {
     has_crashed: AtomicBool,
 }
 
+impl Settings {
+    /// This is no change that has to be saved.
+    fn load(&self, knob: u8, other: u8) {
+        self.knob.store(knob, Relaxed);
+        self.other.store(other, Relaxed);
+    }
+}
+
 impl FakePlugin {
     /// As if the user had turned the only knob, from 0 to 255.
     pub fn turn_knob(&self, value: u8) {
         self.settings.knob.store(value, Relaxed);
         self.settings.changes.fetch_add(1, Relaxed);
+    }
+
+    #[allow(dead_code)]
+    pub fn finish_loading(&self) {
+        self.delay_load.set(false);
+        for (knob, other) in self.loads_late.take() {
+            self.settings.load(knob, other);
+        }
     }
 
     pub fn gesture(&self, host_nanos: u64, edit: ParameterEdit) {
@@ -689,15 +709,15 @@ impl LoadedPlugin for Loaded {
         if self.0.refuse_load.get() {
             return self.reply(Err("it has no sample"));
         }
+        if !self.0.delay_load.get() {
+            self.0.settings.load(knob, other);
+            return self.reply(Ok(()));
+        }
+        self.0.loads_late.borrow_mut().push((knob, other));
         let plugin = self.0.clone();
-        Box::pin(future::poll_fn(move |_| {
-            if plugin.delay_load.get() {
-                return std::task::Poll::Pending;
-            }
-            // Loading is no change that has to be saved.
-            plugin.settings.knob.store(knob, Relaxed);
-            plugin.settings.other.store(other, Relaxed);
-            std::task::Poll::Ready(Ok(()))
+        Box::pin(future::poll_fn(move |_| match plugin.delay_load.get() {
+            true => std::task::Poll::Pending,
+            false => std::task::Poll::Ready(Ok(())),
         }))
     }
 

@@ -544,6 +544,15 @@ impl ProjectFolder {
         self.append_record(1, &bytes)
     }
 
+    /// Whether there is room for some more edits. A crash in here leaves zeros at the end, and
+    /// those are no record.
+    pub(crate) fn check_log(&mut self) -> io::Result<()> {
+        let result = self.log.write_all(&[0; 16 * 1024]);
+        self.log.set_len(self.log_length)?;
+        self.log.seek(SeekFrom::Start(self.log_length))?;
+        result
+    }
+
     fn append_record(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
         let length = u32::try_from(payload.len() + 1)
             .map_err(|_| io::Error::other("the change is larger than 4 GB"))?;

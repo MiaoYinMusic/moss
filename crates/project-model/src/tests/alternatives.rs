@@ -188,7 +188,12 @@ fn what_is_not_possible_leaves_no_trace() {
     .unwrap();
     assert_eq!(e.unsent().count(), count);
 
+    let log = || std::fs::read(scratch.project().join("changes.log")).unwrap();
+    let before = log();
+    e.check_disk().unwrap();
+    assert_eq!(log(), before);
     e.folder_mut().unwrap().break_log();
+    assert!(matches!(e.check_disk(), Err(EditError::Disk(_))));
     assert!(matches!(e.new_alternative("A"), Err(EditError::Disk(_))));
     assert!(matches!(
         e.open_alternative(ChangeId::MAIN),

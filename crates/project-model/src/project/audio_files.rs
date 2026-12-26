@@ -29,7 +29,7 @@ pub struct AudioFile {
     /// The zones of Samplers that play it.
     pub zones: Vec<ZoneId>,
     /// The other alternatives that play it, also deleted ones, which can come back. Only
-    /// known if nothing here does.
+    /// if nothing here does.
     pub alternatives: Vec<ChangeId>,
     /// What the regions and zones play of it, sorted, without overlaps. Without what a
     /// crossfade plays beyond the edge of a region.

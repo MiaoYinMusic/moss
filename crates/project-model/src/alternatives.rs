@@ -638,8 +638,7 @@ impl Editor {
     /// Like all that follows, this is no edit of the song. So it fails within a gesture, also
     /// one that only [`Self::with_groups`] has begun.
     pub fn new_alternative(&mut self, name: &str) -> Result<ChangeId, EditError> {
-        self.check_new_alternative(name)?;
-        let name = a_name(name)?;
+        let name = self.check_new_alternative(name)?;
         if self.is_shared() {
             if self.has_more_than_others() {
                 return Err(EditError::Impossible(
@@ -694,13 +693,14 @@ impl Editor {
     }
 
     /// Whether [`Self::new_alternative`] can work: what a person can do something about.
-    pub fn check_new_alternative(&self, name: &str) -> Result<(), EditError> {
+    /// Returns the name as it will be.
+    pub fn check_new_alternative(&self, name: &str) -> Result<String, EditError> {
         self.between_gestures()?;
         self.alternatives.check()?;
         if self.folder().is_none() {
             return Err(NOT_SAVED);
         }
-        a_name(name).map(drop)
+        a_name(name)
     }
 
     /// When something was changed last in an alternative, or when it was made.
@@ -729,7 +729,7 @@ impl Editor {
             *found = Some((key, uses));
         }
         for (file, id) in found.iter().flat_map(|(_, uses)| uses) {
-            if let Some(row) = files.get_mut(file) {
+            if let Some(row) = files.get_mut(file).filter(|row| row.uses() == 0) {
                 row.alternatives.push(*id);
             }
         }

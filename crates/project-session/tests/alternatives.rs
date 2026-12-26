@@ -88,9 +88,7 @@ fn organ(rig: &Rig) -> Rc<FakePlugin> {
 }
 
 fn name(rig: &Rig) -> String {
-    let open = rig.editor().alternative();
-    let all = rig.editor().alternatives().into_iter();
-    all.filter(|it| it.id == open).map(|it| it.name).collect()
+    rig.editor().alternative_name()
 }
 
 fn log(rig: &Rig) -> Vec<u8> {
@@ -580,7 +578,7 @@ fn a_quick_way_there_and_back_ends_with_the_right_settings() {
     }
     rig.open_alternative(ChangeId::MAIN).unwrap();
     rig.play_for(MOMENT);
-    plugin.delay_load.set(false);
+    plugin.finish_loading();
     wait(&mut rig);
     assert_eq!(plugin.knob(), 40);
 }
@@ -713,9 +711,10 @@ fn an_interrupted_recording_is_answered_first() {
 
 #[test]
 fn a_plugin_that_does_not_give_its_settings_is_named() {
-    let (mut rig, _, _) = song();
+    let (mut rig, keys, _) = song();
     let slow = rig.new_alternative("Slow").unwrap();
     let plugin = organ(&rig);
+    rig.set_automation_mode(&[keys], AutomationMode::Latch);
     plugin.keeps_settings.set(true);
     plugin.turn_knob(99);
     let start = std::time::Instant::now();
@@ -726,6 +725,7 @@ fn a_plugin_that_does_not_give_its_settings_is_named() {
          would be lost. Try again. If that does not help, close the song and open it again.",
     );
     assert!(start.elapsed() < Duration::from_secs(6));
+    assert_eq!(rig.automation_mode(keys), AutomationMode::Latch);
     assert_eq!(plugin.knob(), 99);
     plugin.keeps_settings.set(false);
     rig.open_alternative(ChangeId::MAIN).unwrap();
@@ -791,8 +791,11 @@ fn a_new_alternative_needs_a_name() {
     let (mut rig, keys, _) = song();
     rig.set_automation_mode(&[keys], AutomationMode::Touch);
     let before = (shown(&rig), log(&rig));
+    let taken = "There is an alternative with this name already, or a deleted one. Choose another \
+         name.";
     for (name, why) in [
         (" ", "An alternative needs a name."),
+        ("Main ", taken),
         (
             "A\nB",
             "This name is too long for an alternative, or has a line break or hidden characters.",
@@ -801,6 +804,13 @@ fn a_new_alternative_needs_a_name() {
         assert_eq!(rig.new_alternative(name).unwrap_err().to_string(), why);
     }
     assert_eq!((shown(&rig), log(&rig)), before);
+    let slow = rig.new_alternative("Slow").unwrap();
+    rig.rename_alternative(slow, " Slow").unwrap();
+    let why = rig.rename_alternative(slow, "Main").unwrap_err();
+    assert_eq!(why.to_string(), taken);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    rig.delete_alternative(slow).unwrap();
+    assert_eq!(rig.new_alternative("Slow").unwrap_err().to_string(), taken);
 }
 
 // ---- the list, files and copies ---------------------------------------------------

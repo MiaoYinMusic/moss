@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use moss_audio_engine::{AudioProcessor, NoteEvent, TestSynth, Transport, host_time_from_nanos};
 use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
-use moss_project_model::{TICKS_PER_QUARTER as BEAT, Ticks, TrackKind};
+use moss_project_model::{ChangeId, TICKS_PER_QUARTER as BEAT, Ticks, TrackKind};
 
 use super::capture_tests::send;
 use super::*;
@@ -1049,6 +1049,40 @@ fn what_a_full_disk_refuses_can_be_saved_on_another_one() {
         .path(&moss_media_files::Hash(file.0))
         .expect("the copy has the audio");
     assert!(path.starts_with(&copy), "{path:?}");
+}
+
+#[test]
+fn what_a_full_disk_refuses_and_undo_hides_goes_into_no_other_alternative() {
+    for begins in [true, false] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Keys");
+        rig.new_alternative("Slow").unwrap();
+        rig.select_track(Some(track));
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME);
+        rig.play_live(LiveEvent::NoteOn {
+            key: 60,
+            velocity: 100,
+        });
+        rig.play_for(BAR_TIME / 4);
+        rig.recording.disk_is_full = true;
+        rig.stop();
+        rig.play_for(3 * BAR_TIME);
+        assert!(rig.recording.is_refused());
+        // It must go somewhere first.
+        assert!(rig.open_alternative(ChangeId::MAIN).is_err());
+        assert!(rig.new_alternative("Short").is_err());
+        rig.undo(UndoScope::Edits).unwrap();
+        rig.recording.disk_is_full = false;
+        match begins {
+            true => rig.new_alternative("Short").map(drop).unwrap(),
+            false => rig.open_alternative(ChangeId::MAIN).unwrap(),
+        }
+        assert!(!rig.can_redo_recording());
+        rig.play_for(BAR_TIME);
+        assert!(rig.redo(UndoScope::Edits).is_err());
+        assert_eq!(rig.project().clips().len(), 0);
+    }
 }
 
 #[test]

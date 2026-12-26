@@ -635,6 +635,11 @@ impl Editor {
         Ok(())
     }
 
+    /// Whether the disk takes edits now. Leaves nothing there.
+    pub fn check_disk(&mut self) -> Result<(), EditError> {
+        self.saved()?.check_log().map_err(EditError::Disk)
+    }
+
     /// Alternatives are not a part of a gesture.
     pub(crate) fn between_gestures(&self) -> Result<(), EditError> {
         match self.draft.is_none() && self.gesture.is_none() {
