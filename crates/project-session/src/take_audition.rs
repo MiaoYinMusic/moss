@@ -196,7 +196,7 @@ impl Session {
         (start.max(from), end.min(to))
     }
 
-    /// The other microphones that change with it must be there too.
+    /// The other microphones that change with it must be there too, and none may play a file.
     fn check_takes(
         &self,
         project: &Project,
@@ -204,6 +204,9 @@ impl Session {
         clip: &Clip,
         take: TakeId,
     ) -> Result<(), SessionError> {
+        let tracks = || dirty.tracks.iter().copied().chain([clip.track]);
+        self.core.editor.check_not_frozen(tracks())?;
+        self.core.check_thawed(tracks())?;
         self.sounds.check_take(project, clip, take)?;
         for other in dirty.tracks.iter().flat_map(|id| project.clips_on(*id)) {
             let before = self.project().clip(other.id).and_then(|c| c.chosen);
@@ -236,8 +239,6 @@ impl Session {
                 )));
             }
         }
-        self.core.editor.check_not_frozen([clip.track])?;
-        self.core.check_thawed([clip.track])?;
         if self.recording.replaces_regions(clip.track)
             && let Some(track) = project.track(clip.track)
         {
