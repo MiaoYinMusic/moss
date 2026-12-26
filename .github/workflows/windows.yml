@@ -27,12 +27,16 @@ jobs:
         include:
           - part: compile
             run: cargo clippy --offline --locked --workspace --lib --bins --keep-going --message-format short
-          # The crates without a window, from the bottom up. More of them as they are finished.
           - part: tests
-            run: >-
-              cargo test --offline --locked --no-fail-fast
-              -p moss-project-model -p moss-media-files -p moss-sharing-network -p moss-sharing
-              -p moss-audio-engine -p moss-actions -p moss-project-session
+            # The crates without a window first. One that does not compile stops only its own line.
+            run: |
+              cargo() { command cargo "$1" --offline --locked --no-fail-fast "${@:2}" || failed=1; }
+              cargo test -p moss-project-model -p moss-media-files -p moss-sharing-network
+              cargo test -p moss-sharing -p moss-audio-engine -p moss-actions -p moss-project-session
+              cargo test -p moss-effects -p moss-midi-input -p moss-voice-chat
+              cargo test -p moss-plugin-host --lib --bins
+              cargo test -p moss-ui-kit -p moss --lib --bins
+              exit ${failed:-0}
     name: Windows ${{ matrix.part }}
     runs-on: windows-2025
     timeout-minutes: 75
