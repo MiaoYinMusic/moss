@@ -27,7 +27,7 @@ impl Rig<'_> {
 
 #[gpui::test]
 fn an_area_fills_the_view_and_clicks_go_back(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
+    let r = Rig::new(cx);
     let roll = r.roll.clone();
     r.cx.update(|_, cx| {
         cx.subscribe(&roll, |_, _: &OpenMenu, _| panic!("opened a menu"))
@@ -117,7 +117,7 @@ fn the_tool_outlives_an_edit_but_not_escape_or_another_region(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a_crosshair_shows_the_tool(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
+    let r = Rig::new(cx);
     let note = r.at(1200 * T, 60);
     let roll = r.roll.clone();
     let mut cursor = |keys| {
