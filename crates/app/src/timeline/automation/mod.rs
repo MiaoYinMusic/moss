@@ -198,6 +198,16 @@ enum Kind {
 }
 
 impl CurveDrag {
+    /// The track whose sound in front of the fader it changes.
+    pub fn changed_track(&self, project: &Project) -> Option<TrackId> {
+        let (Automated::Knob(slot, _) | Automated::Parameter(slot, _)) = self.lane.of else {
+            return None;
+        };
+        let is_edit = self.has_moved && !matches!(self.kind, Kind::Range { .. });
+        let slot = project.slot(slot).filter(|slot| is_edit && !slot.bypassed);
+        slot.map(|slot| slot.track)
+    }
+
     /// Whether somebody has taken away what is dragged, or has changed the line that is bent.
     pub fn is_gone(&self, project: &Project) -> bool {
         let points = project.points(self.lane.of);

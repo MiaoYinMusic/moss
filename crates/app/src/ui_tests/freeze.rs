@@ -1,8 +1,8 @@
 //! Test what a frozen track refuses, and how somebody freezes and unfreezes from the window.
 
 use super::*;
-use moss_project_model::{NewNote, StackKind};
-use moss_project_session::{FreezeState, Instrument, Offer};
+use moss_project_model::{Automated, NewNote, StackKind};
+use moss_project_session::{Effect, FreezeState, Instrument, Offer};
 
 use crate::commands::{FreezeChangedTracks, FreezeTrack, UnfreezeTrack};
 
@@ -54,6 +54,35 @@ impl<'a> Song<'a> {
         song
     }
 
+    /// The first track is frozen, and has a curve for its fader and one for an effect.
+    fn with_curves(cx: &'a mut TestAppContext) -> (Self, Automated) {
+        let mut song = Self::new(cx);
+        let track = song.tracks[BASS];
+        let knob = song.change(|s| {
+            let effect = s.insert_effect(track, Effect::Reverb, None).unwrap();
+            let knob = Automated::Knob(effect, Effect::Reverb.parameters()[0].id);
+            for of in [Automated::Volume(track), knob] {
+                let points = [(0, 0.5), (8, 0.5), (10, 0.9)];
+                let points = points.map(|(beat, value)| (beat * TICKS_PER_QUARTER, value));
+                s.edit(|e| e.add_points(of, &points)).unwrap();
+            }
+            s.freeze_track(track).unwrap();
+            knob
+        });
+        song.wait_for([FreezeState::Frozen, FreezeState::Live]);
+        (song, knob)
+    }
+
+    /// The curve in the lane of the first track.
+    fn show(&mut self, of: Automated) {
+        let (track, timeline) = (self.tracks[BASS], self.rig.timeline.clone());
+        timeline.update(self.rig.cx, |t, cx| {
+            t.automation.is_shown = true;
+            t.show_in_lane(track, 0, of, cx);
+        });
+        self.rig.frames();
+    }
+
     fn change<R>(&mut self, change: impl FnOnce(&mut Session) -> R) -> R {
         let document = self.rig.document.clone();
         let result = document.update(self.rig.cx, |w, cx| w.with_session(cx, change));
@@ -86,6 +115,11 @@ impl<'a> Song<'a> {
         })
     }
 
+    fn dismiss(&mut self) {
+        let document = self.rig.document.clone();
+        document.update(self.rig.cx, Workspace::dismiss_notice);
+    }
+
     fn select(&mut self, tracks: &[usize]) {
         for (n, &track) in tracks.iter().enumerate() {
             let shift = n > 0;
@@ -98,6 +132,12 @@ impl<'a> Song<'a> {
             );
         }
         self.rig.frames();
+    }
+
+    /// In the region of a track, a quarter from its start.
+    fn in_region(&mut self, track: usize) -> Point<Pixels> {
+        let at = self.rig.at(TICKS_PER_QUARTER, track);
+        point(at.x, self.rig.at(0, track).y)
     }
 }
 
@@ -131,6 +171,77 @@ fn a_notice_offers_only_what_is_left_to_do(cx: &mut TestAppContext) {
     song.rig.frames();
     assert!(song.banner().is_some());
     assert!(!song.rig.is_shown("unfreeze"));
+}
+
+#[gpui::test]
+fn a_drag_on_a_frozen_track_ends_where_it_begins(cx: &mut TestAppContext) {
+    let mut song = Song::frozen(cx);
+    let from = song.in_region(BASS);
+    let none = Modifiers::default();
+    song.rig
+        .cx
+        .simulate_mouse_down(from, MouseButton::Left, none);
+    // A click selects it all the same.
+    song.rig
+        .cx
+        .simulate_mouse_move(from + point(px(2.), px(0.)), MouseButton::Left, none);
+    assert_eq!(song.banner(), None);
+    let step = |song: &mut Song, x: f32| {
+        let to = from + point(px(x), px(0.));
+        song.rig.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    };
+    step(&mut song, 6.);
+    let (text, _) = song.banner().expect("it says why at once");
+    assert_eq!(text, "“Bass” is frozen. Unfreeze it first.");
+    song.rig
+        .timeline(|t| assert!(t.gesture.is_none() && t.preview.is_empty()));
+    song.dismiss();
+    step(&mut song, 60.);
+    step(&mut song, 120.);
+    let to = from + point(px(120.), px(0.));
+    song.rig.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert_eq!(song.banner(), None, "once is enough");
+    let bass = song.regions[BASS];
+    assert_eq!(song.rig.clip(bass), (song.tracks[BASS], 0));
+    assert_eq!(song.rig.selected(), [bass]);
+}
+
+#[gpui::test]
+fn a_copy_leaves_a_frozen_track_as_it_is(cx: &mut TestAppContext) {
+    let mut song = Song::frozen(cx);
+    let keys = song.tracks[KEYS];
+    song.change(|s| s.unfreeze_track(keys).unwrap());
+    let (from, to) = (song.in_region(BASS), song.rig.at(20 * TICKS_PER_QUARTER, 1));
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    song.rig.drag_moves(from, to, alt);
+    song.rig.cx.simulate_mouse_up(to, MouseButton::Left, alt);
+    assert_eq!(song.banner(), None);
+    assert_eq!(song.rig.project(|p| p.clips_on(keys).count()), 2);
+    assert_eq!(song.states()[BASS], FreezeState::Frozen);
+}
+
+#[gpui::test]
+fn curves_of_a_frozen_plug_in_are_refused_and_those_of_the_fader_are_not(cx: &mut TestAppContext) {
+    let (mut song, knob) = Song::with_curves(cx);
+    let track = song.tracks[BASS];
+    for (of, is_refused) in [(Automated::Volume(track), false), (knob, true)] {
+        song.show(of);
+        let lane = song.rig.lanes(0)[0];
+        assert_eq!(lane.of, of);
+        let from = song.rig.on_curve(lane, 4 * TICKS_PER_QUARTER, 0.5);
+        song.rig
+            .drag_moves(from, from - point(px(0.), px(12.)), Modifiers::default());
+        assert_eq!(song.banner().is_some(), is_refused, "{of:?}");
+        song.rig.lift(from - point(px(0.), px(12.)));
+        let moved = song
+            .rig
+            .project(|p| p.points(of)[..2].iter().any(|it| it.value != 0.5));
+        assert_eq!(moved, !is_refused, "{of:?}");
+    }
+    assert_eq!(song.states()[BASS], FreezeState::Frozen);
 }
 
 #[gpui::test]

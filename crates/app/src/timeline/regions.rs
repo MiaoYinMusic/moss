@@ -174,6 +174,10 @@ impl Pasted {
 }
 
 impl RegionDrag {
+    pub fn moves_pitch(self) -> bool {
+        matches!(self.part, Part::Pitch(_)) && self.now != self.pressed
+    }
+
     /// Selection follows the press. A crossing on either side edits
     /// the outgoing region, which need not be selected.
     pub fn target(self) -> ClipId {

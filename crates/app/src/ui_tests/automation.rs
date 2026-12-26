@@ -41,7 +41,7 @@ impl Rig<'_> {
         self.cx.debug_bounds("automation-yes").is_some()
     }
 
-    fn lanes(&self, row: usize) -> Vec<Lane> {
+    pub(super) fn lanes(&self, row: usize) -> Vec<Lane> {
         self.cx.read(|cx| {
             let p = self.document.read(cx).project();
             self.timeline
@@ -97,7 +97,7 @@ impl Rig<'_> {
             .read(|cx| self.document.read(cx).session().editor().history().len())
     }
 
-    fn on_curve(&mut self, lane: Lane, tick: Ticks, value: f64) -> Point<Pixels> {
+    pub(super) fn on_curve(&mut self, lane: Lane, tick: Ticks, value: f64) -> Point<Pixels> {
         point(self.at(tick, 0).x, lane.y_of(value))
     }
 
@@ -108,7 +108,7 @@ impl Rig<'_> {
         )
     }
 
-    fn lift(&mut self, at: Point<Pixels>) {
+    pub(super) fn lift(&mut self, at: Point<Pixels>) {
         self.cx
             .simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
     }
