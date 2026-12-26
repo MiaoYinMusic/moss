@@ -1,0 +1,55 @@
+# Moss on Windows, while it is being built up. Runs on its own branch only, so that the other
+# checks do not start each time. When all of it passes, this becomes a line in tests.yml.
+# It has no secrets and may only read.
+name: Windows
+
+on:
+  push:
+    branches: [windows-step-1]
+    paths-ignore: ['docs/**', 'README*.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get Rust
+        run: rustup toolchain install
+      - name: What earlier runs have built
+        id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/debug
+          key: windows-check-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Get the crates
+        run: cargo fetch --locked
+      - name: What does not compile
+        run: cargo clippy --offline --locked --workspace --lib --bins --keep-going --message-format short
+      - name: Keep the build for the next runs
+        if: always() && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/debug
+          key: ${{ steps.built.outputs.cache-primary-key }}
