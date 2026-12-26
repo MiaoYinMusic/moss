@@ -1,0 +1,37 @@
+"Song" Bpm(120.0)
+marker 122880 "Chorus"
+chord 0 61440 F#m7
+"Band" Bus -3.3 0 None
+"Keys: “Für Élise”?" Instrument 0 0 Some("Band")
+  region "Keys: “Für Élise”?" 0 122880
+    note 0 7680 64 90
+    note 61440 7680 71 90
+    control 30720 PitchBend -0.3
+    take "Take 1" with 2 notes
+    take "Take 2" with 2 notes
+    plays Some(1) 0 122880
+  region "Riff" 245760 122880
+    note 0 7680 48 90
+    note 61440 7680 50 90
+    plays None 0 122880
+"声" Audio 0 0 Some("Band")
+  send -96 to "Room"
+  volume 0 -60 0.5
+  volume 61440 0.1 0.9
+  volume 184320 -7.3 0
+  volume 245760 0.30000000000000004 0
+  pan 0 -1 0
+  pan 20480 0.3 0
+  region "Voice" 0 1920
+    take "Take 1" with 0 notes
+    take "Take 2" with 0 notes
+    plays Some(1) 0 960
+    plays Some(0) 960 1920
+"Rhythm" Bus 0 0 None
+"Drums" Audio 0 0 Some("Rhythm")
+"Low" Folder 0 0 None
+"Bass" Instrument 0 0 Some("Low")
+  region "Line" 61440 61440
+    note 0 7680 36 90
+    note 20480 7680 38 90
+    plays None 0 61440
