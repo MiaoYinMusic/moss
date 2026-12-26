@@ -2,6 +2,7 @@
 //! the commands, and brings the views and the session together: every view gets
 //! its news here, and what a view wants goes from here to the session.
 
+pub mod alternative_pictures;
 mod alternatives;
 pub(crate) mod audio_panel;
 pub(super) mod bounce_dialog;
@@ -57,6 +58,7 @@ use crate::presenters::mixing::Mixing;
 use crate::presenters::notes::Notes;
 use crate::presenters::people::People;
 use crate::presenters::projects;
+use crate::project_window::alternative_pictures::AlternativePictures;
 use crate::project_window::bounce_dialog::{BounceDialog, with_extension};
 use crate::project_window::control_bar::NumberDrag;
 use crate::project_window::control_bar_input::{ControlBarInput, Subject};
@@ -146,6 +148,7 @@ pub struct ProjectWindow {
     saved_at: Instant,
     title: String,
     pub title_row: title_row::TitleRow,
+    pub alternatives: Entity<AlternativePictures>,
     /// Whether the left button is down, also outside of the window.
     is_button_down: Rc<Cell<bool>>,
     intervals: u64,
@@ -190,6 +193,8 @@ impl ProjectWindow {
         timeline.update(cx, |t, _| t.panels = Some(effects.panels.clone()));
         let roll = cx.new(PianoRoll::new);
         let audio = cx.new(AudioEditor::new);
+        let alternatives = cx.new(|_| AlternativePictures::new(document.clone()));
+        cx.observe(&alternatives, |_, _, cx| cx.notify()).detach();
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
         let audio_panel = cx.new(|cx| audio_panel::AudioPanel::new(document.clone(), window, cx));
@@ -371,6 +376,7 @@ impl ProjectWindow {
             saved_at: Instant::now(),
             title: application::title(w, cx),
             title_row: Default::default(),
+            alternatives,
             is_button_down: Rc::default(),
             intervals: 0,
             awake: None,
@@ -405,6 +411,8 @@ impl ProjectWindow {
             self.import_errors.clear();
         }
         self.tell_views(&changed, cx);
+        self.alternatives
+            .update(cx, |pictures, cx| pictures.tick(&changed, cx));
         self.keep_focus(window, cx);
         for key in &changed.keys {
             if let Some(command) = commands::from_plugin_window(key) {

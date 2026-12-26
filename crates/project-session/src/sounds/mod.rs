@@ -247,6 +247,10 @@ impl Sounds {
         self.files.peaks(file)
     }
 
+    pub fn all_peaks(&self) -> impl Iterator<Item = (FileHash, Arc<Peaks>)> {
+        self.files.all_peaks()
+    }
+
     pub fn analysis(&self, file: FileHash) -> Option<Arc<Analysis>> {
         self.files.analysis(file)
     }

@@ -2,7 +2,7 @@
 
 use gpui::Modifiers;
 use moss_project_model::{
-    Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks, TimeSignature,
+    Bar, Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks, TimeSignature,
 };
 use serde::{Deserialize, Serialize};
 
@@ -188,6 +188,20 @@ pub fn bars_between(signature: TimeSignature, min_px: f64, ticks_per_px: f64) ->
         every *= 2;
     }
     every
+}
+
+/// Bars whose lines are at least `min_px` apart, until `end`.
+pub fn bars_apart(
+    bars: &Bars,
+    end: Ticks,
+    min_px: f64,
+    ticks_per_px: f64,
+) -> impl Iterator<Item = Bar> {
+    let next = move |bar: &Bar| {
+        let every = bars_between(bar.signature, min_px, ticks_per_px);
+        Some(bars.get((bar.index / every + 1) * every))
+    };
+    std::iter::successors(Some(bars.get(0)), next).take_while(move |bar| bar.start < end)
 }
 
 #[cfg(test)]

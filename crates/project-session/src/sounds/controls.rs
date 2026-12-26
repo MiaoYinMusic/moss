@@ -183,6 +183,11 @@ impl Session {
         self.sounds.peaks(file)
     }
 
+    /// The waveforms of all files that are in memory now, also for other alternatives.
+    pub fn all_peaks(&self) -> impl Iterator<Item = (FileHash, Arc<Peaks>)> {
+        self.sounds.all_peaks()
+    }
+
     /// A file as it is, in interleaved stereo at [`SAMPLE_RATE`](crate::SAMPLE_RATE),
     /// for a waveform that shows single frames.
     pub fn frames(&self, file: FileHash) -> Option<Arc<[f32]>> {

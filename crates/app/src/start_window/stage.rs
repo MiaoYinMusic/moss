@@ -13,7 +13,7 @@ use super::frame::{FOOTER, TOOLBAR};
 use super::{Recent, StartEvent, StartWindow, dim, message, soft};
 use crate::project_window::people_panel::PersonData;
 use crate::song_picture::{Lane, Picture, Scale, Wave, paint_regions};
-use crate::timeline::grid::bars_between;
+use crate::timeline::grid::{bars_apart, bars_between};
 use crate::timeline::paint::paint_playhead_handle;
 use crate::timeline::track_header::icon_of;
 use crate::widgets::Floating;
@@ -377,15 +377,11 @@ fn lanes(tracks: usize, room: f32) -> (usize, f32) {
 
 /// Each bar line, and its number if there is room for it.
 fn bar_lines(bars: &Bars, end: Ticks, ticks_per_px: f64) -> Vec<(Ticks, Option<i64>)> {
-    let mut lines = Vec::new();
-    let mut bar = bars.get(0);
-    while bar.start < end {
-        let every = |distance| bars_between(bar.signature, distance, ticks_per_px);
-        let is_numbered = bar.index % every(NUMBERS) == 0;
-        lines.push((bar.start, is_numbered.then_some(bar.index + 1)));
-        bar = bars.get((bar.index / every(LINES) + 1) * every(LINES));
-    }
-    lines
+    let lines = bars_apart(bars, end, LINES, ticks_per_px).map(|bar| {
+        let every = bars_between(bar.signature, NUMBERS, ticks_per_px);
+        (bar.start, (bar.index % every == 0).then_some(bar.index + 1))
+    });
+    lines.collect()
 }
 
 /// The empty lanes, so many and so high.
@@ -534,10 +530,8 @@ fn paint_lane(
     let height = f32::from(area.size.height);
     let sign = (area.origin, height - GAP);
     paint_sign(lane.kind, Some(lane.color), sign.0, sign.1, window, cx);
-    let scale = Scale {
-        left: area.left() + px(SIGNS),
-        width: area.size.width - px(SIGNS),
-    };
+    let left = area.left() + px(SIGNS);
+    let scale = Scale::of_bars(left, area.right() - left);
     paint_regions(lane, wave, (area.top(), height), GAP, &scale, window);
 }
 

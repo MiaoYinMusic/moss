@@ -13,8 +13,8 @@ use gpui::{
 };
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Bars, Bpm, FileHash, KeySignature, Note, PersonId, Project, ProjectFolder, SAMPLE_RATE, Ticks,
-    Track, TrackKind,
+    Bars, Bpm, FileHash, KeySignature, Note, PersonId, Project, ProjectFolder, SAMPLE_RATE,
+    TempoMap, Ticks, Track, TrackId, TrackKind,
 };
 use moss_project_session::SessionError;
 
@@ -53,8 +53,11 @@ pub(crate) struct Picture {
     /// `None` if nobody has chosen one.
     pub key: Option<KeySignature>,
     pub seconds: f64,
+    /// Until the end of the last region.
+    pub bar_count: i64,
     pub width: Ticks,
     pub bars: Bars,
+    pub times: TempoMap,
     pub lanes: Vec<Lane>,
     /// Also those that have no lane, because there are too many.
     pub tracks: usize,
@@ -68,6 +71,7 @@ pub(crate) struct Picture {
 }
 
 pub(crate) struct Lane {
+    pub track: TrackId,
     pub kind: TrackKind,
     pub color: Hsla,
     /// What lies on top comes last.
@@ -126,8 +130,13 @@ impl Picture {
             tempo: (heard[0], heard[heard.len() - 1]),
             key: project.keys().chosen_at(0),
             seconds: tempo.frames_between(0, project.end()) / SAMPLE_RATE,
+            bar_count: match project.end() {
+                0 => 0,
+                end => project.bars().at(end - 1).index + 1,
+            },
             width,
             bars: project.bars().clone(),
+            times: tempo.clone(),
             lanes: lanes(project, &tracks[..tracks.len().min(MOST_LANES)], width),
             tracks: tracks.len(),
             me,
@@ -135,6 +144,10 @@ impl Picture {
             playhead: Some(0),
             is_damaged: false,
         }
+    }
+
+    pub fn width_in_seconds(&self) -> f64 {
+        self.times.frames_between(0, self.width) / SAMPLE_RATE
     }
 
     pub fn tempo_text(&self) -> String {
@@ -155,11 +168,12 @@ impl Picture {
         clock_text(self.seconds.round() as u64)
     }
 
+    pub fn bars_text(&self) -> String {
+        counted(self.bar_count as usize, "bar")
+    }
+
     pub fn tracks_text(&self) -> String {
-        match self.tracks {
-            1 => "1 track".into(),
-            count => format!("{count} tracks"),
-        }
+        counted(self.tracks, "track")
     }
 
     /// Only the lanes, in the size of a row of the list.
@@ -197,6 +211,11 @@ impl Picture {
     }
 }
 
+pub(crate) fn counted(count: usize, thing: &str) -> String {
+    let s = if count == 1 { "" } else { "s" };
+    format!("{count} {thing}{s}")
+}
+
 /// Minutes and seconds, and hours if there are any.
 pub(crate) fn clock_text(seconds: u64) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -207,18 +226,48 @@ pub(crate) fn clock_text(seconds: u64) -> String {
 }
 
 /// Where the parts of a song lie beside each other.
-pub(crate) struct Scale {
-    pub left: Pixels,
-    pub width: Pixels,
+pub(crate) struct Scale<'a> {
+    left: Pixels,
+    width: Pixels,
+    /// If the tempo changes, but a second is to be as wide everywhere.
+    times: Option<&'a Picture>,
 }
 
-impl Scale {
+impl<'a> Scale<'a> {
+    /// A bar is as wide everywhere, whatever its tempo is.
+    pub fn of_bars(left: Pixels, width: Pixels) -> Self {
+        let times = None;
+        Self { left, width, times }
+    }
+
+    pub fn of_seconds(picture: &'a Picture, left: Pixels, second: Pixels) -> Self {
+        Self {
+            left,
+            width: second * picture.width_in_seconds() as f32,
+            times: picture.times.constant().is_none().then_some(picture),
+        }
+    }
+
     fn x(&self, part: f32) -> Pixels {
+        let part = match self.times {
+            None => part,
+            Some(it) => {
+                let frames = it.times.frames_at(f64::from(part) * it.width as f64);
+                (frames / it.times.frames_at(it.width as f64)) as f32
+            }
+        };
         self.left + self.width * part
     }
 
     fn part(&self, x: Pixels) -> f32 {
-        (x - self.left) / self.width
+        let part = (x - self.left) / self.width;
+        match self.times {
+            None => part,
+            Some(it) => {
+                let frames = f64::from(part) * it.times.frames_at(it.width as f64);
+                (it.times.tick_at(frames) / it.width as f64) as f32
+            }
+        }
     }
 }
 
@@ -294,6 +343,7 @@ pub(crate) fn lane_tracks(project: &Project) -> Vec<&Track> {
 
 fn lanes(project: &Project, tracks: &[&Track], width: Ticks) -> Vec<Lane> {
     let lanes = tracks.iter().map(|track| Lane {
+        track: track.id,
         kind: track.kind,
         color: colors(track.created, track.colour, track.muted).wave,
         regions: Vec::new(),
