@@ -47,7 +47,8 @@ fn problem_on(windows: bool, name: &str) -> Option<&'static str> {
 
 fn cleaned_on(windows: bool, name: &str, instead: char) -> String {
     let clean = name.replace(|c| !is_allowed(windows, c), &instead.to_string());
-    match is_device(windows, clean.trim_start()) {
+    // Whoever asks also takes away the dots and spaces at the edges.
+    match is_device(windows, clean.trim_start_matches([' ', '.'])) {
         true => format!("_{}", clean.trim_start()),
         false => clean,
     }
