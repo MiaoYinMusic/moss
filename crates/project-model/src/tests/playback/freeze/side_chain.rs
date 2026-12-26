@@ -492,15 +492,35 @@ fn what_steers_a_frozen_track_can_be_edited() {
 
 #[test]
 fn a_curve_counts_up_to_the_end_of_the_file() {
+    let curves: [fn(&Chain) -> Automated; 3] = [
+        |s| Automated::Volume(s.kick),
+        |s| Automated::Knob(s.bright, 302),
+        |s| Automated::Parameter(s.glue, 7),
+    ];
+    for of in curves {
+        let mut s = Chain::new(editor(0));
+        let of = of(&s);
+        let points = [(0, 0.2), (18 * BAR, 0.2), (20 * BAR, 0.9)];
+        s.e.add_points(of, &points).unwrap();
+        let before = s.key();
+        let last = s.e.project().points(of)[2].id;
+        s.e.delete_points(of, &[last]).unwrap();
+        assert_eq!(s.key(), before, "{of:?}");
+        s.e.add_points(of, &[(16 * BAR, 0.9)]).unwrap();
+        assert_ne!(s.key(), before, "{of:?}");
+    }
+}
+
+#[test]
+fn a_pedal_counts_up_to_the_end_of_the_file() {
     let mut s = Chain::new(editor(0));
-    let volume = Automated::Volume(s.kick);
-    let points = [(0, -6.0), (18 * BAR, -6.0), (20 * BAR, 0.0)];
-    s.e.add_points(volume, &points).unwrap();
     let before = s.key();
-    let last = s.e.project().points(volume)[2].id;
-    s.e.delete_points(volume, &[last]).unwrap();
+    let late = s.e.chords(s.kick, 18 * BAR, BAR);
+    let source = s.e.project().clip(late).unwrap().source;
+    let pedals = [pedal(0, 1.0), pedal(BEAT, 0.0)];
+    s.e.add_controls(source, &pedals).unwrap();
     assert_eq!(s.key(), before);
-    s.e.add_points(volume, &[(16 * BAR, 0.0)]).unwrap();
+    s.e.add_controls(s.source(), &pedals).unwrap();
     assert_ne!(s.key(), before);
 }
 

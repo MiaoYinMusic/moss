@@ -1,7 +1,7 @@
 //! Test what a frozen track refuses, and how somebody freezes and unfreezes from the window.
 
 use super::*;
-use moss_project_model::{Automated, NewNote, SlotId, StackKind};
+use moss_project_model::{Automated, NewNote, SlotId, StackKind, UndoScope};
 use moss_project_session::{Effect, FreezeState, Instrument, Offer};
 
 use crate::commands::{FreezeChangedTracks, FreezeTrack, UnfreezeTrack};
@@ -185,6 +185,21 @@ fn a_notice_offers_only_what_is_left_to_do(cx: &mut TestAppContext) {
     song.rig.frames();
     assert!(song.banner().is_some());
     assert!(!song.rig.is_shown("unfreeze"));
+}
+
+#[gpui::test]
+fn nothing_is_frozen_again_once_an_undo_has_brought_the_files_back(cx: &mut TestAppContext) {
+    let mut song = Song::frozen(cx);
+    song.change(|s| s.edit(|e| e.set_tempo_of(None, moss_project_model::Bpm::new(90.).unwrap())))
+        .unwrap();
+    song.wait_for([FreezeState::Changed; 2]);
+    assert!(song.rig.is_shown("freeze-again"));
+    // By an agent. An own edit takes the message away.
+    song.change(|s| s.undo(UndoScope::Everything).map(drop))
+        .unwrap();
+    song.wait_for([FreezeState::Frozen; 2]);
+    assert!(song.banner().is_some());
+    assert!(!song.rig.is_shown("freeze-again"));
 }
 
 #[gpui::test]
