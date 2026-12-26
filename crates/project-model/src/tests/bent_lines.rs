@@ -710,6 +710,10 @@ fn rendered_song(e: &mut Editor) -> [Automated; 3] {
         // With a jump, and on the tracks a line that goes on after the end of the music.
         let last = [2 * BAR - 1, 3 * BAR][usize::from(of != lanes[0])];
         let mut points = vec![height(0, 0.25), height(BAR, 0.75), height(BAR, 0.5)];
+        if of == lanes[2] {
+            // As on a Mac. The logarithm of other systems can end in another digit.
+            points[0].1 = -23.16724984190499;
+        }
         points.push(height(last, 1.0));
         e.add_points(of, &points).unwrap();
     }
