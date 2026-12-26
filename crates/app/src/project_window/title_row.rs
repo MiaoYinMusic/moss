@@ -1,7 +1,6 @@
 //! The row at the top of the window: the name of the song, and its alternatives as tabs. On a
 //! Mac it is the title bar, the others have one of their own above it.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
@@ -40,7 +39,6 @@ const FIELD: f32 = 150.0;
 
 #[derive(Default)]
 pub struct TitleRow {
-    is_grabbed: Rc<Cell<bool>>,
     /// The tab that was pressed, until its song is open.
     opening: Option<ChangeId>,
     renaming: Option<(ChangeId, widgets::Editor)>,
@@ -148,7 +146,7 @@ impl ProjectWindow {
             self.open_popup = None;
             self.popup_keys.reset();
         }
-        widgets::moves_window(row, &self.title_row.is_grabbed)
+        widgets::moves_window(row)
     }
 
     /// The shade of a dialog covers the row. The window can be moved all the same, as with a
@@ -162,8 +160,7 @@ impl ProjectWindow {
             .left_0()
             .right_0()
             .h(px(TITLE_ROW_HEIGHT));
-        self.has_dialog(cx)
-            .then(|| widgets::moves_window(handle, &self.title_row.is_grabbed))
+        self.has_dialog(cx).then(|| widgets::moves_window(handle))
     }
 
     fn render_tabs(

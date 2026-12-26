@@ -43,26 +43,26 @@ fn the_row_takes_nothing_away_from_the_smallest_window(cx: &mut TestAppContext) 
     assert_eq!((tracks + lower, tracks), (px(480.0 - 56.0), px(160.0)));
 }
 
-/// GPUI has no windows to move in a test, and says so with a panic.
+/// GPUI has no windows to move in a test, and says so with a panic. The first move of a quick drag
+/// comes when the pointer has left the row already.
 #[cfg(target_os = "macos")]
 #[gpui::test]
 #[should_panic(expected = "not implemented")]
 fn the_row_moves_the_window(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let from = r.beside_the_name();
-    r.drag(from, from + point(px(20.0), px(0.0)));
+    r.drag(from, from + point(px(0.0), px(80.0)));
 }
 
 #[cfg(target_os = "macos")]
 #[gpui::test]
 #[should_panic(expected = "not implemented")]
 fn the_row_moves_the_window_behind_a_dialog_as_well(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    r.cx.dispatch_action(crate::commands::EditAlternatives);
+    let mut r = alternatives::song(&["Slow"], cx);
+    r.cx.dispatch_action(EditAlternatives);
     r.frames();
     assert!(r.is_shown("edit-alternatives"));
-    let from = r.beside_the_name();
-    r.drag(from, from + point(px(20.0), px(0.0)));
+    r.click_and_draw(TABS[0]);
 }
 
 /// This dialog belongs to the control bar.
@@ -85,20 +85,6 @@ fn a_drag_that_ends_in_the_row_does_not_move_the_window(cx: &mut TestAppContext)
     let from = r.at(start + 100 * T, 1);
     r.drag(from, to);
     r.cx.simulate_mouse_move(to, None, Modifiers::default());
-}
-
-/// The first move can come when the pointer is far away already.
-#[gpui::test]
-fn a_press_in_the_row_does_not_move_the_window_later(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    let row = r.beside_the_name();
-    let (start, none) = (r.clip(DRUMS).1, Modifiers::default());
-    let from = r.at(start + 100 * T, 1);
-    for to in [row, from] {
-        r.cx.simulate_mouse_down(row, MouseButton::Left, none);
-        r.cx.simulate_mouse_up(to, MouseButton::Left, none);
-        r.drag(from, row);
-    }
 }
 
 // ---- the tabs -----------------------------------------------------------------
@@ -297,7 +283,6 @@ fn plus_makes_a_new_one(cx: &mut TestAppContext) {
     r.click_and_draw("add-alternative");
     assert!(r.is_shown("new-alternative"));
     // The dialog lies over the row.
-    r.click_and_draw(TABS[0]);
     r.right_click_tab(0);
     assert!(!r.is_shown("Rename"));
     assert_eq!(r.open_name(), "Slow");
@@ -665,17 +650,19 @@ fn what_is_held_keeps_the_song_open(cx: &mut TestAppContext) {
     assert_eq!(r.clip(DRUMS), (track, start));
 }
 
-/// It has moved the window, and does not say when that ends.
+/// While macOS moves the window, it does not have to say when that ends.
 #[gpui::test]
 fn a_release_that_macos_keeps_does_not_keep_the_song_open(cx: &mut TestAppContext) {
     let mut r = alternatives::song(&["Slow"], cx);
     let slow = r.alternatives()[1].id;
-    let (row, none) = (r.beside_the_name(), Modifiers::default());
+    // Beside the buttons, where nothing takes the press.
+    let empty = point(px(4.0), px(TITLE_ROW_HEIGHT + 4.0));
+    let none = Modifiers::default();
     for (goes_out, id, name) in [(false, ChangeId::MAIN, "Main"), (true, slow, "Slow")] {
-        r.cx.simulate_mouse_down(row, MouseButton::Left, none);
+        r.cx.simulate_mouse_down(empty, MouseButton::Left, none);
         match goes_out {
             true => r.leaves_the_window(),
-            false => r.cx.simulate_mouse_move(row, None, none),
+            false => r.cx.simulate_mouse_move(empty, None, none),
         }
         r.open_alternative(id);
         assert_eq!((r.told(), r.open_name()), (None, name.into()));

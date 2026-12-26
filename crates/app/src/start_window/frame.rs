@@ -72,7 +72,7 @@ impl StartWindow {
             .when(!self.is_first() || !matches!(self.page, Page::New), |bar| {
                 bar.child(open).child(back)
             });
-        widgets::moves_window(bar, &self.is_grabbed)
+        widgets::moves_window(bar)
     }
 
     /// At the first start there is nothing to reopen.
