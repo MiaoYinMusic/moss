@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 // O_NOFOLLOW from <fcntl.h>. The model has no libc dependency.
 #[cfg(target_os = "macos")]
@@ -261,6 +262,24 @@ pub(crate) fn copy_named(
     Ok(())
 }
 
+/// Gives a folder another name. Windows refuses that while somebody has a file in it open, also
+/// for the moment in which a virus scanner looks at it, or another save looks for leftovers.
+pub fn rename_folder(from: &Path, to: &Path) -> io::Result<()> {
+    // ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION
+    let is_open = |error: &io::Error| cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32));
+    // The same folder can get other upper and lower case.
+    let is_free = || id_at(to).map_or(true, |id| id_at(from).is_ok_and(|from| from == id));
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        match fs::rename(from, to) {
+            Err(error) if is_open(&error) && is_free() && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Each of two folders gets the name of the other, so that there is never none of a name.
 /// Where the disk cannot do that, there is none for a moment.
 pub(crate) fn exchange(a: &Path, b: &Path) -> io::Result<()> {
@@ -269,12 +288,12 @@ pub(crate) fn exchange(a: &Path, b: &Path) -> io::Result<()> {
         return Ok(());
     }
     let aside = temporary(b);
-    fs::rename(b, &aside)?;
-    if let Err(error) = fs::rename(a, b) {
-        fs::rename(&aside, b)?;
+    rename_folder(b, &aside)?;
+    if let Err(error) = rename_folder(a, b) {
+        rename_folder(&aside, b)?;
         return Err(error);
     }
-    fs::rename(aside, a)
+    rename_folder(&aside, a)
 }
 
 #[cfg(target_os = "macos")]
@@ -349,6 +368,34 @@ fn finish(temp: PathBuf, path: &Path, written: io::Result<()>) -> io::Result<()>
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+#[test]
+fn a_folder_gets_its_name_although_somebody_looks_into_it() {
+    let folder = std::env::temp_dir().join(ulid::Ulid::generate().to_string());
+    let [old, new] = ["old", "new"].map(|name| folder.join(name));
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("log"), b"song").unwrap();
+    let reader = File::open(old.join("log")).unwrap();
+    if cfg!(windows) {
+        assert!(fs::rename(&old, &new).is_err());
+        let start = Instant::now();
+        assert!(rename_folder(&old, &new).is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(reader);
+    });
+    rename_folder(&old, &new).unwrap();
+    assert_eq!(fs::read(new.join("log")).unwrap(), b"song");
+    reader.join().unwrap();
+    // It never waits for a name that somebody else has.
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("log"), b"other").unwrap();
+    assert!(rename_folder(&old, &new).is_err());
+    assert_eq!(fs::read(new.join("log")).unwrap(), b"song");
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]

@@ -175,7 +175,7 @@ impl Snapshot {
             drop((_new, _closed));
             match id() {
                 // Never onto a folder with something in it.
-                None => fs::rename(&unfinished, path).map_err(error),
+                None => project_file::rename_folder(&unfinished, path).map_err(error),
                 // The old one is gone with the next line.
                 now if now == old => project_file::exchange(&unfinished, path).map_err(error),
                 Some(_) => Err(taken()),

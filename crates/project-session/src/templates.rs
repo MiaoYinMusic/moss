@@ -21,7 +21,7 @@ use moss_project_model::{
 };
 
 use moss_project_model::file_name;
-use moss_project_model::project_file::{FileId, id_at};
+use moss_project_model::project_file::{FileId, id_at, rename_folder};
 
 use crate::session::check_media_folder;
 use crate::sounds::Task;
@@ -129,7 +129,7 @@ impl Template {
         // Windows moves no folder in which a file is open.
         #[cfg(windows)]
         drop(_closed);
-        fs::rename(&self.path, &new.path)
+        rename_folder(&self.path, &new.path)
             .map_err(|error| SessionError::Io("The template could not be renamed", error))?;
         Ok(new)
     }
