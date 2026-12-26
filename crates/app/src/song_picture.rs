@@ -1,44 +1,53 @@
-//! What a song looks like from afar: its tracks, regions and notes. It is read without
-//! opening the song.
+//! What a song looks like from afar: its tracks, regions and notes, and what there is to know
+//! about it. It is read without opening the song.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use gpui::{
     App, Bounds, Corners, Hsla, IntoElement, Pixels, SharedString, Styled, Window, canvas, fill,
     point, px, size,
 };
+use moss_media_files::Peaks;
 use moss_project_model::{
-    Bars, Bpm, KeySignature, Note, PersonId, Project, ProjectFolder, SAMPLE_RATE, Ticks, Track,
-    TrackKind,
+    Bars, Bpm, FileHash, KeySignature, Note, PersonId, Project, ProjectFolder, SAMPLE_RATE, Ticks,
+    Track, TrackKind,
 };
 use moss_project_session::SessionError;
 
+use crate::musical_time::bpm_text;
 use crate::project_window::layout::SavedWindow;
 use crate::project_window::people_panel::PersonData;
 use crate::project_window::workspace::person_colour;
 use crate::timeline::paint::colors;
+use crate::timeline::regions::sample_columns;
 use crate::widgets::theme::TrackColors;
 
 /// Changes with the song. Nothing if it cannot be read.
-pub(super) type Stamp = Option<(u64, SystemTime)>;
+pub(crate) type Stamp = Option<(u64, SystemTime)>;
 
-pub(super) fn stamp(song: &Path) -> Stamp {
+pub(crate) fn stamp(song: &Path) -> Stamp {
     let log = song.join("changes.log").metadata().ok()?;
     Some((log.len(), log.modified().ok()?))
 }
 
-pub(super) const MOST_LANES: usize = 32;
+pub(crate) const MOST_LANES: usize = 32;
 /// Regions behind these notes stay plain.
 const MOST_NOTES: usize = 8_000;
 /// The width is that of the song, but never of fewer bars.
 const LEAST_BARS: i64 = 8;
 /// Of a small picture.
-pub(super) const CORNER: f32 = 4.;
+pub(crate) const CORNER: f32 = 4.;
+/// Over the width of a song. In a window of the usual size, there are two for each point.
+const COLUMNS: usize = 1_300;
 
-pub(super) struct Picture {
+/// The lowest and the highest sample in each column, and `None` where there is nothing to draw.
+pub(crate) type Wave = Arc<[Option<(f32, f32)>]>;
+
+pub(crate) struct Picture {
     /// The slowest and the fastest.
     pub tempo: (Bpm, Bpm),
     /// `None` if nobody has chosen one.
@@ -58,7 +67,7 @@ pub(super) struct Picture {
     pub is_damaged: bool,
 }
 
-pub(super) struct Lane {
+pub(crate) struct Lane {
     pub kind: TrackKind,
     pub color: Hsla,
     /// What lies on top comes last.
@@ -66,7 +75,7 @@ pub(super) struct Lane {
 }
 
 /// From and to are parts of the width of the song.
-pub(super) struct Region {
+pub(crate) struct Region {
     pub from: f32,
     pub to: f32,
     pub colors: TrackColors,
@@ -128,6 +137,31 @@ impl Picture {
         }
     }
 
+    pub fn tempo_text(&self) -> String {
+        let (slow, fast) = (bpm_text(self.tempo.0), bpm_text(self.tempo.1));
+        match slow == fast {
+            true => format!("{slow} BPM"),
+            false => format!("{slow}–{fast} BPM"),
+        }
+    }
+
+    pub fn key_text(&self) -> Option<String> {
+        let key = self.key?;
+        let mode = if key.is_minor() { "minor" } else { "major" };
+        Some(format!("{} {mode}", key.tonic()))
+    }
+
+    pub fn length_text(&self) -> String {
+        clock_text(self.seconds.round() as u64)
+    }
+
+    pub fn tracks_text(&self) -> String {
+        match self.tracks {
+            1 => "1 track".into(),
+            count => format!("{count} tracks"),
+        }
+    }
+
     /// Only the lanes, in the size of a row of the list.
     pub fn small(self: &Rc<Self>) -> impl IntoElement + use<> {
         let picture = self.clone();
@@ -163,12 +197,96 @@ impl Picture {
     }
 }
 
-pub(super) fn width_of(project: &Project) -> Ticks {
+/// Minutes and seconds, and hours if there are any.
+pub(crate) fn clock_text(seconds: u64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match hours {
+        0 => format!("{minutes}:{seconds:02}"),
+        _ => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
+}
+
+/// Where the parts of a song lie beside each other.
+pub(crate) struct Scale {
+    pub left: Pixels,
+    pub width: Pixels,
+}
+
+impl Scale {
+    fn x(&self, part: f32) -> Pixels {
+        self.left + self.width * part
+    }
+
+    fn part(&self, x: Pixels) -> f32 {
+        (x - self.left) / self.width
+    }
+}
+
+/// The regions with their notes and waves, with `gap` below and behind each.
+pub(crate) fn paint_regions(
+    lane: &Lane,
+    wave: Option<&Wave>,
+    (top, height): (Pixels, f32),
+    gap: f32,
+    scale: &Scale,
+    window: &mut Window,
+) {
+    let height = height - gap;
+    let strip = (height / 4.).min(3.);
+    let room = height - strip - 1.;
+    let thickness = (room * 0.11).clamp(0.5, 2.);
+    for region in &lane.regions {
+        let from = scale.x(region.from);
+        let to = (scale.x(region.to) - px(gap)).max(from + px(0.5));
+        let body = Bounds::new(point(from, top), size(to - from, px(height)));
+        let round = |radius: f32| px(radius).min(body.size.width / 2.);
+        window.paint_quad(fill(body, region.colors.body).corner_radii(round(2.)));
+        let title = Bounds::new(body.origin, size(body.size.width, px(strip)));
+        window.paint_quad(fill(title, region.colors.title).corner_radii(round(1.)));
+        for [start, end, middle] in &region.notes {
+            let start = scale.x(*start).max(from + px(0.5));
+            let end = (scale.x(*end) - px(0.5)).min(to - px(0.5));
+            let note = Bounds::new(
+                point(start, top + px(strip + 0.5 + (room - thickness) * middle)),
+                size((end - start).max(px(0.5)), px(thickness)),
+            );
+            window.paint_quad(fill(note, region.colors.wave).corner_radii(px(0.45)));
+        }
+        if let Some(wave) = wave {
+            let place = Bounds::from_corners(
+                point(from, top + px(strip + 0.5)),
+                point(to, top + px(height - 0.5)),
+            );
+            paint_wave(wave, scale, place, region.colors.wave, window);
+        }
+    }
+}
+
+/// The part of `wave` in `place`.
+fn paint_wave(wave: &Wave, scale: &Scale, place: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    let pixel = px(1. / window.scale_factor());
+    let column = |x: Pixels| (scale.part(x) * COLUMNS as f32).max(0.) as usize;
+    let (middle, half) = (place.center().y, place.size.height / 2.);
+    let mut x = window.pixel_snap(place.left());
+    while x < place.right() {
+        let last = column(x + pixel).clamp(1, wave.len());
+        let columns = &wave[column(x).min(last - 1)..last];
+        if let Some((low, high)) = extremes(columns.iter().flatten().copied()) {
+            let (top, bottom) = (middle - half * high, middle - half * low);
+            let height = (bottom - top).max(pixel);
+            let bar = Bounds::new(point(x, top), size(pixel, height));
+            window.paint_quad(fill(bar, color));
+        }
+        x += pixel;
+    }
+}
+
+pub(crate) fn width_of(project: &Project) -> Ticks {
     project.end().max(project.bars().get(LEAST_BARS).start)
 }
 
 /// The first ones have a lane each.
-pub(super) fn lane_tracks(project: &Project) -> Vec<&Track> {
+pub(crate) fn lane_tracks(project: &Project) -> Vec<&Track> {
     let mut tracks = project.tracks_in_order();
     tracks.retain(|track| track.kind.has_clips());
     tracks
@@ -254,14 +372,54 @@ fn small_notes(
     notes.collect()
 }
 
+/// `None` behind the last lane.
+pub(crate) fn wave_of(
+    project: &Project,
+    lane: usize,
+    mut peaks: impl FnMut(FileHash) -> Option<Arc<Peaks>>,
+) -> Option<Wave> {
+    let width = width_of(project);
+    let track = lane_tracks(project).get(lane)?.id;
+    let mut clips: Vec<_> = project.clips_on(track).collect();
+    // As in the picture, what lies on top comes last.
+    clips.sort_by_key(|clip| clip.height());
+    let mut wave = vec![None; COLUMNS];
+    let all = COLUMNS as i64;
+    for clip in clips {
+        let count = (clip.length * all / width + 1) as usize;
+        let columns = (project.recording(clip.source))
+            .and_then(|_| sample_columns(project, clip, count, &mut peaks));
+        for (start, end) in clip.passes() {
+            // Also those that it only touches. The body of the region covers no more than its own.
+            for column in start * all / width..(end * all / width + 1).min(all) {
+                let place = |column: i64| {
+                    let tick = (column * width / all).clamp(start, end) - start;
+                    tick as f64 / clip.length as f64 * count as f64
+                };
+                let first = (place(column) as usize).min(count - 1);
+                let last = (place(column + 1).ceil() as usize).clamp(first + 1, count);
+                let columns = columns.iter().flat_map(|it| &it[first..last]);
+                wave[column as usize] = extremes(columns.copied());
+            }
+        }
+    }
+    Some(wave.into())
+}
+
+pub(crate) fn extremes(columns: impl Iterator<Item = (f32, f32)>) -> Option<(f32, f32)> {
+    columns.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::presenters::support::Rig;
     use moss_project_model::{
-        EditError, Editor, Loop, NewNote, StackKind, TICKS_PER_QUARTER, TICKS_PER_WHOLE as BAR,
-        TrackId,
+        EditError, Editor, Loop, NewNote, NewRecording, StackKind, TICKS_PER_QUARTER,
+        TICKS_PER_WHOLE as BAR, TrackId,
     };
+
+    const SECOND: usize = SAMPLE_RATE as usize;
 
     fn midi_track(e: &mut Editor, name: &str) -> Result<TrackId, EditError> {
         e.add_track(TrackKind::Instrument, name, None)
@@ -456,6 +614,45 @@ mod tests {
         assert!(
             reason.ends_with('.') && reason.contains("“Song”"),
             "{reason}"
+        );
+    }
+
+    /// Two bars, the first one quiet and the second one loud, and then the same once more.
+    #[test]
+    fn a_region_looks_like_its_sound_in_every_pass() {
+        let mut rig = Rig::new("Wave");
+        rig.edit(|e| {
+            e.set_bpm(Bpm::new(120.).unwrap())?;
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let sound = NewRecording {
+                file: FileHash([1; 32]),
+                frames: 4 * SECOND as u64,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            let clip = e.add_recording(track, sound, 0, 0, "")?;
+            e.loop_clips(&[clip], Loop::Until(4 * BAR))
+        })
+        .unwrap();
+        let mut peaks = Peaks::new();
+        for level in [0.25, 0.75] {
+            peaks.append(&vec![level; 2 * SECOND]).unwrap();
+        }
+        let peaks = Arc::new(peaks);
+        let project = rig.project();
+        let wave = wave_of(project, 0, |_| Some(peaks.clone())).unwrap();
+        // Eight bars are shown.
+        let at = |bar: f64| wave[(bar / 8. * COLUMNS as f64) as usize];
+        let percent = |bar| at(bar).map(|(_, high)| (high * 100.).round());
+        let bars = [0.5, 1.5, 2.5, 3.5, 4.5].map(percent);
+        assert_eq!(bars, [Some(25.), Some(75.), Some(25.), Some(75.), None]);
+        assert!(wave_of(project, 1, |_| None).is_none());
+
+        let silent = wave_of(project, 0, |_| None).unwrap();
+        assert!(
+            silent.iter().all(Option::is_none),
+            "not here, so nothing is drawn"
         );
     }
 }

@@ -10,7 +10,6 @@ use moss_project_model::PersonId;
 use moss_sharing::ListedSession;
 
 use super::frame::{FOOTER, TOOLBAR};
-use super::picture::{self, Picture};
 use super::recents::{mark, row_height};
 use super::stage::{self, SIGNS, more_people, paint_lanes, paint_line};
 use super::{
@@ -20,6 +19,7 @@ use super::{
 use crate::project_window::history_panel::local_time;
 use crate::project_window::people_panel::PersonData;
 use crate::project_window::workspace::free_colour;
+use crate::song_picture::{self, Picture};
 use crate::timeline::paint::colors;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
@@ -357,7 +357,7 @@ impl StartWindow {
             .flex_none()
             .w(px(88.))
             .h(px(38.))
-            .rounded(px(picture::CORNER))
+            .rounded(px(song_picture::CORNER))
             .bg(rgb(BEHIND))
             .overflow_hidden();
         let picture = copy.and_then(|path| self.pictures.get(path)?.as_ref().ok());

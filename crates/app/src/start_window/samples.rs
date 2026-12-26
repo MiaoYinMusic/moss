@@ -1,7 +1,7 @@
 //! Songs and servers that nobody has, for the pictures of `--show start` and `--show join`.
 
-use super::waves::wave_of;
 use super::*;
+use crate::song_picture::wave_of;
 use crate::timeline::waveform::synthetic;
 use moss_project_model::{
     Bpm, Editor, FileHash, KeySignature, NewNote, NewRecording, Person, PersonId, Project,

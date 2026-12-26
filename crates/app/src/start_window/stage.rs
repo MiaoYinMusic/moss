@@ -10,11 +10,9 @@ use gpui::{
 use moss_project_model::{Bars, Ticks, TrackKind};
 
 use super::frame::{FOOTER, TOOLBAR};
-use super::picture::{Lane, Picture};
-use super::waves::{self, Wave};
 use super::{Recent, StartEvent, StartWindow, dim, message, soft};
-use crate::musical_time::bpm_text;
 use crate::project_window::people_panel::PersonData;
+use crate::song_picture::{Lane, Picture, Scale, Wave, paint_regions};
 use crate::timeline::grid::bars_between;
 use crate::timeline::paint::paint_playhead_handle;
 use crate::timeline::track_header::icon_of;
@@ -160,7 +158,7 @@ impl StartWindow {
         let picture = picture.and_then(|it| it.as_ref().ok());
         let facts = match picture {
             _ if recent.missing => vec![(None, "Not found".into())],
-            Some(picture) => picture.facts(),
+            Some(picture) => facts(picture),
             None => Vec::new(),
         };
         let all: Vec<_> = facts.iter().map(|it| it.1.as_ref()).collect();
@@ -358,32 +356,12 @@ pub(super) fn more_people(count: usize) -> Div {
     nobody.badge().child(format!("+{count}"))
 }
 
-impl Picture {
-    fn facts(&self) -> Vec<(Option<Icon>, SharedString)> {
-        let (slow, fast) = (bpm_text(self.tempo.0), bpm_text(self.tempo.1));
-        let tempo = match slow == fast {
-            true => format!("{slow} BPM"),
-            false => format!("{slow}–{fast} BPM"),
-        };
-        let mut facts = vec![(Some(Icon::Metronome), tempo.into())];
-        if let Some(key) = self.key {
-            let mode = if key.is_minor() { "minor" } else { "major" };
-            facts.push((None, format!("{} {mode}", key.tonic()).into()));
-        }
-        let seconds = self.seconds.round() as u64;
-        let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-        let length = match hours {
-            0 => format!("{minutes}:{seconds:02}"),
-            _ => format!("{hours}:{minutes:02}:{seconds:02}"),
-        };
-        facts.push((Some(Icon::Clock), length.into()));
-        let tracks = match self.tracks {
-            1 => "1 track".into(),
-            count => format!("{count} tracks"),
-        };
-        facts.push((Some(Icon::Tracks), tracks.into()));
-        facts
-    }
+fn facts(song: &Picture) -> Vec<(Option<Icon>, SharedString)> {
+    let mut facts = vec![(Some(Icon::Metronome), song.tempo_text().into())];
+    facts.extend(song.key_text().map(|key| (None, key.into())));
+    facts.push((Some(Icon::Clock), song.length_text().into()));
+    facts.push((Some(Icon::Tracks), song.tracks_text().into()));
+    facts
 }
 
 /// How many lanes there are in this room, and how high each one is. They fill it, also if there
@@ -553,67 +531,14 @@ fn paint_lane(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let height = f32::from(area.size.height) - GAP;
-    paint_sign(lane.kind, Some(lane.color), area.origin, height, window, cx);
-    let left = area.left() + px(SIGNS);
-    let width = area.right() - left;
-    let strip = (height / 4.).min(3.);
-    let room = height - strip - 1.;
-    let thickness = (room * 0.11).clamp(0.5, 2.);
-    for region in &lane.regions {
-        let from = left + width * region.from;
-        let to = (left + width * region.to - px(GAP)).max(from + px(0.5));
-        let body = Bounds::new(point(from, area.top()), size(to - from, px(height)));
-        let round = |radius: f32| px(radius).min(body.size.width / 2.);
-        window.paint_quad(fill(body, region.colors.body).corner_radii(round(2.)));
-        let title = Bounds::new(body.origin, size(body.size.width, px(strip)));
-        window.paint_quad(fill(title, region.colors.title).corner_radii(round(1.)));
-        for [start, end, middle] in &region.notes {
-            let start = (left + width * *start).max(from + px(0.5));
-            let end = (left + width * *end - px(0.5)).min(to - px(0.5));
-            let note = Bounds::new(
-                point(
-                    start,
-                    area.top() + px(strip + 0.5 + (room - thickness) * middle),
-                ),
-                size((end - start).max(px(0.5)), px(thickness)),
-            );
-            window.paint_quad(fill(note, region.colors.wave).corner_radii(px(0.45)));
-        }
-        if let Some(wave) = wave {
-            let lanes = (left, width);
-            let place = Bounds::from_corners(
-                point(from, area.top() + px(strip + 0.5)),
-                point(to, area.top() + px(height - 0.5)),
-            );
-            paint_wave(wave, lanes, place, region.colors.wave, window);
-        }
-    }
-}
-
-/// The part of `wave` in `place`. All of it is as wide as the `lanes`.
-fn paint_wave(
-    wave: &Wave,
-    (left, width): (Pixels, Pixels),
-    place: Bounds<Pixels>,
-    color: Hsla,
-    window: &mut Window,
-) {
-    let pixel = px(1. / window.scale_factor());
-    let column = |x: Pixels| ((x - left) / width * waves::COLUMNS as f32).max(0.) as usize;
-    let (middle, half) = (place.center().y, place.size.height / 2.);
-    let mut x = window.pixel_snap(place.left());
-    while x < place.right() {
-        let last = column(x + pixel).clamp(1, wave.len());
-        let columns = &wave[column(x).min(last - 1)..last];
-        if let Some((low, high)) = waves::extremes(columns.iter().flatten().copied()) {
-            let (top, bottom) = (middle - half * high, middle - half * low);
-            let height = (bottom - top).max(pixel);
-            let bar = Bounds::new(point(x, top), size(pixel, height));
-            window.paint_quad(fill(bar, color));
-        }
-        x += pixel;
-    }
+    let height = f32::from(area.size.height);
+    let sign = (area.origin, height - GAP);
+    paint_sign(lane.kind, Some(lane.color), sign.0, sign.1, window, cx);
+    let scale = Scale {
+        left: area.left() + px(SIGNS),
+        width: area.size.width - px(SIGNS),
+    };
+    paint_regions(lane, wave, (area.top(), height), GAP, &scale, window);
 }
 
 /// Small, and only if it ends before `right`.
@@ -638,7 +563,7 @@ mod tests {
     fn what_there_is_to_know_about_a_song() {
         let mut rig = Rig::new("Sam");
         let facts = |rig: &Rig| {
-            let facts = Picture::of(rig.project(), None).facts();
+            let facts = facts(&Picture::of(rig.project(), None));
             let facts: Vec<_> = facts.iter().map(|it| it.1.to_string()).collect();
             facts.join(", ")
         };
