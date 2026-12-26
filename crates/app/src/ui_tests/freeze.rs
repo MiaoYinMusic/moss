@@ -353,7 +353,8 @@ fn the_menu_of_a_track_names_what_can_be_done(cx: &mut TestAppContext) {
     song.change(|s| s.unfreeze_tracks(&tracks).unwrap());
     assert_eq!(song.freeze_label().as_deref(), Some("Freeze 2 Tracks"));
     song.rig.press("shift-cmd-d", false);
-    song.rig.click_widget("folder-stack");
+    song.rig.click_and_draw("folder-stack");
+    song.rig.click_widget("create-stack");
     let main = song.rig.selected_track();
     let kind = song.rig.project(|p| p.stack_kind(main));
     assert_eq!(kind, Some(StackKind::Folder));
