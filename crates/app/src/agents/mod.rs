@@ -65,8 +65,9 @@ struct Call {
     args: Value,
     // "selected" must not follow a later click while waiting for analysis.
     pointing: Option<Pointing>,
-    /// What the agent knew when it sent this. It can read another one while this waits.
-    alternative: Option<ChangeId>,
+    /// What the agent knew when it sent this, or else what was open. It can read another one
+    /// while this waits.
+    alternative: ChangeId,
     measurement: Option<Value>,
     received: Instant,
     progress: u64,
@@ -400,7 +401,8 @@ impl Client {
                         tool,
                         args,
                         pointing: None,
-                        alternative: self.desk.alternative(),
+                        alternative: (self.desk.alternative())
+                            .unwrap_or_else(|| s.editor().alternative()),
                         measurement: None,
                         received: now.checked_sub(waited).unwrap_or(now),
                         progress: 0,
@@ -433,10 +435,9 @@ impl Client {
             }
         }
         let p = call.pointing.get_or_insert_default();
-        let known = *(call.alternative).get_or_insert(s.editor().alternative());
         let is_edit = matches!(call.tool.as_str(), "do" | "measure" | "undo");
         let result = match is_edit {
-            true => self.desk.check_alternative(s, Some(known)),
+            true => self.desk.check_alternative(s, Some(call.alternative)),
             false => Ok(()),
         };
         match result.and_then(|()| self.execute(s, p, &call.tool, &call.args)) {
@@ -666,7 +667,7 @@ mod tests {
             tool: tool.into(),
             args,
             pointing: None,
-            alternative: None,
+            alternative: s.editor().alternative(),
             measurement: None,
             received: Instant::now(),
             progress: 1,
@@ -951,7 +952,7 @@ mod tests {
                 tool: "job".into(),
                 args: json!({"job":id}),
                 pointing: None,
-                alternative: None,
+                alternative: ChangeId::MAIN,
                 measurement: None,
                 received: Instant::now(),
                 progress: 1,
@@ -1060,7 +1061,7 @@ mod tests {
             tool: tool.into(),
             args,
             pointing: None,
-            alternative: None,
+            alternative: ChangeId::MAIN,
             measurement: None,
             received: Instant::now().checked_sub(waited).unwrap(),
             progress: 0,
@@ -1109,7 +1110,7 @@ mod tests {
             tool: "measure".into(),
             args: json!({"from":"1","to":"2"}),
             pointing: None,
-            alternative: None,
+            alternative: ChangeId::MAIN,
             measurement: None,
             received: Instant::now(),
             progress: 1,
