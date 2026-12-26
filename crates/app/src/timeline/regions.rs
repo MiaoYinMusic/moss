@@ -153,10 +153,10 @@ pub struct Pasted {
 }
 
 impl Pasted {
-    /// The main track of a stack stands for those in it.
-    fn is_on(&self, track: TrackId, project: &Project) -> bool {
+    /// Whether one of them is now on a track that gets a copy.
+    fn is_where(&self, targets: &[ClipTarget], project: &Project) -> bool {
         let mut clips = self.ids.iter().filter_map(|id| project.clip(*id));
-        clips.any(|c| c.track == track || project.ancestors(c.track).any(|id| id == track))
+        clips.any(|c| targets.iter().any(|t| t.track == c.track))
     }
 
     /// Where they are now. Somebody else may have moved or deleted them.
@@ -481,8 +481,13 @@ impl Timeline {
     }
 
     // Never on top of what was copied, or of another copy.
-    pub(super) fn paste_start(&self, project: &Project, track: TrackId, mut at: Ticks) -> Ticks {
-        let taken = self.pasted.iter().filter(|p| p.is_on(track, project));
+    pub(super) fn paste_start(
+        &self,
+        project: &Project,
+        targets: &[ClipTarget],
+        mut at: Ticks,
+    ) -> Ticks {
+        let taken = (self.pasted.iter()).filter(|p| p.is_where(targets, project));
         let taken: Vec<_> = taken.filter_map(|p| p.range(project)).collect();
         while let Some(range) = taken.iter().find(|range| range.contains(&at)) {
             at = range.end;
@@ -506,7 +511,6 @@ impl Timeline {
             return;
         };
         let project = w.project();
-        let at = self.paste_start(project, track, at);
         if !w.session().closed(track, false)
             && project.track(track).is_some_and(|t| !t.kind.has_clips())
         {

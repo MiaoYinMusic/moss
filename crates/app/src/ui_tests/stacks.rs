@@ -284,6 +284,32 @@ fn paste_onto_a_closed_stack_goes_behind_the_original_inside(cx: &mut TestAppCon
     }
 }
 
+#[gpui::test]
+fn a_moved_original_leaves_its_place_in_a_closed_stack(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let [drums, bass] = [2, 3].map(TrackId::from_raw);
+    stack(&mut r, 1, 2);
+    let region = r.at(10, 2);
+    r.click(region);
+    r.press("cmd-c", false);
+    let clip = r.selected()[0];
+    r.document.update(r.cx, |w, cx| {
+        let target = moss_project_model::ClipTarget {
+            clip,
+            track: bass,
+            start: 0,
+        };
+        w.edit(cx, |e| e.move_clips(&[target])).unwrap();
+    });
+    let arrow = r.header(1, 15., 39.);
+    r.click(arrow);
+    r.document
+        .update(r.cx, |w, cx| w.with_session(cx, |s| s.seek(10)));
+    r.press("cmd-v", false);
+    let pasted = r.selected()[0];
+    assert_eq!(r.clip(pasted), (drums, 10));
+}
+
 fn closed_drums(r: &mut Rig) -> TrackId {
     let main = stack(r, 1, 1);
     let arrow = r.header(1, 15., 39.);

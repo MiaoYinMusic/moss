@@ -189,7 +189,13 @@ fn pasting_again_continues_after_what_was_pasted(cx: &mut TestAppContext) {
     r.press("cmd-z", false);
     assert_eq!(r.playhead(), (2 * BAR) as f64);
     r.press("cmd-shift-z", false);
-    // The playhead still says where, also inside of what was pasted.
+    // Inside of a copy, the next one goes behind it.
+    let strip = r.in_seek_strip(11 * BAR / 2);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r).last(), Some(&(6 * BAR)));
+    r.press("cmd-z", false);
+    // Elsewhere, the playhead still says where.
     let strip = r.in_seek_strip(8 * BAR);
     r.click(strip);
     r.press("cmd-v", false);
@@ -369,4 +375,33 @@ fn a_box_drawn_from_an_empty_track_does_not_put_the_original_there(cx: &mut Test
         let pasted = r.selected()[0];
         assert_eq!(r.clip(pasted), (track, start));
     }
+}
+
+#[gpui::test]
+fn copies_for_several_tracks_do_not_cover_an_original_below(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    beat(&mut r, BAR);
+    let [middle, _] = r.document.update(r.cx, |w, cx| {
+        let tracks = w.edit(cx, |e| {
+            let last = e.add_track(TrackKind::Instrument, "Shaker", Some(TRACK))?;
+            let middle = e.add_track(TrackKind::Instrument, "Bells", Some(TRACK))?;
+            for track in [middle, last] {
+                e.add_midi_clip(track, 3 * BAR, BAR, "Fill")?;
+            }
+            Ok([middle, last])
+        });
+        tracks.unwrap()
+    });
+    r.cx.run_until_parked();
+    let (from, to) = (r.at(5 * BAR / 2, 0), r.at(7 * BAR / 2, 2));
+    r.drag(from, to);
+    assert_eq!((r.selected().len(), r.selected_track()), (2, TRACK));
+    r.press("cmd-c", false);
+    // The upper copy has room on the first track. The lower one would cover the
+    // original in the middle.
+    let strip = r.in_seek_strip(3 * BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    let places: Vec<_> = r.selected().iter().map(|&id| r.clip(id)).collect();
+    assert_eq!(places, [(TRACK, 4 * BAR), (middle, 4 * BAR)]);
 }
