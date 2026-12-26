@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -32,10 +32,12 @@ impl Log {
     }
 
     pub fn open_in(path: &Path, space: StorageLimits) -> io::Result<Self> {
+        // Windows cannot shorten a file that is open for appending.
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
-            .append(true)
+            .write(true)
             .open(path)?;
         let size = file.metadata()?.len();
         let mut log = Self {
@@ -125,6 +127,7 @@ impl Log {
         if size > self.end() {
             self.file.set_len(self.end())?;
         }
+        self.file.seek(SeekFrom::Start(self.end()))?;
         self.space
             .grow(records.len() as u64, None, || self.file.write_all(&records))?;
         self.file.sync_all()?;
