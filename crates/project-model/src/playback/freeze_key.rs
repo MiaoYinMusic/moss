@@ -68,6 +68,7 @@ impl Project {
         if !self.track(track)?.kind.has_clips() || self.output_mask(track) != 0 {
             return None;
         }
+        self.clips_on(track).next()?;
         let mut hash = Sha256::new();
         // Another number if Moss plays the same track in another way.
         hash.update(b"moss freeze 1\0");
