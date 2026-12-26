@@ -36,6 +36,9 @@ pub(crate) struct Shared {
     pub underruns: AtomicU64,
     /// From the hardware timestamp of a frame until it is heard.
     pub latency_after_timestamp: AtomicU64,
+    /// From a callback until its first frame is heard, in nanoseconds. Only Windows tells it
+    /// here, and 0 means that it has not yet.
+    pub heard_after: AtomicU64,
     pub plugin_latency: AtomicU32,
     pub live_delay: AtomicU64,
     pub device_changed: AtomicBool,
@@ -161,6 +164,7 @@ pub(crate) fn open(
 
     shared.failed.store(false, Relaxed);
     shared.device_changed.store(false, Relaxed);
+    shared.heard_after.store(0, Relaxed);
     let (renderer, on_audio, on_error) = (renderer.clone(), shared.clone(), shared.clone());
     let mut converter =
         (device_rate != sample_rate).then(|| Converter::new(sample_rate, device_rate));
@@ -178,6 +182,10 @@ pub(crate) fn open(
             };
             let at_hardware = at_hardware.as_nanos() as u64;
             let now = now_nanos();
+            if cfg!(windows) {
+                let after = at_hardware.saturating_sub(now);
+                on_audio.heard_after.store(after, Relaxed);
+            }
             // What is left as it is, is silent.
             renderer.borrow(|renderer| match &mut converter {
                 None => {

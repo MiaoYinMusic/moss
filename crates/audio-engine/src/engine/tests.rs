@@ -337,6 +337,18 @@ fn muting_silences_the_speakers_but_not_the_meters() {
 }
 
 /// Opens the real output, muted. Run it with
+/// Windows tells the latency of an output only once it plays.
+#[test]
+fn the_latency_that_the_callback_measures_is_that_of_the_output() {
+    let mut engine = Engine::offline(song(&[1]), 48_000.0);
+    // Micros, and what is known then.
+    for (measured, known) in [(0, 0), (3_000, 3_000), (32_000, 32_000), (32_900, 32_000)] {
+        engine.shared.heard_after.store(measured * 1_000, Relaxed);
+        assert!(engine.poll().is_empty());
+        assert_eq!(engine.output().latency, Duration::from_micros(known));
+    }
+}
+
 /// `cargo test -p moss-audio-engine -- --ignored --nocapture real_output`.
 #[test]
 #[ignore = "needs a sound card"]
