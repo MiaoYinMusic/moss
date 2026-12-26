@@ -11,8 +11,8 @@ use freezing::*;
 use moss_project_model::{ClipId, NewTake, NewTakes, StackKind, TrackId, UndoScope};
 use moss_project_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, Format, FreezeState, GainMethod,
-    GainProcess, GainTarget, InPlaceOptions, JobId, Normalize, RenderOptions, SlotStatus,
-    SourceAction,
+    GainProcess, GainTarget, InPlaceOptions, JobId, Normalize, RegionSound, RenderOptions,
+    SlotStatus, SourceAction,
 };
 use support::{Rig, difference, effect, instrument, peak};
 
@@ -405,6 +405,10 @@ fn a_frozen_track_is_bounced_in_place_if_its_regions_stay() {
         let options = options(Destination::NewTrack, SourceAction::Leave);
         let job = rig.bounce_in_place(source.clone(), options).unwrap();
         let new = finish(&mut rig, job).unwrap().tracks[0];
+        let clip = rig.project().clips_on(new).next().unwrap().id;
+        rig.until("the new file is in memory", |rig| {
+            rig.region_sound(clip) == Some(RegionSound::UpToDate)
+        });
         assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
         rig.solo_tracks(&[new], true);
         assert_same("the new track", &heard, &listen(&mut rig, 2));
