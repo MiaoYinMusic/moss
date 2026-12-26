@@ -44,11 +44,11 @@ def connect(player):
     expect('side chain "Drums"')
 
 
-both("size 1600,960")
+both("size 1600,988")
 make_tone("Kick.wav", True)
 make_tone("Bass.wav", False)
-anna.do("click 303,243", "choose Kick.wav", "key cmd-shift-i", "wait-idle",
-        "click 303,327", "choose Bass.wav", "key cmd-shift-i", "wait-idle")
+anna.do("click 303,271", "choose Kick.wav", "key cmd-shift-i", "wait-idle",
+        "click 303,355", "choose Bass.wav", "key cmd-shift-i", "wait-idle")
 for player in (anna, ben):
     player.files(2)
 agree()
@@ -61,12 +61,12 @@ assert abs(peak(dry, 0, 2) / 256 - 4000) < 2
 
 anna.do("click " + anna.slot(2, "effect-slot"), 'wait-for "Compressor"', 'click "Compressor"', "wait-idle")
 connect(anna)
-anna.do("move 350,400", "shot compressor.png", "click #effect-close")
+anna.do("move 350,428", "shot compressor.png", "click #effect-close")
 ducked = bounce("ducked.wav")
 assert peak(ducked, .08, .13) < .6 * peak(dry, .08, .13)
 assert peak(ducked, .4, .49) > peak(ducked, .08, .13)
 for player in (anna, ben):
-    player.do("click 303,327", "key s", "wait-idle")
+    player.do("click 303,355", "key s", "wait-idle")
     player.until('solo "Bass"')
     player.do("shot solo.png")
 assert ducked == bounce("solo.wav")
@@ -74,7 +74,7 @@ both("key s")
 
 ben.do("click " + ben.slot(2, "effect-slot", 1), 'wait-for "Gate"', 'click "Gate"', "wait-idle")
 connect(ben)
-ben.do("move 350,400", "shot gate.png", "click #effect-close")
+ben.do("move 350,428", "shot gate.png", "click #effect-close")
 gated = bounce("gate.wav")
 assert peak(gated, .04, .1) > 0.9 * peak(ducked, .04, .1)
 assert peak(gated, .44, .49) < 0.15 * peak(ducked, .44, .49)

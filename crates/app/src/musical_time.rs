@@ -112,7 +112,11 @@ pub fn time_text(tick: f64, tempo: &TempoMap) -> String {
 
 /// With as many digits after the point as it has, but at most two.
 pub fn bpm_text(bpm: Bpm) -> String {
-    let text = format!("{:.2}", bpm.get());
+    short_number(bpm.get())
+}
+
+pub fn short_number(number: f64) -> String {
+    let text = format!("{number:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 

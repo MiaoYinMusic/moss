@@ -42,9 +42,9 @@ def tool(name, **arguments):
 def delete_all(player):
     while len(rows := names(agree())) > 1:
         # The main output has no row.
-        last = 159 + 84 * (min(len(rows) - 1, 8) - 1)
-        player.do("click 267,159", f"click 267,{last} shift", "key cmd-backspace", "wait-idle")
-        if last > 159:
+        last = 187 + 84 * (min(len(rows) - 1, 8) - 1)
+        player.do("click 267,187", f"click 267,{last} shift", "key cmd-backspace", "wait-idle")
+        if last > 187:
             player.do("click #confirm-delete", "wait-gone #confirm-delete")
 
 
@@ -52,12 +52,12 @@ def open_cards(player):
     player.do("key alt-cmd-n", "wait-for #cancel-track", "wait-idle")
 
 
-both("size 1440,900", "wait-idle")
+both("size 1440,928", "wait-idle")
 before = agree()
 rest = names(before)[1:]
 
 print("1  Anna makes three tracks with an instrument that she has searched for")
-anna.do("click 267,159")
+anna.do("click 267,187")
 open_cards(anna)
 # These letters are for the search, and the next Return only takes the instrument.
 anna.do("click #new-slot", 'wait-for #plugin-choice "Drums"', "type syn", 'wait-gone #plugin-choice "Drums"',
@@ -97,7 +97,7 @@ expect('"Mic 2" Audio')
 assert not listening(anna)
 
 print("3  Ben deletes the bus and the selected track while Anna has the window open")
-anna.do("click 267,243", "wait-idle")
+anna.do("click 267,271", "wait-idle")
 anna.until('selected track Some("Mic 1")')
 open_cards(ben)
 ben.do("click #new-track-details", "click #new-track-name", "type Echo", "key tab", "key tab", "key b",
@@ -112,7 +112,7 @@ anna.do("key enter", 'wait-for #new-track-problem "no longer exists"', "shot no-
 assert '"Echo"' not in agree()
 anna.do("click #details-output", "wait-for #details-output-0", "click #details-output-0",
         "wait-gone #details-output-0", "wait-gone #new-track-problem")
-ben.do("click 267,243", "wait-idle")
+ben.do("click 267,271", "wait-idle")
 ben.until('selected track Some("Mic 1")')
 ben.do("key cmd-backspace", "wait-idle")
 assert '"Mic 1"' not in agree()

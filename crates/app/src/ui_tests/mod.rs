@@ -1,6 +1,7 @@
 //! Drives the real window with synthetic input. There is no audio device and no
 //! real plugin involved.
 
+mod alternative_pictures;
 mod alternatives;
 mod audio;
 mod automation;
@@ -17,6 +18,7 @@ mod project_audio;
 mod ruler_zoom;
 mod stacks;
 mod takes;
+mod title_row;
 pub(crate) mod zoom;
 
 use std::rc::Rc;
@@ -33,6 +35,7 @@ use moss_project_model::{
 };
 use moss_project_session::{Job, JobKind, Session, Transport};
 
+use crate::application::{MIN_WINDOW, WINDOW};
 use crate::commands::{TogglePianoRoll, bind_keys, listen};
 use crate::menus::Popup;
 use crate::presenters::devices::SessionDevices;
@@ -40,7 +43,7 @@ use crate::presenters::library::Library;
 use crate::presenters::support;
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar_input::Subject;
-use crate::project_window::layout::{SIDE_WIDTH, Side};
+use crate::project_window::layout::{SIDE_WIDTH, Side, TITLE_ROW_HEIGHT};
 use crate::project_window::workspace::{Command, Workspace};
 use crate::settings_window::{self, SettingsWindow};
 use crate::timeline::Timeline;
@@ -101,7 +104,7 @@ impl<'a> Rig<'a> {
         let (shell, cx) = cx.add_window_view(|window, cx| {
             ProjectWindow::new(document.clone(), &library, saved, None, window, cx)
         });
-        cx.simulate_resize(size(px(1440.0), px(860.0)));
+        cx.simulate_resize(WINDOW);
         Self {
             document,
             timeline: cx.read(|cx| shell.read(cx).timeline.clone()),
@@ -1530,7 +1533,7 @@ fn track_order_with_a_bus_compact_headers_and_scrolling(cx: &mut TestAppContext)
     assert_eq!(r.tracks().len(), row);
     r.press("x", false);
     r.tick();
-    let strip = |i: f32| point(px(280. + 112. * i), px(841.));
+    let strip = |i: f32| point(px(280. + 112. * i), px(841. + TITLE_ROW_HEIGHT));
     r.click(strip(1.));
     r.cx.simulate_click(strip(2.), shift);
     assert_eq!(
@@ -2957,7 +2960,7 @@ fn pretend(rig: &mut Rig, people: &[&str], job: Option<JobKind>, has_dropouts: b
 fn the_control_bar_keeps_its_spacing_when_autopunch_fits(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     for (width, gap) in [(1535., 6.), (1536., 10.)] {
-        r.cx.simulate_resize(size(px(width), px(860.)));
+        r.cx.simulate_resize(size(px(width), WINDOW.height));
         r.frames();
         // Four pixels from the edge of the capsule to the first button.
         assert_eq!(r.cx.debug_bounds("inspector").unwrap().left(), px(gap + 4.));
@@ -2981,7 +2984,7 @@ fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_takes_time_is_a_ring_that_says_more_when_asked(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    rig.cx.simulate_resize(size(px(1120.0), px(860.0)));
+    rig.cx.simulate_resize(size(px(1120.0), WINDOW.height));
     // The demo looks for its sounds first.
     let started = std::time::Instant::now();
     for is_idle in [false, true] {
@@ -3014,7 +3017,7 @@ fn what_takes_time_is_a_ring_that_says_more_when_asked(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    rig.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    rig.cx.simulate_resize(MIN_WINDOW);
     rig.shell.clone().update(rig.cx, |shell, cx| {
         shell.layout.inspector = true;
         shell.layout.show_side(Side::People);
@@ -3056,7 +3059,8 @@ fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
         });
         rig.tick();
         for width in (1120..1480).step_by(8) {
-            rig.cx.simulate_resize(size(px(width as f32), px(480.0)));
+            rig.cx
+                .simulate_resize(size(px(width as f32), MIN_WINDOW.height));
             rig.frames();
             lie_apart(&mut rig, width as f32 - SIDE_WIDTH, &all);
         }
@@ -3067,7 +3071,7 @@ fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_dialog_about_tracks_can_be_closed_in_a_low_window(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    rig.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    rig.cx.simulate_resize(MIN_WINDOW);
     rig.click_widget("mixer-toggle");
     rig.frames();
     let timeline = rig.timeline.clone();
@@ -3416,7 +3420,7 @@ fn musical_typing_follows_the_bottom_middle_until_it_is_dragged(cx: &mut TestApp
     for (width, height, x, y, w, h) in [
         (1440., 860., 410., 634., 620., 194.),
         (410., 328., 8., 70., 394., 226.),
-        (320., 300., 8., 10., 304., 258.),
+        (320., 320., 8., 30., 304., 258.),
         (1001., 700., 190.5, 474., 620., 194.),
     ] {
         r.cx.simulate_resize(size(px(width), px(height)));
@@ -3470,11 +3474,12 @@ fn moving_musical_typing_leaves_the_tracks_and_piano_roll_alone(cx: &mut TestApp
     assert!(r.cx.update(|window, _| tracks.is_focused(window)));
     let none = Modifiers::default();
     r.drag_moves(at + by, point(px(-20.), px(-20.)), none);
-    assert_eq!(panel(&mut r).origin, point(px(0.), px(0.)));
+    // Not over the title bar.
+    assert_eq!(panel(&mut r).origin, point(px(0.), px(TITLE_ROW_HEIGHT)));
     let edge = point(px(1500.), px(900.));
     r.cx.simulate_mouse_move(edge, MouseButton::Left, none);
     let moved = panel(&mut r);
-    assert_eq!(moved.bottom_right(), point(px(1440.), px(860.)));
+    assert_eq!(moved.bottom_right(), point(px(1440.), WINDOW.height));
     r.press("cmd-k", false);
     assert!(r.cx.debug_bounds("musical-typing").is_none());
     r.press("cmd-k", false);

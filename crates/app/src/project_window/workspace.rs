@@ -506,6 +506,12 @@ impl Workspace {
         self.session().peaks(file).or_else(demo)
     }
 
+    pub fn all_peaks(&self) -> HashMap<FileHash, Arc<Peaks>> {
+        let demo = self.demo_peaks.iter();
+        let demo = demo.map(|(file, peaks)| (*file, peaks.clone()));
+        demo.chain(self.session().all_peaks()).collect()
+    }
+
     /// The recordings of the demo are never missing.
     pub fn file_state(&self, file: FileHash) -> FileState {
         #[cfg(any(test, feature = "capture"))]

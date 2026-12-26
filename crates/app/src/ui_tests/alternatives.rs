@@ -3,10 +3,10 @@
 use moss_project_model::{Alternative, Change, ChangeId};
 
 use super::*;
-use crate::commands::{EditAlternatives, NewAlternative, OpenAlternative};
+use crate::commands::{EditAlternatives, ExportMidi, NewAlternative, OpenAlternative};
 
 /// A song with an empty audio track and these alternatives. The last one is open.
-fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
+pub(super) fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
     let parts = support::Rig::without_project("window");
     let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
     let voice = |e: &mut moss_project_model::Editor| e.add_track(TrackKind::Audio, "Voice", None);
@@ -20,33 +20,33 @@ fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
 }
 
 impl Rig<'_> {
-    fn alternatives(&self) -> Vec<Alternative> {
+    pub(super) fn alternatives(&self) -> Vec<Alternative> {
         let editor = |w: &Workspace| w.session().editor().alternatives();
         self.document.read_with(self.cx, |w, _| editor(w))
     }
 
-    fn shown_names(&self) -> Vec<String> {
+    pub(super) fn shown_names(&self) -> Vec<String> {
         let there = self.alternatives().into_iter().filter(|it| !it.is_gone);
         there.map(|it| it.name).collect()
     }
 
-    fn open_name(&self) -> String {
+    pub(super) fn open_name(&self) -> String {
         (self.document).read_with(self.cx, |w, _| w.session().editor().alternative_name())
     }
 
-    fn open_alternative(&mut self, id: ChangeId) {
+    pub(super) fn open_alternative(&mut self, id: ChangeId) {
         self.cx.dispatch_action(OpenAlternative { id });
         self.frames();
     }
 
     /// What the window says at its top, once.
-    fn told(&mut self) -> Option<String> {
+    pub(super) fn told(&mut self) -> Option<String> {
         let told = (self.document).read_with(self.cx, |w, _| w.notices.banner().cloned());
         self.document.update(self.cx, Workspace::dismiss_notice);
         told.map(|notice| notice.text.to_string())
     }
 
-    fn type_keys(&mut self, keys: &str) {
+    pub(super) fn type_keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.frames();
     }
@@ -86,7 +86,7 @@ fn a_name_is_typed_in_its_row_until_return_or_escape(cx: &mut TestAppContext) {
     let mut r = song(&["Slow", "Short"], cx);
     r.cx.dispatch_action(EditAlternatives);
     r.click_and_draw("alternative-1");
-    r.click_and_draw("alternative-rename");
+    r.click_and_draw("alternative-rename-1");
     // A click into the name only moves the cursor.
     r.click_and_draw("alternative-name");
     r.type_keys("cmd-a");
@@ -99,15 +99,21 @@ fn a_name_is_typed_in_its_row_until_return_or_escape(cx: &mut TestAppContext) {
     assert_eq!(r.shown_names(), ["Main", "Slow", "Short"]);
 
     // Once more on the button changes nothing.
-    r.click_and_draw("alternative-rename");
+    r.click_and_draw("alternative-rename-1");
     r.type_keys("cmd-a");
     r.cx.simulate_input("Slower");
-    r.click_and_draw("alternative-rename");
+    r.click_and_draw("alternative-rename-1");
+    // The field has all keys, also after a click beside it. In the list, Backspace deletes.
+    let corner = r.cx.debug_bounds("edit-alternatives").unwrap().origin;
+    r.click(corner + point(px(5.0), px(5.0)));
+    r.type_keys("down backspace");
+    r.cx.simulate_input("r");
     r.type_keys("enter");
     assert!(!r.is_shown("alternative-name"));
     assert_eq!(r.shown_names(), ["Main", "Slower", "Short"]);
-    // The list has the keys again.
-    r.type_keys("up");
+    // The list has the keys again, and still the same one selected.
+    r.type_keys("backspace");
+    assert_eq!(r.shown_names(), ["Main", "Short"]);
     r.type_keys("escape");
     assert!(!r.is_shown("edit-alternatives"));
 }
@@ -117,7 +123,7 @@ fn done_keeps_a_name_that_is_typed(cx: &mut TestAppContext) {
     let mut r = song(&["Slow"], cx);
     r.cx.dispatch_action(EditAlternatives);
     r.frames();
-    r.click_and_draw("alternative-rename");
+    r.click_and_draw("alternative-rename-1");
     for (name, is_shown) in [("Main", true), ("Slower", false)] {
         r.type_keys("cmd-a");
         r.cx.simulate_input(name);
@@ -131,14 +137,40 @@ fn done_keeps_a_name_that_is_typed(cx: &mut TestAppContext) {
 fn deleting_ends_what_is_typed_and_gives_the_keys_back_to_the_list(cx: &mut TestAppContext) {
     let mut r = song(&["Slow", "Short"], cx);
     r.cx.dispatch_action(EditAlternatives);
-    r.click_and_draw("alternative-1");
-    r.click_and_draw("alternative-rename");
-    r.click_and_draw("alternative-delete");
+    r.click_and_draw("alternative-rename-1");
+    r.click_and_draw("alternative-delete-1");
     assert!(!r.is_shown("alternative-name"));
     assert_eq!(r.shown_names(), ["Main", "Short"]);
     r.type_keys("escape");
     assert!(!r.is_shown("edit-alternatives"));
     assert_eq!(r.alternatives()[1].name, "Slow");
+}
+
+#[gpui::test]
+fn backspace_deletes_only_what_can_be_deleted_and_goes_on_from_the_open_one(
+    cx: &mut TestAppContext,
+) {
+    let mut r = song(&["Slow", "Short", "Live"], cx);
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    let stays = |r: &mut Rig| {
+        assert!(!r.is_shown("alternative-problem"));
+        assert_eq!(r.shown_names(), ["Main", "Slow", "Short", "Live"]);
+    };
+    r.type_keys("backspace");
+    stays(&mut r);
+    r.click_and_draw("alternative-delete-3");
+    stays(&mut r);
+    r.click_and_draw("alternative-0");
+    r.type_keys("backspace");
+    stays(&mut r);
+    r.click_and_draw("alternative-1");
+    r.type_keys("cmd-backspace");
+    stays(&mut r);
+    r.type_keys("backspace");
+    assert_eq!(r.shown_names(), ["Main", "Short", "Live"]);
+    r.type_keys("up backspace");
+    assert_eq!(r.shown_names(), ["Main", "Live"]);
 }
 
 #[gpui::test]
@@ -161,6 +193,45 @@ fn the_selected_one_stays_in_sight(cx: &mut TestAppContext) {
     assert!(is_in_sight(&mut r, "alternative-0"));
 }
 
+/// Its buttons are for the row in which they are, whatever is selected.
+#[gpui::test]
+fn a_name_that_is_typed_ends_with_the_next_one(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow", "Short"], cx);
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    r.click_and_draw("alternative-rename-1");
+    r.cx.simulate_input("Slower");
+    r.click_and_draw("alternative-rename-2");
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Shorter");
+    r.type_keys("enter");
+    assert_eq!(r.shown_names(), ["Main", "Slow", "Shorter"]);
+    // The list has the keys.
+    r.type_keys("up backspace");
+    assert_eq!(r.shown_names(), ["Main", "Shorter"]);
+    assert_eq!(r.open_name(), "Shorter");
+}
+
+#[gpui::test]
+fn the_list_has_room_in_the_smallest_window(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow", "Short", "Acoustic", "Live", "Radio"], cx);
+    let slow = r.alternatives()[1].id;
+    r.document.update(r.cx, |w, cx| {
+        w.change(cx, |session| session.delete_alternative(slow));
+    });
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    let dialog = r.cx.debug_bounds("edit-alternatives").unwrap();
+    assert!(dialog.top() > px(TITLE_ROW_HEIGHT / 2.0) && dialog.bottom() < MIN_WINDOW.height);
+    // Those that were deleted come at the end, and into sight.
+    assert!(!r.is_shown("alternative-restore-1"));
+    r.click_and_draw("alternatives-deleted");
+    r.click_and_draw("alternative-restore-1");
+    assert_eq!(r.shown_names().len(), 6);
+    assert!(!r.is_shown("alternatives-deleted"));
+}
+
 /// The menu of the Mac stays there while a dialog is open.
 #[gpui::test]
 fn no_other_one_opens_behind_a_dialog(cx: &mut TestAppContext) {
@@ -170,8 +241,46 @@ fn no_other_one_opens_behind_a_dialog(cx: &mut TestAppContext) {
     r.open_alternative(ChangeId::MAIN);
     assert_eq!(r.open_name(), "Slow");
     r.type_keys("escape");
+    r.press("/", false);
+    r.open_alternative(ChangeId::MAIN);
+    assert!(r.is_shown("dialog"));
+    assert_eq!(r.open_name(), "Slow");
+    r.type_keys("escape");
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    r.cx.dispatch_action(NewAlternative);
+    r.frames();
+    assert!(r.is_shown("edit-alternatives") && !r.is_shown("new-alternative"));
+    r.type_keys("escape");
     r.open_alternative(ChangeId::MAIN);
     assert_eq!(r.open_name(), "Main");
+}
+
+/// Or the menu would keep the keys from the dialog, and a field would have them afterwards.
+#[gpui::test]
+fn a_dialog_ends_menus_and_fields(cx: &mut TestAppContext) {
+    let mut r = demo_song(cx);
+    let [new, edit]: [&dyn Fn(&mut Rig); 2] = [&|r| r.cx.dispatch_action(NewAlternative), &|r| {
+        r.cx.dispatch_action(EditAlternatives)
+    }];
+    for open_dialog in [new, edit] {
+        r.click_widget("menu-edit");
+        r.frames();
+        assert!(r.shell(|shell| shell.open_popup.is_some()));
+        open_dialog(&mut r);
+        assert!(r.shell(|shell| shell.open_popup.is_none()));
+        r.type_keys("escape");
+        let field = r.center("region-name");
+        r.double_click(field);
+        r.frames();
+        open_dialog(&mut r);
+        r.type_keys("escape");
+        assert!(r.shell(|shell| shell.bounce_dialog.is_none()));
+        for is_playing in [true, false] {
+            r.press("space", false);
+            assert_eq!(r.is_playing(), is_playing);
+        }
+    }
 }
 
 #[gpui::test]
@@ -254,13 +363,17 @@ fn an_interrupted_recording_is_offered_before_another_one_opens(cx: &mut TestApp
 }
 
 /// `mine` was made in an alternative. The same from somebody else, whose Moss is newer.
-fn from_a_newer_moss(mine: &Change) -> Change {
+pub(super) fn from_a_newer_moss(mine: &Change) -> Change {
     let mut bytes = mine.to_bytes();
     // The real change is packed into it, and begins with the same format and date.
     let inside = bytes.windows(8).rposition(|it| *it == bytes[..8]).unwrap();
     assert_ne!(inside, 0);
     bytes[inside] = 99;
-    let mut newer = Change::from_bytes(&bytes).unwrap();
+    from_ben(Change::from_bytes(&bytes).unwrap())
+}
+
+/// The same change once more, by somebody else and later.
+pub(super) fn from_ben(mut change: Change) -> Change {
     let ben = moss_project_model::Person {
         id: moss_project_model::PersonId::from_raw(77),
         name: "Ben".into(),
@@ -269,14 +382,15 @@ fn from_a_newer_moss(mine: &Change) -> Change {
     let clock = moss_project_model::Clock::system();
     let mut ben = moss_project_model::Editor::with_session(ben, 77, clock);
     ben.add_track(TrackKind::Audio, "Vocals", None).unwrap();
-    newer.id = ben.take_outgoing().last().unwrap().id;
-    newer
+    change.id = ben.take_outgoing().last().unwrap().id;
+    change
 }
 
 #[gpui::test]
 fn one_that_a_newer_moss_has_edited_can_be_left_but_not_edited(cx: &mut TestAppContext) {
     let mut r = song(&["Slow"], cx);
     let slow = r.alternatives()[1].id;
+    assert!(r.known(slow).is_some());
     let rename = |r: &mut Rig, name: &str| {
         let track = r.project(|p| p.tracks_in_order()[0].id);
         r.document.update(r.cx, |w, cx| {
@@ -304,15 +418,20 @@ fn one_that_a_newer_moss_has_edited_can_be_left_but_not_edited(cx: &mut TestAppC
     r.type_keys("escape");
     r.open_alternative(ChangeId::MAIN);
     assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
+    // Its picture would be an old one.
+    r.tick();
+    assert!(r.known(slow).is_none() && r.known(ChangeId::MAIN).is_some());
     assert_eq!(rename(&mut r, "Bass"), None);
     // The menu shows it in grey.
     r.open_alternative(slow);
+    assert!(r.told().unwrap().contains(newer));
+    r.click_and_draw("alternative-tab-1");
     assert!(r.told().unwrap().contains(newer));
     assert_eq!(r.open_name(), "Main");
 }
 
 /// Regions on audio tracks and one with notes, in Main and in Slow, which is open.
-fn demo_song(cx: &mut TestAppContext) -> Rig<'_> {
+pub(super) fn demo_song(cx: &mut TestAppContext) -> Rig<'_> {
     let mut r = Rig::new(cx);
     r.cx.update(|window, _| window.activate_window());
     let path = r.parts.song();
@@ -336,7 +455,15 @@ fn what_is_typed_does_not_land_in_the_alternative_that_is_opened(cx: &mut TestAp
         r.type_keys("enter");
     };
     let ways: [&dyn Fn(&mut Rig); 2] = [&go_to_main, &make_one];
-    for field in ["region-name", "Transpose", "track-name", "volume", "pan"] {
+    let fields = [
+        "region-name",
+        "Transpose",
+        "track-name",
+        "volume",
+        "pan",
+        "lcd-tempo",
+    ];
+    for field in fields {
         for leave in ways {
             let mut cx = cx.new_app();
             let mut r = demo_song(&mut cx);
@@ -376,4 +503,92 @@ fn undo_does_not_follow_what_was_pasted_in_another_alternative(cx: &mut TestAppC
     assert!(r.project(|p| p.markers().is_empty()));
     let now = r.document.read_with(r.cx, |w, _| w.playhead());
     assert_eq!(now, after);
+}
+
+/// The menu bar of macOS lies outside of the window, so a press there closes nothing.
+#[gpui::test]
+fn no_popup_stays_open_over_another_alternative(cx: &mut TestAppContext) {
+    let mut r = demo_song(cx);
+    let slow = r.alternatives()[1].id;
+    r.press("x", false);
+    r.frames();
+    for (button, item) in [
+        ("menu-functions", "menu-functions-list"),
+        ("group-slot", "groups-active"),
+        ("Audio FX", "menu-Gain"),
+        ("quantize", "1/16"),
+    ] {
+        r.click_and_draw(button);
+        assert!(r.is_shown(item), "{button}");
+        r.open_alternative(ChangeId::MAIN);
+        assert_eq!(r.open_name(), "Main", "{button}");
+        assert!(!r.is_shown(item), "{button}");
+        r.open_alternative(slow);
+    }
+}
+
+/// The file panel of macOS does not keep the window waiting.
+#[gpui::test]
+fn the_notes_of_one_alternative_are_not_exported_from_another_one(cx: &mut TestAppContext) {
+    let mut r = demo_song(cx);
+    let path = r.parts.folder().join("Bass.mid");
+    let export = |r: &mut Rig, meanwhile: ChangeId| {
+        r.cx.dispatch_action(ExportMidi);
+        r.open_alternative(meanwhile);
+        (r.cx).simulate_new_path_selection(|_| Some(path.clone()));
+        r.tick();
+        path.exists()
+    };
+    assert!(!export(&mut r, ChangeId::MAIN));
+    assert!(r.told().unwrap().contains("“Slow”"));
+    assert!(export(&mut r, ChangeId::MAIN), "it was open all the time");
+}
+
+/// They would go on in a dialog, as if somebody else had added the first track.
+#[gpui::test]
+fn the_cards_of_an_empty_song_stay_there(cx: &mut TestAppContext) {
+    let mut parts = support::Rig::new("window");
+    let (keys, _) = parts.add_instrument("Keys");
+    parts.new_alternative("Slow").unwrap();
+    parts.edit(|e| e.delete_tracks(&[keys])).unwrap();
+    parts.close();
+    // In a new session, Moss cannot tell who has made the track of Main.
+    let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
+    let mut r = Rig::with(session, parts, cx);
+    r.tick();
+    r.frames();
+    r.click_and_draw("new-audio");
+    assert_eq!(r.chosen_card(), Some(1));
+    // A refusal at the last moment leaves everything as it was.
+    let none = r.document.read_with(r.cx, |w, _| {
+        w.session()
+            .editor()
+            .changes_since(0)
+            .next_back()
+            .unwrap()
+            .id
+    });
+    r.open_alternative(none);
+    r.told().unwrap();
+    r.tick();
+    r.frames();
+    assert_eq!(r.chosen_card(), Some(1));
+    r.open_alternative(ChangeId::MAIN);
+    r.tick();
+    r.frames();
+    assert_eq!(r.all_tracks().len(), 1);
+    assert!(r.timeline(|t| t.dialog.is_none() && t.waiting.is_none()));
+
+    // Somebody else was faster, and the window waits with them until nobody types.
+    let slow = r.alternatives()[1].id;
+    r.open_alternative(slow);
+    r.tick();
+    r.frames();
+    r.click_and_draw("new-audio");
+    (r.timeline).update(r.cx, |t, _| t.waiting = t.first.take());
+    assert!(r.timeline(|t| t.waiting.is_some()));
+    r.open_alternative(ChangeId::MAIN);
+    r.tick();
+    r.frames();
+    assert!(r.timeline(|t| t.dialog.is_none() && t.waiting.is_none()));
 }

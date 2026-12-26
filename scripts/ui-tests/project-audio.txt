@@ -1,6 +1,6 @@
 # scripts/ui-tests/run-one-window.sh target/project-audio scripts/ui-tests/project-audio.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
 key f
 wait-for #files-empty
@@ -9,8 +9,8 @@ key f
 wait-gone #files-empty
 
 # Record several passes on Drums. Only these waits set the length of the input.
-click 303,240
-drag 953,100 715,100
+click 303,268
+drag 953,128 715,128
 wait-idle
 key c
 microphone 330
@@ -80,13 +80,13 @@ key right
 wait-for #file-region-0-1
 shot open.png
 click #files-clear
-drag #file-0 700,425
+drag #file-0 700,453
 wait-state 3 "  region "
 wait-for #file-uses "3 uses"
 wait-gone #file-1
 shot dragged.png
 state dragged.txt
-size 1120,480
+size 1120,508
 wait-idle
 shot small.png
 quit

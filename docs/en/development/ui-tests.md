@@ -90,7 +90,7 @@ Use UTF-8 and end each command with a newline. Moss skips blank lines and commen
 - `windows` lists windows on one line. `window 2` selects by list number. You can also use part of a title, `main`, `settings` or `start`. `window` waits up to 15 seconds for a match. When the current window closes, for example when opening a project from the start window, Moss switches to the new one automatically. It waits up to 15 seconds if none is available.
 - `choose path-or-button` answers the next macOS file dialog or prompt. Put it before or after the command that triggers the dialog. Scripts cannot see these dialogs.
 - `menu File > New from Template > Rock` chooses a row of the menu bar at the top of the screen, which scripts cannot see. Write each name as it stands there. It fails if the row is gray.
-- `size 1120,620` resizes the content area.
+- `size 1120,620` resizes the content area. `full-screen` goes to full screen and back, only in a visible window.
 - `key cmd-t`, `keydown a` and `keyup a` use GPUI key names. Click a text field first, then use `type some text` to insert the whole string through the input method interface. Use `paste-file file` to paste a file’s contents without showing them in the script or reply. This works only in hidden mode.
 - `drag-file 700,200 loop.wav` holds a file over a place, as a drag from Finder does. `drop-file` lets go of it there, and `exit-file` takes it out of the window again.
 - `pinch target 0.25` zooms in like a trackpad gesture. A negative number zooms out.
@@ -233,7 +233,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | Story | What it checks | Screenshots to inspect |
 | --- | --- | --- |
 | `agent` | MCP message length and errors, default off, denial, approval, cancellation, undo across connections with the same name, arranging, measurement, two bounces and disconnection | anna/agents.png, question.png, connected.png, working.png, clients.png |
-| `alternatives` | Make two alternatives, change over while the song plays, undo in each, rename, delete and restore in the list, and open the song as it was left | new.png, slow.png, main.png, second.png, list.png, rename.png, deleted.png, start.png, again.png |
+| `alternatives` | Make two alternatives, change over while the song plays, undo in each, rename, delete and restore in the list. Rest on a tab to see its card. Do the same with the tabs, also in a narrow window. Open the song as it was left | new.png, slow.png, main.png, second.png, list.png, rename.png, deleted.png, card.png, tab-menu.png, tab-rename.png, tabs-narrow.png, tabs-more.png, start.png, again.png |
 | `arrangement` | A records and picks takes. B draws a tempo ramp, sets markers and moves sections. Compare exports | ramp.png, moved.png |
 | `audition-takes` | Hold the speaker of a take, from rest and while the song plays. Compare before.txt with after.txt. Try a muted track and a take of notes | from-rest.png, released.png, while-playing.png, comp-again.png, muted.png, notes.png |
 | `au` | Search, the hidden editor and playback of DLSMusicDevice, and reopening its project | search.png, playing.png, reopened.png |

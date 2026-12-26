@@ -90,7 +90,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `windows` 在同一行列出窗口，`window 2` 按列表编号选窗口，也可用标题片段或 `main`、`settings`、`start`。窗口还没出现时，`window` 最多等 15 秒。当前窗口关掉以后，例如从启动窗口打开了工程，会自动换到新的窗口，没有窗口时最多等 15 秒。
 - `choose 路径或按钮` 回答 macOS 的下一个文件面板或提问，写在触发它的命令之前或之后都行。脚本看不到这些面板。
 - `menu File > New from Template > Rock` 选屏幕顶部菜单栏里的一行，脚本看不到那里。名字照菜单上的写。这一行是灰的时会失败。
-- `size 1120,620` 改变窗口内容的大小。
+- `size 1120,620` 改变窗口内容的大小。`full-screen` 进入或退出全屏，只能用在看得见的窗口。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
 - `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从 Finder 拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
 - `pinch 目标 0.25` 像在触控板上张开两指一样放大，负数缩小。
@@ -233,7 +233,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | 故事名 | 检查什么 | 看哪些图 |
 | --- | --- | --- |
 | `agent` | MCP 消息长度和错误、默认关闭、拒绝、允许、取消、同名连接撤销、编曲、测量、两份并轨和断开 | anna/agents.png、question.png、connected.png、working.png、clients.png |
-| `alternatives` | 建两个备选项，播放时切换，在各自里面撤销，在列表里改名、删除和恢复，再按上次的样子打开工程 | new.png、slow.png、main.png、second.png、list.png、rename.png、deleted.png、start.png、again.png |
+| `alternatives` | 建两个备选项，播放时切换，在各自里面撤销，在列表里改名、删除和恢复。停在标签上看卡片。用标签再做一遍，窄窗口里也试。最后按上次的样子打开工程 | new.png、slow.png、main.png、second.png、list.png、rename.png、deleted.png、card.png、tab-menu.png、tab-rename.png、tabs-narrow.png、tabs-more.png、start.png、again.png |
 | `arrangement` | 甲录音、选分段，乙画速度渐变、设标记和移动段落，比较导出 | ramp.png、moved.png |
 | `audition-takes` | 按住分段的扬声器试听，停着和播放时各一次。对比 before.txt 和 after.txt。再试静音的轨道和 MIDI 分段 | from-rest.png、released.png、while-playing.png、comp-again.png、muted.png、notes.png |
 | `au` | DLSMusicDevice 的搜索、隐藏编辑器和播放，以及重新打开工程 | search.png、playing.png、reopened.png |

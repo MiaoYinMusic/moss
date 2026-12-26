@@ -394,6 +394,7 @@ enum Action<'a> {
     Offer(crate::updates::Version, &'a str),
     Microphone(Option<f32>),
     Size(Position),
+    FullScreen,
     Quit,
 }
 
@@ -539,6 +540,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
         }
         "pinch" => Action::Pinch(target(&mut line)?, number(word(&mut line)?)?.into()),
         "size" => Action::Size(pair(word(&mut line)?)?),
+        "full-screen" => Action::FullScreen,
         "microphone" => Action::Microphone(match word(&mut line)? {
             "off" => None,
             pitch => Some(pitch.parse()?),
@@ -898,6 +900,13 @@ impl Driver {
                     // Hidden windows do not notice by themselves.
                     w.bounds_changed(cx);
                 })?;
+            }
+            Action::FullScreen => {
+                ensure!(
+                    !cx.update(|cx| cx.has_global::<Hidden>()),
+                    "A hidden window has no full screen."
+                );
+                self.update(cx, |w, _| w.toggle_fullscreen())?;
             }
             Action::Offer(version, path) => {
                 let notes = fs::read_to_string(self.script.with_file_name(path))?;
@@ -1738,14 +1747,14 @@ key space
 key cmd-m
 state {dir}/before
 project {dir}/original
-drag 521,250 581,418 0
+drag 521,278 581,446 0
 state {dir}/moved
 project {dir}/edited
 shot {dir}/main.png
 key cmd-z
 state {dir}/after
-pinch 500,250 0.25
-click 634,118
+pinch 500,278 0.25
+click 634,146
 clock {dir}/zoom
 key cmd-,
 wait-idle

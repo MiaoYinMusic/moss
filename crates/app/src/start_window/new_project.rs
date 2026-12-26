@@ -6,10 +6,10 @@ use gpui::{
 };
 use moss_project_session::Template;
 
-use super::picture::Picture;
 use super::{
     MESSAGE, StartEvent, StartWindow, folder, green_button, heading, small_button, soft, stage,
 };
+use crate::song_picture::Picture;
 use crate::timeline::track_header::icon_of;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};

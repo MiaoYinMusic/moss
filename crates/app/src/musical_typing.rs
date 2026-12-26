@@ -531,6 +531,7 @@ impl Render for MusicalTyping {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project_window::layout::TITLE_ROW_HEIGHT;
     use TypingEvent::*;
     use gpui::{InputEvent, Keystroke, TestAppContext, VisualTestContext, point, size};
 
@@ -694,7 +695,7 @@ mod tests {
         let outside = point(px(1500.), px(900.));
         cx.simulate_mouse_down(at, MouseButton::Left, none);
         cx.simulate_mouse_move(point(px(-1.), px(-1.)), MouseButton::Left, none);
-        assert_eq!(bounds(cx).origin, point(px(0.), px(0.)));
+        assert_eq!(bounds(cx).origin, point(px(0.), px(TITLE_ROW_HEIGHT)));
         cx.simulate_mouse_move(outside, MouseButton::Left, none);
         assert_eq!(bounds(cx).bottom_right(), point(large.width, large.height));
         cx.simulate_mouse_up(outside, MouseButton::Left, none);

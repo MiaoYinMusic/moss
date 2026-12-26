@@ -81,7 +81,7 @@ def riff():
 
 
 print("1  Anna imports a MIDI file")
-both("size 1600,960")
+both("size 1600,988")
 (anna.folder / "riff.mid").write_bytes(riff())
 anna.do("key enter", "choose riff.mid", "key cmd-i")
 project = expect('"Bass Line" Instrument')
@@ -105,8 +105,8 @@ assert bytes.fromhex("00 B0407F 00 903C64 8360 E00050 8360 803C00 00 E00040 00 9
                      "8740 804300 00 B04000") in written[0], written[0].hex()
 
 print("3  Anna gives the lead a synthesizer that Ben does not have")
-# At 1600 x 960 the tracks begin at 130 and are 84 high. Lead is the ninth.
-LEAD, VOCALS = "300,844", "300,676"
+# At 1600 x 988 the tracks begin at 158 and are 84 high. Lead is the ninth.
+LEAD, VOCALS = "300,872", "300,704"
 # The list can still be filling.
 anna.do("click " + LEAD, "key enter", 'click "Instrument"',
         "type " + INSTRUMENT, f'wait-for #plugin-choice "{INSTRUMENT}" 30', "key enter")
@@ -122,7 +122,7 @@ assert db <= -50, "Ben hears something else"
 
 print("4  She draws a longer bend over it, and Ben hears that")
 # The region begins where the tracks area does, and shows up in the Piano Roll.
-anna.do("double 490,860", "wait-idle", "click #roll-strip", "wait-idle",
+anna.do("double 490,888", "wait-idle", "click #roll-strip", "wait-idle",
         "click #roll-show-pitch-bend", "wait-idle", "click #roll-pencil",
         "drag #roll-strip+90,30 #roll-strip+260,10", "click #roll-pointer", "wait-idle",
         "shot bend.png", "key p", "key enter")
@@ -136,7 +136,7 @@ assert peak > 0.01 and db <= -50, "Ben hears something else"
 assert max(abs(a - b) for a, b in zip(straight, bent)) > 0.02 * 2**23, "The bend does nothing"
 
 print("5  She plays, with a bend and the pedal, and sings at the same time")
-anna.do("click 359,688", "microphone 330", "key enter", "key .", "key .", "key cmd-k", "key r")
+anna.do("click 359,716", "microphone 330", "key enter", "key .", "key .", "key cmd-k", "key r")
 anna.until("recording true")
 ben.until('recording ["Lead", "Vocals"]')
 anna.do("wait 3", "keydown tab", "keydown a", "wait 0.4", "keydown 2", "wait 0.3", "keyup 2",

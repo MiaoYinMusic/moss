@@ -30,6 +30,7 @@ mod settings;
 // Keep the private fields of Settings out of the window.
 #[path = "settings/window.rs"]
 mod settings_window;
+mod song_picture;
 pub mod start_window;
 pub mod timeline;
 #[cfg(test)]

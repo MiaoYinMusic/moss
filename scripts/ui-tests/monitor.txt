@@ -1,8 +1,8 @@
 # Run hidden and muted with --demo --clips 0
 window main
-size 1600,960
+size 1600,988
 wait-idle
-click 303,243
+click 303,271
 microphone 440
 key ctrl-i
 wait-state "I true R false Input"
@@ -12,10 +12,10 @@ key x
 wait-idle
 shot strip.png
 text mixer.txt
-click 430,916
+click 430,944
 wait-idle
 state strip-off.txt
-click 374,267
+click 374,295
 wait-state "I true R false Input"
 state header-on.txt
 key ctrl-i

@@ -58,43 +58,43 @@ def bounce(name):
     return left, right
 
 
-both("size 1440,900")
+both("size 1440,928")
 with wave.open(str(anna.folder / "Pulse.wav"), "wb") as wav:
     wav.setparams((1, 2, 48000, 0, "NONE", ""))
     wav.writeframes(b"".join(struct.pack("<h", int(7000 * math.sin(i * math.tau / 240)))
                              for i in range(96000)))
-for y in (243, 327):
+for y in (271, 355):
     anna.do(f"click 303,{y}", "choose Pulse.wav", "key cmd-shift-i", "wait-idle")
 for player in (anna, ben):
     player.files(2)
 assert agree().count("    file ") == 2
-anna.do("key enter", "click 267,159", "wait-idle", "click #instrument-slot", "type Synth", "key enter",
+anna.do("key enter", "click 267,187", "wait-idle", "click #instrument-slot", "type Synth", "key enter",
         "wait-idle", "click #effect-close")
 expect('slot "Synth" of "everybody"')
 
 print("1  Anna closes her folder while Ben adds the bass")
-anna.do("click 267,243", "key cmd-shift-d", "wait-idle", "shot dialog.png",
+anna.do("click 267,271", "key cmd-shift-d", "wait-idle", "shot dialog.png",
         "click #folder-stack", "wait-idle", "shot open.png")
 expect('  stack "Folder 1"')
 both("wait-idle")
-together("click 239,243", "drag 267,411 267,290 350")
+together("click 239,271", "drag 267,439 267,318 350")
 assert agree().count('  stack "Folder 1"') == 2
-anna.do("move 850,325", "shot closed.png")
+anna.do("move 850,353", "shot closed.png")
 ben.do("shot expanded.png")
 
 print("2  Ben records as Anna nests the folder")
-ben.do("click 267,159", "key cmd-k", "key r")
+ben.do("click 267,187", "key cmd-k", "key r")
 ben.until("recording true")
 ben.do("wait 2.6", "keydown a")
-anna.do("click 267,243", "key cmd-shift-g")
+anna.do("click 267,271", "key cmd-shift-g")
 ben.do("keyup a", "key space", "key cmd-k")
 ben.do("wait-recorded")
 ben.until("recording false")
 nested = expect('  stack "Sum 1"')
 assert nested.count("    note ") == 1 and nested.count('  output "Sum 1"') == 2, nested
-ben.do("drag 417,352 400,352 300", "wait-idle", "move 850,325", "shot nested.png")
+ben.do("drag 417,380 400,380 300", "wait-idle", "move 850,353", "shot nested.png")
 assert re.search(r'"Folder 1" Folder -[0-9]', agree())
-anna.do("move 850,325", "key x", "wait-idle", "shot mixer.png", "key x")
+anna.do("move 850,353", "key x", "wait-idle", "shot mixer.png", "key x")
 ben.do("key x", "wait-idle", "shot strips.png", "key x")
 bounce("layers.wav")
 
@@ -134,9 +134,9 @@ with mcp() as client:
     ben.until("sharing Connected host false unsent 0")
     anna.do("click #show-share", "click #stop-sharing", "click #confirm-stop")
     anna.until("sharing not shared")
-    anna.do("click #share-close", "click 267,243")
+    anna.do("click #share-close", "click 267,271")
     ben.until("sharing Offline")
-    together("key cmd-shift-g", "drag 267,159 287,290 350")
+    together("key cmd-shift-g", "drag 267,187 287,318 350")
     assert '  stack "Sum 1"' in anna.state()
     assert ben.state().count('  stack "Folder 1"') == 3
     # The agent badge occupies the left half of the unshared button.
@@ -167,17 +167,17 @@ with mcp() as client:
 
 print("5  Fold Sum 1 above Guitar's open takes and Pan lane")
 # Pack two copies of the imported sound. Folder 1 is still closed on Anna's side.
-anna.do("key enter", "click 267,327", "choose Pulse.wav", "key cmd-shift-i", "wait-idle",
-        "click 267,327", "key cmd-r", "click 267,327", "key ctrl-cmd-f", "wait-idle")
+anna.do("key enter", "click 267,355", "choose Pulse.wav", "key cmd-shift-i", "wait-idle",
+        "click 267,355", "key cmd-r", "click 267,355", "key ctrl-cmd-f", "wait-idle")
 assert expect("    plays ").count("    take ") == 2
-anna.do("key a", "click 241,361", "wait-idle")
-for width, height, arrow in [(1440, 900, 159), (1120, 480, 156)]:
+anna.do("key a", "click 241,389", "wait-idle")
+for width, height, arrow in [(1440, 928, 187), (1120, 508, 184)]:
     if width == 1120:
         anna.do("key cmd-up", "key cmd-up", f"size {width},{height}", "wait-idle")
     for state in ("folded", "reopened"):
-        anna.do(f"click 239,{arrow}", "move 850,325", "wait-idle")
+        anna.do(f"click 239,{arrow}", "move 850,353", "wait-idle")
         if width == 1440:
-            y = 397 if state == "folded" else 500
+            y = 425 if state == "folded" else 528
             anna.do(f"double {560 if state == 'folded' else 660},{y}", "wait-idle")
             guitar = expect('  curve "Pan"').split('"Guitar" Audio')[1].split("\ntrack ")[0]
             curve = next(line for line in guitar.splitlines() if '  curve "Pan"' in line)

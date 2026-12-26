@@ -1,14 +1,14 @@
 # scripts/ui-tests/run-one-window.sh target/gain scripts/ui-tests/gain.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
 
 # A recording on Drums, on a light yellow track, with copies on Bass and Keys
 # and a later one on Guitar, so that a loop has room.
-right 319,242
+right 319,270
 click "Track Color…"
 click "Yellow"
-click 352,268
+click 352,296
 microphone 330
 key r
 wait 2.8
@@ -21,14 +21,14 @@ wait 0.4
 key space
 wait-recorded
 wait-idle
-drag 500,264 500,348 alt
-drag 500,348 500,516 alt
-drag 500,516 980,432 alt
+drag 500,292 500,376 alt
+drag 500,376 500,544 alt
+drag 500,544 980,460 alt
 wait-state 4 "  region "
 
 # The line and the value are there before anything is pressed.
 click #tool-gain
-move 585,264
+move 585,292
 shot hover.png
 
 # The waveform of a row of 84 points has 62: 3 points to begin, then 6.2 for 6 dB.
@@ -36,14 +36,14 @@ key return
 key space
 wait 0.5
 clock before.txt
-down 585,264
-move 585,261
-move 585,258
-move 585,254.8
+down 585,292
+move 585,289
+move 585,286
+move 585,282.8
 wait 0.3
 shot holding.png
 clock during.txt
-up 585,254.8
+up 585,282.8
 wait-state 1 " gain 6.000"
 clock after.txt
 key space
@@ -53,34 +53,34 @@ key cmd-shift-z
 wait-state 1 " gain 6.000"
 
 # Drums and Bass together: the difference stays.
-click 585,264
-click 585,348 shift
-down 585,348
-move 585,345
-move 585,338.8
+click 585,292
+click 585,376 shift
+down 585,376
+move 585,373
+move 585,366.8
 wait 0.3
 shot together.png
-up 585,338.8
+up 585,366.8
 wait-state 1 " gain 12.000"
 wait-state 1 " gain 6.000"
 
 # Fine steps, and Escape leaves everything as it was.
-down 585,348
-move 585,345
-move 585,335 shift
+down 585,376
+move 585,373
+move 585,363 shift
 wait 0.3
 shot fine.png
 key escape
-up 585,335
+up 585,363
 wait-state 1 " gain 12.000"
 wait-state 1 " gain 6.000"
 shot pointer.png
 click #tool-gain
 
 # Back to 0 dB, then so loud that it is over full scale.
-click 585,264 alt
+click 585,292 alt
 wait-state 0 " gain "
-drag 585,516 585,488.2
+drag 585,544 585,516.2
 wait-state 1 " gain 24.000"
 wait 0.3
 shot loud.png
@@ -88,7 +88,7 @@ shot loud.png
 # The line goes through all passes of a loop. The value is there once.
 click "Loop"
 wait-idle
-move 760,516
+move 760,544
 wait 0.3
 shot loop.png
 
@@ -97,7 +97,7 @@ key cmd-up
 key cmd-up
 key cmd-up
 wait-idle
-move 585,238
+move 585,266
 shot low.png
 key cmd-down
 key cmd-down
@@ -106,13 +106,13 @@ key cmd-down
 key cmd-down
 key cmd-down
 wait-idle
-scroll 585,375 0 2000
-down 585,375
-move 585,390
-move 585,420
+scroll 585,403 0 2000
+down 585,403
+move 585,418
+move 585,448
 wait 0.3
 shot tall.png
-up 585,420
+up 585,448
 wait-idle
 state end.txt
 quit

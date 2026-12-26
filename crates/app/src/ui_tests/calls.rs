@@ -134,7 +134,7 @@ pub(super) fn check_bar(rig: &mut Rig, microphone: bool) {
         controls.push("call-microphone");
     }
     for width in [1120., 1200., 1211., 1300., 1440., 1658., 1800.] {
-        rig.cx.simulate_resize(size(px(width), px(860.)));
+        rig.cx.simulate_resize(size(px(width), WINDOW.height));
         for count in 0..=4 {
             let names = &["Bartholomew", "B", "C", "D"][..count];
             for job in [None, Some(JobKind::Rendering), Some(JobKind::Bouncing)] {

@@ -78,7 +78,7 @@ fn flex_pitch_keeps_snap_in_reach_at_minimum_width(cx: &mut TestAppContext) {
     rig.click_widget("audio-mode");
     rig.click_widget("flex-Flex Pitch");
     assert_eq!(rig.flex_mode(), Some(FlexMode::Pitch));
-    rig.cx.simulate_resize(size(px(1120.), px(480.)));
+    rig.cx.simulate_resize(MIN_WINDOW);
     for side in [false, true] {
         if side {
             rig.click_widget("side-people");

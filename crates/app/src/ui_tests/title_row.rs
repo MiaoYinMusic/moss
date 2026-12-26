@@ -1,0 +1,797 @@
+//! The row at the top of the window: the name of the song, and the alternatives as tabs.
+
+use moss_media_files::{Format, write_wav};
+use moss_project_model::ChangeId;
+
+use super::*;
+use crate::commands::{EditAlternatives, NewAlternative};
+use crate::project_window::alternative_card::REST;
+
+impl Rig<'_> {
+    /// A place in the row where nothing is.
+    fn beside_the_name(&mut self) -> Point<Pixels> {
+        let row = self.cx.debug_bounds("title-row").unwrap();
+        point(row.left() + px(120.0), row.center().y)
+    }
+}
+
+#[gpui::test]
+fn the_name_is_in_the_middle_and_everything_else_below(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let row = r.cx.debug_bounds("title-row").unwrap();
+    assert_eq!(row.origin, point(px(0.0), px(0.0)));
+    assert_eq!(row.size, size(WINDOW.width, px(TITLE_ROW_HEIGHT)));
+    let name = r.cx.debug_bounds("song-name").unwrap();
+    assert_eq!(name.center(), row.center());
+    assert!(r.cx.debug_bounds("inspector").unwrap().top() > row.bottom());
+
+    r.document.update(r.cx, |w, cx| w.complain("No.", cx));
+    r.frames();
+    let ruler = r.timeline(|t| t.areas.seek.bottom());
+    assert!(r.cx.debug_bounds("notice-text").unwrap().top() >= ruler);
+}
+
+/// Before the row was there, the smallest window had 480 points without its title bar.
+#[gpui::test]
+fn the_row_takes_nothing_away_from_the_smallest_window(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.click_and_draw("mixer-toggle");
+    let bar = r.cx.debug_bounds("title-row").unwrap().bottom() + px(56.0);
+    let tracks = r.timeline(|t| t.areas.lanes.bottom()) - bar;
+    let lower = MIN_WINDOW.height - bar - tracks;
+    assert_eq!((tracks + lower, tracks), (px(480.0 - 56.0), px(160.0)));
+}
+
+/// GPUI has no windows to move in a test, and says so with a panic. The first move of a quick drag
+/// comes when the pointer has left the row already.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+#[should_panic(expected = "not implemented")]
+fn the_row_moves_the_window(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let from = r.beside_the_name();
+    r.drag(from, from + point(px(0.0), px(80.0)));
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+#[should_panic(expected = "not implemented")]
+fn the_row_moves_the_window_behind_a_dialog_as_well(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    assert!(r.is_shown("edit-alternatives"));
+    r.click_and_draw(TABS[0]);
+}
+
+/// This dialog belongs to the control bar.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+#[should_panic(expected = "not implemented")]
+fn the_row_moves_the_window_behind_go_to_position_as_well(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("/", false);
+    assert!(r.is_shown("dialog"));
+    let from = r.beside_the_name();
+    r.drag(from, from + point(px(20.0), px(0.0)));
+}
+
+#[gpui::test]
+fn a_drag_that_ends_in_the_row_does_not_move_the_window(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let to = r.beside_the_name();
+    let start = r.clip(DRUMS).1;
+    let from = r.at(start + 100 * T, 1);
+    r.drag(from, to);
+    r.cx.simulate_mouse_move(to, None, Modifiers::default());
+}
+
+// ---- the tabs -----------------------------------------------------------------
+
+const TABS: [&str; 13] = [
+    "alternative-tab-0",
+    "alternative-tab-1",
+    "alternative-tab-2",
+    "alternative-tab-3",
+    "alternative-tab-4",
+    "alternative-tab-5",
+    "alternative-tab-6",
+    "alternative-tab-7",
+    "alternative-tab-8",
+    "alternative-tab-9",
+    "alternative-tab-10",
+    "alternative-tab-11",
+    "alternative-tab-12",
+];
+
+impl Rig<'_> {
+    fn tab(&mut self, index: usize) -> gpui::Bounds<Pixels> {
+        let bounds = self.cx.debug_bounds(TABS[index]);
+        bounds.unwrap_or_else(|| panic!("no tab {index}"))
+    }
+
+    fn tabs(&mut self) -> Vec<usize> {
+        (0..TABS.len())
+            .filter(|it| self.is_shown(TABS[*it]))
+            .collect()
+    }
+
+    /// The arrow is in the tab of the one that is open.
+    fn has_arrow(&mut self, index: usize) -> bool {
+        let arrow = self.center("alternative-menu");
+        self.tab(index).contains(&arrow)
+    }
+
+    fn right_click_tab(&mut self, index: usize) {
+        let at = self.tab(index).center();
+        self.right_click(at);
+    }
+}
+
+#[gpui::test]
+fn the_tabs_come_with_the_second_alternative(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&[], cx);
+    let alone = r.cx.debug_bounds("song-name").unwrap();
+    assert_eq!(r.tabs(), [0_usize; 0]);
+    assert!(!r.is_shown("add-alternative"));
+    r.cx.dispatch_action(NewAlternative);
+    r.type_keys("enter");
+    assert_eq!(r.tabs(), [0, 1]);
+    assert!(r.has_arrow(1));
+    let row = [
+        "song-name",
+        TABS[0],
+        TABS[1],
+        "alternative-menu",
+        "add-alternative",
+    ];
+    let lefts = row.map(|id| r.cx.debug_bounds(id).unwrap().left());
+    assert!(lefts.is_sorted(), "{lefts:?}");
+    assert!(lefts[0] < alone.left());
+    r.right_click_tab(0);
+    r.type_keys("escape");
+    // Deleting it leaves only the name again.
+    r.click_and_draw(TABS[0]);
+    r.right_click_tab(1);
+    r.click_and_draw("Delete");
+    assert_eq!(r.tabs(), [0_usize; 0]);
+    assert_eq!(r.cx.debug_bounds("song-name").unwrap(), alone);
+}
+
+#[gpui::test]
+fn a_long_name_of_the_song_leaves_room_for_the_tabs(cx: &mut TestAppContext) {
+    let parts = support::Rig::without_project("window");
+    let name = format!("{}.moss", "Songs for a Very Long Winter ".repeat(6));
+    let mut session = Session::create(&parts.folder().join(name), parts.setup()).unwrap();
+    for name in ["Slow", "Short", "Live"] {
+        session.new_alternative(name).unwrap();
+    }
+    let mut r = Rig::with(session, parts, cx);
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.frames();
+    let all = [&["song-name"], &TABS[..4], &["add-alternative"]].concat();
+    lie_apart(&mut r, 1120.0 - 150.0, &all);
+    assert!(r.cx.debug_bounds("song-name").unwrap().left() >= px(150.0));
+}
+
+/// Once alternatives are shared, somebody else can do this.
+#[gpui::test]
+fn the_open_one_keeps_its_tab_if_it_is_deleted(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    r.open_alternative(ChangeId::MAIN);
+    let deleted = r.document.update(r.cx, |w, cx| {
+        w.change(cx, |session| session.delete_alternative(slow));
+        let deleted = w.session().editor().unsent().last().unwrap().clone();
+        w.change(cx, |session| session.restore_alternative(slow));
+        deleted
+    });
+    r.open_alternative(slow);
+    // The later one of two counts, and Moss orders them by milliseconds.
+    std::thread::sleep(Duration::from_millis(2));
+    let deleted = alternatives::from_ben(deleted);
+    (r.document).update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.receive([(100_000, deleted)]))
+    });
+    r.tick();
+    r.frames();
+    assert!(r.alternatives()[1].is_gone);
+    assert_eq!((r.tabs(), r.open_name()), (vec![0, 1], "Slow".into()));
+    assert!(r.has_arrow(1));
+}
+
+/// Once alternatives are shared, somebody else can delete it meanwhile.
+#[gpui::test]
+fn a_name_that_is_typed_goes_with_its_tab(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow", "Short"], cx);
+    let slow = r.alternatives()[1].id;
+    r.right_click_tab(1);
+    r.click_and_draw("Rename");
+    let delete = |session: &mut Session| session.delete_alternative(slow);
+    r.document.update(r.cx, |w, cx| w.change(cx, delete));
+    r.frames();
+    assert_eq!(r.tabs(), [0, 1]);
+    let restore = |session: &mut Session| session.restore_alternative(slow);
+    r.document.update(r.cx, |w, cx| w.change(cx, restore));
+    r.frames();
+    assert_eq!(r.tabs(), [0, 1, 2]);
+    assert!(!r.is_shown("alternative-tab-name"));
+}
+
+/// A plug-in can keep the song waiting for its settings. One sees at once that the press was
+/// enough.
+#[gpui::test]
+fn a_click_shows_the_tab_as_open_before_the_song_changes(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow", "Short"], cx);
+    assert!(r.has_arrow(2));
+    let at = r.tab(0).center();
+    r.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    r.frames();
+    assert_eq!(r.open_name(), "Short", "only a press");
+    r.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    assert!(r.has_arrow(0));
+    assert_eq!(r.open_name(), "Short");
+    r.frames();
+    assert_eq!(r.open_name(), "Main");
+    assert!(r.has_arrow(0));
+    assert_eq!(r.shown_names(), ["Main", "Slow", "Short"]);
+
+    // A press that ends beside it opens nothing.
+    let from = r.tab(1).center();
+    r.drag(from, at);
+    r.frames();
+    assert_eq!(r.open_name(), "Main");
+    r.click_and_draw(TABS[1]);
+    r.click_and_draw(TABS[1]);
+    assert_eq!(r.open_name(), "Slow");
+}
+
+#[gpui::test]
+fn a_press_on_a_tab_does_not_move_the_window(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    r.cx.update(|window, _| window.activate_window());
+    // Nor does it take the keys from what has them.
+    r.press("p", false);
+    let focused = r.cx.update(|window, cx| window.focused(cx));
+    assert_ne!(focused, r.shell(|shell| Some(shell.focus.clone())));
+    r.click_and_draw(TABS[1]);
+    assert_eq!(r.cx.update(|window, cx| window.focused(cx)), focused);
+    let to = r.beside_the_name();
+    let rename = |r: &mut Rig| {
+        r.click_and_draw("alternative-menu");
+        r.click_and_draw("Rename");
+    };
+    rename(&mut r);
+    for id in [
+        "alternative-tab-name",
+        TABS[0],
+        TABS[1],
+        "alternative-menu",
+        "add-alternative",
+    ] {
+        let from = r.center(id);
+        r.drag(from, to);
+        r.frames();
+    }
+    assert_eq!(r.open_name(), "Slow");
+}
+
+#[gpui::test]
+fn plus_makes_a_new_one(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    r.click_and_draw("add-alternative");
+    assert!(r.is_shown("new-alternative"));
+    // The dialog lies over the row.
+    r.right_click_tab(0);
+    assert!(!r.is_shown("Rename"));
+    assert_eq!(r.open_name(), "Slow");
+    r.type_keys("enter");
+    assert_eq!(r.shown_names(), ["Main", "Slow", "Alternative 1"]);
+    assert!(r.has_arrow(2));
+}
+
+#[gpui::test]
+fn whoever_records_sees_and_hears_that_no_tab_can_be_opened(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    r.document
+        .update(r.cx, |w, _| w.session_mut().use_offline_input(1));
+    r.press("r", false);
+    r.tick();
+    r.click_and_draw(TABS[0]);
+    assert!(r.told().unwrap().starts_with("Stop recording first"));
+    assert!(r.has_arrow(1));
+    assert!(r.transport().recording);
+    r.click_and_draw("add-alternative");
+    assert!(!r.is_shown("new-alternative"));
+    r.told().unwrap();
+    r.press("cmd-.", false);
+    r.tick();
+    r.click_and_draw(TABS[0]);
+    assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
+}
+
+/// It would go on with the range of the song that was left.
+#[gpui::test]
+fn no_tab_opens_behind_a_dialog_that_was_faster(cx: &mut TestAppContext) {
+    let mut r = alternatives::demo_song(cx);
+    r.click_widget(TABS[0]);
+    r.cx.update(|window, cx| window.simulate_next_frame(cx));
+    // Both in one frame.
+    r.cx.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::commands::Bounce), cx);
+        window.simulate_next_frame(cx);
+    });
+    assert!(r.shell(|shell| shell.bounce_dialog.is_some()));
+    assert_eq!(r.open_name(), "Slow");
+}
+
+/// What is typed in the LCD is about the song that one leaves.
+#[gpui::test]
+fn a_click_on_a_tab_ends_what_is_typed(cx: &mut TestAppContext) {
+    let mut r = alternatives::demo_song(cx);
+    r.edit_tempo();
+    r.cx.simulate_input("77");
+    r.click_and_draw(TABS[0]);
+    r.tick();
+    assert_eq!(r.open_name(), "Main");
+    assert!(r.shell(|shell| shell.entry.is_none()));
+    let song = r.project(Project::clone);
+    r.type_keys("enter");
+    assert!(r.project(|p| *p == song));
+    r.click_and_draw(TABS[1]);
+    assert!(r.project(|p| *p == song), "neither in the other one");
+}
+
+/// Until it ends, nobody can go to another one or make one.
+#[gpui::test]
+fn the_other_buttons_of_the_row_end_what_is_typed_as_well(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow", "Short"], cx);
+    r.cx.update(|window, _| window.activate_window());
+    let song = r.project(Project::clone);
+    let ways: [(&[&str], _); 2] = [
+        (&["add-alternative"], "new-alternative"),
+        (
+            &["alternative-menu", "Edit Alternatives…"],
+            "edit-alternatives",
+        ),
+    ];
+    for (clicks, dialog) in ways {
+        r.edit_tempo();
+        r.cx.simulate_input("77");
+        for click in clicks {
+            r.click_and_draw(click);
+        }
+        assert!(r.is_shown(dialog), "{dialog}");
+        r.type_keys("escape");
+        assert!(r.shell(|shell| shell.entry.is_none()));
+    }
+    assert!(r.project(|p| *p == song));
+
+    // The name of another tab, too. Afterwards, the song has the keys.
+    r.right_click_tab(1);
+    r.click_and_draw("Rename");
+    r.cx.simulate_input("Slower");
+    r.click_and_draw("alternative-menu");
+    r.click_and_draw("Rename");
+    r.type_keys("escape");
+    assert!(!r.is_shown("alternative-tab-name"));
+    r.press("space", false);
+    assert!(r.is_playing());
+}
+
+#[gpui::test]
+fn the_menu_of_a_tab_is_about_that_one(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow", "Short", "Live"], cx);
+    // The same menu for the open one, whose arrow opens it as well.
+    r.click_and_draw("alternative-menu");
+    for item in ["Rename", "Delete", "Edit Alternatives…"] {
+        assert!(r.is_shown(item), "{item}");
+    }
+    let tab = r.tab(3);
+    let menu = r.cx.debug_bounds("menu-open-alternative-list").unwrap();
+    assert!(menu.top() >= tab.bottom(), "it does not cover the tab");
+    // It is gray, and says nothing.
+    r.click_and_draw("Delete");
+    assert_eq!(r.told(), None);
+    r.type_keys("escape");
+    r.right_click_tab(3);
+    r.click_and_draw("Delete");
+    assert_eq!(r.told(), None);
+    r.type_keys("escape");
+    // Main keeps its name and its place.
+    r.right_click_tab(0);
+    r.click_and_draw("Rename");
+    r.click_and_draw("Delete");
+    assert!(!r.is_shown("alternative-tab-name"));
+    assert_eq!(r.told(), None);
+    r.type_keys("escape");
+    assert_eq!(r.shown_names(), ["Main", "Slow", "Short", "Live"]);
+
+    let at = r.tab(1).center();
+    let control = Modifiers::control();
+    r.cx.simulate_mouse_down(at, MouseButton::Left, control);
+    r.cx.simulate_mouse_up(at, MouseButton::Left, control);
+    r.frames();
+    r.click_and_draw("Delete");
+    assert_eq!(r.shown_names(), ["Main", "Short", "Live"]);
+    assert_eq!(r.open_name(), "Live", "nothing but the menu was opened");
+    r.right_click_tab(1);
+    r.click_and_draw("Edit Alternatives…");
+    assert!(r.is_shown("edit-alternatives"));
+}
+
+#[gpui::test]
+fn a_name_is_typed_in_its_tab_until_return_or_escape(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow", "Short"], cx);
+    r.cx.update(|window, _| window.activate_window());
+    r.right_click_tab(1);
+    r.click_and_draw("Rename");
+    let field = r.cx.debug_bounds("alternative-tab-name").unwrap();
+    let tab = r.tab(1);
+    assert!(field.left() >= tab.left() && field.right() <= tab.right());
+    r.click_and_draw("alternative-tab-name");
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Main");
+    r.type_keys("enter");
+    assert!(r.told().unwrap().contains("this name already"));
+    assert!(r.is_shown("alternative-tab-name"));
+    r.type_keys("escape");
+    assert!(!r.is_shown("alternative-tab-name"));
+    assert_eq!(r.shown_names(), ["Main", "Slow", "Short"]);
+
+    r.click_and_draw("alternative-menu");
+    r.click_and_draw("Rename");
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Shorter");
+    r.type_keys("enter");
+    assert!(!r.is_shown("alternative-tab-name"));
+    assert_eq!(r.shown_names(), ["Main", "Slow", "Shorter"]);
+    // The song has the keys again.
+    r.press("space", false);
+    assert!(r.is_playing());
+
+    // A press on the open one ends it as well.
+    r.right_click_tab(1);
+    r.click_and_draw("Rename");
+    assert!(r.is_shown("alternative-tab-name"));
+    r.click_and_draw(TABS[2]);
+    assert!(!r.is_shown("alternative-tab-name"));
+
+    // A click on another tab leaves the name as it was.
+    r.click_and_draw("alternative-menu");
+    r.click_and_draw("Rename");
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Slower");
+    r.click_and_draw(TABS[0]);
+    assert_eq!(r.open_name(), "Main");
+    assert!(!r.is_shown("alternative-tab-name"));
+    assert_eq!(r.shown_names(), ["Main", "Slow", "Shorter"]);
+}
+
+#[gpui::test]
+fn the_longest_names_give_way_first(cx: &mut TestAppContext) {
+    let names = [
+        "Slow",
+        "With a Children's Choir",
+        "Radio Edit for the Club",
+        "Drop D and Eight Slower",
+        "Before the Second Verse",
+        "Everything Played Live",
+        "Demo",
+    ];
+    let mut r = alternatives::song(&names, cx);
+    let widths =
+        |r: &mut Rig| -> Vec<Pixels> { (0..=names.len()).map(|it| r.tab(it).size.width).collect() };
+    let wide = widths(&mut r);
+    let song = r.cx.debug_bounds("song-name").unwrap().size;
+    assert_eq!(wide[2], px(118.0), "none is wider than this");
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.frames();
+    let narrow = widths(&mut r);
+    // The open one has its arrow as well.
+    for short in [0, 1, 7] {
+        assert_eq!(narrow[short], wide[short], "{short}");
+    }
+    assert!(narrow[2] < wide[2]);
+    assert!(narrow[2..7].iter().all(|it| *it == narrow[2]), "{narrow:?}");
+    let all = [&["song-name"], &TABS[..8], &["add-alternative"]].concat();
+    lie_apart(&mut r, 1120.0 - 150.0, &all);
+    let name = r.cx.debug_bounds("song-name").unwrap();
+    assert!(name.left() >= px(150.0) && name.size == song);
+    assert!(!r.is_shown("menu-more-alternatives"));
+}
+
+#[gpui::test]
+fn one_that_needs_a_newer_moss_is_gray_in_the_menu_of_the_others(cx: &mut TestAppContext) {
+    let names: Vec<_> = (1..=12).map(|n| format!("Longer Take {n}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut r = alternatives::song(&names, cx);
+    let [before, last] = [11, 12].map(|place| r.alternatives()[place].id);
+    r.open_alternative(before);
+    r.press("cmd-d", false);
+    let newer = r.document.read_with(r.cx, |w, _| {
+        alternatives::from_a_newer_moss(w.session().editor().unsent().last().unwrap())
+    });
+    r.open_alternative(last);
+    (r.document).update(r.cx, |w, cx| w.edit(cx, |e| e.receive([(100_000, newer)])));
+    r.tick();
+    assert!(r.alternatives()[11].needs_update);
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.frames();
+    r.click_and_draw("menu-more-alternatives");
+    r.click_and_draw("Longer Take 11");
+    assert_eq!((r.told(), r.open_name()), (None, "Longer Take 12".into()));
+}
+
+#[gpui::test]
+fn a_menu_holds_the_tabs_without_a_place(cx: &mut TestAppContext) {
+    let names: Vec<_> = (1..=12).map(|n| format!("Longer Take {n}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut r = alternatives::song(&names, cx);
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.frames();
+    let shown = r.tabs();
+    assert_eq!(shown.last(), Some(&12), "the open one is always there");
+    let count = shown.len();
+    assert!((4..12).contains(&count), "{shown:?}");
+    assert_eq!(shown[..count - 1], (0..count - 1).collect::<Vec<_>>());
+    let ids: Vec<_> = shown.iter().map(|it| TABS[*it]).collect();
+    let end = ["menu-more-alternatives", "add-alternative"];
+    let all = [&["song-name"], &ids[..], &end].concat();
+    lie_apart(&mut r, 1120.0 - 150.0, &all);
+    let lefts: Vec<_> = all.iter().map(|id| r.center(id).x).collect();
+    assert!(lefts.is_sorted(), "{lefts:?}");
+
+    r.click_and_draw("menu-more-alternatives");
+    assert!(!r.is_shown("Longer Take 1") && !r.is_shown("Longer Take 12"));
+    for rest in ["Longer Take 10", "Longer Take 11"] {
+        assert!(r.is_shown(rest), "{rest}");
+    }
+    r.click_and_draw("Longer Take 10");
+    assert_eq!(r.open_name(), "Longer Take 10");
+    assert!(r.has_arrow(10));
+    assert_eq!(r.tabs().last(), Some(&10));
+
+    // It goes with its button, and leaves the keys to the song.
+    r.click_and_draw("menu-more-alternatives");
+    r.cx.simulate_resize(size(px(3000.0), MIN_WINDOW.height));
+    r.frames();
+    assert_eq!(r.tabs().len(), 13);
+    assert!(r.shell(|shell| shell.open_popup.is_none()));
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.frames();
+    assert!(!r.is_shown("Longer Take 11"));
+
+    // The field is wider than the tab. The others give way.
+    r.right_click_tab(count - 2);
+    r.click_and_draw("Rename");
+    assert!(r.is_shown("alternative-tab-name"));
+    assert!(r.tabs().len() < count);
+    r.type_keys("escape");
+
+    // With an open one in the middle, the row begins with Main as before.
+    r.click_and_draw(TABS[1]);
+    assert_eq!(r.tabs(), (0..count).collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn a_file_that_is_dropped_on_a_tab_does_nothing(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let file = r.parts.folder().join("Beat.wav");
+    write_wav(&file, &vec![0.25; 4800], 48_000.0, 1, Format::Float32).unwrap();
+    let position = r.tab(0).center();
+    let song = r.project(Project::clone);
+    let paths = gpui::ExternalPaths(vec![file].into());
+    for event in [
+        gpui::FileDropEvent::Entered { position, paths },
+        gpui::FileDropEvent::Pending { position },
+        gpui::FileDropEvent::Submit { position },
+    ] {
+        let is_held = !matches!(event, gpui::FileDropEvent::Submit { .. });
+        r.cx.simulate_event(event);
+        r.frames();
+        if is_held {
+            r.open_alternative(ChangeId::MAIN);
+            assert!(r.told().unwrap().contains("Let go"));
+        }
+    }
+    r.tick();
+    assert_eq!((r.told(), r.open_name()), (None, "Slow".into()));
+    assert!(r.project(|p| *p == song));
+    // Nothing is left of it that keeps the others closed.
+    r.click_and_draw(TABS[0]);
+    assert_eq!(r.open_name(), "Main");
+}
+
+/// The pointer does not have to come back for the menu bar.
+#[gpui::test]
+fn a_file_that_is_dragged_over_the_window_does_not_keep_the_song_open(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let paths = gpui::ExternalPaths(vec![r.parts.folder().join("Beat.wav")].into());
+    let position = r.tab(0).center();
+    (r.cx).simulate_event(gpui::FileDropEvent::Entered { position, paths });
+    r.cx.simulate_event(gpui::FileDropEvent::Exited);
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
+}
+
+/// The release would write into the other song. The menu bar works with the keys as well.
+#[gpui::test]
+fn what_is_held_keeps_the_song_open(cx: &mut TestAppContext) {
+    let mut r = alternatives::demo_song(cx);
+    let (track, start) = r.clip(DRUMS);
+    let from = r.at(start + TICKS_PER_QUARTER, 1);
+    let to = r.at(start + 5 * TICKS_PER_QUARTER, 1);
+    let fader = r.center("volume");
+    for (from, to) in [(from, to), (fader, fader + point(px(0.0), px(30.0)))] {
+        r.drag_moves(from, to, Modifiers::default());
+        // Out of the window and back. macOS does not say then that something is held.
+        r.leaves_the_window();
+        (r.cx).simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        r.open_alternative(ChangeId::MAIN);
+        assert_eq!(r.open_name(), "Slow");
+        assert!(r.told().unwrap().contains("Let go"));
+        r.cx.dispatch_action(NewAlternative);
+        r.frames();
+        assert!(!r.is_shown("new-alternative"));
+        r.told();
+        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        r.tick();
+    }
+    let moved = (track, start + 4 * TICKS_PER_QUARTER);
+    assert_eq!(r.clip(DRUMS), moved);
+
+    // Letting go outside of the window counts as well.
+    r.drag(to, point(px(-200.0), px(-200.0)));
+    r.tick();
+    r.open_alternative(ChangeId::MAIN);
+    assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
+    assert_eq!(r.clip(DRUMS), (track, start));
+}
+
+/// While macOS moves the window, it does not have to say when that ends.
+#[gpui::test]
+fn a_release_that_macos_keeps_does_not_keep_the_song_open(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    // Beside the buttons, where nothing takes the press.
+    let empty = point(px(4.0), px(TITLE_ROW_HEIGHT + 4.0));
+    let none = Modifiers::default();
+    for (goes_out, id, name) in [(false, ChangeId::MAIN, "Main"), (true, slow, "Slow")] {
+        r.cx.simulate_mouse_down(empty, MouseButton::Left, none);
+        match goes_out {
+            true => r.leaves_the_window(),
+            false => r.cx.simulate_mouse_move(empty, None, none),
+        }
+        r.open_alternative(id);
+        assert_eq!((r.told(), r.open_name()), (None, name.into()));
+    }
+}
+
+// ---- the card at a tab --------------------------------------------------------
+
+impl Rig<'_> {
+    fn rests_at(&mut self, position: Point<Pixels>, time: Duration) -> bool {
+        let none = Modifiers::default();
+        self.cx.simulate_mouse_move(position, None, none);
+        self.lets_pass(time)
+    }
+
+    fn leaves_the_window(&mut self) {
+        self.cx.simulate_event(gpui::MouseExitEvent {
+            position: point(px(-1.0), px(10.0)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        });
+    }
+
+    fn lets_pass(&mut self, time: Duration) -> bool {
+        self.cx.executor().advance_clock(time);
+        self.frames();
+        self.is_shown("alternative-card")
+    }
+}
+
+#[gpui::test]
+fn the_card_comes_when_the_pointer_rests_and_goes_when_it_leaves(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow", "Short"], cx);
+    let tab = r.tab(1);
+    let step = point(px(3.0), px(0.0));
+    let nearly = REST - Duration::from_millis(1);
+    assert!(!r.rests_at(tab.center(), nearly));
+    // It has gone on.
+    assert!(!r.rests_at(tab.center() + step, nearly));
+    assert!(r.lets_pass(Duration::from_millis(1)));
+    let card = r.cx.debug_bounds("alternative-card").unwrap();
+    assert!(card.top() > tab.bottom());
+    assert_eq!(card.center().x, tab.center().x);
+    assert!(r.rests_at(tab.center(), Duration::ZERO), "it stays");
+
+    // Each tab has its own, and it has to rest there as well.
+    let next = r.tab(2).center();
+    assert!(!r.rests_at(next, nearly));
+    assert!(r.lets_pass(Duration::from_millis(1)));
+    let below = card.center();
+    assert!(!r.rests_at(below, Duration::ZERO));
+    assert!(!r.lets_pass(REST));
+
+    // The upper edge of the window is next to the tabs.
+    assert!(r.rests_at(tab.center(), REST));
+    r.leaves_the_window();
+    assert!(!r.lets_pass(REST));
+}
+
+#[gpui::test]
+fn a_press_takes_the_card_away_until_the_pointer_has_left_the_tab(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let tab = r.tab(0).center();
+    let aside = r.beside_the_name();
+    let step = point(px(3.0), px(0.0));
+    assert!(r.rests_at(tab, REST));
+    r.click(tab);
+    r.frames();
+    assert_eq!(r.open_name(), "Main");
+    assert!(!r.is_shown("alternative-card"));
+    assert!(!r.rests_at(tab + step, REST));
+    r.rests_at(aside, REST);
+    assert!(r.rests_at(tab, REST));
+
+    // The right button opens the menu.
+    r.right_click(tab);
+    assert!(!r.lets_pass(REST));
+    r.type_keys("escape");
+    assert!(!r.rests_at(tab + step, REST));
+
+    // One goes past the tabs with a menu that is open.
+    r.click_widget("menu-edit");
+    r.frames();
+    assert!(!r.rests_at(tab, REST));
+    r.type_keys("escape");
+
+    // A dialog that a key has opened.
+    r.rests_at(aside, REST);
+    assert!(r.rests_at(tab, REST));
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    assert!(!r.is_shown("alternative-card"));
+    assert!(!r.rests_at(tab + step, REST));
+}
+
+#[gpui::test]
+fn no_card_comes_in_the_middle_of_a_drag(cx: &mut TestAppContext) {
+    let mut r = alternatives::demo_song(cx);
+    let start = r.clip(DRUMS).1;
+    let from = r.at(start + 100 * T, 1);
+    let tab = r.tab(0).center();
+    r.drag_moves(from, tab, Modifiers::default());
+    assert!(!r.lets_pass(REST));
+    r.cx.simulate_mouse_up(tab, MouseButton::Left, Modifiers::default());
+    assert!(!r.lets_pass(REST));
+
+    let paths = gpui::ExternalPaths(vec![r.parts.folder().join("Beat.wav")].into());
+    r.rests_at(from, REST);
+    r.cx.simulate_event(gpui::FileDropEvent::Entered {
+        position: tab,
+        paths,
+    });
+    assert!(!r.lets_pass(REST));
+    r.cx.simulate_event(gpui::FileDropEvent::Exited);
+}
+
+/// Whatever is there, it is inside of the window, and nothing in it is a button.
+#[gpui::test]
+fn the_card_of_the_last_tab_stays_in_the_smallest_window(cx: &mut TestAppContext) {
+    let names: Vec<_> = (1..9).map(|n| format!("A longer name {n}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut r = alternatives::song(&names, cx);
+    r.cx.simulate_resize(MIN_WINDOW);
+    r.frames();
+    for index in [0, *r.tabs().last().unwrap()] {
+        let tab = r.tab(index);
+        assert!(r.rests_at(tab.center(), REST));
+        let card = r.cx.debug_bounds("alternative-card").unwrap();
+        assert!(card.left() >= px(8.0) && card.right() <= MIN_WINDOW.width - px(8.0));
+        assert!(card.top() > tab.bottom());
+    }
+}

@@ -2,8 +2,8 @@
 
 use gpui::{ClickEvent, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, rgb};
 
-use super::picture::{self, Picture};
 use super::{Recent, StartEvent, StartWindow, dim, folder, heading, small_button, stage};
+use crate::song_picture::{self, Picture};
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 
@@ -176,7 +176,7 @@ impl StartWindow {
             .flex_none()
             .w(px(68.))
             .h(px(31.))
-            .rounded(px(picture::CORNER))
+            .rounded(px(song_picture::CORNER))
             .bg(rgb(0x121415))
             .overflow_hidden();
         let sign = match self.pictures.get(&recent.path) {

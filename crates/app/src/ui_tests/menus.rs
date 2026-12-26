@@ -335,7 +335,7 @@ fn a_menu_goes_with_its_button(cx: &mut TestAppContext) {
     for has_dropouts in [false, true] {
         // At 950 the dropouts need the place of the division.
         let width = if has_dropouts { 950. } else { 1440. };
-        r.cx.simulate_resize(size(px(width), px(860.)));
+        r.cx.simulate_resize(size(px(width), WINDOW.height));
         r.click_widget("menu-division");
         r.frames();
         assert!(r.is_shown("menu-division-list"));
@@ -345,7 +345,7 @@ fn a_menu_goes_with_its_button(cx: &mut TestAppContext) {
                 cx.notify();
             });
         } else {
-            r.cx.simulate_resize(size(px(800.), px(860.)));
+            r.cx.simulate_resize(size(px(800.), WINDOW.height));
         }
         r.cx.run_until_parked();
         assert!(!r.is_shown("menu-division-list"));
