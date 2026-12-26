@@ -1,6 +1,8 @@
 //! Going from one alternative of a song to another: it is like closing the song and opening it
 //! with the other one, but the plug-ins and the sound go on.
 
+#[path = "alternatives/random_songs.rs"]
+mod random_songs;
 mod support;
 
 use std::path::PathBuf;
@@ -515,7 +517,7 @@ fn what_a_song_has_moved_in_a_plugin_is_gone_in_the_other() {
                 turn(&mut rig, 40);
             }
             let before = listen(&mut rig);
-            rig.new_alternative("Slow").unwrap();
+            let slow = rig.new_alternative("Slow").unwrap();
             if by_curve {
                 let of = Automated::Parameter(slot, 7);
                 rig.edit(|e| e.add_points(of, &[(0, 1.0)])).unwrap();
@@ -536,6 +538,21 @@ fn what_a_song_has_moved_in_a_plugin_is_gone_in_the_other() {
             wait(&mut rig);
             assert_eq!(organ(&rig).knob(), if with_settings { 40 } else { 0 });
             assert!(difference(&listen(&mut rig), &before) < 1e-3);
+            // And back, to a place after it.
+            for is_playing in [false, true] {
+                rig.play_from(BEAT);
+                rig.play_for(BEAT_TIME);
+                if !is_playing {
+                    rig.stop();
+                }
+                rig.open_alternative(slow).unwrap();
+                wait(&mut rig);
+                rig.play();
+                rig.play_for(BEAT_TIME);
+                assert_eq!(organ(&rig).knob(), 255);
+                rig.open_alternative(ChangeId::MAIN).unwrap();
+                wait(&mut rig);
+            }
         }
     }
 }

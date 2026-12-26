@@ -148,10 +148,14 @@ impl Rig {
 
     /// Opens `Song.moss`, after closing it if it is open.
     pub fn open(&mut self) {
+        self.open_song(&self.song());
+    }
+
+    pub fn open_song(&mut self, song: &Path) {
         if let Some(session) = self.session.take() {
             session.close().unwrap();
         }
-        let (session, repaired) = Session::open(&self.song(), self.setup()).unwrap();
+        let (session, repaired) = Session::open(song, self.setup()).unwrap();
         assert_eq!(repaired, None);
         self.session = Some(session);
     }
