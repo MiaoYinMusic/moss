@@ -619,7 +619,8 @@ impl Bouncing {
                     Purpose::Sample(_, Some(crate::sounds::SliceAt::Hits), ..)
                 );
                 let mut samples = rendered.samples;
-                if !self.snapshot.frozen.is_empty() {
+                let is_freeze = matches!(self.request.purpose, Purpose::Freeze(_));
+                if !is_freeze && !self.snapshot.frozen.is_empty() {
                     // The file of a frozen track has all that rings on, also if the mix
                     // fades out. The plug-ins would have ended with the last sound.
                     let tempo = self.snapshot.project.tempo();
@@ -643,7 +644,6 @@ impl Bouncing {
                     samples.truncate(2 * rendered.tail_start);
                 }
                 let folder = self.folder.clone();
-                let is_freeze = matches!(self.request.purpose, Purpose::Freeze(_));
                 Step::Writing(Task::start(move |signals| {
                     let peak = normalize(&mut samples, options.normalize);
                     if !signals.report(0.0) {

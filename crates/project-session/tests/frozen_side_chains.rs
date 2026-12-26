@@ -344,6 +344,29 @@ fn a_take_of_what_steers_a_frozen_track_can_be_heard() {
     rig.end_audition();
 }
 
+/// Although only a sound below -90 dB comes after its last region here.
+#[test]
+fn a_file_is_as_long_next_to_another_frozen_track() {
+    let mut rig = Rig::new("Anna");
+    let (voice, _) = sing(&mut rig);
+    let clip = rig.project().clips_on(voice).next().unwrap().id;
+    let quiet = rig.insert_effect(voice, Effect::Gain, None).unwrap();
+    rig.edit(|e| {
+        e.trim_right(&[(clip, BEAT)])?;
+        e.set_clip_gain(&[clip], -30.)?;
+        e.turn_knobs(quiet, &[(0, Some(-60.))])
+    })
+    .unwrap();
+    let (track, _) = bass(&mut rig);
+    freeze(&mut rig, voice).unwrap();
+    let alone = sound_of(&rig, voice);
+    assert!(alone.len() > BAR_SAMPLES / 4);
+    unfreeze(&mut rig, voice);
+    freeze(&mut rig, track).unwrap();
+    freeze(&mut rig, voice).unwrap();
+    assert_eq!(alone.len(), sound_of(&rig, voice).len());
+}
+
 // ---- several of them ------------------------------------------------------------------
 
 /// The kick plays its own file for the bass, and none of its plug-ins runs for that.

@@ -145,9 +145,11 @@ impl Freeze {
         };
         let project = core.editor.project();
         let strips = strips_of(project, self.track);
-        // A frozen track that steers this one plays its file.
+        // A frozen track that steers this one plays its file, but none that has just been
+        // unfrozen: with its plug-ins, the sound has another place in time by some samples.
         let is_settled = !sounds.frozen.is_reading(project)
-            && strips.iter().all(|id| sounds.slots.is_settled_on(*id));
+            && (strips.iter())
+                .all(|id| !core.thawing.contains(id) && sounds.slots.is_settled_on(*id));
         if !is_settled && asked.elapsed() < PATIENCE {
             return Ok(false);
         }
