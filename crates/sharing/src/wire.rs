@@ -482,4 +482,37 @@ mod tests {
         let result = write_from(&mut Vec::new(), &Reply::Welcome, old);
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
+
+    #[test]
+    fn a_slow_reader_gets_each_byte_once() {
+        use std::{net::Shutdown, thread};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let pause = Duration::from_millis(20);
+        socket.set_write_timeout(Some(pause)).unwrap();
+        peer.set_read_timeout(Some(SILENCE)).unwrap();
+        // No power of two divides its period, so a part that is lost or doubled shows.
+        let bytes: Vec<u8> = (0..6_000_000).map(|i| (i % 251) as u8).collect();
+        let got = thread::scope(|scope| {
+            let reader = scope.spawn(move || {
+                let (mut got, mut buffer) = (Vec::<u8>::new(), vec![0; 1 << 20]);
+                loop {
+                    thread::sleep(3 * pause);
+                    match peer.read(&mut buffer).unwrap() {
+                        0 => return got,
+                        n => got.extend(&buffer[..n]),
+                    }
+                }
+            });
+            let closed = AtomicBool::new(false);
+            Output(&socket, &closed)
+                .write_all_until(&bytes, Instant::now() + SILENCE)
+                .unwrap();
+            socket.shutdown(Shutdown::Write).unwrap();
+            reader.join().unwrap()
+        });
+        let wrong = got.iter().zip(&bytes).position(|(a, b)| a != b);
+        assert_eq!((got.len(), wrong), (bytes.len(), None));
+    }
 }
