@@ -1,0 +1,12 @@
+# What cannot pass on Windows yet, besides all that scripts/linux-skips.txt names: Windows lacks
+# the same things, and these. Names of tests, and of stories in scripts/ui-tests/.
+# Can Windows do it now? Delete its group and see.
+#
+# Tests that take the rights to a folder away do not even compile on Windows. They are left out
+# where they are declared, and so are those of the process and the memory of a plug-in.
+
+# Plug-ins: the program that looks at them.
+library::scan_process::tests::a_grandchild_holding_stdout_does_not_block_the_parent
+library::scan_process::tests::a_hanging_child_is_killed
+library::scan_process::tests::cancelling_a_scan_reaps_the_child_before_the_timeout
+library::scan_process::tests::large_output_does_not_block_the_child

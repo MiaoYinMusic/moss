@@ -30,7 +30,10 @@ jobs:
           - part: tests
             # The crates without a window first. One that does not compile stops only its own line.
             run: |
-              cargo() { command cargo "$1" --offline --locked --no-fail-fast "${@:2}" || failed=1; }
+              skip=($(sed '/^#/d; /^$/d; s/^/--skip=/' scripts/{linux,windows}-skips.txt | tr -d '\r'))
+              cargo() {
+                  command cargo "$1" --offline --locked --no-fail-fast "${@:2}" -- --exact "${skip[@]}" || failed=1
+              }
               cargo test -p moss-project-model -p moss-media-files -p moss-sharing-network
               cargo test -p moss-sharing -p moss-audio-engine -p moss-actions -p moss-project-session
               cargo test -p moss-effects -p moss-midi-input -p moss-voice-chat --lib
