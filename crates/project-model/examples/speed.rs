@@ -129,20 +129,22 @@ fn measure_long_log(alternatives: usize) {
         let (_, time) = timed(|| ids.iter().map(|id| editor.last_change(*id)).max());
         println!("{:40} {time:>10.1?}", "when each was changed last");
         let file = NewRecording {
-            file: FileHash([7; 32]),
+            file: FileHash(std::array::from_fn(|i| i as u8)),
             frames: 48_000,
             beat_zero: 0,
             bpm: None,
             follow_tempo: false,
         };
-        (editor.group("Record", |e| {
-            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
-            let clip = e.add_recording(track, file, 0, 0, "Take")?;
-            e.delete_clips(&[clip])
-        }))
-        .expect("valid edits");
+        let track = editor
+            .add_track(TrackKind::Audio, "Voice", None)
+            .expect("a valid edit");
+        let clip = editor
+            .add_recording(track, file, 0, 0, "Take")
+            .expect("a valid edit");
+        editor.delete_clips(&[clip]).expect("it is there");
         for name in ["look for a file in all others", "and again"] {
-            let (_, time) = timed(|| editor.audio_files());
+            let (files, time) = timed(|| editor.audio_files());
+            assert!(files.iter().any(|row| row.uses() == 0));
             println!("{name:40} {time:>10.1?}");
         }
         let (done, time) = timed(|| editor.new_alternative("Another"));

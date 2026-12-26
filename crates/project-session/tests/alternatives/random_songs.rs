@@ -91,6 +91,9 @@ struct Work<'a> {
     organ: SlotId,
     voice: TrackId,
     microphone: OfflineInput,
+    /// The knob of the organ has had a curve since the song was opened. It stays where the
+    /// curve has left it, also when Undo takes the curve away.
+    had_curve: bool,
     /// As they were left.
     closed: BTreeMap<ChangeId, Found>,
     /// The songs that Save As has left, with their logs.
@@ -112,6 +115,7 @@ impl<'a> Work<'a> {
             keys,
             organ,
             voice,
+            had_curve: false,
             closed: BTreeMap::new(),
             former: Vec::new(),
         };
@@ -130,6 +134,12 @@ impl<'a> Work<'a> {
         self.rig.set_software_monitoring(false);
         self.microphone = self.rig.use_offline_input(1);
         self.settle();
+        self.had_curve = self.has_curve();
+    }
+
+    fn has_curve(&self) -> bool {
+        let curve = Automated::Parameter(self.organ, 7);
+        !self.rig.project().points(curve).is_empty()
     }
 
     /// Also until the song knows how each plug-in has started.
@@ -176,11 +186,12 @@ impl<'a> Work<'a> {
         let (keys, voice, beat) = (self.keys, self.voice, self.beat());
         let what = self.below(12);
         let value = self.below(100);
-        let of = [Automated::Volume(keys), Automated::Parameter(self.organ, 7)];
-        let of = of[value as usize % 2];
+        let of_organ = Automated::Parameter(self.organ, 7);
+        let of = [Automated::Volume(keys), of_organ][value as usize % 2];
         let clips: Vec<_> = self.rig.project().clips().map(|it| it.id).collect();
         let clip = clips.get(value as usize % clips.len().max(1)).copied();
         self.steps.push(format!("edit {what}"));
+        let has_curve = |rig: &Rig| !rig.project().points(of_organ).is_empty();
         let rig = &mut self.rig;
         match what {
             0 | 1 => play_note(rig, keys, beat, BEAT, 40 + value as u8 / 2),
@@ -208,6 +219,7 @@ impl<'a> Work<'a> {
                 let place = history.len() - 1 - value as usize % history.len().min(8);
                 rig.edit(|e| e.go_back_to(history[place].id)).ok();
                 rig.tick();
+                self.had_curve |= has_curve(rig);
                 if !self.is_whole() {
                     self.rig.undo(UndoScope::Edits).unwrap();
                 }
@@ -215,6 +227,7 @@ impl<'a> Work<'a> {
             10 => {
                 rig.redo(UndoScope::Edits).ok();
                 rig.tick();
+                self.had_curve |= has_curve(rig);
                 if !self.is_whole() {
                     self.rig.undo(UndoScope::Edits).unwrap();
                 }
@@ -222,11 +235,13 @@ impl<'a> Work<'a> {
             _ => {
                 rig.undo(UndoScope::Edits).ok();
                 rig.tick();
+                self.had_curve |= has_curve(rig);
                 if !self.is_whole() {
                     self.rig.redo(UndoScope::Edits).unwrap();
                 }
             }
         }
+        self.had_curve |= self.has_curve();
         assert!(self.is_whole());
     }
 
@@ -384,19 +399,15 @@ impl<'a> Work<'a> {
             }
             begun.ride = true;
         }
-        if self.below(3) == 0 {
-            let curve = Automated::Parameter(self.organ, 7);
-            let is_free = self.rig.project().points(curve).is_empty();
-            if is_free {
-                // Undo can have given it others a moment ago.
-                let saved = self.settings(self.rig.project()).unwrap()[1];
-                let what = "the plug-in has the settings of the song";
-                support::until([&mut self.rig], what, |[rig]| organ(rig).knob() == saved);
-                let knob = organ(&self.rig).knob();
-                let knob = knob.wrapping_add(1 + self.below(255) as u8);
-                organ(&self.rig).turn_knob(knob);
-                begun.knob = Some(knob);
-            }
+        if self.below(3) == 0 && !self.had_curve {
+            // Undo can have given it others a moment ago.
+            let saved = self.settings(self.rig.project()).unwrap()[1];
+            let what = "the plug-in has the settings of the song";
+            support::until([&mut self.rig], what, |[rig]| organ(rig).knob() == saved);
+            let knob = organ(&self.rig).knob();
+            let knob = knob.wrapping_add(1 + self.below(255) as u8);
+            organ(&self.rig).turn_knob(knob);
+            begun.knob = Some(knob);
         }
         if self.below(3) == 0 {
             self.rig.select_track(Some(self.keys));
@@ -452,8 +463,7 @@ impl<'a> Work<'a> {
 
     /// The knob is where the open song has it.
     fn look_at_knob(&self) {
-        let curve = Automated::Parameter(self.organ, 7);
-        if self.rig.project().points(curve).is_empty() {
+        if !self.had_curve {
             let saved = self.settings(self.rig.project()).map_or(0, |it| it[1]);
             assert_eq!(organ(&self.rig).knob(), saved);
         }
@@ -468,6 +478,7 @@ impl<'a> Work<'a> {
         self.rig.open_alternative(to).unwrap();
         // What has forgotten to stop lands now.
         self.settle();
+        self.had_curve = self.has_curve();
         self.rig.play_for(MOMENT);
         self.rig.release(Automated::Volume(self.keys)).unwrap();
         assert!(self.rig.capture_midi().is_err());
@@ -543,8 +554,9 @@ impl<'a> Work<'a> {
             let now = std::fs::read(song.join("changes.log")).unwrap();
             assert!(now == *log, "the song before Save As has changed");
         }
-        // Nothing went wrong on the way.
-        let notices = self.rig.notices();
+        // Nothing went wrong on the way. Undo may say what it had to leave out.
+        let mut notices = self.rig.notices();
+        notices.retain(|it| !it.starts_with("Undo "));
         assert!(notices.is_empty(), "{notices:?}");
         self.rig.close();
     }
