@@ -521,27 +521,23 @@ fn unite(spans: &mut Vec<Range<Ticks>>, span: Range<Ticks>) {
     }
 }
 
-/// Between two successive points of either course both travel in a straight
-/// line in the same scale. Compare both sides of every jump inside the span.
+/// Between two successive points of either course both travel in one line in the same
+/// scale. If its ends and its middle are the same, all of it is. Compare both sides of
+/// every jump inside the span.
 fn changes(old: &Curve, s: &Stretch, span: Range<Ticks>) -> bool {
     let new = &s.lane.curve;
-    let after = |t: Ticks| differs(old.at(t as f64), new.at((t - s.by) as f64));
+    let after = |t: f64| differs(old.at(t), new.at(t - s.by as f64));
     let before = |t| differs(old.before(t), new.before(t - s.by));
-    if after(span.start) || before(span.end) {
-        return true;
-    }
+    let mut ticks = vec![span.start, span.end];
     for (curve, by) in [(old, 0), (new, s.by)] {
         let points = curve.points();
         let start = points.partition_point(|p| p.0 + by <= span.start);
-        for &(tick, _) in &points[start..] {
-            let at = tick + by;
-            if at >= span.end {
-                break;
-            }
-            if before(at) || after(at) {
-                return true;
-            }
-        }
+        let inside = points[start..].iter().map(|p| p.0 + by);
+        ticks.extend(inside.take_while(|tick| *tick < span.end));
     }
-    false
+    ticks.sort_unstable();
+    ticks.windows(2).any(|line| {
+        let middle = (line[0] + line[1]) as f64 / 2.0;
+        after(line[0] as f64) || after(middle) || before(line[1])
+    })
 }

@@ -4,8 +4,8 @@
 mod support;
 
 use moss_project_model::{
-    ControlKind, Loop, NewControl, SlotId, SourceId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId,
-    UndoScope,
+    Bend, ControlKind, Loop, NewControl, SlotId, SourceId, TICKS_PER_QUARTER as BEAT, Ticks,
+    TrackId, UndoScope,
 };
 use moss_project_session::{
     AutomationMode, LiveEvent,
@@ -760,6 +760,50 @@ fn autopunch_cuts_a_held_or_latched_knob_and_the_touch_return() {
         if !outside {
             assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
             assert_eq!(at(&rig, source, BEAT + BEAT / 2), 0.75);
+        }
+    }
+}
+
+#[test]
+fn a_punched_knob_leaves_a_bent_line_outside_the_range() {
+    for bend in [-0.8, 0.6] {
+        for mode in [AutomationMode::Touch, AutomationMode::Latch] {
+            let (mut rig, track, _, source) = song(mode, 4 * BEAT);
+            rig.select_track(Some(track));
+            let point = |tick, amount| NewControl::new(tick, KNOB, amount);
+            let first = NewControl {
+                bend: Bend::new(bend).unwrap(),
+                ..point(0, 0.0)
+            };
+            rig.edit(|e| e.add_controls(source, &[first, point(4 * BEAT - 1, 1.0)]))
+                .unwrap();
+            let line = |rig: &Rig| -> Vec<f64> {
+                let ticks = (0..4 * BEAT).step_by(120);
+                ticks.map(|tick| at(rig, source, tick)).collect()
+            };
+            let before = line(&rig);
+            rig.set_punch(Some((BEAT, 2 * BEAT)), true).unwrap();
+            rig.play();
+            rig.play_for(Duration::from_millis(50));
+            rig.record().unwrap();
+            let plugin = rig.plugin();
+            rig.play_for(Duration::from_millis(1300));
+            plugin.gesture(100_000_000, Touched(7));
+            plugin.gesture(100_000_000, Moved(7, 0.25));
+            plugin.gesture(1_200_000_000, Released(7));
+            rig.tick();
+            rig.stop();
+            for (i, (now, before)) in line(&rig).into_iter().zip(&before).enumerate() {
+                let tick = i as Ticks * 120;
+                let expected = match (BEAT..2 * BEAT).contains(&tick) {
+                    true => 0.25,
+                    false => *before,
+                };
+                let why = format!("{bend}, {mode:?}, {tick}: {now} for {expected}");
+                assert!((now - expected).abs() < 0.001, "{why}");
+            }
+            assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+            assert_eq!(line(&rig), before);
         }
     }
 }

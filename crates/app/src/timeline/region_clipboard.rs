@@ -556,6 +556,7 @@ mod tests {
                 kind: ControlKind::Controller(64),
                 amount: 1.,
                 hold: hold(start),
+                bend: Default::default(),
             };
             let mut take = NewMidiTake {
                 start,

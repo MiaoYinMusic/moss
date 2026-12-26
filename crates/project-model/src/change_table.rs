@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, hash_map};
 
 use crate::change::Write;
 use crate::project::value::Birth;
-use crate::{Change, ChangeId, Field, FileHash, ObjectId, Ticks, Value};
+use crate::{Bend, Change, ChangeId, Field, FileHash, ObjectId, Ticks, Value};
 
 /// What everybody who works on a project agrees about.
 ///
@@ -169,6 +169,12 @@ impl Record {
             Value::Number(value) if value.is_finite() => Some(*value),
             _ => None,
         }
+    }
+
+    /// What no Moss has written yet counts as straight.
+    pub fn bend(&self) -> Bend {
+        let bend = self.number(Field::LINE_BEND);
+        bend.and_then(Bend::new).unwrap_or_default()
     }
 
     pub fn text(&self, field: Field) -> &str {

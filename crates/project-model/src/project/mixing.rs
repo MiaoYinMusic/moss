@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::change_table::Record;
 use crate::project::value::Birth;
 use crate::{
-    Automated, ChangeId, Clip, Curve, Document, Field, MIN_VOLUME_DB, ObjectId, PointId, Project,
-    SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
+    Automated, Bend, ChangeId, Clip, Curve, Document, Field, MIN_VOLUME_DB, Motion, ObjectId,
+    PointId, Project, SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
 };
 
 impl ObjectId {
@@ -127,6 +127,8 @@ pub struct Point {
     pub tick: Ticks,
     /// See [`Automated`] for what it means.
     pub value: f64,
+    /// Of the line to the next point.
+    pub bend: Bend,
 }
 
 /// The points of one curve, sorted by time.
@@ -593,6 +595,7 @@ impl Project {
                         id: PointId(c.id.0),
                         tick: clip.to_timeline(c.tick),
                         value: c.amount.into(),
+                        bend: c.bend,
                     });
                 }
             }
@@ -635,8 +638,7 @@ impl Project {
         points.retain(|point| ids.binary_search(&point.id).is_err());
         points.extend(ids.iter().filter_map(|id| point(*id, of, document)));
         points.sort_by_key(|point| (point.tick, point.id));
-        let curve = points.iter().map(|point| (point.tick, point.value));
-        if let Some(curve) = Curve::new(of.motion(), curve) {
+        if let Some(curve) = Curve::of(of.motion(), points) {
             self.points.insert(of, Points { list, curve });
         }
     }
@@ -706,6 +708,10 @@ pub(crate) fn point(id: PointId, of: Automated, document: &Document) -> Option<P
         id,
         tick: tick.clamp(0, crate::MAX_TIME),
         value: of.limit(if value.is_finite() { value } else { 0.0 }),
+        bend: match of.motion() {
+            Motion::Step => Bend::STRAIGHT,
+            _ => record.bend(),
+        },
     })
 }
 
@@ -734,8 +740,8 @@ fn stays(p: &Project, of: Automated, fixed: bool, time: (Ticks, Ticks), down: f6
     is_down(curve.at(from as f64))
         && is_down(curve.at((to - 1) as f64))
         && (curve.points().iter())
-            .filter(|(t, _)| (from + 1..to).contains(t))
-            .all(|(_, v)| is_down(*v))
+            .filter(|p| (from + 1..to).contains(&p.0))
+            .all(|p| is_down(p.1))
 }
 
 impl Project {

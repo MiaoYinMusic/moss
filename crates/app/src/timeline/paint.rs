@@ -208,13 +208,18 @@ impl TimelineElement {
             }
         });
         let timeline = self.0.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                timeline.update(cx, |timeline, cx| {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            timeline.update(cx, |timeline, cx| match event.button {
+                MouseButton::Left => {
                     timeline.clear_files(cx);
                     timeline.released(cx)
-                });
-            }
+                }
+                MouseButton::Right => timeline.released_right(event.position, window, cx),
+                _ => {}
+            });
         });
     }
 }

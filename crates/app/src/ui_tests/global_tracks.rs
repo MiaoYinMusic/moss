@@ -583,7 +583,12 @@ fn typing_a_tempo_changes_the_one_that_was_there(cx: &mut TestAppContext) {
     });
     let first = rig.tempo()[0].1;
     let id = rig.project(|p| p.points(Automated::Tempo)[0].id);
-    let place = |tick, value| moss_project_model::Point { id, tick, value };
+    let place = |tick, value| moss_project_model::Point {
+        id,
+        tick,
+        value,
+        bend: Default::default(),
+    };
     rig.go_to(3 * BAR);
     // Somebody else changes it meanwhile. Return alone leaves that as it is.
     rig.edit_tempo();

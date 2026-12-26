@@ -505,8 +505,8 @@ fn copy_curve(
 ) -> Result<(), EditError> {
     let points = saved.unwrap_or_else(|| editor.project()).points(from);
     if !points.is_empty() {
-        let points: Vec<_> = points.iter().map(|p| (p.tick, p.value)).collect();
-        editor.add_points(to, &points)?;
+        let points: Vec<_> = points.iter().map(|p| (p.tick, p.value, p.bend)).collect();
+        editor.add_course(to, &points)?;
     }
     Ok(())
 }
