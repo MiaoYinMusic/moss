@@ -7,6 +7,7 @@ mod calls;
 mod favorites;
 mod fields;
 mod file_drag;
+mod freeze;
 mod gain;
 mod global_tracks;
 mod loops;

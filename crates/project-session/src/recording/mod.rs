@@ -51,7 +51,6 @@ use moss_project_model::{
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
-pub use input_monitoring::SPEAKERS as MONITORING_NOTICE;
 pub use keyboards::Keyboards;
 
 use crate::playback_plan::{Overlay, plan_control};
@@ -376,7 +375,7 @@ impl Recording {
             && let Err(error) = core.editor.check_not_frozen(Self::instruments(core))
         {
             self.told_frozen = selected;
-            core.notice(error.to_string());
+            core.notice(error);
         }
     }
 

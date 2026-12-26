@@ -2,9 +2,9 @@
 //! another person's transport.
 
 use super::*;
-use crate::{InputMonitoring, Session};
+use crate::{InputMonitoring, Notice, Offer, Session};
 
-pub const SPEAKERS: &str = "Monitoring is muted because the Mac’s microphone can feed back through its speakers. Connect headphones or use an audio interface.";
+const SPEAKERS: &str = "Monitoring is muted because the Mac’s microphone can feed back through its speakers. Connect headphones or use an audio interface.";
 
 #[derive(Default)]
 pub(super) struct Monitoring {
@@ -243,7 +243,7 @@ impl Recording {
         let risk = !wanted.is_empty() && !core.profile.monitor_anyway.get() && risk;
         self.monitor.checked = Some(Instant::now());
         if risk && !self.monitor.risk {
-            core.notice(SPEAKERS);
+            core.notice(Notice::offering(SPEAKERS, Offer::MonitorAnyway));
         }
         self.monitor.risk = risk;
         if wanted.is_empty()

@@ -9,7 +9,7 @@ use moss_project_model::{
 };
 
 use super::*;
-use crate::support::{Rig, peak};
+use crate::support::{Rig, peak, texts};
 
 pub(super) const BAR: Ticks = 4 * BEAT;
 
@@ -902,8 +902,7 @@ fn a_cut_log_keeps_the_pedal_and_says_what_happened() {
     assert_eq!(controls[0].kind, ControlKind::Controller(64));
     assert_eq!(controls[0].amount, 1.);
     assert!(
-        rig.tick()
-            .notices
+        texts(&rig.tick())
             .iter()
             .any(|n| { n == "You played for so long that only the newest part was captured." })
     );

@@ -969,7 +969,7 @@ impl ProjectWindow {
                             });
                             shell.document.update(cx, |w, cx| {
                                 if let Err(error) = w.session().set_drag_mode(mode) {
-                                    w.complain(error.to_string(), cx);
+                                    w.complain(error, cx);
                                 }
                             });
                             cx.notify();

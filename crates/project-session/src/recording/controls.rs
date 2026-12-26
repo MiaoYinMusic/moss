@@ -232,7 +232,7 @@ impl Session {
 
     fn say_if_frozen(&mut self, track: TrackId) {
         if let Err(error) = self.core.editor.check_not_frozen([track]) {
-            self.core.notice(error.to_string());
+            self.core.notice(error);
         }
     }
 

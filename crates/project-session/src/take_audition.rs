@@ -326,14 +326,14 @@ impl Session {
         }
         if changed && let Err(error) = self.replan_take(run) {
             if !run.info.is_playing {
-                self.core.notice(error.to_string());
+                self.core.notice(error);
             }
             return self.end_audition();
         }
         if !run.info.is_playing
             && let Err(error) = self.start_when_ready(run)
         {
-            self.core.notice(error.to_string());
+            self.core.notice(error);
             self.end_audition();
         }
     }

@@ -19,7 +19,7 @@ use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_plugin_host::{ParameterEdit, ParameterInfo, TimedEdit};
 use moss_project_model::{Plugin, SlotId, TrackId, TrackKind};
 use moss_project_session::{
-    AudioConfig, Changed, Health, KeyPress, Keyboards, LoadedPlugin, Output, PluginError,
+    AudioConfig, Changed, Health, KeyPress, Keyboards, LoadedPlugin, Offer, Output, PluginError,
     PluginHost, Preferences, Profile, Reply, SAMPLE_RATE, Session, Setup,
 };
 
@@ -215,8 +215,13 @@ impl Rig {
     }
 
     pub fn notices(&self) -> Vec<String> {
+        self.changes.iter().flat_map(texts).collect()
+    }
+
+    /// What the notices offer to do.
+    pub fn offers(&self) -> Vec<Offer> {
         let notices = self.changes.iter().flat_map(|changed| &changed.notices);
-        notices.cloned().collect()
+        notices.filter_map(|notice| notice.offer.clone()).collect()
     }
 
     /// A new instrument track that plays the fake instrument. It may still be
@@ -251,6 +256,11 @@ impl std::ops::DerefMut for Rig {
 
 /// How long a test waits for something that should come soon.
 pub const LIMIT: Duration = Duration::from_secs(60);
+
+/// The sentences for the user.
+pub fn texts(changed: &Changed) -> Vec<String> {
+    changed.notices.iter().map(|it| it.text.clone()).collect()
+}
 
 /// For jobs which need more than a session tick to poll.
 pub fn attempts() -> impl Iterator<Item = ()> {

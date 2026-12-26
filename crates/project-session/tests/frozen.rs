@@ -15,7 +15,7 @@ use moss_project_model::{
     Automated, NewTake, NewTakes, StackKind, Tap, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    AutomationMode, Effect, FreezeState, LiveEvent, OfflineInput, RegionSound, SAMPLE_RATE,
+    AutomationMode, Effect, FreezeState, LiveEvent, Offer, OfflineInput, RegionSound, SAMPLE_RATE,
     Session, SharingStatus, SlotStatus,
 };
 use support::{FakePlugins, Rig, Saving, TICK, attempts, difference, effect, peak, until};
@@ -498,6 +498,7 @@ fn many_tracks_that_change_at_once_are_told_together() {
     }
     let text = "2 frozen tracks have changed and play live again. Freeze them again if you want.";
     assert_eq!(rig.notices()[before..], [text]);
+    assert_eq!(rig.offers(), [Offer::FreezeAgain]);
 }
 
 #[test]
@@ -865,6 +866,7 @@ fn keys_on_a_frozen_track_say_why_they_are_silent() {
     assert_eq!(press(&mut rig), 0.0);
     assert_eq!(press(&mut rig), 0.0);
     assert_eq!(rig.notices(), ["“Bass” is frozen. Unfreeze it first."]);
+    assert_eq!(rig.offers(), [Offer::Unfreeze(vec![track])]);
     assert!(rig.live_tracks().is_empty());
     assert!(!rig.audition(Some(track)));
     unfreeze(&mut rig, track);

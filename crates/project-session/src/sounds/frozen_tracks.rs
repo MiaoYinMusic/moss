@@ -20,7 +20,7 @@ use super::freeze::{files_in, name_of, why_in_use};
 use super::{FreezeState, Sounds, Surroundings};
 use crate::playback_plan::{Need, needs_of};
 use crate::state::Core;
-use crate::{Job, JobKind, SAMPLE_RATE, Session, SessionError};
+use crate::{Job, JobKind, Notice, Offer, SAMPLE_RATE, Session, SessionError};
 
 /// How many files are read at the same time.
 const READERS: usize = 4;
@@ -242,17 +242,18 @@ impl FrozenTracks {
         }
         self.tracks
             .retain(|_, it| !(it.is_deleted && matches!(it.plays, Plays::Live)));
-        match changed.as_slice() {
-            [] => {}
-            [name] => core.notice(format!(
-                "“{name}” has changed and plays live again. Freeze it again if you want."
-            )),
-            names => core.notice(format!(
+        let text = match changed.as_slice() {
+            [] => return,
+            [name] => {
+                format!("“{name}” has changed and plays live again. Freeze it again if you want.")
+            }
+            names => format!(
                 "{} frozen tracks have changed and play live again. Freeze them again if you \
                  want.",
                 names.len()
-            )),
-        }
+            ),
+        };
+        core.notice(Notice::offering(text, Offer::FreezeAgain));
     }
 
     /// Tells the editor and the others which tracks are frozen.

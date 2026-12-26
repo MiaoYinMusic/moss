@@ -277,7 +277,7 @@ fn unfinished_mix_is_reported_and_the_last_mix_survives() {
     assert!(
         notices
             .iter()
-            .any(|text| text.contains("Mix.wav") && text.contains("interrupted")),
+            .any(|it| it.text.contains("Mix.wav") && it.text.contains("interrupted")),
         "{notices:?}"
     );
     s.close().unwrap();

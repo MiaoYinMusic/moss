@@ -523,8 +523,7 @@ impl Timeline {
     }
 
     pub(super) fn complain(&self, error: EditError, cx: &mut Context<Self>) {
-        let message = moss_project_session::SessionError::from(error).to_string();
-        self.document.update(cx, |w, cx| w.complain(message, cx));
+        self.document.update(cx, |w, cx| w.complain(error, cx));
     }
 
     pub(super) fn pasted(
@@ -767,7 +766,7 @@ impl Timeline {
                 match session.audition_take(button.clip, button.take, None, true) {
                     Ok(()) => Some(Gesture::Listen(button.clip)),
                     Err(error) => {
-                        w.complain(error.to_string(), cx);
+                        w.complain(error, cx);
                         None
                     }
                 }
