@@ -1078,6 +1078,41 @@ fn a_wrong_invitation_says_what_is_wrong() {
     agree(&mut a, &mut b);
 }
 
+/// Until Moss can share alternatives.
+#[test]
+fn a_song_has_alternatives_or_is_shared_but_not_both() {
+    let (mut a, mut b) = together();
+    let invitation = invite(&a);
+    for rig in [&mut a, &mut b] {
+        let why = rig.new_alternative("Slow").unwrap_err().to_string();
+        assert!(
+            why.starts_with("A shared song cannot have alternatives yet."),
+            "{why}"
+        );
+        assert_eq!(rig.editor().alternatives().len(), 1);
+    }
+    b.stop_sharing().unwrap();
+    b.new_alternative("Slow").unwrap();
+    let why = b.begin_share().unwrap_err().to_string();
+    assert!(
+        why.starts_with("This song has alternatives, and Moss cannot share those yet."),
+        "{why}"
+    );
+    assert_eq!(b.sharing().status, SharingStatus::NotShared);
+    b.close();
+    let Err(error) = Session::join(&invitation, &b.song(), b.setup()) else {
+        panic!("joined with alternatives");
+    };
+    let why = error.to_string();
+    assert!(
+        why.starts_with("Your copy of this song has alternatives"),
+        "{why}"
+    );
+    b.open();
+    assert_eq!(b.sharing().status, SharingStatus::NotShared);
+    assert_eq!(b.editor().alternatives().len(), 2);
+}
+
 #[test]
 fn joining_does_not_touch_what_is_there() {
     let (mut a, mut b) = together();

@@ -40,6 +40,7 @@ pub use controls::{
 };
 
 use crate::plugin_ownership::Belongings;
+use crate::session::alternatives::CANNOT_BE_SHARED;
 use crate::state::{Core, media_hash};
 use crate::{FileState, Job, Profile, SessionError};
 use file_transfers::Files;
@@ -85,6 +86,13 @@ const STILL_CROSSED: &str = "Somebody who is recording has made an edit that doe
 const NO_SERVER: &str = "Choose a server in Settings → Sharing first.";
 
 const OTHER_SERVER: &str = "Another choice has been made in Settings → Sharing.";
+
+fn check_alternatives(editor: &Editor) -> Result<(), SessionError> {
+    match editor.alternatives().len() {
+        1 => Ok(()),
+        _ => Err(SessionError::say(CANNOT_BE_SHARED)),
+    }
+}
 
 const LOCAL_START_FAILED: &str = "Moss could not start sharing on this Mac. Try again.";
 
@@ -279,6 +287,11 @@ impl Sharing {
     /// Makes a new client. It gets everything that is waiting.
     fn connect(&mut self, core: &mut Core) {
         self.disconnect(core);
+        // Moss 0.2.10 does not see them, and can have shared the song.
+        if let Err(error) = check_alternatives(&core.editor) {
+            self.state.status = SharingStatus::Refused(error.to_string());
+            return;
+        }
         self.state.status = match self.try_connect(core) {
             Ok(()) => SharingStatus::Connecting,
             Err(error) => {
@@ -869,6 +882,7 @@ impl Sharing {
             }
             return Ok(());
         }
+        check_alternatives(&core.editor)?;
         let Some(folder) = core.editor.folder() else {
             return Err(SessionError::say(
                 "Save the project first. Then it can be shared.",
@@ -931,6 +945,7 @@ impl Sharing {
         if !is_shared_here {
             return Err(SessionError::say("This project is not shared on this Mac."));
         }
+        check_alternatives(&core.editor)?;
         self.move_soon(core, listed, without)
     }
 
@@ -1233,6 +1248,15 @@ impl Sharing {
 
     pub fn is_shared(&self) -> bool {
         self.invite.is_some()
+    }
+
+    /// Also while a question is open, whether to go to its server.
+    pub fn is_shared_or_will_be(&self, core: &Core) -> bool {
+        let folder = core.editor.folder();
+        self.is_shared()
+            || self.creating.is_some()
+            || self.pending.is_some()
+            || folder.is_some_and(|folder| folder.local().invite.is_some())
     }
 
     /// Whether what others did is probably all here. What Moss writes by itself

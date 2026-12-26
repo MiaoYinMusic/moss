@@ -36,6 +36,34 @@ fn on_server() -> (Rig, moss_sharing::Server, moss_sharing::test_relay::Relay) {
     (rig, server, relay)
 }
 
+/// Moss 0.2.10 does not see the alternatives of a song, and can have shared it.
+#[test]
+fn a_song_with_alternatives_does_not_connect() {
+    let mut rig = shared();
+    let invite = rig.sharing.invite.clone().unwrap();
+    rig.stop_sharing().unwrap();
+    rig.new_alternative("Slow").unwrap();
+    let folder = rig.core.editor.folder_mut().unwrap();
+    super::invite::remember(folder, &invite).unwrap();
+    rig.open();
+    let refused = |rig: &Rig| match &rig.sharing().status {
+        SharingStatus::Refused(why) => why.contains("has alternatives"),
+        _ => false,
+    };
+    assert!(refused(&rig));
+    rig.begin_share().unwrap();
+    assert!(refused(&rig) && rig.sharing.client.is_none());
+    let why = rig.move_to_server(true, 0).unwrap_err().to_string();
+    assert!(why.contains("has alternatives"), "{why}");
+    assert!(
+        rig.open_alternative(moss_project_model::ChangeId::MAIN)
+            .is_err()
+    );
+    rig.stop_sharing().unwrap();
+    rig.open_alternative(moss_project_model::ChangeId::MAIN)
+        .unwrap();
+}
+
 #[test]
 fn the_dialog_learns_how_the_server_is_reached() {
     if !moss_sharing::test_relay::available() {
