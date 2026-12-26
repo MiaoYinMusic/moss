@@ -13,7 +13,7 @@ The dialog has a card for each type. Summing Stack is chosen when it opens.
 - Press F or S to create a Folder Stack or a Summing Stack at once. Or choose a card with a click, ← or →, then press Return or click Create. A double-click on a card also creates the stack. Esc closes the dialog.
 - Name shows in gray what Moss calls the stack if you leave the field empty. Press Tab to go there and back to the cards.
 - With the first color, the arrow, Moss picks one. You can still change the name and the color later.
-- At the bottom you see the tracks that go into the stack. This follows the selection, also when a collaborator deletes one of the tracks while the dialog is open.
+- At the bottom you see the tracks that go into the stack. They stay the ones you selected before you opened the dialog. If a collaborator deletes one of them, it leaves the list.
 - If Stereo Out is selected too, Create is off and the dialog says why.
 
 ## Compare the two types

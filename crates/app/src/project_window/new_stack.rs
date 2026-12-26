@@ -22,8 +22,10 @@ const GRID: [f32; 2] = [212.0, 72.0];
 /// More tracks are counted.
 const MOST_ICONS: usize = 3;
 
-/// What is chosen in the dialog. The tracks are always those that are selected now.
+/// What is chosen in the dialog.
 pub struct NewStack {
+    /// Those that were selected. Later the selection can move to others by itself.
+    tracks: Vec<TrackId>,
     kind: StackKind,
     colour: Option<u32>,
     name: Entity<TextField>,
@@ -76,6 +78,7 @@ impl Timeline {
         let previous = window.focused(cx);
         focus.focus(window, cx);
         self.dialog = Some(Dialog::Stack(NewStack {
+            tracks: self.document.read(cx).session().selected_tracks(),
             kind: StackKind::Summing,
             colour: None,
             name: cx.new(|cx| TextField::new("", cx).bare()),
@@ -85,17 +88,23 @@ impl Timeline {
         cx.notify();
     }
 
+    /// Without the dialog.
+    pub fn stack_selected_tracks(&mut self, kind: StackKind, cx: &mut Context<Self>) {
+        let tracks = self.document.read(cx).session().selected_tracks();
+        self.create_stack(&tracks, kind, "", None, cx);
+    }
+
     /// Without a name or a color Moss chooses them.
-    pub fn create_stack(
+    fn create_stack(
         &mut self,
+        tracks: &[TrackId],
         kind: StackKind,
         name: &str,
         colour: Option<u32>,
         cx: &mut Context<Self>,
     ) {
         self.document.update(cx, |w, cx| {
-            let tracks = w.session().selected_tracks();
-            let stack = w.change(cx, |s| s.create_track_stack(&tracks, kind, name, colour));
+            let stack = w.change(cx, |s| s.create_track_stack(tracks, kind, name, colour));
             if let Some(stack) = stack {
                 w.select_track(stack, cx);
             }
@@ -104,26 +113,30 @@ impl Timeline {
     }
 
     /// The tracks that go in, as the model counts them, or why there can be no stack.
-    pub fn tracks_for_stack(&self, cx: &App) -> Result<Vec<TrackId>, &'static str> {
-        let w = self.document.read(cx);
-        let selected = w.session().selected_tracks();
-        if selected.contains(&TrackId::OUTPUT) {
-            return Err("Stereo Out can’t be inside a stack.");
+    pub fn tracks_for_stack(
+        &self,
+        form: &NewStack,
+        cx: &App,
+    ) -> Result<Vec<TrackId>, &'static str> {
+        if form.tracks.contains(&TrackId::OUTPUT) {
+            return Err("Deselect Stereo Out. It can’t be in a stack.");
         }
-        let tracks = w.project().track_roots(&selected);
+        let project = self.document.read(cx).project();
+        let tracks = project.track_roots(&form.tracks);
         match tracks.is_empty() {
-            true => Err("Select at least one track first."),
+            true => Err("These tracks are gone. Select others."),
             false => Ok(tracks),
         }
     }
 
     /// Leaves the dialog open if it says that there can be no stack.
     fn create_chosen_stack(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tracks_for_stack(cx).is_ok()
+        if let Some(Dialog::Stack(form)) = &self.dialog
+            && let Ok(tracks) = self.tracks_for_stack(form, cx)
             && let Some(form) = self.close_stack_dialog(window, cx)
         {
             let name = form.name.read(cx).text().to_owned();
-            self.create_stack(form.kind, &name, form.colour, cx);
+            self.create_stack(&tracks, form.kind, &name, form.colour, cx);
         }
     }
 
@@ -196,7 +209,7 @@ impl Timeline {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tracks = self.tracks_for_stack(cx);
+        let tracks = self.tracks_for_stack(form, cx);
         let create = cards::create_button("create-stack").map(|button| match &tracks {
             Ok(_) => button.on_click(cx.listener(|this, _, window, cx| {
                 this.create_chosen_stack(window, cx);

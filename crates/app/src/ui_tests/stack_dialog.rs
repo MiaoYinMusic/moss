@@ -1,6 +1,7 @@
 //! The Create Track Stack dialog. What a stack does is tested in `stacks`.
 
 use super::*;
+use crate::project_window::track_dialogs::Dialog;
 use crate::timeline::Tool;
 use crate::ui_tests::new_track::click_at_once;
 use crate::ui_tests::stacks::{ben_edits, command, shift, stack};
@@ -268,7 +269,10 @@ fn the_stack_dialog_counts_a_main_track_once(cx: &mut TestAppContext) {
     r.pick(4, shift());
     assert_eq!(r.tracks().len(), 4);
     r.open_stack_dialog();
-    let shown = (r.timeline).read_with(r.cx, |t, cx| t.tracks_for_stack(cx));
+    let shown = r.timeline.read_with(r.cx, |t, cx| match &t.dialog {
+        Some(Dialog::Stack(form)) => t.tracks_for_stack(form, cx),
+        _ => Err("no dialog"),
+    });
     assert_eq!(shown, Ok(vec![main, GUITAR]));
     let new = r.makes_one(|r| r.press("s", false));
     let (_, name, inside) = r.about_stack(new);

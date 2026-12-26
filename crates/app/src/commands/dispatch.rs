@@ -491,10 +491,10 @@ impl ProjectWindow {
             (this.timeline).update(cx, |t, cx| t.stack_dialog(window, cx));
         }))
         .on_action(in_timeline::<CreateFolderStack>(cx, |t, cx| {
-            t.create_stack(moss_project_model::StackKind::Folder, "", None, cx)
+            t.stack_selected_tracks(moss_project_model::StackKind::Folder, cx);
         }))
         .on_action(in_timeline::<CreateSummingStack>(cx, |t, cx| {
-            t.create_stack(moss_project_model::StackKind::Summing, "", None, cx)
+            t.stack_selected_tracks(moss_project_model::StackKind::Summing, cx);
         }))
         .when(target.is_some(), |root| {
             root.on_action(in_timeline::<FlattenTrackStack>(cx, |t, cx| {
