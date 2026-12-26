@@ -96,8 +96,12 @@ pub fn create_private(dir: &Path) -> io::Result<()> {
 
 /// A folder cannot be locked here.
 pub fn lock(dir: &Path) -> io::Result<File> {
-    let options = File::options().write(true).create(true).truncate(false);
-    let lock = options.open(dir.join("lock"))?;
+    let path = dir.join("lock");
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
     lock.try_lock()?;
     Ok(lock)
 }
