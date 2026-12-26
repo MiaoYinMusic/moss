@@ -164,6 +164,7 @@ impl ProjectWindow {
             },
         ));
         let close = widgets::close("close-bubble")
+            .bg(theme::control_hover())
             .on_click(cx.listener(|this, _, _, cx| this.close_bubble(cx)));
         let title = said("bubble-title", format!("{by} turned on Play Together."))
             .font_weight(FontWeight::SEMIBOLD);
@@ -174,10 +175,11 @@ impl ProjectWindow {
             .h(px(BUBBLE.1))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .justify_between()
             .pl(px(14.0))
-            .pr(px(10.0))
-            .py(px(8.0))
+            .pr(px(11.0))
+            .pt(px(8.0))
+            .pb(px(10.0))
             .floating()
             .cursor_default()
             .text_color(theme::text())
@@ -248,6 +250,8 @@ fn press_space(together: &Together) -> Div {
         .items_center()
         .rounded(px(4.0))
         .bg(theme::control_hover())
+        .border_b_1()
+        .border_color(theme::lit())
         .child("Space");
     let row = div()
         .debug_selector(|| end.clone())
@@ -337,8 +341,10 @@ fn what_they_mean(together: &Together) -> Div {
         .bg(theme::panel())
         .children([half(false), half(true)]);
     let meaning = |playheads: Div, text: &'static str| {
+        let words = div().w_full().debug_selector(|| text.to_owned());
         div()
             .flex_1()
+            .min_w_0()
             .px(px(6.0))
             .flex()
             .flex_col()
@@ -346,7 +352,7 @@ fn what_they_mean(together: &Together) -> Div {
             .gap(px(6.0))
             .text_center()
             .child(playheads)
-            .child(text)
+            .child(words.child(text))
     };
     let two = two(together);
     let alone = meaning(
@@ -393,7 +399,8 @@ fn two_facts(together: &Together) -> Div {
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .px(px(12.0))
+        .pl(px(12.0))
+        .pr(px(24.0))
         .pt(px(12.0))
         .pb(px(16.0))
         .child(fact(
@@ -432,7 +439,7 @@ fn playheads(people: &[PersonData; 2], at: [f32; 2], color: Hsla) -> Div {
 }
 
 fn paint_ruler(to: &mut Drawing, at: f32, color: Hsla) {
-    to.block([0.0, 0.0, 80.0, 14.0], 3.0, theme::panel());
+    to.block([0.0, 0.0, 80.0, 14.0], 3.0, theme::lcd());
     for tick in 0..12_u8 {
         let height = if tick % 2 == 0 { 5.0 } else { 3.0 };
         let x = 6.0 + 6.0 * f32::from(tick);

@@ -287,7 +287,30 @@ fn the_help_leaves_the_keys_alone_and_is_never_too_long(cx: &mut TestAppContext)
         );
         assert!(help.top() >= mark.bottom());
         assert!((help.left()..help.right()).contains(&mark.center().x));
+        let [alone, together] = [
+            "Listen on your own. The others keep playing together.",
+            "Anyone can play, stop, jump or set the cycle for everyone.",
+        ]
+        .map(|text| rig.cx.debug_bounds(text).unwrap());
+        assert!(help.left() < alone.left() && alone.right() < together.left());
+        assert!(together.right() < help.right(), "{together:?} in {help:?}");
     }
+
+    // A long sentence takes another line, beside the faces.
+    let names = ["Bartholomews Smith", "Anna", "Mei", "Cleo"];
+    rig.shell.update(rig.cx, |shell, cx| {
+        (shell.people).pretend(Together::pretend(Me::Alone, &names, 4));
+        cx.notify();
+    });
+    rig.frames();
+    let status = "Bartholomew… and 3 others play together without you.";
+    let status = rig.cx.debug_bounds(status).unwrap();
+    let help = rig.cx.debug_bounds(HELP).unwrap();
+    assert_eq!(status.size.height, px(34.));
+    assert!(
+        status.right() < help.right() - px(80.),
+        "{status:?} in {help:?}"
+    );
 }
 
 #[gpui::test]
