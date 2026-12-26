@@ -41,7 +41,8 @@ jobs:
                   command cargo "$1" --offline --locked --no-fail-fast "${@:2}" -- --exact "${skip[@]/#/--skip=}" || failed=1
               }
               cargo test -p moss-project-model -p moss-media-files -p moss-sharing-network
-              cargo test -p moss-sharing -p moss-audio-engine -p moss-actions -p moss-project-session
+              cargo test -p moss-sharing -p moss-audio-engine -p moss-actions
+              cargo test -p moss-project-session
               cargo test -p moss-effects -p moss-midi-input -p moss-voice-chat --lib
               cargo test -p moss-plugin-host --lib --bins
               cargo test -p moss-ui-kit -p moss --lib --bins
