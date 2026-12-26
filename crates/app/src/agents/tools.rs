@@ -410,6 +410,7 @@ fn call(s: &mut Session, args: &Value) -> Result<Value, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::wire;
     use crate::presenters::people::{in_a_call, in_a_call_through};
     use crate::presenters::support::Rig;
     use crate::presenters::test_server::TestServer;
@@ -527,7 +528,7 @@ mod tests {
     #[test]
     fn reject_bad_arguments_before_running_or_waiting() {
         let mut rig = Rig::new("Anna");
-        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, _other) = wire::UnixStream::pair().unwrap();
         let mut client = Client::new(
             1,
             "Codex".into(),
@@ -595,7 +596,7 @@ mod tests {
             s.slot_state(slot).status == SlotStatus::Ready
                 && s.project().slot(slot).unwrap().state.is_some()
         });
-        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, _other) = wire::UnixStream::pair().unwrap();
         let peer = super::super::Peer::start(peer).unwrap();
         let mut client = Client::new(1, "Agent".into(), peer, true, Default::default());
         client
@@ -982,7 +983,7 @@ mod tests {
     #[test]
     fn the_undo_tool_takes_single_actions() {
         let mut rig = Rig::new("Anna");
-        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, _other) = wire::UnixStream::pair().unwrap();
         let peer = super::super::Peer::start(peer).unwrap();
         let mut client = Client::new(1, "Codex".into(), peer, true, Default::default());
         let mut call = |tool: &str, args: Value| {
@@ -1050,7 +1051,7 @@ mod tests {
     #[test]
     fn missing_arguments_give_examples_and_outstanding_jobs() {
         let mut rig = Rig::new("Anna");
-        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, _other) = wire::UnixStream::pair().unwrap();
         let mut client = Client::new(
             1,
             "Codex".into(),
@@ -1074,7 +1075,7 @@ mod tests {
     #[test]
     fn named_actions_all_come_with_their_schemas() {
         let mut rig = Rig::new("Anna");
-        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, _other) = wire::UnixStream::pair().unwrap();
         let peer = super::super::Peer::start(peer).unwrap();
         let mut client = Client::new(1, "Codex".into(), peer, true, Default::default());
         let mut find = |words: &str| {

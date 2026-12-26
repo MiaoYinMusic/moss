@@ -3,12 +3,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(target_os = "macos")]
 use std::ffi::CString;
-use std::fs::{self, DirBuilder, File, Permissions};
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+pub use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{
@@ -17,6 +20,14 @@ use std::sync::{
 };
 use std::thread;
 use std::time::Duration;
+
+#[cfg(windows)]
+#[path = "wire_windows.rs"]
+mod system;
+#[cfg(windows)]
+pub use system::{UnixListener, UnixStream};
+#[cfg(windows)]
+use system::{check, create_private, inside, lock, peer};
 
 pub const VERSION: u32 = 2;
 const SOCKET: &str = "moss.sock";
@@ -129,11 +140,13 @@ fn send_reply(writer: &mut impl Write, answer: &Reply) -> io::Result<()> {
     writer.flush()
 }
 
+#[cfg(unix)]
 fn uid() -> u32 {
     // SAFETY: geteuid takes no arguments.
     unsafe { libc::geteuid() }
 }
 
+#[cfg(unix)]
 fn owner(actual: u32) -> io::Result<()> {
     if actual == uid() {
         Ok(())
@@ -188,6 +201,19 @@ fn peer(socket: &UnixStream) -> io::Result<()> {
     socket.set_write_timeout(Some(Duration::from_secs(3)))
 }
 
+#[cfg(unix)]
+fn create_private(dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(unix)]
+fn lock(dir: &Path) -> io::Result<File> {
+    let lock = File::open(dir)?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
+#[cfg(unix)]
 fn check(path: &Path, socket: bool) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     owner(meta.uid())?;
@@ -270,20 +296,20 @@ impl Drop for Server {
 impl Server {
     pub fn open(profile: &Path) -> io::Result<Self> {
         let dir = profile.join("Agents");
-        match DirBuilder::new().mode(0o700).create(&dir) {
+        match create_private(&dir) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
         check(&dir, false)?;
-        let lock = File::open(&dir)?;
-        lock.try_lock()?;
+        let lock = lock(&dir)?;
         let path = dir.join(SOCKET);
         if path.symlink_metadata().is_ok() {
             check(&path, true)?;
             fs::remove_file(&path)?;
         }
         let listener = inside(&dir, |p| UnixListener::bind(p))?;
-        fs::set_permissions(&path, Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         check(&path, true)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
@@ -427,6 +453,7 @@ mod tests {
         assert_eq!(error["offline"], true);
         assert_eq!(error["unsent"], 12);
     }
+    #[cfg(unix)]
     #[test]
     fn both_ends_check_the_user_and_private_modes() {
         assert!(owner(uid().wrapping_add(1)).is_err());
@@ -441,7 +468,7 @@ mod tests {
         peer(&t).unwrap();
         for (file, mode) in [(&server.path, 0o660), (&dir, 0o755)] {
             let old = file.metadata().unwrap().permissions();
-            fs::set_permissions(file, Permissions::from_mode(mode)).unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
             assert!(connect(folder.path()).is_err());
             fs::set_permissions(file, old).unwrap();
         }

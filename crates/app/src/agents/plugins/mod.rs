@@ -16,8 +16,7 @@ use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fs,
-    io::{self, Read},
+    fs, io,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -51,7 +50,7 @@ fn clean(s: &str) -> String {
 /// the client, so another program can give the same one.
 fn new_key() -> io::Result<String> {
     let mut bytes = [0; 16];
-    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    moss_sharing::random(&mut bytes)?;
     Ok(hex(&bytes))
 }
 /// Only this is kept, so the profile does not hold the keys themselves.
@@ -1108,5 +1107,5 @@ impl Request {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

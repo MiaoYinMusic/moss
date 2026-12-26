@@ -1,7 +1,6 @@
 //! The Moss.app that this process was started from.
 
-use std::ffi::{CString, OsString};
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs, io, process};
@@ -58,7 +57,7 @@ impl Bundle {
     /// There is no moment without either.
     pub fn swap_with(&self, new: &Path) -> io::Result<()> {
         match swap(new, &self.0) {
-            Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
+            Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
             result => return result,
         }
         // Only apps on the same disk can change places.
@@ -89,23 +88,30 @@ impl Bundle {
     }
 }
 
+/// Only an app of macOS is a [`Bundle`].
+#[cfg(windows)]
+fn is_writable(_: &Path) -> bool {
+    false
+}
+
+#[cfg(unix)]
 fn is_writable(path: &Path) -> bool {
-    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
         return false;
     };
     // SAFETY: `path` ends in a zero and lives until the call returns.
     unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn swap(_a: &Path, _b: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(target_os = "macos")]
 fn swap(a: &Path, b: &Path) -> io::Result<()> {
-    let a = CString::new(a.as_os_str().as_bytes())?;
-    let b = CString::new(b.as_os_str().as_bytes())?;
+    let a = std::ffi::CString::new(a.as_os_str().as_encoded_bytes())?;
+    let b = std::ffi::CString::new(b.as_os_str().as_encoded_bytes())?;
     // SAFETY: both end in a zero and live until the call returns.
     let result = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
     match result {

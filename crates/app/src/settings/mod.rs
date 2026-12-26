@@ -128,9 +128,10 @@ impl Default for Settings {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn first_name() -> String {
-    std::env::var("USER").unwrap_or_else(|_| "Musician".into())
+    let variable = if cfg!(windows) { "USERNAME" } else { "USER" };
+    std::env::var(variable).unwrap_or_else(|_| "Musician".into())
 }
 
 #[cfg(target_os = "macos")]

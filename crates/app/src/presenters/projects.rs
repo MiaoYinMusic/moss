@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{Editor, Person};
+use moss_project_model::{Editor, Person, file_name};
 use moss_project_session::{
     InterruptedRecording, Session, SessionError, Setup, SharedCopy, Template,
 };
@@ -186,7 +186,7 @@ impl ProjectStore {
 
     /// Leave room for a suffix and .moss, even for names from other clients.
     pub fn copy_name(folder: &Path, title: &str) -> Result<String, String> {
-        let clean = title.replace(|c: char| c.is_control() || matches!(c, '/' | ':'), " ");
+        let clean = file_name::cleaned(title, ' ');
         let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
         let clean = clean.trim_end_matches(".moss").trim_matches([' ', '.']);
         let clean = clean[..clean.floor_char_boundary(220)].trim_end();
@@ -208,11 +208,11 @@ impl ProjectStore {
     pub fn destination(folder: &Path, name: &str) -> Result<PathBuf, String> {
         let name = name.trim();
         let name = name.strip_suffix(".moss").unwrap_or(name).trim();
-        if matches!(name, "" | "." | "..")
-            || name.contains(['/', ':'])
-            || name.chars().any(char::is_control)
-        {
-            return Err("Enter a name without a slash or colon.".into());
+        if matches!(name, "" | "." | "..") {
+            return Err("Enter a name.".into());
+        }
+        if let Some(why) = file_name::problem(name) {
+            return Err(why.into());
         }
         let path = folder.join(format!("{name}.moss"));
         fs::create_dir_all(folder).map_err(|e| format!("Choose a writable project folder. {e}"))?;
@@ -799,7 +799,6 @@ mod tests {
 
     #[test]
     fn copy_names_are_safe_free_and_fit_in_one_component() {
-        use std::os::unix::fs::symlink;
         let rig = Rig::without_project("folder");
         let name = |text: &str| ProjectStore::copy_name(rig.folder(), text).unwrap();
         assert_eq!(name("../A:/\t🎹\n B.moss"), "A 🎹 B");
@@ -807,8 +806,10 @@ mod tests {
         assert_eq!(name(&"a".repeat(200)), "a".repeat(200));
         assert_eq!(name(&"🥁".repeat(200)), "🥁".repeat(55));
         std::fs::create_dir(rig.song()).unwrap();
-        symlink("absent", rig.folder().join("Song 2.moss")).unwrap();
-        assert_eq!(name("Song"), "Song 3");
-        assert_eq!(name("Song.moss.moss"), "Song 3");
+        assert_eq!(name("Song.moss.moss"), "Song 2");
+        // A link that leads nowhere is there, too.
+        if crate::links::symlink(Path::new("absent"), &rig.folder().join("Song 2.moss")) {
+            assert_eq!(name("Song"), "Song 3");
+        }
     }
 }

@@ -15,7 +15,7 @@ use crate::project_window::workspace::free_colour;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::{Editor, Floating, MenuKeys, MenuLine, Menus};
 use crate::{widgets, widgets::theme};
-use moss_project_model::PersonId;
+use moss_project_model::{PersonId, file_name};
 use moss_project_session::{Profile, SavedServer, SharedCopy, Template};
 use moss_sharing::{Invite, ListedSession, ServerLink};
 use picture::{Picture, Stamp};
@@ -709,15 +709,12 @@ impl StartWindow {
     /// What is in the field, if a folder can have that name.
     fn folder_name(&mut self, field: &Entity<TextField>, cx: &mut Context<Self>) -> Option<String> {
         let name = field.read(cx).text().trim().to_owned();
-        let why = if name.is_empty() {
-            "Enter a name."
-        } else if matches!(name.as_str(), "." | "..")
-            || name.contains(['/', ':'])
-            || name.chars().any(char::is_control)
-        {
-            "Enter a name without a slash or colon."
-        } else {
-            return Some(name);
+        let why = match name.as_str() {
+            "" | "." | ".." => "Enter a name.",
+            _ => match file_name::problem(&name) {
+                Some(why) => why,
+                None => return Some(name),
+            },
         };
         self.refuse(why, cx);
         None
@@ -1012,9 +1009,12 @@ impl StartWindow {
     }
 }
 
-const SHOW: &str = match cfg!(target_os = "macos") {
-    true => "Show in Finder",
-    false => "Show in Files",
+const SHOW: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else if cfg!(windows) {
+    "Show in File Explorer"
+} else {
+    "Show in Files"
 };
 
 /// What the right button opens on a template.

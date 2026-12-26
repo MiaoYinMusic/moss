@@ -144,6 +144,21 @@ impl Args {
         Ok(home.join("Library/Application Support/Moss"))
     }
 
+    /// Where Moss keeps what belongs to its user, and not to a project. This part of a profile
+    /// stays on the computer, because it holds sockets, locks and the names of its devices.
+    #[cfg(windows)]
+    pub fn profile_folder(&self) -> Result<PathBuf, String> {
+        if let Some(folder) = &self.profile {
+            return Ok(folder.clone());
+        }
+        let folder = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let folder = folder.filter(|folder| folder.is_absolute());
+        folder.map(|folder| folder.join("Moss")).ok_or_else(|| {
+            "Moss cannot find your folder for app data. Start it with --profile and a folder."
+                .into()
+        })
+    }
+
     /// Where Moss keeps what belongs to its user, and not to a project.
     #[cfg(target_os = "linux")]
     pub fn profile_folder(&self) -> Result<PathBuf, String> {

@@ -15,7 +15,11 @@ pub mod effect_panel;
 mod favorites;
 mod file_dialogs;
 mod issue_report;
+#[cfg(test)]
+#[path = "../../test-support/links.rs"]
+mod links;
 #[cfg_attr(target_os = "linux", path = "macos_linux.rs")]
+#[cfg_attr(windows, path = "macos_windows.rs")]
 mod macos;
 mod menus;
 pub mod mixer;
