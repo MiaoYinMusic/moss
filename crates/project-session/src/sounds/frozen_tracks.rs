@@ -83,9 +83,6 @@ impl Frozen {
     fn look_at(&mut self, project: &Project, track: TrackId) {
         self.is_in_time = self.key.is_in_time(project);
         self.fits = self.is_in_time && project.freeze_key(track) == Some(self.key);
-        if let Plays::FileUntil(needs) = &mut self.plays {
-            *needs = None;
-        }
     }
 
     /// What is different for the plan after a step.
