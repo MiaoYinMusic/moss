@@ -1257,7 +1257,6 @@ impl Sharing {
     pub fn is_shared_or_will_be(&self, core: &Core) -> bool {
         let folder = core.editor.folder();
         self.is_shared()
-            || self.creating.is_some()
             || self.pending.is_some()
             || folder.is_some_and(|folder| folder.local().invite.is_some())
     }

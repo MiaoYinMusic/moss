@@ -17,8 +17,8 @@ use moss_project_model::{
     TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    AutomationMode, BounceRange, FinishedRecording, Format, MidiEvent, Preferences, SAMPLE_RATE,
-    Session, SlotStatus,
+    AutomationMode, BounceRange, FinishedRecording, Format, GainMethod, GainProcess, GainTarget,
+    MidiEvent, Preferences, SAMPLE_RATE, Session, SlotStatus,
 };
 use support::{FakePlugin, Rig, difference, effect, peak};
 
@@ -780,16 +780,17 @@ fn nobody_leaves_a_song_in_which_something_still_has_to_land() {
         let name = &jobs[0].name;
         format!("Moss is still working on “{name}”. Wait until it is finished, or cancel it.")
     };
-    rig.render_measurements(&[voice], BounceRange::Ticks(0, BAR), |_, _| {
-        let measure = |_: &[f32], _: usize, _: &dyn Fn(f32) -> bool| Ok(());
-        Ok(Some(measure))
-    })
-    .unwrap();
+    let first = rig.project().clips_on(voice).next().unwrap().id;
+    let target = GainTarget {
+        process: GainProcess::Individually,
+        method: GainMethod::Peak,
+        level: -1.0,
+    };
+    rig.normalize_regions(&[first], target).unwrap();
     let why = working_on(&rig);
     assert_refused(&mut rig, main, &why);
-    rig.until("it is measured", |s| s.jobs().is_empty());
+    rig.until("it is louder", |s| s.jobs().is_empty());
 
-    let first = rig.project().clips_on(voice).next().unwrap().id;
     let second = rig.edit(|e| e.split_clips(&[first], BEAT)).unwrap();
     let both: Vec<_> = rig.project().clips_on(voice).map(|it| it.id).collect();
     assert_eq!((both.len(), second.len()), (2, 1));

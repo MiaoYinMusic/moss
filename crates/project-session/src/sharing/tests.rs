@@ -66,6 +66,33 @@ fn a_song_with_alternatives_does_not_connect() {
         .unwrap();
 }
 
+/// It would be shared with them a moment later.
+#[test]
+fn a_song_that_is_about_to_be_shared_gets_no_alternatives() {
+    let mut rig = Rig::new("Anna");
+    rig.begin_share().unwrap();
+    assert!(rig.sharing().invite.is_none(), "it still begins");
+    assert!(rig.new_alternative("Slow").is_err());
+
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, _relay) = on_server();
+    let invite = rig.sharing.invite.clone().unwrap();
+    rig.profile.remember_connection(&invite, false).unwrap();
+    rig.open();
+    // Moss may not go to its server, but others still work on it.
+    assert!(!rig.sharing.is_shared() && rig.pending_connection().is_none());
+    assert!(rig.new_alternative("Slow").is_err());
+    rig.stop_sharing().unwrap();
+    // Moss asks first whether it may go to that server.
+    rig.begin_share().unwrap();
+    assert!(!rig.sharing.is_shared() && rig.pending_connection().is_some());
+    assert!(rig.new_alternative("Slow").is_err());
+    rig.answer_connection(false).unwrap();
+    rig.new_alternative("Slow").unwrap();
+}
+
 #[test]
 fn whoever_joins_a_song_with_alternatives_learns_that_they_cannot_be_shared() {
     let mut a = shared();
