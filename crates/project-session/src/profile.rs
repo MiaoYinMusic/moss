@@ -449,7 +449,7 @@ impl Profile {
             let mut file = project_file::create_new(&new)?;
             file.write_all(data.encode().as_bytes())?;
             file.sync_all()?;
-            fs::rename(&new, self.folder.join(FILE))
+            project_file::replace(&new, &self.folder.join(FILE))
         };
         write().map_err(|error| SessionError::Io("The profile could not be saved", error))
     }

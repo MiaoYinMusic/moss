@@ -817,7 +817,7 @@ fn keep(store: &Store, file: FileHash, path: &Path) -> Result<(), String> {
         return fs::remove_file(path).map_err(|error| error.to_string());
     }
     let named = path.with_extension(extension_of(&start_of(path).map_err(|e| e.to_string())?));
-    fs::rename(path, &named).map_err(|error| error.to_string())?;
+    project_file::replace(path, &named).map_err(|error| error.to_string())?;
     let kept = store.put_file(&named).map_err(|error| error.to_string());
     let _ = fs::remove_file(&named);
     match kept {

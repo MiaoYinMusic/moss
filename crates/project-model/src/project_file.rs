@@ -262,17 +262,28 @@ pub(crate) fn copy_named(
     Ok(())
 }
 
-/// Gives a folder another name. Windows refuses that while somebody has a file in it open, also
-/// for the moment in which a virus scanner looks at it, or another save looks for leftovers.
+/// Gives a folder another name. Windows refuses that while somebody has a file in it open.
 pub fn rename_folder(from: &Path, to: &Path) -> io::Result<()> {
-    // ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION
-    let is_open = |error: &io::Error| cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32));
     // The same folder can get other upper and lower case.
     let is_free = || id_at(to).map_or(true, |id| id_at(from).is_ok_and(|from| from == id));
+    rename(from, to, is_free)
+}
+
+/// Puts a finished file in the place of another, or where there is none. Windows refuses that
+/// while somebody has one of the two open who does not allow it.
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    rename(from, to, || true)
+}
+
+/// Windows gets a second to do it: a virus scanner looks at a file only for a moment, and so does
+/// another save that looks for leftovers.
+fn rename(from: &Path, to: &Path, can_work: impl Fn() -> bool) -> io::Result<()> {
+    // ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION
+    let is_open = |error: &io::Error| cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32));
     let until = Instant::now() + Duration::from_secs(1);
     loop {
         match fs::rename(from, to) {
-            Err(error) if is_open(&error) && is_free() && Instant::now() < until => {
+            Err(error) if is_open(&error) && can_work() && Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             result => return result,
@@ -363,7 +374,7 @@ fn temporary(path: &Path) -> PathBuf {
 }
 
 fn finish(temp: PathBuf, path: &Path, written: io::Result<()>) -> io::Result<()> {
-    let result = written.and_then(|()| fs::rename(&temp, path));
+    let result = written.and_then(|()| replace(&temp, path));
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }

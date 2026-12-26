@@ -3,7 +3,6 @@
 use super::*;
 use std::f64::consts::TAU;
 use std::process::Command;
-use std::time::Instant;
 
 #[cfg(windows)]
 #[path = "../../test-support/links.rs"]
@@ -543,7 +542,7 @@ fn a_sound_gets_its_place_although_somebody_holds_that_for_a_moment() {
         .open(&path)
         .unwrap();
     let holder = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
         drop(holder);
     });
     let added = store.put_bytes(b"abc", "caf");

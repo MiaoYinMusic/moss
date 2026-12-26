@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{Editor, Person, file_name};
+use moss_project_model::{Editor, Person, file_name, project_file};
 use moss_project_session::{
     InterruptedRecording, Session, SessionError, Setup, SharedCopy, Template,
 };
@@ -137,7 +137,7 @@ impl ProjectStore {
         )?;
         let temp = self.profile.join("recent-v1.tmp");
         fs::write(&temp, bytes)
-            .and_then(|()| fs::rename(&temp, self.profile.join("recent-v1")))
+            .and_then(|()| project_file::replace(&temp, &self.profile.join("recent-v1")))
             .map_err(|e| {
                 format!(
                     "Moss couldn’t save recent projects. Check permissions on {}. {e}",
