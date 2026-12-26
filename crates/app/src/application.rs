@@ -2439,7 +2439,10 @@ mod tests {
     fn alternatives(cx: &mut TestAppContext) -> (String, Vec<String>) {
         cx.executor().advance_clock(Duration::from_millis(50));
         cx.run_until_parked();
-        let title = cx.update(|cx| title(project(cx).unwrap().read(cx), cx));
+        let title = in_project_window(cx).window_title().unwrap_or_else(|| {
+            // The window has opened with this one, and nobody has set another.
+            cx.update(|cx| title(project(cx).unwrap().read(cx), cx))
+        });
         (title, in_file_menu("Project Alternatives", cx))
     }
 

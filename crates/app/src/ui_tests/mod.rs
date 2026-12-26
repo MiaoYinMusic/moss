@@ -3371,6 +3371,23 @@ fn the_keyboard_transpose_is_seen_in_the_window_and_kept_on_this_mac(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_list_of_alternatives_keeps_its_letters_from_musical_typing(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.press("cmd-k", false);
+    let held = |r: &mut Rig| {
+        r.press("a", false);
+        r.tick();
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60))
+    };
+    r.cx.dispatch_action(crate::commands::EditAlternatives);
+    assert!(!held(&mut r));
+    r.press("escape", false);
+    assert!(held(&mut r));
+}
+
+#[gpui::test]
 fn musical_typing_takes_its_keys_from_the_commands(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let track = r.selected_track();

@@ -317,7 +317,8 @@ impl AlternativeList {
             "down" => self.step(1, cx),
             "enter" | "escape" => cx.emit(DismissEvent),
             "backspace" | "delete" => self.delete(cx),
-            _ => return,
+            // Musical Typing would play it.
+            _ => {}
         }
         window.prevent_default();
         cx.stop_propagation();
