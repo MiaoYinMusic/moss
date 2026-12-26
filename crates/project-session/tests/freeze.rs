@@ -16,7 +16,7 @@ use freezing::*;
 use moss_plugin_host::Timing;
 use moss_project_model::{Bpm, ChangeId, ClipTarget, Editor, TrackId, TrackKind, UndoScope, Zone};
 use moss_project_session::{
-    BounceResult, FileState, FreezeState, Instrument, JobId, Session, SlotStatus,
+    BounceResult, FileState, FreezeState, Instrument, JobId, JobKind, Session, SlotStatus,
 };
 use support::{LIMIT, Rig, Saving, TICK, TempFolder, difference, effect, peak};
 
@@ -504,6 +504,9 @@ fn a_track_cannot_be_frozen_twice_at_the_same_time() {
     let job = rig.freeze_track(track).unwrap();
     let error = rig.freeze_track(track).unwrap_err().to_string();
     assert!(error.contains("“Bass” is being frozen"), "{error}");
+    let jobs = rig.jobs();
+    let shown: Vec<_> = jobs.iter().map(|job| (job.kind, &*job.name)).collect();
+    assert_eq!(shown, [(JobKind::Freezing, "Bass")]);
     finish(&mut rig, job).unwrap();
     file_of(&rig, track);
 }

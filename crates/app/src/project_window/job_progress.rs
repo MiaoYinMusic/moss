@@ -54,10 +54,11 @@ impl JobProgress {
         self.jobs.is_empty()
     }
 
-    /// A bounce was asked for and can be cancelled. Everything else happens by
-    /// itself.
+    /// A bounce or a freeze was asked for and can be cancelled. Everything else happens
+    /// by itself.
     pub fn bounce(&self) -> Option<&Job> {
-        self.jobs.iter().find(|job| job.kind == JobKind::Bouncing)
+        let is_asked_for = |job: &&Job| matches!(job.kind, JobKind::Bouncing | JobKind::Freezing);
+        self.jobs.iter().find(is_asked_for)
     }
 
     /// Of everything together, so that it does not start again with each job.
@@ -77,6 +78,7 @@ pub fn title(job: &Job) -> String {
         JobKind::Importing => "Importing",
         JobKind::Rendering => "Rendering",
         JobKind::Bouncing => "Bouncing",
+        JobKind::Freezing => return format!("Freezing “{}”", job.name),
         JobKind::Sending => "Sending",
         JobKind::Receiving => "Receiving",
     };
@@ -226,6 +228,20 @@ mod tests {
         assert_eq!(busy.finished, 0);
         busy.set(vec![job("Waiting", None)]);
         assert_eq!(busy.done(), 0.5);
+    }
+
+    #[test]
+    fn a_freeze_can_be_cancelled_like_a_bounce() {
+        let freeze = Job {
+            kind: JobKind::Freezing,
+            ..job("Bass", Some(0.5))
+        };
+        assert_eq!(title(&freeze), "Freezing “Bass”");
+        let mut busy = JobProgress::new(vec![job("Verse", None), freeze.clone()]);
+        assert_eq!(busy.bounce(), Some(&freeze));
+        busy.set(vec![job("Verse", None)]);
+        assert_eq!(busy.finished, 1);
+        assert!(busy.bounce().is_none());
     }
 
     #[test]

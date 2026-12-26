@@ -217,6 +217,8 @@ pub enum JobKind {
     /// Turning notes into a file for the others.
     Rendering,
     Bouncing,
+    /// A track into the file that it plays from then on.
+    Freezing,
     Sending,
     Receiving,
 }

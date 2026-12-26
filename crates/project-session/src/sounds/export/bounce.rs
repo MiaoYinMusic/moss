@@ -303,7 +303,10 @@ impl Bouncing {
         let reference = self.is_measuring_the_end();
         let measured = usize::from(self.stem_samples.is_some());
         Job {
-            kind: JobKind::Bouncing,
+            kind: match self.freezes() {
+                Some(_) => JobKind::Freezing,
+                None => JobKind::Bouncing,
+            },
             name: pieces[done + usize::from(reference)].name.clone(),
             fraction: fraction
                 .map(|f| ((done + measured) as f32 + f) / (pieces.len() + measured) as f32),
