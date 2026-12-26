@@ -118,11 +118,18 @@ fn main() -> ExitCode {
 fn exit_on_panic() {
     panic::set_hook(Box::new(|info| {
         let message = format!("Moss server {info}\n");
-        // SAFETY: as below. Windows has no way to write only if there is room.
+        // Windows has no way to write only if there is room, so another thread may wait for it.
         #[cfg(windows)]
-        unsafe {
-            libc::write(2, message.as_ptr().cast(), message.len() as _);
-            libc::_exit(1);
+        {
+            let (tell, written) = std::sync::mpsc::channel();
+            let _ = std::thread::Builder::new().spawn(move || {
+                // SAFETY: the buffer lives through the call.
+                unsafe { libc::write(2, message.as_ptr().cast(), message.len() as _) };
+                let _ = tell.send(());
+            });
+            let _ = written.recv_timeout(std::time::Duration::from_secs(1));
+            // SAFETY: the call has no conditions.
+            unsafe { libc::_exit(1) };
         }
         // SAFETY: Use the live buffer for one best-effort write. A full log
         // pipe must not prevent a restart. Restore shared descriptor flags.
