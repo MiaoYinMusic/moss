@@ -479,7 +479,11 @@ impl AudioEditor {
                     paint_tag(d.label.clone(), d.now, bounds, window, cx);
                 }
             }
-        } else if is_hovered && self.gesture.is_none() && self.menu.is_none() {
+        } else if is_hovered
+            && self.gesture.is_none()
+            && self.menu.is_none()
+            && !widgets::has_zoom_tool(window.modifiers())
+        {
             self.paint_hint(window);
         }
         let playhead = match self.gesture.as_ref().map(|g| &g.drag) {
