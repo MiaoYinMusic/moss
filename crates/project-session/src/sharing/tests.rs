@@ -10,7 +10,7 @@ use moss_sharing::{ClockCorrection, Event};
 
 use super::SharingStatus;
 use crate::Session;
-use crate::support::Rig;
+use crate::support::{Rig, until};
 
 fn shared() -> Rig {
     let mut rig = Rig::new("Anna");
@@ -73,10 +73,13 @@ fn whoever_joins_a_song_with_alternatives_learns_that_they_cannot_be_shared() {
     b.join(&a.sharing().invite.clone().unwrap());
     // As Moss 0.2.10 sends it: it passes on what it does not know.
     a.core.editor.new_alternative("Slow").unwrap();
-    a.until("it is sent", |s| s.sharing().unsent == 0);
-    b.until("it is refused", |s| match &s.sharing().status {
+    let refused = |rig: &Rig| match &rig.sharing().status {
         SharingStatus::Refused(why) => why.contains("has alternatives"),
         _ => false,
+    };
+    // Anna also gets back what she has sent.
+    until([&mut a, &mut b], "both are told", |rigs| {
+        rigs.iter().all(|rig| refused(rig))
     });
     assert!(b.sharing.client.is_none());
     b.open();
