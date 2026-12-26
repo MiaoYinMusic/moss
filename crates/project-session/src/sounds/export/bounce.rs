@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use moss_audio_engine::{FRAME_EPSILON, LONGEST_TAIL_SECONDS, Plan, Rendered, render_offline};
 use moss_media_files::{Format, write_wav};
-use moss_project_model::{NewRecording, Ticks, TrackId, project_file};
+use moss_project_model::{FreezeKey, NewRecording, Ticks, TrackId, project_file};
 
 use super::bounce_in_place;
 use super::bounce_plan::{Report, Snapshot};
@@ -84,6 +84,8 @@ pub(in crate::sounds) struct Written {
     pub recording: Option<NewRecording>,
     pub peak: f32,
     hits: Vec<u64>,
+    /// Only for a freeze, which plays it at once.
+    samples: Option<Arc<[f32]>>,
     _folder: Option<Arc<PrivateFolder>>,
 }
 
@@ -254,6 +256,14 @@ impl Bouncing {
             Purpose::Freeze(freeze) => Some(freeze.track),
             _ => None,
         }
+    }
+
+    /// What a finished freeze has made of its track.
+    pub fn take_frozen(&mut self) -> Option<(TrackId, FreezeKey, Arc<[f32]>)> {
+        let Purpose::Freeze(freeze) = &self.request.purpose else {
+            return None;
+        };
+        Some((freeze.track, freeze.key?, self.written.pop()?.samples?))
     }
 
     /// The track whose plug-ins have to tell their settings now.
@@ -612,6 +622,7 @@ impl Bouncing {
                     samples.truncate(2 * rendered.tail_start);
                 }
                 let folder = self.folder.clone();
+                let is_freeze = matches!(self.request.purpose, Purpose::Freeze(_));
                 Step::Writing(Task::start(move |signals| {
                     let peak = normalize(&mut samples, options.normalize);
                     if !signals.report(0.0) {
@@ -649,6 +660,7 @@ impl Bouncing {
                         file,
                         recording,
                         peak,
+                        samples: is_freeze.then(|| samples.into()),
                     })
                 }))
             }

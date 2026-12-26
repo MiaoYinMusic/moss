@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use moss_media_files::{Format, Sound, Store, write_wav};
 use moss_project_model::{
-    FileHash, NewNote, NewRecording, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
+    Bpm, FileHash, NewNote, NewRecording, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId,
+    TrackKind,
 };
 use moss_project_session::{BounceResult, FileState, JobId, SAMPLE_RATE, Session, SlotStatus};
 
@@ -71,6 +72,27 @@ pub fn finish(rig: &mut Rig, job: JobId) -> Result<BounceResult, String> {
 pub fn freeze(rig: &mut Rig, track: TrackId) -> Result<BounceResult, String> {
     let job = rig.freeze_track(track).map_err(|error| error.to_string())?;
     finish(rig, job)
+}
+
+pub fn until_unloaded(rig: &mut Rig) {
+    let plugins = rig.plugins.clone();
+    rig.until("no plug-in runs", |_| plugins.running().is_empty());
+}
+
+pub fn until_all_play(rig: &mut Rig, track: TrackId) {
+    rig.until("the plug-ins play again", |rig| {
+        let mut slots = rig.project().slots(track).iter();
+        slots.all(|slot| rig.slot_state(slot.id).status == SlotStatus::Ready)
+    });
+}
+
+pub fn unfreeze(rig: &mut Rig, track: TrackId) {
+    rig.unfreeze_track(track).unwrap();
+    until_all_play(rig, track);
+}
+
+pub fn tempo(rig: &mut Rig, bpm: f64) {
+    rig.edit(|e| e.set_bpm(Bpm::new(bpm).unwrap())).unwrap();
 }
 
 /// All names in the folder with the files of frozen tracks.

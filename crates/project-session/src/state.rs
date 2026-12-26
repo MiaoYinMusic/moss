@@ -125,7 +125,7 @@ pub struct Changed {
     pub project: Dirty,
     /// Playing, recording, cycle, metronome.
     pub transport: bool,
-    /// The selected track, solo, arm, the master volume.
+    /// The selected track, solo, arm, the master volume, and which tracks are frozen.
     pub tracks: bool,
     /// The region gains being previewed have changed or the preview has ended.
     pub region_gains: bool,
@@ -237,6 +237,9 @@ pub(crate) struct Core {
     pub keyboards: Rc<Keyboards>,
     pub preferences: Preferences,
     pub note_rides: BTreeMap<TrackId, crate::sounds::RecordedAutomation>,
+    /// Tracks that are not frozen any more, but play their file until their plug-ins run.
+    /// The editor knows the frozen ones.
+    pub thawing: BTreeSet<TrackId>,
     pub transport: Transport,
     pub audition: Option<crate::take_audition::TakeAudition>,
     /// When takes were heard from rest. Plug-in moves can arrive late, even after the

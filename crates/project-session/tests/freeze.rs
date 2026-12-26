@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use freezing::*;
 use moss_plugin_host::Timing;
 use moss_project_model::{Bpm, ChangeId, ClipTarget, Editor, TrackId, TrackKind, UndoScope, Zone};
-use moss_project_session::{BounceResult, FileState, Instrument, JobId, Session, SlotStatus};
+use moss_project_session::{
+    BounceResult, FileState, FreezeState, Instrument, JobId, Session, SlotStatus,
+};
 use support::{LIMIT, Rig, Saving, TICK, TempFolder, difference, effect, peak};
 
 // ---- the file -------------------------------------------------------------------
@@ -93,7 +95,8 @@ fn a_track_that_is_frozen_again_still_has_one_file() {
     let (track, _) = bass(&mut rig);
     freeze(&mut rig, track).unwrap();
     let first = file_of(&rig, track);
-    play_notes(&mut rig, track, BAR, BAR);
+    tempo(&mut rig, 60.);
+    until_all_play(&mut rig, track);
     freeze(&mut rig, track).unwrap();
     let second = file_of(&rig, track);
     assert_ne!(first, second);
@@ -187,8 +190,8 @@ fn a_track_that_is_gone_when_the_file_is_there_is_not_frozen() {
     assert_eq!(names(&rig.song()), [""; 0]);
 }
 
-/// Whenever that is: before the settings are read, while it renders, when the file is
-/// written, or after it has got its name.
+/// Whenever a knob is turned: before the settings are read, while it renders, or when the
+/// file is written.
 #[test]
 fn a_file_that_fits_its_track_sounds_like_it() {
     let mut rig = Rig::new("Anna");
@@ -203,14 +206,19 @@ fn a_file_that_fits_its_track_sounds_like_it() {
             rig.let_pass(TICK);
             std::thread::sleep(Duration::from_millis(1));
         }
-        rig.plugin().turn_knob(40 + ticks);
-        let _ = finish(&mut rig, job);
-        rig.until("the settings are saved", |rig| state(rig) != before);
-        let key = rig.project().freeze_key(track).unwrap().to_string();
-        let files = names(&rig.song());
-        if let Some(name) = files.iter().find(|name| name.contains(&key)) {
+        // Behind that, no plug-in is there any more.
+        let is_early = rig.freeze_state(track) != FreezeState::Frozen;
+        if is_early {
+            rig.plugin().turn_knob(40 + ticks);
+        }
+        let result = finish(&mut rig, job);
+        if is_early {
+            rig.until("the settings are saved", |rig| state(rig) != before);
+        }
+        if result.is_ok() {
             fits += 1;
-            let frozen = read(&rig.song().join("freeze").join(name));
+            let frozen = read(&file_of(&rig, track));
+            unfreeze(&mut rig, track);
             let heard = listen(&mut rig, 1);
             let most = difference(&frozen[..BAR_SAMPLES], &heard);
             assert_eq!(most, 0.0, "after {ticks} ticks");
@@ -263,8 +271,7 @@ fn a_freeze_waits_until_a_recording_is_in_the_song() {
         finish(&mut rig, job).unwrap();
         assert!(rig.project().clips_on(voice).count() > takes);
         file_of(&rig, track);
-        // The next one gets another key.
-        fs::remove_dir_all(rig.song().join("freeze")).unwrap();
+        unfreeze(&mut rig, track);
         // Another region, and not another take.
         rig.seek(8 * BAR);
     }
@@ -568,10 +575,11 @@ fn a_track_is_not_frozen_without_one_of_its_files() {
 #[test]
 fn a_freeze_can_be_cancelled_at_any_moment() {
     let mut rig = Rig::new("Anna");
-    let (track, slot) = bass(&mut rig);
+    let (track, _) = bass(&mut rig);
     freeze(&mut rig, track).unwrap();
     let old = names(&rig.song());
-    turn(&mut rig, slot, 200);
+    tempo(&mut rig, 90.);
+    until_all_play(&mut rig, track);
     for ticks in 0..60 {
         let job = rig.freeze_track(track).unwrap();
         for _ in 0..ticks {

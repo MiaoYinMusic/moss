@@ -10,6 +10,8 @@
 //!   of them, `plugins/processor_connection.rs` the way of its processor into the engine and out again,
 //!   and `plugins/state_saver.rs` puts its settings into the project.
 //! * `plugins/built_in_effects.rs`: Moss's own effects, which need no plugin.
+//! * `freeze.rs` makes the files of frozen tracks, and `frozen_tracks.rs` plays them instead of
+//!   their plug-ins.
 //! * `audio_cache.rs`: audio files, from the disk into memory.
 //! * `file_overviews.rs`: waveforms and facts for the files in view.
 //! * `shared_renders.rs` makes files for collaborators. `export/mod.rs` queues mixes, stems
@@ -25,6 +27,7 @@ mod audio_cache;
 mod export;
 mod file_overviews;
 pub(crate) mod freeze;
+mod frozen_tracks;
 mod import;
 mod plugins;
 mod preview;
@@ -60,6 +63,7 @@ use audio_cache::Files;
 use controls::Import;
 use export::bounce::Bouncing;
 pub use export::*;
+use frozen_tracks::FrozenTracks;
 pub use import::FileImport;
 use import::Imports;
 pub use plugins::slots::BuildWait;
@@ -89,7 +93,7 @@ pub(crate) struct News {
     /// Files that are in memory now.
     pub files: Vec<FileHash>,
     /// Tracks with plugins that have begun or ceased to play, or that the user has
-    /// taken in hand or let go.
+    /// taken in hand or let go, and those that a file has begun or ceased to replace.
     pub tracks: Vec<TrackId>,
 }
 
@@ -98,6 +102,7 @@ pub(crate) struct Sounds {
     files: Files,
     overviews: file_overviews::Overviews,
     slots: Slots,
+    frozen: FrozenTracks,
     last_touched: Option<(SlotId, u32)>,
     renders: Renders,
     bouncing: std::collections::VecDeque<Bouncing>,
@@ -130,6 +135,8 @@ impl Sounds {
             .map(|slot| slot.id)
             .collect();
         self.files.look_into(&core.store);
+        self.frozen.open(core);
+        self.slots.set_frozen(self.frozen.without_plugins());
         self.imports.open(core);
         export::bounce::report_interrupted(core);
     }
@@ -167,6 +174,7 @@ impl Sounds {
             .chain(self.renders.needs())
             .chain(self.measurements.needs())
             .chain(self.joins.needs())
+            .chain(self.frozen.needs())
             .cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
         self.start_file(core);
@@ -178,9 +186,13 @@ impl Sounds {
             self.slots.finish_rides(core);
             self.renders.build_changed(Instant::now());
         }
+        let mut frozen = std::mem::take(&mut self.frozen);
+        let mut moved = frozen.tick(core, self, around);
+        self.frozen = frozen;
+        self.slots.set_frozen(self.frozen.without_plugins());
         let mut asked = self.renders.wait_for_first.clone();
         asked.extend(self.freezing());
-        let tracks = self.slots.tick(
+        let mut tracks = self.slots.tick(
             core,
             changed || has_edits || !files.is_empty(),
             around.is_shared,
@@ -213,6 +225,13 @@ impl Sounds {
                 self.slots.hurry_on(track);
             }
             if let Some(result) = bouncing.tick(core, self, around.sharing) {
+                if result.is_ok()
+                    && let Some((track, key, sound)) = bouncing.take_frozen()
+                {
+                    self.frozen.insert(core, track, key, sound);
+                    self.slots.set_frozen(self.frozen.without_plugins());
+                    moved.push(track);
+                }
                 if let Ok(result) = &result {
                     for &hash in &result.recordings {
                         self.files.add_to_store(hash);
@@ -228,6 +247,11 @@ impl Sounds {
         self.tick_levels(core, around.sharing);
         self.tick_joins(core, around.sharing, &mut files);
         self.tell_jobs(core);
+        let project = core.editor.project();
+        let slots = moved.iter().flat_map(|&track| project.slots(track));
+        core.changed.slots.extend(slots.map(|slot| slot.id));
+        core.changed.tracks |= !moved.is_empty();
+        tracks.extend(moved);
         News { files, tracks }
     }
 
@@ -404,13 +428,15 @@ impl Sounds {
         jobs.extend(self.imports.jobs());
         jobs.extend(self.renders.jobs(project));
         jobs.extend(self.files.jobs());
+        jobs.extend(self.frozen.jobs(project));
         jobs
     }
 
     /// The project goes on in another folder, with copies of all files that were
     /// complete. What is under way has to come into that one.
-    pub fn store_changed(&mut self, core: &Core) {
+    pub fn store_changed(&mut self, core: &mut Core) {
         self.overviews.store_changed();
+        self.frozen.store_changed(core);
         self.files.store_changed(&core.store);
         self.slots.store_changed();
         self.renders.store_changed();
@@ -433,6 +459,7 @@ impl crate::Session {
         self.sounds.renders = Renders::default();
         self.sounds.overviews = Default::default();
         self.sounds.files = Files::default();
+        self.sounds.frozen = FrozenTracks::default();
         self.finish_settings(true);
         self.sounds.slots.save_stats(&self.core);
         self.sounds.slots = Slots::default();
@@ -471,6 +498,10 @@ impl Material for Sounds {
 
     fn plays_live(&self, track: TrackId) -> bool {
         self.slots.plays_live(track)
+    }
+
+    fn frozen(&self, track: TrackId) -> Option<Arc<[f32]>> {
+        self.frozen.sound(track)
     }
 
     fn file_state(&self, file: FileHash) -> FileState {

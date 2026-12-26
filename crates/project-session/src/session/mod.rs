@@ -299,6 +299,7 @@ impl Session {
                 keyboards: setup.keyboards,
                 preferences: setup.preferences,
                 note_rides: Default::default(),
+                thawing: Default::default(),
                 transport: Transport::default(),
                 audition: None,
                 private: Vec::new(),
@@ -438,7 +439,7 @@ impl Session {
         if let Err(error) = self.core.remember_inputs() {
             self.core.notice(error.to_string());
         }
-        self.sounds.store_changed(&self.core);
+        self.sounds.store_changed(&mut self.core);
         self.call.close(&mut self.core, &mut self.recording);
         self.sharing.follow(&mut self.core, false);
         self.sharing.close(None);

@@ -6,7 +6,7 @@
 //! project, nobody else hears about it, and an older Moss leaves it alone. A file counts as
 //! soon as it has such a name, so it gets that when it is complete.
 //!
-//! `export/bounce.rs` renders the file like any other bounce.
+//! `export/bounce.rs` renders the file like any other bounce, and `frozen_tracks.rs` plays it.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ const LONGEST_SECONDS: f64 = 3600.;
 pub(super) struct Freeze {
     pub track: TrackId,
     /// How it sounds in the file, as soon as that is known.
-    key: Option<FreezeKey>,
+    pub key: Option<FreezeKey>,
     /// When its plug-ins were asked for their settings. That happens before the render, and
     /// once more before the file gets its name.
     pub asked: Option<Instant>,
@@ -38,7 +38,7 @@ pub(crate) fn folder_in(project: &Path) -> PathBuf {
     project.join("freeze")
 }
 
-fn name_of(track: TrackId, key: FreezeKey) -> String {
+pub(super) fn name_of(track: TrackId, key: FreezeKey) -> String {
     format!("{:032x}-{key}.wav", track.raw())
 }
 
@@ -66,7 +66,7 @@ fn all_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// The files that count.
-fn files_in(folder: &Path) -> io::Result<Vec<(TrackId, FreezeKey, PathBuf)>> {
+pub(super) fn files_in(folder: &Path) -> io::Result<Vec<(TrackId, FreezeKey, PathBuf)>> {
     let named = |path: PathBuf| {
         let (track, key) = read_name(path.file_name()?.to_str()?)?;
         Some((track, key, path))
@@ -178,6 +178,21 @@ impl Freeze {
     }
 }
 
+/// Why nobody can play a file instead of this track now.
+pub(super) fn why_in_use(core: &Core, id: TrackId) -> Option<String> {
+    let name = &core.editor.project().track(id)?.name;
+    if core.mix.armed.contains(&id) || core.mix.armed_instruments.contains(&id) {
+        return Some(format!("Turn off Record Enable on “{name}” to freeze it."));
+    }
+    if core.mix.listening.contains(&id) {
+        return Some(format!(
+            "Turn off Input Monitoring on “{name}” to freeze it."
+        ));
+    }
+    core.auditions_on(id)
+        .then(|| format!("Stop listening to the take on “{name}” to freeze the track."))
+}
+
 /// All of a track from the start of the song, and how it sounds now. Or why it cannot be
 /// frozen.
 fn look_at(core: &Core, id: TrackId) -> Result<(Piece, FreezeKey), SessionError> {
@@ -196,18 +211,8 @@ fn look_at(core: &Core, id: TrackId) -> Result<(Piece, FreezeKey), SessionError>
             "“{name}” is longer than an hour. Moss cannot freeze that."
         ));
     }
-    if core.mix.armed.contains(&id) || core.mix.armed_instruments.contains(&id) {
-        return error(format!("Turn off Record Enable on “{name}” to freeze it."));
-    }
-    if core.mix.listening.contains(&id) {
-        return error(format!(
-            "Turn off Input Monitoring on “{name}” to freeze it."
-        ));
-    }
-    if core.auditions_on(id) {
-        return error(format!(
-            "Stop listening to the take on “{name}” to freeze the track."
-        ));
+    if let Some(why) = why_in_use(core, id) {
+        return error(why);
     }
     if project.output_mask(id) != 0 {
         return error(format!(
@@ -245,6 +250,12 @@ impl Session {
     /// the file.
     pub fn freeze_track(&mut self, track: TrackId) -> Result<JobId, SessionError> {
         let (piece, _) = look_at(&self.core, track)?;
+        if self.freeze_state(track) == FreezeState::Frozen {
+            return Err(SessionError::Say(format!(
+                "“{}” is frozen already.",
+                piece.name
+            )));
+        }
         if self.sounds.freezing().any(|other| other == track) {
             return Err(SessionError::Say(format!(
                 "“{}” is being frozen already.",
@@ -276,14 +287,4 @@ pub enum FreezeState {
     Frozen,
     /// It has one, but plays live again, because it has changed since.
     Changed,
-}
-
-impl Session {
-    pub fn freeze_state(&self, _track: TrackId) -> FreezeState {
-        FreezeState::Live
-    }
-
-    pub fn unfreeze_track(&mut self, _track: TrackId) -> Result<(), SessionError> {
-        Ok(())
-    }
 }

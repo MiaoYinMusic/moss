@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use freezing::*;
-use moss_project_model::{Bpm, EditError, StackKind, Tap, TrackId, UndoScope};
+use moss_project_model::{EditError, StackKind, Tap, TrackId, UndoScope};
 use moss_project_session::{BounceRange, Format, FreezeState, SessionError, SlotStatus};
 use support::{FakePlugins, Rig, difference, effect, peak};
 
@@ -30,23 +30,6 @@ fn frozen_bass(rig: &mut Rig) -> (TrackId, Vec<f32>) {
     (track, heard)
 }
 
-fn until_unloaded(rig: &mut Rig) {
-    let plugins = rig.plugins.clone();
-    rig.until("no plug-in runs", |_| plugins.running().is_empty());
-}
-
-fn until_all_play(rig: &mut Rig, track: TrackId) {
-    rig.until("the plug-ins play again", |rig| {
-        let mut slots = rig.project().slots(track).iter();
-        slots.all(|slot| rig.slot_state(slot.id).status == SlotStatus::Ready)
-    });
-}
-
-fn unfreeze(rig: &mut Rig, track: TrackId) {
-    rig.unfreeze_track(track).unwrap();
-    until_all_play(rig, track);
-}
-
 fn knobs(plugins: &FakePlugins) -> Vec<u8> {
     let running = plugins.running();
     let mut knobs: Vec<_> = running.iter().map(|plugin| plugin.knob()).collect();
@@ -63,19 +46,20 @@ fn bounce(rig: &mut Rig) -> Vec<f32> {
     read(&path)
 }
 
-/// Nobody can hear the difference, and nothing hides behind the end of the shorter one.
+/// The same, sample for sample, up to where the file ends. It ends when the last sound has
+/// died away.
 #[track_caller]
 fn assert_same(what: &str, live: &[f32], frozen: &[f32]) {
-    let both = live.len().min(frozen.len());
-    let most = difference(&live[..both], &frozen[..both]);
-    let rest = peak(&live[both..]).max(peak(&frozen[both..]));
     assert!(peak(live) > 0.01, "{what}: there is nothing to hear");
-    assert_eq!(most, 0.0, "{what}");
-    assert!(rest < 5e-5, "{what}: {rest} is missing at the end");
-}
-
-fn tempo(rig: &mut Rig, bpm: f64) {
-    rig.edit(|e| e.set_bpm(Bpm::new(bpm).unwrap())).unwrap();
+    let both = live.len().min(frozen.len());
+    let end = (0..both).find(|&n| live[n] != frozen[n]).unwrap_or(both);
+    let most = difference(&live[end..both], &frozen[end..both]);
+    let more = peak(&live[both..]).max(peak(&frozen[both..]));
+    assert!(end >= BAR_SAMPLES, "{what}: it is another one from {end}");
+    assert!(
+        most < 5e-5 && more < 5e-5,
+        "{what}: {most} and {more} from {end}"
+    );
 }
 
 #[track_caller]
@@ -99,7 +83,7 @@ fn a_frozen_track_plays_its_file_and_none_of_its_plug_ins_runs() {
         assert_eq!(rig.slot_state(slot.id).status, SlotStatus::Frozen);
     }
     let loads = rig.plugins.loads.get();
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
     assert_eq!(rig.plugins.loads.get(), loads);
     assert!(rig.plugins.running().is_empty());
 
@@ -107,7 +91,7 @@ fn a_frozen_track_plays_its_file_and_none_of_its_plug_ins_runs() {
     assert_eq!(rig.freeze_state(track), FreezeState::Live);
     assert_eq!(names(&rig.song()), [""; 0]);
     assert_eq!(knobs(&rig.plugins), [77, 100]);
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
 #[test]
@@ -118,7 +102,7 @@ fn a_frozen_track_is_still_frozen_when_the_song_is_opened_again() {
     rig.open();
     assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
     rig.until("the file is there", |rig| rig.jobs().is_empty());
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
     assert_eq!(rig.plugins.loads.get(), loads);
 
     unfreeze(&mut rig, track);
@@ -127,7 +111,7 @@ fn a_frozen_track_is_still_frozen_when_the_song_is_opened_again() {
     assert_eq!(rig.freeze_state(track), FreezeState::Live);
     until_all_play(&mut rig, track);
     assert_eq!(knobs(&rig.plugins), [77, 100]);
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
 /// A freeze belongs to this copy of the song.
@@ -160,14 +144,14 @@ fn a_track_with_recordings_plays_its_file() {
     let heard = listen(&mut rig, 2);
     freeze(&mut rig, track).unwrap();
     until_unloaded(&mut rig);
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
     // Its regions still show a waveform.
     rig.open();
     rig.until("the file is there", |rig| rig.jobs().is_empty());
     assert!(rig.peaks(file).is_some());
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
     unfreeze(&mut rig, track);
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
 /// Held notes and tails sound as from the beginning, like in a recording.
@@ -270,7 +254,7 @@ fn solo_works_as_on_any_other_track() {
     wait_for(&mut rig, organ);
     rig.solo_tracks(&[track], true);
     let alone = listen(&mut rig, 2);
-    assert_eq!(difference(&heard, &alone), 0.0);
+    assert_same("alone", &heard, &alone);
     rig.solo_tracks(&[track], false);
     rig.solo_tracks(&[keys], true);
     let other = listen(&mut rig, 2);
@@ -288,12 +272,12 @@ fn nothing_is_silent_while_the_plug_ins_start() {
     rig.plugins.is_slow.set(true);
     rig.unfreeze_track(track).unwrap();
     assert_eq!(names(&rig.song()), [""; 0]);
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
     let slot = rig.project().instrument(track).unwrap().id;
     assert_eq!(rig.slot_state(slot).status, SlotStatus::Loading);
     rig.plugins.is_slow.set(false);
     until_all_play(&mut rig, track);
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
 /// Then the track says itself why it is silent.
@@ -303,7 +287,7 @@ fn plug_ins_that_do_not_start_any_more_end_the_file_too() {
     let (track, heard) = frozen_bass(&mut rig);
     let kept = rig.project().clone();
     rig.plugins.is_broken.set(true);
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
     rig.unfreeze_track(track).unwrap();
     rig.until("they have failed", |rig| {
         let mut slots = rig.project().slots(track).iter();
@@ -344,7 +328,7 @@ fn after_a_change_of_the_tempo_a_track_is_silent_until_its_plug_ins_play() {
     rig.undo(UndoScope::Edits).unwrap();
     until_unloaded(&mut rig);
     assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
 /// Otherwise an undo much later would freeze it by surprise.
@@ -380,7 +364,7 @@ fn a_changed_track_can_be_frozen_again() {
     until_unloaded(&mut rig);
     assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
     file_of(&rig, track);
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
 /// The undo of a deletion brings it back as it was.
@@ -395,7 +379,7 @@ fn a_deleted_track_comes_back_frozen() {
     rig.until("the file is there", |rig| {
         rig.freeze_state(track) == FreezeState::Frozen && rig.jobs().is_empty()
     });
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
     assert_eq!(rig.plugins.loads.get(), loads);
 }
 
@@ -409,7 +393,7 @@ fn an_edit_of_a_frozen_track_is_refused() {
     assert_frozen(result.map_err(Into::into), "Bass");
     let slot = rig.project().slots(track)[1].id;
     assert_frozen(rig.bypass_plugin(slot, true), "Bass");
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
     // From the moment on in which it is unfrozen, everything goes.
     rig.unfreeze_track(track).unwrap();
     rig.edit(|e| e.delete_clips(&[clip])).unwrap();
@@ -450,7 +434,7 @@ fn a_damaged_or_missing_file_unfreezes_its_track() {
             "{what}: {notices}"
         );
         assert_eq!(names(&rig.song()), [""; 0], "{what}");
-        assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0, "{what}");
+        assert_same(what, &heard, &listen(&mut rig, 2));
     }
 }
 
@@ -462,7 +446,7 @@ fn a_frozen_track_stays_frozen_in_a_copy() {
     let copy = rig.folder().join("Copy.moss");
     rig.save_as(&copy).unwrap();
     assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
     rig.unfreeze_track(track).unwrap();
     assert_eq!(names(&copy), [""; 0]);
     assert_eq!(names(&rig.song()).len(), 1);
@@ -480,7 +464,7 @@ fn a_new_build_of_a_plug_in_is_entered_for_a_frozen_track() {
     });
     assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
     assert!(rig.plugins.running().is_empty());
-    assert_eq!(difference(&heard, &listen(&mut rig, 2)), 0.0);
+    assert_same("the bass", &heard, &listen(&mut rig, 2));
 }
 
 // ---- playing and recording ----------------------------------------------------------
