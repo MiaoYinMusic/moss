@@ -244,3 +244,45 @@ fn one_that_a_newer_moss_has_edited_can_be_left_but_not_edited(cx: &mut TestAppC
     assert!(r.told().unwrap().contains(newer));
     assert_eq!(r.open_name(), "Main");
 }
+
+/// The menu works while somebody types. Return must not put it into the other song.
+#[gpui::test]
+fn what_is_typed_does_not_land_in_the_alternative_that_is_opened(cx: &mut TestAppContext) {
+    let go_to_main = |r: &mut Rig| r.open_alternative(ChangeId::MAIN);
+    let make_one = |r: &mut Rig| {
+        r.cx.dispatch_action(NewAlternative);
+        r.type_keys("enter");
+    };
+    let ways: [&dyn Fn(&mut Rig); 2] = [&go_to_main, &make_one];
+    for field in ["region-name", "Transpose", "track-name", "volume", "pan"] {
+        for leave in ways {
+            let mut cx = cx.new_app();
+            let mut r = Rig::new(&mut cx);
+            r.cx.update(|window, _| window.activate_window());
+            let path = r.parts.song();
+            r.document.update(r.cx, |w, _| {
+                w.session_mut().save_as(&path).unwrap();
+                w.session_mut().new_alternative("Slow").unwrap();
+            });
+            let at = r.at(TICKS_PER_QUARTER, 0);
+            r.click(at);
+            r.tick();
+            r.frames();
+            let at = r.center(field);
+            r.double_click(at);
+            r.frames();
+            r.type_keys("cmd-a");
+            r.cx.simulate_input("-5");
+
+            leave(&mut r);
+            r.tick();
+            assert_ne!(r.open_name(), "Slow");
+            let song = r.project(Project::clone);
+            r.type_keys("enter");
+            r.tick();
+            assert!(r.project(|p| *p == song), "{field}");
+            r.press("space", false);
+            assert!(r.is_playing(), "the song has the keys again, {field}");
+        }
+    }
+}

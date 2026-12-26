@@ -33,7 +33,7 @@ impl ProjectWindow {
             this.open_alternative(action.id, window, cx);
         }))
         .on_action(cx.listener(|this, _: &EditAlternatives, window, cx| {
-            this.close_menus(window, cx);
+            this.close_fields(window, cx);
             let previous = window.focused(cx).unwrap_or_else(|| this.focus.clone());
             let document = this.document.clone();
             let dialog = cx.new(|cx| AlternativeList::new(document, window, cx));
@@ -42,7 +42,7 @@ impl ProjectWindow {
         // In a shared song the menu shows it in grey.
         .when(can_have_some, |root| {
             root.on_action(cx.listener(|this, _: &NewAlternative, window, cx| {
-                this.close_menus(window, cx);
+                this.close_fields(window, cx);
                 if !this.may_leave_song(window, cx) {
                     return;
                 }
@@ -54,8 +54,17 @@ impl ProjectWindow {
         })
     }
 
-    fn open_alternative(&mut self, id: ChangeId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Also what is typed somewhere in the window. Return would put it into the other song.
+    fn close_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus(window, cx);
+        let mut around = window.context_stack().into_iter();
+        if around.any(|it| it.contains("TextField")) {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    fn open_alternative(&mut self, id: ChangeId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_fields(window, cx);
         if self.document.read(cx).session().editor().alternative() == id
             || !self.may_leave_song(window, cx)
         {
