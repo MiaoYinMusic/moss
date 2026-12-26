@@ -315,18 +315,27 @@ fn a_click_goes_back_from_zoom_to_fit_and_z_from_the_same_view(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn during_playback_the_view_stays_where_one_has_zoomed(cx: &mut TestAppContext) {
+fn during_playback_and_recording_the_view_stays_where_one_has_zoomed(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    r.press("space", false);
-    r.advance(100);
-    let (from, to) = (r.at(4 * BAR, 1), r.at(5 * BAR, 2));
-    zoom(&mut r, from, to, 1);
-    let phrase = r.view();
-    assert!(phrase.x_of(r.playhead()) < 0.);
-    r.advance(100);
-    r.frames();
-    assert!(r.is_playing());
-    assert_eq!(r.view(), phrase);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(1);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    for (key, records) in [("space", false), ("r", true)] {
+        r.press(key, false);
+        r.advance(100);
+        let (from, to) = (r.at(4 * BAR, 1), r.at(5 * BAR, 2));
+        zoom(&mut r, from, to, 1);
+        let phrase = r.view();
+        assert!(phrase.x_of(r.playhead()) < 0.);
+        r.advance(100);
+        r.frames();
+        assert!(r.is_playing());
+        assert_eq!(r.transport().recording, records);
+        assert_eq!(r.view(), phrase);
+        r.press("space", false);
+        zoom(&mut r, from, from, 1);
+    }
 }
 
 #[gpui::test]
