@@ -420,3 +420,5 @@ A name is one line of at most 128 bytes. Moss shows as much of a longer one, and
 7. Go on in the same bar, if the song plays.
 
 Solo, record enable, the selection, the cycle and the zoom stay, as with Go Back. A key that is held down goes on.
+
+The window does its part around this. It refuses while a button of the mouse is held, because the release would edit the other song. It closes menus and text fields. Afterwards, it calls off what still waits: new tracks for their audio device, a Sampler for the hits of a file or for the next key. Whatever you add to the window that finishes later has to end in `ProjectWindow::song_changed` or compare `Editor::alternative` with the one it began in.
