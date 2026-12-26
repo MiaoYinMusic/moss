@@ -112,8 +112,8 @@ impl Timeline {
             self.complain(error, cx);
             return None;
         }
-        if let Placement::Paste { track, at, targets } = &mut placement {
-            let by = self.paste_start(w.project(), *track, *at) - *at;
+        if let Placement::Paste { at, targets, .. } = &mut placement {
+            let by = self.paste_start(w.project(), targets, *at) - *at;
             if by != 0 {
                 *at += by;
                 targets.iter_mut().for_each(|t| t.start += by);
@@ -161,7 +161,7 @@ impl Timeline {
                     left_behind(w, &targets, &skipped);
                     Some(ids)
                 })?;
-                self.pasted(ids, track, at, cx);
+                self.pasted(ids, at, cx);
                 Some(())
             }
             Placement::Cut(selection) => self.cut(selection, with, cx),
