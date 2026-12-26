@@ -1209,6 +1209,9 @@ impl PianoRoll {
         if let Some(g) = self.gesture.take() {
             self.selected = g.before;
             self.strip.selected = g.controls_before;
+            // A partner can have deleted some of them since the press.
+            self.selected.retain(|id| self.notes.by_id.contains_key(id));
+            self.refresh_strip();
             match g.drag {
                 Drag::Height(was) => self.strip.height = was,
                 Drag::RulerZoom { view, .. } => self.viewport = view,

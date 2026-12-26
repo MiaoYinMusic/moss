@@ -103,6 +103,17 @@ fn the_tool_outlives_an_edit_but_not_escape_or_another_region(cx: &mut TestAppCo
     let_go(r.cx, to, 1);
     assert!(r.shows(960 * T..1920 * T, 60, 62));
 
+    // They delete a selected note. Escape must not select it again.
+    r.key("cmd-a");
+    assert_eq!(r.selected().len(), 3);
+    draw_around(r.cx, from, to, 1);
+    c.notes = c.notes[1..].into();
+    r.set(Some(c.clone()));
+    r.key("escape");
+    let_go(r.cx, to, 1);
+    assert_eq!(r.selected().len(), 2);
+    r.key("right");
+
     // A second zoom, because the view before the first one is what the other region shows.
     zoom_tool(r.cx, from, to, 1);
     c.id += 1;

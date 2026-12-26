@@ -576,6 +576,19 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
         (e.bar(r, note, 0).center(), e.pitch_height())
     });
     rig.take();
+    // ⌃⌥ during a drag is not the Zoom tool, so its pointer must not show.
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    let keys = Modifiers {
+        control: true,
+        ..ALT
+    };
+    for to in [at - point(px(0.), px(height)), at] {
+        rig.cx.simulate_mouse_move(to, MouseButton::Left, keys);
+        assert_ne!(cursor_style(rig.cx), "Crosshair");
+    }
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, NONE);
+    assert_eq!(rig.take(), []);
     rig.drag(at, at - point(px(0.), px(height)), NONE);
     assert!(matches!(
         &rig.take()[..],

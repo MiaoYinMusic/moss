@@ -424,13 +424,15 @@ impl AudioEditor {
         match drag {
             Some(Drag::Zoom) => return Some(CursorStyle::Crosshair),
             Some(Drag::RulerZoom { .. }) => return Some(CursorStyle::ResizeUpDown),
+            Some(_) => {}
+            None if self.pitch.drag.is_some() => {}
             None if widgets::has_zoom_tool(m) && self.areas.lane.contains(&p) => {
                 return Some(CursorStyle::Crosshair);
             }
             None if m == Modifiers::alt() && self.areas.ruler.contains(&p) => {
                 return Some(CursorStyle::ResizeUpDown);
             }
-            _ => {}
+            None => {}
         }
         if self.pitch_mode() {
             return None;
