@@ -1017,14 +1017,15 @@ fn what_nobody_else_can_get_is_not_in_the_alternatives_of_others() {
     band.sync(1);
 
     let ben = &mut band.editors[1];
-    let error = ben.new_alternative("Fast").unwrap_err().to_string();
+    let error = ben.check_new_alternative("Fast").unwrap_err().to_string();
     assert!(error.contains("too large to be shared"), "{error}");
     for _ in 0..2 {
         ben.undo(UndoScope::Edits).unwrap();
     }
     // Only he would get the track again.
-    let error = ben.new_alternative("Fast").unwrap_err().to_string();
+    let error = ben.check_new_alternative("Fast").unwrap_err().to_string();
     assert!(error.contains("Redo would bring it back"), "{error}");
+    assert!(ben.new_alternative("Fast").is_err());
     ben.add_marker(0, "Verse").unwrap();
     let fast = ben.new_alternative("Fast").unwrap();
     band.sync_all_in_main();
@@ -1125,9 +1126,12 @@ fn what_is_done_after_the_other_one_was_read_is_kept() {
     let slow = e.new_alternative("Slow").unwrap();
     let main = e.read_alternative(ChangeId::MAIN).unwrap();
     e.rename_track(track, "Lead").unwrap();
+    let renamed = e.last_change(slow);
     e.go_to(main).unwrap();
     assert_eq!(e.alternative(), ChangeId::MAIN);
     assert_ne!(e.project().track(track).unwrap().name, "Lead");
+    // Not only after the next start.
+    assert_eq!(e.last_change(slow), renamed);
     e.open_alternative(slow).unwrap();
     assert_eq!(e.project().track(track).unwrap().name, "Lead");
     assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Rename Track");

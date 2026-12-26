@@ -639,20 +639,6 @@ impl Editor {
     /// one that only [`Self::with_groups`] has begun.
     pub fn new_alternative(&mut self, name: &str) -> Result<ChangeId, EditError> {
         let name = self.check_new_alternative(name)?;
-        if self.is_shared() {
-            if self.has_more_than_others() {
-                return Err(EditError::Impossible(
-                    "the others do not have all of this song, because one step is too large to be \
-                     shared. Undo that step first",
-                ));
-            }
-            if self.history.can_redo_alone() {
-                return Err(EditError::Impossible(
-                    "the step that you have undone is too large to be shared, and Redo would \
-                     bring it back for you alone. Make another edit first",
-                ));
-            }
-        }
         let label = format!("New Alternative “{name}”");
         let known = Known::of(self.history.steps.iter());
         let begin =
@@ -699,6 +685,20 @@ impl Editor {
         self.alternatives.check()?;
         if self.folder().is_none() {
             return Err(NOT_SAVED);
+        }
+        if self.is_shared() {
+            if self.has_more_than_others() {
+                return Err(EditError::Impossible(
+                    "the others do not have all of this song, because one step is too large to be \
+                     shared. Undo that step first",
+                ));
+            }
+            if self.history.can_redo_alone() {
+                return Err(EditError::Impossible(
+                    "the step that you have undone is too large to be shared, and Redo would \
+                     bring it back for you alone. Make another edit first",
+                ));
+            }
         }
         a_name(name)
     }
