@@ -759,7 +759,7 @@ impl AudioEditor {
             Drag::Zoom => {
                 let area = widgets::area_between(gesture.pressed, gesture.now);
                 let area = area.intersect(&self.areas.lane);
-                return rect(window, area, theme::text().opacity(0.16));
+                return window.paint_quad(widgets::drawn_area(area));
             }
         };
         paint_tag(text, gesture.now, bounds, window, cx);

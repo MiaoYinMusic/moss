@@ -845,6 +845,13 @@ pub fn area_between(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
     Bounds::from_corners(a.min(&b), a.max(&b))
 }
 
+/// Such a rectangle in an editor. The edge can be seen also over bright notes and waveforms.
+pub fn drawn_area(area: Bounds<Pixels>) -> gpui::PaintQuad {
+    gpui::fill(area, theme::text().opacity(0.16))
+        .border_widths(px(1.0))
+        .border_color(theme::text().opacity(0.5))
+}
+
 /// The Zoom tool is there while ⌃⌥ are held, as in Logic.
 pub fn has_zoom_tool(modifiers: gpui::Modifiers) -> bool {
     let keys = gpui::Modifiers {

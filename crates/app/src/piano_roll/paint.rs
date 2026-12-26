@@ -560,12 +560,7 @@ impl PianoRoll {
             if let Some((g, room)) = self.gesture.as_ref().zip(room)
                 && g.moved
             {
-                let band = g.band().intersect(&room);
-                window.paint_quad(
-                    fill(band, theme::text().opacity(0.16))
-                        .border_widths(px(1.0))
-                        .border_color(theme::text().opacity(0.5)),
-                );
+                window.paint_quad(widgets::drawn_area(g.band().intersect(&room)));
             }
             let [left, right] = [c.region.0, c.region.1].map(|t| self.x(t as f64));
             for (l, r) in [(field.left(), left), (right, field.right())] {
