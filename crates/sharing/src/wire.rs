@@ -545,7 +545,7 @@ mod tests {
             |_, closed| closed.store(true, Ordering::Release),
             |socket, _| hang_up(socket),
         ];
-        for end_it in ways {
+        for (way, end_it) in ways.into_iter().enumerate() {
             let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let _peer = listener.accept().unwrap();
             socket.set_write_timeout(Some(WRITE_WAIT)).unwrap();
@@ -566,7 +566,8 @@ mod tests {
                 let start = Instant::now();
                 end_it(socket, closed);
                 let waited = writer.join().unwrap() - start;
-                assert!(waited < 2 * WRITE_WAIT, "{waited:?}");
+                println!("way {way} waited {waited:?}");
+                assert!(waited < 2 * WRITE_WAIT, "way {way}: {waited:?}");
             });
         }
     }
