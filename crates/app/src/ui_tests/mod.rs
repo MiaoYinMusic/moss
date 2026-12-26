@@ -15,6 +15,7 @@ mod new_track;
 mod project_audio;
 mod stacks;
 mod takes;
+mod zoom;
 
 use std::rc::Rc;
 use std::time::Duration;

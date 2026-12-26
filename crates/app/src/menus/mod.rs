@@ -393,9 +393,22 @@ impl ProjectWindow {
             "Gain tool. Drag an audio region up or down to change its volume",
             Tool::Gain,
         );
-        let zoom = |shape, slider: Div| {
+        let [out, closer, lower, higher] = [
+            Command::of::<ZoomOut>(),
+            Command::of::<ZoomIn>(),
+            Command::of::<ZoomVerticalOut>(),
+            Command::of::<ZoomVerticalIn>(),
+        ]
+        .map(Command::key_hint);
+        let sideways = format!(
+            "Zoom Horizontal   {out} {closer} or ⌘− ⌘+. Or hold ⌃⌥ and drag around an area"
+        );
+        let upright = format!("Zoom Vertical   {lower} {higher}");
+        let zoom = |id, shape, tip, slider: Div| {
             let sign = icon(shape, 14.0, theme::text_dim());
             div()
+                .id(id)
+                .tooltip(widgets::tip(tip))
                 .min_w(px(if narrow { 24. } else { 41. }))
                 .flex()
                 .items_center()
@@ -474,9 +487,14 @@ impl ProjectWindow {
             )
             // With everything open in the smallest window, its keys must do.
             .when(has_vertical, |bar| {
-                bar.child(zoom(Icon::ZoomVertical, vertical))
+                bar.child(zoom("vertical", Icon::ZoomVertical, upright, vertical))
             })
-            .child(zoom(Icon::ZoomHorizontal, horizontal))
+            .child(zoom(
+                "horizontal",
+                Icon::ZoomHorizontal,
+                sideways,
+                horizontal,
+            ))
     }
 
     /// The menus of a part of the window, side by side.

@@ -904,6 +904,7 @@ impl Render for Tip {
         // GPUI puts a tip right at the pointer, where it covers the next button.
         div().pt(px(20.0)).child(
             div()
+                .debug_selector(|| self.0.clone())
                 .px_2()
                 .py_1()
                 .max_w(px(340.))

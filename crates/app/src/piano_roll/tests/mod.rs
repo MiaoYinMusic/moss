@@ -568,9 +568,16 @@ fn scrolling_zoom_and_refitting_a_different_region(cx: &mut TestAppContext) {
     r.cx.simulate_click(a, NONE);
     let view = |r: &Rig| r.read(|v| v.viewport);
     let before = view(&r);
-    r.key("cmd-right");
-    assert!(view(&r).ticks_per_px() < before.ticks_per_px());
-    r.key("cmd-left");
+    for (closer, back) in [
+        ("cmd-right", "cmd-left"),
+        ("cmd-=", "cmd--"),
+        ("cmd-+", "cmd--"),
+    ] {
+        r.key(closer);
+        assert!(view(&r).ticks_per_px() < before.ticks_per_px(), "{closer}");
+        r.key(back);
+        assert!((view(&r).ticks_per_px() - before.ticks_per_px()).abs() < 0.001);
+    }
     r.key("cmd-down");
     assert!(view(&r).track_height() > before.track_height());
     r.key("cmd-up");
