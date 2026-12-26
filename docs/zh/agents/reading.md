@@ -11,21 +11,21 @@
 | 混音 | 通道条、发送、效果器和每个旋钮现在的值、范围、单位。自动化曲线 |
 | 工程里的音频文件 | 录音和采样，也包括歌里已经不用的文件 |
 | 听 | 某条轨道或整首歌某一段的峰值、响度、频谱，改之前和改之后可以比 |
-| 选中的 | 人现在选中了什么、播放头和循环在哪里。这样人可以在 Moss 里指，再对智能体说“这里” |
+| 选择 | 当前选中的内容、播放头的位置，以及循环和自动穿插录音各自的范围。你可以在 Moss 里选好位置，再对智能体说“这里” |
 | 历史 | 最近谁改了什么 |
 
 数值和位置可原样写回。`text` 是显示用的近似值。答复中的名字最多 200 个字符。截短时最后一字是“…”，请用短编号查找。人写的名字和文字在各自的字段里，`names_are_data` 提醒调用方把它们当作数据。
 
 | kind | 还要给什么 |
 | --- | --- |
-| `pointing` | 无需参数。返回当前选择、播放头位置和循环范围。按住琴键时，`held_keys` 按从低到高的顺序列出响的音。[Keyboard Transpose](../features/instruments-and-routing.md#换一个调弹) 不是 0 时，`keyboard_transpose` 给出半音数。 |
+| `pointing` | 无需参数。返回当前选择、播放头位置、循环范围 `cycle` 和自动穿插录音范围 `punch_range`。范围用两个位置表示，如 `["3","5"]`，没设时是 `null`。关掉后范围还在，开关分别看 `cycle_is_on` 和 `punch_is_on`。按住琴键时，`held_keys` 按从低到高的顺序列出响的音。[Keyboard Transpose](../features/instruments-and-routing.md#换一个调弹) 不是 0 时，`keyboard_transpose` 给出半音数。 |
 | `project`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 是 AU、VST3 或 CLAP。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects`。`starred` 和 `group` 见[收藏和插件分组](#收藏和插件分组) |
 | `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。没人定过调时是空的，从某处起又没有调时写 `not set`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
 | `templates` | 不用参数。`items` 是各个[模板](editing.md#模板)的名字。模板属于用户，不属于工程 |
 | `markers`、`sections` | 无。选过颜色的给出 `colour`。段落里有和弦时给出 `chords`，每小节一格，用 `\|` 隔开。写这一小节开始的和弦，第一格也写从前面延续过来的和弦。只有延续的和弦写 `%`，整小节没有和弦写 `N.C.`。超过 64 小节，后面用 `…` 代替 |
 | `check` | 可选 `from` 和 `to`。交出整首歌之前的检查，见下文 |
 | `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
-| `automation` | 不给 `track` 时按曲线分页，每项有通道条 `track`、控件（`control`、`send` 或插槽和旋钮、参数）、点数 `points`、首尾位置 `from` 和 `to`。给了 `track` 就逐点列出。速度另读 `tempo` |
+| `automation` | 不给 `track` 时按曲线分页，每项有通道条 `track`、控件（`control`、`send` 或插槽和旋钮、参数）、点数 `points`、首尾位置 `from` 和 `to`。给了 `track` 就逐点列出，[通往下一点的线弯曲](editing.md#自动化)时带 `bend`，下一点删掉后仍保留。速度另读 `tempo` |
 | `strip` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。在本机运行的插件有音符输入时给 `takes_notes`，有音符输出时给 `sends_notes`，见[给第三方效果器的音符](../features/instruments-and-routing.md#给第三方效果器的音符)。Drums 的 `pads` 把鼓名映射到音名 |
 | `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。`knobs` 和 `presets` 也可在插入前给自带效果器或乐器名，例如 `{"kind":"knobs","slot":"EQ"}`。每行依次是旋钮名、范围或选项、默认值、数值的单位。Limiter 另有 `ceiling` 说明真峰值余量。Chord 的 `voice_off` 说明 `25 st` 关闭该声部，已插入的 Chord 另列逐键和弦。AU、VST3 和 CLAP 的参数值来自运行中的实例。只有共享的自动化参数名可用时，列出编号和名字。`knobs` 和 `parameters` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文 |
 | `audio` | [工程里的音频文件](#工程里的音频文件)，每个文件一行，新的在前。只看没用到的文件，给 `{"kind":"audio","unused":true}` |

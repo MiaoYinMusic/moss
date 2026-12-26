@@ -9,7 +9,7 @@ use crate::change::MixEdit;
 use crate::demo::SplitMix64;
 use crate::project::value::Birth;
 use crate::{
-    Automated, BuiltIn, ClipTarget, DragMode, Loop, Motion, Point, SongSectionId, UndoScope,
+    Automated, Bend, BuiltIn, ClipTarget, DragMode, Loop, Motion, Point, SongSectionId, UndoScope,
 };
 
 fn cases(name: &str, count: u64, run: impl Fn(u64) + std::panic::RefUnwindSafe) {
@@ -38,7 +38,7 @@ fn value(points: &[Point], motion: Motion, t: f64, left: bool) -> f64 {
                 return last.value;
             }
             let share = (t - last.tick as f64) / (p.tick - last.tick) as f64;
-            return motion.between(last.value, p.value, share);
+            return motion.between(last.value, p.value, last.bend.way(share));
         }
         last = p;
     }
@@ -340,7 +340,23 @@ fn points(e: &mut Editor, lanes: &[Option<Automated>], edges: &[Ticks], rng: &mu
             .map(|t| (t, of.value_at((1 + rng.below(16)) as f64 / 16.)))
             .collect();
         e.add_points(of, &values).unwrap();
+        bend(e, of, rng);
     }
+}
+
+// Every third line stays straight.
+fn bend(e: &mut Editor, of: Automated, rng: &mut SplitMix64) {
+    if of.motion() == Motion::Step {
+        return;
+    }
+    let mut points = e.project().points(of).to_vec();
+    for point in &mut points {
+        let by = rng.below(201) as f64 / 100. - 1.;
+        point.bend = Bend::new(by)
+            .filter(|_| rng.below(3) > 0)
+            .unwrap_or_default();
+    }
+    e.change_points(of, &points, "Bend").unwrap();
 }
 
 // Ordinary audio copies share their source, so even the source table must
@@ -614,6 +630,7 @@ fn sections(
             .map(|&t| (t, of.value_at((1 + rng.below(10)) as f64 / 10.)))
             .collect();
         e.add_points(of, &values).unwrap();
+        bend(e, of, rng);
     }
     sections
 }
@@ -742,6 +759,7 @@ fn concurrent(case: u64) {
     let values = [(0, 0.2), (4, 0.7), (8, 0.4), (15, 0.8), (24, 0.2)];
     e.add_points(of, &values.map(|(n, h)| (at + n, of.value_at(h))))
         .unwrap();
+    bend(e, of, &mut rng);
     let start = at + 1 + rng.below(50) as Ticks;
     let target = ClipTarget { clip, track, start };
     band.sync_all();

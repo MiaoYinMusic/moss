@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Clip, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin, Project, SlotId,
-    TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
+    Automated, Bend, Clip, ClipId, ClipTarget, FileHash, NewNote, NewRecording, Plugin, Point,
+    Project, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
     BounceRange, BounceResult, BounceSource, Destination, Effect, ExportOptions, FileState,
@@ -623,6 +623,56 @@ fn a_curve_in_a_region_moves_an_effect_behind_a_file() {
     assert!(loudness(&sound, 0, 2) > 0.05);
     assert!(loudness(&sound, 2, 4) < 1e-4, "{}", loudness(&sound, 2, 4));
     assert_eq!(anna.region_sound(clip), Some(RegionSound::UpToDate));
+}
+
+/// All that Ben has are files. One that was made from a straight line does not fit any more.
+#[test]
+fn a_bent_line_is_rendered_again_for_who_lacks_the_plugin() {
+    let mut anna = Rig::new("Anna");
+    let (keys, organ) = anna.add_instrument("Organ");
+    play_notes(&mut anna, keys, 0, &[60, 62, 64, 65]);
+    let (voice, _) = sing(&mut anna, 1);
+    let gain = add_effect(&mut anna, voice, effect(), 0);
+    let (ducked, _) = sing(&mut anna, 1);
+    let (key, _) = sing(&mut anna, 1);
+    let compressor = (anna.insert_effect(ducked, Effect::Compressor, None)).unwrap();
+    add_effect(&mut anna, ducked, effect(), 64);
+    let lanes = [
+        (Automated::Parameter(organ, 7), [0.0, 1.0]),
+        (Automated::Parameter(gain, 7), [1.0, 0.0]),
+        (Automated::Volume(key), [-60.0, 6.0]),
+    ];
+    anna.edit(|e| {
+        let bus = e.add_track(TrackKind::Bus, "Key", None)?;
+        e.set_output(&[key], bus)?;
+        e.set_output(&[bus], None)?;
+        e.set_side_chain(&[compressor], Some(bus))?;
+        for (of, [from, to]) in lanes {
+            e.add_points(of, &[(0, from), (BAR - 1, to)])?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let straight = hear_the_same(&mut anna, &mut ben);
+    for (of, _) in lanes {
+        let point = anna.project().points(of)[0];
+        let bent = Point {
+            bend: Bend::new(-0.9).unwrap(),
+            ..point
+        };
+        for (point, is_bent) in [(bent, true), (point, false)] {
+            anna.edit(|e| e.change_points(of, &[point], "Bend Automation"))
+                .unwrap();
+            agree(&mut anna, &mut ben);
+            let sound = hear_the_same(&mut anna, &mut ben);
+            match is_bent {
+                true => assert!(difference(&sound, &straight) > 0.01, "{of:?}"),
+                false => assert_same_sound(&sound, &straight),
+            }
+        }
+    }
 }
 
 #[test]
@@ -1572,6 +1622,7 @@ fn a_large_join_of_notes_is_not_refused() {
                 kind: ControlKind::PitchBend,
                 amount: 0.25 + (i % 2) as f32 / 4.,
                 hold: Default::default(),
+                bend: Default::default(),
             })
             .collect();
         let source = e.project().clip(a).unwrap().source;
@@ -1831,6 +1882,142 @@ fn a_partner_edits_a_region_during_the_join() {
     assert_plays_only(&ben, &done, &ids);
 }
 
+/// Bent lines of everything that a track can move, over its regions and through their edges.
+fn bend_the_mix(rig: &mut Rig, track: TrackId) -> [Automated; 5] {
+    let gain = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let plugin = add_effect(rig, track, effect(), 0);
+    rig.until("the plug-in", |s| s.plugin_parameters(plugin).is_some());
+    let bent = |bend| Bend::new(bend).unwrap();
+    rig.edit(|e| {
+        let bus = e.add_track(TrackKind::Bus, "Room", None)?;
+        let send = e.add_send(track, bus)?;
+        let lanes = [
+            (Automated::Volume(track), [-24., 0., -9.]),
+            (Automated::Pan(track), [-0.8, 0.9, 0.]),
+            (Automated::Level(send), [-60., -6., -20.]),
+            (Automated::Knob(gain, 0), [0.4, 0.6, 0.5]),
+            (Automated::Parameter(plugin, 7), [0.9, 0.1, 0.6]),
+        ];
+        for (of, [a, b, c]) in lanes {
+            let first = (BEAT / 2, a, bent(0.9));
+            let middle = (3 * BEAT + 77, b, bent(-0.7));
+            e.add_course(of, &[first, middle, (7 * BEAT, c, Bend::STRAIGHT)])?;
+        }
+        Ok(lanes.map(|(of, _)| of))
+    })
+    .unwrap()
+}
+
+/// A new recording has no automation in it. That of the track stays where it is and moves the
+/// new region as it moved the old ones.
+#[test]
+fn joined_regions_and_merged_folders_stay_under_the_bent_lines_of_the_track() {
+    for case in 0..4 {
+        let mut rig = Rig::new("A");
+        let ids = match case {
+            0 => pair_to_join(&mut rig).to_vec(),
+            1 => {
+                let (_, a) = sing(&mut rig, 1);
+                let b = rig.edit(|e| e.split_clips(&[a], BAR / 2)).unwrap()[0];
+                vec![a, b]
+            }
+            _ => vec![take_folder(&mut rig)],
+        };
+        if case == 2 {
+            comp(&mut rig, ids[0], &[(0, BAR / 2, Some(0))]);
+        }
+        let track = rig.project().clip(ids[0]).unwrap().track;
+        let lanes = bend_the_mix(&mut rig, track);
+        let points = |rig: &Rig| lanes.map(|of| rig.project().points(of));
+        // The second time, because a fader glides from where it was left.
+        let play = |rig: &mut Rig| {
+            let [_, sound] = [(); 2].map(|()| {
+                rig.play_from(0);
+                rig.tick();
+                let sound = rig.advance(Duration::from_secs(2));
+                rig.stop();
+                sound
+            });
+            sound
+        };
+        let old = points(&rig);
+        let (before, played) = (bounce(&mut rig), play(&mut rig));
+        assert!(peak(&before) > 0.01);
+        let same = |rig: &mut Rig, what: &str| {
+            assert_eq!(points(rig), old, "case {case}, {what}");
+            assert_every_sample(&before, &bounce(rig));
+        };
+
+        let joined = match case {
+            0 | 1 => rig.join_regions(&ids, None),
+            _ => rig.flatten_and_merge(&ids, None),
+        };
+        match joined.unwrap() {
+            Joined::Now(_) => assert!(case % 2 == 1),
+            Joined::Later(id) => {
+                assert!(case % 2 == 0);
+                finish_join(&mut rig, id).unwrap();
+            }
+        }
+        assert_eq!(rig.project().clips().count(), 1);
+        same(&mut rig, "joined");
+        assert!(difference(&played, &play(&mut rig)) < 1e-6);
+        rig.undo(moss_project_model::UndoScope::Edits).unwrap();
+        same(&mut rig, "undone");
+        rig.redo(moss_project_model::UndoScope::Edits).unwrap();
+        same(&mut rig, "done again");
+        rig.close();
+        rig.open();
+        rig.until("the joined region is loaded", is_complete);
+        same(&mut rig, "opened again");
+    }
+}
+
+/// Ben has no effect of Anna's. What he does to the lines neither stops her join nor goes
+/// with it.
+#[test]
+fn a_partner_bends_the_lines_over_the_regions_during_the_join() {
+    let mut anna = Rig::new("Anna");
+    let ids = pair_to_join(&mut anna);
+    let track = anna.project().clip(ids[0]).unwrap().track;
+    let gain = add_effect(&mut anna, track, effect(), 0);
+    let lanes = [
+        (Automated::Volume(track), [-60., 0.]),
+        (Automated::Parameter(gain, 7), [1., 0.]),
+    ];
+    anna.edit(|e| {
+        for (of, [from, to]) in lanes {
+            e.add_points(of, &[(0, from), (BAR - 1, to)])?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let straight = hear_the_same(&mut anna, &mut ben);
+    let id = start_join(&mut anna, &ids);
+    for (of, _) in lanes {
+        let point = Point {
+            bend: Bend::new(0.9).unwrap(),
+            ..ben.project().points(of)[0]
+        };
+        ben.edit(|e| e.change_points(of, &[point], "Bend Automation"))
+            .unwrap();
+    }
+    ben.until("the server has it", |s| s.sharing().unsent == 0);
+    let done = finish_join(&mut anna, id).unwrap();
+    let joined = hear_the_same(&mut anna, &mut ben);
+    assert_plays_only(&ben, &done, &ids);
+    assert!(difference(&joined, &straight) > 0.01);
+    anna.undo(moss_project_model::UndoScope::Edits).unwrap();
+    let parts = hear_the_same(&mut anna, &mut ben);
+    assert_eq!(regions(&ben).len(), 2);
+    assert_same_sound(&joined, &parts);
+    for (of, _) in lanes {
+        assert_eq!(ben.project().points(of)[0].bend.get(), 0.9);
+    }
+}
+
 /// Ben has edited a region before he hears that Anna has joined it. Both have the same
 /// song then, and his edit is back when she undoes the join.
 #[test]
@@ -2070,8 +2257,9 @@ fn a_stem_rings_out_where_the_mix_is_silent_already() {
     rig.edit(|e| {
         e.mute_tracks(&[muted], true)?;
         let end = [(BAR / 2, 0.), (BAR - 1, moss_project_model::MIN_VOLUME_DB)];
+        let end = end.map(|(tick, value)| (tick, value, Bend::STRAIGHT));
         let main = Automated::Volume(TrackId::OUTPUT);
-        e.write_automation_holding(main, BAR / 2..BAR, &end, 0.)
+        e.write_lines(main, BAR / 2..BAR, &end, 0., true)
     })
     .unwrap();
     assert!(bounce(&mut rig).len() < 2 * 110_000);
@@ -2091,6 +2279,7 @@ fn a_stem_rings_out_where_the_mix_is_silent_already() {
 #[test]
 fn in_place_keeps_the_mix_and_undo_restores_the_sources() {
     use moss_project_model::{Loop, UndoScope};
+    let bent = Bend::new(0.8).unwrap();
     for baked in [false, true] {
         let mut rig = Rig::new("Anna");
         let (voice, clip) = sing(&mut rig, 1);
@@ -2105,12 +2294,15 @@ fn in_place_keeps_the_mix_and_undo_restores_the_sources() {
             let bus = e.group_into_bus(&[keys], "Group")?;
             e.set_volume(bus, -5.)?;
             let send = e.add_send(voice, bus)?;
-            e.add_points(Automated::Level(send), &[(0, -14.), (BAR, -5.)])?;
+            let level = [(0, -14., bent), (BAR, -5., Bend::STRAIGHT)];
+            e.add_course(Automated::Level(send), &level)?;
             for track in [voice, keys] {
                 e.set_pan(track, -0.3)?;
                 e.set_volume(track, -4.)?;
-                e.add_points(Automated::Volume(track), &[(0, -7.), (BAR, -1.)])?;
-                e.add_points(Automated::Pan(track), &[(0, 0.2), (BAR, -0.6)])?;
+                let volume = [(0, -7., bent), (BAR, -1., Bend::STRAIGHT)];
+                e.add_course(Automated::Volume(track), &volume)?;
+                let pan = [(0, 0.2, bent), (BAR, -0.6, Bend::STRAIGHT)];
+                e.add_course(Automated::Pan(track), &pan)?;
             }
             Ok(())
         })
@@ -4379,7 +4571,9 @@ fn sampler_panel_concurrent_drops_converge() {
 #[test]
 fn a_file_plays_from_its_own_frame_and_stays_out_of_the_bounce() {
     let mut rig = Rig::new("Test");
-    let (_, clip) = sing(&mut rig, 1);
+    let (track, clip) = sing(&mut rig, 1);
+    // Nothing of the track is heard in it.
+    bend_the_mix(&mut rig, track);
     let source = rig.project().clip(clip).unwrap().source;
     let file = rig.project().recording(source).unwrap().file;
     let samples = rig.frames(file).unwrap();
@@ -4404,6 +4598,32 @@ fn a_file_plays_from_its_own_frame_and_stays_out_of_the_bounce() {
         .unwrap();
     assert!(rig.listening().is_none());
     assert_eq!(peak(&rig.advance(Duration::from_millis(50))[2048..]), 0.);
+}
+
+#[test]
+fn a_file_that_is_added_plays_under_the_bent_lines_of_its_track() {
+    let mut rig = Rig::new("A");
+    let (track, clip) = sing(&mut rig, 1);
+    let lanes = bend_the_mix(&mut rig, track);
+    let points = |rig: &Rig| lanes.map(|of| rig.project().points(of));
+    let old = points(&rig);
+    let first = bounce(&mut rig);
+    rig.edit(|e| e.copy_clips(&[to(clip, track, BAR)], false))
+        .unwrap();
+    let twice = bounce(&mut rig);
+    rig.undo(moss_project_model::UndoScope::Edits).unwrap();
+    let file = file_of(&rig, clip);
+    rig.edit(|e| {
+        let place = e.free_place(96_000, Some(track), BAR);
+        assert_eq!(place.track, Some(track));
+        e.add_audio_file(file, 96_000, place)
+    })
+    .unwrap();
+    assert_eq!(points(&rig), old);
+    assert_every_sample(&twice, &bounce(&mut rig));
+    rig.undo(moss_project_model::UndoScope::Edits).unwrap();
+    assert_eq!(points(&rig), old);
+    assert_every_sample(&first, &bounce(&mut rig));
 }
 
 #[test]

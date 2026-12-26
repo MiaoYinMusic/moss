@@ -33,6 +33,9 @@ actions!(
         ToggleCycle,
         SetRoundedLocators,
         SetLocators,
+        ToggleAutopunch,
+        SetPunchIn,
+        SetPunchOut,
         ToggleMetronome,
         ToggleCountIn,
         Record,
@@ -253,6 +256,9 @@ pub const COMMANDS: &[Command] = &[
     command::<ToggleCycle>("Cycle Mode", "c"),
     command::<SetRoundedLocators>("Set Rounded Locators by Selection and Enable Cycle", "u"),
     command::<SetLocators>("Set Locators by Selection and Enable Cycle", "cmd-u"),
+    command::<ToggleAutopunch>("Autopunch Mode", "ctrl-alt-cmd-p"),
+    command::<SetPunchIn>("Set Punch In Locator by Playhead", "ctrl-alt-cmd-i"),
+    command::<SetPunchOut>("Set Punch Out Locator by Playhead", "ctrl-alt-cmd-o"),
     command::<ToggleMetronome>("Metronome Click", "k"),
     command::<ToggleCountIn>("Count-in", "shift-k"),
     command::<Record>("Record", "r"),
@@ -774,6 +780,10 @@ pub fn app_menus(
             item::<SetRoundedLocators>(),
             item::<SetLocators>(),
             line(),
+            item::<ToggleAutopunch>(),
+            item::<SetPunchIn>(),
+            item::<SetPunchOut>(),
+            line(),
             item::<CreateChord>(),
             item::<CreateMarker>(),
             item::<CreateMarkerWithoutRounding>(),
@@ -1073,6 +1083,7 @@ mod tests {
 
     #[test]
     fn hints_look_like_those_in_menus() {
+        assert_eq!(hint::<ToggleAutopunch>(), "Autopunch Mode   ⌃⌥⌘P");
         assert_eq!(Command::of::<Redo>().key_hint(), "⇧⌘Z");
         assert_eq!(Command::of::<GoToEndOfLastRegion>().key_hint(), "⌥↩");
         assert_eq!(Command::of::<ZoomVerticalIn>().key_hint(), "⌘↓");

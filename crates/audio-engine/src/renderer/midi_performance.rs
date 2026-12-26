@@ -416,9 +416,12 @@ impl Performance {
         let (was, now) = (&old.performance, &new.performance);
         let is_gone = !Arc::ptr_eq(was, now) && has_more_takes(was, now, from);
         let has_come = is_gone && has_more_takes(now, was, from);
+        // The old take is let go at the left end, which can be behind the playhead.
+        let begins_punch = old.punch.is_none() && new.punch.is_some();
+        let has_fx = new.midi_fx.is_some() && !Arc::ptr_eq(&new.controls, &old.controls);
         if !has_arp && has_come && !is_same_until(old, new, from) {
             self.chase_take = true;
-        } else if is_gone || new.midi_fx.is_some() && !Arc::ptr_eq(&new.controls, &old.controls) {
+        } else if is_gone || begins_punch || has_fx {
             self.chase_controls = true;
         }
     }

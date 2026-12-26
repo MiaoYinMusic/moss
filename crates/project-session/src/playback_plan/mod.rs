@@ -365,21 +365,29 @@ impl Planner {
                 && material.includes_track(strip.id)
         });
 
+        let take = |id| {
+            let overlay = overlay.and_then(|takes| takes.get(&id));
+            let punch = mix.punch.filter(|_| {
+                mix.recorded.contains(&id) || overlay.is_some_and(|it| it.silences.is_some())
+            });
+            (overlay, punch)
+        };
         let instead = self.hearing_take.then_some(&self.instead);
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
             let real: &Planned = (self.tracks.entry(id))
                 .or_insert_with(|| Planned::new(project, material, id, kind, self.bouncing));
             let planned = instead.and_then(|tracks| tracks.get(&id)).unwrap_or(real);
-            let overlay = overlay.and_then(|takes| takes.get(&id));
+            let (overlay, punch) = take(id);
             let (notes, controls) = match overlay {
-                Some(overlay) => overlay.onto(planned),
+                Some(overlay) => overlay.onto(planned, punch.is_some()),
                 None => (planned.notes.clone(), planned.controls.clone()),
             };
             let midi_fx = planned.midi_score(project, id, mix, overlay, &notes, &controls);
-            let (clips, prints) = if mix.recorded.contains(&id) {
+            let cut = overlay.filter(|it| punch.is_none() && it.silences.is_some());
+            let (clips, prints) = if punch.is_none() && mix.recorded.contains(&id) {
                 (Arc::from([]), Vec::new())
-            } else if let Some(overlay) = overlay.filter(|it| it.silences.is_some()) {
+            } else if let Some(overlay) = cut {
                 let groups = planned.clips.iter();
                 let groups = groups.map(|(slots, clips)| (slots.clone(), overlay.outside(clips)));
                 joined(&groups.collect::<Vec<_>>(), material)
@@ -394,6 +402,7 @@ impl Planner {
                 controls,
                 clips,
                 prints,
+                punch,
                 // Also during an audition: a plug-in keeps and saves the last value it gets.
                 ..mix.strip(project, material, id, &real.parameters)
             }
@@ -411,9 +420,11 @@ impl Planner {
                     .and_then(|tracks| tracks.get(&from))
                     .or_else(|| self.tracks.get(&from));
                 if let Some(clips) = source.and_then(|t| t.outputs.get(&pair)) {
-                    strip.clips = match overlay.and_then(|takes| takes.get(&from)) {
-                        Some(overlay) => overlay.outside(clips),
-                        None => clips.clone(),
+                    let (overlay, punch) = take(from);
+                    strip.punch = punch;
+                    strip.clips = match overlay {
+                        Some(overlay) if punch.is_none() => overlay.outside(clips),
+                        _ => clips.clone(),
                     };
                 }
             }
@@ -624,7 +635,9 @@ impl Mix {
             pan: held(pan).unwrap_or(track.pan) as f32,
             muted: is_muted
                 || self.solo.can_skip(id)
-                || (self.recorded.contains(&id) && !self.listening.contains(&id)),
+                || (self.punch.is_none()
+                    && self.recorded.contains(&id)
+                    && !self.listening.contains(&id)),
             output: track.output.map(key_of),
             output_is_off: (track.output.is_none() && id != TrackId::OUTPUT)
                 || track
@@ -643,13 +656,15 @@ impl Mix {
 }
 
 impl Overlay {
-    fn onto(&self, planned: &Planned) -> (Arc<[PlanNote]>, Arc<[PlanControl]>) {
+    fn onto(&self, planned: &Planned, exact: bool) -> (Arc<[PlanNote]>, Arc<[PlanControl]>) {
         let left = planned.notes.iter().copied().filter_map(|mut note| {
             let Some((from, until)) = self.silences else {
                 return Some(note);
             };
-            // Even an early attack for the next bar would sound before the jump.
-            if note.start < until && begins_behind(note.start, note.end, from) {
+            // Even an early attack for the next bar would sound before the jump. Only the
+            // ends of a punch are exact, as in the finished take.
+            let inside = note.start >= from || !exact && begins_behind(note.start, note.end, from);
+            if note.start < until && inside {
                 return None;
             }
             if note.start < from {

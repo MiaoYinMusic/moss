@@ -9,7 +9,7 @@ use crate::playback::heard::{can_replace, same_sound};
 use crate::project::takes::SEAM_MS;
 use crate::project::value::{Birth, RecordingBirth};
 use crate::{
-    AudioSpan, Automated, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, FadeType, Field,
+    AudioSpan, Automated, Bend, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, FadeType, Field,
     FileHash, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId,
     Placement, SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks,
     TrackId, TrackKind, Value, VersionId,
@@ -1362,18 +1362,20 @@ impl Editor {
             velocity: note.velocity,
             hold: note.hold,
         });
-        let control = |tick, kind, amount, hold| NewControl {
+        let control = |tick, kind, amount, hold, bend| NewControl {
             hold,
             tick: tick - from,
             kind,
             amount,
+            bend,
         };
         let controls = played.controls.iter();
-        let controls =
-            controls.map(|event| control(event.tick, event.kind, event.amount, event.hold));
+        let controls = controls.map(|e| control(e.tick, e.kind, e.amount, e.hold, Bend::STRAIGHT));
         let parameters = played.parameters.iter().flat_map(|(kind, curve)| {
             let points = curve.points().iter();
-            points.map(|(tick, value)| control(*tick, *kind, *value as f32, Default::default()))
+            points.map(|(tick, value, bend)| {
+                control(*tick, *kind, *value as f32, Default::default(), *bend)
+            })
         });
         (notes.collect(), controls.chain(parameters).collect())
     }

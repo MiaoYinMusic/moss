@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use super::{End, finite, passed_points};
+use crate::edit::notes::lane_of;
 use crate::project::value::Birth;
 use crate::{
-    Clip, Control, ControlId, ControlKind, Curve, EditError, Editor, Field, MAX_TIME, NewControl,
-    PersonId, Point, PointId, SlotId, SourceId, Ticks, TrackId, TrackKind,
+    Bend, Clip, Control, ControlId, ControlKind, Curve, EditError, Editor, Field, MAX_TIME,
+    NewControl, PersonId, Point, PointId, SlotId, SourceId, Ticks, TrackId, TrackKind,
 };
 
 #[derive(Clone, Copy)]
@@ -90,16 +91,39 @@ impl RegionLane {
             let amount = finite(value)?.clamp(0.0, 1.0) as f32;
             editor.change_controls(source, &[Control { amount, ..*old }], "Write Automation")
         } else {
-            self.add(editor, tick, value).map(drop)
+            self.insert(editor, &[(tick, value, None)]).map(drop)
         }
     }
 
-    pub fn add(self, editor: &mut Editor, tick: Ticks, value: f64) -> Result<PointId, EditError> {
-        let (clip, tick) = self.at(editor, tick)?;
-        let source = clip.source;
-        let amount = finite(value)?.clamp(0.0, 1.0) as f32;
-        let id = editor.put_control(source, &NewControl::new(tick, self.kind, amount))?;
-        Ok(PointId(id.0))
+    /// See [`Editor::add_course`].
+    pub fn insert(
+        self,
+        editor: &mut Editor,
+        points: &[(Ticks, f64, Option<Bend>)],
+    ) -> Result<Vec<PointId>, EditError> {
+        let mut sources = BTreeMap::<_, Vec<_>>::new();
+        for (i, &(tick, value, bend)) in points.iter().enumerate() {
+            let (clip, tick) = self.at(editor, tick)?;
+            let amount = finite(value)?.clamp(0.0, 1.0) as f32;
+            let control = NewControl::new(tick, self.kind, amount);
+            sources
+                .entry(clip.source)
+                .or_default()
+                .push((i, control, bend));
+        }
+        let mut ids = Vec::new();
+        for (source, new) in sources {
+            let list = lane_of(&editor.project.controls(source), self.kind);
+            let ticks = new.iter().map(|(_, control, bend)| (control.tick, *bend));
+            let bends = editor.cut_lines(&list, self.kind.motion(), ticks);
+            for ((i, control, _), bend) in new.into_iter().zip(bends) {
+                let id = editor.put_control(source, &NewControl { bend, ..control })?;
+                ids.push((i, PointId(id.0)));
+            }
+        }
+        // In the order in which they came.
+        ids.sort_unstable();
+        Ok(ids.into_iter().map(|(_, id)| id).collect())
     }
 
     // An alias can show one id several times. Use the occurrence nearest the
@@ -148,16 +172,7 @@ impl RegionLane {
     pub fn passed(self, editor: &Editor, moved: &[Point]) -> BTreeSet<PointId> {
         let mut passed = BTreeSet::new();
         for (source, points) in self.drag(editor, moved) {
-            let all = editor.project.controls(source);
-            let list: Vec<_> = all
-                .iter()
-                .filter(|c| c.kind == self.kind)
-                .map(|c| Point {
-                    id: PointId(c.id.0),
-                    tick: c.tick,
-                    value: c.amount.into(),
-                })
-                .collect();
+            let list = lane_of(&editor.project.controls(source), self.kind);
             passed.extend(passed_points(&list, &points));
         }
         passed
@@ -196,7 +211,7 @@ impl RegionLane {
                 if source != clip.source {
                     // A control's source is part of its birth.
                     editor.delete_controls(clip.source, &[ControlId(point.id.0)])?;
-                    self.add(editor, point.tick, point.value)?;
+                    self.insert(editor, &[(point.tick, point.value, Some(point.bend))])?;
                     continue;
                 }
                 grouped
@@ -214,6 +229,7 @@ impl RegionLane {
                     tick: p.tick,
                     kind: self.kind,
                     amount: finite(p.value)?.clamp(0.0, 1.0) as f32,
+                    bend: p.bend,
                 });
             }
             editor.change_controls(source, &events, label)?;
@@ -283,7 +299,7 @@ impl RegionLane {
         editor: &mut Editor,
         pass: super::AutomationPass,
         range: Range<Ticks>,
-        new: Vec<(Ticks, f64)>,
+        new: Vec<(Ticks, f64, Bend)>,
         fixed: f64,
         end: End,
     ) -> Result<Option<PersonId>, EditError> {
@@ -299,7 +315,7 @@ impl RegionLane {
             }
             return Err(no_region());
         }
-        let curve = Curve::new(self.kind.motion(), new);
+        let curve = Curve::bent(self.kind.motion(), new);
         let final_tick = windows.last().map(|w| w.last);
         for window in windows {
             let points = curve.as_ref().map_or_else(Vec::new, |c| window.points(c));
@@ -309,7 +325,7 @@ impl RegionLane {
             editor.write_controls_since(pass, window.source, self.kind, span, &points, fixed)?;
             if matches!(end, End::Hold)
                 && Some(window.last) == final_tick
-                && let Some(&(_, value)) = points.last()
+                && let Some(&(_, value, _)) = points.last()
             {
                 let events = editor.project.controls(window.source);
                 for c in events
@@ -343,18 +359,9 @@ struct Window {
 }
 
 impl Window {
-    fn points(&self, curve: &Curve) -> Vec<(Ticks, f64)> {
-        let sample = |tick: Ticks| (tick - self.zero, curve.at(tick as f64));
-        let mut points = vec![sample(self.first)];
-        if self.last > self.first {
-            let all = curve.points();
-            let first = all.partition_point(|p| p.0 <= self.first);
-            let last = all.partition_point(|p| p.0 <= self.last);
-            points.extend(all[first..last].iter().map(|p| (p.0 - self.zero, p.1)));
-            if points.last().is_none_or(|p| p.0 != self.last - self.zero) {
-                points.push(sample(self.last));
-            }
-        }
+    fn points(&self, curve: &Curve) -> Vec<(Ticks, f64, Bend)> {
+        let mut points = curve.cut(self.first, self.last);
+        points.iter_mut().for_each(|p| p.0 -= self.zero);
         // A source stores one value per tick when writing controls.
         // Put the incoming side of a jump on the tick just before it.
         for i in 1..points.len() {

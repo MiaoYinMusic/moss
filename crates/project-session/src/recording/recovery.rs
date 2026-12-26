@@ -78,7 +78,7 @@ pub(super) fn look_at(path: &Path, editor: &Editor) -> Option<InterruptedRecordi
     let (seconds, track) = match has_notes(path) {
         true => {
             let take = notes::read(path, editor).ok()?;
-            if take.makes_takes() && take.is_empty() && take.rides.is_none() {
+            if take.is_empty() && take.rides.is_none() {
                 return None;
             }
             (take.seconds(project.tempo()), take.track_name)

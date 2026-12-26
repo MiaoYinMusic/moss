@@ -111,6 +111,9 @@ pub struct PlanTrack {
     /// each place once. Places outside 1..=MAX_SLOTS are ignored, and only the
     /// first entry for a place counts.
     pub prints: Vec<PlanPrints>,
+    /// From the left tick up to the right, replace clips and prints with
+    /// the automatically monitored input (silence if there is none).
+    pub punch: Option<(Ticks, Ticks)>,
     /// The track that its signal goes into, before the effects there. `None`: it
     /// is heard.
     ///
@@ -207,6 +210,7 @@ impl Default for PlanTrack {
             controls: [].into(),
             clips: [].into(),
             prints: Vec::new(),
+            punch: None,
             output: None,
             output_is_off: false,
             sends: [].into(),

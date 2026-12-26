@@ -705,6 +705,8 @@ fn curve_points(points: &[TempoPoint]) -> Vec<CurvePoint> {
             id: point.id?,
             tick: point.tick,
             value: point.bpm.get(),
+            // Its ramps are changed on their own.
+            bend: Default::default(),
         })
     });
     points.collect()

@@ -234,7 +234,7 @@ fn related(action: &str) -> &'static str {
             "side chain sidechain duck ducking preset load midi threshold ratio bypass knob wet dry cutoff attack"
         }
         "write_automation" => {
-            "automate midi knobs synth fade rise swell ride quieter louder chorus ramp"
+            "automate midi knobs synth fade rise swell ride quieter louder chorus ramp curve bend"
         }
         "thin_automation" => "simplify smooth redundant",
         "align" => "tighten lock sync kick bass drum together",

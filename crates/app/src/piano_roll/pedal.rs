@@ -164,6 +164,7 @@ mod tests {
                 tick,
                 kind: ControlKind::Controller(64),
                 amount: number as f32 / 127.0,
+                bend: Default::default(),
             })
             .collect()
     }

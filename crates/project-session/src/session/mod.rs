@@ -50,7 +50,7 @@ pub struct Session {
     pub(crate) planner: Planner,
     /// See [`Planner::needs`], and the playhead for which it was computed.
     needs: (Vec<Need>, Ticks),
-    overlay: Option<BTreeMap<TrackId, Overlay>>,
+    pub(crate) overlay: Option<BTreeMap<TrackId, Overlay>>,
     /// Regions that are dragged louder or quieter. See
     /// [`hold_region_gains`](Self::hold_region_gains).
     pub(crate) held_gains: BTreeMap<ClipId, f64>,

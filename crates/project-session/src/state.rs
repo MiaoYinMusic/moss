@@ -269,9 +269,11 @@ pub(crate) struct Mix {
     pub armed_instruments: BTreeSet<TrackId>,
     /// Armed audio tracks. No two record from the same input.
     pub armed: BTreeSet<TrackId>,
-    /// The audio tracks that are being recorded. Their old regions are silent, as in
-    /// Logic, so that nobody sings along with themselves.
+    /// The audio tracks that are being recorded. Their old regions are silent
+    /// while the input takes their place.
     pub recorded: BTreeSet<TrackId>,
+    /// Only while recording, also when recording instruments alone.
+    pub punch: Option<(Ticks, Ticks)>,
     pub listening: BTreeSet<TrackId>,
     /// What the user has chosen. Ask [`Core::input_of`].
     pub inputs: BTreeMap<TrackId, InputChannels>,

@@ -15,9 +15,9 @@ use std::fs;
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
-    Agent, Automated, Bpm, BuiltIn, ChangeId, ChangeKind, Clip, ClipTarget, ControlKind, EditError,
-    FlexMode, FlexPoint, Loop, NewControl, NewMidiTake, NewTake, NewTakes, OverlappingAudio, Point,
-    SendId, Stroke, Tap, TimeSignature, UndoScope,
+    Agent, Automated, Bend, Bpm, BuiltIn, ChangeId, ChangeKind, Clip, ClipTarget, ControlKind,
+    EditError, FlexMode, FlexPoint, Loop, Motion, NewControl, NewMidiTake, NewTake, NewTakes,
+    OverlappingAudio, Point, SendId, Stroke, Tap, TimeSignature, UndoScope,
 };
 
 fn seed_range(count: u64) -> std::ops::Range<u64> {
@@ -35,6 +35,13 @@ struct Session {
     changes: Vec<Change>,
     missing: Vec<Vec<usize>>,
     is_online: Vec<bool>,
+}
+
+fn some_bend(motion: Motion, number: usize) -> Bend {
+    match motion {
+        Motion::Step => Bend::STRAIGHT,
+        _ => Bend::new((number % 5) as f64 / 2.0 - 1.0).unwrap(),
+    }
 }
 
 /// What people do in the mixer.
@@ -77,6 +84,7 @@ fn mix(
                 .map(|point| Point {
                     tick: (point.tick + tick - 4 * BAR).max(0),
                     value: -point.value,
+                    bend: some_bend(curve.motion(), number),
                     ..*point
                 })
                 .collect();
@@ -392,6 +400,7 @@ impl Session {
                         ControlKind::Controller(64)
                     },
                     amount: (number % 2) as f32,
+                    bend: Default::default(),
                 };
                 e.add_controls(source, &[control])?;
             }
@@ -773,7 +782,11 @@ impl Session {
                             e.thin_controls(source, c.kind, 0.01)?;
                         }
                         2 => e.move_controls(source, &[c.id], BEAT, 0.1)?,
-                        3 => e.change_controls(source, &[crate::Control { tick, ..*c }], "Move")?,
+                        3 => {
+                            let bend = some_bend(c.kind.motion(), number);
+                            let moved = crate::Control { tick, bend, ..*c };
+                            e.change_controls(source, &[moved], "Move")?;
+                        }
                         _ => e.write_controls(
                             source,
                             c.kind,
@@ -1014,7 +1027,7 @@ impl Session {
                     );
                 }
                 assert_eq!(curve.motion(), crate::Motion::Straight);
-                assert!(curve.points().iter().all(|(_, v)| (0.0..=1.0).contains(v)));
+                assert!(curve.points().iter().all(|p| (0.0..=1.0).contains(&p.1)));
             }
             let notes = performance.notes;
             let mut ends = BTreeMap::new();

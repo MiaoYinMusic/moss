@@ -9,8 +9,8 @@ use crate::change_table::Entry;
 use crate::history::Step;
 use crate::project::value::Birth;
 use crate::{
-    Change, ChangeId, ChangeKind, Clip, ClipId, Control, EditError, Editor, Field, NewControl,
-    NewNote, Note, ObjectId, SourceId, Ticks, Value,
+    Bend, Change, ChangeId, ChangeKind, Clip, ClipId, Control, EditError, Editor, Field,
+    NewControl, NewNote, Note, ObjectId, SourceId, Ticks, Value,
 };
 
 /// The label of a change that cuts regions in two and does nothing else.
@@ -754,7 +754,8 @@ impl Editor {
         let notes = |music: &Music| music.0.clone().into_iter();
         let (gone, new) = difference(notes(&copies.old), notes(&copies.new));
         let key = |c: &NewControl| (c.tick, c.kind, c.amount.to_bits(), c.hold);
-        let controls = |music: &Music| music.1.iter().map(key).collect::<Vec<_>>().into_iter();
+        let bent = |c: &NewControl| (key(c), c.bend.get().to_bits());
+        let controls = |music: &Music| music.1.iter().map(bent).collect::<Vec<_>>().into_iter();
         let (gone_controls, new_controls) =
             difference(controls(&copies.old), controls(&copies.new));
         let mut count = gone.len() + new.len() + gone_controls.len() + new_controls.len();
@@ -765,8 +766,10 @@ impl Editor {
         // the region in the same edit.
 
         let made = copied_in(join, source);
+        // An older Moss copies events without their bends.
+        let events = |music: &Music| music.1.iter().map(key).collect::<Vec<_>>().into_iter();
         let is_copied = difference(notes(&made), notes(&copies.copied)).1.is_empty()
-            && difference(controls(&made), controls(&copies.copied))
+            && difference(events(&made), events(&copies.copied))
                 .1
                 .is_empty();
         if !is_copied {
@@ -791,14 +794,18 @@ impl Editor {
             }
         }
         let mut there = self.project.controls(source).to_vec();
-        for old in gone_controls {
-            let is_it = |c: &Control| (c.tick, c.kind, c.amount.to_bits(), c.hold) == old;
+        for (old, _) in gone_controls {
+            let is_it = |c: &Control| key(&c.into()) == old;
             let at = there.iter().position(is_it).ok_or(CHANGED)?;
             self.put(there.swap_remove(at).id, Field::DELETED, true);
         }
-        for (tick, kind, amount, hold) in new_controls {
-            let control = NewControl::new(tick, kind, f32::from_bits(amount));
-            self.put_control(source, &NewControl { hold, ..control })?;
+        for ((tick, kind, amount, hold), bend) in new_controls {
+            let control = NewControl {
+                hold,
+                bend: Bend::new(f64::from_bits(bend)).unwrap_or_default(),
+                ..NewControl::new(tick, kind, f32::from_bits(amount))
+            };
+            self.put_control(source, &control)?;
         }
         Ok(count)
     }

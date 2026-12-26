@@ -606,6 +606,7 @@ fn the_same_point_edits_work_on_an_effect_and_an_instrument() {
             id: ids[0],
             tick: 125,
             value: 0.75,
+            bend: Default::default(),
         }];
         e.change_points(of, &changed, "Change").unwrap();
         assert_eq!(curve(&e, of)[1], (125, 0.75));
@@ -683,6 +684,7 @@ fn a_trimmed_loop_and_its_alias_show_the_same_events_but_play_every_pass() {
         tick,
         id,
         value: 0.5,
+        bend: Default::default(),
     };
     e.change_points(of, &[place(530)], "Edit Alias").unwrap();
     assert_eq!(curve(&e, of), [(170, 0.5), (530, 0.5)]);
@@ -739,6 +741,7 @@ fn locks_follow_the_notes_even_when_only_one_region_is_locked() {
         id,
         tick: 20,
         value: 0.5,
+        bend: Default::default(),
     };
     for result in [
         e.add_points(of, &[(15, 0.5)]).map(drop),
@@ -1008,6 +1011,7 @@ fn editing_the_height_of_a_point_does_not_move_it_to_an_overlapping_region() {
             id,
             tick: BEAT,
             value: 0.75,
+            bend: Default::default(),
         }],
         "Adjust",
     )
@@ -1112,6 +1116,7 @@ fn a_pass_spares_a_partners_moves_and_redo_but_replaces_its_own_points() {
                 id: ids[0],
                 tick: 20,
                 value: 0.75,
+                bend: Default::default(),
             }],
             "Move",
         )

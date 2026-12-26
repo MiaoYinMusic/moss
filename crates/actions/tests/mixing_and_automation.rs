@@ -3,7 +3,7 @@
 #[path = "../../project-session/tests/support.rs"]
 mod support;
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, find};
-use moss_project_model::{Automated, TICKS_PER_QUARTER as BEAT, TrackId};
+use moss_project_model::{Automated, NewMidiTake, NewNote, TICKS_PER_QUARTER as BEAT, TrackId};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -668,6 +668,149 @@ fn region_parameters_can_jump_and_hold_until_a_later_point() {
     let c = s.project().curve(of).unwrap();
     for (beat, expected) in [(3, 1.), (4, 0.5), (9, 0.5), (12, 0.25)] {
         assert_eq!(c.at((beat * BEAT) as f64), expected);
+    }
+}
+
+#[test]
+fn a_bent_line_can_be_read_and_written_back() {
+    let (mut d, mut s) = keys();
+    run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_region","track":"Keys","at":"1","length":"5 bars"},
+            {"do":"add_track","kind":"audio","name":"Voice"},
+            {"do":"add_effect","track":"Voice","effect":"Gain"}
+        ]),
+    )
+    .unwrap();
+    for (track, target, [a, b, c]) in [
+        (
+            "Stereo Out",
+            json!({"track":"Stereo Out","control":"volume"}),
+            [-60., 0., -6.],
+        ),
+        ("Voice", json!({"slot":"s2","knob":"Gain"}), [-12., 6., 1.3]),
+        ("Keys", json!({"slot":"s1","parameter":7}), [0., 1., 0.3]),
+    ] {
+        let write = |target: &Value, points: Value| json!([{"do":"write_automation","target":target,"from":"1","to":"5","points":points}]);
+        let points = json!([["1", a, 0.5], ["2", b, -1], ["3", a], ["4", c, 0]]);
+        run(&mut d, &mut s, write(&target, points)).unwrap();
+        let curve = |s: &Rig| {
+            let project = s.project();
+            let mut lanes = (project.strips_in_order().into_iter())
+                .filter(|strip| strip.name == track)
+                .flat_map(|strip| project.automated(strip.id));
+            let curve = project.curve(lanes.next().unwrap()).unwrap();
+            assert!(lanes.next().is_none());
+            curve.points().to_vec()
+        };
+        let before = curve(&s);
+        let bends: Vec<_> = before.iter().map(|p| p.2.get()).collect();
+        assert!(bends.starts_with(&[0.5, -1., 0., 0.]), "{track}: {bends:?}");
+
+        let answer = read(&mut d, &mut s, json!({"kind":"automation","track":track}));
+        let items = answer["items"].as_array().unwrap();
+        assert!(items[2].get("bend").is_none(), "{items:?}");
+        // The point behind them is the return to the old value, which each write makes.
+        let points = items[..4].iter().map(|item| {
+            let value = item.get("exact").unwrap_or(&item["value"]);
+            match item.get("bend") {
+                Some(bend) => json!([item["at"], value, bend]),
+                None => json!([item["at"], value]),
+            }
+        });
+        let points: Value = points.collect();
+        let target = &items[0]["target"];
+        run(
+            &mut d,
+            &mut s,
+            json!([{"do":"delete_automation","target":target}]),
+        )
+        .unwrap();
+        run(&mut d, &mut s, write(target, points)).unwrap();
+        assert_eq!(curve(&s), before, "{track}");
+    }
+
+    let mut why = |control: &str, value: Value, bend: f64| {
+        let target = json!({"track":"Voice","control":control});
+        let points = json!([["1", value, bend], ["2", value]]);
+        refused(
+            &mut d,
+            &mut s,
+            json!([{"do":"write_automation","target":target,"from":"1","to":"5","points":points}]),
+        )
+    };
+    let too_much = why("volume", json!(-6), 1.5);
+    assert!(too_much.contains("bend between -1 and 1"), "{too_much}");
+    let mute = why("mute", json!("on"), 0.5);
+    assert!(mute.contains("Leave out the bend"), "{mute}");
+}
+
+/// In one request with the line or in one of its own.
+#[test]
+fn joined_and_merged_regions_of_notes_keep_a_bent_line() {
+    let mut old = Vec::new();
+    for is_together in [false, true] {
+        let (mut d, mut s) = keys();
+        let target = json!({"slot":"s1","parameter":7});
+        let write = json!([
+            {"do":"add_region","track":"Keys","at":"1","length":"2 bars","name":"Verse"},
+            {"do":"add_region","track":"Keys","at":"3","length":"2 bars"},
+            {"do":"write_automation","target":target,"from":"1","to":"5","keep_last":true,
+             "points":[["1",0,0.9],["2 3",1,-0.6],["4",0.25,0.4],["4 3",0.75]]}
+        ]);
+        let join = json!({"do":"join_regions","regions":"all"});
+        let course = |s: &Rig| {
+            let track = s.project().clips().next().unwrap().track;
+            let of = Automated::Parameter(s.project().instrument(track).unwrap().id, 7);
+            let curve = s.project().curve(of).unwrap();
+            let heights = (0..5 * 32).map(|i| curve.at((i * BEAT / 8) as f64));
+            heights.collect::<Vec<_>>()
+        };
+        let same = |s: &Rig, old: &[f64]| {
+            let near = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-6;
+            assert!(course(s).iter().zip(old).all(near), "{is_together}");
+        };
+        if is_together {
+            let mut both = write.as_array().unwrap().clone();
+            both.push(join);
+            run(&mut d, &mut s, json!(both)).unwrap();
+        } else {
+            run(&mut d, &mut s, write).unwrap();
+            old = course(&s);
+            // Here the first line would be half way if it were straight.
+            assert!((old[24] - 0.5).abs() > 0.1, "{old:?}");
+            run(&mut d, &mut s, json!([join])).unwrap();
+        }
+        assert_eq!(s.project().clips().count(), 1);
+        same(&s, &old);
+
+        let (clip, track) = s.project().clips().next().map(|c| (c.id, c.track)).unwrap();
+        let takes = [60, 62].map(|key| NewMidiTake {
+            start: 0,
+            end: 4 * BEAT,
+            notes: vec![NewNote {
+                start: 0,
+                length: BEAT,
+                key,
+                velocity: 80,
+                hold: Default::default(),
+            }],
+            ..Default::default()
+        });
+        s.edit(|e| e.record_midi_takes(track, Some(clip), &takes, Some(1)))
+            .unwrap();
+        d.look(&s, &Pointing::default());
+        same(&s, &old);
+        let merge = json!([{"do":"flatten_takes","regions":"all","merge":true}]);
+        run(&mut d, &mut s, merge).unwrap();
+        assert!(s.project().clip(clip).unwrap().chosen.is_none());
+        same(&s, &old);
+        let answer = read(&mut d, &mut s, json!({"kind":"automation","track":"Keys"}));
+        let items = answer["items"].as_array().unwrap();
+        let bends = items.iter().filter(|item| item.get("bend").is_some());
+        assert!(bends.count() >= 3, "{items:?}");
     }
 }
 

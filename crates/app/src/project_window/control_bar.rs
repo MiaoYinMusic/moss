@@ -12,8 +12,8 @@ use moss_project_model::{Bars, Bpm, MAX_TIME, OverlappingAudio, Ticks, TimeSigna
 use serde::{Deserialize, Serialize};
 
 use crate::commands::{
-    Command, Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleEditor,
-    ToggleInspector, ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople,
+    Command, Forward, PlayOrStop, Record, Rewind, ToggleAutopunch, ToggleCountIn, ToggleCycle,
+    ToggleEditor, ToggleInspector, ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople,
     ToggleProjectAudio, ToggleUndoHistory, hint,
 };
 use crate::menus::{OpenMenu, Popup};
@@ -64,6 +64,8 @@ struct Room {
     status: bool,
     /// Wide buttons for the side panels.
     panels: bool,
+    /// The Autopunch button fits without narrower gaps.
+    wide: bool,
 }
 
 /// How the display makes place for something more important.
@@ -103,6 +105,7 @@ impl Room {
             // It takes the place of the ring.
             status: take(STATUS - job_progress::RING),
             panels: take(PANELS),
+            wide: take(widgets::BAR_BUTTON + 1.0),
         }
     }
 }
@@ -220,7 +223,11 @@ impl ProjectWindow {
             );
         // Leave the faces in People while the job needs this space.
         let compact = needs_place && !room.word;
-        let gap = px(if compact { 5.0 } else { 10.0 });
+        let gap = px(match (compact, room.wide) {
+            (true, _) => 3.0,
+            (_, true) => 10.0,
+            _ => 6.0,
+        });
         let share = self
             .people
             .share_button(room.word, compact)
@@ -443,6 +450,19 @@ impl ProjectWindow {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.timeline
                         .update(cx, |timeline, cx| timeline.toggle_cycle(cx));
+                })),
+            )
+            .child(
+                bar_icon(
+                    "autopunch",
+                    "Autopunch",
+                    Icon::Autopunch,
+                    transport.punch_is_on.then(theme::alarm),
+                )
+                .tooltip(widgets::tip(hint::<ToggleAutopunch>()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.timeline
+                        .update(cx, |timeline, cx| timeline.toggle_autopunch(cx));
                 })),
             )
     }
@@ -1151,6 +1171,7 @@ mod tests {
             load: true,
             status: true,
             panels: true,
+            wide: true,
         };
         assert_eq!(Room::of(1600.0, 0, 0.0), all);
         assert!(Room::of(1440.0, 0, 0.0).key);
@@ -1161,6 +1182,7 @@ mod tests {
                 key: false,
                 status: false,
                 panels: false,
+                wide: false,
                 ..all
             }
         );

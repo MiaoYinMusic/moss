@@ -1,10 +1,15 @@
 //! The last playback, kept only here. At capture it goes through the same takes as Record.
+//!
+//! It begins anew at R, and with Autopunch it goes on during the recording. A capture afterwards
+//! makes one take of each stretch that the punch has left out.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use moss_audio_engine::{Heard, NoteKind};
 use moss_project_model::{ClipId, EditError, Editor, Ticks, TrackId};
 
+use super::notes::{EARLY, SHORTEST};
+use super::punch::Punch;
 use super::{Beginning, HeldMidiInput, NoteTake, Played, Recording, notes};
 use crate::session::job_edit;
 use crate::state::Core;
@@ -16,6 +21,14 @@ pub(super) const LIMIT: usize = 100_000;
 
 type Cycle = Option<(Ticks, Ticks)>;
 
+/// A pass and a tick.
+pub(super) type Spot = (u32, f64);
+
+fn spot(heard: Heard) -> Spot {
+    (heard.pass, heard.tick)
+}
+
+#[derive(Clone)]
 enum Entry {
     Played {
         played: Played,
@@ -29,12 +42,24 @@ enum Entry {
 }
 
 impl Entry {
-    fn pass(&self) -> u32 {
+    fn heard(&self) -> Heard {
         match self {
-            Self::Played { played, .. } => played.heard.map_or(0, |heard| heard.pass),
-            Self::Looked { heard, .. } => heard.pass,
+            Self::Played { played, .. } => played.heard.unwrap_or_default(),
+            Self::Looked { heard, .. } => *heard,
         }
     }
+
+    fn is_attack(&self) -> bool {
+        matches!(self, Self::Played { played, .. } if matches!(played.kind, NoteKind::On { .. }))
+    }
+}
+
+/// What a punch has recorded in one pass.
+struct Taken {
+    /// Attacks a little before the range belong to it as well.
+    early: Spot,
+    from: Spot,
+    to: Spot,
 }
 
 #[derive(Default)]
@@ -55,6 +80,13 @@ pub(super) struct Capture {
     /// while the transport waits for the room to start.
     is_over: bool,
     is_cut: bool,
+    /// The range in which instruments were recorded since R, the entry that R has found, and
+    /// where the recording ended.
+    pub(super) punch: Option<(Punch, Spot, Heard)>,
+    /// What a punch had left out when the room stepped back into its range.
+    done: Vec<Self>,
+    /// The edges of what the punch has recorded before and after this stretch.
+    room: [Option<Spot>; 2],
     /// Whether a recording has begun this playback, so that it can still count in.
     pub(super) after_count_in: bool,
     #[cfg(test)]
@@ -77,6 +109,21 @@ impl Capture {
         self.last_jump = 0;
         self.is_over = false;
         self.is_cut = false;
+        if !core.transport.recording {
+            self.punch = None;
+        }
+        self.done.clear();
+    }
+
+    /// Whether what is played now gets into the log.
+    pub(super) fn runs(core: &Core) -> bool {
+        core.transport.playing && (!core.transport.recording || core.mix.punch.is_some())
+    }
+
+    pub(super) fn punch_out(&mut self) {
+        if let Some((.., end)) = &mut self.punch {
+            *end = self.ends_at;
+        }
     }
 
     /// The next capture inherits controllers, but no key that was recorded already.
@@ -101,11 +148,11 @@ impl Capture {
         live_tracks: &[TrackId],
         auditioned: Option<TrackId>,
     ) {
-        if core.transport.recording {
+        if core.transport.recording && core.mix.punch.is_none() {
             return;
         }
         if self.starts != core.starts {
-            self.after_count_in = false;
+            self.after_count_in &= core.transport.recording;
             self.begin(core, hands);
             for (&track, held) in &mut self.before {
                 if auditioned == Some(track) || !live_tracks.contains(&track) {
@@ -143,6 +190,14 @@ impl Capture {
     fn position(&mut self, core: &Core, mut heard: Heard) {
         let cycle = core.transport.active_cycle();
         self.count_pass(&mut heard, cycle);
+        if spot(heard) < spot(self.ends_at)
+            && let Some((punch, _, end)) = self.punch
+            && end.playing
+            && heard.seeks > end.seeks
+            && heard.tick < punch.right as f64
+        {
+            self.step_back();
+        }
         let idle = self.log.is_empty() && !self.before.values().any(HeldMidiInput::has_keys);
         if !self.ends_at.playing || idle {
             self.starts_at = heard;
@@ -155,6 +210,22 @@ impl Capture {
         }
         self.ends_at = heard;
         self.cycle = cycle;
+    }
+
+    /// The room has gone back into the range after the recording. What is played there now is
+    /// another performance.
+    fn step_back(&mut self) {
+        if let Some(parts) = self.split() {
+            self.done = parts;
+            for entry in self.log.drain(..) {
+                if let Entry::Played { played, tracks } = entry {
+                    fold(&mut self.before, &played, &tracks);
+                }
+            }
+            self.before.values_mut().for_each(HeldMidiInput::clear_keys);
+            self.ends_at = Heard::default();
+        }
+        self.punch = None;
     }
 
     fn count_pass(&mut self, heard: &mut Heard, cycle: Cycle) {
@@ -204,7 +275,7 @@ impl Capture {
             }
         }
         if old || self.names.is_empty() {
-            self.fold(&played, &heard_by);
+            fold(&mut self.before, &played, &heard_by);
             if self.log.is_empty() && self.before.values().any(HeldMidiInput::has_keys) {
                 self.starts_at.tick = core.started_at as f64;
             }
@@ -230,18 +301,6 @@ impl Capture {
         });
     }
 
-    fn fold(&mut self, played: &Played, tracks: &[TrackId]) {
-        if tracks.is_empty() {
-            for held in self.before.values_mut() {
-                held.play(played);
-            }
-        } else {
-            for &track in tracks {
-                self.before.entry(track).or_default().play(played);
-            }
-        }
-    }
-
     fn push(&mut self, entry: Entry) {
         let limit = LIMIT;
         #[cfg(test)]
@@ -253,7 +312,7 @@ impl Capture {
         self.is_cut = true;
         match self.log.pop_front().unwrap() {
             Entry::Played { played, tracks } => {
-                self.fold(&played, &tracks);
+                fold(&mut self.before, &played, &tracks);
                 if let Some(heard) = played.heard.filter(|h| h.playing) {
                     self.starts_at = heard;
                 }
@@ -269,10 +328,127 @@ impl Capture {
         if !self.ends_at.playing {
             return Vec::new();
         }
-        self.names
-            .iter()
-            .filter_map(|(&track, name)| self.take(core, track, name))
-            .collect()
+        let parts = self.split();
+        let last = parts.as_deref().unwrap_or(std::slice::from_ref(self));
+        let takes = self.done.iter().chain(last).flat_map(|part| {
+            let tracks = part.names.iter();
+            tracks.filter_map(|(&track, name)| part.take(core, track, name))
+        });
+        takes.collect()
+    }
+
+    /// What the punch has recorded, pass by pass.
+    fn taken(&self) -> Vec<Taken> {
+        let Some((Punch { left, right }, entry, stopped)) = self.punch else {
+            return Vec::new();
+        };
+        let mut passes = vec![(self.starts_at.tick, f64::INFINITY)];
+        let first = self.starts_at.pass;
+        let mut last = self.first_cycle;
+        for looked in &self.log {
+            let Entry::Looked { heard, cycle } = looked else {
+                continue;
+            };
+            if spot(stopped) < spot(*heard) {
+                break;
+            }
+            last = cycle.or(last);
+            let Some((start, end)) = last else { continue };
+            while first + (passes.len() as u32) <= heard.pass {
+                passes.last_mut().unwrap().1 = end as f64;
+                passes.push((start as f64, f64::INFINITY));
+            }
+        }
+        let mut taken = Vec::new();
+        for (i, &(start, end)) in passes.iter().enumerate() {
+            let pass = first + i as u32;
+            let mut from = start.max(left as f64);
+            let to = (pass, end.min(right as f64));
+            if pass == entry.0 {
+                // The take keeps it when the cycle moves.
+                from = from.max(entry.1);
+            }
+            let to = if spot(stopped) < to {
+                spot(stopped)
+            } else {
+                to
+            };
+            let has_room = (pass, from + SHORTEST as f64) <= to;
+            // So much before the range, also across the jump.
+            let before = |by: f64| match i.checked_sub(1).filter(|_| from - start <= by) {
+                Some(last) => (pass - 1, passes[last].1 - (by - (from - start))),
+                None => (pass, from - by),
+            };
+            let (early, from) = (before(EARLY as f64), before(0.));
+            if has_room {
+                taken.push(Taken { early, from, to });
+            }
+        }
+        taken
+    }
+
+    /// One performance for each stretch that the punch has left out. `None` if it has recorded
+    /// nothing.
+    fn split(&self) -> Option<Vec<Self>> {
+        let taken = self.taken();
+        if taken.is_empty() {
+            return None;
+        }
+        let mut entries = Vec::new();
+        entries.resize_with(taken.len() + 1, Vec::new);
+        for entry in &self.log {
+            let at = spot(entry.heard());
+            let i = taken.partition_point(|t| t.to <= at);
+            let is_taken = taken.get(i).is_some_and(|t| match entry.is_attack() {
+                true => t.early <= at,
+                false => t.from <= at,
+            });
+            entries[i].push((entry, is_taken));
+        }
+        let place = |(pass, tick)| Heard {
+            pass,
+            tick,
+            ..self.ends_at
+        };
+        let mut before = self.before.clone();
+        let mut cycle = self.first_cycle;
+        let mut stretches = Vec::new();
+        for (i, entries) in entries.into_iter().enumerate() {
+            let last = i.checked_sub(1).map(|i| taken[i].to);
+            let next = taken.get(i).map(|t| t.from);
+            let mut part = Self {
+                before: before.clone(),
+                names: self.names.clone(),
+                starts_at: last.map_or(self.starts_at, place),
+                ends_at: next.map_or(self.ends_at, place),
+                first_cycle: cycle,
+                cycle,
+                room: [last, next],
+                ..Self::default()
+            };
+            let mut pass = part.starts_at.pass;
+            for (entry, is_taken) in entries {
+                match entry {
+                    Entry::Played { played, tracks } => fold(&mut before, played, tracks),
+                    Entry::Looked { heard, cycle: now } => {
+                        cycle = *now;
+                        // The jump into the range ends this stretch.
+                        if !is_taken || heard.pass > pass {
+                            part.cycle = cycle;
+                        }
+                        pass = heard.pass;
+                    }
+                }
+                if !is_taken {
+                    part.log.push_back(entry.clone());
+                }
+            }
+            before.values_mut().for_each(HeldMidiInput::clear_keys);
+            if spot(part.starts_at) < spot(part.ends_at) {
+                stretches.push(part);
+            }
+        }
+        Some(stretches)
     }
 
     fn take(&self, core: &Core, track: TrackId, name: &str) -> Option<NoteTake> {
@@ -283,8 +459,10 @@ impl Capture {
                 track,
                 track_name: project.track(track).map_or(name, |t| &t.name).to_owned(),
                 from: heard.tick.round() as Ticks,
+                punch: None,
                 starts_at: None,
-                heard: Some(heard),
+                first_pass: heard.pass,
+                waits_for_old: false,
                 grid: core.preferences.input_quantize,
                 overlapping: core.preferences.overlapping_midi,
             };
@@ -301,14 +479,16 @@ impl Capture {
         });
         self.replay(&mut take, pass, through);
         // The cycle at the end of this pass decides where the grid puts the last note.
-        let last = through.checked_sub(1).map(|i| self.log[i].pass());
+        let last = through.checked_sub(1).map(|i| self.log[i].heard().pass);
         let rest = self.log.iter().skip(through);
-        for entry in rest.take_while(|entry| Some(entry.pass()) == last) {
+        for entry in rest.take_while(|entry| Some(entry.heard().pass) == last) {
             if let Entry::Looked { cycle, .. } = entry {
                 take.look(None, 0., *cycle);
             }
         }
-        take.ended_at(self.ends_at, self.cycle.is_some());
+        // A pass that a punch ends was not cut off by Stop.
+        let cycling = self.cycle.is_some() && self.room[1].is_none();
+        take.ended_at(spot(self.ends_at), cycling, self.room);
         (!take.is_empty()).then_some(take)
     }
 
@@ -342,6 +522,18 @@ impl Capture {
     }
 }
 
+fn fold(before: &mut BTreeMap<TrackId, HeldMidiInput>, played: &Played, tracks: &[TrackId]) {
+    if tracks.is_empty() {
+        for held in before.values_mut() {
+            held.play(played);
+        }
+    } else {
+        for &track in tracks {
+            before.entry(track).or_default().play(played);
+        }
+    }
+}
+
 fn has_instrument(core: &Core, track: TrackId) -> bool {
     core.editor
         .project()
@@ -363,17 +555,27 @@ impl Recording {
             ));
         }
         let mut tracks: Vec<_> = takes.iter().map(|take| take.track).collect();
-        let mut shared = notes::shared_sources(
+        tracks.sort_unstable();
+        tracks.dedup();
+        let shared = notes::shared_sources(
             core.editor.project(),
             &tracks,
             core.preferences.overlapping_midi,
         );
         for take in &mut takes {
-            take.shared = shared.remove(&take.track).unwrap_or_default();
+            take.shared = shared.get(&take.track).cloned().unwrap_or_default();
         }
         let land = |editor: &mut Editor| -> Result<_, EditError> {
             let mut clips = Vec::new();
-            for take in &takes {
+            // Of a track that is gone all takes go to the same new one.
+            let mut usable = BTreeMap::new();
+            for take in &mut takes {
+                let track = match usable.get(&take.track) {
+                    Some(track) => *track,
+                    None => take.usable_track(editor)?,
+                };
+                usable.insert(take.track, track);
+                take.track = track;
                 clips.extend(take.land(editor)?);
             }
             #[cfg(test)]

@@ -1633,6 +1633,24 @@ fn pointing_lists_only_local_held_keys_lowest_first() {
 }
 
 #[test]
+fn look_and_pointing_keep_the_punch_range_while_it_is_off() {
+    let mut rig = Rig::new("Keys");
+    let mut desk = ActionRunner::new("Band");
+    let p = Pointing::default();
+    let empty = desk.look(&rig, &p);
+    assert_eq!(empty["pointing"].get("punch_range"), Some(&Value::Null));
+    for on in [true, false] {
+        rig.set_punch(on.then_some((BEAT, 4 * BEAT)), on).unwrap();
+        let look = desk.look(&rig, &p);
+        let read = desk.read(&mut rig, &p, json!({"kind":"pointing"})).unwrap();
+        for state in [&look["pointing"], &read] {
+            assert_eq!(state["punch_range"], json!(["1.2", "2"]));
+            assert_eq!(state["punch_is_on"], on);
+        }
+    }
+}
+
+#[test]
 fn pointing_numbers_match_read_and_include_the_selected_curve() {
     let (mut d, s) = prepare();
     let clip = s

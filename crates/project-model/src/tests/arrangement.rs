@@ -780,6 +780,7 @@ fn a_tempo_point_in_a_section_that_stays_is_left_to_the_others() {
         id,
         tick: BEAT,
         value: 90.0,
+        bend: Default::default(),
     };
     band.editors[0].move_points(of, &[point]).unwrap();
     band.editors[1].move_song_sections(&[c], None).unwrap();

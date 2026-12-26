@@ -163,7 +163,13 @@ fn write_track(
     for of in project.automated(track.id) {
         let points = project.points(of);
         let points = points.iter();
-        let points = points.map(|it| format!("{} {}", it.tick, session.text_of(of, it.value)));
+        let points = points.map(|it| {
+            let bend = match it.bend.is_straight() {
+                true => String::new(),
+                false => format!(" bend {:+.0} %", it.bend.get() * 100.0),
+            };
+            format!("{} {}{bend}", it.tick, session.text_of(of, it.value))
+        });
         let points: Vec<_> = points.collect();
         let name = session.name_of(of).unwrap_or_default();
         writeln!(out, "  curve {name:?} {}", points.join(", "))?;
@@ -345,6 +351,9 @@ fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
         transport.metronome,
         session.master_volume(),
     )?;
+    if let Some(range) = transport.punch {
+        writeln!(out, "punch {range:?} on {}", transport.punch_is_on)?;
+    }
     if let Some(a) = session.auditioned_take()
         && let Some(clip) = project.clip(a.clip)
         && let Some(take) = project.takes_of(clip).and_then(|f| f.take(a.take))
