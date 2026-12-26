@@ -179,9 +179,12 @@ impl Automation {
             if *mode != AutomationMode::Write {
                 continue;
             }
+            // The curves of its inserts are in its file.
+            let is_frozen = core.editor.is_frozen(*track);
             for of in project.automated(*track) {
                 // Plug-in gestures use the host clock in sounds::rides.
                 if matches!(of, Automated::Parameter(..))
+                    || is_frozen && matches!(of, Automated::Knob(..))
                     || project.heard_curve(of).is_none()
                     || self.rides.contains_key(&of)
                 {
@@ -323,7 +326,7 @@ fn write(core: &mut Core, finished: Vec<(Automated, Pass, End)>) {
         return;
     }
     if let Err(error) = commit(core, finished, Vec::new(), None) {
-        core.notice(SessionError::from(error).to_string());
+        core.notice(error);
     }
 }
 
@@ -785,7 +788,7 @@ impl Session {
         if (is_there(self.project(), of) || matches!(of, Automated::Parameter(..)))
             && let Err(error) = self.move_faders(of, value, true, false)
         {
-            self.core.notice(error.to_string());
+            self.core.notice(error);
         }
     }
 
@@ -843,7 +846,7 @@ impl Session {
     /// Lets go as if nobody had touched it. What it has written stays.
     pub fn cancel_hold(&mut self, of: Automated) {
         if let Err(error) = self.end_move(of, true) {
-            self.core.notice(error.to_string());
+            self.core.notice(error);
         }
     }
 

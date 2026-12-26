@@ -51,7 +51,6 @@ use moss_project_model::{
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
-pub use input_monitoring::SPEAKERS as MONITORING_NOTICE;
 pub use keyboards::Keyboards;
 
 use crate::playback_plan::{Overlay, plan_control};
@@ -96,6 +95,10 @@ pub(crate) struct Recording {
     /// transport lets the `hands` go.
     down: BTreeSet<(u8, Option<(InputId, u8)>)>,
     last_held: u128,
+    /// Of a key that no instrument has heard.
+    is_unheard: bool,
+    /// The selected track, if the user was told that it is frozen.
+    told_frozen: Option<TrackId>,
     was_playing: bool,
 
     monitor: input_monitoring::Monitoring,
@@ -190,6 +193,7 @@ impl Recording {
     /// recordings into the project whose files are complete.
     pub fn tick(&mut self, core: &mut Core, sounds: &mut crate::sounds::Sounds) {
         self.hear(core);
+        self.say_if_frozen(core);
         let done = self.running.audio.iter_mut().map(AudioTake::look);
         if done.fold(false, BitOr::bitor) {
             // An unplugged device or a failed writer ends the whole performance.
@@ -302,6 +306,7 @@ impl Recording {
             .auditioned
             .as_ref()
             .map_or(self.live_tracks.as_slice(), std::slice::from_ref);
+        self.is_unheard |= tracks.is_empty() && matches!(played.kind, NoteKind::On { .. });
         let release = matches!(
             played.kind,
             NoteKind::Off
@@ -362,14 +367,27 @@ impl Recording {
         }
     }
 
+    /// Once, and not at every key.
+    fn say_if_frozen(&mut self, core: &mut Core) {
+        let selected = core.mix.selected;
+        if std::mem::take(&mut self.is_unheard)
+            && self.told_frozen != selected
+            && let Err(error) = core.editor.check_not_frozen(Self::instruments(core))
+        {
+            self.told_frozen = selected;
+            core.notice(error);
+        }
+    }
+
     pub(crate) fn can_audition(&self) -> bool {
         self.running.notes.is_empty()
     }
 
     /// Plays `track` live until it is called with `None`, whatever is armed or selected.
-    /// `false` while notes are recorded: they must not get there.
+    /// `false` while notes are recorded: they must not get there. Or if it is frozen.
     pub fn audition(&mut self, core: &mut Core, track: Option<TrackId>) -> bool {
-        let is_allowed = self.can_audition();
+        let is_frozen = track.is_some_and(|track| core.editor.is_frozen(track));
+        let is_allowed = self.can_audition() && !is_frozen;
         let track = track.filter(|_| is_allowed);
         if self.auditioned != track {
             self.hear(core);
@@ -430,6 +448,7 @@ impl Recording {
             let slot = core.editor.project().instrument(id);
             core.track_kind(id) == Some(TrackKind::Instrument)
                 && slot.is_none_or(|s| core.editor.slot_locked_by(s.id).is_none())
+                && !core.editor.is_frozen(id)
         });
         if tracks != self.live_tracks {
             self.hear(core);
@@ -486,6 +505,7 @@ impl Recording {
         };
         self.audition(core, None);
         self.remind_of_overload();
+        core.check_thawed(core.mix.armed.iter().copied())?;
         if !core.mix.armed.is_empty() {
             self.fit_input(core)?;
         }
@@ -867,7 +887,7 @@ impl Recording {
     /// append rolls back the entire edit, so keep all its inputs for the retry.
     /// Returns the regions that have the recording now.
     fn arrive(&mut self, core: &mut Core, mut takes: Takes) -> Vec<ClipId> {
-        let together = core.editor.group("Record", |editor| {
+        let together = core.editor.land(|editor| {
             let notes = takes
                 .notes
                 .iter()
@@ -1513,9 +1533,7 @@ impl Recording {
             {
                 return Err(SessionError::say(NO_PLUGIN));
             }
-            let (clips, notices) = core
-                .editor
-                .group("Record", |editor| take.land_with_rides(editor))?;
+            let (clips, notices) = core.editor.land(|editor| take.land_with_rides(editor))?;
             if only_rides && clips.is_empty() {
                 return Err(SessionError::Say(notices.join(" ") + KEPT));
             }
@@ -1622,6 +1640,8 @@ fn no_track(core: &Core) -> SessionError {
 fn check_instrument(core: &Core, track: TrackId) -> Result<(), SessionError> {
     let project = core.editor.project();
     let track = project.track(track).ok_or_else(|| no_track(core))?;
+    core.editor.check_not_frozen([track.id])?;
+    core.check_thawed([track.id])?;
     let name = &track.name;
     let Some(slot) = project.instrument(track.id) else {
         return Err(SessionError::say(format!(

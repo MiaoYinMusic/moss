@@ -314,6 +314,16 @@ impl PluginStateSaver {
         is_first.then_some(Err(why))
     }
 
+    /// The project could not write down the last settings, so they are asked for again.
+    /// Returns whether this is the first failure.
+    pub fn not_saved(&mut self, now: Instant) -> bool {
+        self.known = None;
+        self.was_open = true;
+        self.schedule.saved = self.schedule.saved.wrapping_sub(1);
+        self.schedule.failed(now);
+        !std::mem::replace(&mut self.has_complained, true)
+    }
+
     /// Whether nothing is under way, so that the settings can be asked for.
     pub fn is_idle(&self) -> bool {
         matches!(self.step, Step::Idle) && !self.waits_for_first() && self.author.is_none()

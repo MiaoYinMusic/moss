@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use moss_project_model::{MAX_TIME, Ticks};
+use moss_project_model::{LONGEST_TAIL_SECONDS, MAX_TIME, Ticks};
 use rtrb::RingBuffer;
 
 use crate::engine::playback_plan::{Compiled, Plan, TrackKey};
@@ -20,13 +20,25 @@ use crate::renderer::{Message, Renderer, Timing};
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// -90 dB. What stays below it is silence.
-const SILENCE: f32 = 3.162e-5;
+pub const SILENCE: f32 = 3.162e-5;
 /// How long it has to be silent, because an echo may follow.
 const SILENCE_SECONDS: f64 = 2.0;
-/// The longest sound after the end of a range.
-pub const LONGEST_TAIL_SECONDS: f64 = 30.0;
 /// The end of a tail that would go on for longer.
 const FADE_SECONDS: f64 = 0.5;
+
+/// How the last sounds die away behind a range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tail {
+    /// The transport stops with the range, and two seconds of silence end it.
+    #[default]
+    Stopped,
+    /// The transport plays on, as for somebody who listens to the song. Curves go on moving, and
+    /// other tracks go on steering effects.
+    Playing {
+        /// They can let a sound through again after any silence, so only 30 seconds end it.
+        may_return: bool,
+    },
+}
 
 /// What [`render_offline`] has made.
 pub struct Rendered {
@@ -59,6 +71,19 @@ pub fn render_offline(
     plan: &Plan,
     processors: Vec<(TrackKey, usize, Box<dyn AudioProcessor>)>,
     range: Range<Ticks>,
+    sample_rate: f64,
+    progress: impl FnMut(f32) -> bool,
+) -> Rendered {
+    let tail = Tail::default();
+    render_offline_with(plan, processors, range, tail, sample_rate, progress)
+}
+
+/// Like [`render_offline`], with another tail.
+pub fn render_offline_with(
+    plan: &Plan,
+    processors: Vec<(TrackKey, usize, Box<dyn AudioProcessor>)>,
+    range: Range<Ticks>,
+    tail: Tail,
     sample_rate: f64,
     mut progress: impl FnMut(f32) -> bool,
 ) -> Rendered {
@@ -122,9 +147,14 @@ pub fn render_offline(
         is_cancelled = !progress(rendered as f32 / length as f32);
     }
     let latency = job.renderer.latency();
-    let _ = to_audio.push(Message::Tail);
+    let mut patience = SILENCE_SECONDS;
+    match tail {
+        Tail::Stopped => drop(to_audio.push(Message::Tail)),
+        Tail::Playing { may_return: false } => {}
+        Tail::Playing { may_return: true } => patience = f64::INFINITY,
+    }
     if !is_cancelled {
-        is_cancelled = !job.render_tail(latency + length, &mut progress);
+        is_cancelled = !job.render_tail(latency + length, patience, &mut progress);
     }
     job.samples.drain(..(2 * latency).min(job.samples.len()));
 
@@ -220,11 +250,16 @@ impl Job {
         loud
     }
 
-    /// Renders up to frame `end` in any case, and then until it is silent. Returns
-    /// `false` if it was stopped.
-    fn render_tail(&mut self, end: usize, progress: &mut impl FnMut(f32) -> bool) -> bool {
+    /// Renders up to frame `end` in any case, and then until it is silent for `patience`
+    /// seconds. Returns `false` if it was stopped.
+    fn render_tail(
+        &mut self,
+        end: usize,
+        patience: f64,
+        progress: &mut impl FnMut(f32) -> bool,
+    ) -> bool {
         let frames_of = |seconds: f64| (seconds * self.sample_rate) as usize;
-        let patience = frames_of(SILENCE_SECONDS);
+        let patience = frames_of(patience);
         let longest = end + frames_of(LONGEST_TAIL_SECONDS);
         let fade = frames_of(FADE_SECONDS);
         // The frame after the last loud one.
@@ -239,7 +274,7 @@ impl Job {
             if self.renderer.has_pending_echo() {
                 quiet_from = self.samples.len() / 2;
             }
-            if self.samples.len() / 2 >= audible.max(quiet_from) + patience {
+            if self.samples.len() / 2 >= audible.max(quiet_from).saturating_add(patience) {
                 self.samples.truncate(2 * audible);
                 return true;
             }
@@ -563,6 +598,79 @@ mod tests {
         let end = 2 * rendered.tail_start;
         let same = (rendered.samples[..end].iter().zip(&live)).all(|(a, b)| (a - b).abs() < 1e-6);
         assert!(same);
+    }
+
+    /// The echo of the last note goes through a gate that another track opens, once more after
+    /// three seconds.
+    #[test]
+    fn a_tail_can_go_on_with_the_song() {
+        struct Gate([f32; MAX_BLOCK]);
+        impl AudioProcessor for Gate {
+            fn side_chain(&mut self, left: &[f32], _: &[f32]) {
+                self.0[..left.len()].copy_from_slice(left);
+            }
+            fn process(
+                &mut self,
+                _: &Transport,
+                _: &[NoteEvent],
+                _: Instant,
+                left: &mut [f32],
+                right: &mut [f32],
+            ) {
+                for ((left, right), key) in left.iter_mut().zip(right).zip(&self.0) {
+                    let gain = f32::from(key.abs() > 0.01);
+                    (*left, *right) = (*left * gain, *right * gain);
+                }
+            }
+        }
+        let track = |key, notes: &[Ticks]| PlanTrack {
+            key,
+            is_instrument: true,
+            notes: PlanNote::sorted(notes.iter().map(|&start| PlanNote {
+                start,
+                end: start + BEAT,
+                key: 60,
+                velocity: 1.0,
+            })),
+            ..Default::default()
+        };
+        let mut plan = Plan {
+            tracks: vec![track(1, &[0]), track(2, &[0, 2 * BEAT, 8 * BEAT])],
+            ..song()
+        };
+        plan.tracks[0].side_chains[2] = Some(2);
+        plan.tracks[1].output_is_off = true;
+        let processors = || -> Vec<(_, _, Box<dyn AudioProcessor>)> {
+            vec![
+                (1, 0, Box::new(TestSynth::new(RATE))),
+                (1, 1, Echo::boxed(0, 12_000, 0.95)),
+                (1, 2, Box::new(Gate([0.0; MAX_BLOCK]))),
+                (2, 0, Box::new(TestSynth::new(RATE))),
+            ]
+        };
+        let mut engine = crate::Engine::offline(plan.clone(), RATE);
+        for (track, slot, processor) in processors() {
+            engine.set_processor(track, slot, Some(processor));
+        }
+        engine.advance(Duration::from_millis(100));
+        engine.play();
+        let live = engine.advance(Duration::from_secs_f64(10.0 * beat(RATE) / RATE));
+        let render = |tail| {
+            let rendered = render_offline_with(&plan, processors(), 0..BEAT, tail, RATE, go_on);
+            assert_eq!(rendered.tail_start, beat(RATE) as usize);
+            rendered.samples
+        };
+        let last_note = 2 * 8 * beat(RATE) as usize;
+        let whole = render(Tail::Playing { may_return: true });
+        assert!(whole.len() > last_note + 1_000);
+        let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+        assert!(same(&whole, &live));
+        // Without that, the first silence of two seconds ends it.
+        let short = render(Tail::Playing { may_return: false });
+        assert!(short.len() < last_note && same(&short, &live));
+        // Nothing opens the gate any more.
+        let stopped = render(Tail::Stopped);
+        assert!(stopped.len() < 2 * 2 * beat(RATE) as usize);
     }
 
     #[test]

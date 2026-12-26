@@ -74,7 +74,7 @@ expect('slot "Synth" of "everybody"')
 
 print("1  Anna closes her folder while Ben adds the bass")
 anna.do("click 267,243", "key cmd-shift-d", "wait-idle", "shot dialog.png",
-        "click #folder-stack", "wait-idle", "shot open.png")
+        "double #folder-stack", "wait-idle", "shot open.png")
 expect('  stack "Folder 1"')
 both("wait-idle")
 together("click 239,243", "drag 267,411 267,290 350")

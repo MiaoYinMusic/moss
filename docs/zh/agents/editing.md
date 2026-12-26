@@ -112,7 +112,7 @@
 | 要改的 | 操作和参数 |
 | --- | --- |
 | 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
-| 轨道文件夹 | 用 `create_track_stack` 建文件夹，给 `tracks`、`kind`（`folder` 或 `summing`）和可省略的 `name`。`flatten_track_stack` 拆开，`convert_folder_stack` 把 Folder 换成 Summing，两个都给主轨的 `track`。`move_tracks` 的 `stack` 指定放进哪个文件夹，`null` 是最外面一层。复制或删除主轨时包含所有子轨。`delete_track` 的 `tracks` 列出所有删除的轨道 |
+| 轨道文件夹 | 用 `create_track_stack` 建文件夹，给 `tracks`、`kind`（`folder` 或 `summing`），还可以给 `name` 和 `colour`（`#RRGGBB`）。`flatten_track_stack` 拆开，`convert_folder_stack` 把 Folder 换成 Summing，两个都给主轨的 `track`。`move_tracks` 的 `stack` 指定放进哪个文件夹，`null` 是最外面一层。复制或删除主轨时包含所有子轨。`delete_track` 的 `tracks` 列出所有删除的轨道 |
 
 - `set_strip`、`set_output`、`add_send`、`add_effect`、`delete_track`、`duplicate_track` 选 `track` 或 `tracks` 之一。
 - 列表按给出的顺序，不能为空、不能重复。点名的轨道只要有一条不合适，整次请求就不做。原来的单数结果和 `as` 指第一项。复数结果 `tracks`、`sends`、`slots` 给出全部编号。
@@ -151,6 +151,17 @@
 - 抢同一输入时，`arm_tracks` 按给出的顺序，每个输入都优先给先点名的轨道。保存输入失败时，输入和启用状态都不变。
 - macOS 已拒绝麦克风权限时，`monitor_tracks` 不能打开监听，`arm_tracks` 若会启用实机音频输入也不能启用，包括编组和轨道文件夹带上的轨道。结果和 `read strip` 可查实际的输入、监听和录音启用状态，`moved_with` 也说明哪条轨道被取消启用。这几项操作只准备录音。
 - `solo_tracks` 总是单独发，只改本机。给 `tracks` 和 `on`，默认跟组联动，`alone:true` 单改。只给 `on:false` 清除全部独奏。`tracks` 和 `moved_with` 分别列出点名和联动中实际改变的轨道及其 `soloed` 状态。
+
+## 冻结轨道
+
+```json
+{"label":"冻结乐队","actions":[{"do":"freeze_track","tracks":["Bass","Keys"]}]}
+```
+
+- [冻结的轨道](../features/mixing.md#冻结轨道)播放一个文件，里面是它在推子之前的声音，只对这台 Mac 有效。给 `track` 或 `tracks`。给轨道文件夹的主轨时，冻结里面的轨道。`freeze_track` 单独发，再[查询任务](mcp.md#查询和取消任务)。`result.tracks` 列出冻结了的轨道，`remarks` 说明其他轨道为什么没有冻结。歌曲没有变，所以没有 `step`。
+- 改动冻结轨道的片段、音符、插件或插件自动化时，整次请求失败。错误里写明是哪些轨道，`frozen` 列出它们的短编号。先单独发 `unfreeze_track`，再重发这次修改。它马上回答 `tracks`，没有解冻的写在 `remarks` 里。如果是用户冻结的，告诉用户你解冻了，或者改完再冻结。
+- `set_strip` 的音量、声像和静音、发送以及它们的自动化照常可用。
+- 别人的修改、撤销、新的速度，或者改了它的侧链听的轨道，都可能改变冻结轨道的声音。Moss 不拒绝这样的修改，但这条轨道又由插件播放，`read project` 里是 `"freeze":"changed"`。用 `freeze_track` 重新冻结。
 
 ## 混音组
 

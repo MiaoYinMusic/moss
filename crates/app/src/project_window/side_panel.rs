@@ -39,16 +39,19 @@ impl ProjectWindow {
     }
 
     fn render_messages(&self, cx: &Context<Self>) -> Div {
-        let notices = &self.document.read(cx).notices;
+        let w = self.document.read(cx);
+        let notices = &w.notices;
         let dim = || div().text_xs().text_color(theme::text_dim());
         let is_empty = notices.newest_first().next().is_none();
-        // The banner expires. Keep its action on the most recent warning.
-        let mut blocked = self.document.read(cx).session().monitoring_blocked();
-        let rows = notices.newest_first().map(|notice| {
-            let offer = blocked && notice.text.as_ref() == moss_project_session::MONITORING_NOTICE;
-            blocked &= !offer;
+        // The banner expires. Keep what it offers, once, at the newest notice.
+        let mut offered = Vec::new();
+        let rows = notices.newest_first().enumerate().map(|(row, notice)| {
+            let offer = notice.offer.clone();
+            let offer = offer.filter(|offer| !offered.contains(offer) && w.is_open(offer));
+            offered.extend(offer.clone());
             let (_, time) = local_time(notice.at);
             div()
+                .id(("message", row))
                 .py_2()
                 .border_b_1()
                 .border_color(theme::divider())
@@ -58,9 +61,7 @@ impl ProjectWindow {
                         .when(notice.is_problem, |text| text.text_color(theme::alarm()))
                         .child(notice.text.clone()),
                 )
-                .when(offer, |row| {
-                    row.child(Self::monitor_anyway_button("message-monitor-anyway", cx))
-                })
+                .children(offer.map(|offer| self.offer_button("message-", offer, cx)))
         });
         let header = widgets::panel_title("Messages");
         div().flex().flex_col().child(header).child(

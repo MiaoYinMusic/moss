@@ -126,6 +126,8 @@ pub enum SlotState {
     Missing(String),
     NeedsUpdate,
     Late,
+    /// Its track plays a file, so it is not heard and cannot be changed.
+    Frozen,
 }
 
 /// Positions are zero-based within the effects, after removal for a move.
@@ -1323,7 +1325,12 @@ impl Controls {
         let bypassed = slot.bypassed;
         let can_bypass =
             slot.state != SlotState::NeedsUpdate && (!locked || !(instrument || slot.midi));
-        let can_open = !locked && matches!(slot.state, SlotState::Ready | SlotState::Late);
+        // A frozen one says that it does not open, and offers to unfreeze its track.
+        let can_open = !locked
+            && matches!(
+                slot.state,
+                SlotState::Ready | SlotState::Late | SlotState::Frozen
+            );
         let bypass = move |cx: &mut Context<Self>| {
             cx.emit(StripEvent::BypassPlugin {
                 slot: slot_id,
@@ -1335,7 +1342,7 @@ impl Controls {
             .when(slot.window_open, |d| {
                 d.border_1().border_color(theme::text())
             })
-            .when(bypassed, |d| d.text_color(theme::text_dim()))
+            .when(slot.is_off(), |d| d.text_color(theme::text_dim()))
             .tooltip(move |_, cx| cx.new(|_| widgets::Tip(tip.clone())).into())
             .child(
                 div()
@@ -1843,6 +1850,11 @@ fn strip_caption(text: &'static str) -> Div {
 }
 
 impl SlotData {
+    /// It does nothing at the moment.
+    fn is_off(&self) -> bool {
+        self.bypassed || self.state == SlotState::Frozen
+    }
+
     fn color(&self) -> Hsla {
         if matches!(self.state, SlotState::Crashed(_)) {
             rgb(0xb0403a).into()
@@ -1852,7 +1864,7 @@ impl SlotData {
             rgb(0x685337).into()
         } else if self.locked_by.is_some() {
             theme::control_hover()
-        } else if self.bypassed {
+        } else if self.is_off() {
             theme::lcd()
         } else if self.midi {
             rgb(0x5460a1).into()
@@ -1874,7 +1886,7 @@ impl SlotData {
             SlotState::Crashed(_) => format!("! {name}"),
             SlotState::Missing(_) => format!("? {name}"),
             SlotState::Late => format!("Late · {name}"),
-            SlotState::Ready => name.clone(),
+            SlotState::Ready | SlotState::Frozen => name.clone(),
         }
     }
 
@@ -1892,6 +1904,7 @@ impl SlotData {
             SlotState::NeedsUpdate => tip.push_str(" · Needs a newer Moss"),
             SlotState::Loading => tip.push_str(" · Loading…"),
             SlotState::Late => tip.push_str(" · Late audio blocks"),
+            SlotState::Frozen => tip.push_str(" · Frozen"),
             SlotState::Ready => {}
         }
         tip

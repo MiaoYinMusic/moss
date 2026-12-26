@@ -437,6 +437,23 @@ impl ProjectWindow {
         });
         let selected = w.session().selected_tracks();
         let audio_ids = w.session().audio_tracks(&selected);
+        let session = w.session();
+        let root = root
+            .when(!session.can_freeze(&selected).is_empty(), |root| {
+                root.on_action(in_shell::<FreezeTrack>(cx, |this, cx| {
+                    this.document.update(cx, Workspace::freeze_selected);
+                }))
+            })
+            .when(!session.can_unfreeze(&selected).is_empty(), |root| {
+                root.on_action(in_shell::<UnfreezeTrack>(cx, |this, cx| {
+                    this.document.update(cx, Workspace::unfreeze_selected);
+                }))
+            })
+            .when(!session.changed_since_freeze().is_empty(), |root| {
+                root.on_action(in_shell::<FreezeChangedTracks>(cx, |this, cx| {
+                    this.document.update(cx, Workspace::freeze_changed);
+                }))
+            });
         let root = root.when(audio::flex_track(w).is_some(), |root| {
             root.on_action(in_shell::<ToggleFlex>(cx, Self::toggle_flex))
         });
@@ -487,53 +504,55 @@ impl ProjectWindow {
             return root.on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)));
         }
         let target = w.stack_target();
-        root.on_action(in_timeline::<CreateTrackStack>(cx, Timeline::stack_dialog))
-            .on_action(in_timeline::<CreateFolderStack>(cx, |t, cx| {
-                t.create_stack(moss_project_model::StackKind::Folder, cx)
+        root.on_action(in_window::<CreateTrackStack>(cx, |this, window, cx| {
+            (this.timeline).update(cx, |t, cx| t.stack_dialog(window, cx));
+        }))
+        .on_action(in_timeline::<CreateFolderStack>(cx, |t, cx| {
+            t.stack_selected_tracks(moss_project_model::StackKind::Folder, cx);
+        }))
+        .on_action(in_timeline::<CreateSummingStack>(cx, |t, cx| {
+            t.stack_selected_tracks(moss_project_model::StackKind::Summing, cx);
+        }))
+        .when(target.is_some(), |root| {
+            root.on_action(in_timeline::<FlattenTrackStack>(cx, |t, cx| {
+                t.change_stack(false, cx)
             }))
-            .on_action(in_timeline::<CreateSummingStack>(cx, |t, cx| {
-                t.create_stack(moss_project_model::StackKind::Summing, cx)
-            }))
-            .when(target.is_some(), |root| {
-                root.on_action(in_timeline::<FlattenTrackStack>(cx, |t, cx| {
-                    t.change_stack(false, cx)
+        })
+        .when(
+            target.is_some_and(|id| {
+                w.project().stack_kind(id) == Some(moss_project_model::StackKind::Folder)
+            }),
+            |root| {
+                root.on_action(in_timeline::<ConvertFolderStack>(cx, |t, cx| {
+                    t.change_stack(true, cx)
                 }))
-            })
-            .when(
-                target.is_some_and(|id| {
-                    w.project().stack_kind(id) == Some(moss_project_model::StackKind::Folder)
-                }),
-                |root| {
-                    root.on_action(in_timeline::<ConvertFolderStack>(cx, |t, cx| {
-                        t.change_stack(true, cx)
-                    }))
-                },
-            )
-            .on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
-                t.duplicate_track(cx);
-            }))
-            .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
-            .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
-                this.timeline
-                    .update(cx, |t, cx| t.rename_selected_track(window, cx));
-            }))
-            .on_action(in_timeline::<RenderTrack>(cx, |t, cx| t.render_track(cx)))
-            .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
-                t.step_track(-1, cx);
-            }))
-            .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
-            .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
-            .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
-            .when(!audio_ids.is_empty(), |root| {
-                root.on_action(in_timeline::<MonitorTrack>(cx, |t, cx| t.monitor_track(cx)))
-            })
-            .when(
-                selected.iter().any(|&id| {
-                    w.project().track(id).is_some_and(|t| t.kind.has_clips())
-                        || w.project().stack_kind(id).is_some()
-                }),
-                |root| root.on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx))),
-            )
+            },
+        )
+        .on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
+            t.duplicate_track(cx);
+        }))
+        .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
+        .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
+            this.timeline
+                .update(cx, |t, cx| t.rename_selected_track(window, cx));
+        }))
+        .on_action(in_timeline::<RenderTrack>(cx, |t, cx| t.render_track(cx)))
+        .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
+            t.step_track(-1, cx);
+        }))
+        .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
+        .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
+        .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
+        .when(!audio_ids.is_empty(), |root| {
+            root.on_action(in_timeline::<MonitorTrack>(cx, |t, cx| t.monitor_track(cx)))
+        })
+        .when(
+            selected.iter().any(|&id| {
+                w.project().track(id).is_some_and(|t| t.kind.has_clips())
+                    || w.project().stack_kind(id).is_some()
+            }),
+            |root| root.on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx))),
+        )
     }
 }
 

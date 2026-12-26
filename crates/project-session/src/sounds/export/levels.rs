@@ -153,6 +153,10 @@ impl Session {
         if clips.is_empty() || clips.iter().any(|c| c.kind != TrackKind::Audio) {
             return Err(SessionError::say("Select audio regions to measure."));
         }
+        if target.is_some() {
+            let tracks = clips.iter().map(|clip| clip.track);
+            self.core.editor.check_not_frozen(tracks)?;
+        }
         let spans: Vec<_> = clips
             .iter()
             .flat_map(|c| spans_in(p, c, range.as_ref()))

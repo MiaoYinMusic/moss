@@ -2,9 +2,9 @@
 //! another person's transport.
 
 use super::*;
-use crate::{InputMonitoring, Session};
+use crate::{InputMonitoring, Notice, Offer, Session};
 
-pub const SPEAKERS: &str = "Monitoring is muted because the Mac’s microphone can feed back through its speakers. Connect headphones or use an audio interface.";
+const SPEAKERS: &str = "Monitoring is muted because the Mac’s microphone can feed back through its speakers. Connect headphones or use an audio interface.";
 
 #[derive(Default)]
 pub(super) struct Monitoring {
@@ -27,6 +27,9 @@ impl Session {
             return Err(SessionError::say(
                 "Select an audio track to monitor its input.",
             ));
+        }
+        if on {
+            self.core.editor.check_not_frozen([track])?;
         }
         // An agent can ask for what is so already. That lets no input through again that was
         // too loud, and takes no other one for one that was unplugged.
@@ -240,7 +243,7 @@ impl Recording {
         let risk = !wanted.is_empty() && !core.profile.monitor_anyway.get() && risk;
         self.monitor.checked = Some(Instant::now());
         if risk && !self.monitor.risk {
-            core.notice(SPEAKERS);
+            core.notice(Notice::offering(SPEAKERS, Offer::MonitorAnyway));
         }
         self.monitor.risk = risk;
         if wanted.is_empty()

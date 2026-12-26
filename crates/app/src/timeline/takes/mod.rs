@@ -119,6 +119,10 @@ pub struct Swipe {
 }
 
 impl Swipe {
+    pub fn has_moved(&self) -> bool {
+        self.has_moved
+    }
+
     pub fn whole_take(&self, quick_swipe: bool) -> Option<Choice> {
         let single = matches!(self.choice, Choice::Take(id) if id != self.take);
         let is_whole = self.is_whole || (!self.has_moved && (!quick_swipe || single));

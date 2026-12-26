@@ -170,6 +170,10 @@ impl Pasted {
 }
 
 impl RegionDrag {
+    pub fn moves_pitch(self) -> bool {
+        matches!(self.part, Part::Pitch(_)) && self.now != self.pressed
+    }
+
     /// Selection follows the press. A crossing on either side edits
     /// the outgoing region, which need not be selected.
     pub fn target(self) -> ClipId {
@@ -437,6 +441,9 @@ impl Timeline {
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if cut && self.cut_points(cx) {
+            return cx.notify();
+        }
         if self.copy_chords(cx) || self.copy_tempo(cx) || self.copy_points(cx) {
             if cut {
                 self.delete_selected(cx);
@@ -521,8 +528,7 @@ impl Timeline {
     }
 
     pub(super) fn complain(&self, error: EditError, cx: &mut Context<Self>) {
-        let message = moss_project_session::SessionError::from(error).to_string();
-        self.document.update(cx, |w, cx| w.complain(message, cx));
+        self.document.update(cx, |w, cx| w.complain(error, cx));
     }
 
     pub(super) fn pasted(&mut self, ids: Vec<ClipId>, at: Ticks, cx: &mut Context<Self>) {
@@ -758,7 +764,7 @@ impl Timeline {
                 match session.audition_take(button.clip, button.take, None, true) {
                     Ok(()) => Some(Gesture::Listen(button.clip)),
                     Err(error) => {
-                        w.complain(error.to_string(), cx);
+                        w.complain(error, cx);
                         None
                     }
                 }

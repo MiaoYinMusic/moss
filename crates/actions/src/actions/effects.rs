@@ -220,12 +220,12 @@ fn nearest(name: &str, names: impl Iterator<Item = String>) -> String {
 /// Nobody but the owner can turn its knobs. `None` if it is not somebody else's.
 pub(crate) fn somebody_elses(editor: &moss_project_model::Editor, id: SlotId) -> Option<Problem> {
     let owner = editor.name_of(editor.slot_locked_by(id)?);
+    let text = format!(
+        "This plug-in belongs to {owner}. Ask {owner} to change it, or use the fader, its automation or an effect of your own. If this Mac has the plug-in, use take_over first."
+    );
     Some(Problem {
-        text: format!(
-            "This plug-in belongs to {owner}. Ask {owner} to change it, or use the fader, its automation or an effect of your own. If this Mac has the plug-in, use take_over first."
-        ),
         owner: Some(owner),
-        is_early: false,
+        ..Problem::new(text)
     })
 }
 
@@ -735,6 +735,8 @@ impl Act for SetParameter {
             ));
         }
         let id = slot.id;
+        // Then the plug-in does not run, and nobody knows its parameters.
+        s.editor.check_not_frozen([slot.track])?;
         let slot = s.name_of(Thing::Slot(id));
         let wanted: Vec<_> = match (self.parameter, self.value, self.parameters) {
             (Some(parameter), Some(value), None) => {

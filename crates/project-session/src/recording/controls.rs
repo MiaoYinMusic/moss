@@ -138,6 +138,8 @@ impl Session {
             .filter(|&id| self.can_arm(id))
             .collect();
         let Some(lead) = ids.get(&lead).or_else(|| ids.first()).copied() else {
+            let editor = &self.core.editor;
+            editor.check_not_frozen(self.project().with_subtracks(&members))?;
             return Err(SessionError::say(
                 "Choose an audio track or an instrument of your own to record.",
             ));
@@ -190,6 +192,9 @@ impl Session {
     }
 
     pub(crate) fn arm_linked(&mut self, track: TrackId, on: bool, priority: &[TrackId]) {
+        if on {
+            self.say_if_frozen(track);
+        }
         let mut tracks = self.linked(track, Field::GROUP_RECORD_ENABLE);
         // A group must not send the keyboard to a track without an instrument.
         // Whoever has selected such a track means it.
@@ -215,6 +220,7 @@ impl Session {
             return;
         }
         if !self.can_arm(track) {
+            self.say_if_frozen(track);
             return;
         }
         self.core.mix.armed_instruments.clear();
@@ -224,10 +230,17 @@ impl Session {
         self.recording.track_changed(&mut self.core);
     }
 
+    fn say_if_frozen(&mut self, track: TrackId) {
+        if let Err(error) = self.core.editor.check_not_frozen([track]) {
+            self.core.notice(error);
+        }
+    }
+
     pub(crate) fn can_arm(&self, track: TrackId) -> bool {
         self.core
             .track_kind(track)
             .is_some_and(TrackKind::has_clips)
+            && !self.core.editor.is_frozen(track)
             && self
                 .project()
                 .instrument(track)
@@ -359,7 +372,8 @@ impl Session {
 
     /// Notes that are clicked in an editor sound on `track`, whatever is armed or
     /// selected, until this is called with `None`. Returns `false` while notes are
-    /// recorded: do not play any then, because they would get into the recording.
+    /// recorded: do not play any then, because they would get into the recording. Also for
+    /// a frozen track, which does not hear them.
     pub fn audition(&mut self, track: Option<TrackId>) -> bool {
         self.recording.audition(&mut self.core, track)
     }
