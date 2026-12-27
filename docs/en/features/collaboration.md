@@ -74,7 +74,7 @@ You can choose Together at the same moment as your collaborator, or one after th
 
 While you record, you always listen on your own. What you choose meanwhile counts after the recording, and choosing Together then brings nobody else in. If you stop while the others are already playing, you join them at the next start.
 
-The faces in Together are the other people who are online. Those who play together are bright, and the others are dimmed. A green ring around some of them means that they play together without you. Three dots mean that nobody else is here yet. People has the same two halves.
+The faces in Together are the other people who are online. Those who play together are bright, and the others are dimmed. A green ring around some of them means that they play together without you. Three dots mean that nobody else is here yet. In a narrow window, a number can stand for the faces. People has the same two halves.
 
 Click the question mark beside them to see who plays together now and what the two halves mean. Space still plays while this help is open. Press Esc or click anywhere else to close it.
 

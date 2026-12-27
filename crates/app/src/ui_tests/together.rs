@@ -79,10 +79,13 @@ fn after_a_quick_click_the_tooltip_says_what_is_so(cx: &mut TestAppContext) {
     assert!(!rig.is_shown("Wait for the others"));
 }
 
-/// They are at the end of the half Together, if there is room for them.
+/// They are at the end of the half Together, and go only together with the question mark.
 pub(super) fn faces_fit(rig: &mut Rig) {
     let half = rig.cx.debug_bounds("play-together").unwrap();
-    if let Some(faces) = rig.cx.debug_bounds("together-faces") {
+    let faces = rig.cx.debug_bounds("together-faces");
+    let has_help = rig.cx.debug_bounds("play-together-help").is_some();
+    assert_eq!(faces.is_some(), has_help);
+    if let Some(faces) = faces {
         let is_inside = faces.left() >= half.left() && faces.right() <= half.right();
         assert!(is_inside, "{faces:?} in {half:?}");
     }
