@@ -168,7 +168,10 @@ fn main() -> ExitCode {
     }
     let folder = args.profile_folder();
     #[cfg(feature = "drive")]
-    let is_told = args.language.is_some();
+    let is_told = args
+        .language
+        .as_deref()
+        .is_some_and(|code| code != drive::AS_SET);
     #[cfg(not(feature = "drive"))]
     let is_told = false;
     // Whatever ends before this line speaks English, and so does a driven Moss: no story may depend

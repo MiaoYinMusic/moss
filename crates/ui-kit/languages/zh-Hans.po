@@ -5883,7 +5883,7 @@ msgid "The input could not be remembered. Check that the project folder is writa
 msgstr "无法记住这个输入。请检查项目文件夹是否可以写入，然后再试一次"
 
 msgid "The input device is not connected. Press Create again to go on without it."
-msgstr "输入设备没有连接。如果不需要它，请再按一次“创建”。"
+msgstr "输入设备没有连接。如果没有它也要继续，请再按一次“创建”。"
 
 msgid "The input for calls is not on this device. Choose another one in Settings → Audio."
 msgstr "这个设备上没有通话所用的输入。请在“设置 > 音频”中选取另一个。"

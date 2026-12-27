@@ -770,7 +770,7 @@ impl SettingsWindow {
             let before = this.current.read(cx).language.clone();
             this.change(cx, |s| s.language = code.map(str::to_owned));
             // The next Moss reads the file, so without it there is nothing to promise.
-            if this.message.is_some() {
+            if this.message.is_some() || cx.global::<Preferences>().folder.is_none() {
                 this.current.update(cx, |s, _| s.language = before);
             }
         });
