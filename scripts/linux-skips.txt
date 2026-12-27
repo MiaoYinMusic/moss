@@ -799,6 +799,7 @@ ui_tests::file_drag::the_first_midi_files_meter_and_tempo_also_apply_to_queued_a
 ui_tests::file_drag::unsnapped_audio_and_bar_aligned_midi_match_the_drop
 ui_tests::freeze::a_copy_leaves_a_frozen_track_as_it_is
 ui_tests::freeze::a_drag_on_a_frozen_track_ends_where_it_begins
+ui_tests::freeze::a_message_offers_nothing_in_another_alternative
 ui_tests::freeze::a_notice_offers_only_what_is_left_to_do
 ui_tests::freeze::a_refused_cut_keeps_the_points_selected_and_the_clipboard
 ui_tests::freeze::a_refused_edit_offers_to_unfreeze_the_tracks_that_it_needs

@@ -70,7 +70,11 @@ impl ProjectWindow {
         {
             return;
         }
-        (self.document).update(cx, |w, cx| w.change(cx, |s| s.open_alternative(id)));
+        (self.document).update(cx, |w, cx| {
+            if w.change(cx, |s| s.open_alternative(id)).is_some() {
+                w.notices.song_changed();
+            }
+        });
         self.timeline.update(cx, Timeline::song_changed);
     }
 
