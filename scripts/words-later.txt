@@ -46,12 +46,7 @@ crates/app/src/effect_panel/paint.rs
 crates/app/src/effect_panel/preview.rs
 crates/app/src/effect_panel/slices.rs
 crates/app/src/effect_panel/waveform.rs
-crates/app/src/favorites.rs
-crates/app/src/mixer/plugin_menu.rs
-crates/app/src/mixer/plugin_menu/browser.rs
 crates/app/src/presenters/effects.rs
-crates/app/src/presenters/library.rs
-crates/ui-kit/src/lib.rs
 crates/ui-kit/src/parameters/controls.rs
 crates/effects/src/
 crates/instruments/src/

@@ -13,15 +13,33 @@ msgid "A file of the others is still on its way."
 msgid_plural "{n} files of the others are still on their way."
 msgstr[0] "其他人还有 {n} 个文件没有传到。"
 
+msgid "Add to Favorites"
+msgstr "添加到个人收藏"
+
+msgid "All"
+msgstr "全部"
+
 msgid "All Tracks as Audio Files…"
 msgstr "所有轨道为音频文件…"
+
+msgid "Analyzer"
+msgstr "分析器"
 
 msgctxt "month"
 msgid "Apr"
 msgstr "4月"
 
+msgid "Audio FX"
+msgstr "音频效果"
+
 msgid "Audio File…"
 msgstr "音频文件…"
+
+msgid "Audio Unit"
+msgstr "音频单元"
+
+msgid "Audio Units"
+msgstr "音频单元"
 
 msgctxt "month"
 msgid "Aug"
@@ -36,6 +54,12 @@ msgstr "自动插入模式"
 msgid "Bounce"
 msgstr "并轨"
 
+msgid "Built-in"
+msgstr "内建"
+
+msgid "Bypass"
+msgstr "旁通"
+
 msgid "Cancel"
 msgstr "取消"
 
@@ -44,6 +68,9 @@ msgstr "采集为录音"
 
 msgid "Catch Playhead Position"
 msgstr "跟随播放头位置"
+
+msgid "Category"
+msgstr "类别"
 
 msgid "Check for Updates…"
 msgstr "检查更新…"
@@ -56,6 +83,12 @@ msgstr "重新打开这个项目后，请再次选择“共享”。"
 
 msgid "Choose another project folder. {error}"
 msgstr "请选择其他项目文件夹。{error}"
+
+msgid "Clear"
+msgstr "清除"
+
+msgid "Click the star of a plug-in to add it here."
+msgstr "点按插件旁的星标，把它添加到这里。"
 
 msgid "Close"
 msgstr "关闭"
@@ -124,6 +157,9 @@ msgctxt "month"
 msgid "Dec"
 msgstr "12月"
 
+msgid "Delay"
+msgstr "延迟"
+
 msgid "Delete"
 msgstr "删除"
 
@@ -135,6 +171,9 @@ msgstr "删除所有轨道自动化"
 
 msgid "Delete Automation"
 msgstr "删除自动化"
+
+msgid "Delete Group"
+msgstr "删除组"
 
 msgid "Delete Marker"
 msgstr "删除标记"
@@ -157,8 +196,23 @@ msgstr "放弃"
 msgid "Discard Recording"
 msgstr "放弃录音"
 
+msgid "Distortion"
+msgstr "失真"
+
+msgid "Drum"
+msgstr "鼓"
+
+msgid "Dynamics"
+msgstr "动态"
+
+msgid "EQ"
+msgstr "均衡器"
+
 msgid "Edit"
 msgstr "编辑"
+
+msgid "Empty"
+msgstr "空"
 
 msgid "Export"
 msgstr "导出"
@@ -169,6 +223,9 @@ msgstr "向下扩展轨道选择"
 msgid "Extend Track Selection Up"
 msgstr "向上扩展轨道选择"
 
+msgid "Favorites"
+msgstr "个人收藏"
+
 msgctxt "month"
 msgid "Feb"
 msgstr "2月"
@@ -178,6 +235,9 @@ msgstr "文件"
 
 msgid "Files being imported haven’t reached the server."
 msgstr "正在导入的文件还没有传到服务器。"
+
+msgid "Filter"
+msgstr "滤音器"
 
 msgid "Flatten Take Folder"
 msgstr "展平分段文件夹"
@@ -206,6 +266,9 @@ msgstr "冻结轨道"
 msgid "Functions"
 msgstr "功能"
 
+msgid "Generator"
+msgstr "发生器"
+
 msgid "Global Tracks"
 msgstr "全局轨道"
 
@@ -224,6 +287,9 @@ msgstr "跳到位置…"
 msgid "Go to Previous Marker and Set Locators"
 msgstr "跳到上一个标记并设定定位符"
 
+msgid "Group"
+msgstr "组"
+
 msgid "Import"
 msgstr "导入"
 
@@ -232,6 +298,9 @@ msgstr "导入音频文件…"
 
 msgid "Input Monitoring"
 msgstr "输入监听"
+
+msgid "Instrument"
+msgstr "乐器"
 
 msgid "It was built from source and does not update itself. The releases are on github.com/{repository}/releases."
 msgstr "这个版本是从源代码构建的，不会自动更新。正式发布的版本在 github.com/{repository}/releases。"
@@ -266,15 +335,24 @@ msgstr "稍后"
 msgid "Loop Regions"
 msgstr "循环片段"
 
+msgid "MIDI FX"
+msgstr "MIDI 效果"
+
 msgid "MIDI File…"
 msgstr "MIDI 文件…"
 
 msgid "Making “{name}” from the template “{template}”…"
 msgstr "正在用模板“{template}”创建“{name}”…"
 
+msgid "Manufacturer"
+msgstr "厂商"
+
 msgctxt "month"
 msgid "Mar"
 msgstr "3月"
+
+msgid "Mastering"
+msgstr "母带处理"
 
 msgctxt "month"
 msgid "May"
@@ -297,6 +375,9 @@ msgstr "最小化"
 
 msgid "Mix"
 msgstr "混音"
+
+msgid "Modulation"
+msgstr "调制"
 
 msgid "Moss connects them from this Mac. Until you open the project again, everybody works on a copy of their own. Then all changes come together."
 msgstr "大家是通过这台 Mac 连接的。你离开后，每个人先在自己的副本上继续工作。等你再次打开项目，所有更改会合并到一起。"
@@ -329,14 +410,23 @@ msgstr "重新打开这个项目并连接到服务器后，Moss 会继续同步�
 msgid "Moss {version} is the newest version."
 msgstr "Moss {version} 已是最新版本。"
 
+msgid "Move Down"
+msgstr "下移"
+
 msgid "Move Region to Playhead Position"
 msgstr "将片段移到播放头位置"
+
+msgid "Move Up"
+msgstr "上移"
 
 msgid "Move the template “{name}” to the Trash?"
 msgstr "要将模板“{name}”移到废纸篓吗？"
 
 msgid "Move to Trash"
 msgstr "移到废纸篓"
+
+msgid "Multi"
+msgstr "多重效果"
 
 msgid "Mute Regions"
 msgstr "静音片段"
@@ -349,6 +439,12 @@ msgstr "新建音频轨道"
 
 msgid "New Comp"
 msgstr "新建合成"
+
+msgid "New Group"
+msgstr "新建组"
+
+msgid "New Group…"
+msgstr "新建组…"
 
 msgid "New Region"
 msgstr "新片段"
@@ -368,14 +464,23 @@ msgstr "从模板新建"
 msgid "New…"
 msgstr "新建…"
 
+msgid "No Plug-in"
+msgstr "没有插件"
+
 msgid "No Templates"
 msgstr "没有模板"
+
+msgid "No matching plug-ins"
+msgstr "没有匹配的插件"
 
 msgid "Normalize Region Gain…"
 msgstr "正常化片段增益…"
 
 msgid "Not all files of the others can arrive any more. Save it again to go without them."
 msgstr "其他人有些文件已经传不过来了。再保存一次，就会略过缺少的文件。"
+
+msgid "Nothing in this group fits this slot"
+msgstr "这个组里没有适合此插槽的插件"
 
 msgctxt "month"
 msgid "Nov"
@@ -400,6 +505,9 @@ msgstr "打开最近使用"
 msgid "Open…"
 msgstr "打开…"
 
+msgid "Other"
+msgstr "其他"
+
 msgid "Overlapping Audio Recordings"
 msgstr "重叠音频录音"
 
@@ -414,6 +522,12 @@ msgstr "粘贴"
 
 msgid "People"
 msgstr "成员"
+
+msgid "Piano"
+msgstr "钢琴"
+
+msgid "Pitch Shift"
+msgstr "变调"
 
 msgid "Play from Selection"
 msgstr "从选择位置播放"
@@ -448,6 +562,9 @@ msgstr "退出 Moss"
 msgid "Quit anyway?"
 msgstr "仍要退出吗？"
 
+msgid "Recent"
+msgstr "最近使用"
+
 msgid "Record"
 msgstr "录音"
 
@@ -463,6 +580,12 @@ msgstr "片段为音频文件…"
 msgid "Regions in Place…"
 msgstr "原位并轨片段…"
 
+msgid "Remove from Favorites"
+msgstr "从个人收藏移除"
+
+msgid "Rename Group"
+msgstr "给组重新命名"
+
 msgid "Rename Marker…"
 msgstr "给标记重新命名…"
 
@@ -475,8 +598,14 @@ msgstr "给分段或合成重新命名…"
 msgid "Rename Track…"
 msgstr "给轨道重新命名…"
 
+msgid "Rename…"
+msgstr "重新命名…"
+
 msgid "Render Track for Others"
 msgstr "为其他人渲染轨道"
+
+msgid "Reopen Moss to change the favorites."
+msgstr "重新打开 Moss 后才能更改个人收藏。"
 
 msgid "Repeat Regions"
 msgstr "重复片段"
@@ -502,8 +631,17 @@ msgstr "重启"
 msgid "Restart anyway?"
 msgstr "仍要重启吗？"
 
+msgid "Restoration"
+msgstr "修复"
+
+msgid "Reverb"
+msgstr "混响"
+
 msgid "Rewind"
 msgstr "倒回"
+
+msgid "Sampler"
+msgstr "采样器"
 
 msgid "Save"
 msgstr "保存"
@@ -525,6 +663,12 @@ msgstr "保存为模板…"
 
 msgid "Saved the template “{name}”."
 msgstr "已保存模板“{name}”。"
+
+msgid "Scanning {done} of {total}"
+msgstr "正在扫描 {done} / {total}"
+
+msgid "Search Plug-ins"
+msgstr "搜索插件"
 
 msgid "Search Project Audio"
 msgstr "搜索项目音频"
@@ -641,6 +785,9 @@ msgstr "显示/隐藏分段"
 msgid "Show/Hide Tempo Track"
 msgstr "显示/隐藏速度轨道"
 
+msgid "Side Chain"
+msgstr "侧链"
+
 msgid "Slice at Flex Markers"
 msgstr "在 Flex 标记处切片"
 
@@ -649,6 +796,9 @@ msgstr "在瞬变标记处切片"
 
 msgid "Snap to Grid"
 msgstr "吸附到网格"
+
+msgid "Software Instrument"
+msgstr "软件乐器"
 
 msgid "Some changes haven’t reached the server."
 msgstr "有些更改还没有传到服务器。"
@@ -661,14 +811,26 @@ msgctxt "key"
 msgid "Space"
 msgstr "空格键"
 
+msgid "Spatial"
+msgstr "空间"
+
 msgid "Split Regions at Playhead Position"
 msgstr "在播放头位置拆分片段"
+
+msgid "Star {plugin}"
+msgstr "收藏 {plugin}"
 
 msgid "Stay Offline"
 msgstr "保持离线"
 
+msgid "Synth"
+msgstr "合成器"
+
 msgid "Take Folder"
 msgstr "分段文件夹"
+
+msgid "Take Over"
+msgstr "接手"
 
 msgid "Take Over Instrument"
 msgstr "接手乐器"
@@ -681,6 +843,9 @@ msgstr "当前的录音还没有传到服务器。"
 
 msgid "The latest plug-in settings files and their edits may not reach the server."
 msgstr "最新的插件设置文件和相关更改可能来不及传到服务器。"
+
+msgid "The plug-in was inserted. Check permissions for the recent plug-ins list. {error}"
+msgstr "插件已插入。请检查最近使用的插件列表的权限。{error}"
 
 msgid "The project was closed before all files of the others were here."
 msgstr "其他人的文件还没有全部传到，项目就关闭了。"
@@ -700,6 +865,9 @@ msgstr "未能保存模板“{name}”。{why}"
 msgid "This is Moss {version}."
 msgstr "当前版本是 Moss {version}。"
 
+msgid "This plug-in is unavailable. Check Plug-ins in Settings and try again."
+msgstr "这个插件不可用。请查看设置中的“插件”，然后重试。"
+
 msgid "This project connects to {server}. Connect?"
 msgstr "这个项目通过 {server} 共享。要连接吗？"
 
@@ -714,6 +882,9 @@ msgstr "开关通道条独奏"
 
 msgid "Toggle Track Record Enable"
 msgstr "开关轨道录音启用"
+
+msgid "Tools"
+msgstr "工具"
 
 msgid "Track"
 msgstr "轨道"
@@ -730,6 +901,9 @@ msgstr "移调 −1 个八度"
 msgid "Transpose −1 Semitone"
 msgstr "移调 −1 个半音"
 
+msgid "Unavailable"
+msgstr "不可用"
+
 msgid "Undo"
 msgstr "撤销"
 
@@ -738,6 +912,9 @@ msgstr "撤销历史记录"
 
 msgid "Unfreeze Track"
 msgstr "解冻轨道"
+
+msgid "Unknown"
+msgstr "未知"
 
 msgid "Unknown date"
 msgstr "未知日期"
@@ -756,6 +933,9 @@ msgstr "“Plug-ins”必须是一个真正的文件夹。"
 
 msgid "View"
 msgstr "显示"
+
+msgid "Vocals"
+msgstr "人声"
 
 msgid "Wait"
 msgstr "等待"
@@ -790,6 +970,9 @@ msgstr "缩放以适合所选内容或所有内容"
 msgid "macOS could not open the window. {error}"
 msgstr "macOS 无法打开窗口。{error}"
 
+msgid "with {instrument}"
+msgstr "与 {instrument} 一起"
+
 msgid "{command}: {way}"
 msgstr "{command}：{way}"
 
@@ -811,6 +994,9 @@ msgstr[0] "{names} 还在编辑这个项目。"
 
 msgid "{pending} {anyway}"
 msgstr "{pending}{anyway}"
+
+msgid "{plugin} · Locked by {who}"
+msgstr "{plugin} · 由 {who} 锁定"
 
 msgid "“{name}” is not a Moss project. Choose a folder that ends in .moss."
 msgstr "“{name}”不是 Moss 项目。请选择以 .moss 结尾的文件夹。"

@@ -25,3 +25,8 @@ crates/ui-kit/src/icons.rs
 crates/ui-kit/src/text_field/mod.rs "Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText"
+
+# Ids, and what a search for a format finds.
+crates/app/src/mixer/plugin_menu.rs "Audio Units AU"
+crates/app/src/mixer/plugin_menu.rs "menu-Favorites"
+crates/app/src/mixer/plugin_menu.rs "menu-Moss"
