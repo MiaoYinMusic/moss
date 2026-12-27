@@ -210,6 +210,13 @@ impl Recording {
         self.written.extend(self.copies.look(core));
     }
 
+    /// The same, where nobody waits for a tick.
+    fn look_at_copies_offline(&mut self, core: &mut Core) {
+        if self.copies.answers_at_once(core) {
+            self.look_at_copies(core);
+        }
+    }
+
     /// See [`SafetyCopies::held_back`].
     pub fn held_back(&self, core: &Core) -> Option<ChangeId> {
         self.copies.held_back(core)
@@ -860,6 +867,7 @@ impl Recording {
         let tracks = tracks.chain(takes.audio.iter().map(|take| take.facts.track));
         let tracks: Vec<_> = tracks.collect();
         let regions = self.arrive(core, takes);
+        self.look_at_copies_offline(core);
         if !self.is_undone {
             Self::recorded(core, tracks, &regions);
         }
@@ -1578,6 +1586,7 @@ impl Recording {
                 core.notice(message);
             }
             self.copies.landed(core, Some(path), None);
+            self.look_at_copies_offline(core);
             self.interrupted.remove(place);
             return Ok(());
         }
@@ -1603,6 +1612,7 @@ impl Recording {
         let landed = core.editor.landed(path);
         if let Some(take) = landed {
             self.copies.landed(core, Some(path), take.file);
+            self.look_at_copies_offline(core);
         }
         landed.is_some()
     }

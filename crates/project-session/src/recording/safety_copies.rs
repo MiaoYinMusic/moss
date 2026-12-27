@@ -82,15 +82,20 @@ impl SafetyCopies {
         if self.flushing.is_none() && self.again_at.is_none_or(|at| at <= now) {
             self.start(core);
         }
-        // Without a sound device, the time stands still until the next tick.
-        let is_slow = !core.is_offline;
-        #[cfg(test)]
-        let is_slow = is_slow || self.disk.is_some();
         let mut found = found.unwrap_or_default();
-        if !is_slow {
+        if self.answers_at_once(core) {
             found.extend(self.wait(core));
         }
         found
+    }
+
+    /// Without a sound device, the time stands still until the next tick.
+    pub fn answers_at_once(&self, core: &Core) -> bool {
+        #[cfg(test)]
+        if self.disk.is_some() {
+            return false;
+        }
+        core.is_offline
     }
 
     /// Before the song closes or goes to another folder. Asks once for what is left.
