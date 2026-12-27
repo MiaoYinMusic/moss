@@ -31,7 +31,7 @@ use crate::settings::{
 };
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::{TextField, TextFieldEvent};
-use crate::{widgets, widgets::theme};
+use crate::{application, updates, widgets, widgets::theme};
 
 const WIDTH: f32 = 720.0;
 /// Two rows. More inputs than that are reached by scrolling.
@@ -276,7 +276,7 @@ enum Tab {
 impl Tab {
     fn height(self) -> f32 {
         match self {
-            Self::General => 344.0,
+            Self::General => 428.0,
             Self::Automation => 130.0,
             Self::Audio => 600.0,
             Self::Midi => 416.0,
@@ -744,12 +744,45 @@ impl SettingsWindow {
                  If you choose none, you get one that nobody else has."
             ))))
             .child(div().h_4())
+            .child(section(t!("Language")))
+            .child(self.language(cx))
+            .child(div().h_4())
             .child(section(t!("Updates")))
             .child(row("").child(updates))
             .child(row("").child(hint(t!(
                 "This is Moss {version}. It changes to a new version when you quit.",
-                version = crate::updates::Version::current()
+                version = updates::Version::current()
             ))))
+    }
+
+    /// The names of the languages stay as they are, so that everybody finds the way back.
+    fn language(&self, cx: &Context<Self>) -> Div {
+        let choice = self.current.read(cx).language.as_deref();
+        let next = words::chosen(choice);
+        let languages: Vec<_> = words::languages().collect();
+        let of_system = languages.iter().find(|(code, _)| *code == words::system());
+        let system = of_system.map(|(_, name)| t!("System ({language})", language = name));
+        let mut choices = vec![(None, system.unwrap_or_default())];
+        choices.extend((languages.iter()).map(|(code, name)| (Some(*code), (*name).to_owned())));
+        // Another Moss may know the code. This one goes with the computer then.
+        let selected = choice.filter(|it| *it == next).map(|_| next);
+        let menu = self.menu("language", choices, &selected, cx, |this, code, cx| {
+            this.change(cx, |s| s.language = code.map(str::to_owned));
+        });
+        let row = row("").child(div().w(px(272.0)).child(menu));
+        if next == words::running() {
+            return row;
+        }
+        match updates::can_restart(cx) {
+            true => row.child(
+                widgets::button("restart", t!("Restart"))
+                    .on_click(|_, _, cx| cx.defer(application::restart)),
+            ),
+            false => row.child(
+                hint(t!("Counts from the next start of Moss."))
+                    .debug_selector(|| "language-later".into()),
+            ),
+        }
     }
 
     fn menu<T: PartialEq + Clone + 'static>(
@@ -2035,6 +2068,46 @@ mod tests {
         assert_eq!(profile.server_address(), "original.test:8443");
         assert!(profile.server_key().is_empty());
         assert_eq!(profile.servers().len(), 1);
+    }
+
+    /// Tests speak English, on every computer.
+    #[gpui::test]
+    fn another_language_waits_for_the_next_start(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        assert!(!rig.shows("restart") && !rig.shows("language-later"));
+        // Nobody can open this Moss again, as for one on Linux or without its app.
+        for (choice, code, is_later) in [
+            ("language-2", Some("zh-Hans"), true),
+            ("language-1", Some("en"), false),
+            ("language-2", Some("zh-Hans"), true),
+            ("language-0", None, false),
+        ] {
+            rig.click("language");
+            rig.click(choice);
+            assert_eq!(rig.saved().language.as_deref(), code);
+            assert_eq!(rig.shows("language-later"), is_later, "{choice}");
+            assert!(!rig.shows("restart"));
+        }
+        rig.cx.update(|_, cx| updates::tests::let_restart(cx));
+        rig.click("language");
+        rig.click("language-2");
+        assert!(rig.shows("restart") && !rig.shows("language-later"));
+    }
+
+    #[gpui::test]
+    fn the_language_of_another_moss_stays_until_there_is_a_choice(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        let change = |cx: &mut App| change_settings(cx, |s| s.language = Some("tlh".into()));
+        rig.cx.update(|_, cx| change(cx)).unwrap();
+        rig.cx.run_until_parked();
+        assert!(!rig.shows("language-later"));
+        rig.click("updates");
+        assert_eq!(rig.saved().language.as_deref(), Some("tlh"));
+        rig.click("language");
+        rig.click("language-1");
+        assert_eq!(rig.saved().language.as_deref(), Some("en"));
     }
 
     #[gpui::test]

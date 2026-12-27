@@ -284,7 +284,7 @@ impl NotesWindow {
         window.remove_window();
         if self.offer.is_some() && self.offer == super::ready(cx) {
             match name {
-                "Restart Now" => cx.defer(application::restart),
+                "Restart Now" => cx.defer(application::update),
                 "When I Quit" => cx.global_mut::<Updates>().is_wanted = true,
                 _ => {}
             }

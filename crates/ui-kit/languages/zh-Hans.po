@@ -1312,6 +1312,9 @@ msgstr "无法更新插件库。{error}"
 msgid "Count-in"
 msgstr "预备拍"
 
+msgid "Counts from the next start of Moss."
+msgstr "下次启动 Moss 时生效。"
+
 msgid "Cowbell"
 msgstr "牛铃"
 
@@ -2657,6 +2660,10 @@ msgstr "左右偏移"
 
 msgid "LFO To"
 msgstr "LFO 目标"
+
+# With the English word, for whoever has chosen Chinese by mistake.
+msgid "Language"
+msgstr "语言 (Language)"
 
 msgid "Last Touched: {name}"
 msgstr "上次触碰：{name}"
@@ -5638,6 +5645,9 @@ msgstr "系统设置（{name}）"
 
 msgid "Tab  Sustain"
 msgstr "Tab  延音"
+
+msgid "System ({language})"
+msgstr "跟随系统（{language}）"
 
 msgid "Tab for the next chord, Shift-Tab for the previous one."
 msgstr "按 Tab 键到下一个和弦，按 Shift-Tab 到上一个。"

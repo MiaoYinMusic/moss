@@ -1345,11 +1345,20 @@ pub fn quit(cx: &mut App) {
 }
 
 /// Quits, and opens the same project in the new version.
+pub fn update(cx: &mut App) {
+    restart_as(true, cx);
+}
+
+/// Quits, and opens the same project again. Only an update changes the version.
 pub fn restart(cx: &mut App) {
-    ask_to_end(Leaving::Restart, cx, |cx| {
+    restart_as(false, cx);
+}
+
+fn restart_as(is_update: bool, cx: &mut App) {
+    ask_to_end(Leaving::Restart, cx, move |cx| {
         let path = project(cx).and_then(|workspace| workspace.read(cx).session().path());
         let options = cx.global::<Application>().args.for_restart(path);
-        updates::restart_with(options, cx);
+        updates::restart_with(options, is_update, cx);
         quit_now(cx);
     });
 }
@@ -2310,6 +2319,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_restart_for_the_language_leaves_a_waiting_update_alone(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &["--mute"], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(|cx| {
+            assert!(updates_by_itself(cx));
+            place.stage_with_notes("Louder.", cx);
+            restart(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None, "it is closed and saved");
+        let song = rig.folder().join("Song.moss").into_os_string();
+        let options = cx.update(Place::take_restart).unwrap();
+        assert_eq!(options, ["--mute".into(), song]);
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+        // The next Moss has it, and changes to it when it quits.
+        cx.update(|cx| {
+            place.reopen(cx);
+            assert_eq!(updates::ready(cx).unwrap().to_string(), "99.1.0");
+            updates::at_quit(cx);
+        });
+        assert_eq!(place.installed_version(), "Moss 99.1.0 (abc1234)");
+    }
+
+    #[gpui::test]
+    fn what_nobody_can_open_again_only_quits(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(|cx| {
+            assert!(!updates::can_restart(cx));
+            restart(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+        cx.update(|cx| updates::at_quit(cx));
+    }
+
+    #[gpui::test]
     fn a_manual_check_joins_the_automatic_one(cx: &mut TestAppContext) {
         let (rig, place) = (Rig::without_project("Ann"), Place::new());
         begin(&rig, &[], cx);
@@ -2387,10 +2436,18 @@ mod tests {
         cx.run_until_parked();
         updates::tests::click(cx, "accept");
         cx.run_until_parked();
-        assert!(cx.pending_prompt().unwrap().0.contains("Ben"));
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
-        assert!(cx.update(Place::take_restart).is_none());
+        // For another language, Moss asks the same.
+        for is_for_the_language in [false, true] {
+            if is_for_the_language {
+                cx.update(restart);
+                cx.run_until_parked();
+            }
+            let question = cx.pending_prompt().unwrap().0;
+            assert!(question.contains("Ben"), "{question}");
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            assert!(cx.update(Place::take_restart).is_none());
+        }
         assert!(
             cx.update(|cx| project(cx) == Some(&open) && open.read(cx).session().sharing().is_host)
         );
