@@ -112,7 +112,7 @@ impl Notes {
                 .person(id)
                 .map(|p| p.name.as_str())
                 .filter(|name| !name.is_empty())
-                .unwrap_or("another musician")
+                .unwrap_or(t!("another musician"))
                 .to_owned()
         });
         let limit = right_limit(project, clip);
@@ -228,7 +228,7 @@ impl Notes {
                     .and_then(|(id, source)| {
                         session.project().clip(id).filter(|c| c.source == source)
                     })
-                    .ok_or("Select a MIDI region to edit its notes.")?
+                    .ok_or(n!("Select a MIDI region to edit its notes.").0)?
                     .clone();
                 if let RollEvent::Controls {
                     verb,
@@ -392,7 +392,7 @@ fn place(
                     .any(|c| c.id != id && c.start < alias.end() && c.repeats_until > old_end))
         {
             return Err(EditError::Impossible(
-                "Move the notes earlier or make room after the linked MIDI region.",
+                n!("Move the notes earlier or make room after the linked MIDI region.").0,
             ));
         }
     }
@@ -415,23 +415,23 @@ fn edit(
     event: &RollEvent,
 ) -> Result<Vec<u128>, EditError> {
     let label = match event {
-        RollEvent::Add { .. } => "Add Note",
-        RollEvent::Move { .. } => "Move Notes",
-        RollEvent::Copy { .. } => "Copy Notes",
-        RollEvent::Cut { .. } => "Cut Notes",
-        RollEvent::Paste { .. } => "Paste Notes",
-        RollEvent::Repeat { .. } => "Repeat Notes",
-        RollEvent::MoveToPlayhead { .. } => "Move Notes to Playhead",
-        RollEvent::Split { .. } => "Split Notes",
-        RollEvent::Join { .. } => "Join Notes",
-        RollEvent::ForceLegato { .. } => "Force Legato",
-        RollEvent::RemoveOverlaps { .. } => "Remove Overlaps",
-        RollEvent::Resize { .. } => "Resize Notes",
-        RollEvent::Delete { .. } => "Delete Notes",
-        RollEvent::SetVelocity { .. } => "Change Velocity",
-        RollEvent::Quantize { .. } => "Quantize Notes",
-        RollEvent::Transpose { .. } => "Transpose Notes",
-        _ => return Err(EditError::Impossible("Select notes to edit.")),
+        RollEvent::Add { .. } => n!("Add Note").0,
+        RollEvent::Move { .. } => n!("Move Notes").0,
+        RollEvent::Copy { .. } => n!("Copy Notes").0,
+        RollEvent::Cut { .. } => n!("Cut Notes").0,
+        RollEvent::Paste { .. } => n!("Paste Notes").0,
+        RollEvent::Repeat { .. } => n!("Repeat Notes").0,
+        RollEvent::MoveToPlayhead { .. } => n!("Move Notes to Playhead").0,
+        RollEvent::Split { .. } => n!("Split Notes").0,
+        RollEvent::Join { .. } => n!("Join Notes").0,
+        RollEvent::ForceLegato { .. } => n!("Force Legato").0,
+        RollEvent::RemoveOverlaps { .. } => n!("Remove Overlaps").0,
+        RollEvent::Resize { .. } => n!("Resize Notes").0,
+        RollEvent::Delete { .. } => n!("Delete Notes").0,
+        RollEvent::SetVelocity { .. } => n!("Change Velocity").0,
+        RollEvent::Quantize { .. } => n!("Quantize Notes").0,
+        RollEvent::Transpose { .. } => n!("Transpose Notes").0,
+        _ => return Err(EditError::Impossible(n!("Select notes to edit.").0)),
     };
     editor.group(label, |e| {
         let ids = apply_event(e, clip, head, event)?;
@@ -570,9 +570,9 @@ fn apply_event(
                 source,
                 &notes,
                 if legato {
-                    "Force Legato"
+                    n!("Force Legato").0
                 } else {
-                    "Remove Overlaps"
+                    n!("Remove Overlaps").0
                 },
             )?;
             ids
@@ -590,7 +590,7 @@ fn apply_event(
                     })
                 })
                 .collect();
-            editor.change_notes(source, &notes, "Change Velocity")?;
+            editor.change_notes(source, &notes, n!("Change Velocity").0)?;
             return Ok(values.into_keys().collect());
         }
         RollEvent::Move { ids, ticks, keys } => {
@@ -611,7 +611,7 @@ fn apply_event(
                     note.length = note.length.saturating_add(*ticks);
                 }
             }
-            editor.change_notes(source, &notes, "Resize Notes")?;
+            editor.change_notes(source, &notes, n!("Resize Notes").0)?;
             ids
         }
         RollEvent::Quantize { ids, grid, options } => {
@@ -622,7 +622,7 @@ fn apply_event(
             editor.delete_notes(source, &model_ids(ids))?;
             return Ok(Vec::new());
         }
-        _ => return Err(EditError::Impossible("select notes to edit")),
+        _ => return Err(EditError::Impossible(n!("select notes to edit").0)),
     };
     Ok(keep.clone())
 }

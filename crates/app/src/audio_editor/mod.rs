@@ -793,9 +793,9 @@ impl AudioEditor {
                     cx.emit(AudioEvent::Flex {
                         clip: held.clip,
                         label: match (is_moved, held.points.len()) {
-                            (true, _) => "Move Flex Marker",
-                            (false, 1) => "Add Flex Marker",
-                            (false, _) => "Add Flex Markers",
+                            (true, _) => n!("Move Flex Marker").0,
+                            (false, 1) => n!("Add Flex Marker").0,
+                            (false, _) => n!("Add Flex Markers").0,
                         },
                         points: held.points,
                     });

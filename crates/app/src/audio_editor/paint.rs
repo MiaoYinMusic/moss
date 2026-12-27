@@ -29,10 +29,11 @@ const HANDLE: f32 = 7.0;
 const ROOTS: [&str; 12] = [
     "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
 ];
-const SCALES: [(&str, u16); 3] = [
-    ("Chromatic", 0xfff),
-    ("Major", PitchScale::MAJOR),
-    ("Minor", PitchScale::MINOR),
+const CHROMATIC: Text = n!("Chromatic");
+const SCALES: [(Text, u16); 3] = [
+    (CHROMATIC, 0xfff),
+    (n!("Major"), PitchScale::MAJOR),
+    (n!("Minor"), PitchScale::MINOR),
 ];
 
 pub fn mode_name(mode: FlexMode) -> Text {
@@ -136,8 +137,8 @@ impl Render for AudioEditor {
         )
         .size_full();
         let nothing = match &self.content {
-            None => Some("Select an audio region to edit it."),
-            Some(c) if c.regions.is_empty() => Some("There is no audio on this track yet."),
+            None => Some(t!("Select an audio region to edit it.")),
+            Some(c) if c.regions.is_empty() => Some(t!("There is no audio on this track yet.")),
             Some(_) => None,
         };
         div()
@@ -276,23 +277,27 @@ impl AudioEditor {
         selected.sort_unstable();
         selected.dedup();
         let caption = match (c, selected.len()) {
-            (None, _) => "No Region Selected".to_owned(),
+            (None, _) => t!("No Region Selected").to_owned(),
             (Some(c), 0) => c.name.clone(),
             (Some(c), 1) if is_comp => c.name.clone(),
             (Some(_), 1) => region.map(|r| r.name.clone()).unwrap_or_default(),
-            (Some(c), count) => format!("{} · {count} regions selected", c.name),
+            (Some(c), count) => t!(
+                count,
+                "{name} · {n} region selected" | "{name} · {n} regions selected",
+                name = c.name
+            ),
         };
         let mode = c.and_then(|c| c.mode);
-        let flex = widgets::icon_button("audio-flex", "Flex", Icon::Flex, mode.is_some())
+        let flex = widgets::icon_button("audio-flex", t!("Flex"), Icon::Flex, mode.is_some())
             .tooltip(widgets::tip(hint::<ToggleFlex>()))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(AudioEvent::ToggleFlex)));
-        let snap = widgets::icon_button("audio-snap", "Snap", Icon::Snap, self.grid.is_on)
+        let snap = widgets::icon_button("audio-snap", t!("Snap"), Icon::Snap, self.grid.is_on)
             .tooltip(widgets::tip(hint::<ToggleSnap>()))
             .on_click(cx.listener(|editor, _, _, cx| {
                 editor.grid.is_on = !editor.grid.is_on;
                 cx.notify();
             }));
-        let mode_name = mode.map_or("Off", |mode| mode_name(mode).look_up());
+        let mode_name = mode.map_or(t!("Off"), |mode| mode_name(mode).look_up());
         widgets::toolbar()
             // Keep related controls together when the inspector or a side
             // panel leaves too little room for one row.
@@ -311,7 +316,7 @@ impl AudioEditor {
                 div()
                     .flex_none()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Audio"),
+                    .child(t!("Audio")),
             )
             .child(
                 div()
@@ -400,11 +405,16 @@ impl AudioEditor {
     fn scale_lines(&self) -> Vec<MenuLine<Self>> {
         let scales = SCALES.map(|(name, mask)| {
             let is_used = self.pitch.scale.intervals == mask;
-            let id = format!("pitch-{name}");
-            MenuLine::new(id, name, is_used, move |editor: &mut Self, _, _| {
-                editor.menu = None;
-                editor.pitch.scale.intervals = mask;
-            })
+            let id = format!("pitch-{}", name.0);
+            MenuLine::new(
+                id,
+                name.look_up(),
+                is_used,
+                move |editor: &mut Self, _, _| {
+                    editor.menu = None;
+                    editor.pitch.scale.intervals = mask;
+                },
+            )
         });
         scales.into()
     }
@@ -808,18 +818,18 @@ impl AudioEditor {
         let name = SCALES
             .iter()
             .find(|(_, mask)| *mask == scale.intervals)
-            .map_or("Chromatic", |s| s.0);
+            .map_or(CHROMATIC, |s| s.0);
         let group = || div().flex().flex_none().items_center().gap(px(8.));
         let quantize = group()
             .child(
                 widgets::group().child(
                     widgets::icon_button(
                         "pitch-scissors",
-                        "Scissors",
+                        t!("Scissors"),
                         Icon::Scissors,
                         self.pitch.scissors,
                     )
-                    .tooltip(widgets::tip("Split pitch notes (I)"))
+                    .tooltip(widgets::tip(t!("Split pitch notes (I)")))
                     .on_click(cx.listener(|e, _, _, cx| {
                         e.pitch.scissors = !e.pitch.scissors;
                         cx.notify();
@@ -827,10 +837,10 @@ impl AudioEditor {
                 ),
             )
             .child(
-                widgets::button("pitch-time", "Quantize Time")
+                widgets::button("pitch-time", t!("Quantize Time"))
                     .on_click(cx.listener(|e, _, _, cx| e.quantize(cx))),
             )
-            .child("Scale Quantize")
+            .child(t!("Scale Quantize"))
             .child(
                 widgets::group()
                     .child(self.menu_button(
@@ -839,14 +849,14 @@ impl AudioEditor {
                         ROOTS[scale.root as usize],
                         cx,
                     ))
-                    .child(self.menu_button(Menu::Scale, "pitch-scale", name, cx)),
+                    .child(self.menu_button(Menu::Scale, "pitch-scale", name.look_up(), cx)),
             );
         let correction = group()
-            .child("Pitch Correction")
+            .child(t!("Pitch Correction"))
             .child(slider)
             .child(div().w(px(36.)).text_right().child(format!("{strength}%")))
             .child(
-                widgets::button("pitch-apply", "Apply").on_click(cx.listener(
+                widgets::button("pitch-apply", t!("Apply")).on_click(cx.listener(
                     move |e, _, _, cx| e.pitch_command(PitchAction::Correct(scale, strength), cx),
                 )),
             );
@@ -931,7 +941,7 @@ impl AudioEditor {
             label(
                 window,
                 cx,
-                "Analysing pitch…".into(),
+                t!("Analysing pitch…").into(),
                 body.left() + px(12.),
                 body.center().y,
                 theme::text(),
@@ -942,7 +952,8 @@ impl AudioEditor {
             label(
                 window,
                 cx,
-                "No notes found. Try a solo voice or bass, or transpose the whole region.".into(),
+                t!("No notes found. Try a solo voice or bass, or transpose the whole region.")
+                    .into(),
                 body.left() + px(12.),
                 body.center().y,
                 theme::text(),

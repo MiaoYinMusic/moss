@@ -740,7 +740,7 @@ fn slot_status(status: SlotStatus) -> SlotState {
         SlotStatus::Ready | SlotStatus::SomebodyElses(_) => SlotState::Ready,
         SlotStatus::Frozen => SlotState::Frozen,
         SlotStatus::Late => SlotState::Late,
-        SlotStatus::Crashed(reason) => SlotState::Crashed(reason),
+        SlotStatus::Crashed(reason) => SlotState::Crashed(words::say(&reason)),
         SlotStatus::NotInstalled => {
             SlotState::Missing(t!("Install the plug-in and rescan it in Settings.").into())
         }

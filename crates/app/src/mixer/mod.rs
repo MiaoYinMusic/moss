@@ -114,7 +114,7 @@ impl Render for Mixer {
             .text_color(theme::text_dim())
             .text_xs()
             .when(self.order.is_empty(), |d| {
-                d.items_center().justify_center().child("No Tracks")
+                d.items_center().justify_center().child(t!("No Tracks"))
             })
             .children(self.order.iter().enumerate().map(|(i, track)| {
                 let stack = self.stacks[i];
@@ -203,10 +203,10 @@ impl GroupSlot {
 
     pub fn label(&self) -> String {
         if !self.active && self.selected.is_some() {
-            return "Groups Off".into();
+            return t!("Groups Off").into();
         }
         match self.names.as_slice() {
-            [] => "Group".into(),
+            [] => t!("Group").into(),
             [name] => name.clone(),
             [first, rest @ ..] => format!("{first} +{}", rest.len()),
         }
@@ -214,9 +214,9 @@ impl GroupSlot {
 
     pub fn tip(&self) -> String {
         if self.names.is_empty() {
-            "Choose a group".into()
+            t!("Choose a group").into()
         } else {
-            self.names.join(", ")
+            self.names.join(t!(", " as list))
         }
     }
 }
@@ -379,7 +379,7 @@ impl GroupPanel {
 
         column()
             .w(px(187.))
-            .child(heading("Groups"))
+            .child(heading(t!("Groups")))
             .child(
                 div()
                     .id("group-list")
@@ -389,7 +389,7 @@ impl GroupPanel {
             )
             .child(div().flex().gap_1().my_3().children(colours))
             .child(
-                widgets::button("delete-group", "Delete Group").on_click(cx.listener(
+                widgets::button("delete-group", t!("Delete Group")).on_click(cx.listener(
                     move |this, _, w, cx| {
                         this.document
                             .update(cx, |w, cx| w.edit(cx, |e| e.delete_group(id)));
@@ -416,15 +416,15 @@ impl GroupPanel {
                 }))
         };
         let switches = [
-            (Field::GROUP_VOLUME, "Volume"),
-            (Field::GROUP_MUTE, "Mute"),
-            (Field::GROUP_PAN, "Pan"),
-            (Field::GROUP_SOLO, "Solo"),
-            (Field::GROUP_RECORD_ENABLE, "Record Enable"),
-            (Field::GROUP_AUTOMATION_MODE, "Automation Mode"),
-            (Field::GROUP_COLOUR, "Color"),
-            (Field::GROUP_REGION_SELECTION, "Region Selection"),
-            (Field::GROUP_QUANTIZE_LOCKED, "Quantize Locked"),
+            (Field::GROUP_VOLUME, t!("Volume")),
+            (Field::GROUP_MUTE, t!("Mute")),
+            (Field::GROUP_PAN, t!("Pan")),
+            (Field::GROUP_SOLO, t!("Solo")),
+            (Field::GROUP_RECORD_ENABLE, t!("Record Enable")),
+            (Field::GROUP_AUTOMATION_MODE, t!("Automation Mode")),
+            (Field::GROUP_COLOUR, t!("Color")),
+            (Field::GROUP_REGION_SELECTION, t!("Region Selection")),
+            (Field::GROUP_QUANTIZE_LOCKED, t!("Quantize Locked")),
         ];
 
         let sends = Field::GROUP_SENDS
@@ -443,9 +443,14 @@ impl GroupPanel {
             });
         column()
             .w(px(223.))
-            .child(heading("Linked Controls"))
+            .child(heading(t!("Linked Controls")))
             .children(switches.map(|(field, label)| switch(field, label)))
-            .child(div().mt_2().text_color(theme::text_dim()).child("Sends"))
+            .child(
+                div()
+                    .mt_2()
+                    .text_color(theme::text_dim())
+                    .child(t!("Sends")),
+            )
             .child(div().flex().justify_between().mt_1().children(sends))
     }
 
@@ -470,7 +475,7 @@ impl GroupPanel {
                     }))
             });
 
-        column().flex_1().child(heading("Members")).child(
+        column().flex_1().child(heading(t!("Members"))).child(
             div()
                 .id("group-members")
                 .flex_1()
@@ -491,7 +496,7 @@ impl GroupPanel {
             .flex()
             .flex_col()
             .child(
-                widgets::panel_title("Group Settings").child(
+                widgets::panel_title(t!("Group Settings")).child(
                     widgets::close("close-groups")
                         .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
                 ),
@@ -528,7 +533,7 @@ impl Menus for GroupPanel {
             return Vec::new();
         }
         let track = self.track;
-        let new = MenuLine::new("new-group", "New Group", false, Self::create);
+        let new = MenuLine::new("new-group", t!("New Group"), false, Self::create);
         let groups = project.groups().map(|g| {
             let id = g.id;
             let on = project.group_members(id).any(|t| t == track);
@@ -554,14 +559,14 @@ impl Menus for GroupPanel {
                 this.settings(id, cx);
             }
         };
-        let mut settings = MenuLine::new("group-settings", "Group Settings…", false, open);
+        let mut settings = MenuLine::new("group-settings", t!("Group Settings…"), false, open);
         settings.enabled = first.is_some();
         let is_on = doc.session().groups_active();
         let switch = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             toggle_groups(&this.document, cx);
             this.dismiss(window, cx);
         };
-        let mut active = MenuLine::new("groups-active", "Groups Active", is_on, switch);
+        let mut active = MenuLine::new("groups-active", t!("Groups Active"), is_on, switch);
         active.end = Some(div().text_color(theme::text_dim()).child("⇧G"));
         std::iter::once(new)
             .chain(groups)

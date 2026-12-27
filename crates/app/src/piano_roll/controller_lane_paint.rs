@@ -85,7 +85,7 @@ impl PianoRoll {
             return None;
         }
         const ID: &str = "roll-strip";
-        let name = self.strip.kind.map_or("Velocity".into(), controllers::name);
+        let name = (self.strip.kind).map_or(t!("Velocity").into(), controllers::shown_name);
         let button = div()
             .id(ID)
             .debug_selector(|| ID.to_owned())
@@ -107,7 +107,7 @@ impl PianoRoll {
             .hover(|style| style.bg(theme::control_hover()))
             .child(div().min_w_0().child(name.clone()))
             .child(div().flex_none().child(widgets::chevron()))
-            .tooltip(widgets::tip("Choose velocity or a controller"))
+            .tooltip(widgets::tip(t!("Choose velocity or a controller")))
             // It is no press in the strip.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|r, _, window, cx| {
@@ -194,12 +194,13 @@ impl PianoRoll {
     fn lines_of_kinds(&self) -> Vec<MenuLine<Self>> {
         let used = self.kinds_in_region();
         let line = |kind: Option<ControlKind>| {
-            let name = kind.map_or("Velocity".into(), controllers::name);
+            let english = kind.map_or(n!("Velocity").0.into(), controllers::name);
+            let name = kind.map_or(t!("Velocity").into(), controllers::shown_name);
             let is_used = match kind {
                 Some(kind) => used.contains(&kind),
                 None => !self.notes.sorted.is_empty(),
             };
-            let id = format!("roll-show-{}", name.to_lowercase().replace(' ', "-"));
+            let id = format!("roll-show-{}", english.to_lowercase().replace(' ', "-"));
             let is_shown = self.strip.kind == kind;
             let mut line = MenuLine::new(id, name, is_shown, move |r: &mut Self, _, cx| {
                 r.show_in_strip(kind, cx);
@@ -228,9 +229,9 @@ impl PianoRoll {
         if is_empty || !self.editable() {
             return Vec::new();
         }
-        let name = controllers::name(kind);
-        let delete = format!("Delete All {name}");
-        let thin = format!("Thin Out {name}");
+        let controller = controllers::shown_name(kind);
+        let delete = t!("Delete All {controller}", controller);
+        let thin = t!("Thin Out {controller}", controller);
         vec![
             command("roll-delete-all", delete, move |r, cx| {
                 r.delete_all_controls(kind, cx);
@@ -249,24 +250,24 @@ impl PianoRoll {
         let can_edit = has_selection && self.editable();
         let mut lines = Vec::new();
         if can_edit {
-            lines.push(command("roll-cut", "Cut".into(), move |r, cx| {
+            lines.push(command("roll-cut", t!("Cut").into(), move |r, cx| {
                 r.copy_controls(kind, cx);
-                r.delete_controls(kind, "Cut", cx);
+                r.delete_controls(kind, n!("Cut"), cx);
             }));
         }
         if has_selection {
-            lines.push(command("roll-copy", "Copy".into(), move |r, cx| {
+            lines.push(command("roll-copy", t!("Copy").into(), move |r, cx| {
                 r.copy_controls(kind, cx);
             }));
         }
         if self.can_paste_controls() {
-            lines.push(command("roll-paste", "Paste".into(), |r, cx| {
+            lines.push(command("roll-paste", t!("Paste").into(), |r, cx| {
                 r.paste_controls(cx);
             }));
         }
         if can_edit {
-            lines.push(command("roll-delete", "Delete".into(), move |r, cx| {
-                r.delete_controls(kind, "Delete", cx);
+            lines.push(command("roll-delete", t!("Delete").into(), move |r, cx| {
+                r.delete_controls(kind, n!("Delete"), cx);
             }));
         }
         lines.extend(self.lines_for_all());
@@ -330,14 +331,16 @@ impl PianoRoll {
     /// What is written next to the pointer during a drag.
     pub(super) fn strip_tag(&self, drag: &StripDrag, c: &RollContent) -> Option<String> {
         let kind = self.strip.kind?;
-        let name = controllers::name(kind);
+        let name = controllers::shown_name(kind);
         let position = |tick| Position::of(tick + c.offset, &c.bars, self.grid.division_length());
         let value = |amount| controllers::text(kind, amount);
         let hold = |range: Range<Ticks>| {
             let length = (range.end - range.start) / TICKS_PER_SHOWN_TICK;
-            format!(
-                "{name}    {}    Length {length} ticks",
-                position(range.start)
+            t!(
+                "{controller}    {position}    Length {length} ticks",
+                controller = name,
+                position = position(range.start),
+                length
             )
         };
         Some(match drag {
