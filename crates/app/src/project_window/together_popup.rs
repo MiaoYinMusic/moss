@@ -19,9 +19,9 @@ use crate::widgets::{self, Floating, theme};
 const BUBBLE_TIME: Duration = Duration::from_secs(10);
 const BUBBLE_WIDTH: f32 = 292.0;
 const BUBBLE_HEIGHT: f32 = 100.0;
-/// Below the upper edge of the half Together, which is 12 below that of the window.
+/// Below the upper edge of the half Together, which is 12 below that of the control bar.
 const BUBBLE_TOP: f32 = 47.0;
-/// What else lies over the tracks begins here in the window while the bubble is there.
+/// What else lies over the tracks begins so far below the title row while the bubble is there.
 pub const BELOW_BUBBLE: f32 = 12.0 + BUBBLE_TOP + BUBBLE_HEIGHT + 8.0;
 
 pub enum TogetherPopup {

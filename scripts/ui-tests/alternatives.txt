@@ -1,6 +1,6 @@
 # scripts/ui-tests/run-one-window.sh target/alternatives scripts/ui-tests/alternatives.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
 choose Low Tide.moss
 key cmd-shift-s
@@ -15,7 +15,7 @@ key enter
 wait-gone #alternative-create
 wait-state "alternative Slow"
 # Only Slow gets this tempo.
-double 621,25
+double 621,53
 key cmd-a
 type 84
 key enter
@@ -56,14 +56,13 @@ menu File > Project Alternatives > Edit Alternatives…
 wait-for #alternatives-done
 wait-idle
 shot list.png
-click #alternative-1
-click #alternative-rename
+click #alternative-rename-1
 key cmd-a
 type Slower
 shot rename.png
 key enter
 wait-idle
-click #alternative-delete
+click #alternative-delete-1
 wait-for #alternatives-deleted
 click #alternatives-deleted
 wait-for #alternative-restore-1 "Restore"
@@ -73,9 +72,97 @@ click #alternative-restore-1
 wait-gone #alternatives-deleted
 click #alternatives-done
 wait-gone #alternatives-done
-menu File > Project Alternatives > Slower
+# The card comes when the pointer rests on a tab, and says what is different.
+move #alternative-tab-1
+wait-for #alternative-card "Slower"
+wait-for #alternative-difference "36 BPM slower than Main"
+wait-idle
+shot card.png
+move 700,500
+wait-gone #alternative-card
+# The same in the tabs.
+click #alternative-tab-0
+wait-state "alternative Main"
+wait-state "tempo 120 "
+click #alternative-tab-2
+wait-state "alternative Alternative 1"
+click #alternative-menu
+wait-for "Edit Alternatives…"
+wait-idle
+shot tab-menu.png
+click "Rename"
+wait-for #text-field
+key cmd-a
+type Loud
+wait-idle
+shot tab-rename.png
+key enter
+wait-for #alternative-tab-2 "Loud"
+wait-state "alternative Loud"
+right #alternative-tab-1
+click "Rename"
+wait-for #text-field
+key cmd-a
+type Fast
+key escape
+wait-for #alternative-tab-1 "Slower"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 1"
+right #alternative-tab-2
+click "Delete"
+wait-gone "Loud"
+# Those that do not fit are in a menu at the end.
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 2"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 3"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 4"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 5"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 6"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 7"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 8"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 9"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 10"
+size 1120,508
+wait-idle
+shot tabs-narrow.png
+click #menu-more-alternatives
+wait-idle
+shot tabs-more.png
+click "Alternative 9"
+wait-state "alternative Alternative 9"
+wait-for #alternative-menu
+click #alternative-tab-1
 wait-state "alternative Slower"
 wait-state "tempo 84 "
+size 1440,928
 # It opens as it was left.
 key cmd-w
 window start

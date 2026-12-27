@@ -1,12 +1,12 @@
 # scripts/ui-tests/run-one-window.sh target/autopunch scripts/ui-tests/autopunch.txt --demo --clips 0
 # A bar is 120 wide and takes two seconds. Bar 1 begins at 474.
 window main
-size 1440,900
+size 1440,928
 wait-idle
 choose Punch.moss
 key cmd-shift-s
 wait-state "Punch"
-click 303,663
+click 303,691
 # Five bars of one tone, after the count-in.
 microphone 330
 key r
@@ -19,7 +19,7 @@ shot off.png
 # The first range is the bar after that of the playhead. Pull its end to bar 4.
 key ctrl-alt-cmd-p
 wait-state "punch (61440, 122880) on true"
-drag 713,109 834,109
+drag 713,137 834,137
 wait-state "punch (61440, 184320) on true"
 shot strip.png
 microphone 880
@@ -57,7 +57,7 @@ wait-idle
 state nothing.txt
 shot nothing.png
 # Behind the range R is refused.
-click 1074,122
+click 1074,150
 key r
 wait-state "reach the punch range from here."
 shot refused.png
@@ -68,7 +68,7 @@ click #instrument-slot
 type Synth
 key enter
 wait-idle
-click 1148,207
+click #effect-close
 key cmd-k
 key enter
 key r
@@ -98,7 +98,7 @@ shot captured.png
 key cmd-z
 wait-state 0 " start 0 length 61440"
 # The switch and the range come back with the song.
-click 900,122 alt-cmd
+click 900,150 alt-cmd
 wait-state "punch (61440, 184320) on false"
 shot switched-off.png
 key ctrl-alt-cmd-p

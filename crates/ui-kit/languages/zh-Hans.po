@@ -5,6 +5,10 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Stop: 。\n"
 
+msgctxt "comparison"
+msgid " and "
+msgstr "、"
+
 msgctxt "list"
 msgid " and "
 msgstr "、"
@@ -177,6 +181,9 @@ msgstr "要允许这个智能体从这个路径添加插件吗？它以后添加
 
 msgid "Alone"
 msgstr "单独"
+
+msgid "Alternative Menu"
+msgstr "备选菜单"
 
 msgid "Always"
 msgstr "始终"
@@ -1695,6 +1702,12 @@ msgctxt "preset"
 msgid "In Order"
 msgstr "按顺序"
 
+msgid "In {key} instead of {main}"
+msgstr "{key}，主版本是 {main}"
+
+msgid "In {key}, {changes} than Main"
+msgstr "{key}，比主版本 {changes}"
+
 msgid "In {name}"
 msgstr "在“{name}”中"
 
@@ -1970,6 +1983,9 @@ msgstr "长度"
 msgid "Let agents on this Mac work in Moss"
 msgstr "允许这台 Mac 上的智能体在 Moss 中工作"
 
+msgid "Let go of what you are dragging first."
+msgstr "请先松开正在拖移的内容。"
+
 msgid "Level"
 msgstr "电平"
 
@@ -2063,6 +2079,10 @@ msgstr "MIDI 量化"
 
 msgid "MIDI keyboards are not available on Linux yet."
 msgstr "在 Linux 上还不能使用 MIDI 键盘。"
+
+msgctxt "alternative"
+msgid "Main"
+msgstr "主版本"
 
 msgctxt "alternatives"
 msgid "Main"
@@ -2731,6 +2751,9 @@ msgstr "这个组里没有适合此插槽的插件"
 
 msgid "Nothing in this group."
 msgstr "这个组是空的。"
+
+msgid "Nothing was exported, because another alternative is open now. Open “{alternative}” and export again."
+msgstr "未导出任何内容，因为现在打开的是另一个备选。请打开“{alternative}”，然后重新导出。"
 
 msgctxt "month"
 msgid "Nov"
@@ -5479,8 +5502,17 @@ msgstr "{agent}，替 {who} 操作"
 msgid "{bpm} BPM   at  {position}"
 msgstr "{bpm} BPM  ·  位于  {position}"
 
+msgid "{bpm} BPM faster"
+msgstr "快 {bpm} BPM"
+
+msgid "{bpm} BPM slower"
+msgstr "慢 {bpm} BPM"
+
 msgid "{cents} ct"
 msgstr "{cents} ct"
+
+msgid "{changes} than Main"
+msgstr "比主版本 {changes}"
 
 msgid "{choice} selected"
 msgstr "已选择 {choice}"
@@ -5494,6 +5526,9 @@ msgstr "{command}：{way}"
 msgid "{controller}    {position}    Length {length} ticks"
 msgstr "{controller}    {position}    长度 {length} 音位"
 
+msgid "{count} More"
+msgstr "另外 {count} 个"
+
 msgid "{current} of {all}"
 msgstr "{current} / {all}"
 
@@ -5505,12 +5540,6 @@ msgstr "{date} {time}"
 
 msgid "{day} at {time} · {seconds} seconds. Recover this recording where it started?"
 msgstr "{day} {time} · {seconds} 秒。要把这段录音恢复到原来的位置吗？"
-
-msgid "{day} {month}"
-msgstr "{month}{day}日"
-
-msgid "{day} {month} {year}"
-msgstr "{year}年{month}{day}日"
 
 msgid "{db} dB"
 msgstr "{db} dB"
@@ -5539,6 +5568,9 @@ msgstr "{key}    {position}    长度 {length} 音位    力度 {velocity}"
 
 msgid "{length} ms"
 msgstr "{length} ms"
+
+msgid "{month} {day}"
+msgstr "{month}{day}日"
 
 msgid "{month} {day}, {year}"
 msgstr "{year}年{month}{day}日"
@@ -5625,6 +5657,18 @@ msgid "{n} automation point was redundant."
 msgid_plural "{n} automation points were redundant."
 msgstr[0] "有 {n} 个自动化点是多余的，已删除。"
 
+msgid "{n} bar"
+msgid_plural "{n} bars"
+msgstr[0] "{n} 小节"
+
+msgid "{n} bar longer"
+msgid_plural "{n} bars longer"
+msgstr[0] "长 {n} 小节"
+
+msgid "{n} bar shorter"
+msgid_plural "{n} bars shorter"
+msgstr[0] "短 {n} 小节"
+
 msgid "{n} change waiting to send"
 msgid_plural "{n} changes waiting to send"
 msgstr[0] "{n} 项更改等待发送"
@@ -5666,6 +5710,14 @@ msgstr "{n} 个分段"
 msgid "{n} track"
 msgid_plural "{n} tracks"
 msgstr[0] "{n} 个轨道"
+
+msgid "{n} track fewer"
+msgid_plural "{n} tracks fewer"
+msgstr[0] "少 {n} 个轨道"
+
+msgid "{n} track more"
+msgid_plural "{n} tracks more"
+msgstr[0] "多 {n} 个轨道"
 
 msgid "{n} use"
 msgid_plural "{n} uses"

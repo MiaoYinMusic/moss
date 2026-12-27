@@ -2,6 +2,9 @@
 //! the commands, and brings the views and the session together: every view gets
 //! its news here, and what a view wants goes from here to the session.
 
+pub mod alternative_card;
+mod alternative_list;
+pub mod alternative_pictures;
 mod alternatives;
 pub(crate) mod audio_panel;
 pub(super) mod bounce_dialog;
@@ -23,12 +26,15 @@ mod export_dialog;
 pub mod new_stack;
 pub mod new_track;
 mod template_dialog;
+mod title_row;
 pub mod together_popup;
 pub(crate) use alternatives::shown_name;
 
 use crate::timeline::files::{self, Placement};
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -61,6 +67,7 @@ use crate::presenters::mixing::Mixing;
 use crate::presenters::notes::Notes;
 use crate::presenters::people::People;
 use crate::presenters::projects;
+use crate::project_window::alternative_pictures::AlternativePictures;
 use crate::project_window::bounce_dialog::{BounceDialog, with_extension};
 use crate::project_window::control_bar::NumberDrag;
 use crate::project_window::control_bar_input::{ControlBarInput, Subject};
@@ -68,7 +75,7 @@ use crate::project_window::history_panel::{HistoryEvent, HistoryPanel};
 use crate::project_window::inspector::{Quantize, RegionEvent};
 use crate::project_window::job_progress::JobProgress;
 use crate::project_window::layout::{
-    CONTROL_BAR_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side,
+    BARS_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side, TITLE_ROW_HEIGHT,
 };
 use crate::project_window::people_panel::{PeopleEvent, PeoplePanel};
 use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
@@ -88,7 +95,7 @@ const METERS_EVERY: u64 = 3;
 /// How long the display tells that the sound was interrupted.
 const DROPOUTS_SHOWN: Duration = Duration::from_secs(10);
 /// Below the bars and the ruler.
-const BANNER_TOP: f32 = CONTROL_BAR_HEIGHT + 84.0;
+const BANNER_TOP: f32 = BARS_HEIGHT + 84.0;
 /// The state of the window is kept at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 /// How often a copy that waits for files looks whether they are here.
@@ -154,6 +161,10 @@ pub struct ProjectWindow {
     saved: SavedWindow,
     saved_at: Instant,
     title: String,
+    pub title_row: title_row::TitleRow,
+    pub alternatives: Entity<AlternativePictures>,
+    /// How many buttons of the mouse are held, also outside of the window.
+    buttons_down: Rc<Cell<usize>>,
     intervals: u64,
     awake: Option<Awake>,
     /// When settings have changed in the session that are not on disk yet.
@@ -196,6 +207,8 @@ impl ProjectWindow {
         timeline.update(cx, |t, _| t.panels = Some(effects.panels.clone()));
         let roll = cx.new(PianoRoll::new);
         let audio = cx.new(AudioEditor::new);
+        let alternatives = cx.new(|_| AlternativePictures::new(document.clone()));
+        cx.observe(&alternatives, |_, _, cx| cx.notify()).detach();
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
         let audio_panel = cx.new(|cx| audio_panel::AudioPanel::new(document.clone(), window, cx));
@@ -378,6 +391,9 @@ impl ProjectWindow {
             saved,
             saved_at: Instant::now(),
             title: application::title(w, cx),
+            title_row: Default::default(),
+            alternatives,
+            buttons_down: Rc::default(),
             intervals: 0,
             awake: None,
             saving_as: None,
@@ -411,6 +427,8 @@ impl ProjectWindow {
             self.import_errors.clear();
         }
         self.tell_views(&changed, cx);
+        self.alternatives
+            .update(cx, |pictures, cx| pictures.tick(&changed, cx));
         if self.check_together_popup(cx) {
             cx.notify();
         }
@@ -1251,6 +1269,8 @@ impl ProjectWindow {
         let w = self.document.read(cx);
         // Keep the exact selection even if it changes while the panel is open.
         let clips: Vec<_> = w.midi_selection().collect();
+        let editor = w.session().editor();
+        let (song, song_name) = (editor.alternative(), editor.alternative_name());
         let folder = w
             .session()
             .path()
@@ -1275,9 +1295,18 @@ impl ProjectWindow {
                         return;
                     }
                     this.document.update(cx, |w, cx| {
-                        if !w.is_closed() {
-                            w.change(cx, |s| s.export_midi_file_with_notice(&clips, &path));
+                        if w.is_closed() {
+                            return;
                         }
+                        // The same regions can have other notes there.
+                        if w.session().editor().alternative() != song {
+                            let text = n!(
+                                "Nothing was exported, because another alternative is open now. Open “{alternative}” and export again.",
+                                alternative = song_name
+                            );
+                            return w.complain(text, cx);
+                        }
+                        w.change(cx, |s| s.export_midi_file_with_notice(&clips, &path));
                     });
                 }
                 Ok(None) => {}
@@ -1664,6 +1693,18 @@ impl ProjectWindow {
 
     // ---- drawing -----------------------------------------------------------
 
+    pub fn after_the_next_frame(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        // This comes before the next frame is drawn, and what it asks for after that.
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, then);
+            cx.notify();
+        });
+    }
+
     fn render_lower(&mut self, lower: Lower, room: Pixels, cx: &mut Context<Self>) -> Div {
         let mut height = self.layout.lower_height(lower, room);
         // Only grow the default mixer. A musician who moved the splitter
@@ -1769,7 +1810,7 @@ impl ProjectWindow {
         let globals = self.timeline.read(cx).globals.height();
         let top = BANNER_TOP + globals;
         let top = match self.shows_bubble() {
-            true => top.max(together_popup::BELOW_BUBBLE),
+            true => top.max(TITLE_ROW_HEIGHT + together_popup::BELOW_BUBBLE),
             false => top,
         };
         let banner = div()
@@ -1923,7 +1964,7 @@ impl Render for ProjectWindow {
         }
         self.audio_panel
             .update(cx, |panel, cx| panel.remember_focus(window, cx));
-        let room = window.viewport_size().height - px(CONTROL_BAR_HEIGHT);
+        let room = window.viewport_size().height - px(BARS_HEIGHT);
         let full = StyleRefinement::default().size_full();
         let tracks = div()
             .id("tracks")
@@ -1990,6 +2031,7 @@ impl Render for ProjectWindow {
         // These may close what has no place any more.
         self.check_together_popup(cx);
         let control_bar = self.render_control_bar(window, cx);
+        let title_row = self.render_title_row(window, cx);
         self.show_waiting_cards(window, cx);
         let keeps_keys = self.timeline.read(cx).dialog.is_some() || self.has_menu(cx);
         let is_empty_song = self.timeline.read(cx).first.is_some();
@@ -2023,6 +2065,8 @@ impl Render for ProjectWindow {
             .bg(theme::window())
             .text_color(theme::text())
             .text_size(px(13.0))
+            .child(self.watch_buttons())
+            .child(title_row)
             .child(control_bar)
             .child(
                 div()
@@ -2057,6 +2101,7 @@ impl Render for ProjectWindow {
             .children(self.render_dialog(cx))
             .children(self.bounce_dialog.clone())
             .children(self.share_dialog.clone())
+            .children(self.render_handle(cx))
     }
 }
 

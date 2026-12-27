@@ -333,11 +333,11 @@ fn a_command_from_the_menu_bar_closes_an_open_menu(cx: &mut TestAppContext) {
 fn a_menu_goes_with_its_button(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     // In the smallest window, both the dropouts and the others need the place of the division.
-    let smallest = size(px(1120.), px(860.));
+    let smallest = size(MIN_WINDOW.width, WINDOW.height);
     r.cx.simulate_resize(smallest);
     for has_dropouts in [true, false] {
         if !has_dropouts {
-            r.cx.simulate_resize(size(px(1440.), px(860.)));
+            r.cx.simulate_resize(WINDOW);
             super::together::share(&mut r);
         }
         r.click_widget("menu-division");

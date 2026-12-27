@@ -130,7 +130,7 @@ def story():
     assert {"keys", "chords"} <= set(read["inputSchema"]["properties"]["kind"]["enum"])
     key = send("tools/call", {"name": "look"})
     assert receive(key)["isError"], "Off by default"
-    anna.do("size 1560,900", "key cmd-,", "wait-idle", "window settings",
+    anna.do("size 1560,928", "key cmd-,", "wait-idle", "window settings",
             'click "Agents"', "size 640,480", "wait-idle", "click #allow-agents",
             "text settings.txt", "shot agents.png", "key cmd-w", "window main")
     anna.agents()
@@ -148,7 +148,7 @@ def story():
     pending = send("tools/call", {"name": "look"})
     ping = send("ping", {})
     assert receive(ping) == {}
-    anna.do("click #agent-allow", 'wait-for "AI"', "move 500,450", "shot connected.png")
+    anna.do("click #agent-allow", 'wait-for "AI"', "move 500,478", "shot connected.png")
     assert "tracks" in json.loads(receive(pending)["content"][0]["text"])
     initial = tool("look")
     assert not any(t.get("regions") for t in initial["tracks"])
@@ -285,7 +285,7 @@ def story():
     assert agree() == before
     gain_slot = made["done"][-2]["slot"]
     for person in (anna, ben):
-        person.do("size 1560,900", "key cmd-a", "key z", "wait-idle", "shot working.png")
+        person.do("size 1560,928", "key cmd-a", "key z", "wait-idle", "shot working.png")
     other_desk(made["step"])
     trial = dict(label="Try a quiet Synth", id="voice", actions=[
         dict(do="add_effect", track="Low bass", effect="Synth", knobs={"Level": "-30 dB"},

@@ -11,17 +11,10 @@ use moss_media_files::{Hash, Peaks, Store, preview_peaks};
 use moss_project_model::{FileHash, Project, ProjectFolder, SAMPLE_RATE};
 
 use super::StartWindow;
-use super::picture::{MOST_LANES, lane_tracks, width_of};
-use crate::timeline::regions::sample_columns;
-
-/// Over the width of a song. In a window of the usual size, there are two for each point.
-pub(super) const COLUMNS: usize = 1_300;
+use crate::song_picture::{MOST_LANES, Wave, wave_of};
 
 /// How long a song is on the stage before Moss reads it for its waves.
 const PAUSE: Duration = Duration::from_millis(100);
-
-/// The lowest and the highest sample in each column, and `None` where there is nothing to draw.
-pub(super) type Wave = Arc<[Option<(f32, f32)>]>;
 
 pub(super) struct Waves {
     pub song: PathBuf,
@@ -119,92 +112,15 @@ impl Decoder {
     }
 }
 
-/// `None` behind the last lane.
-pub(super) fn wave_of(
-    project: &Project,
-    lane: usize,
-    mut peaks: impl FnMut(FileHash) -> Option<Arc<Peaks>>,
-) -> Option<Wave> {
-    let width = width_of(project);
-    let track = lane_tracks(project).get(lane)?.id;
-    let mut clips: Vec<_> = project.clips_on(track).collect();
-    // As in the picture, what lies on top comes last.
-    clips.sort_by_key(|clip| clip.height());
-    let mut wave = vec![None; COLUMNS];
-    let all = COLUMNS as i64;
-    for clip in clips {
-        let count = (clip.length * all / width + 1) as usize;
-        let columns = (project.recording(clip.source))
-            .and_then(|_| sample_columns(project, clip, count, &mut peaks));
-        for (start, end) in clip.passes() {
-            // Also those that it only touches. The body of the region covers no more than its own.
-            for column in start * all / width..(end * all / width + 1).min(all) {
-                let place = |column: i64| {
-                    let tick = (column * width / all).clamp(start, end) - start;
-                    tick as f64 / clip.length as f64 * count as f64
-                };
-                let first = (place(column) as usize).min(count - 1);
-                let last = (place(column + 1).ceil() as usize).clamp(first + 1, count);
-                let columns = columns.iter().flat_map(|it| &it[first..last]);
-                wave[column as usize] = extremes(columns.copied());
-            }
-        }
-    }
-    Some(wave.into())
-}
-
-pub(super) fn extremes(columns: impl Iterator<Item = (f32, f32)>) -> Option<(f32, f32)> {
-    columns.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::presenters::support::{Rig, until};
+    use crate::song_picture::extremes;
     use crate::start_window::{Recent, StartData};
     use gpui::TestAppContext;
-    use moss_project_model::{Bpm, Loop, NewRecording, TICKS_PER_WHOLE as BAR, TrackKind};
 
     const SECOND: usize = SAMPLE_RATE as usize;
-
-    /// Two bars, the first one quiet and the second one loud, and then the same once more.
-    #[test]
-    fn a_region_looks_like_its_sound_in_every_pass() {
-        let mut rig = Rig::new("Wave");
-        rig.edit(|e| {
-            e.set_bpm(Bpm::new(120.).unwrap())?;
-            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
-            let sound = NewRecording {
-                file: FileHash([1; 32]),
-                frames: 4 * SECOND as u64,
-                beat_zero: 0,
-                bpm: None,
-                follow_tempo: false,
-            };
-            let clip = e.add_recording(track, sound, 0, 0, "")?;
-            e.loop_clips(&[clip], Loop::Until(4 * BAR))
-        })
-        .unwrap();
-        let mut peaks = Peaks::new();
-        for level in [0.25, 0.75] {
-            peaks.append(&vec![level; 2 * SECOND]).unwrap();
-        }
-        let peaks = Arc::new(peaks);
-        let project = rig.project();
-        let wave = wave_of(project, 0, |_| Some(peaks.clone())).unwrap();
-        // Eight bars are shown.
-        let at = |bar: f64| wave[(bar / 8. * COLUMNS as f64) as usize];
-        let percent = |bar| at(bar).map(|(_, high)| (high * 100.).round());
-        let bars = [0.5, 1.5, 2.5, 3.5, 4.5].map(percent);
-        assert_eq!(bars, [Some(25.), Some(75.), Some(25.), Some(75.), None]);
-        assert!(wave_of(project, 1, |_| None).is_none());
-
-        let silent = wave_of(project, 0, |_| None).unwrap();
-        assert!(
-            silent.iter().all(Option::is_none),
-            "not here, so nothing is drawn"
-        );
-    }
 
     fn window(songs: &[&Path], cx: &mut TestAppContext) -> gpui::Entity<StartWindow> {
         let recents = songs.iter().map(|path| Recent {

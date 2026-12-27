@@ -25,12 +25,12 @@ def solo(path):
         f.writeframes(data)
 
 
-together("size 1600,960", "size 1600,960")
+together("size 1600,988", "size 1600,988")
 solo(anna.folder / "Solo.wav")
-anna.do("click 303,243", "choose Solo.wav", "key cmd-shift-i")
+anna.do("click 303,271", "choose Solo.wav", "key cmd-shift-i")
 for player in (anna, ben):
     player.files()
-    player.do("click 560,260", "key e", "wait-idle")
+    player.do("click 560,288", "key e", "wait-idle")
 
 anna.do("click #audio-mode", 'click "Flex Pitch"')
 for player in (anna, ben):
@@ -106,7 +106,7 @@ assert " velocity " not in agree()
 print("Transpose and Fine Tune in the region inspector")
 anna.do("double #Transpose", "wait-idle", "key cmd-a", "type 2", "key enter")
 expect("transpose 2 fine 0")
-anna.do("double 148,192", "wait-idle", "key cmd-a", "type -15", "key enter")
+anna.do("double 148,220", "wait-idle", "key cmd-a", "type -15", "key enter")
 expect("transpose 2 fine -15")
 
 
@@ -125,14 +125,14 @@ anna.do("key cmd-z")
 assert pitches() == before
 
 print("Cut and paste the corrected region")
-anna.do("click 560,260", "key cmd-x")
+anna.do("click 560,288", "key cmd-x")
 assert 'region "Solo"' not in agree()
 anna.do("key cmd-v", "wait-idle")
 expect("transpose 2 fine -15")
 assert pitches() == before
 
 print("Hold the trim point and move the first note")
-anna.do("click #snap", "drag 479,284 493,284", "click #snap", "wait-idle")
+anna.do("click #snap", "drag 479,312 493,312", "click #snap", "wait-idle")
 trimmed = agree()
 region = next(line for line in trimmed.splitlines() if 'region "Solo"' in line)
 source_tick = int(region.split(" source ")[1].split("..")[0])
@@ -163,7 +163,7 @@ print("Edit the third note in a tall track")
 before = pitches()
 assert len(before) == 8
 assert all((int(n[3]) + int(n[5])) % 100 == 0 for n in before)
-anna.do("drag 550,416 550,404")
+anna.do("drag 550,444 550,432")
 after = pitches()
 assert int(after[2][5]) == int(before[2][5]) + 100, after
 anna.do("key cmd-z")

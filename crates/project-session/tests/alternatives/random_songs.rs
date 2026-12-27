@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use moss_project_model::demo::SplitMix64;
-use moss_project_model::{Bpm, Editor, Person};
+use moss_project_model::{AllSongs, Bpm, Editor, Person};
 use moss_project_session::{OfflineInput, SessionError};
 use support::TICK;
 
@@ -70,6 +70,12 @@ fn on_disk(song: &Path, copy: &Path, me: Person) -> (ChangeId, BTreeMap<ChangeId
             all.insert(it.id, Found::of(&editor));
         }
     }
+    let songs = AllSongs::read(copy).unwrap();
+    for (id, last) in songs.last_changes() {
+        assert_eq!(last, editor.last_change(id));
+        assert!(songs.song(id).as_ref() == Some(&all[&id].project), "{id:?}");
+    }
+    assert_eq!(songs.last_changes().count(), all.len());
     drop(editor);
     std::fs::remove_dir_all(copy).unwrap();
     (open, all)
