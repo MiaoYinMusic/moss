@@ -17,6 +17,7 @@ use moss_project_session::{
     Keyboards, Output, PersonState, PluginHost, Profile, Session, Setup, SystemPlugins, Template,
     TemplateCopy,
 };
+use moss_ui_kit::words;
 
 use crate::args::Args;
 use crate::benchmark::Bench;
@@ -131,7 +132,11 @@ impl Parts {
             .map(std::fs::read)
             .transpose()
             .map_err(|e| {
-                format!("Check the sharing certificate file given with --server-root. {e}")
+                // The log gets it, too.
+                format!(
+                    n!("Check the sharing certificate file given with --server-root. {error}"),
+                    error = e
+                )
             })?;
         profile.set_tls_options(moss_sharing::TlsOptions {
             extra_root_pem,
@@ -333,7 +338,7 @@ pub fn ask(
 }
 
 pub fn tell_in_dialog(message: &str, detail: &str, cx: &mut App) {
-    ask(message, detail, &["OK"], cx).detach();
+    ask(message, detail, &[n!("OK")], cx).detach();
 }
 
 // ---- the start window ----------------------------------------------------------
@@ -478,7 +483,7 @@ pub fn perform(event: StartEvent, cx: &mut App) {
         StartEvent::Close => {
             let program = cx.global::<Application>();
             if program.project.is_none() && !program.is_busy {
-                return ask_to_end(&["Quit", "Cancel"], cx, end);
+                return ask_to_end(&[n!("Quit"), n!("Cancel")], cx, end);
             }
             close_start(cx);
         }
@@ -508,9 +513,11 @@ pub fn perform(event: StartEvent, cx: &mut App) {
             open_project(event, cx);
         }
         StartEvent::TrashTemplate(ref template) => {
-            let question = format!("Move the template “{}” to the Trash?", template.name);
-            let detail = "Projects that began with it stay as they are.";
-            let answer = ask(&question, detail, &["Move to Trash", "Cancel"], cx);
+            let name = &template.name;
+            let question = t!("Move the template “{name}” to the Trash?", name);
+            let detail = t!("Projects that began with it stay as they are.");
+            let buttons = &[n!("Move to Trash"), n!("Cancel")];
+            let answer = ask(&question, detail, buttons, cx);
             cx.spawn(async move |cx| {
                 if answer.await == Some(0) {
                     cx.update(|cx| change_start(event, cx));
@@ -563,15 +570,16 @@ fn check(event: &StartEvent) -> Result<(), String> {
         } => {
             if !template.path.join("changes.log").is_file() {
                 let name = &template.name;
-                return Err(format!("The template “{name}” is not there any more."));
+                return Err(t!("The template “{name}” is not there any more.", name));
             }
             template.check().map_err(|error| error.to_string())?;
             ProjectStore::destination(folder, name).map(drop)
         }
         StartEvent::Open { path } if !path.join("changes.log").is_file() => {
             let name = path.file_name().unwrap_or(path.as_os_str()).display();
-            Err(format!(
-                "“{name}” is not a Moss project. Choose a folder that ends in .moss."
+            Err(t!(
+                "“{name}” is not a Moss project. Choose a folder that ends in .moss.",
+                name
             ))
         }
         _ => Ok(()),
@@ -684,7 +692,10 @@ pub fn new_from_template(template: Template, cx: &mut App) {
             };
             perform(event, cx);
         }
-        Err(error) => tell(format!("Choose another project folder. {error}"), cx),
+        Err(error) => {
+            let error = words::say(&error.to_string());
+            tell(t!("Choose another project folder. {error}", error), cx);
+        }
     }
 }
 
@@ -694,7 +705,10 @@ pub fn show_templates(cx: &mut App) {
     match std::fs::create_dir_all(&folder) {
         Ok(()) => cx.open_with_system(&folder),
         Err(error) => {
-            let problem = format!("Moss could not make the folder for templates. {error}");
+            let problem = t!(
+                "Moss could not make the folder for templates. {error}",
+                error
+            );
             cx.defer(|cx| tell(problem, cx));
         }
     }
@@ -750,13 +764,15 @@ pub fn save_template(
             Some(written.await.map_err(|error| error.to_string()))
         } else {
             let why = match document.read_with(cx, |w, _| w.is_closed()) {
-                true => "The project was closed before all files of the others were here.",
-                false => {
-                    "Not all files of the others can arrive any more. \
-                     Save it again to go without them."
-                }
+                true => t!("The project was closed before all files of the others were here."),
+                false => t!("Not all files of the others can arrive any more. \
+                     Save it again to go without them."),
             };
-            Some(Err(format!("The template “{name}” was not saved. {why}")))
+            Some(Err(t!(
+                "The template “{name}” was not saved. {why}",
+                name,
+                why
+            )))
         };
         cx.update(|cx| {
             let saving = &mut cx.global_mut::<Application>().saving;
@@ -772,7 +788,7 @@ pub fn save_template(
         }
         cx.update(|cx| {
             let is_closed = document.read(cx).is_closed();
-            let told = format!("Saved the template “{name}”.");
+            let told = t!("Saved the template “{name}”.", name);
             match saved {
                 Ok(_) if is_closed => note(told, cx),
                 Ok(_) => document.update(cx, |w, cx| {
@@ -813,7 +829,9 @@ fn open_project(event: StartEvent, cx: &mut App) {
             return activate_project(cx);
         }
     }
-    ask_to_leave(&["Close", "Cancel"], cx, |cx| replace_project(event, cx));
+    ask_to_leave(&[n!("Close"), n!("Cancel")], cx, |cx| {
+        replace_project(event, cx)
+    });
 }
 
 fn replace_project(event: StartEvent, cx: &mut App) {
@@ -826,7 +844,12 @@ fn replace_project(event: StartEvent, cx: &mut App) {
     }
     if let StartEvent::FromTemplate { template, name, .. } = &event {
         // It can take a while if it is large, or if Moss still saves it.
-        let told = format!("Making “{name}” from the template “{}”…", template.name);
+        let template = &template.name;
+        let told = t!(
+            "Making “{name}” from the template “{template}”…",
+            name,
+            template
+        );
         note(told, cx);
     }
     let program = cx.global::<Application>();
@@ -936,7 +959,7 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
             match opened {
                 Ok(project) => program.project = Some(project),
                 Err(error) => {
-                    let problem = format!("macOS could not open the window. {error}");
+                    let problem = t!("macOS could not open the window. {error}", error);
                     return show_start(Some(problem), cx);
                 }
             }
@@ -970,7 +993,7 @@ fn centered(size: Size<Pixels>, cx: &App) -> WindowBounds {
 
 /// File > Close, and the red button. Shows the start window instead.
 pub fn close_project(cx: &mut App) {
-    ask_to_leave(&["Close", "Cancel"], cx, |cx| {
+    ask_to_leave(&[n!("Close"), n!("Cancel")], cx, |cx| {
         let program = cx.global::<Application>();
         if program.project.is_some() && !program.is_busy {
             let problem = close_window(cx).err();
@@ -1046,37 +1069,55 @@ fn ask_to_end(
     if is_asking(cx) {
         return;
     }
-    let question = format!(
-        "The template “{name}” is not saved yet. {} anyway?",
-        buttons[0]
+    let question = t!(
+        "The template “{name}” is not saved yet. {anyway}",
+        name,
+        anyway = anyway(buttons[0])
     );
-    let detail = "Moss is still copying it or waiting for files of the others. \
-        It tells you when the template is saved.";
+    let detail = t!(
+        "Moss is still copying it or waiting for files of the others. \
+         It tells you when the template is saved."
+    );
     let answer = ask(&question, detail, buttons, cx);
     after(answer, window, cx, move |cx| {
         ask_to_leave(buttons, cx, then)
     });
 }
 
-fn leave_question(session: &mut Session, action: &str) -> Option<(String, &'static str)> {
+/// `button` is the first one, in English.
+fn leave_question(session: &mut Session, button: &str) -> Option<(String, &'static str)> {
     if session.sharing().is_host {
-        let detail = "Moss connects them from this Mac. Until you open the project again, \
-            everybody works on a copy of their own. Then all changes come together.";
+        let detail = t!(
+            "Moss connects them from this Mac. Until you open the project again, \
+             everybody works on a copy of their own. Then all changes come together."
+        );
         return Some((who_is_left(&session.people())?, detail));
     }
     let pending = session.prepare_to_disconnect()?;
     let sharing = session.sharing();
     let detail = if sharing.invite.is_none() {
-        "Choose Share again when you reopen this project."
+        t!("Choose Share again when you reopen this project.")
     } else if matches!(
         sharing.status,
         moss_project_session::SharingStatus::Refused(_)
     ) {
-        "The server refused the connection. Open Share to see why and reconnect."
+        t!("The server refused the connection. Open Share to see why and reconnect.")
     } else {
-        "Moss will resume syncing when you reopen this project and connect to the server."
+        t!("Moss will resume syncing when you reopen this project and connect to the server.")
     };
-    Some((format!("{pending} {action} anyway?"), detail))
+    let (pending, anyway) = (words::say(&pending), anyway(button));
+    Some((t!("{pending} {anyway}", pending, anyway), detail))
+}
+
+/// The end of a question that has this as its first button.
+fn anyway(button: &str) -> &'static str {
+    match button {
+        "Close" => t!("Close anyway?"),
+        "Quit" => t!("Quit anyway?"),
+        "Restart" => t!("Restart anyway?"),
+        "Save As" => t!("Save As anyway?"),
+        _ => unreachable!("{button} does not leave a project"),
+    }
 }
 
 fn who_is_left(people: &[PersonState]) -> Option<String> {
@@ -1084,18 +1125,23 @@ fn who_is_left(people: &[PersonState]) -> Option<String> {
         .iter()
         .filter(|person| person.is_online && !person.is_me)
         .map(|person| match person.name.as_str() {
-            "" => "Somebody",
+            "" => t!("Somebody" as who),
             name => name,
         })
         .collect();
-    Some(match names[..] {
-        [] => return None,
-        [one] => format!("{one} is still working on this project."),
-        [one, two] => format!("{one} and {two} are still working on this project."),
-        [one, two, ..] => {
-            let more = names.len() - 2;
-            format!("{one}, {two} and {more} more are still working on this project.")
-        }
+    Some(match names.len() {
+        0 => return None,
+        count @ (1 | 2) => t!(
+            count,
+            "{names} is still working on this project."
+                | "{names} are still working on this project.",
+            names = words::listed(&names)
+        ),
+        count => t!(
+            "{names} and {more} more are still working on this project.",
+            names = names[..2].join(t!(", " as list)),
+            more = count - 2
+        ),
     })
 }
 
@@ -1127,12 +1173,12 @@ fn close_session(cx: &mut App) -> Result<(), String> {
 
 /// Moss > Quit, also from a plugin window.
 pub fn quit(cx: &mut App) {
-    ask_to_end(&["Quit", "Cancel"], cx, quit_now);
+    ask_to_end(&[n!("Quit"), n!("Cancel")], cx, quit_now);
 }
 
 /// Quits, and opens the same project in the new version.
 pub fn restart(cx: &mut App) {
-    ask_to_end(&["Restart", "Cancel"], cx, |cx| {
+    ask_to_end(&[n!("Restart"), n!("Cancel")], cx, |cx| {
         let path = project(cx).and_then(|workspace| workspace.read(cx).session().path());
         let options = cx.global::<Application>().args.for_restart(path);
         updates::restart_with(options, cx);
@@ -1148,7 +1194,7 @@ pub fn quit_now(cx: &mut App) {
         return end(cx);
     };
     let answer = window.update(cx, |_, window, cx| {
-        file_dialogs::ask(&problem, None, &["Quit"], window, cx)
+        file_dialogs::ask(&words::say(&problem), None, &[n!("Quit")], window, cx)
     });
     cx.spawn(async move |cx| {
         if let Ok(answer) = answer {
@@ -1188,13 +1234,14 @@ pub fn explain(problem: String) {
                 .child(self.0.clone())
                 .child(
                     div().flex().justify_end().child(
-                        widgets::button("explanation-quit", "Quit")
+                        widgets::button("explanation-quit", t!("Quit"))
                             .px_4()
                             .on_click(|_, _, cx| cx.quit()),
                     ),
                 )
         }
     }
+    let problem = words::say(&problem);
     gpui_platform::application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(|cx| {
@@ -2931,6 +2978,13 @@ mod tests {
         requests.add(vec!["file:///a.moss".into(), "moss://x".into()]);
         assert_eq!(requests.take(), Some("/a.moss".into()));
         assert_eq!(requests.take(), None);
+    }
+
+    #[test]
+    fn every_question_ends_with_its_button() {
+        for button in ["Close", "Quit", "Restart", "Save As"] {
+            assert_eq!(anyway(button), format!("{button} anyway?"));
+        }
     }
 
     #[test]

@@ -1091,7 +1091,7 @@ impl ProjectWindow {
                 if application::project(cx) != Some(&document) {
                     return;
                 }
-                application::ask_to_leave(&["Save As", "Cancel"], cx, move |cx| {
+                application::ask_to_leave(&[n!("Save As"), n!("Cancel")], cx, move |cx| {
                     document.update(cx, |w, cx| {
                         let save = |s: &mut Session| s.save_as_confirmed(&path, as_it_is);
                         if !w.is_closed() && w.change(cx, save).is_some() {
@@ -1127,7 +1127,11 @@ impl ProjectWindow {
         cx: &mut Context<Self>,
     ) -> Option<Task<Option<usize>>> {
         let files = self.files_on_their_way(cx);
-        (files > 0).then(|| ask_to_wait(files, "copy", window, cx))
+        let detail = t!(
+            "Without them, their regions stay silent in the copy for good. \
+             Moss can wait, and then save the copy by itself."
+        );
+        (files > 0).then(|| ask_to_wait(files, detail, window, cx))
     }
 
     /// Onto the selected audio track, or else a new one.
@@ -1781,18 +1785,20 @@ fn restore(w: &mut Workspace, saved: &SavedWindow, cx: &mut Context<Workspace>) 
     }
 }
 
-/// Without the files of the others, their regions stay silent in a `copy` for good.
-fn ask_to_wait(files: usize, copy: &str, window: &mut Window, cx: &mut App) -> Task<Option<usize>> {
-    let question = match files {
-        1 => "A file of the others is still on its way.".to_owned(),
-        files => format!("{files} files of the others are still on their way."),
-    };
-    let detail = format!(
-        "Without them, their regions stay silent in the {copy} for good. \
-         Moss can wait, and then save the {copy} by itself."
+/// `detail` says what becomes of a copy without the files of the others.
+fn ask_to_wait(
+    files: usize,
+    detail: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Option<usize>> {
+    let question = t!(
+        files,
+        "A file of the others is still on its way."
+            | "{n} files of the others are still on their way."
     );
-    let buttons = &["Wait", "Save Anyway", "Cancel"];
-    file_dialogs::ask(&question, Some(&detail), buttons, window, cx)
+    let buttons = &[n!("Wait"), n!("Save Anyway"), n!("Cancel")];
+    file_dialogs::ask(&question, Some(detail), buttons, window, cx)
 }
 
 fn ask_to_connect(
@@ -1804,11 +1810,11 @@ fn ask_to_connect(
         return;
     };
     let answer = file_dialogs::ask(
-        &format!("This project connects to {server}. Connect?"),
-        Some(
-            "Connecting shares this project's edits and media files. Moss remembers your choice for this project and server.",
-        ),
-        &["Stay Offline", "Connect"],
+        &t!("This project connects to {server}. Connect?", server),
+        Some(t!(
+            "Connecting shares this project's edits and media files. Moss remembers your choice for this project and server."
+        )),
+        &[n!("Stay Offline"), n!("Connect")],
         window,
         cx,
     );

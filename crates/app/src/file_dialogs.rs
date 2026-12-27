@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, PathPromptOptions, PromptLevel, Task, Window};
+use gpui::{App, PathPromptOptions, PromptButton, PromptLevel, Task, Window};
+use moss_ui_kit::words;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wanted {
@@ -61,7 +62,8 @@ pub fn save(folder: &Path, name: &str, cx: &App) -> Task<Result<Option<PathBuf>,
     })
 }
 
-/// Returns the index of the button, or `None` if nobody can answer any more.
+/// Returns the index of the button, or `None` if nobody can answer any more. The buttons are
+/// marked with `n!`, and a script answers with their English.
 pub fn ask(
     message: &str,
     detail: Option<&str>,
@@ -76,6 +78,31 @@ pub fn ask(
             buttons.iter().position(|button| *button == answer)
         });
     }
-    let answer = window.prompt(PromptLevel::Warning, message, detail, buttons, cx);
+    let labels = buttons.iter().map(|&it| button(it, words::text("", it)));
+    let labels: Vec<_> = labels.collect();
+    let answer = window.prompt(PromptLevel::Warning, message, detail, &labels, cx);
     cx.spawn(async move |_| answer.await.ok())
+}
+
+/// GPUI gives Escape only to a button that says “Cancel”, if nobody tells it which one it is.
+fn button(english: &str, label: &'static str) -> PromptButton {
+    match english {
+        "OK" => PromptButton::ok(label),
+        "Cancel" => PromptButton::cancel(label),
+        _ => PromptButton::new(label),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_cancels_in_every_language() {
+        assert!(button("Cancel", "取消").is_cancel());
+        assert!(!button("Discard", "丢弃").is_cancel());
+        for english in ["OK", "Cancel", "Discard"] {
+            assert_eq!(button(english, english), english.into());
+        }
+    }
 }

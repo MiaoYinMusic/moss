@@ -9,11 +9,23 @@ msgctxt "list"
 msgid ", "
 msgstr "、"
 
+msgid "A file of the others is still on its way."
+msgid_plural "{n} files of the others are still on their way."
+msgstr[0] "其他人的 {n} 个文件还在传输。"
+
 msgid "All Tracks as Audio Files…"
 msgstr "所有轨道为音频文件…"
 
+msgctxt "month"
+msgid "Apr"
+msgstr "4月"
+
 msgid "Audio File…"
 msgstr "音频文件…"
+
+msgctxt "month"
+msgid "Aug"
+msgstr "8月"
 
 msgid "Auto Input Monitoring"
 msgstr "自动输入监听"
@@ -24,6 +36,9 @@ msgstr "自动插入模式"
 msgid "Bounce"
 msgstr "并轨"
 
+msgid "Cancel"
+msgstr "取消"
+
 msgid "Capture as Recording"
 msgstr "捕捉为录音"
 
@@ -33,11 +48,32 @@ msgstr "跟随播放头位置"
 msgid "Check for Updates…"
 msgstr "检查更新…"
 
+msgid "Check the sharing certificate file given with --server-root. {error}"
+msgstr "请检查 --server-root 指定的共享证书文件。{error}"
+
+msgid "Choose Share again when you reopen this project."
+msgstr "重新打开这个项目后，请再次选择“共享”。"
+
+msgid "Choose another project folder. {error}"
+msgstr "请选择其他项目文件夹。{error}"
+
+msgid "Close"
+msgstr "关闭"
+
 msgid "Close Project"
 msgstr "关闭项目"
 
+msgid "Close anyway?"
+msgstr "仍要关闭吗？"
+
 msgid "Configure Global Tracks…"
 msgstr "配置全局轨道…"
+
+msgid "Connect"
+msgstr "连接"
+
+msgid "Connecting shares this project's edits and media files. Moss remembers your choice for this project and server."
+msgstr "连接后会共享这个项目的编辑和媒体文件。Moss 会记住你对这个项目和服务器的选择。"
 
 msgid "Convert Alias to a Region Copy"
 msgstr "将替身转换为片段拷贝"
@@ -84,6 +120,10 @@ msgstr "剪切"
 msgid "Cycle Mode"
 msgstr "循环模式"
 
+msgctxt "month"
+msgid "Dec"
+msgstr "12月"
+
 msgid "Delete"
 msgstr "删除"
 
@@ -111,6 +151,9 @@ msgstr "删除轨道"
 msgid "Delete Visible Automation on Selected Track"
 msgstr "删除所选轨道上可见的自动化"
 
+msgid "Discard"
+msgstr "丢弃"
+
 msgid "Discard Recording"
 msgstr "丢弃录音"
 
@@ -126,8 +169,15 @@ msgstr "向下扩展轨道选择"
 msgid "Extend Track Selection Up"
 msgstr "向上扩展轨道选择"
 
+msgctxt "month"
+msgid "Feb"
+msgstr "2月"
+
 msgid "File"
 msgstr "文件"
+
+msgid "Files being imported haven’t reached the server."
+msgstr "正在导入的文件还没有传到服务器。"
 
 msgid "Flatten Take Folder"
 msgstr "展平分段文件夹"
@@ -183,11 +233,26 @@ msgstr "导入音频文件…"
 msgid "Input Monitoring"
 msgstr "输入监听"
 
+msgid "It was built from source and does not update itself. The releases are on github.com/{repository}/releases."
+msgstr "它是从源代码构建的，不会自动更新。发布的版本在 github.com/{repository}/releases。"
+
+msgctxt "month"
+msgid "Jan"
+msgstr "1月"
+
 msgid "Join Project…"
 msgstr "加入项目…"
 
 msgid "Join Regions"
 msgstr "接合片段"
+
+msgctxt "month"
+msgid "Jul"
+msgstr "7月"
+
+msgctxt "month"
+msgid "Jun"
+msgstr "6月"
 
 msgid "Keyboard Transpose +1 Semitone"
 msgstr "键盘移调 +1 个半音"
@@ -195,11 +260,25 @@ msgstr "键盘移调 +1 个半音"
 msgid "Keyboard Transpose −1 Semitone"
 msgstr "键盘移调 −1 个半音"
 
+msgid "Later"
+msgstr "稍后"
+
 msgid "Loop Regions"
 msgstr "循环片段"
 
 msgid "MIDI File…"
 msgstr "MIDI 文件…"
+
+msgid "Making “{name}” from the template “{template}”…"
+msgstr "正在用模板“{template}”创建“{name}”…"
+
+msgctxt "month"
+msgid "Mar"
+msgstr "3月"
+
+msgctxt "month"
+msgid "May"
+msgstr "5月"
 
 msgid "Merge"
 msgstr "合并"
@@ -219,8 +298,45 @@ msgstr "最小化"
 msgid "Mix"
 msgstr "混音"
 
+msgid "Moss connects them from this Mac. Until you open the project again, everybody works on a copy of their own. Then all changes come together."
+msgstr "他们通过这台 Mac 相互连接。在你再次打开项目之前，每个人都在自己的副本上工作。之后所有更改会合并到一起。"
+
+msgid "Moss could not be updated."
+msgstr "Moss 无法更新。"
+
+msgid "Moss could not make the folder for templates. {error}"
+msgstr "Moss 无法创建存放模板的文件夹。{error}"
+
+msgid "Moss hasn’t finished checking files for upload."
+msgstr "Moss 还没有检查完要上传的文件。"
+
+msgid "Moss is still copying it or waiting for files of the others. It tells you when the template is saved."
+msgstr "Moss 还在拷贝模板，或者在等其他人的文件。存储好以后会告诉你。"
+
+msgid "Moss is still starting the share."
+msgstr "Moss 还在开始共享。"
+
+msgid "Moss still needs to check or upload {n} file."
+msgid_plural "Moss still needs to check or upload {n} files."
+msgstr[0] "Moss 还需要检查或上传 {n} 个文件。"
+
+msgid "Moss stopped while recording “{track}”."
+msgstr "Moss 在录制“{track}”时中断了。"
+
+msgid "Moss will resume syncing when you reopen this project and connect to the server."
+msgstr "重新打开这个项目并连接到服务器后，Moss 会继续同步。"
+
+msgid "Moss {version} is the newest version."
+msgstr "Moss {version} 是最新版本。"
+
 msgid "Move Region to Playhead Position"
 msgstr "将片段移到播放头位置"
+
+msgid "Move the template “{name}” to the Trash?"
+msgstr "要将模板“{name}”移到废纸篓吗？"
+
+msgid "Move to Trash"
+msgstr "移到废纸篓"
 
 msgid "Mute Regions"
 msgstr "将片段静音"
@@ -258,11 +374,25 @@ msgstr "没有模板"
 msgid "Normalize Region Gain…"
 msgstr "正常化片段增益…"
 
+msgid "Not all files of the others can arrive any more. Save it again to go without them."
+msgstr "其他人的文件已经无法全部传到。再存储一次就不再等这些文件。"
+
+msgctxt "month"
+msgid "Nov"
+msgstr "11月"
+
 msgid "Nudge Region Position Left"
 msgstr "向左挪动片段位置"
 
 msgid "Nudge Region Position Right"
 msgstr "向右挪动片段位置"
+
+msgid "OK"
+msgstr "好"
+
+msgctxt "month"
+msgid "Oct"
+msgstr "10月"
 
 msgid "Open Recent"
 msgstr "打开最近使用"
@@ -297,17 +427,32 @@ msgstr "播放或停止所选音频文件"
 msgid "Project or Section…"
 msgstr "项目或部分…"
 
+msgid "Projects that began with it stay as they are."
+msgstr "用它创建的项目不受影响。"
+
+msgid "Projects that began with the old one stay as they are."
+msgstr "用旧模板创建的项目不受影响。"
+
 msgid "Quantize Selected Regions"
 msgstr "量化所选片段"
 
 msgid "Quick Swipe Comping"
 msgstr "快速扫动合成"
 
+msgid "Quit"
+msgstr "退出"
+
 msgid "Quit Moss"
 msgstr "退出 Moss"
 
+msgid "Quit anyway?"
+msgstr "仍要退出吗？"
+
 msgid "Record"
 msgstr "录音"
+
+msgid "Recover"
+msgstr "恢复"
 
 msgid "Redo"
 msgstr "重做"
@@ -336,6 +481,12 @@ msgstr "为其他人渲染轨道"
 msgid "Repeat Regions"
 msgstr "重复片段"
 
+msgid "Replace"
+msgstr "替换"
+
+msgid "Replace the template “{name}”?"
+msgstr "要替换模板“{name}”吗？"
+
 msgid "Report a Problem…"
 msgstr "报告问题…"
 
@@ -345,17 +496,35 @@ msgstr "还原所有 Flex 编辑"
 msgid "Reset Keyboard Transpose"
 msgstr "还原键盘移调"
 
+msgid "Restart"
+msgstr "重新启动"
+
+msgid "Restart anyway?"
+msgstr "仍要重新启动吗？"
+
 msgid "Rewind"
 msgstr "倒回"
 
 msgid "Save"
 msgstr "存储"
 
+msgid "Save Anyway"
+msgstr "仍然存储"
+
+msgid "Save As"
+msgstr "存储为"
+
+msgid "Save As anyway?"
+msgstr "仍要存储为新项目吗？"
+
 msgid "Save As…"
 msgstr "存储为…"
 
 msgid "Save as Template…"
 msgstr "存储为模板…"
+
+msgid "Saved the template “{name}”."
+msgstr "已存储模板“{name}”。"
 
 msgid "Search Project Audio"
 msgstr "搜索项目音频"
@@ -389,6 +558,10 @@ msgstr "原位并轨所选轨道…"
 
 msgid "Selection as MIDI File…"
 msgstr "所选内容为 MIDI 文件…"
+
+msgctxt "month"
+msgid "Sep"
+msgstr "9月"
 
 msgid "Set Locators by Marker and Enable Cycle"
 msgstr "按标记设定定位符并启用循环"
@@ -477,12 +650,22 @@ msgstr "在瞬变标记处切分"
 msgid "Snap to Grid"
 msgstr "吸附到网格"
 
+msgid "Some changes haven’t reached the server."
+msgstr "有些更改还没有传到服务器。"
+
+msgctxt "who"
+msgid "Somebody"
+msgstr "有人"
+
 msgctxt "key"
 msgid "Space"
 msgstr "空格键"
 
 msgid "Split Regions at Playhead Position"
 msgstr "在播放头位置拆分片段"
+
+msgid "Stay Offline"
+msgstr "保持离线"
 
 msgid "Take Folder"
 msgstr "分段文件夹"
@@ -492,6 +675,36 @@ msgstr "接手乐器"
 
 msgid "Takes"
 msgstr "分段"
+
+msgid "The current recording hasn’t reached the server."
+msgstr "当前的录音还没有传到服务器。"
+
+msgid "The latest plug-in settings files and their edits may not reach the server."
+msgstr "最新的插件设置文件和相关编辑可能无法传到服务器。"
+
+msgid "The project was closed before all files of the others were here."
+msgstr "其他人的文件还没有全部传到，项目就关闭了。"
+
+msgid "The server refused the connection. Open Share to see why and reconnect."
+msgstr "服务器拒绝了连接。请打开“共享”查看原因并重新连接。"
+
+msgid "The template “{name}” is not saved yet. {anyway}"
+msgstr "模板“{name}”还没有存储完。{anyway}"
+
+msgid "The template “{name}” is not there any more."
+msgstr "模板“{name}”已经不在了。"
+
+msgid "The template “{name}” was not saved. {why}"
+msgstr "模板“{name}”没有存储。{why}"
+
+msgid "This is Moss {version}."
+msgstr "这是 Moss {version}。"
+
+msgid "This project connects to {server}. Connect?"
+msgstr "这个项目会连接到 {server}。要连接吗？"
+
+msgid "This project is still in the server's session list."
+msgstr "这个项目还在服务器的会话列表里。"
 
 msgid "Toggle Channel Strip Mute"
 msgstr "切换通道条静音"
@@ -526,6 +739,9 @@ msgstr "撤销历史"
 msgid "Unfreeze Track"
 msgstr "解冻轨道"
 
+msgid "Unknown date"
+msgstr "未知日期"
+
 msgid "Unpack Take Folder"
 msgstr "解开分段文件夹"
 
@@ -538,11 +754,20 @@ msgstr "更新到 Moss {version}…"
 msgid "View"
 msgstr "显示"
 
+msgid "Wait"
+msgstr "等待"
+
 msgid "What's New in Moss"
 msgstr "Moss 新功能"
 
 msgid "Window"
 msgstr "窗口"
+
+msgid "Without them, their regions stay silent in the copy for good. Moss can wait, and then save the copy by itself."
+msgstr "没有这些文件，他们的片段在副本里会一直没有声音。Moss 可以等文件传到，然后自动存储副本。"
+
+msgid "Without them, their regions stay silent in the template for good. Moss can wait, and then save the template by itself."
+msgstr "没有这些文件，他们的片段在模板里会一直没有声音。Moss 可以等文件传到，然后自动存储模板。"
 
 msgid "Zoom Horizontal In"
 msgstr "水平放大"
@@ -559,5 +784,27 @@ msgstr "垂直缩小"
 msgid "Zoom to Fit Selection or All Contents"
 msgstr "缩放以适合所选内容或全部内容"
 
+msgid "macOS could not open the window. {error}"
+msgstr "macOS 无法打开窗口。{error}"
+
+msgid "{day} at {time} · {seconds} seconds. Recover this recording where it started?"
+msgstr "{day} {time} · {seconds} 秒。要把这段录音恢复到开始录制的位置吗？"
+
+msgid "{month} {day}, {year}"
+msgstr "{year}年{month}{day}日"
+
 msgid "{names} and {last}"
 msgstr "{names} 和 {last}"
+
+msgid "{names} and {more} more are still working on this project."
+msgstr "{names} 和另外 {more} 人还在编辑这个项目。"
+
+msgid "{names} is still working on this project."
+msgid_plural "{names} are still working on this project."
+msgstr[0] "{names} 还在编辑这个项目。"
+
+msgid "{pending} {anyway}"
+msgstr "{pending}{anyway}"
+
+msgid "“{name}” is not a Moss project. Choose a folder that ends in .moss."
+msgstr "“{name}”不是 Moss 项目。请选择以 .moss 结尾的文件夹。"
