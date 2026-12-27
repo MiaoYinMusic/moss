@@ -435,7 +435,7 @@ impl AlternativeList {
             .h(px(28.0))
             .rounded(px(7.0))
             .on_click(cx.listener(|this, _, _, cx| this.done(cx)));
-        let middle = div().flex_1().min_w_0().flex().justify_end();
+        let middle = div().flex_1().min_w_0().text_right();
         div()
             .flex_none()
             .h(px(FOOT))
