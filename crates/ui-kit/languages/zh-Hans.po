@@ -8284,7 +8284,7 @@ msgid "turn this parameter in the plug-in"
 msgstr "请在插件中调整这个参数"
 
 msgid "uncategorized error"
-msgstr "找不到服务器的地址"
+msgstr "未知错误"
 
 msgid "undo, going back and saving cannot be a part of another edit"
 msgstr "撤销、回到以前的状态和保存不能是另一个编辑的一部分"
@@ -8294,7 +8294,7 @@ msgid "unexpected data at the end"
 msgstr "末尾有多余的数据"
 
 msgid "unexpected end of file"
-msgstr "对方关闭了连接"
+msgstr "数据提前结束"
 
 msgctxt "why"
 msgid "unexpected second part"
