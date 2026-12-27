@@ -390,7 +390,7 @@ impl Timeline {
                 return;
             }
             w.edit(cx, |e| {
-                e.group("Select Take", |e| {
+                e.group(n!("Select Take").0, |e| {
                     for (clip, choice) in choose {
                         e.choose_take(clip, choice)?;
                     }
@@ -408,7 +408,7 @@ impl Timeline {
         let clips = self.selected_folders(cx);
         self.document.update(cx, |w, cx| {
             w.edit(cx, |e| {
-                e.group("New Comp", |e| {
+                e.group(n!("New Comp").0, |e| {
                     clips
                         .iter()
                         .try_for_each(|clip| e.new_comp(*clip).map(drop))
@@ -435,8 +435,8 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         let title = match choice {
-            Choice::Take(_) => "Rename Take",
-            Choice::Comp(_) => "Rename Comp",
+            Choice::Take(_) => t!("Rename Take"),
+            Choice::Comp(_) => t!("Rename Comp"),
         };
         let field = widgets::Editor::open(
             folder.name_of(choice).to_owned(),
@@ -477,7 +477,7 @@ impl Timeline {
     pub fn unpack_takes(&mut self, to_new_tracks: bool, cx: &mut Context<Self>) {
         let folders = self.selected_folders(cx);
         self.select_result(cx, |e, _| {
-            e.group("Unpack Take Folder", |e| {
+            e.group(n!("Unpack Take Folder").0, |e| {
                 let mut regions = Vec::new();
                 for folder in folders {
                     regions.extend(e.unpack_takes(folder, to_new_tracks)?);

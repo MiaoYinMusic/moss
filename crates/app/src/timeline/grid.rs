@@ -4,6 +4,7 @@ use gpui::Modifiers;
 use moss_project_model::{
     Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks, TimeSignature,
 };
+use moss_ui_kit::words::Text;
 use serde::{Deserialize, Serialize};
 
 /// Lines never get closer than this, in logical pixels.
@@ -21,12 +22,12 @@ pub enum Snap {
 impl Snap {
     pub const ALL: [Self; 4] = [Self::Smart, Self::Bar, Self::Beat, Self::Division];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            Self::Smart => "Smart",
-            Self::Bar => "Bar",
-            Self::Beat => "Beat",
-            Self::Division => "Division",
+            Self::Smart => n!("Smart"),
+            Self::Bar => n!("Bar"),
+            Self::Beat => n!("Beat"),
+            Self::Division => n!("Division"),
         }
     }
 }

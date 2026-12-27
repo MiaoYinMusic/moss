@@ -17,7 +17,7 @@ impl ProjectWindow {
         let globals = &self.timeline.read(cx).globals;
         let tracks = GlobalTrack::ALL.map(|track| {
             let is_seen = globals.shows(track);
-            choice(track.name(), is_seen, move |shell, cx| {
+            choice(track.name().look_up(), is_seen, move |shell, cx| {
                 (shell.timeline).update(cx, |t, cx| t.toggle_global_track(track, cx));
             })
         });
@@ -28,7 +28,7 @@ impl ProjectWindow {
     }
 
     pub(super) fn section_items(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
-        let new = choice("New Section at the End", false, |shell, cx| {
+        let new = choice(t!("New Section at the End"), false, |shell, cx| {
             let track = GlobalTrack::Arrangement;
             (shell.timeline).update(cx, |t, cx| t.add_to_global(track, cx));
         });
@@ -56,7 +56,7 @@ impl ProjectWindow {
                 names,
                 vec![
                     command::<SetLocators>(false),
-                    renamed::<Split>("Split Section at Playhead Position"),
+                    renamed::<Split>(t!("Split Section at Playhead Position")),
                     command::<DeleteSelection>(false),
                 ],
             ],
@@ -65,7 +65,7 @@ impl ProjectWindow {
     }
 
     pub(super) fn marker_items(&self, at: Ticks, cx: &Context<Self>) -> Vec<Vec<Item>> {
-        let create = choice("Create Marker Here", false, move |shell, cx| {
+        let create = choice(t!("Create Marker Here"), false, move |shell, cx| {
             shell.timeline.update(cx, |t, cx| t.add_marker(at, "", cx));
         });
         let mut items = vec![vec![create, command::<ConfigureGlobalTracks>(false)]];
@@ -100,7 +100,7 @@ impl ProjectWindow {
                     .all(|m| m.colour == colour),
                 _ => false,
             };
-            choice(name, active, move |shell, cx| {
+            choice(name.look_up(), active, move |shell, cx| {
                 let selected = &shell.timeline.read(cx).globals.selected;
                 match selected {
                     Selected::Sections(ids) => {
@@ -133,14 +133,14 @@ impl ProjectWindow {
                 .start
         });
         let time = if at.is_none() {
-            "Time Signature Change at Playhead…"
+            t!("Time Signature Change at Playhead…")
         } else {
-            "Time Signature Change Here…"
+            t!("Time Signature Change Here…")
         };
         let key = if at.is_none() {
-            "Key Signature Change at Playhead…"
+            t!("Key Signature Change at Playhead…")
         } else {
-            "Key Signature Change Here…"
+            t!("Key Signature Change Here…")
         };
         let mut items = vec![vec![
             choice(time, false, move |shell, cx| {
@@ -166,12 +166,12 @@ impl ProjectWindow {
         id: Option<moss_project_model::ChordId>,
     ) -> Vec<Vec<Item>> {
         let Some(id) = id else {
-            return vec![vec![choice("Create Chord", false, move |shell, cx| {
+            return vec![vec![choice(t!("Create Chord"), false, move |shell, cx| {
                 shell.timeline.update(cx, |t, cx| t.add_chord(at, cx));
             })]];
         };
         vec![
-            vec![choice("Edit Chord…", false, move |shell, cx| {
+            vec![choice(t!("Edit Chord…"), false, move |shell, cx| {
                 shell.timeline.update(cx, |t, cx| t.edit_chord(id, cx));
             })],
             vec![
@@ -204,13 +204,13 @@ impl ProjectWindow {
         let has_next = leads.peek().is_some();
         let is_ramp = has_next && leads.all(|it| it.bend.is_some());
 
-        let create = choice("Create Tempo Point", false, move |shell, cx| {
+        let create = choice(t!("Create Tempo Point"), false, move |shell, cx| {
             shell.timeline.update(cx, |t, cx| t.add_tempo(at, cx));
         });
-        let enter = choice("Enter Tempo…", false, move |shell, cx| {
+        let enter = choice(t!("Enter Tempo…"), false, move |shell, cx| {
             shell.timeline.update(cx, |_, cx| cx.emit(EditTempo(point)));
         });
-        let ramp = choice("Ramp to Next Tempo", is_ramp, move |shell, cx| {
+        let ramp = choice(t!("Ramp to Next Tempo"), is_ramp, move |shell, cx| {
             let bend = (!is_ramp).then_some(0.0);
             (shell.timeline).update(cx, |t, cx| t.bend_tempo(&selected, bend, cx));
         });
@@ -229,14 +229,14 @@ impl ProjectWindow {
 }
 
 fn colour() -> Item {
-    choice("Color", false, |shell, cx| {
+    choice(t!("Color"), false, |shell, cx| {
         shell.open_popup = Some(Popup::GlobalColour);
         cx.notify();
     })
 }
 
 fn rename() -> Item {
-    choice("Rename…", false, |shell, cx| {
+    choice(t!("Rename…"), false, |shell, cx| {
         shell.timeline.update(cx, |_, cx| cx.emit(RenameGlobal));
     })
 }

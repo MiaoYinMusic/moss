@@ -17,6 +17,7 @@ use moss_project_session::AutomationMode;
 
 pub use crate::mixer::plugin_menu::PluginChoice;
 use crate::mixer::plugin_menu::{Dismiss, PluginCatalog, PluginMenu, Target};
+use crate::settings::input_name;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 
@@ -961,17 +962,18 @@ impl Controls {
                         .flex()
                         .justify_center()
                         .child(icon(Icon::Lock, 13., theme::text_dim()))
-                        .tooltip(widgets::tip(format!(
-                            "Only {player} can play this instrument"
+                        .tooltip(widgets::tip(t!(
+                            "Only {who} can play this instrument",
+                            who = player
                         ))),
                 );
             } else if let Some(armed) = d.armed {
                 let record = button("R", armed, theme::alarm()).ml(px(4.));
                 let record = record.when(d.kind == StripKind::Audio, |d| d.rounded_r_none());
                 let record = record.when(!armed, |d| d.text_color(theme::alarm()));
-                let record = record.tooltip(widgets::tip(
-                    "Record Enable (⌃R) · ⌥-click to disarm other tracks",
-                ));
+                let record = record.tooltip(widgets::tip(t!(
+                    "Record Enable (⌃R) · ⌥-click to disarm other tracks"
+                )));
                 switches = switches.child(record.on_click(cx.listener(
                     move |_, event: &ClickEvent, _, cx| {
                         cx.emit(StripEvent::SetArmed {
@@ -988,7 +990,7 @@ impl Controls {
             let monitor =
                 button("I", !on, theme::cycle())
                     .rounded_l_none()
-                    .tooltip(widgets::tip("Input Monitoring (⌃I)"))
+                    .tooltip(widgets::tip(t!("Input Monitoring (⌃I)")))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(StripEvent::SetMonitoring { track, on })
                     }));
@@ -1170,7 +1172,10 @@ impl Controls {
             {
                 doc.update(cx, |w, cx| {
                     w.complain(
-                        format!("Could not save the recent plug-ins list. {error}"),
+                        n!(
+                            "Could not save the recent plug-ins list. {error}",
+                            error = error
+                        ),
                         cx,
                     )
                 });
@@ -1222,13 +1227,13 @@ impl Controls {
             slot: data.cloned(),
         };
         let empty = if midi {
-            "MIDI FX"
+            n!("MIDI FX")
         } else if instrument {
-            "Instrument"
+            n!("Instrument")
         } else {
-            "Audio FX"
+            n!("Audio FX")
         };
-        let id = data.map_or_else(|| empty.to_owned(), |s| format!("slot-{}", s.id));
+        let id = data.map_or_else(|| empty.0.to_owned(), |s| format!("slot-{}", s.id));
         let mut row = div()
             .id(id.clone())
             .debug_selector(|| id)
@@ -1282,7 +1287,7 @@ impl Controls {
                     }
                 }));
         }
-        let label = data.map_or_else(|| empty.to_owned(), SlotData::label);
+        let label = data.map_or_else(|| empty.look_up().to_owned(), SlotData::label);
         row = widgets::findable(
             row,
             if midi && data.is_some() {
@@ -1305,7 +1310,7 @@ impl Controls {
                 .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                     this.show_menu(target.clone(), e.position(), w, cx)
                 }))
-                .child(empty);
+                .child(empty.look_up());
         };
         Self::filled_slot(row, slot, target, cx)
     }
@@ -1480,9 +1485,13 @@ impl Controls {
                             info.connected > 0
                         };
                         let (id, label, tip) = if add {
-                            ("add-output-bus", "+", "Add Instrument Output")
+                            ("add-output-bus", "+", t!("Add Instrument Output"))
                         } else {
-                            ("remove-output-bus", "−", "Remove Last Instrument Output")
+                            (
+                                "remove-output-bus",
+                                "−",
+                                t!("Remove Last Instrument Output"),
+                            )
                         };
                         widgets::findable(
                             div().relative().debug_selector(|| id.into()).id(id),
@@ -1524,8 +1533,8 @@ impl Controls {
             }
             StripKind::Audio => rack.child(input_slot(track, d.input.unwrap_or_default(), cx)),
             StripKind::Folder => rack,
-            StripKind::Bus => rack.child(strip_caption("Bus")),
-            StripKind::Output => rack.child(strip_caption("Stereo Out")),
+            StripKind::Bus => rack.child(strip_caption(t!("Bus"))),
+            StripKind::Output => rack.child(strip_caption(t!("Stereo Out"))),
         };
         let effects = d.effects().map(Some).chain([None]).take(MAX_FX);
         rack = rack.child(
@@ -1542,7 +1551,7 @@ impl Controls {
                 ),
         );
         if d.kind != StripKind::Output {
-            let empty = menu_slot("new-send", "Sends", cx, move |at, _| {
+            let empty = menu_slot("new-send", t!("Sends"), cx, move |at, _| {
                 StripEvent::OpenSends {
                     track,
                     send: None,
@@ -1665,7 +1674,7 @@ impl Controls {
             .flex_col()
             .gap(px(2.));
         if !matches!(d.kind, StripKind::Output | StripKind::Folder) {
-            let output = d.output.as_deref().unwrap_or("Stereo Out");
+            let output = d.output.as_deref().unwrap_or(t!("Stereo Out"));
             rows = rows.child(
                 menu_slot("output-slot", output, cx, move |at, _| {
                     StripEvent::OpenOutputs { track, at }
@@ -1831,11 +1840,11 @@ fn menu_slot(
 /// Where the sound of an audio track comes from. The others in a shared project have
 /// their own devices, so everybody chooses for themselves.
 fn input_slot(track: u128, input: InputChannels, cx: &Context<Controls>) -> Stateful<Div> {
-    menu_slot("input-slot", &input.to_string(), cx, move |at, _| {
+    menu_slot("input-slot", &input_name(input), cx, move |at, _| {
         StripEvent::OpenInputs { track, at }
     })
     .gap(px(4.))
-    .tooltip(widgets::tip("What this track records from"))
+    .tooltip(widgets::tip(t!("What this track records from")))
     .child(icon(Icon::Chevron, 9.0, theme::text_dim()))
 }
 
@@ -1881,33 +1890,32 @@ impl SlotData {
             None => self.name.clone(),
         };
         match self.state {
-            SlotState::NeedsUpdate => format!("Update Moss · {name}"),
+            SlotState::NeedsUpdate => t!("Update Moss · {name}", name),
             SlotState::Loading => format!("… {name}"),
             SlotState::Crashed(_) => format!("! {name}"),
             SlotState::Missing(_) => format!("? {name}"),
-            SlotState::Late => format!("Late · {name}"),
+            SlotState::Late => t!("Late · {name}", name),
             SlotState::Ready | SlotState::Frozen => name.clone(),
         }
     }
 
     fn tip(&self) -> String {
-        let mut tip = self.name.clone();
-        if let Some(owner) = &self.locked_by {
-            tip.push_str(&format!(" · Locked by {owner}"));
-        }
-        if self.bypassed {
-            tip.push_str(" · Bypassed");
-        }
-        match &self.state {
-            SlotState::Crashed(reason) => tip.push_str(&format!(" · {reason}")),
-            SlotState::Missing(reason) => tip.push_str(&format!(" · Missing. {reason}")),
-            SlotState::NeedsUpdate => tip.push_str(" · Needs a newer Moss"),
-            SlotState::Loading => tip.push_str(" · Loading…"),
-            SlotState::Late => tip.push_str(" · Late audio blocks"),
-            SlotState::Frozen => tip.push_str(" · Frozen"),
-            SlotState::Ready => {}
-        }
-        tip
+        let state = match &self.state {
+            SlotState::Crashed(reason) => Some(reason.clone()),
+            SlotState::Missing(reason) => Some(t!("Missing. {reason}", reason)),
+            SlotState::NeedsUpdate => Some(t!("Needs a newer Moss").into()),
+            SlotState::Loading => Some(t!("Loading…").into()),
+            SlotState::Late => Some(t!("Late audio blocks").into()),
+            SlotState::Frozen => Some(t!("Frozen").into()),
+            SlotState::Ready => None,
+        };
+        let parts = [
+            Some(self.name.clone()),
+            (self.locked_by.as_ref()).map(|who| t!("Locked by {who}", who)),
+            self.bypassed.then(|| t!("Bypassed").into()),
+            state,
+        ];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 }
 

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use moss_project_model::{Clip, ControlId, ControlKind, EditError, Editor, NewControl};
+use moss_ui_kit::words::Text;
 
 use crate::piano_roll::ControlEdit;
 use crate::piano_roll::controllers::name;
@@ -10,6 +11,9 @@ use crate::piano_roll::controllers::name;
 /// How far apart two values may be that thinning out takes for the same, of the whole
 /// travel. A wheel that trembles by one step does not.
 const REDUNDANT: f64 = 0.01;
+
+const OUTSIDE: Text =
+    n!("this is outside of the region. Move the playhead into it, or choose an earlier place");
 
 /// Returns the events that are selected afterwards.
 pub fn edit(
@@ -24,9 +28,7 @@ pub fn edit(
     let is_inside = |tick: i64| (clip.source_start..clip.source_end).contains(&tick);
     let check = |tick| match is_inside(tick) {
         true => Ok(()),
-        false => Err(EditError::Impossible(
-            "this is outside of the region. Move the playhead into it, or choose an earlier place",
-        )),
+        false => Err(EditError::Impossible(OUTSIDE.0)),
     };
     editor.group(&label, |editor| match edit {
         ControlEdit::Add(new) => {

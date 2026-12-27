@@ -69,9 +69,16 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Amp, the envelope of the volume | `振幅` |
 | Threshold | `阈值` |
 | Voice, of a synthesizer or a chord | `声部` |
-| slice, transient | `切片`, `瞬变` |
+| slice (also Slicing), transient | `切片`, `瞬变` |
 | tick | `音位` |
 | Tune and Tone of a drum | `音高`, `音色` |
 | Latch of the Arpeggiator | `保持`. As an automation mode it stays English |
+| section of the Arrangement track | `段落` |
+| tempo point, ramp | `速度点`, `渐变` |
+| Expression, Channel Pressure | `表达式`, `通道压力` |
+| Vibrato, Formant | `颤音`, `共振峰` |
+| Scale Quantize, Pitch Correction | `音阶量化`, `音高修正` |
+| Bypassed, Frozen, Late | `已旁通`, `已冻结`, `超时` |
+| Thin Out | `精简` |
 
 These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor. Their entries with the context `search` are only what a search in the plug-in menu finds, too. Several words can stand there.

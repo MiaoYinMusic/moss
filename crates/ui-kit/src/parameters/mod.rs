@@ -71,6 +71,8 @@ pub fn name_of(p: &Parameter) -> &'static str {
     match p.kind {
         // The keys of a song, or how much stronger notes get.
         Kind::Range { .. } if p.name == "Scale" => crate::t!("Scale" as amount),
+        // The menu of the Mixer, or how much of an effect one hears.
+        Kind::Range { .. } if p.name == "Mix" => crate::t!("Mix" as amount),
         // An automation mode, or that the Arpeggiator holds its notes.
         Kind::Switch if p.name == "Latch" => crate::t!("Latch" as arpeggiator),
         _ => words::text("", p.name),

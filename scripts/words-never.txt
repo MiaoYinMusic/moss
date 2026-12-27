@@ -23,6 +23,9 @@ crates/app/src/issue_report.rs
 crates/ui-kit/src/words/plural.rs
 
 # Drawings, a font, and the names of places where keys work.
+crates/app/src/audio_editor/paint.rs "AudioEditor TextField"
+crates/app/src/piano_roll/paint.rs "PianoRoll TextField"
+crates/app/src/timeline/paint.rs ".SystemUIFont"
 crates/ui-kit/src/editor_paint.rs ".SystemUIFont"
 crates/ui-kit/src/icons.rs
 crates/ui-kit/src/text_field/mod.rs "Composing"
@@ -78,3 +81,32 @@ crates/plugin-host/src/vst3/controller.rs "a reload"
 crates/plugin-host/src/vst3/controller.rs "new buses"
 crates/plugin-host/src/vst3/editor.rs "IPlugView::attached"
 crates/plugin-host/src/vst3/factory.rs "Audio Module Class"
+
+# A unit, and what stays as it is in Logic Pro.
+crates/app/src/audio_editor/paint.rs "{}    {ms:+.1} ms"
+crates/app/src/audio_editor/pitch.rs "{:+.1} ms"
+crates/app/src/audio_editor/pitch.rs "{:+} st"
+crates/app/src/menus/mod.rs "EqP"
+crates/app/src/mixer/channel_strip.rs "-inf"
+crates/app/src/mixer/channel_strip.rs "{} dB"
+crates/app/src/mixer/channel_strip.rs "{} · {} dB"
+crates/app/src/presenters/mixing.rs "SC · {}"
+crates/app/src/timeline/gain.rs "{} dB"
+crates/app/src/timeline/track_header.rs "Latch"
+crates/app/src/timeline/track_header.rs "Read"
+crates/app/src/timeline/track_header.rs "Touch"
+crates/app/src/timeline/track_header.rs "Write"
+
+# The keys of a computer keyboard that play notes.
+crates/app/src/musical_typing.rs "asdfghjkl;'"
+crates/app/src/musical_typing.rs "awsedftgyhujkolp;'"
+
+# Names of groups, sections and takes in the song.
+crates/app/src/mixer/mod.rs "Group {n}"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Bridge"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Chorus"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Intro"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Outro"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Verse"
+crates/app/src/timeline/paint.rs "Take {take}"
+crates/app/src/timeline/paint.rs "Take {}"

@@ -372,28 +372,38 @@ impl Timeline {
                 let markers = self.boxes(GlobalTrack::Marker, cx);
                 let grabbed = markers.iter().find(|it| it.id == drag.grabbed)?;
                 let to = grabbed.time.start + self.markers_later(drag, cx);
-                format!("{}   at  {}", grabbed.name, position(to))
+                t!(
+                    "{name}   at  {position}",
+                    name = grabbed.name,
+                    position = position(to)
+                )
             }
             BoxId::Section(_) if drag.is_border => {
                 let sections = self.boxes(GlobalTrack::Arrangement, cx);
                 let grabbed = sections.iter().find(|it| it.id == drag.grabbed)?;
                 let end = grabbed.time.start + self.dragged_length(drag, &sections, cx);
-                format!("{}   until  {}", grabbed.name, position(end))
+                t!(
+                    "{name}   until  {position}",
+                    name = grabbed.name,
+                    position = position(end)
+                )
             }
             BoxId::Section(_) => {
-                let verb = match drag.modifiers.alt {
-                    true => "Copy",
-                    false => "Move",
-                };
-                let selected = self.selected_boxes(cx);
-                let what = match selected.as_slice() {
-                    [one] => one.name.clone(),
-                    more => format!("{} Sections", more.len()),
-                };
-                format!(
-                    "{verb} {what}   to  {}",
-                    position(self.section_gap(drag, cx).1)
-                )
+                let position = position(self.section_gap(drag, cx).1);
+                match (self.selected_boxes(cx).as_slice(), drag.modifiers.alt) {
+                    ([one], true) => t!("Copy {name}   to  {position}", name = one.name, position),
+                    ([one], false) => t!("Move {name}   to  {position}", name = one.name, position),
+                    (more, true) => t!(
+                        more.len(),
+                        "Copy {n} Section   to  {position}" | "Copy {n} Sections   to  {position}",
+                        position
+                    ),
+                    (more, false) => t!(
+                        more.len(),
+                        "Move {n} Section   to  {position}" | "Move {n} Sections   to  {position}",
+                        position
+                    ),
+                }
             }
         };
         Some((drag.now, text))
@@ -531,7 +541,7 @@ impl Timeline {
             .collect();
         let new = self.document.update(cx, |w, cx| {
             w.edit(cx, |e| {
-                e.group("Copy Markers", |e| {
+                e.group(n!("Copy Markers").0, |e| {
                     let new = copies.iter().map(|(tick, name, colour)| {
                         let id = e.add_marker(*tick, name)?;
                         if colour.is_some() {
@@ -583,10 +593,10 @@ impl Timeline {
         self.document.update(cx, |w, cx| {
             w.edit(cx, |e| {
                 let label = match ids.first() {
-                    Some(BoxId::Marker(_)) => "Rename Marker",
-                    _ => "Rename Section",
+                    Some(BoxId::Marker(_)) => n!("Rename Marker"),
+                    _ => n!("Rename Section"),
                 };
-                e.group(label, |e| {
+                e.group(label.0, |e| {
                     ids.iter().try_for_each(|id| match id {
                         BoxId::Marker(id) => e.rename_marker(*id, name),
                         BoxId::Section(id) => e.rename_song_section(*id, name),
@@ -603,8 +613,8 @@ impl Timeline {
             return;
         };
         let title = match first.id {
-            BoxId::Marker(_) => "Rename Marker",
-            BoxId::Section(_) => "Rename Section",
+            BoxId::Marker(_) => t!("Rename Marker"),
+            BoxId::Section(_) => t!("Rename Section"),
         };
         let field = widgets::Editor::open(
             first.name.clone(),

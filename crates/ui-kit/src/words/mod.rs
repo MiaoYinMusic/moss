@@ -80,6 +80,10 @@ pub fn start(code: &str) -> bool {
     language.is_some_and(|it| CHOSEN.set(Table::new(it)).is_ok())
 }
 
+pub fn is_english() -> bool {
+    CHOSEN.get().is_none()
+}
+
 /// A text that `n!` has marked. As it cannot be drawn, nobody forgets to look it up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Text(

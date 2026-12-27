@@ -19,6 +19,7 @@ use crate::mixer::plugin_menu::{Dismiss, Picked, PluginCatalog, PluginChoice, Pl
 use crate::presenters::library;
 use crate::project_window::cards::{self, Drawing};
 use crate::project_window::workspace::{RecordingSetup, Workspace};
+use crate::settings::{input_name, inputs_from};
 use crate::settings_window;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::{TextField, TextFieldEvent};
@@ -581,8 +582,8 @@ impl NewTrack {
 
     fn input_text(&self, input: InputChannels) -> String {
         match self.draft.count {
-            1 => input.to_string(),
-            _ => format!("{input} and following"),
+            1 => input_name(input),
+            _ => inputs_from(input),
         }
     }
 
