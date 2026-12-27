@@ -127,6 +127,7 @@ impl ProjectStore {
         let mut places = HashSet::new();
         let place = |path: &Path| path.canonicalize().unwrap_or(path.to_owned());
         list.entries.retain(|it| places.insert(place(&it.path)));
+        list.entries.truncate(20);
         let bytes = postcard::to_stdvec(&list).map_err(
             |_| "Moss couldn’t remember this folder. Choose a folder with a Unicode name.",
         )?;
@@ -146,7 +147,6 @@ impl ProjectStore {
         self.update(|list| {
             list.entries.retain(|e| e.path != entry.path);
             list.entries.insert(0, entry);
-            list.entries.truncate(20);
         })
     }
 

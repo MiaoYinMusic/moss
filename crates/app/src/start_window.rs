@@ -515,6 +515,7 @@ impl StartWindow {
         self.stamps.retain(|path, _| listed.contains(path));
         if matches!(&self.menu, Some((Subject::Project(path), _)) if !listed.contains(path)) {
             self.menu = None;
+            self.menu_keys.reset();
         }
     }
 
@@ -2358,6 +2359,7 @@ mod tests {
         cx.simulate_mouse_down(position, MouseButton::Left, modifiers);
         cx.simulate_mouse_up(position, MouseButton::Left, modifiers);
         assert!(cx.debug_bounds("project-trash").is_some());
+        cx.simulate_keystrokes("up");
         view.update_in(cx, |this, window, cx| {
             this.set_data(with_songs(&["Bridge"]), window, cx);
         });
@@ -2365,7 +2367,9 @@ mod tests {
             cx.debug_bounds("project-trash").is_none(),
             "it is gone from the list"
         );
-        assert!(events.try_recv().is_err());
+        press(cx, "recent-0", MouseButton::Right, 1);
+        cx.simulate_keystrokes("enter");
+        assert!(events.try_recv().is_err(), "the next menu has no line yet");
     }
 
     #[gpui::test]
