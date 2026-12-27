@@ -461,6 +461,15 @@ impl Alternatives {
         self.closed.len()
     }
 
+    /// Whether a change that does not belong to the open one is like this, as it was made. One
+    /// that nobody can read is not.
+    pub fn any_closed(&self, is_like_this: impl Fn(&Change) -> bool) -> bool {
+        self.closed.iter().any(|it| match it.change.packed() {
+            Some((_, bytes)) => (it.change.unpack(bytes)).is_ok_and(|made| is_like_this(&made)),
+            None => is_like_this(&it.change),
+        })
+    }
+
     /// Whether nobody has ever made one.
     pub fn is_empty(&self) -> bool {
         self.begins.is_empty()

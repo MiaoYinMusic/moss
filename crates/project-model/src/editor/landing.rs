@@ -5,7 +5,7 @@ use std::path::Path;
 use super::Editor;
 use crate::project::id::RecordingId;
 use crate::project::value::Birth;
-use crate::{ChangeKind, EditError, FileHash, Value};
+use crate::{Change, ChangeKind, EditError, FileHash, Value};
 
 /// A recording that is in the project already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,12 +37,18 @@ impl Editor {
     /// until somebody deleted or changed it. Not if it was undone.
     pub fn landed(&self, safety_copy: &Path) -> Option<Landed> {
         let recording = RecordingId::of(safety_copy);
+        let landed = self.landed_here(recording);
+        let is_of_it = |change: &Change| born_of(recording, change).next().is_some();
+        let mut here = self.history.steps.iter().map(|step| &step.change);
+        if landed.is_some() || !here.any(is_of_it) && !self.alternatives.any_closed(is_of_it) {
+            return landed;
+        }
+        // Only the history of another one says whether it was undone there, and that takes long
+        // to read.
         let open = self.alternatives.open;
         let mut others = self.alternatives.ids().filter(|id| *id != open);
-        self.landed_here(recording).or_else(|| {
-            // One that cannot be read says nothing. The copy is offered then.
-            others.find_map(|id| self.look_into(id).ok()?.landed_here(recording))
-        })
+        // One that cannot be read says nothing. The copy is offered then.
+        others.find_map(|id| self.look_into(id).ok()?.landed_here(recording))
     }
 
     fn landed_here(&self, recording: RecordingId) -> Option<Landed> {
@@ -51,11 +57,7 @@ impl Editor {
         // The notes of a large one go ahead by themselves, but only the last step shows them.
         let mut edits = changes.filter(|it| it.kind == ChangeKind::Edit && !undone.is_whole(it.id));
         edits.find_map(|change| {
-            let born = change.writes.iter().filter_map(|write| match &write.value {
-                Value::Birth(birth) if recording.has_created(write.object) => Some(birth),
-                _ => None,
-            });
-            let mut born = born.peekable();
+            let mut born = born_of(recording, change).peekable();
             born.peek()?;
             let file = born.find_map(|birth| match birth {
                 Birth::Recording(birth) => Some(birth.file),
@@ -64,4 +66,15 @@ impl Editor {
             Some(Landed { file })
         })
     }
+}
+
+/// What this change has created of a recording.
+fn born_of(recording: RecordingId, change: &Change) -> impl Iterator<Item = &Birth> {
+    change
+        .writes
+        .iter()
+        .filter_map(move |write| match &write.value {
+            Value::Birth(birth) if recording.has_created(write.object) => Some(birth),
+            _ => None,
+        })
 }

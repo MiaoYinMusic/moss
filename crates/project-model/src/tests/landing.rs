@@ -95,6 +95,23 @@ fn a_take_in_another_alternative_has_landed_too() {
 }
 
 #[test]
+fn a_take_that_was_undone_in_one_alternative_is_still_in_the_other() {
+    let scratch = Scratch::new("landed-undone");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let keys = e.synth_track("Serum");
+    let main = e.alternative();
+    e.land(|e| e.land_as(Some(take("1.notes")), |e| e.add_midi_clip(keys, 0, BAR, "")))
+        .unwrap();
+    e.new_alternative("Slow").unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().clips().count(), 0);
+    assert_eq!(e.landed(take("1.notes")), NOTES);
+    e.open_alternative(main).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.landed(take("1.notes")), None);
+}
+
+#[test]
 fn a_large_take_has_landed_with_its_last_step() {
     let scratch = Scratch::new("landed-large");
     let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
