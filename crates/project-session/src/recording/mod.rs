@@ -47,8 +47,8 @@ use moss_audio_engine::{
 };
 use moss_midi_input::InputId;
 use moss_project_model::{
-    ClipId, EditError, Editor, FileHash, InputChannels, OverlappingAudio, Project, Ticks, TrackId,
-    TrackKind, UndoScope,
+    ChangeId, ClipId, EditError, Editor, FileHash, InputChannels, OverlappingAudio, Project, Ticks,
+    TrackId, TrackKind, UndoScope,
 };
 
 pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
@@ -67,7 +67,8 @@ pub(crate) use recovery::is_left_in;
 use safety_copies::SafetyCopies;
 use take_placement::Facts;
 
-/// How long closing a project waits for the last samples, and then for the disk.
+/// How long closing a project waits for the last samples, and then for the files of the
+/// recording. After that it waits for the disk, however long that takes.
 const LAST_SAMPLES: Duration = Duration::from_millis(300);
 const LAST_FILE: Duration = Duration::from_millis(700);
 
@@ -199,20 +200,19 @@ impl Recording {
                 folder.doubt_the_disk();
             }
             for (path, take) in landed {
-                self.copies.landed(core, &path, take.file);
+                self.copies.landed(core, Some(&path), take.file);
             }
-            self.look_at_copies(core);
         }
     }
 
-    /// Lets the safety copies go that the disk does not need any more.
-    fn look_at_copies(&mut self, core: &mut Core) {
+    /// Lets the safety copies go that nobody needs any more. See [`SafetyCopies::look`].
+    pub fn look_at_copies(&mut self, core: &mut Core) {
         self.written.extend(self.copies.look(core));
     }
 
-    /// See [`SafetyCopies::holds_back`].
-    pub fn holds_back(&self) -> bool {
-        self.copies.holds_back()
+    /// See [`SafetyCopies::held_back`].
+    pub fn held_back(&self, core: &Core) -> Option<ChangeId> {
+        self.copies.held_back(core)
     }
 
     /// Takes what was played since the last tick, updates the preview, and puts
@@ -233,7 +233,6 @@ impl Recording {
             self.recovered(core, take);
         }
         self.recovering = recovering;
-        self.look_at_copies(core);
         self.unwanted.retain_mut(|take| !take.is_put_away());
         self.look_at_input(core);
         self.check_monitor(core);
@@ -861,7 +860,6 @@ impl Recording {
         let tracks = tracks.chain(takes.audio.iter().map(|take| take.facts.track));
         let tracks: Vec<_> = tracks.collect();
         let regions = self.arrive(core, takes);
-        self.look_at_copies(core);
         if !self.is_undone {
             Self::recorded(core, tracks, &regions);
         }
@@ -949,9 +947,7 @@ impl Recording {
                     if std::mem::take(&mut retried) && !self.is_undone {
                         core.notice("The last recording is in the project now.");
                     }
-                    if let Some(path) = take.path() {
-                        self.copies.landed(core, path, None);
-                    }
+                    self.copies.landed(core, take.path(), None);
                     for message in notices {
                         core.notice(message);
                     }
@@ -1028,7 +1024,8 @@ impl Recording {
                         Some(facts) => self.keep_without_place(core, &take.path, &facts),
                         None => {
                             unplugged |= written.was_unplugged;
-                            self.copies.landed(core, &take.path, Some(written.file));
+                            self.copies
+                                .landed(core, Some(&take.path), Some(written.file));
                         }
                     }
                 }
@@ -1580,8 +1577,7 @@ impl Recording {
             for message in notices {
                 core.notice(message);
             }
-            self.copies.landed(core, path, None);
-            self.look_at_copies(core);
+            self.copies.landed(core, Some(path), None);
             self.interrupted.remove(place);
             return Ok(());
         }
@@ -1606,8 +1602,7 @@ impl Recording {
     fn has_landed(&mut self, core: &mut Core, path: &Path) -> bool {
         let landed = core.editor.landed(path);
         if let Some(take) = landed {
-            self.copies.landed(core, path, take.file);
-            self.look_at_copies(core);
+            self.copies.landed(core, Some(path), take.file);
         }
         landed.is_some()
     }
@@ -1626,7 +1621,7 @@ impl Recording {
     }
 
     /// The project closes. Ends a recording and waits for its file, a second at
-    /// most, so that it is in the project.
+    /// most, so that it is in the project. Then waits until the disk has it.
     pub fn close(&mut self, core: &mut Core) {
         if core.transport.recording {
             self.stop(core);

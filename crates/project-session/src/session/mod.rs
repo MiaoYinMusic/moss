@@ -1690,9 +1690,10 @@ impl Session {
         if dirty.time {
             self.sharing.song_changed(core);
         }
-        let changes = match self.recording.holds_back() {
-            true => Vec::new(),
-            false => core.editor.take_outgoing(),
+        self.recording.look_at_copies(core);
+        let changes = match self.recording.held_back(core) {
+            Some(take) => core.editor.take_outgoing_before(take),
+            None => core.editor.take_outgoing(),
         };
         let missing = self.sounds.missing();
         self.sharing.show_recording(self.recording.main_tracks());

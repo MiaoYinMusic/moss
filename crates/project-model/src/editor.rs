@@ -968,6 +968,19 @@ impl Editor {
         std::mem::take(&mut self.outgoing)
     }
 
+    /// The last one of these, which stays.
+    pub fn last_outgoing(&self) -> Option<ChangeId> {
+        self.outgoing.last().map(|change| change.id)
+    }
+
+    /// The same up to this one. It stays with all that came after it, so that the others get
+    /// them in the same order.
+    pub fn take_outgoing_before(&mut self, change: ChangeId) -> Vec<Change> {
+        let place = self.outgoing.iter().position(|it| it.id == change);
+        let count = place.unwrap_or(self.outgoing.len());
+        self.outgoing.drain(..count).collect()
+    }
+
     /// Changes without a number from the server, in the order in which they were
     /// made. Send these when a connection is there for the first time; they
     /// include those of [`Self::take_outgoing`], and are packed like these.

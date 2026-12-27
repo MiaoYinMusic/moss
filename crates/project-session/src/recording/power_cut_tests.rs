@@ -457,7 +457,7 @@ fn a_cut_while_the_song_closes_leaves_the_take() {
         let mut player = Player::new(what, how);
         player.record();
         // Before the disk has answered, it is as if it had refused.
-        (0..2).for_each(|_| player.disk.answer(false));
+        player.disk.answer(false);
         let close = |rig: &mut Rig| {
             let session = &mut **rig;
             session.recording.close(&mut session.core);
@@ -589,6 +589,7 @@ fn a_flush_begins_after_all_that_stop_writes() {
     player.record();
     player.rig.stop();
     player.rig.undo(UndoScope::Edits).unwrap();
+    player.wait(5);
     (player.rig).until("it is in the history", |s| !s.has_pending_recording());
     player.rig.tick();
     assert_eq!(music(player.rig.project()), player.before);

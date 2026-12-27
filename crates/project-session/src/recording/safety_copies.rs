@@ -1,66 +1,80 @@
 //! The safety copy of a take goes when the disk has confirmed that the take is in the song. So
 //! a power cut never takes both.
 //!
-//! Nobody waits for that but a thread. If the power goes in between, the next start finds both,
-//! and [`Editor::landed`](moss_project_model::Editor::landed) tells that they are the same.
+//! A thread waits for that. What is written to the log meanwhile waits, too, for the rest of it:
+//! some milliseconds on an SSD, but a slow disk can hold the window up. If the power goes in
+//! between, the next start finds both, and
+//! [`Editor::landed`](moss_project_model::Editor::landed) tells that they are the same.
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use moss_audio_engine::host_time_from_nanos;
 use moss_media_files::{MediaError, Store};
-use moss_project_model::{FileHash, Flush, project_file};
+use moss_project_model::{ChangeId, FileHash, Flush, project_file};
 
 use super::audio_take;
 use crate::SessionError;
 use crate::sounds::Task;
 use crate::state::{Core, file_hash, media_hash};
 
+/// After the first refusal. Each try writes the end of the log once more, so the next pause is
+/// twice as long.
 const AGAIN_NANOS: u64 = 10_000_000_000;
 
 /// How long a new take may stay from the others in a shared song.
-const LONGEST: Duration = Duration::from_secs(2);
+const LONGEST_NANOS: u64 = 2_000_000_000;
 
-/// A file whose take is in the log.
-struct SafetyCopy {
-    path: PathBuf,
+/// A take that is in the log.
+struct Landed {
+    /// Its safety copy. There is none of what was played without R, or if the file could not be
+    /// made.
+    copy: Option<PathBuf>,
     /// What the take plays, if it is audio.
     file: Option<FileHash>,
+    /// In host time.
+    since: u64,
+    /// With which it goes to the others.
+    change: Option<ChangeId>,
 }
 
 #[derive(Default)]
 pub(super) struct SafetyCopies {
     /// The disk has not been asked for these yet, or has refused.
-    landed: Vec<SafetyCopy>,
+    landed: Vec<Landed>,
     flushing: Option<Flushing>,
     /// In host time, after an error.
     again_at: Option<u64>,
-    is_told: bool,
+    /// How often the disk has refused since it last did what it was told.
+    refusals: u32,
     #[cfg(test)]
     pub disk: Option<std::sync::Arc<super::power_cut_tests::SlowDisk>>,
 }
 
 struct Flushing {
-    copies: Vec<SafetyCopy>,
-    since: Instant,
+    takes: Vec<Landed>,
     /// Returns the files that were missing in the project.
     task: Task<Vec<FileHash>>,
 }
 
 impl SafetyCopies {
-    /// The take of this copy is in the song now, or there was nothing in it.
-    pub fn landed(&mut self, core: &Core, path: &Path, file: Option<FileHash>) {
+    /// The last edit has put the take of this copy into the song, or there was nothing in it.
+    pub fn landed(&mut self, core: &Core, copy: Option<&Path>, file: Option<FileHash>) {
         if core.editor.folder().is_none() {
             // Nobody has saved this song, so there is nothing to find after a power cut.
-            return audio_take::remove(path);
+            return copy.into_iter().for_each(audio_take::remove);
         }
-        let path = path.to_owned();
-        self.landed.push(SafetyCopy { path, file });
+        self.landed.push(Landed {
+            copy: copy.map(Path::to_owned),
+            file,
+            since: core.engine.host_time(),
+            change: core.editor.last_outgoing(),
+        });
         self.again_at = None;
     }
 
-    /// Goes on with it. Returns the files that were missing in the project until now.
+    /// Goes on with it. Returns the files that were missing in the project until now. Call it
+    /// when all edits of a tick are written, because the next ones wait for the flush.
     pub fn look(&mut self, core: &mut Core) -> Vec<FileHash> {
         let result = self.flushing.as_ref().and_then(|it| it.task.poll());
         let found = result.map(|result| self.ended(core, result));
@@ -91,13 +105,19 @@ impl SafetyCopies {
     pub fn song_moved(&mut self) {
         self.landed.clear();
         self.again_at = None;
-        self.is_told = false;
+        self.refusals = 0;
     }
 
-    /// Whether the others should not get the last take yet: if the power goes now, it may be
-    /// offered here, and then they would have it twice.
-    pub fn holds_back(&self) -> bool {
-        (self.flushing.as_ref()).is_some_and(|it| it.since.elapsed() < LONGEST)
+    /// What the others should not get yet, nor anything after it: if the power goes now, the take
+    /// may be offered here, and then they would have it twice.
+    pub fn held_back(&self, core: &Core) -> Option<ChangeId> {
+        let now = core.engine.host_time();
+        let is_new = |it: &&Landed| {
+            it.copy.is_some() && now < it.since + host_time_from_nanos(LONGEST_NANOS)
+        };
+        let flushing = self.flushing.iter().flat_map(|it| &it.takes);
+        let mut new = flushing.chain(&self.landed).filter(is_new);
+        new.find_map(|it| it.change)
     }
 
     #[cfg(test)]
@@ -111,15 +131,15 @@ impl SafetyCopies {
         found.unwrap_or_default()
     }
 
-    /// One flush for all that have landed until now. Those that come meanwhile wait for the
-    /// next one.
+    /// One flush for all that have landed until now. Those that come meanwhile are for the next
+    /// one.
     fn start(&mut self, core: &Core) {
         let Some(folder) = core.editor.folder().filter(|_| !self.landed.is_empty()) else {
             return;
         };
-        let copies = std::mem::take(&mut self.landed);
-        let audio = copies.iter();
-        let audio = audio.filter_map(|copy| Some((copy.path.clone(), copy.file?)));
+        let takes = std::mem::take(&mut self.landed);
+        let audio = takes.iter();
+        let audio = audio.filter_map(|take| Some((take.copy.clone()?, take.file?)));
         let audio: Vec<_> = audio.collect();
         let (store, files, flush) = (core.store.clone(), folder.files(), folder.flush_later());
         #[cfg(test)]
@@ -134,11 +154,7 @@ impl SafetyCopies {
             }
             Ok(flush_all(&store, &files, &audio, flush)?)
         });
-        self.flushing = Some(Flushing {
-            copies,
-            since: Instant::now(),
-            task,
-        });
+        self.flushing = Some(Flushing { takes, task });
     }
 
     fn ended(
@@ -146,24 +162,27 @@ impl SafetyCopies {
         core: &mut Core,
         result: Result<Vec<FileHash>, SessionError>,
     ) -> Vec<FileHash> {
-        let copies = self.flushing.take().map_or(Vec::new(), |it| it.copies);
+        let takes = self.flushing.take().map_or(Vec::new(), |it| it.takes);
         match result {
             Ok(found) => {
                 // What cannot be removed is looked at again after the next start.
-                copies.iter().for_each(|it| audio_take::remove(&it.path));
-                self.is_told = false;
+                let copies = takes.iter().filter_map(|it| it.copy.as_deref());
+                copies.for_each(audio_take::remove);
+                self.refusals = 0;
                 found
             }
             Err(_) => {
-                self.landed.splice(0..0, copies);
-                let now = core.engine.host_time();
-                self.again_at = Some(now + host_time_from_nanos(AGAIN_NANOS));
-                if !std::mem::replace(&mut self.is_told, true) {
+                self.landed.splice(0..0, takes);
+                // The longest one is eleven hours.
+                let pause = AGAIN_NANOS << self.refusals.min(12);
+                self.again_at = Some(core.engine.host_time() + host_time_from_nanos(pause));
+                if self.refusals == 0 {
                     core.notice(
-                        "The disk did not confirm the last recording. Moss keeps a safety copy \
-                         and tries again. Check the disk.",
+                        "The disk did not confirm the last recording. Moss tries again. Check \
+                         the disk.",
                     );
                 }
+                self.refusals += 1;
                 Vec::new()
             }
         }
