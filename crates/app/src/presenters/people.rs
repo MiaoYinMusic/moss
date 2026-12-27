@@ -134,7 +134,7 @@ impl People {
         if let Some(dialog) = dialog {
             share.target = target;
             share.cannot_share = (session.check_sharing().err())
-                .filter(|_| share.state == ShareState::NotShared)
+                .filter(|_| share.invite.is_none())
                 .map(|why| words::say(&why.to_string()));
             share.from_here = session.is_shared_from_here();
             share.by_invitation = session.is_by_invitation();

@@ -59,7 +59,7 @@ impl ShareData {
     fn can_share(&self) -> bool {
         match self.state {
             ShareState::NotShared => self.cannot_share.is_none(),
-            ShareState::Refused { .. } => self.invite.is_none(),
+            ShareState::Refused { .. } => self.invite.is_none() && self.cannot_share.is_none(),
             _ => false,
         }
     }
