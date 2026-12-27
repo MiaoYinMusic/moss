@@ -1476,6 +1476,10 @@ fn message(id: &'static str, text: &SharedString, width: f32, window: &Window) -
 /// How high the place for a message is.
 const MESSAGE: f32 = 42.;
 const MESSAGE_SIZE: f32 = 11.5;
+/// How wide its places are.
+const ON_STAGE: f32 = 414.;
+const BESIDE_CREATE: f32 = 181.;
+const BELOW_LINK: f32 = 244.;
 
 /// What does not fit into three lines of a message loses its middle, mostly the way to a file.
 /// It begins with what went wrong, and ends with the reason, which gets two of them.
@@ -2666,7 +2670,7 @@ mod tests {
         for folders in [0, 1, 5, 30] {
             let way = "/Another Folder".repeat(folders);
             let error = SharedString::from(format!("cannot use {way}/Song.moss{reason}"));
-            for width in [181., 244., 416.] {
+            for width in [BESIDE_CREATE, BELOW_LINK, ON_STAGE] {
                 let shown = cx.update(|window, _| without_middle(&error, width, window));
                 assert!(shown.starts_with("cannot use /"), "{shown}");
                 assert!(shown.ends_with(reason), "{shown}");
@@ -2675,6 +2679,31 @@ mod tests {
                 let again = cx.update(|window, _| without_middle(&shown, width, window));
                 assert_eq!(again, shown);
             }
+        }
+    }
+
+    #[gpui::test]
+    fn a_message_knows_how_wide_its_place_is(cx: &mut TestAppContext) {
+        let (view, cx) = with_a_long_song(cx);
+        let long = "cannot use /Another Folder/Song.moss: Permission denied. ".repeat(9);
+        for (width, height) in [(976., 640.), (800., 470.), (1440., 900.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            let is_as_wide = |place: f32, cx: &mut VisualTestContext| {
+                view.update(cx, |view, cx| view.set_error(long.clone(), cx));
+                cx.run_until_parked();
+                let shown = cx.debug_bounds("start-error").unwrap();
+                assert_eq!(shown.size.width, px(place), "at {width} x {height}");
+            };
+            view.update(cx, |view, cx| {
+                let path = view.data.recents[0].path.clone();
+                view.begin(&StartEvent::Open { path }, cx);
+            });
+            is_as_wide(ON_STAGE, cx);
+            view.update(cx, |view, _| view.is_about_new = true);
+            is_as_wide(BESIDE_CREATE, cx);
+            view.update_in(cx, |view, window, cx| view.show_join(window, cx));
+            is_as_wide(BELOW_LINK, cx);
+            view.update_in(cx, |view, window, cx| view.show_new(window, cx));
         }
     }
 

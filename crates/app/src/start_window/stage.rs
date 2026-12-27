@@ -10,7 +10,7 @@ use gpui::{
 use moss_project_model::{Bars, Ticks, TrackKind};
 
 use super::frame::{FOOTER, TOOLBAR};
-use super::{Recent, StartEvent, StartWindow, dim, message, soft};
+use super::{ON_STAGE, Recent, StartEvent, StartWindow, dim, message, soft};
 use crate::project_window::people_panel::PersonData;
 use crate::song_picture::{Lane, Picture, Scale, Wave, paint_regions};
 use crate::timeline::grid::{bars_apart, bars_between};
@@ -111,7 +111,7 @@ impl StartWindow {
     /// Over the lanes, so that nothing moves.
     pub(super) fn why_not_opened(&self, window: &Window) -> Option<Div> {
         let error = self.error.as_ref().filter(|_| self.is_about_song())?;
-        let error = message("start-error", error, 416., window).text_color(theme::alarm());
+        let error = message("start-error", error, ON_STAGE, window).text_color(theme::alarm());
         let card = div().max_w(px(440.)).px(px(12.)).py(px(8.)).floating();
         let place = div().absolute().left(px(SIGNS)).right_0().bottom(px(10.));
         Some(

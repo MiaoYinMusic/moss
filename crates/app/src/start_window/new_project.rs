@@ -6,7 +6,8 @@ use gpui::{
 use moss_project_session::Template;
 
 use super::{
-    MESSAGE, StartEvent, StartWindow, folder, green_button, heading, small_button, soft, stage,
+    BESIDE_CREATE, MESSAGE, StartEvent, StartWindow, folder, green_button, heading, small_button,
+    soft, stage,
 };
 use crate::song_picture::Picture;
 use crate::timeline::track_header::icon_of;
@@ -126,7 +127,7 @@ impl StartWindow {
             .h(px(MESSAGE))
             .flex()
             .items_center()
-            .children(self.message(181., window));
+            .children(self.message(BESIDE_CREATE, window));
         div()
             .relative()
             .flex_none()
