@@ -781,6 +781,14 @@ impl Act for Join {
         for c in &chosen.clips {
             groups.entry(c.track).or_insert_with(Vec::new).push(c);
         }
+        // Among others, a recording that repeats would need a job, and MIDI then does not join.
+        if !chosen.is_named && groups.len() > 1 {
+            let is_loop = |group: &[&Clip]| matches!(group, [one] if one.repeats());
+            for (_, group) in groups.extract_if(.., |_, group| is_loop(group)) {
+                let why = "name this region to join its repetitions";
+                s.leave_out(&chosen, group[0], why.into())?;
+            }
+        }
         let group_ids = |group: &[&Clip]| group.iter().map(|c| c.id).collect::<Vec<_>>();
         let at_once: Vec<_> = groups
             .values()
