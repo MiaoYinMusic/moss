@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{App, PathPromptOptions, PromptButton, PromptLevel, Task, Window};
-use moss_ui_kit::words;
+use moss_ui_kit::words::Text;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wanted {
@@ -63,27 +63,27 @@ pub fn save(folder: &Path, name: &str, cx: &App) -> Task<Result<Option<PathBuf>,
     })
 }
 
-/// Returns the index of the button, or `None` if nobody can answer any more. The buttons are
-/// marked with `n!`, and a script answers with their English.
+/// Returns the index of the button, or `None` if nobody can answer any more. A script answers
+/// with the English of a button.
 pub fn ask(
     message: &str,
     detail: Option<&str>,
-    buttons: &'static [&'static str],
+    buttons: &'static [Text],
     window: &mut Window,
     cx: &mut App,
 ) -> Task<Option<usize>> {
     #[cfg(feature = "drive")]
     if let Some(answer) = crate::drive::panel_answer(cx) {
-        let labels = buttons.iter().map(|&it| words::text("", it));
+        let labels = buttons.iter().map(|it| it.look_up());
         for text in labels.chain(detail).chain([message]) {
             crate::drive::marks::shown(text);
         }
         return cx.spawn(async move |_| {
             let answer = answer.await;
-            buttons.iter().position(|button| *button == answer)
+            buttons.iter().position(|button| button.0 == answer)
         });
     }
-    let labels = buttons.iter().map(|&it| button(it, words::text("", it)));
+    let labels = buttons.iter().map(|it| button(it.0, it.look_up()));
     let labels: Vec<_> = labels.collect();
     let answer = window.prompt(PromptLevel::Warning, message, detail, &labels, cx);
     cx.spawn(async move |_| answer.await.ok())

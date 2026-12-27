@@ -1091,7 +1091,7 @@ impl ProjectWindow {
                 if application::project(cx) != Some(&document) {
                     return;
                 }
-                application::ask_to_leave(&[n!("Save As"), n!("Cancel")], cx, move |cx| {
+                application::ask_to_leave(application::Leaving::SaveAs, cx, move |cx| {
                     document.update(cx, |w, cx| {
                         let save = |s: &mut Session| s.save_as_confirmed(&path, as_it_is);
                         if !w.is_closed() && w.change(cx, save).is_some() {

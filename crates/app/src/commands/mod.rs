@@ -15,7 +15,7 @@ use gpui::{
 use moss_project_model::{OverlappingAudio, OverlappingMidi};
 use moss_project_session::{KeyPress, Template};
 pub use moss_ui_kit::text_field::{Copy, Cut, DeleteSelection, Paste, Redo, SelectAll, Undo};
-use moss_ui_kit::words;
+use moss_ui_kit::words::{self, Text};
 
 use crate::start_window::StartEvent;
 use crate::updates::{self, Version};
@@ -193,13 +193,13 @@ pub struct NewFromTemplate {
     pub template: Template,
 }
 
-const SHOW_TEMPLATES: &str = match cfg!(target_os = "macos") {
+const SHOW_TEMPLATES: Text = match cfg!(target_os = "macos") {
     true => n!("Show Templates in Finder"),
     false => n!("Show Templates in Files"),
 };
 
 /// What the setting is called here and at the Record button.
-pub const OVERLAPPING_AUDIO: &str = n!("Overlapping Audio Recordings");
+pub const OVERLAPPING_AUDIO: Text = n!("Overlapping Audio Recordings");
 
 /// Record > Overlapping Audio Recordings.
 #[derive(Clone, Copy, Debug, PartialEq, Action)]
@@ -208,7 +208,7 @@ pub struct SetOverlappingAudio {
     pub overlapping: OverlappingAudio,
 }
 
-pub const OVERLAPPING_MIDI: &str = n!("Overlapping MIDI Recordings");
+pub const OVERLAPPING_MIDI: Text = n!("Overlapping MIDI Recordings");
 
 /// Record > Overlapping MIDI Recordings.
 #[derive(Clone, Copy, Debug, PartialEq, Action)]
@@ -692,7 +692,7 @@ pub fn app_menus(
     }
     from_template.extend([
         line(),
-        MenuItem::action(words::text("", SHOW_TEMPLATES), ShowTemplates),
+        MenuItem::action(SHOW_TEMPLATES.look_up(), ShowTemplates),
     ]);
     let update = match update {
         Some(version) => {
@@ -828,7 +828,7 @@ pub fn app_menus(
             item::<CaptureRecording>(),
             item::<DiscardRecording>(),
             line(),
-            MenuItem::submenu(Menu::new(words::text("", OVERLAPPING_AUDIO)).items(
+            MenuItem::submenu(Menu::new(OVERLAPPING_AUDIO.look_up()).items(
                 OverlappingAudio::ALL.map(|choice| {
                     let action = SetOverlappingAudio {
                         overlapping: choice,
@@ -837,7 +837,7 @@ pub fn app_menus(
                         .checked(choice == overlapping.audio)
                 }),
             )),
-            MenuItem::submenu(Menu::new(words::text("", OVERLAPPING_MIDI)).items(
+            MenuItem::submenu(Menu::new(OVERLAPPING_MIDI.look_up()).items(
                 OverlappingMidi::ALL.map(|choice| {
                     let action = SetOverlappingMidi {
                         overlapping: choice,

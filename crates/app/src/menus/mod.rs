@@ -1093,7 +1093,7 @@ impl ProjectWindow {
                 },
             )
         });
-        [heading(words::text("", OVERLAPPING_AUDIO))]
+        [heading(OVERLAPPING_AUDIO.look_up())]
             .into_iter()
             .chain(choices)
             .collect()
@@ -1111,7 +1111,7 @@ impl ProjectWindow {
                 },
             )
         });
-        [heading(words::text("", OVERLAPPING_MIDI))]
+        [heading(OVERLAPPING_MIDI.look_up())]
             .into_iter()
             .chain(choices)
             .collect()

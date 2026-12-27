@@ -17,7 +17,7 @@ use moss_project_session::{
     Keyboards, Output, PersonState, PluginHost, Profile, Session, Setup, SystemPlugins, Template,
     TemplateCopy,
 };
-use moss_ui_kit::words;
+use moss_ui_kit::words::{self, Text};
 
 use crate::args::Args;
 use crate::benchmark::Bench;
@@ -133,8 +133,8 @@ impl Parts {
             .transpose()
             .map_err(|e| {
                 // The log gets it, too.
-                format!(
-                    n!("Check the sharing certificate file given with --server-root. {error}"),
+                n!(
+                    "Check the sharing certificate file given with --server-root. {error}",
                     error = e
                 )
             })?;
@@ -324,7 +324,7 @@ fn front_window(cx: &App) -> Option<AnyWindowHandle> {
 pub fn ask(
     message: &str,
     detail: &str,
-    buttons: &'static [&'static str],
+    buttons: &'static [Text],
     cx: &mut App,
 ) -> Task<Option<usize>> {
     let Some(window) = front_window(cx) else {
@@ -483,7 +483,7 @@ pub fn perform(event: StartEvent, cx: &mut App) {
         StartEvent::Close => {
             let program = cx.global::<Application>();
             if program.project.is_none() && !program.is_busy {
-                return ask_to_end(&[n!("Quit"), n!("Cancel")], cx, end);
+                return ask_to_end(Leaving::Quit, cx, end);
             }
             close_start(cx);
         }
@@ -829,9 +829,7 @@ fn open_project(event: StartEvent, cx: &mut App) {
             return activate_project(cx);
         }
     }
-    ask_to_leave(&[n!("Close"), n!("Cancel")], cx, |cx| {
-        replace_project(event, cx)
-    });
+    ask_to_leave(Leaving::Close, cx, |cx| replace_project(event, cx));
 }
 
 fn replace_project(event: StartEvent, cx: &mut App) {
@@ -993,7 +991,7 @@ fn centered(size: Size<Pixels>, cx: &App) -> WindowBounds {
 
 /// File > Close, and the red button. Shows the start window instead.
 pub fn close_project(cx: &mut App) {
-    ask_to_leave(&[n!("Close"), n!("Cancel")], cx, |cx| {
+    ask_to_leave(Leaving::Close, cx, |cx| {
         let program = cx.global::<Application>();
         if program.project.is_some() && !program.is_busy {
             let problem = close_window(cx).err();
@@ -1002,18 +1000,44 @@ pub fn close_project(cx: &mut App) {
     });
 }
 
+/// What makes Moss leave a project.
+#[derive(Clone, Copy)]
+pub(crate) enum Leaving {
+    Close,
+    Quit,
+    Restart,
+    SaveAs,
+}
+
+impl Leaving {
+    /// The first one does it.
+    fn buttons(self) -> &'static [Text] {
+        match self {
+            Self::Close => &[n!("Close"), n!("Cancel")],
+            Self::Quit => &[n!("Quit"), n!("Cancel")],
+            Self::Restart => &[n!("Restart"), n!("Cancel")],
+            Self::SaveAs => &[n!("Save As"), n!("Cancel")],
+        }
+    }
+
+    /// The end of the question.
+    fn anyway(self) -> &'static str {
+        match self {
+            Self::Close => t!("Close anyway?"),
+            Self::Quit => t!("Quit anyway?"),
+            Self::Restart => t!("Restart anyway?"),
+            Self::SaveAs => t!("Save As anyway?"),
+        }
+    }
+}
+
 /// Ask before disconnecting other people or interrupting a server upload.
-/// The first button is the one that does it.
-pub(crate) fn ask_to_leave(
-    buttons: &'static [&'static str],
-    cx: &mut App,
-    then: impl FnOnce(&mut App) + 'static,
-) {
+pub(crate) fn ask_to_leave(leaving: Leaving, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     if is_asking(cx) {
         return;
     }
     let question = project(cx).cloned().and_then(|workspace| {
-        workspace.update(cx, |w, _| leave_question(w.session_mut(), buttons[0]))
+        workspace.update(cx, |w, _| leave_question(w.session_mut(), leaving))
     });
     let window = cx
         .global::<Application>()
@@ -1024,7 +1048,7 @@ pub(crate) fn ask_to_leave(
         return then(cx);
     };
     let answer = window.update(cx, |_, window, cx| {
-        file_dialogs::ask(&question, Some(detail), buttons, window, cx)
+        file_dialogs::ask(&question, Some(detail), leaving.buttons(), window, cx)
     });
     let Ok(answer) = answer else { return };
     after(answer, window.into(), cx, then);
@@ -1057,14 +1081,10 @@ fn after(
 }
 
 /// The same before Moss ends, which would also lose a template that is not written yet.
-fn ask_to_end(
-    buttons: &'static [&'static str],
-    cx: &mut App,
-    then: impl FnOnce(&mut App) + 'static,
-) {
+fn ask_to_end(leaving: Leaving, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let name = cx.global::<Application>().saving.first();
     let (Some(name), Some(window)) = (name, front_window(cx)) else {
-        return ask_to_leave(buttons, cx, then);
+        return ask_to_leave(leaving, cx, then);
     };
     if is_asking(cx) {
         return;
@@ -1072,20 +1092,19 @@ fn ask_to_end(
     let question = t!(
         "The template “{name}” is not saved yet. {anyway}",
         name,
-        anyway = anyway(buttons[0])
+        anyway = leaving.anyway()
     );
     let detail = t!(
         "Moss is still copying it or waiting for files of the others. \
          It tells you when the template is saved."
     );
-    let answer = ask(&question, detail, buttons, cx);
+    let answer = ask(&question, detail, leaving.buttons(), cx);
     after(answer, window, cx, move |cx| {
-        ask_to_leave(buttons, cx, then)
+        ask_to_leave(leaving, cx, then)
     });
 }
 
-/// `button` is the first one, in English.
-fn leave_question(session: &mut Session, button: &str) -> Option<(String, &'static str)> {
+fn leave_question(session: &mut Session, leaving: Leaving) -> Option<(String, &'static str)> {
     if session.sharing().is_host {
         let detail = t!(
             "Moss connects them from this Mac. Until you open the project again, \
@@ -1105,19 +1124,8 @@ fn leave_question(session: &mut Session, button: &str) -> Option<(String, &'stat
     } else {
         t!("Moss will resume syncing when you reopen this project and connect to the server.")
     };
-    let (pending, anyway) = (words::say(&pending), anyway(button));
+    let (pending, anyway) = (words::say(&pending), leaving.anyway());
     Some((t!("{pending} {anyway}", pending, anyway), detail))
-}
-
-/// The end of a question that has this as its first button.
-fn anyway(button: &str) -> &'static str {
-    match button {
-        "Close" => t!("Close anyway?"),
-        "Quit" => t!("Quit anyway?"),
-        "Restart" => t!("Restart anyway?"),
-        "Save As" => t!("Save As anyway?"),
-        _ => unreachable!("{button} does not leave a project"),
-    }
 }
 
 fn who_is_left(people: &[PersonState]) -> Option<String> {
@@ -1173,12 +1181,12 @@ fn close_session(cx: &mut App) -> Result<(), String> {
 
 /// Moss > Quit, also from a plugin window.
 pub fn quit(cx: &mut App) {
-    ask_to_end(&[n!("Quit"), n!("Cancel")], cx, quit_now);
+    ask_to_end(Leaving::Quit, cx, quit_now);
 }
 
 /// Quits, and opens the same project in the new version.
 pub fn restart(cx: &mut App) {
-    ask_to_end(&[n!("Restart"), n!("Cancel")], cx, |cx| {
+    ask_to_end(Leaving::Restart, cx, |cx| {
         let path = project(cx).and_then(|workspace| workspace.read(cx).session().path());
         let options = cx.global::<Application>().args.for_restart(path);
         updates::restart_with(options, cx);
@@ -1355,7 +1363,7 @@ mod tests {
 
     /// What has a check mark in Record > Overlapping Audio Recordings.
     fn checked(cx: &mut TestAppContext) -> Vec<String> {
-        checked_in(commands::OVERLAPPING_AUDIO, cx)
+        checked_in(commands::OVERLAPPING_AUDIO.0, cx)
     }
 
     fn checked_in(submenu: &str, cx: &mut TestAppContext) -> Vec<String> {
@@ -1406,7 +1414,7 @@ mod tests {
         begin(&rig, &[], cx);
         assert_eq!(checked(cx), ["New Region"]);
         // Notes have a choice of their own.
-        let midi = commands::OVERLAPPING_MIDI;
+        let midi = commands::OVERLAPPING_MIDI.0;
         assert_eq!(checked_in(midi, cx), ["Merge"]);
         let takes = moss_project_model::OverlappingMidi::TakeFolder;
         cx.update(|cx| settings_window::change_settings(cx, |s| s.overlapping_midi = takes))
@@ -1556,7 +1564,7 @@ mod tests {
         open.update(cx, |w, cx| {
             w.with_session(cx, |session| {
                 session.begin_share().unwrap();
-                let (_, detail) = leave_question(session, "Close").unwrap();
+                let (_, detail) = leave_question(session, Leaving::Close).unwrap();
                 assert!(detail.contains("Choose Share again"));
             })
         });
@@ -1589,14 +1597,14 @@ mod tests {
         rig.arm_track(track, true);
         rig.share().unwrap();
         crate::presenters::support::until([&mut rig], "synchronized", |[s]| {
-            leave_question(s, "Close").is_none()
+            leave_question(s, Leaving::Close).is_none()
         });
         rig.record().unwrap();
-        let active = leave_question(&mut rig, "Close");
+        let active = leave_question(&mut rig, Leaving::Close);
         rig.stop();
-        let finishing = leave_question(&mut rig, "Quit");
+        let finishing = leave_question(&mut rig, Leaving::Quit);
         rig.cancel_recording();
-        assert!(leave_question(&mut rig, "Close").is_none());
+        assert!(leave_question(&mut rig, Leaving::Close).is_none());
         let path = rig.folder().join("voice.wav");
         moss_media_files::write_wav(
             &path,
@@ -1607,7 +1615,7 @@ mod tests {
         )
         .unwrap();
         rig.import_audio(&path, None, 0).unwrap();
-        let importing = leave_question(&mut rig, "Close");
+        let importing = leave_question(&mut rig, Leaving::Close);
         assert!(
             active.is_some() && finishing.is_some() && importing.is_some(),
             "active {active:?}, finishing {finishing:?}, import {importing:?}"
@@ -1637,7 +1645,7 @@ mod tests {
         crate::presenters::support::until([], "track sent", |_| {
             open.update(cx, |w, cx| {
                 w.tick(cx);
-                leave_question(w.session_mut(), "Close").is_none()
+                leave_question(w.session_mut(), Leaving::Close).is_none()
             })
         });
         open.update(cx, |w, _| {
@@ -1701,13 +1709,13 @@ mod tests {
         assert!(rig.sharing().upload_errors.is_empty());
         assert_eq!(rig.sharing().uploads, Some(1));
         assert!(
-            leave_question(&mut rig, "Close")
+            leave_question(&mut rig, Leaving::Close)
                 .unwrap()
                 .0
                 .contains("1 file")
         );
         crate::presenters::support::until([&mut rig], "sent", |[s]| {
-            leave_question(s, "Close").is_none()
+            leave_question(s, Leaving::Close).is_none()
         });
     }
 
@@ -1729,7 +1737,7 @@ mod tests {
         let takes = [1, 2, 3].map(|n| store.put_bytes(&[n; 256], "wav").unwrap());
         rig.share().unwrap();
         crate::presenters::support::until([&mut rig], "sent", |[s]| {
-            leave_question(s, "Close").is_none()
+            leave_question(s, Leaving::Close).is_none()
         });
         let project = std::fs::read_dir(&root)
             .unwrap()
@@ -1782,7 +1790,7 @@ mod tests {
                 }
                 let done = rig.sharing().uploads == Some(0);
                 assert_eq!(copy, done, "reopen={reopen}");
-                assert_eq!(leave_question(rig, "Close").is_none(), done);
+                assert_eq!(leave_question(rig, Leaving::Close).is_none(), done);
                 if let Some(n) = rig.sharing().uploads {
                     counts.push(n);
                 }
@@ -1817,7 +1825,7 @@ mod tests {
         rig.until("refusal", |s| {
             !s.sharing().upload_errors.is_empty() && s.sharing().unsent == 0
         });
-        assert!(leave_question(&mut rig, "Close").is_none());
+        assert!(leave_question(&mut rig, Leaving::Close).is_none());
         rig.close();
         let mut untrusted = relay.options();
         untrusted.extra_root_pem = None;
@@ -1830,13 +1838,13 @@ mod tests {
             ) && s.sharing().uploads.is_some()
         });
         assert!(
-            leave_question(&mut rig, "Close")
+            leave_question(&mut rig, Leaving::Close)
                 .unwrap()
                 .0
                 .contains("1 file")
         );
         rig.save().unwrap();
-        let (question, detail) = leave_question(&mut rig, "Quit").unwrap();
+        let (question, detail) = leave_question(&mut rig, Leaving::Quit).unwrap();
         assert!(question.contains("changes") && detail.contains("Open Share"));
     }
 
@@ -1933,22 +1941,22 @@ mod tests {
             s.insert_plugin(track, crate::presenters::support::effect(), None)
                 .unwrap()
         });
-        for (action, label, knob) in [
-            (close_project as fn(&mut App), "Close", 17),
-            (quit, "Quit", 29),
+        for (action, leaving, knob) in [
+            (close_project as fn(&mut App), Leaving::Close, 17),
+            (quit, Leaving::Quit, 29),
         ] {
             crate::presenters::support::until([], "plug-in and server ready", |_| {
                 open.update(cx, |w, cx| {
                     w.tick(cx);
                     w.session().slot_state(slot).status == moss_project_session::SlotStatus::Ready
-                        && leave_question(w.session_mut(), label).is_none()
+                        && leave_question(w.session_mut(), leaving).is_none()
                 })
             });
             rig.plugin().turn_knob(knob);
             cx.update(action);
             let question = cx.pending_prompt().expect("plug-in settings pending").0;
             assert!(
-                question.contains("plug-in settings") && question.contains(label),
+                question.contains("plug-in settings") && question.contains(leaving.anyway()),
                 "{question}"
             );
             open.update(cx, |w, _| {
@@ -2982,8 +2990,14 @@ mod tests {
 
     #[test]
     fn every_question_ends_with_its_button() {
-        for button in ["Close", "Quit", "Restart", "Save As"] {
-            assert_eq!(anyway(button), format!("{button} anyway?"));
+        for leaving in [
+            Leaving::Close,
+            Leaving::Quit,
+            Leaving::Restart,
+            Leaving::SaveAs,
+        ] {
+            let button = leaving.buttons()[0].0;
+            assert_eq!(leaving.anyway(), format!("{button} anyway?"));
         }
     }
 

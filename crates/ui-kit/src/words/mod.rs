@@ -80,7 +80,20 @@ pub fn start(code: &str) -> bool {
     language.is_some_and(|it| CHOSEN.set(Table::new(it)).is_ok())
 }
 
-/// What `t!` asks without values, also for a text that `n!` or a table has marked.
+/// A text that `n!` has marked. As it cannot be drawn, nobody forgets to look it up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Text(
+    /// In English.
+    pub &'static str,
+);
+
+impl Text {
+    pub fn look_up(self) -> &'static str {
+        text("", self.0)
+    }
+}
+
+/// What `t!` asks without values, also for a label from below the window.
 pub fn text(context: &str, english: &'static str) -> &'static str {
     let entry = CHOSEN.get().and_then(|table| table.find(context, english));
     entry.map_or(english, |entry| entry.forms[0])
@@ -442,12 +455,18 @@ macro_rules! t {
     };
 }
 
-/// Marks a text that is looked up later: in a table, in an error, or because its English is
-/// needed first.
+/// Marks a text that is looked up later: in a table, or because its English is needed first.
+///
+/// - `n!("Save")` gives a [`Text`](crate::words::Text).
+/// - `n!("Check {file}", file = name)` gives the English as a `String`, such as for an error that
+///   the log gets, too. The window passes it to [`say`](crate::words::say).
 #[macro_export]
 macro_rules! n {
     ($text:literal) => {
-        $text
+        $crate::words::Text($text)
+    };
+    ($text:literal, $($name:ident = $value:expr),+ $(,)?) => {
+        format!(concat!($text), $($name = $value),+)
     };
 }
 
@@ -686,7 +705,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         let (name, db, files) = ("Kit", 1.5, 2_usize);
         assert_eq!(t!("Save"), "Save");
         assert_eq!(t!("Key" as sampler), "Key");
-        assert_eq!(n!("Save"), "Save");
+        assert_eq!((n!("Save").0, n!("Save").look_up()), ("Save", "Save"));
+        assert_eq!(n!("{name} is on", name = "Kit"), "Kit is on");
         assert_eq!(t!("{name} was removed", name), "Kit was removed");
         assert_eq!(
             t!("{b} {name}, {b} dB", name, b = format_args!("{db:+.1}")),
