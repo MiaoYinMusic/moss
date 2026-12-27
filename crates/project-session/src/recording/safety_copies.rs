@@ -127,7 +127,7 @@ impl SafetyCopies {
         let task = Task::start(move |_| {
             #[cfg(test)]
             if let Some(disk) = disk {
-                disk.wait()?;
+                disk.wait().map_err(MediaError::from)?;
             }
             Ok(flush_all(&store, &files, &audio, flush)?)
         });

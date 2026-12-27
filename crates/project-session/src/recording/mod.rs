@@ -1661,6 +1661,11 @@ impl Recording {
         self.played = None;
     }
 
+    #[cfg(test)]
+    pub fn wait_for_disk(&self) -> std::io::Result<()> {
+        self.copies.disk.as_ref().map_or(Ok(()), |disk| disk.wait())
+    }
+
     /// Before the song closes or goes to another folder, waits until the disk has all takes.
     pub fn finish_copies(&mut self, core: &mut Core) {
         self.copies.finish(core);

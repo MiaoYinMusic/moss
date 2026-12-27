@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
+use std::io;
 use std::sync::{Arc, Condvar, Mutex};
 
 use moss_audio_engine::host_time_from_nanos;
@@ -37,7 +38,7 @@ struct DiskState {
 
 impl SlowDisk {
     /// On the thread that flushes, before it does so.
-    pub fn wait(&self) -> Result<(), SessionError> {
+    pub fn wait(&self) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
         state.asked += 1;
         state.is_waiting = true;
@@ -47,7 +48,7 @@ impl SlowDisk {
         state.is_waiting = false;
         match state.answers.pop_front().unwrap_or(true) {
             true => Ok(()),
-            false => Err(SessionError::say("The disk is broken.")),
+            false => Err(io::Error::other("The disk is broken.")),
         }
     }
 
@@ -616,4 +617,24 @@ fn the_others_get_a_take_when_the_disk_has_it_or_takes_too_long() {
     player.stop();
     until([&mut player.rig, &mut partner], "the second take", all);
     assert!(player.rig.recording.copies.is_flushing());
+}
+
+#[test]
+fn a_new_song_keeps_its_temporary_files_until_the_disk_has_it() {
+    for (is_done, notices) in [(true, 0), (false, 1)] {
+        let mut rig = Rig::untitled("Anna");
+        rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let temporary = rig.core.temporary.clone().unwrap();
+        let disk = Held::by(&mut rig);
+        disk.answer(is_done);
+        let song = rig.song();
+        rig.save_as(&song).unwrap();
+        rig.tick();
+        assert_eq!(temporary.exists(), !is_done);
+        assert_eq!(rig.notices().len(), notices, "{:?}", rig.notices());
+        if !is_done {
+            fs::remove_dir_all(temporary).unwrap();
+        }
+    }
 }

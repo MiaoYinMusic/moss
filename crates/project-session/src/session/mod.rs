@@ -13,6 +13,7 @@ use moss_media_files::Store;
 use moss_project_model::{
     Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
     InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
+    project_file,
 };
 
 use crate::automation::Automation;
@@ -401,6 +402,17 @@ impl Session {
         self.save_as_confirmed(path, true)
     }
 
+    /// Waits until the disk has the song with its audio files.
+    fn flush_song(&mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        self.recording.wait_for_disk()?;
+        let Some(folder) = self.core.editor.folder_mut() else {
+            return Ok(());
+        };
+        project_file::sync_folder(&folder.files())?;
+        folder.flush()
+    }
+
     /// Call only after asking about [`prepare_to_disconnect`](Self::prepare_to_disconnect).
     /// Consent to leave the original is separate from accepting missing files.
     pub fn save_as_confirmed(
@@ -437,7 +449,7 @@ impl Session {
                     store.put_file(path)?;
                 }
             }
-            match flush_song(&mut self.core.editor) {
+            match self.flush_song() {
                 Ok(()) => remove_temporary(&temporary),
                 Err(_) => self.core.notice(
                     "The disk did not confirm the new project. Check the disk, and then save the \
@@ -1876,15 +1888,6 @@ fn temporary_folder() -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("moss-untitled-{}-{number}", std::process::id()))
-}
-
-/// Waits until the disk has the song with its audio files.
-fn flush_song(editor: &mut Editor) -> std::io::Result<()> {
-    let Some(folder) = editor.folder_mut() else {
-        return Ok(());
-    };
-    moss_project_model::project_file::sync_folder(&folder.files())?;
-    folder.flush()
 }
 
 fn remove_temporary(folder: &Path) {
