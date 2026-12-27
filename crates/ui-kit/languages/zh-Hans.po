@@ -299,7 +299,7 @@ msgid "Mix"
 msgstr "混音"
 
 msgid "Moss connects them from this Mac. Until you open the project again, everybody works on a copy of their own. Then all changes come together."
-msgstr "他们通过这台 Mac 相互连接。在你再次打开项目之前，每个人都在自己的副本上工作。之后所有更改会合并到一起。"
+msgstr "大家通过这台 Mac 连接。在你再次打开项目之前，每个人都在自己的副本上工作。之后所有更改会合并到一起。"
 
 msgid "Moss could not be updated."
 msgstr "无法更新 Moss。"
