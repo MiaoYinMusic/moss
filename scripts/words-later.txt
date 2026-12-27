@@ -1,7 +1,7 @@
 # Files whose texts are not marked or translated yet, by the parts of Moss. scripts/check-words.py
 # reads all others. This list may only get shorter: it says when a line is done.
 
-# Start window, Settings, updates and the questions of agents.
+# Settings, updates and the questions of agents.
 crates/app/src/agents/mod.rs
 crates/app/src/agents/plugins/mod.rs
 crates/app/src/settings/mod.rs
