@@ -6,6 +6,8 @@ mod freezing;
 mod support;
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use freezing::*;
@@ -146,7 +148,7 @@ fn a_copy_has_the_frozen_tracks_of_all_alternatives() {
     freeze(&mut rig, track).unwrap();
     let copy = rig.folder().join("Copy.moss");
     rig.save_as(&copy).unwrap();
-    std::fs::remove_dir_all(rig.song()).unwrap();
+    fs::remove_dir_all(rig.song()).unwrap();
     assert_eq!(rig.freeze_state(track), Frozen);
     go_to(&mut rig, MAIN, track, Frozen);
     assert_same("the bass", &heard, &listen(&mut rig, 2));
@@ -154,6 +156,25 @@ fn a_copy_has_the_frozen_tracks_of_all_alternatives() {
     settle(&mut rig, track);
     assert_eq!(rig.freeze_state(track), Frozen);
     go_to(&mut rig, slow, track, Frozen);
+}
+
+#[test]
+fn what_cannot_be_copied_plays_live_in_a_new_alternative() {
+    let mut rig = Rig::new("Anna");
+    let (track, heard) = frozen_bass(&mut rig);
+    let folder = rig.song().join("freeze");
+    let may = |bits| fs::set_permissions(&folder, fs::Permissions::from_mode(bits)).unwrap();
+    may(0o500);
+    let made = rig.new_alternative("Slow");
+    may(0o700);
+    made.unwrap();
+    let text = "Some tracks are not frozen in the new alternative, because their files could not \
+                be copied: Permission denied (os error 13).";
+    settle(&mut rig, track);
+    assert_eq!(rig.notices(), [text]);
+    assert_eq!(rig.freeze_state(track), Live);
+    assert_same("live", &heard, &listen(&mut rig, 2));
+    go_to(&mut rig, MAIN, track, Frozen);
 }
 
 /// The file that a track has in each alternative, and what it has to say about that.

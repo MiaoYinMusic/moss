@@ -482,10 +482,22 @@ impl Sounds {
         self.tick_parameters(core, true);
     }
 
+    /// The last edits have taken their files away from frozen tracks, but only in this song.
+    pub fn leave_frozen(&mut self, core: &mut Core) {
+        self.frozen.give_up_edited(core);
+    }
+
+    /// A new alternative is open, with copies of the files of frozen tracks.
+    pub fn go_on_frozen(&mut self, core: &mut Core) {
+        self.frozen.store_changed(core);
+    }
+
     /// Another song is open. Plug-ins that both songs have go on running. In those of `moved`,
     /// the former song has left a controller somewhere of which this one does not know.
-    pub fn song_changed(&mut self, core: &Core, moved: &BTreeSet<SlotId>) {
+    pub fn song_changed(&mut self, core: &mut Core, moved: &BTreeSet<SlotId>) {
         self.renders = Renders::default();
+        self.frozen.open(core);
+        self.slots.set_frozen(self.frozen.without_plugins());
         self.slots.unset_at_open = unset_slots(core.editor.project());
         self.slots.song_changed(core.editor.project(), moved);
     }

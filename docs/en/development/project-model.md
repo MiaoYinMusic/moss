@@ -418,12 +418,12 @@ A name is one line of at most 128 bytes. Moss shows as much of a longer one, and
 
 [session/alternatives.rs](../../../crates/project-session/src/session/alternatives.rs) does what closing and opening does, but the window, the lock of the folder, the engine and the plug-in processes stay. A test goes through random songs and compares both ways. The order matters:
 
-1. Check that nothing is under way that would write into the wrong song: recording, recovery, import, bounce, bounce in place, a measurement or an agent’s import.
+1. Check that nothing is under way that would write into the wrong song: recording, recovery, import, bounce, bounce in place, freeze, join, a measurement or an agent’s import.
 2. Read the other alternative, and see whether the disk has room for what follows.
 3. Ask the plug-ins for settings that have changed, for at most two seconds. If one gives none, refuse and name it. Up to here nothing has changed. Only settings that a plug-in did give are in the song already, as they would be a moment later.
-4. End what a hand holds or listens to: fader and knob rides, auditions, previews. What they write belongs to the song that is left. If a fader ride does not fit on the disk, refuse, and the ride goes on.
+4. End what a hand holds or listens to: fader and knob rides, auditions, previews. What they write belongs to the song that is left, and so do the frozen tracks that play live after an edit. If a fader ride does not fit on the disk, refuse, and the ride goes on.
 5. Write record 5 and open the other one. If step 3 or 4 has written something, Moss reads the log once more before that. Only then does automation go to Read, and a recording that was undone before it landed is thrown away, or a crash would offer it to the other song.
-6. Give the plug-ins their settings, or start and end them. A plug-in whose settings are the same in both gets them again if a curve, a knob or a controller has moved something that the other song does not set. Then the engine sends the automation curves again, because it skips values that it has sent already.
+6. See which tracks are [frozen](rendering.md#frozen-tracks) there. Give the plug-ins their settings, or start and end them. A plug-in whose settings are the same in both gets them again if a curve, a knob or a controller has moved something that the other song does not set. Then the engine sends the automation curves again, because it skips values that it has sent already.
 7. Go on in the same bar, if the song plays.
 
 Solo, record enable, the selection, the cycle and the zoom stay, as with Go Back. A key that is held down goes on.

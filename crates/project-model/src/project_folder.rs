@@ -6,7 +6,8 @@
 //!   files/        recordings, renders and plug-in settings, named by content
 //!   local         what concerns only this copy: who works here, the window
 //!   local-extra   input channels and window options added after 0.2.1
-//!   freeze/       the sound of frozen tracks, also only for this copy
+//!   freeze/       the sound of frozen tracks, also only for this copy, with a folder for each
+//!                 alternative besides Main
 //!   lock          held while the project is open
 //! ```
 

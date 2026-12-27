@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use moss_audio_engine::{Engine, TrackKey};
@@ -456,12 +456,16 @@ impl Core {
         Some(folder.path().join(UNFINISHED))
     }
 
-    /// For the files of frozen tracks.
-    pub fn freeze_folder(&self) -> Option<PathBuf> {
+    /// Where the project is, also one that nobody has saved yet.
+    pub fn place(&self) -> Option<&Path> {
         let folder = self.editor.folder().map(|folder| folder.path());
-        folder
-            .or(self.temporary.as_deref())
-            .map(crate::sounds::freeze::folder_in)
+        folder.or(self.temporary.as_deref())
+    }
+
+    /// For the files of the tracks that are frozen in this alternative.
+    pub fn freeze_folder(&self) -> Option<PathBuf> {
+        let alternative = self.editor.alternative();
+        Some(crate::sounds::freeze::folder_in(self.place()?, alternative))
     }
 
     /// What an audio track records from.

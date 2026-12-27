@@ -7,6 +7,9 @@
 //! project, nobody else hears about it, and an older Moss leaves it alone. A file counts as
 //! soon as it has such a name, so it gets that when it is complete.
 //!
+//! That is the folder of Main. Each other alternative has one of its own in there, so nothing
+//! that happens in one takes the file of another away. A new alternative begins with copies.
+//!
 //! `export/bounce.rs` renders the file like any other bounce, and `frozen_tracks.rs` plays it.
 
 use std::collections::BTreeSet;
@@ -15,7 +18,7 @@ use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use moss_media_files::Format;
-use moss_project_model::{Editor, FreezeKey, Project, TrackId, project_file};
+use moss_project_model::{ChangeId, Editor, FreezeKey, Project, TrackId, project_file};
 
 use crate::sounds::Sounds;
 use crate::sounds::export::{JobId, Piece, Purpose, RenderOptions, Request};
@@ -36,8 +39,25 @@ pub(super) struct Freeze {
     pub asked: Option<Instant>,
 }
 
-pub(crate) fn folder_in(project: &Path) -> PathBuf {
-    project.join("freeze")
+const FOLDER: &str = "freeze";
+
+pub(crate) fn folder_in(project: &Path, alternative: ChangeId) -> PathBuf {
+    let main = project.join(FOLDER);
+    match alternative {
+        ChangeId::MAIN => main,
+        id => main.join(format!("{:032x}", u128::from_be_bytes(id.to_bytes()))),
+    }
+}
+
+/// Of an alternative that has its folder in there.
+fn main_of(folder: &Path) -> Option<&Path> {
+    folder.parent().filter(|around| around.ends_with(FOLDER))
+}
+
+/// Makes the folder of an alternative if it is not there.
+pub(super) fn make(folder: &Path) -> io::Result<()> {
+    main_of(folder).map_or(Ok(()), project_file::directory)?;
+    project_file::directory(folder)
 }
 
 pub(super) fn name_of(track: TrackId, key: FreezeKey) -> String {
@@ -64,6 +84,7 @@ fn read_name(name: &str) -> Option<(TrackId, FreezeKey)> {
 fn all_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     if folder.symlink_metadata().is_ok() {
+        main_of(folder).map_or(Ok(()), project_file::check_directory)?;
         project_file::check_directory(folder)?;
         for file in fs::read_dir(folder)? {
             let file = file?;
@@ -84,27 +105,31 @@ pub(super) fn files_in(folder: &Path) -> io::Result<Vec<(TrackId, FreezeKey, Pat
     Ok(all_in(folder)?.into_iter().filter_map(named).collect())
 }
 
-/// For a copy of the project.
-pub(crate) fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
+/// From the folder of one alternative into that of another one.
+pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<()> {
     for (track, key, file) in files_in(from)? {
-        project_file::directory(to)?;
+        make(to)?;
         project_file::copy(&file, &to.join(name_of(track, key)))?;
     }
     Ok(())
 }
 
-/// Deletes what a crash has left, and the files of tracks that are gone. Only for who has the
-/// lock of the project.
+/// For a copy of the project.
+pub(crate) fn copy_all(from: &Path, to: &Path, editor: &Editor) -> io::Result<()> {
+    let mut all = editor.alternatives().into_iter();
+    all.try_for_each(|it| copy(&folder_in(from, it.id), &folder_in(to, it.id)))
+}
+
+/// Deletes what a crash has left, and the files of tracks that are gone, in the alternative
+/// that is open. Only for who has the lock of the project.
 pub(crate) fn tidy_up(project: &Path, editor: &Editor) {
-    // Another alternative can still have the track.
-    let is_only_one = editor.alternatives().len() == 1;
-    for file in all_in(&folder_in(project)).unwrap_or_default() {
+    let folder = folder_in(project, editor.alternative());
+    for file in all_in(&folder).unwrap_or_default() {
         let name = file.file_name().and_then(|name| name.to_str());
         let name = name.unwrap_or_default();
         let is_half =
             name.starts_with(".moss-") && (name.ends_with(".part") || name.ends_with(".tmp"));
-        let is_gone = is_only_one
-            && read_name(name).is_some_and(|(id, _)| editor.project().track(id).is_none());
+        let is_gone = read_name(name).is_some_and(|(id, _)| editor.project().track(id).is_none());
         if is_half || is_gone {
             let _ = fs::remove_file(file);
         }

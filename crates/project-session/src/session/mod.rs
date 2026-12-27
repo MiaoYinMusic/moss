@@ -416,11 +416,11 @@ impl Session {
             check_media_tree(&folder.files())?;
         }
         self.stop_file();
-        let frozen = self.core.freeze_folder();
+        let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
-        if let Some((from, to)) = frozen.zip(self.core.freeze_folder())
-            && let Err(error) = freeze::copy_all(&from, &to)
+        if let Some(from) = before
+            && let Err(error) = freeze::copy_all(&from, path, &self.core.editor)
         {
             self.core.notice(format!(
                 "Some tracks are not frozen in the copy, because their files could not be \
