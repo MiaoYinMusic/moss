@@ -34,7 +34,8 @@ const OCTAVE: u32 = u32::from_be_bytes(*b"octv");
 const BUSY_OCTAVE: u32 = u32::from_be_bytes(*b"boct");
 /// Like BUSY_OCTAVE, but sends each note as soon as it gets it.
 const FORWARD: u32 = u32::from_be_bytes(*b"fwrd");
-/// Has a view, and tells its size as the text of the parameter.
+/// Has a view, and tells its size as the text of the parameter. Setting the
+/// parameter makes the view ask for another size.
 const VIEW: u32 = u32::from_be_bytes(*b"view");
 const MODES: [u32; 12] = [
     GAIN,
@@ -368,6 +369,9 @@ unsafe extern "C" fn write(unit: Unit, _: u32, _: u32, _: u32, value: f32, _: u3
     // SAFETY: the live instance shares only this atomic with the UI.
     unsafe {
         (*unit).gain.store(value.to_bits(), Relaxed);
+        if (*unit).mode == VIEW {
+            view::ask();
+        }
         // A special control value simulates a gesture originating in the unit.
         if value == 0.75
             && let (Some(callback), data) = (*unit).list_change

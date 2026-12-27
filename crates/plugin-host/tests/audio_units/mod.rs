@@ -260,8 +260,16 @@ pub(super) fn fixture(_: &Plugins) {
 pub(super) fn a_wrapped_view_fills_its_window(_: &Plugins) {
     let rig = load(&fixture_unit(*b"view"), false);
     wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
-    let shown = wait_for(rig.process.text_of(component::LEVEL, 0.), LONG);
-    assert_eq!(shown.unwrap().unwrap(), "1014 x 804 at 0, 0");
+    let shown = || {
+        let text = wait_for(rig.process.text_of(component::LEVEL, 0.), LONG);
+        text.unwrap().unwrap()
+    };
+    assert_eq!(shown(), "1014 x 804 at 0, 0 of 1014 x 804, told 1014 x 804");
+    wait_for(rig.process.set_parameter(component::LEVEL, 0.5), LONG)
+        .unwrap()
+        .unwrap();
+    wait_until("the window follows", || shown().contains("of 700 x 500"));
+    assert_eq!(shown(), "700 x 500 at 0, 0 of 700 x 500, told 700 x 500");
 }
 
 fn busy_octave(code: [u8; 4]) {
