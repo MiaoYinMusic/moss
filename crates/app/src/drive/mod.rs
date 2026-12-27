@@ -331,6 +331,8 @@ fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx
     cx.set_global(Ending(script.outcome.clone()));
     if script.options.hidden {
         parts.output = moss_project_session::Output::Offline;
+        // The name of its audio device.
+        marks::never_translated("Offline");
         cx.set_global(Hidden);
     }
     // While this is there, no plugins are looked for that the script has not named.
@@ -917,6 +919,7 @@ impl Driver {
             }
             Action::Offer(version, path) => {
                 let notes = fs::read_to_string(self.script.with_file_name(path))?;
+                marks::never_translated(&notes);
                 cx.update(|cx| crate::updates::show_offer(version, &notes, cx));
             }
             Action::Choose(answer) => {

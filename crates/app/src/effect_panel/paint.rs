@@ -125,7 +125,7 @@ impl Render for Monitor {
                     };
                     label(w, cx, name.into(), b.left() + px(10.), y, theme::text());
                     let value = if db <= -90. {
-                        t!("−∞ dB").into()
+                        "−∞ dB".into()
                     } else {
                         t!("{db} dB", db = format_args!("{db:.1}"))
                     };

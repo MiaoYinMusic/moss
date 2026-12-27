@@ -29,8 +29,8 @@ struct Found {
     unmarked: BTreeSet<String>,
     /// Whether some of it has not been compared with the song yet.
     has_new: bool,
-    /// What a song had when the window showed it. These are nobody's to translate, also after a
-    /// track was deleted.
+    /// What a song had when the window showed it, also after a track was deleted, and other texts
+    /// that are nobody's to translate.
     names: BTreeSet<String>,
     mistakes: BTreeSet<String>,
 }
@@ -76,6 +76,13 @@ pub fn mistakes() -> Vec<String> {
 
 pub fn clean_controls(controls: &mut [widgets::Control]) {
     with(|found| found.controls(controls));
+}
+
+/// Lines that can be the same as words of the window, such as headings of release notes.
+pub fn never_translated(markdown: &str) {
+    let lines = markdown.lines().map(|line| line.replace("**", ""));
+    let lines = lines.map(|line| line.trim_start_matches(['#', '-', ' ']).to_owned());
+    with(|found| found.names.extend(lines));
 }
 
 fn song(cx: &App) -> Option<String> {

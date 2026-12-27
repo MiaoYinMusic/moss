@@ -5595,8 +5595,5 @@ msgstr "“{name}”还在原处。{error}"
 msgid "“{name}” was not imported. {error}"
 msgstr "“{name}”未导入。{error}"
 
-msgid "−∞ dB"
-msgstr "−∞ dB"
-
 msgid "⚠ Licence window?"
 msgstr "⚠ 授权窗口？"
