@@ -767,7 +767,12 @@ impl SettingsWindow {
         // Another Moss may know the code. This one goes with the computer then.
         let selected = choice.filter(|it| *it == next).map(|_| next);
         let menu = self.menu("language", choices, &selected, cx, |this, code, cx| {
+            let before = this.current.read(cx).language.clone();
             this.change(cx, |s| s.language = code.map(str::to_owned));
+            // The next Moss reads the file, so without it there is nothing to promise.
+            if this.message.is_some() {
+                this.current.update(cx, |s, _| s.language = before);
+            }
         });
         let row = row("").child(div().w(px(272.0)).child(menu));
         if next == words::running() {
@@ -1273,9 +1278,14 @@ impl Render for SettingsWindow {
                     .overflow_y_scroll()
                     .px_6()
                     .py_4()
-                    .child(contents)
-                    .children(notice.map(|s| hint(s.clone()).mt_3().text_color(theme::cycle()))),
+                    .child(contents),
             )
+            // Below what scrolls, so that nobody has to look for it.
+            .children(notice.map(|s| {
+                let problem = widgets::text("settings-problem", s.clone());
+                let problem = problem.flex_none().px_6().pb_3();
+                problem.text_xs().text_color(theme::cycle())
+            }))
     }
 }
 
