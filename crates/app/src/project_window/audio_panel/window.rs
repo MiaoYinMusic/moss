@@ -6,16 +6,18 @@ use crate::timeline::files::{MovingFile, Placement};
 use moss_project_model::{FilePlace, Ticks};
 use moss_project_session::FileState;
 
-pub(super) fn available(w: &Workspace, file: FileHash) -> Result<u64, &'static str> {
+pub(super) fn available(w: &Workspace, file: FileHash) -> Result<u64, Text> {
     let session = w.session();
     if session.transport().recording {
-        return Err("Stop recording first");
+        return Err(n!("Stop recording first"));
     }
     match w.file_state(file) {
-        FileState::Damaged => Err("The file is damaged"),
-        FileState::Missing if !w.is_with_others(file) => Err("The file is missing"),
-        FileState::Missing | FileState::Downloading(_) => Err("Wait for the file to arrive"),
-        _ => session.file_frames(file).ok_or("Wait for the file to load"),
+        FileState::Damaged => Err(n!("The file is damaged")),
+        FileState::Missing if !w.is_with_others(file) => Err(n!("The file is missing")),
+        FileState::Missing | FileState::Downloading(_) => Err(n!("Wait for the file to arrive")),
+        _ => session
+            .file_frames(file)
+            .ok_or(n!("Wait for the file to load")),
     }
 }
 
@@ -30,17 +32,21 @@ pub(super) fn destination(w: &Workspace, file: FileHash) -> String {
     let session = w.session();
     let frames = match available(w, file) {
         Ok(frames) => frames,
-        Err(problem) => return problem.into(),
+        Err(problem) => return problem.look_up().into(),
     };
     let place = at_playhead(session, frames);
     let project = session.project();
     let bar = project.bars().at(place.start).index + 1;
     if let Some(track) = place.track.and_then(|id| project.track(id)) {
-        format!("Bar {bar}, on {}", track.name)
+        t!("Bar {bar}, on {track}", bar, track = track.name)
     } else if let Some(track) = place.below.and_then(|id| project.track(id)) {
-        format!("Bar {bar}, on a new track below {}", track.name)
+        t!(
+            "Bar {bar}, on a new track below {track}",
+            bar,
+            track = track.name
+        )
     } else {
-        format!("Bar {bar}, on a new track")
+        t!("Bar {bar}, on a new track", bar)
     }
 }
 
@@ -129,7 +135,7 @@ impl ProjectWindow {
             let frames = match available(w, file) {
                 Ok(frames) => frames,
                 Err(problem) => {
-                    w.complain(problem, cx);
+                    w.complain(problem.0, cx);
                     return None;
                 }
             };
@@ -170,7 +176,7 @@ impl ProjectWindow {
                     Ok(frames) => {
                         w.change(cx, |s| s.add_zone_from_project(target, file.file, frames));
                     }
-                    Err(problem) => w.complain(problem, cx),
+                    Err(problem) => w.complain(problem.0, cx),
                 });
         } else if place.is_some() {
             self.add_file(file.file, place, cx);

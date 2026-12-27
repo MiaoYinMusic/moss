@@ -1,8 +1,7 @@
 //! What a new project begins with, its name and its folder.
 
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, Hsla, MouseDownEvent, SharedString, Window, div,
-    prelude::*, px, rgb,
+    ClickEvent, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px, rgb,
 };
 use moss_project_session::Template;
 
@@ -210,17 +209,10 @@ impl StartWindow {
             .child(div().flex_1().min_w_0().truncate().child(name))
             .when(is_chosen, |tile| tile.child(check))
             .when_some(on_menu, |tile, template| {
-                tile.on_any_mouse_down(cx.listener(
-                    move |this, event: &MouseDownEvent, window, cx| {
-                        if widgets::wants_menu(event) {
-                            // The focus stays where the next lines put it.
-                            window.prevent_default();
-                            this.template = Some(template.clone());
-                            this.give_keys(false, window, cx);
-                            this.menu = Some((template.clone(), event.position));
-                        }
-                    },
-                ))
+                let subject = super::Subject::Template(template);
+                tile.on_any_mouse_down(cx.listener(move |this, event, window, cx| {
+                    this.open_menu_of(&subject, event, window, cx);
+                }))
             })
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.template = clicked.clone();

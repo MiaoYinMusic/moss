@@ -123,9 +123,9 @@ impl SoundMark {
     /// In front of the name of the region.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Waiting => "Waiting for sound · ",
-            Self::Older => "Older sound · ",
-            Self::WithoutEffects => "Without effects · ",
+            Self::Waiting => t!("Waiting for sound · "),
+            Self::Older => t!("Older sound · "),
+            Self::WithoutEffects => t!("Without effects · "),
         }
     }
 }
@@ -239,8 +239,11 @@ impl Workspace {
             self.agents.collect(session);
         }
         for (agent, name) in self.agents.take_saved_templates() {
-            self.notices
-                .tell(format!("{agent} saved the template “{name}”."));
+            self.notices.tell(n!(
+                "{agent} saved the template “{name}”.",
+                agent = agent,
+                name = name
+            ));
             crate::application::look_for_templates(cx);
             cx.notify();
         }
@@ -628,7 +631,7 @@ impl Workspace {
             })
         {
             self.complain(
-                "Select an audio or software instrument track to record.",
+                n!("Select an audio or software instrument track to record.").0,
                 cx,
             );
             return;
@@ -724,7 +727,7 @@ impl Workspace {
             .session()
             .audio_tracks(&self.session().selected_strips(track));
         let Some(lead) = tracks.iter().find(|&&t| t == track).or(tracks.first()) else {
-            return self.complain("Select an audio track to monitor its input.", cx);
+            return self.complain(n!("Select an audio track to monitor its input.").0, cx);
         };
         let on = !self.session().track_state(*lead).monitoring;
         let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
@@ -764,7 +767,7 @@ impl Workspace {
         });
         let Some(&lead) = tracks.iter().find(|&&t| t == track).or(tracks.first()) else {
             return self.complain(
-                "Choose an audio track or an instrument of your own to record, or use Take Over.",
+                n!("Choose an audio track or an instrument of your own to record, or use Take Over.").0,
                 cx,
             );
         };
@@ -884,8 +887,9 @@ impl Workspace {
             }
             result.map_err(|error| match blocked {
                 Some(_) => SessionError::Say(format!(
-                    "{} Undo again to leave it as it is and undo your step before it.",
-                    SessionError::from(error)
+                    "{} {}",
+                    SessionError::from(error),
+                    n!("Undo again to leave it as it is and undo your step before it.").0
                 )),
                 None => error.into(),
             })
@@ -929,8 +933,8 @@ impl Workspace {
     /// The button takes all that have changed, not only those of the newest message.
     pub fn offer_label(&self, offer: &Offer) -> SharedString {
         match offer {
-            Offer::MonitorAnyway => "Monitor Anyway".into(),
-            Offer::Unfreeze(_) => "Unfreeze".into(),
+            Offer::MonitorAnyway => t!("Monitor Anyway").into(),
+            Offer::Unfreeze(_) => t!("Unfreeze").into(),
             Offer::FreezeAgain => freeze_again(self.session().changed_since_freeze().len()),
         }
     }
@@ -1087,18 +1091,21 @@ impl Workspace {
     pub fn sound_hint(&self, clip: &Clip) -> Option<String> {
         Some(match self.sound_mark(clip)? {
             SoundMark::Waiting => {
-                "Its sound file is not on this Mac yet. It arrives by itself.".to_owned()
+                t!("Its sound file is not on this Mac yet. It arrives by itself.").to_owned()
             }
             SoundMark::Older => {
-                "You hear it as it was before the last changes. The new sound follows.".to_owned()
+                t!("You hear it as it was before the last changes. The new sound follows.")
+                    .to_owned()
             }
             SoundMark::WithoutEffects => {
                 let project = self.project();
                 let missing = self.session().missing_effects(clip.id).iter();
                 let missing = missing.filter_map(|slot| project.slot(*slot));
                 let names = missing.map(|slot| format!("“{}”", slot.device.name()));
-                let names = names.collect::<Vec<_>>().join(" and ");
-                format!("You hear it without {names} until its owner’s Mac has sent the sound.")
+                t!(
+                    "You hear it without {names} until its owner’s Mac has sent the sound.",
+                    names = names.collect::<Vec<_>>().join(t!(" and " as list))
+                )
             }
         })
     }
@@ -1194,8 +1201,8 @@ impl Workspace {
 /// What a menu and a button call it for so many tracks.
 pub fn freeze_again(tracks: usize) -> SharedString {
     match tracks {
-        0 | 1 => "Freeze Again".into(),
-        n => format!("Freeze {n} Tracks Again").into(),
+        0 | 1 => t!("Freeze Again").into(),
+        n => t!(n, "Freeze {n} Track Again" | "Freeze {n} Tracks Again").into(),
     }
 }
 

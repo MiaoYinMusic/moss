@@ -30,17 +30,17 @@ impl Panel {
             Face::Fx(Effect::Reverb) => body
                 .child(self.picture(cx, area(12., 46., 498., 76.)))
                 .child(area(518., 46., 138., 76.).child(params.control(0, false)))
-                .child(params.card(area(12., 130., 318., 111.), "Space", &[1, 2, 3]))
-                .child(params.card(area(338., 130., 318., 111.), "Tone", &[4, 5, 6]))
-                .child(params.card(area(12., 249., 318., 111.), "Texture", &[7, 8, 9]))
-                .child(params.card(area(338., 249., 318., 111.), "Mix", &[10, 11])),
+                .child(params.card(area(12., 130., 318., 111.), t!("Space"), &[1, 2, 3]))
+                .child(params.card(area(338., 130., 318., 111.), t!("Tone"), &[4, 5, 6]))
+                .child(params.card(area(12., 249., 318., 111.), t!("Texture"), &[7, 8, 9]))
+                .child(params.card(area(338., 249., 318., 111.), t!("Mix"), &[10, 11])),
             Face::Fx(Effect::Delay) => body
                 .child(self.picture(cx, area(12., 46., 644., 58.)))
-                .child(params.card(area(12., 112., 314., 111.), "Timing", &[2, 3, 5]))
-                .child(params.card(area(12., 231., 314., 111.), "Tone", &[6, 7, 8]))
+                .child(params.card(area(12., 112., 314., 111.), t!("Timing"), &[2, 3, 5]))
+                .child(params.card(area(12., 231., 314., 111.), t!("Tone"), &[6, 7, 8]))
                 .child(params.row(area(334., 112., 322., 51.), &[0, 1]))
                 .child(params.row(area(334., 172., 322., 51.), &[4, 9]))
-                .child(params.card(area(334., 231., 322., 111.), "Mix", &[10, 11])),
+                .child(params.card(area(334., 231., 322., 111.), t!("Mix"), &[10, 11])),
             Face::Fx(Effect::Eq) => body,
         }
     }
@@ -167,13 +167,10 @@ fn echoes(b: Rect, v: &BTreeMap<u16, f64>, w: &mut Window, cx: &mut App) {
             level *= v[&3] / 100.;
         }
     }
-    let unit = if synced { "beats" } else { "ms" };
-    label(
-        w,
-        cx,
-        format!("{span} {unit}"),
-        right + px(9.),
-        b.center().y,
-        theme::text_dim(),
-    );
+    let span = if synced {
+        t!("{span} beats", span)
+    } else {
+        t!("{span} ms", span)
+    };
+    label(w, cx, span, right + px(9.), b.center().y, theme::text_dim());
 }

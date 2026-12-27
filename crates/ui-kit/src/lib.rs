@@ -145,7 +145,7 @@ impl<E: Styled> Floating for E {}
 
 /// A small round button that closes something.
 pub fn close(id: &'static str) -> Stateful<Div> {
-    icon_button(id, "Close", Icon::Close, false)
+    icon_button(id, crate::t!("Close"), Icon::Close, false)
         .w(px(22.0))
         .rounded_full()
 }
@@ -661,7 +661,7 @@ pub fn tabs<T: Copy + Eq + 'static>(
         .gap_1()
         .children(items.iter().map(|&(value, label)| {
             let choose = choose.clone();
-            toggle(label, label, value == selected)
+            toggle(label, words::text("", label), value == selected)
                 .min_w(px(92.0))
                 .on_click(move |_, window, cx| choose(&value, window, cx))
         }))
@@ -679,10 +679,10 @@ pub fn popup<T: PartialEq + 'static>(
 ) -> Div {
     let choose = std::rc::Rc::new(choose);
     let toggle_list = choose.clone();
-    let label = choices
-        .iter()
-        .find(|(v, _)| v == selected)
-        .map_or_else(|| "Unavailable".to_owned(), |(_, label)| label.clone());
+    let label = choices.iter().find(|(v, _)| v == selected).map_or_else(
+        || crate::t!("Unavailable").to_owned(),
+        |(_, label)| label.clone(),
+    );
     let button = toggle(id, "", open);
     #[cfg(feature = "drive")]
     let button = button.child(mark(id.into(), label.clone().into()));

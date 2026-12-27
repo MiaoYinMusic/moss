@@ -130,7 +130,7 @@ impl ProjectWindow {
         let lit = is_open.then(theme::control_hover);
         let button = widgets::bar_icon(
             "play-together-help",
-            "Play Together Help",
+            t!("Play Together Help"),
             Icon::Help,
             theme::text(),
             lit,
@@ -142,7 +142,7 @@ impl ProjectWindow {
         }));
         let button = match is_open {
             true => button,
-            false => button.tooltip(widgets::tip("What is Play Together?")),
+            false => button.tooltip(widgets::tip(t!("What is Play Together?"))),
         };
         // A press on the question mark meets what lies behind the help, too.
         let dismiss = cx.listener(|this, _, _, cx| {
@@ -163,7 +163,7 @@ impl ProjectWindow {
         let Some(TogetherPopup::BroughtIn { by, until: Some(_) }) = &self.together_popup else {
             return None;
         };
-        let alone = widgets::button("bubble-alone", "Play Alone").on_click(cx.listener(
+        let alone = widgets::button("bubble-alone", t!("Play Alone")).on_click(cx.listener(
             |this, _, _, cx| {
                 this.close_bubble(cx);
                 this.play_together(false, cx);
@@ -235,9 +235,8 @@ fn beak() -> Div {
 
 /// If there is no room for all of it, the name gets shorter.
 fn title(by: &str) -> Div {
-    let turned_on = "turned on Play Together.";
-    let text = format!("{by} {turned_on}");
-    let words = div().debug_selector(|| turned_on.to_owned());
+    let sentence = |who: &str| t!("{who} turned on Play Together.", who);
+    let (text, [before, after]) = (sentence(by), around(&sentence(HERE)));
     let selector = text.clone();
     let title = div()
         .debug_selector(|| selector)
@@ -246,19 +245,43 @@ fn title(by: &str) -> Div {
         .flex()
         .gap(px(4.0))
         .font_weight(FontWeight::SEMIBOLD)
+        .children(words(before))
         .child(div().min_w_0().truncate().child(by.to_owned()))
-        .child(words.flex_none().child(turned_on));
+        .children(words(after));
     widgets::findable(title, "bubble-title", text)
 }
 
+/// In a sentence, the place of a value that is drawn by itself.
+const HERE: &str = "\u{fffc}";
+
+/// What the sentence says before that place, and behind it.
+fn around(sentence: &str) -> [String; 2] {
+    let (before, after) = sentence.split_once(HERE).unwrap_or((sentence, ""));
+    [before, after].map(|part| part.trim().to_owned())
+}
+
+/// A part of a sentence, which tests find by its words. Not every language has something there.
+fn words(part: String) -> Option<Div> {
+    let selector = part.clone();
+    let words = div().flex_none().debug_selector(|| selector);
+    (!part.is_empty()).then(|| words.child(part))
+}
+
 /// What Space does now, and for whom.
+fn press(key: &str, together: &Together) -> String {
+    let is_for_two = together.room().len() < 3;
+    match (together.is_playing, is_for_two) {
+        (false, true) => t!("Press {key} to play for both of you.", key),
+        (false, false) => t!("Press {key} to play for everyone.", key),
+        (true, true) => t!("Press {key} to stop for both of you.", key),
+        (true, false) => t!("Press {key} to stop for everyone.", key),
+    }
+}
+
+/// That sentence behind the key.
 fn space_does(together: &Together) -> String {
-    let does = if together.is_playing { "stop" } else { "play" };
-    let whom = match together.room().len() {
-        0..3 => "both of you",
-        _ => "everyone",
-    };
-    format!("to {does} for {whom}.")
+    let [_, does] = around(&press(HERE, together));
+    does
 }
 
 fn what_comes_next(together: &Together) -> Div {
@@ -266,18 +289,19 @@ fn what_comes_next(together: &Together) -> Div {
         return press_space(together);
     }
     // Space would take the others away from where they are.
-    let whom = match &together.room()[..] {
-        [_, other] => together::name_in_words(&other.name),
-        _ => "the others".to_owned(),
+    let text = match &together.room()[..] {
+        [_, other] => t!(
+            "You join {who} at the next start.",
+            who = together::name_in_words(&other.name)
+        ),
+        _ => t!("You join the others at the next start.").to_owned(),
     };
-    said(
-        "bubble-waits",
-        format!("You join {whom} at the next start."),
-    )
+    said("bubble-waits", text)
 }
 
 fn press_space(together: &Together) -> Div {
-    let end = space_does(together);
+    let space = t!("Space" as key);
+    let [before, _] = around(&press(HERE, together));
     let key = div()
         .h(px(20.0))
         .px(px(6.0))
@@ -287,15 +311,10 @@ fn press_space(together: &Together) -> Div {
         .bg(theme::control_hover())
         .border_b_1()
         .border_color(theme::lit())
-        .child("Space");
-    let row = div()
-        .debug_selector(|| end.clone())
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(5.0));
-    let row = row.child("Press").child(key).child(end.clone());
-    widgets::findable(row, "bubble-keys", format!("Press Space {end}"))
+        .child(space);
+    let row = div().relative().flex().items_center().gap(px(5.0));
+    let row = (row.children(words(before)).child(key)).children(words(space_does(together)));
+    widgets::findable(row, "bubble-keys", press(space, together))
 }
 
 /// A sentence that scripts find by its id, and tests by its words.
@@ -337,7 +356,7 @@ fn what_is_so(together: &Together) -> Div {
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Play Together"),
+                .child(t!("Play Together")),
         )
         .child(said("together-status", together.status()).text_color(color));
     let faces = together::faces(&together.room(), 22.0, theme::raised()).flex_none();
@@ -365,7 +384,7 @@ fn what_they_mean(together: &Together) -> Div {
             .when_some(color, |half, color| {
                 half.bg(color).text_color(theme::on(color))
             })
-            .child(if on { "Together" } else { "Alone" });
+            .child(if on { t!("Together") } else { t!("Alone") });
         let other = together.others.first().filter(|_| on);
         half.children(other.map(|other| together::face(other.badge(), 18.0)))
     };
@@ -392,11 +411,11 @@ fn what_they_mean(together: &Together) -> Div {
     let two = two(together);
     let alone = meaning(
         playheads(&two, [0.25, 0.78], theme::text()),
-        "Listen on your own. The others keep playing together.",
+        t!("Listen on your own. The others keep playing together."),
     );
     let in_step = meaning(
         playheads(&two, [0.56, 0.56], theme::accent()),
-        "Anyone can play, stop, jump or set the cycle for everyone.",
+        t!("Anyone can play, stop, jump or set the cycle for everyone."),
     );
     let rule = div().w(px(1.0)).bg(theme::divider());
     div()
@@ -440,11 +459,11 @@ fn two_facts(together: &Together) -> Div {
         .pb(px(16.0))
         .child(fact(
             joins,
-            "Choose Together. Others join automatically unless they’re playing or recording.",
+            t!("Choose Together. Others join automatically unless they’re playing or recording."),
         ))
         .child(fact(
             clock,
-            "Playback starts a moment later, so everyone starts at the same time.",
+            t!("Playback starts a moment later, so everyone starts at the same time."),
         ))
 }
 

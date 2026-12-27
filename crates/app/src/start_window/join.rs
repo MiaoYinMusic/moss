@@ -560,6 +560,7 @@ mod tests {
         let copy = |id, left| Recent {
             name: "Copy".into(),
             path: format!("Copy {id}.moss").into(),
+            id: None,
             when: String::new(),
             missing: false,
             shared_with: vec![],

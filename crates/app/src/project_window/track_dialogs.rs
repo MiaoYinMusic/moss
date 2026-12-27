@@ -127,9 +127,9 @@ impl Timeline {
         };
         let ids = self.document.read(cx).session().selected_strips(id);
         let title = if ids.len() > 1 {
-            "Rename Tracks"
+            t!("Rename Tracks")
         } else {
-            "Rename Track"
+            t!("Rename Track")
         };
         let field = widgets::Editor::open(
             t.name.clone(),
@@ -155,9 +155,9 @@ impl Timeline {
         };
         let ids = w.selection().regions.clone();
         let title = if ids.len() == 1 {
-            "Rename Region"
+            t!("Rename Region")
         } else {
-            "Rename Regions"
+            t!("Rename Regions")
         };
         let field = widgets::Editor::open(
             c.name.clone(),
@@ -307,7 +307,7 @@ impl Timeline {
             .flex_none()
             .flex()
             .flex_col()
-            .child(cards::title("New Track").justify_center())
+            .child(cards::title(t!("New Track")).justify_center())
             .child(cards)
             .child(
                 div()
@@ -408,7 +408,7 @@ impl Timeline {
         // Where it stays when it gets higher.
         let top = (window.viewport_size().height / 2.0 - px(231.0)).max(px(6.0));
         let content = div()
-            .child(cards::title("New Track"))
+            .child(cards::title(t!("New Track")))
             .child(cards)
             .child(div().flex().child(disclosure))
             .children(details)
@@ -460,7 +460,7 @@ impl Timeline {
 
     /// Goes over the whole window, as the tracks may not have enough room for it.
     pub fn render_dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let cancel = widgets::button("cancel-track", "Cancel")
+        let cancel = widgets::button("cancel-track", t!("Cancel"))
             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         let content = match self.dialog.as_ref()? {
             Dialog::New(form) => self.render_new_track(form, window, cx),
@@ -470,20 +470,42 @@ impl Timeline {
                 .child(editor.field.clone()),
             Dialog::Stack(form) => self.render_stack_dialog(form, window, cx),
             Dialog::Automation(placement, remember) => {
-                let (verb, leave, count) = match placement {
-                    Placement::Cut(s) => ("Cut", "Leave Automation", s.regions.len()),
+                let (question, verb, leave) = match placement {
+                    Placement::Cut(s) => (
+                        t!(
+                            s.regions.len(),
+                            "Cut track automation with the region?"
+                                | "Cut track automation with the regions?"
+                        ),
+                        t!("Cut"),
+                        t!("Leave Automation"),
+                    ),
                     Placement::Regions {
                         copy: true,
                         targets,
                         ..
                     }
-                    | Placement::Paste { targets, .. } => ("Copy", "Don’t Copy", targets.len()),
-                    Placement::Regions { targets, .. } => ("Move", "Don’t Move", targets.len()),
+                    | Placement::Paste { targets, .. } => (
+                        t!(
+                            targets.len(),
+                            "Copy track automation with the region?"
+                                | "Copy track automation with the regions?"
+                        ),
+                        t!("Copy"),
+                        t!("Don’t Copy"),
+                    ),
+                    Placement::Regions { targets, .. } => (
+                        t!(
+                            targets.len(),
+                            "Move track automation with the region?"
+                                | "Move track automation with the regions?"
+                        ),
+                        t!("Move"),
+                        t!("Don’t Move"),
+                    ),
                 };
-                let what = if count == 1 { "region" } else { "regions" };
-                let question = format!("{verb} track automation with the {what}?");
                 let check = widgets::checkbox("automation-remember", *remember)
-                    .child("Don’t ask again")
+                    .child(t!("Don’t ask again"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(Dialog::Automation(_, remember)) = &mut this.dialog {
                             *remember = !*remember;
@@ -514,25 +536,32 @@ impl Timeline {
                 let ids = ids.clone();
                 let project = self.document.read(cx).project();
                 let count: usize = ids.iter().map(|&id| project.clips_on(id).count()).sum();
-                let tracks = if ids.len() == 1 { "track" } else { "tracks" };
-                let regions = if count == 1 { "region" } else { "regions" };
-                let question = format!("Delete {} {tracks} and {count} {regions}?", ids.len());
+                let question = t!(
+                    "Delete {tracks} and {regions}?",
+                    tracks = t!(ids.len(), "{n} track" | "{n} tracks"),
+                    regions = t!(count, "{n} region" | "{n} regions")
+                );
                 let names = ids
                     .iter()
                     .filter_map(|&id| project.track(id))
                     .map(|t| t.name.as_str())
                     .collect::<Vec<_>>()
-                    .join(", ");
+                    .join(t!(", " as list));
                 panel()
                     .w(px(320.))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(question))
                     .child(div().truncate().text_color(theme::text_dim()).child(names))
                     .child(
                         div().flex().justify_end().gap_2().child(cancel).child(
-                            widgets::toggle_in(theme::alarm(), "confirm-delete", "Delete", true)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.delete_tracks(&ids, cx)),
-                                ),
+                            widgets::toggle_in(
+                                theme::alarm(),
+                                "confirm-delete",
+                                t!("Delete"),
+                                true,
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.delete_tracks(&ids, cx)),
+                            ),
                         ),
                     )
             }

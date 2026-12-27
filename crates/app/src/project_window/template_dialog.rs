@@ -5,6 +5,7 @@ use gpui::{
     Subscription, Task, Window, div, prelude::*, px,
 };
 use moss_project_session::{Template, TemplateCopy};
+use moss_ui_kit::words;
 
 use crate::project_window::ask_to_wait;
 use crate::project_window::workspace::Workspace;
@@ -47,7 +48,7 @@ impl TemplateDialog {
     }
 
     fn complain(&mut self, problem: impl ToString, cx: &mut Context<Self>) {
-        self.problem = Some(problem.to_string().into());
+        self.problem = Some(words::say(&problem.to_string()).into());
         cx.notify();
     }
 
@@ -123,8 +124,10 @@ impl TemplateDialog {
 
 impl Render for TemplateDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hint = "It has everything that the project has now, and none of its history. \
-            Find it in File > New from Template.";
+        let hint = t!(
+            "It has everything that the project has now, and none of its history. \
+             Find it in File > New from Template."
+        );
         let dialog = div()
             .debug_selector(|| "template".into())
             .occlude()
@@ -139,14 +142,14 @@ impl Render for TemplateDialog {
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Save as Template"),
+                    .child(t!("Save as Template")),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().text_color(theme::text_dim()).child("Name"))
+                    .child(div().text_color(theme::text_dim()).child(t!("Name")))
                     .child(div().flex_1().min_w_0().child(self.name.clone())),
             )
             .child(
@@ -164,11 +167,11 @@ impl Render for TemplateDialog {
                     .justify_end()
                     .gap_2()
                     .child(
-                        widgets::button("template-cancel", "Cancel")
+                        widgets::button("template-cancel", t!("Cancel"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
-                        widgets::primary("template-ok", "Save")
+                        widgets::primary("template-ok", t!("Save"))
                             .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
                     ),
             );

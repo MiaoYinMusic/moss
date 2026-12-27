@@ -36,7 +36,8 @@ use moss_project_model::{
 use moss_sharing::{Address, Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
 pub use controls::{
-    FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
+    FollowState, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
+    SharingStatus,
 };
 
 use crate::plugin_ownership::Belongings;
@@ -87,9 +88,6 @@ const NO_SERVER: &str = "Choose a server in Settings → Sharing first.";
 const OTHER_SERVER: &str = "Another choice has been made in Settings → Sharing.";
 
 const LOCAL_START_FAILED: &str = "Moss could not start sharing on this Mac. Try again.";
-
-const UNREACHABLE: &str = "The copy of Moss that shares this project does not answer. You can \
-    go on working. Moss tries again by itself, and then everybody gets what is new.";
 
 #[derive(Default)]
 pub(crate) struct Sharing {
@@ -293,7 +291,7 @@ impl Sharing {
             return Ok(());
         };
         if matches!(invite.address, Address::Local(_))
-            && local_server::is_host_of(&core.profile, &invite.project)
+            && local_server::is_host_of(core.profile.folder(), &invite.project)
         {
             let host = LocalServer::start(&core.profile)?;
             if Address::Local(host.address()) != invite.address {
@@ -637,7 +635,9 @@ impl Sharing {
                         "The sharing server disconnected. You can go on working. Moss will try again automatically. {reason}"
                     )
                 } else {
-                    format!("{UNREACHABLE} ({reason})")
+                    format!(
+                        "The copy of Moss that shares this project does not answer. You can go on working. Moss tries again by itself, and then everybody gets what is new. ({reason})"
+                    )
                 };
                 self.state.status = SharingStatus::Offline(why);
                 core.changed.sharing = true;
@@ -1174,8 +1174,13 @@ impl Sharing {
             && start.elapsed() < FAREWELL
         {
             for event in client.poll() {
-                if let Event::Acknowledged { id, .. } = event {
-                    self.unsent.remove(&ChangeId::from_bytes(id));
+                if let Event::Acknowledged { id, number } = event {
+                    let id = ChangeId::from_bytes(id);
+                    self.unsent.remove(&id);
+                    if let Some(core) = original.as_deref_mut() {
+                        // If the disk refuses it, the server says it again the next time.
+                        let _ = core.editor.acknowledged(id, number);
+                    }
                 } else if let Event::Listed(name) = event {
                     if self.listing_wish == Some(name.is_some()) && !client.unlisting_pending() {
                         self.listing_wish = None;
@@ -1387,7 +1392,7 @@ fn is_only_here(core: &Core, invite: &Invite) -> bool {
 
 fn is_from_here(core: &Core, invite: &Invite) -> bool {
     matches!(invite.address, Address::Local(_))
-        && local_server::is_host_of(&core.profile, &invite.project)
+        && local_server::is_host_of(core.profile.folder(), &invite.project)
 }
 
 /// Closes the project on this Mac, if everything that the others have sent is in this copy.

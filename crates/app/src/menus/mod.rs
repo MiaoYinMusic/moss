@@ -11,7 +11,7 @@ use moss_project_model::{
     SendId, SlotId, TakeId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::FreezeState;
-use moss_ui_kit::words;
+use moss_ui_kit::words::{self, Text};
 
 use crate::audio_editor::AudioEvent;
 use crate::commands::*;
@@ -21,9 +21,11 @@ use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar::Display;
 use crate::project_window::layout::Lower;
 use crate::project_window::workspace::freeze_again;
+use crate::settings::{input_name, inputs_from};
 use crate::timeline::Tool;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::{DIVISIONS, Snap};
+use crate::timeline::track_header::mode_name;
 use crate::timeline::viewport::ZoomLevels;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::TextField;
@@ -33,15 +35,15 @@ use crate::{widgets, widgets::theme};
 mod global_tracks;
 mod mixing;
 
-const COLOURS: [(&str, Option<u32>); 8] = [
-    ("Default", None),
-    ("Red", Some(0xe66767)),
-    ("Orange", Some(0xe38a43)),
-    ("Yellow", Some(0xd7b44e)),
-    ("Green", Some(0x5ba675)),
-    ("Blue", Some(0x5288d8)),
-    ("Purple", Some(0x9874d9)),
-    ("Pink", Some(0xd467a3)),
+const COLOURS: [(Text, Option<u32>); 8] = [
+    (n!("Default"), None),
+    (n!("Red"), Some(0xe66767)),
+    (n!("Orange"), Some(0xe38a43)),
+    (n!("Yellow"), Some(0xd7b44e)),
+    (n!("Green"), Some(0x5ba675)),
+    (n!("Blue"), Some(0x5288d8)),
+    (n!("Purple"), Some(0x9874d9)),
+    (n!("Pink"), Some(0xd467a3)),
 ];
 
 /// What is typed to find one of many parameters, while their menu is open.
@@ -335,10 +337,10 @@ impl ProjectWindow {
         // The smallest window has 616 beside each panel but Project Audio.
         let has_vertical = available >= 616. || transpose == 0;
         let drag_label = match drag_mode {
-            _ if compact => "Drag",
-            moss_project_model::DragMode::Overlap => "Drag: Overlap",
-            moss_project_model::DragMode::NoOverlap => "Drag: No Overlap",
-            moss_project_model::DragMode::XFade => "Drag: X-Fade",
+            _ if compact => t!("Drag"),
+            moss_project_model::DragMode::Overlap => t!("Drag: Overlap"),
+            moss_project_model::DragMode::NoOverlap => t!("Drag: No Overlap"),
+            moss_project_model::DragMode::XFade => t!("Drag: X-Fade"),
         };
         let levels = timeline.viewport.zoom_levels();
         let mut slider = |id, value, change: fn(ZoomLevels, f32) -> ZoomLevels| {
@@ -374,26 +376,32 @@ impl ProjectWindow {
         };
         let pointer = tool(
             "tool-pointer",
-            "Pointer",
+            t!("Pointer"),
             Icon::Pointer,
-            "Pointer tool",
+            t!("Pointer tool"),
             Tool::Pointer,
         );
-        let draw = "Pencil tool. Draws automation and adds regions";
-        let pencil = tool("tool-pencil", "Pencil", Icon::Pencil, draw, Tool::Pencil);
-        let cut = "Scissors tool. Click a region to split it there";
+        let draw = t!("Pencil tool. Draws automation and adds regions");
+        let pencil = tool(
+            "tool-pencil",
+            t!("Pencil"),
+            Icon::Pencil,
+            draw,
+            Tool::Pencil,
+        );
+        let cut = t!("Scissors tool. Click a region to split it there");
         let scissors = tool(
             "tool-scissors",
-            "Scissors",
+            t!("Scissors"),
             Icon::Scissors,
             cut,
             Tool::Scissors,
         );
         let gain = tool(
             "tool-gain",
-            "Gain",
+            t!("Gain"),
             Icon::Gain,
-            "Gain tool. Drag an audio region up or down to change its volume",
+            t!("Gain tool. Drag an audio region up or down to change its volume"),
             Tool::Gain,
         );
         let [out, closer, lower, higher] = [
@@ -403,10 +411,12 @@ impl ProjectWindow {
             Command::of::<ZoomVerticalIn>(),
         ]
         .map(Command::key_hint);
-        let sideways = format!(
-            "Zoom Horizontal   {out} {closer} or ⌘− ⌘+. Hold ⌃⌥ and drag around an area, or click to go back"
+        let sideways = t!(
+            "Zoom Horizontal   {out} {closer} or ⌘− ⌘+. Hold ⌃⌥ and drag around an area, or click to go back",
+            out,
+            closer
         );
-        let upright = format!("Zoom Vertical   {lower} {higher}");
+        let upright = t!("Zoom Vertical   {lower} {higher}", lower, higher);
         let zoom = |id, shape, tip, slider: Div| {
             let sign = icon(shape, 14.0, theme::text_dim());
             div()
@@ -428,9 +438,9 @@ impl ProjectWindow {
             let button = widgets::toggle_in(theme::cycle(), Popup::Transpose.id(), text, true)
                 .gap_1()
                 .when(!narrow, |button| button.child(widgets::chevron()))
-                .tooltip(widgets::tip(
-                    "Keyboard Transpose, for MIDI keyboards and Musical Typing",
-                ));
+                .tooltip(widgets::tip(t!(
+                    "Keyboard Transpose, for MIDI keyboards and Musical Typing"
+                )));
             self.popup_on(Popup::Transpose, button, window, cx)
         });
         widgets::toolbar()
@@ -438,16 +448,19 @@ impl ProjectWindow {
             .when(narrow, |bar| bar.gap(px(1.)))
             .child(self.popup_bar(
                 [
-                    (Popup::Edit, "Edit"),
-                    (Popup::Functions, if compact { "Fn" } else { "Functions" }),
-                    (Popup::View, "View"),
+                    (Popup::Edit, t!("Edit")),
+                    (
+                        Popup::Functions,
+                        if compact { t!("Fn") } else { t!("Functions") },
+                    ),
+                    (Popup::View, t!("View")),
                 ],
                 window,
                 cx,
             ))
             .child(
                 widgets::group().child(
-                    widgets::icon_button("catch", "Catch", Icon::Catch, catch)
+                    widgets::icon_button("catch", t!("Catch"), Icon::Catch, catch)
                         .when(narrow, |d| d.w(px(22.)))
                         .tooltip(widgets::tip(hint::<ToggleCatch>()))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -469,7 +482,7 @@ impl ProjectWindow {
             .child(
                 widgets::group()
                     .child(
-                        widgets::icon_button("snap", "Snap", Icon::Snap, grid.is_on)
+                        widgets::icon_button("snap", t!("Snap"), Icon::Snap, grid.is_on)
                             .when(narrow, |d| d.w(px(22.)))
                             .tooltip(widgets::tip(hint::<ToggleSnap>()))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -480,9 +493,9 @@ impl ProjectWindow {
                     .child(self.popup_button(
                         Popup::Snap,
                         if compact && grid.snap == Snap::Division {
-                            "Div"
+                            t!("Div")
                         } else {
-                            grid.snap.label()
+                            grid.snap.label().look_up()
                         },
                         window,
                         cx,
@@ -745,10 +758,10 @@ impl ProjectWindow {
                 ],
                 if roll {
                     vec![
-                        renamed::<Split>("Split Notes at Playhead Position"),
-                        renamed::<Join>("Join Notes"),
-                        renamed::<Repeat>("Repeat Notes"),
-                        renamed::<MoveToPlayhead>("Move Notes to Playhead Position"),
+                        renamed::<Split>(t!("Split Notes at Playhead Position")),
+                        renamed::<Join>(t!("Join Notes")),
+                        renamed::<Repeat>(t!("Repeat Notes")),
+                        renamed::<MoveToPlayhead>(t!("Move Notes to Playhead Position")),
                     ]
                 } else {
                     vec![
@@ -764,7 +777,7 @@ impl ProjectWindow {
             Popup::Functions => vec![
                 vec![
                     if roll {
-                        renamed::<Quantize>("Quantize Selected Notes")
+                        renamed::<Quantize>(t!("Quantize Selected Notes"))
                     } else {
                         command::<Quantize>(false)
                     },
@@ -775,8 +788,8 @@ impl ProjectWindow {
                 ],
                 if roll {
                     vec![
-                        function::<ForceLegato>("Force Legato"),
-                        function::<RemoveOverlaps>("Remove Overlaps"),
+                        function::<ForceLegato>(t!("Force Legato")),
+                        function::<RemoveOverlaps>(t!("Remove Overlaps")),
                     ]
                 } else {
                     vec![command::<MuteRegions>(false), command::<LoopRegions>(false)]
@@ -831,7 +844,8 @@ impl ProjectWindow {
                         .into_iter()
                         .map(|mode| {
                             choice(
-                                mode.map_or("Flex Off", crate::audio_editor::mode_name),
+                                mode.map_or(n!("Flex Off"), crate::audio_editor::mode_name)
+                                    .look_up(),
                                 active == mode,
                                 move |s, cx| {
                                     s.document.update(cx, |w, cx| {
@@ -854,11 +868,11 @@ impl ProjectWindow {
                 use crate::audio_editor::PitchAction::*;
                 vec![
                     [
-                        ("Set to Perfect Pitch", Perfect),
-                        ("Set to Original Pitch", Original),
-                        ("Set Vibrato to 0", Straight),
-                        ("Reset All", Reset),
-                        ("Create MIDI Track from Flex Pitch Data", Midi),
+                        (t!("Set to Perfect Pitch"), Perfect),
+                        (t!("Set to Original Pitch"), Original),
+                        (t!("Set Vibrato to 0"), Straight),
+                        (t!("Reset All"), Reset),
+                        (t!("Create MIDI Track from Flex Pitch Data"), Midi),
                     ]
                     .into_iter()
                     .map(|(name, action)| {
@@ -887,7 +901,7 @@ impl ProjectWindow {
                     COLOURS
                         .into_iter()
                         .map(|(name, colour)| {
-                            choice(name, now == colour, move |shell, cx| {
+                            choice(name.look_up(), now == colour, move |shell, cx| {
                                 shell.document.update(cx, |w, cx| {
                                     w.change(cx, |s| s.set_track_colour(id, colour));
                                 });
@@ -959,28 +973,28 @@ impl ProjectWindow {
                     command::<SelectAll>(false),
                 ],
                 vec![
-                    renamed::<Split>("Split Notes at Playhead Position"),
-                    renamed::<Join>("Join Notes"),
-                    renamed::<Repeat>("Repeat Notes"),
-                    renamed::<MoveToPlayhead>("Move Notes to Playhead Position"),
+                    renamed::<Split>(t!("Split Notes at Playhead Position")),
+                    renamed::<Join>(t!("Join Notes")),
+                    renamed::<Repeat>(t!("Repeat Notes")),
+                    renamed::<MoveToPlayhead>(t!("Move Notes to Playhead Position")),
                 ],
                 vec![
-                    renamed::<Quantize>("Quantize Selected Notes"),
+                    renamed::<Quantize>(t!("Quantize Selected Notes")),
                     command::<TransposeUp>(false),
                     command::<TransposeDown>(false),
                     command::<TransposeOctaveUp>(false),
                     command::<TransposeOctaveDown>(false),
-                    function::<ForceLegato>("Force Legato"),
-                    function::<RemoveOverlaps>("Remove Overlaps"),
+                    function::<ForceLegato>(t!("Force Legato")),
+                    function::<RemoveOverlaps>(t!("Remove Overlaps")),
                 ],
             ],
             Popup::Drag => {
                 use moss_project_model::DragMode::*;
                 vec![
                     [
-                        ("Overlap", Overlap),
-                        ("No Overlap", NoOverlap),
-                        ("X-Fade", XFade),
+                        (t!("Overlap"), Overlap),
+                        (t!("No Overlap"), NoOverlap),
+                        (t!("X-Fade"), XFade),
                     ]
                     .map(|(label, mode)| {
                         choice(label, timeline.drag_mode == mode, move |shell, cx| {
@@ -1007,22 +1021,27 @@ impl ProjectWindow {
                     .project()
                     .clip(id)
                     .map(|c| c.fade_type);
-                let mut items = vec![vec![choice("Remove Fade", false, move |shell, cx| {
+                let mut items = vec![vec![choice(t!("Remove Fade"), false, move |shell, cx| {
                     shell.document.update(cx, |w, cx| {
                         w.edit(cx, |e| e.set_fade_length(&[id], incoming, 0.));
                     });
                 })]];
                 if !incoming {
                     items.push(
-                        [("Out", Out), ("X", X), ("EqP", EqP), ("X S", XS)]
-                            .map(|(label, kind)| {
-                                choice(label, selected == Some(kind), move |shell, cx| {
-                                    shell.document.update(cx, |w, cx| {
-                                        w.edit(cx, |e| e.set_fade_type(&[id], kind));
-                                    });
-                                })
+                        [
+                            (t!("Out" as fade), Out),
+                            ("X", X),
+                            ("EqP", EqP),
+                            ("X S", XS),
+                        ]
+                        .map(|(label, kind)| {
+                            choice(label, selected == Some(kind), move |shell, cx| {
+                                shell.document.update(cx, |w, cx| {
+                                    w.edit(cx, |e| e.set_fade_type(&[id], kind));
+                                });
                             })
-                            .into(),
+                        })
+                        .into(),
                     );
                 }
                 items
@@ -1030,13 +1049,17 @@ impl ProjectWindow {
             Popup::Snap => vec![
                 Snap::ALL
                     .map(|snap| {
-                        choice(snap.label(), grid.snap == snap, move |shell, cx| {
-                            shell.timeline.update(cx, |timeline, cx| {
-                                timeline.grid.snap = snap;
-                                timeline.grid.is_on = true;
-                                cx.notify();
-                            });
-                        })
+                        choice(
+                            snap.label().look_up(),
+                            grid.snap == snap,
+                            move |shell, cx| {
+                                shell.timeline.update(cx, |timeline, cx| {
+                                    timeline.grid.snap = snap;
+                                    timeline.grid.is_on = true;
+                                    cx.notify();
+                                });
+                            },
+                        )
                     })
                     .into(),
             ],
@@ -1051,7 +1074,7 @@ impl ProjectWindow {
                 DIVISIONS
                     .map(|division| {
                         let label = match division % 3 {
-                            0 => format!("/{division} triplet"),
+                            0 => t!("/{division} triplet", division),
                             _ => format!("/{division}"),
                         };
                         choice(label, grid.division == division, move |shell, cx| {
@@ -1128,10 +1151,16 @@ impl ProjectWindow {
                 let Some((slot, owner)) = slot.and_then(|slot| Some((slot, slot.owner?))) else {
                     return Vec::new();
                 };
-                let owner = editor.name_of(owner);
-                format!("Take Over “{}” from {owner}", slot.device.name())
+                t!(
+                    "Take Over “{name}” from {who}",
+                    name = slot.device.name(),
+                    who = editor.name_of(owner)
+                )
             }
-            several => format!("Take Over {} Instruments", several.len()),
+            several => t!(
+                several.len(),
+                "Take Over {n} Instrument" | "Take Over {n} Instruments"
+            ),
         };
         vec![renamed::<TakeOver>(label)]
     }
@@ -1145,10 +1174,10 @@ impl ProjectWindow {
             // None can be frozen, or all are on their way.
             (0, 0) => return None,
             (0, 1) => command::<UnfreezeTrack>(false),
-            (0, n) => renamed::<UnfreezeTrack>(format!("Unfreeze {n} Tracks")),
+            (0, n) => renamed::<UnfreezeTrack>(t!(n, "Unfreeze {n} Track" | "Unfreeze {n} Tracks")),
             _ if live.iter().all(has_changed) => renamed::<FreezeTrack>(freeze_again(live.len())),
             (1, _) => command::<FreezeTrack>(false),
-            (n, _) => renamed::<FreezeTrack>(format!("Freeze {n} Tracks")),
+            (n, _) => renamed::<FreezeTrack>(t!(n, "Freeze {n} Track" | "Freeze {n} Tracks")),
         })
     }
 
@@ -1171,9 +1200,12 @@ impl ProjectWindow {
                     command::<DeleteTrack>(false),
                 ],
                 _ => vec![
-                    renamed::<RenameTrack>(format!("Rename {n} Tracks…")),
-                    renamed::<DuplicateTrack>(format!("Duplicate {n} Tracks")),
-                    renamed::<DeleteTrack>(format!("Delete {n} Tracks")),
+                    renamed::<RenameTrack>(t!(n, "Rename {n} Track…" | "Rename {n} Tracks…")),
+                    renamed::<DuplicateTrack>(t!(
+                        n,
+                        "Duplicate {n} Track" | "Duplicate {n} Tracks"
+                    )),
+                    renamed::<DeleteTrack>(t!(n, "Delete {n} Track" | "Delete {n} Tracks")),
                 ],
             };
             if n > 0 {
@@ -1185,16 +1217,16 @@ impl ProjectWindow {
                     items.push(command::<FlattenTrackStack>(false));
                 }
             }
-            items.push(choice("Track Color…", false, move |shell, cx| {
+            items.push(choice(t!("Track Color…"), false, move |shell, cx| {
                 shell.open_popup = Some(Popup::TrackColour(id));
                 cx.notify();
             }));
             items
         };
         let take_over = self.take_over_item(cx);
-        let record = || switch::<ArmTrack>("Record Enable", state.armed);
+        let record = || switch::<ArmTrack>(t!("Record Enable"), state.armed);
         let freeze = self.freeze_item(&tracks, cx);
-        let for_others = || renamed::<RenderTrack>("Render for Others");
+        let for_others = || renamed::<RenderTrack>(t!("Render for Others"));
         let can_render = tracks.iter().any(|&id| {
             w.project().slots(id).iter().any(|slot| {
                 w.session().editor().slot_locked_by(slot.id).is_none()
@@ -1209,15 +1241,15 @@ impl ProjectWindow {
         });
         if !track.kind.has_clips() {
             let (id, is_shown) = (track.id, track.is_shown);
-            let show = choice("Show in Tracks Area", is_shown, move |shell, cx| {
+            let show = choice(t!("Show in Tracks Area"), is_shown, move |shell, cx| {
                 shell.document.update(cx, |w, cx| {
                     w.edit(cx, |e| e.show_in_tracks(&[id], !is_shown));
                 });
             });
-            let solo = switch::<SoloTrack>("Solo", state.soloed);
+            let solo = switch::<SoloTrack>(t!("Solo"), state.soloed);
             return vec![
                 names(),
-                [switch::<MuteTrack>("Mute", track.muted)]
+                [switch::<MuteTrack>(t!("Mute"), track.muted)]
                     .into_iter()
                     .chain((n > 0).then_some(solo))
                     .chain(can_arm.then(record))
@@ -1234,8 +1266,8 @@ impl ProjectWindow {
             take_over,
             names(),
             [
-                Some(switch::<MuteTrack>("Mute", track.muted)),
-                Some(switch::<SoloTrack>("Solo", state.soloed)),
+                Some(switch::<MuteTrack>(t!("Mute"), track.muted)),
+                Some(switch::<SoloTrack>(t!("Solo"), state.soloed)),
                 can_arm.then(record),
                 freeze,
             ]
@@ -1278,7 +1310,7 @@ impl ProjectWindow {
         if !send && let Some(main) = project.track(TrackId::OUTPUT) {
             menu.push(vec![
                 item(main.name.clone(), Some(main.id), false),
-                item("No Output".into(), None, false),
+                item(t!("No Output").into(), None, false),
             ]);
         }
         let buses = project
@@ -1290,19 +1322,18 @@ impl ProjectWindow {
                 .map(|t| item(t.name.clone(), Some(t.id), false))
                 .collect(),
         );
-        menu.push(vec![item("New Bus".into(), None, true)]);
+        menu.push(vec![item(t!("New Bus").into(), None, true)]);
         menu
     }
 
     fn track_modes(&self, track: TrackId, cx: &Context<Self>) -> Vec<Vec<Item>> {
-        use moss_project_session::AutomationMode::*;
         let session = self.document.read(cx).session();
         let project = session.project();
         let off = project.track(track).is_some_and(|t| t.ignores_automation);
         let label = if project.people().len() > 1 {
-            "Off for Everybody"
+            t!("Off for Everybody")
         } else {
-            "Off"
+            t!("Off")
         };
         let item = |label: &'static str, mode: Option<moss_project_session::AutomationMode>| {
             let now = (!off).then(|| session.automation_mode(track));
@@ -1326,12 +1357,9 @@ impl ProjectWindow {
         };
         vec![
             vec![item(label, None)],
-            vec![
-                item("Read", Some(Read)),
-                item("Touch", Some(Touch)),
-                item("Latch", Some(Latch)),
-                item("Write", Some(Write)),
-            ],
+            (mixing::MODES)
+                .map(|mode| item(mode_name(mode), Some(mode)))
+                .into(),
         ]
     }
 
@@ -1342,9 +1370,9 @@ impl ProjectWindow {
         let item = |input: InputChannels| {
             let track = track.raw();
             let label = if many {
-                format!("{input} and following")
+                inputs_from(input)
             } else {
-                input.to_string()
+                input_name(input)
             };
             choice(label, input == chosen, move |shell, cx| {
                 if many {
@@ -1375,8 +1403,8 @@ impl ProjectWindow {
             false => command::<Join>(false),
         };
         let mut more = vec![
-            switch::<MuteRegions>("Mute", is_muted),
-            switch::<LoopRegions>("Loop", is_looped),
+            switch::<MuteRegions>(t!("Mute"), is_muted),
+            switch::<LoopRegions>(t!("Loop"), is_looped),
         ];
         if is_alias {
             more.push(command::<Independent>(false));
@@ -1392,14 +1420,14 @@ impl ProjectWindow {
                         let id = *clip;
                         w.change(cx, |s| s.slice_region(id, at));
                     } else {
-                        w.complain("Select one audio region to convert.", cx);
+                        w.complain(t!("Select one audio region to convert."), cx);
                     }
                 });
             })
         };
         let inside = match is_midi {
             true => vec![
-                open("Open in Piano Roll"),
+                open(t!("Open in Piano Roll")),
                 command::<Quantize>(false),
                 command::<TransposeUp>(false),
                 command::<TransposeDown>(false),
@@ -1407,13 +1435,13 @@ impl ProjectWindow {
                 command::<TransposeOctaveDown>(false),
             ],
             false => vec![
-                open("Open in Audio Editor"),
+                open(t!("Open in Audio Editor")),
                 convert(
-                    "Convert to New Sampler Track · Hits",
+                    t!("Convert to New Sampler Track · Hits"),
                     moss_project_session::SliceAt::Hits,
                 ),
                 convert(
-                    "Convert to New Sampler Track · Flex Markers",
+                    t!("Convert to New Sampler Track · Flex Markers"),
                     moss_project_session::SliceAt::Flex,
                 ),
                 command::<Quantize>(false),
@@ -1493,10 +1521,10 @@ impl ProjectWindow {
                 run: Rc::new(move |shell, window, cx| {
                     (shell.timeline).update(cx, |t, cx| t.rename_take(&folder, meant, window, cx));
                 }),
-                ..choice(format!("Rename “{name}”…"), false, |_, _| {})
+                ..choice(t!("Rename “{name}”…", name), false, |_, _| {})
             }
         };
-        let delete = choice(format!("Delete “{name}”"), false, move |shell, cx| {
+        let delete = choice(t!("Delete “{name}”", name), false, move |shell, cx| {
             (shell.timeline).update(cx, |t, cx| t.delete_take(meant, cx));
         });
         let quick_swipe = self.timeline.read(cx).takes.quick_swipe;
@@ -1530,12 +1558,16 @@ impl ProjectWindow {
             run: Rc::new(move |shell, window, cx| {
                 shell.audio_event(&AudioEvent::DeleteMarker { clip, frame }, window, cx);
             }),
-            ..choice("Delete Flex Marker", false, |_, _| {})
+            ..choice(t!("Delete Flex Marker"), false, |_, _| {})
         });
         let split = hit.map(|(clip, frame)| {
-            choice("Split Region at This Transient", false, move |shell, cx| {
-                shell.split_audio_at(clip, frame, cx);
-            })
+            choice(
+                t!("Split Region at This Transient"),
+                false,
+                move |shell, cx| {
+                    shell.split_audio_at(clip, frame, cx);
+                },
+            )
         });
         vec![
             delete.into_iter().chain(split).collect(),
@@ -1565,7 +1597,7 @@ impl ProjectWindow {
             track.is_some_and(|track| track.kind == TrackKind::Instrument) && take_over.is_empty()
         });
         let region = here.map(|(track, start)| {
-            choice("Create Empty MIDI Region", false, move |shell, cx| {
+            choice(t!("Create Empty MIDI Region"), false, move |shell, cx| {
                 shell
                     .timeline
                     .update(cx, |t, cx| t.add_region(track, start, cx));

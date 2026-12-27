@@ -11,6 +11,7 @@ use std::thread::{self, JoinHandle};
 use moss_project_model::FileHash;
 use moss_sharing::{ClosedProject, Id, Server};
 
+use crate::profile::server_folder;
 use crate::{Profile, SessionError};
 
 const UNUSABLE: &str = "The server inside Moss could not start";
@@ -144,19 +145,20 @@ impl Drop for LocalServer {
 // ---- which projects are ours ------------------------------------------------
 
 /// Where the server keeps a project. Its changes are in there, and its files.
-pub(super) fn folder_of(profile: &Profile, project: &Id) -> PathBuf {
+pub(super) fn folder_of(profile: &Path, project: &Id) -> PathBuf {
     let name = format!("{:032x}", u128::from_be_bytes(*project));
-    profile.server_folder().join(name)
+    server_folder(profile).join(name)
 }
 
-/// Whether a project is shared from here. Otherwise somebody else's server has it.
-pub(super) fn is_host_of(profile: &Profile, project: &Id) -> bool {
+/// Whether a project is shared from the profile in this folder. Otherwise somebody else's
+/// server has it.
+pub(super) fn is_host_of(profile: &Path, project: &Id) -> bool {
     folder_of(profile, project).is_dir()
 }
 
 /// The files that it has for that project. Not those that are still on their way.
 pub(super) fn files_of(profile: &Profile, project: &Id) -> Vec<FileHash> {
-    let entries = fs::read_dir(folder_of(profile, project));
+    let entries = fs::read_dir(folder_of(profile.folder(), project));
     let names = entries.into_iter().flatten().flatten();
     names
         .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
@@ -166,7 +168,7 @@ pub(super) fn files_of(profile: &Profile, project: &Id) -> Vec<FileHash> {
 /// Before the invitation is written: without this folder, Moss would look for the
 /// server elsewhere after a crash.
 pub(super) fn make_room_for(profile: &Profile, project: &Id) -> Result<(), SessionError> {
-    fs::create_dir_all(folder_of(profile, project))
+    fs::create_dir_all(folder_of(profile.folder(), project))
         .map_err(|error| SessionError::Io("The project could not be shared", error))
 }
 
@@ -212,7 +214,7 @@ mod tests {
         let (_folder, profile) = profile();
         let host = LocalServer::start(&profile).unwrap();
         let invite = moss_sharing::Invite::new(host.address()).unwrap();
-        assert!(!is_host_of(&profile, &invite.project));
+        assert!(!is_host_of(profile.folder(), &invite.project));
         make_room_for(&profile, &invite.project).unwrap();
         let client = moss_sharing::Client::create(moss_sharing::ClientConfig {
             address: invite.address,
@@ -234,7 +236,7 @@ mod tests {
         let projects = projects.filter(|entry| entry.as_ref().unwrap().path().is_dir());
         assert_eq!(projects.count(), 1);
         assert!(
-            folder_of(&profile, &invite.project)
+            folder_of(profile.folder(), &invite.project)
                 .join("changes")
                 .exists()
         );

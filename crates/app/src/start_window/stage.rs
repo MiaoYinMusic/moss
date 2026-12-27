@@ -90,6 +90,12 @@ impl StartWindow {
             None => self.blank_lanes(height - 18., cx),
         };
         let arrangement = arrangement.relative().children(self.why_not_opened());
+        let subject = recent.map(|it| super::Subject::Project(it.path.clone()));
+        let arrangement = arrangement.when_some(subject, |it, subject| {
+            it.on_any_mouse_down(cx.listener(move |this, event, window, cx| {
+                this.open_menu_of(&subject, event, window, cx);
+            }))
+        });
         strip(height)
             .debug_selector(|| "stage".into())
             .child(

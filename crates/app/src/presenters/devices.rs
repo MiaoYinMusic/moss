@@ -205,7 +205,7 @@ impl Devices for SessionDevices {
             Some(project) => project
                 .update(cx, |w, _| w.session_mut().test_input(on))
                 .map_err(|e| e.to_string()),
-            None if on => Err("Open a project to test the microphone.".into()),
+            None if on => Err(t!("Open a project to test the microphone.").into()),
             None => Ok(()),
         }
     }

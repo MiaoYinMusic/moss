@@ -13,7 +13,7 @@ What Moss saves, shares, logs or tells an agent stays in English in every langua
 
 A value stays as it is, so a track with the name Record is never translated. Only if its name is also a context, such as `{who}`, is it looked up there. So hand it over in English.
 
-Crates below the window know no languages. They return finished English, and the window passes it to `words::say`, which finds the entry again. A text there only needs its entry, with a name for each value: `{file} is gone`. For a label without values, `words::text("", label)` is fast enough while drawing. If fewer than six letters stand beside the values, as in `Input {n}`, the window needs a `t!` of its own.
+Crates below the window know no languages. They return finished English, and the window passes it to `words::say`, which finds the entry again. A text there only needs its entry, with a name for each value: `{file} is gone`. `{n}` stands for a number only, so `Parameter {n}` takes no other sentence for a parameter. For a label without values, `words::text("", label)` is fast enough while drawing. If fewer than six letters stand beside the values, as in `Input {n}`, the window needs a `t!` of its own.
 
 An id must not be a translated text. Whatever goes into the song, a file or an answer to an agent must not be one either.
 
@@ -28,6 +28,8 @@ If the check takes something for a text that nobody reads in the window, add a l
 1. Copy `zh-Hans.po` to a file with the code of the language, such as `de.po`, and empty the translations.
 2. Fill in the first entry. `Plural-Forms` is the rule from the manual of gettext. `X-Stop` is the full stop, if it is another one than in English.
 3. Translate. One message can have several forms, `msgstr[0]` and so on, as the rule says.
+
+Some places have only the room that English and Chinese need: the half Together and the other words of the control bar, the bubble below it, the cards of Create Track Stack and the sort button of Project Audio. Start Moss with `--language long` to see them. If your words are longer, give them more room in the code.
 
 A translation can ask for a value in another context, `{what:dative}`. So far this works only for values that come from below the window in English.
 
@@ -48,9 +50,18 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | bounce in place | `原位并轨` |
 | Share | `共享` |
 | session, a shared project on a server | `共享项目` |
+| Alone, Together (two halves of one switch) | `单独`, `一起` |
+| Play Together, Play Alone | `一起播放`, `单独播放` |
+| people in the project | `成员` |
+| invitation, sharing server | `邀请`, `共享服务器` |
+| call | `通话` |
+| Leave a shared project | `离开` |
 | Autopunch | `自动插入` |
 | reverse | `倒转` |
 | normalize | `正常化` |
+| Fade In, Fade Out | `渐强`, `渐弱` |
+| extensions of a chord | `延伸` |
+| tail of an effect | `尾音` |
 | group | `组` |
 | preset | `预置` |
 | key command | `键盘命令` |
@@ -63,5 +74,22 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Play Surface | `弹奏表面` |
 | Key and Time in the control bar | `调`, `拍号` |
 | Div and Division in the control bar | `等份` for both |
+| Favorites, of plug-ins | `个人收藏` |
+| Attack, Decay, Sustain, Release | `起音`, `衰减`, `延音`, `释音` |
+| Filter, Cutoff, Resonance | `滤音器`, `截频`, `共振` |
+| Amp, the envelope of the volume | `振幅` |
+| Threshold | `阈值` |
+| Voice, of a synthesizer or a chord | `声部` |
+| slice (also Slicing), transient | `切片`, `瞬变` |
+| tick | `音位` |
+| Tune and Tone of a drum | `音高`, `音色` |
+| Latch of the Arpeggiator | `保持`. As an automation mode it stays English |
+| section of the Arrangement track | `段落` |
+| tempo point, ramp | `速度点`, `渐变` |
+| Expression, Channel Pressure | `表达式`, `通道压力` |
+| Vibrato, Formant | `颤音`, `共振峰` |
+| Scale Quantize, Pitch Correction | `音阶量化`, `音高修正` |
+| Bypassed, Frozen, Late | `已旁通`, `已冻结`, `超时` |
+| Thin Out | `精简` |
 
-These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor.
+These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor. Their entries with the context `search` are only what a search in the plug-in menu finds, too. Several words can stand there.

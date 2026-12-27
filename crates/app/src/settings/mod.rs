@@ -13,11 +13,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use moss_midi_input::InputId;
 use moss_project_model::{InputChannels, OverlappingAudio, OverlappingMidi, PersonId};
 use moss_project_session::{KEYBOARD_TRANSPOSE, MOST_VOLUME_DB};
+use moss_ui_kit::words::Text;
 
 pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 pub const COLORS: usize = crate::widgets::theme::TRACK_COLOURS;
 pub const DELAYS: std::ops::RangeInclusive<i32> = -5000..=5000;
 const FILE: &str = "settings.txt";
+
+/// Its `Display` is for the history and for agents.
+pub fn input_name(input: InputChannels) -> String {
+    let number = u32::from(input.first) + 1;
+    match input.stereo {
+        false => t!("Input {number}", number),
+        true => t!("Input {number}–{next}", number, next = number + 1),
+    }
+}
+
+/// For several tracks. Each takes the next input.
+pub fn inputs_from(input: InputChannels) -> String {
+    t!("{input} and following", input = input_name(input))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioSettings {
@@ -52,11 +67,11 @@ pub enum MoveAutomation {
 impl MoveAutomation {
     pub const ALL: [Self; 3] = [Self::Never, Self::Always, Self::Ask];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            Self::Never => "Never",
-            Self::Always => "Always",
-            Self::Ask => "Ask",
+            Self::Never => n!("Never"),
+            Self::Always => n!("Always"),
+            Self::Ask => n!("Ask"),
         }
     }
 

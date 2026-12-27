@@ -6,6 +6,7 @@ use gpui::{
     px, rgb,
 };
 use moss_project_model::{StackKind, TrackId};
+use moss_ui_kit::words::{self, Text};
 
 use crate::project_window::cards::{self, Drawing};
 use crate::project_window::track_dialogs::Dialog;
@@ -37,9 +38,9 @@ pub struct NewStack {
 struct Card {
     kind: StackKind,
     id: &'static str,
-    name: &'static str,
+    name: Text,
     key: &'static str,
-    about: [&'static str; 2],
+    about: [Text; 2],
     /// Of the drawing, as [`theme::track`] counts them.
     colour: usize,
     paint: fn(&mut Drawing, Hsla),
@@ -49,11 +50,11 @@ const CARDS: [Card; 2] = [
     Card {
         kind: StackKind::Folder,
         id: "folder-stack",
-        name: "Folder Stack",
+        name: n!("Folder Stack"),
         key: "F",
         about: [
-            "One fader controls all tracks.",
-            "Each keeps its own output.",
+            n!("One fader controls all tracks."),
+            n!("Each keeps its own output."),
         ],
         colour: 3,
         paint: paint_folder,
@@ -61,11 +62,11 @@ const CARDS: [Card; 2] = [
     Card {
         kind: StackKind::Summing,
         id: "summing-stack",
-        name: "Summing Stack",
+        name: n!("Summing Stack"),
         key: "S",
         about: [
-            "One bus mixes all tracks.",
-            "They share effects and one output.",
+            n!("One bus mixes all tracks."),
+            n!("They share effects and one output."),
         ],
         colour: 2,
         paint: paint_sum,
@@ -119,12 +120,12 @@ impl Timeline {
         cx: &App,
     ) -> Result<Vec<TrackId>, &'static str> {
         if form.tracks.contains(&TrackId::OUTPUT) {
-            return Err("Deselect Stereo Out. It can’t be in a stack.");
+            return Err(n!("Deselect Stereo Out. It can’t be in a stack.").0);
         }
         let project = self.document.read(cx).project();
         let tracks = project.track_roots(&form.tracks);
         match tracks.is_empty() {
-            true => Err("These tracks are gone. Select others."),
+            true => Err(n!("These tracks are gone. Select others.").0),
             false => Ok(tracks),
         }
     }
@@ -224,14 +225,14 @@ impl Timeline {
             render_card(card, is_chosen, cx)
         });
         let content = div()
-            .child(cards::title("Create Track Stack"))
+            .child(cards::title(t!("Create Track Stack")))
             .child(div().flex().gap(px(12.0)).px(px(18.0)).children(choices))
             .child(self.render_name_and_colour(form, window, cx))
             .child(
                 cards::footer()
                     .child(match &tracks {
                         Ok(tracks) => self.render_tracks(tracks, cx),
-                        Err(problem) => widgets::text("stack-problem", *problem)
+                        Err(problem) => widgets::text("stack-problem", words::text("", problem))
                             .flex_1()
                             .text_size(px(12.0))
                             .text_color(theme::text_dim()),
@@ -275,7 +276,7 @@ impl Timeline {
             .flex()
             .items_center()
             .gap(px(20.0))
-            .child(cards::labelled(42.0, "Name", name).flex_1())
+            .child(cards::labelled(42.0, t!("Name"), name).flex_1())
             .child(
                 div()
                     .flex()
@@ -299,9 +300,13 @@ impl Timeline {
                 .child(icon(icon_of(track.kind), 11.0, theme::on(back)))
         });
         let names: Vec<_> = tracks.iter().map(|track| track.name.as_str()).collect();
-        let mut names = names.join(", ");
+        let mut names = names.join(t!(", " as list));
         if tracks.len() > MOST_ICONS {
-            names = format!("{} Tracks: {names}", tracks.len());
+            names = t!(
+                tracks.len(),
+                "{n} Track: {names}" | "{n} Tracks: {names}",
+                names
+            );
         }
         div()
             .flex_1()
@@ -321,8 +326,13 @@ impl Timeline {
 }
 
 fn render_card(card: Card, is_chosen: bool, cx: &Context<Timeline>) -> Stateful<Div> {
-    let kind = card.kind;
-    let about = (card.about).map(|line| div().h(px(15.0)).line_height(px(15.0)).child(line));
+    let (kind, name) = (card.kind, card.name.look_up());
+    let about = (card.about).map(|line| {
+        div()
+            .h(px(15.0))
+            .line_height(px(15.0))
+            .child(line.look_up())
+    });
     let content = cards::card(card.id, is_chosen)
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.change_stack_form(cx, |form| form.kind = kind);
@@ -331,14 +341,14 @@ fn render_card(card: Card, is_chosen: bool, cx: &Context<Timeline>) -> Stateful<
             }
         }))
         .child(drawing(&card))
-        .child(cards::card_name(card.name, card.key, is_chosen).mb(px(11.0)))
+        .child(cards::card_name(name, card.key, is_chosen).mb(px(11.0)))
         .child(
             div()
                 .text_size(px(12.0))
                 .text_color(rgb(0xc0c4c6))
                 .children(about),
         );
-    widgets::findable(content, card.id, card.name)
+    widgets::findable(content, card.id, name)
 }
 
 // ---- how the sound flows ---------------------------------------------------
