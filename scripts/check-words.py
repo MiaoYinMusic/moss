@@ -7,6 +7,7 @@ file can have wrong in itself, such as the order or a lost value, ends the build
 import json
 import os
 import re
+import runpy
 import shutil
 import sys
 import tempfile
@@ -480,6 +481,7 @@ def self_test():
                                    for key in keys])
 
     here = Path.cwd()
+    packer = runpy.run_path(str(Path(__file__).with_name('app-languages.py')))
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         for folder in WINDOW + BELOW:
@@ -622,6 +624,13 @@ def self_test():
         if answer() or keys != sorted(keys, key=order) or len(keys) != 17:
             sys.exit(f'Self-test: --add leaves {keys} and {answer()!r}')
         put(part, before)
+        put(language, translated)
+
+        # Programs for translators wrap long texts. What packs the app has to read them, too.
+        put(language, 'msgid ""\nmsgstr ""\n\nmsgid ""\n"To "\n"record."\nmsgstr ""\n"Zum "\n"Aufnehmen."\n')
+        found = packer['translations'](language)
+        if found.get('To record.') != 'Zum Aufnehmen.':
+            sys.exit(f'Self-test: scripts/app-languages.py reads {found} from a wrapped text')
         put(language, translated)
 
         put(package, '')
