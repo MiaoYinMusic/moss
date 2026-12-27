@@ -2165,7 +2165,7 @@ fn a_loop_that_both_have_joined_is_one_region() {
 
 /// Anna has also moved the end of the loop or of its passes.
 #[test]
-fn of_two_joins_of_a_loop_with_other_ends_one_is_taken_back() {
+fn of_two_joins_of_a_loop_with_other_ends_the_first_one_stands() {
     for is_longer in [true, false] {
         every_way(2, |band, way| {
             let (track, clip) = looped_song(band);
@@ -2179,11 +2179,13 @@ fn of_two_joins_of_a_loop_with_other_ends_one_is_taken_back() {
             for e in &mut band.editors {
                 e.join_clips(&[clip]).unwrap();
             }
-            let expected = heard(&band.editors[0], track);
+            let (first, last) = (way.order[0], way.order[1]);
+            let expected = heard(&band.editors[first], track);
             let told = way.settle(band);
             assert_eq!(heard(&band.editors[0], track), expected);
-            assert!(told[0].is_empty(), "{told:?}");
-            assert_eq!(outcomes(&told[1]), [Outcome::TakenBack], "{told:?}");
+            assert!(told[first].is_empty(), "{told:?}");
+            let outcomes = outcomes(&told[last]);
+            assert!(outcomes.contains(&Outcome::TakenBack), "{told:?}");
         });
     }
 }

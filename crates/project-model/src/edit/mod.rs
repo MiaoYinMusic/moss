@@ -25,7 +25,7 @@ mod tracks;
 
 pub use audio_files::FilePlace;
 pub use automation::{AutomationPass, RegionAutomation, Standing};
-pub use clips::{ClipTarget, NewRecording, SELECT_TO_JOIN};
+pub use clips::{ClipTarget, NewRecording};
 pub use flex::NO_CUT;
 pub use midi_takes::{NewMidiTake, NoteCopies, OverlappingMidi, SavedMidiTake, begins_behind};
 pub use multitrack_takes::{Apart, OutOfStep, Step};
