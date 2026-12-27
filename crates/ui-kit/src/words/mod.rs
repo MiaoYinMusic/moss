@@ -745,6 +745,34 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         assert_eq!(listed(&names), "Kit, Bass and Voice");
     }
 
+    /// The reason is a value, so an entry without the context does not find it.
+    #[test]
+    fn the_reason_for_a_lost_connection_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let full = "The sharing server is full. Ask its owner to make room.";
+        let not_sent = "A file could not be sent to the others. “1.caf” — ";
+        let server = "The sharing server disconnected. You can go on working. Moss will try \
+            again automatically. ";
+        let mac = "The copy of Moss that shares this project does not answer. You can go on \
+            working. Moss tries again by itself, and then everybody gets what is new. ";
+        for english in [
+            format!("{not_sent}{full}"),
+            format!(
+                "{not_sent}This project has reached its space on the sharing server. Ask the \
+                 server's owner."
+            ),
+            format!("{server}It stopped answering."),
+            format!("{server}This project has too many open connections on the sharing server."),
+            format!("{mac}(It stopped answering.)"),
+            format!("{mac}(Connection closed. Check the invite and reconnect.)"),
+        ] {
+            let said = table.say(&english).replace("Moss", "").replace("1.caf", "");
+            let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(!is_english, "{said}");
+        }
+    }
+
     #[test]
     fn only_the_languages_that_are_there_can_start() {
         assert!(start("en"));
