@@ -276,7 +276,7 @@ enum Tab {
 impl Tab {
     fn height(self) -> f32 {
         match self {
-            Self::General => 428.0,
+            Self::General => 432.0,
             Self::Automation => 130.0,
             Self::Audio => 600.0,
             Self::Midi => 416.0,
@@ -779,8 +779,9 @@ impl SettingsWindow {
                     .on_click(|_, _, cx| cx.defer(application::restart)),
             ),
             false => row.child(
-                hint(t!("Counts from the next start of Moss."))
-                    .debug_selector(|| "language-later".into()),
+                widgets::text("language-later", t!("Counts from the next start of Moss."))
+                    .text_xs()
+                    .text_color(theme::text_dim()),
             ),
         }
     }

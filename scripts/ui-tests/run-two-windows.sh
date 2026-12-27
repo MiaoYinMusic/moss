@@ -133,8 +133,9 @@ class Player:
         if server_story or Path(story).name == "everything.py":
             env.update(MOSS_DRIVE_PLUGINS="", MOSS_DRIVE_APPLE_AU="0")
         language = os.getenv("MOSS_DRIVE_LANGUAGE")
-        if Path(story).name == "languages.py" and self.name == "anna":
-            language = "zh-Hans"
+        if self.name == "anna":
+            language = {"languages.py": "zh-Hans",
+                        "language-setting.py": "settings"}.get(Path(story).name, language)
         if language:
             options += "--language", language
         args = [os.path.abspath(binary), "--mute", "--drive-hidden", "--drive-strict",
