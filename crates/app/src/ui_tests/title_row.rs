@@ -247,6 +247,25 @@ fn a_click_shows_the_tab_as_open_before_the_song_changes(cx: &mut TestAppContext
     assert_eq!(r.open_name(), "Slow");
 }
 
+/// The tab shows already that another song is open.
+#[gpui::test]
+fn a_key_right_after_a_click_is_for_the_song_of_that_tab(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let add = |w: &mut Workspace, cx: &mut gpui::Context<Workspace>| {
+        w.edit(cx, |e| e.add_track(TrackKind::Audio, "Guitar", None))
+    };
+    r.document.update(r.cx, add).unwrap();
+    let tracks = |r: &mut Rig| r.project(|project| project.tracks_in_order().len());
+    let slow = tracks(&mut r);
+    r.click_widget(TABS[0]);
+    r.cx.simulate_keystrokes("cmd-z");
+    assert_eq!((r.open_name(), tracks(&mut r)), ("Main".into(), slow - 2));
+    r.frames();
+    assert_eq!(r.open_name(), "Main");
+    r.click_and_draw(TABS[1]);
+    assert_eq!((r.open_name(), tracks(&mut r)), ("Slow".into(), slow));
+}
+
 #[gpui::test]
 fn a_press_on_a_tab_does_not_move_the_window(cx: &mut TestAppContext) {
     let mut r = alternatives::song(&["Slow"], cx);
