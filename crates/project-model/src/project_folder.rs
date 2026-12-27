@@ -971,3 +971,20 @@ fn read_extra(folder: &Path, local: &mut Local) -> bool {
     }
     is_there
 }
+
+/// macOS would ask the person whether Moss may look into Documents, and the window would wait.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_new_project_does_not_open_the_folder_around_it() {
+    let around = std::env::temp_dir().join(ulid::Ulid::generate().to_string());
+    fs::create_dir(&around).unwrap();
+    let path = around.join("Song.moss");
+    let folder = ProjectFolder::create(&path, PersonId::generate()).unwrap();
+    let disk = lock_disk(&folder.disk);
+    let opened = disk.folders.iter().map(|it| project_file::id_of(it).ok());
+    assert_eq!(
+        opened.collect::<Vec<_>>(),
+        [project_file::id_at(&path).ok()]
+    );
+    fs::remove_dir_all(around).unwrap();
+}

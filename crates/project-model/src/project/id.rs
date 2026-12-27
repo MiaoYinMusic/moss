@@ -459,6 +459,20 @@ mod tests {
         assert_eq!(notes.raw(), 0xffff_ffff_ffff_fffd_7376_af69_c8ac_d6df);
     }
 
+    /// Up to 0.2.13, sessions had any number. What is recorded over an old song wins at the same
+    /// tick as often as before.
+    #[test]
+    fn a_new_session_is_in_the_middle_of_the_old_ones_and_has_room() {
+        let middle = 1 << 62..3 << 62;
+        assert!((0..1000).all(|_| middle.contains(&random_session())));
+        let mut session = middle.end - 1;
+        for _ in 0..8_000 {
+            let [own, after] = RecordingId(7).sessions(session).unwrap();
+            assert!(session < own && own < after);
+            session = after;
+        }
+    }
+
     #[test]
     fn signatures_have_an_id_for_every_time() {
         assert_eq!(ObjectId::signature_at(960).as_signature(), Some(960));

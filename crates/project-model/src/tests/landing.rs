@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::project_folder::Scratch;
 use super::*;
-use crate::{ControlKind, Landed, NewControl, NewMidiTake, UndoScope};
+use crate::{ControlKind, EditError, Landed, NewControl, NewMidiTake, UndoScope};
 
 const WHEEL: ControlKind = ControlKind::Controller(1);
 const NOTES: Option<Landed> = Some(Landed { file: None });
@@ -161,7 +161,7 @@ fn what_is_recorded_or_drawn_later_wins_at_the_same_tick() {
     }
 }
 
-/// A full disk refuses the same take again and again, and a preview only tries it.
+/// One of several can have no place, and a preview only tries it.
 #[test]
 fn a_take_that_does_not_land_uses_nothing_up() {
     let mut e = editor(0);
@@ -171,7 +171,7 @@ fn a_take_that_does_not_land_uses_nothing_up() {
         e.land_as(Some(take("1.notes")), |e| {
             e.add_midi_clip(keys, 0, BAR, "")?;
             match is_refused {
-                true => Err(crate::EditError::NothingToUndo),
+                true => Err(EditError::NothingToUndo),
                 false => Ok(()),
             }
         })
@@ -181,4 +181,21 @@ fn a_take_that_does_not_land_uses_nothing_up() {
     assert_eq!(e.objects, session);
     e.land(|e| land(e, false)).unwrap();
     assert!(e.objects > session);
+}
+
+/// It refuses only when the edits are done, and Moss tries again every second for hours.
+#[test]
+fn a_take_that_the_disk_refuses_uses_nothing_up() {
+    let scratch = Scratch::new("landed-refused");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let keys = e.synth_track("Serum");
+    let session = e.objects;
+    e.folder_mut().unwrap().break_log();
+    for _ in 0..2 {
+        let land = |e: &mut Editor| {
+            e.land_as(Some(take("1.notes")), |e| e.add_midi_clip(keys, 0, BAR, ""))
+        };
+        assert!(matches!(e.land(land), Err(EditError::Disk(_))));
+        assert_eq!(e.objects, session);
+    }
 }
