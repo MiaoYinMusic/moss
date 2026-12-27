@@ -87,7 +87,7 @@ impl StartWindow {
             Some(recent) => self.arrangement_or_problem(recent),
             None => self.blank_lanes(height - 18., cx),
         };
-        let arrangement = arrangement.relative().children(self.why_not_opened());
+        let arrangement = arrangement.relative().children(self.why_not_opened(window));
         let subject = recent.map(|it| super::Subject::Project(it.path.clone()));
         let arrangement = arrangement.when_some(subject, |it, subject| {
             it.on_any_mouse_down(cx.listener(move |this, event, window, cx| {
@@ -109,9 +109,9 @@ impl StartWindow {
     }
 
     /// Over the lanes, so that nothing moves.
-    pub(super) fn why_not_opened(&self) -> Option<Div> {
+    pub(super) fn why_not_opened(&self, window: &Window) -> Option<Div> {
         let error = self.error.as_ref().filter(|_| self.is_about_song())?;
-        let error = message("start-error", error).text_color(theme::alarm());
+        let error = message("start-error", error, 416., window).text_color(theme::alarm());
         let card = div().max_w(px(440.)).px(px(12.)).py(px(8.)).floating();
         let place = div().absolute().left(px(SIGNS)).right_0().bottom(px(10.));
         Some(

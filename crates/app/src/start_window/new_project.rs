@@ -126,7 +126,7 @@ impl StartWindow {
             .h(px(MESSAGE))
             .flex()
             .items_center()
-            .children(self.message());
+            .children(self.message(181., window));
         div()
             .relative()
             .flex_none()

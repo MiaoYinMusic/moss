@@ -82,7 +82,7 @@ impl StartWindow {
                     .child(welcome)
                     .child(
                         self.blank_lanes(height - 32., cx)
-                            .children(self.why_not_opened())
+                            .children(self.why_not_opened(window))
                             .mr(px(23.)),
                     ),
             )

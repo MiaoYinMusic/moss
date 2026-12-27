@@ -59,7 +59,7 @@ impl StartWindow {
             .line_height(relative(1.3))
             .child(
                 stage::strip(STAGE)
-                    .child(self.invitation(cx))
+                    .child(self.invitation(window, cx))
                     .child(self.session_stage()),
             )
             .child(below)
@@ -67,7 +67,7 @@ impl StartWindow {
 
     /// Asks for the link, and then for the name of the copy. Below there is always the room for
     /// a message, so that nothing moves.
-    fn invitation(&self, cx: &Context<Self>) -> Div {
+    fn invitation(&self, window: &Window, cx: &Context<Self>) -> Div {
         let names_copy = matches!(self.page, Page::Join(Step::Copy { .. }));
         let title = div()
             .flex_none()
@@ -101,7 +101,7 @@ impl StartWindow {
         let checking = dim(t!("Checking the server…").into()).into_any_element();
         let message = match self.is_checking() {
             true => Some(checking),
-            false => self.message().map(|it| it.into_any_element()),
+            false => (self.message(244., window)).map(|it| it.into_any_element()),
         };
         let form = div()
             .flex()

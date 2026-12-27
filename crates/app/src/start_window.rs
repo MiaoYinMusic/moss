@@ -3,8 +3,9 @@
 
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful,
-    Window, div, linear_color_stop, linear_gradient, prelude::*, px, relative,
+    KeyDownEvent, LineFragment, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
+    SharedString, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
+    relative,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -980,12 +981,13 @@ impl StartWindow {
     }
 
     /// What went wrong with the form, or what Moss does or has done.
-    fn message(&self) -> Option<Stateful<Div>> {
+    fn message(&self, width: f32, window: &Window) -> Option<Stateful<Div>> {
         if let Some(error) = self.error.as_ref().filter(|_| !self.is_about_song()) {
-            return Some(message("start-error", error).text_color(theme::alarm()));
+            let error = message("start-error", error, width, window);
+            return Some(error.text_color(theme::alarm()));
         }
-        let note = self.note.as_ref()?;
-        Some(message("start-note", note).text_color(theme::text_dim()))
+        let note = message("start-note", self.note.as_ref()?, width, window);
+        Some(note.text_color(theme::text_dim()))
     }
 
     /// Whether the error is read on the stage.
@@ -1459,12 +1461,12 @@ fn dim(text: String) -> Div {
 }
 
 /// It never takes more than three lines, so there is always a place for it. The whole of it is
-/// in a tip.
-fn message(id: &'static str, text: &SharedString) -> Stateful<Div> {
+/// in a tip. `width` is what its place has.
+fn message(id: &'static str, text: &SharedString, width: f32, window: &Window) -> Stateful<Div> {
     let tip = widgets::tip(text.to_string());
-    let text = widgets::text(id, text.clone())
+    let text = widgets::text(id, without_middle(text, width, window))
         .w_full()
-        .text_size(px(11.5))
+        .text_size(px(MESSAGE_SIZE))
         .line_height(px(MESSAGE / 3.))
         .text_ellipsis()
         .line_clamp(3);
@@ -1473,6 +1475,31 @@ fn message(id: &'static str, text: &SharedString) -> Stateful<Div> {
 
 /// How high the place for a message is.
 const MESSAGE: f32 = 42.;
+const MESSAGE_SIZE: f32 = 11.5;
+
+/// What does not fit into three lines of a message loses its middle, mostly the way to a file.
+/// It begins with what went wrong, and ends with the reason, which gets two of them.
+fn without_middle(text: &SharedString, width: f32, window: &Window) -> SharedString {
+    let system = window.text_system();
+    let mut wrapper = system.line_wrapper(widgets::font(), px(MESSAGE_SIZE));
+    let mut fits = |text: &str| {
+        let text = [LineFragment::text(text)];
+        let breaks = wrapper.wrap_line(&text, px(width), Default::default());
+        breaks.count() < 3
+    };
+    if fits(text) {
+        return text.clone();
+    }
+    let letters: Vec<char> = text.chars().collect();
+    let shortened = |kept: usize| {
+        let (start, end) = (kept / 3, letters.len() - (kept - kept / 3));
+        let [start, end] = [&letters[..start], &letters[end..]].map(String::from_iter);
+        format!("{}…{}", start.trim_end(), end.trim_start())
+    };
+    let kept: Vec<usize> = (0..letters.len()).collect();
+    let most = kept.partition_point(|kept| fits(&shortened(*kept)));
+    shortened(most.saturating_sub(1)).into()
+}
 
 /// As one says it: without the way to the home folder. Windows has no sign for that folder.
 pub fn shown(folder: &Path) -> String {
@@ -2628,6 +2655,25 @@ mod tests {
                     assert!(is_apart, "{error:?} is on {id} {other:?}");
                 }
                 view.update(cx, |view, cx| view.begin(&StartEvent::Close, cx));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_error_always_says_its_reason(cx: &mut TestAppContext) {
+        let (_, cx) = with_a_long_song(cx);
+        let reason = ": Permission denied (os error 13)";
+        for folders in [0, 1, 5, 30] {
+            let way = "/Another Folder".repeat(folders);
+            let error = SharedString::from(format!("cannot use {way}/Song.moss{reason}"));
+            for width in [181., 244., 416.] {
+                let shown = cx.update(|window, _| without_middle(&error, width, window));
+                assert!(shown.starts_with("cannot use /"), "{shown}");
+                assert!(shown.ends_with(reason), "{shown}");
+                assert!(shown == error || shown.contains('…'), "{shown}");
+                // Twice is not shorter.
+                let again = cx.update(|window, _| without_middle(&shown, width, window));
+                assert_eq!(again, shown);
             }
         }
     }
