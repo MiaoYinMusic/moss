@@ -1884,7 +1884,7 @@ fn needs_recording(muted: bool) -> EditError {
 /// Whether they were one region before somebody split it.
 fn continues(a: &Clip, b: &Clip) -> bool {
     (a.source, a.chosen) == (b.source, b.chosen)
-        && a.sound_from == b.sound_from
+        && (a.sound_from, a.pinned) == (b.sound_from, b.pinned)
         && a.looped == Loop::Off
         && b.looped == Loop::Off
         && a.follow_tempo == b.follow_tempo

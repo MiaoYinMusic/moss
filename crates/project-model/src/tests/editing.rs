@@ -436,6 +436,28 @@ fn a_region_that_is_pinned_to_a_version_does_not_join() {
 }
 
 #[test]
+fn halves_that_stay_with_different_versions_do_not_join() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let left = e.chords(track, 0, 2 * BAR);
+    let [old, new] = [e.render(left), e.render(left)];
+    assert_ne!(old, new);
+    let right = e.split_clips(&[left], BAR).unwrap()[0];
+    for [a, b] in [[old, new], [old, None], [None, new]] {
+        e.pin_version(left, a).unwrap();
+        e.pin_version(right, b).unwrap();
+        let why = e.join_clips(&[left, right]).unwrap_err().to_string();
+        assert!(why.contains("Set its Version to Automatic"), "{why}");
+        assert_eq!(e.project().clip(right).unwrap().pinned, b);
+    }
+    // Nothing is lost if both stay with the same one.
+    e.pin_version(left, new).unwrap();
+    assert_eq!(e.join_clips(&[left, right]).unwrap(), left);
+    let whole = e.project().clip(left).unwrap();
+    assert_eq!((whole.pinned, whole.end()), (new, 2 * BAR));
+}
+
+#[test]
 fn a_looped_recording_needs_a_new_one_to_join() {
     let mut e = editor(0);
     let track = e.audio_track();
