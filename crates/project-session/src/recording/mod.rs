@@ -62,6 +62,7 @@ use moss_audio_engine::PlanNote;
 use notes::{Beginning, HeldMidiInput, NoteTake, Unsaved};
 use punch::Punch;
 use recovery::Unfinished;
+pub(crate) use recovery::is_left_in;
 use take_placement::Facts;
 
 /// How long closing a project waits for the last samples, and then for the disk.

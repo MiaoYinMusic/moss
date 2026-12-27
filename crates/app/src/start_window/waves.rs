@@ -210,6 +210,7 @@ mod tests {
         let recents = songs.iter().map(|path| Recent {
             name: path.file_stem().unwrap().to_string_lossy().into(),
             path: path.to_path_buf(),
+            id: None,
             missing: false,
             shared: None,
             when: "Today".into(),

@@ -15,6 +15,9 @@ use moss_project_model::{
 
 use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
 
+/// Where a project keeps recordings until they are complete.
+pub(crate) const UNFINISHED: &str = "unfinished";
+
 /// What a session needs that lives longer than one project.
 pub struct Setup {
     pub profile: Rc<Profile>,
@@ -450,7 +453,7 @@ impl Core {
     /// project is opened was interrupted.
     pub fn unfinished_folder(&self) -> Option<PathBuf> {
         let folder = self.editor.folder()?;
-        Some(folder.path().join("unfinished"))
+        Some(folder.path().join(UNFINISHED))
     }
 
     /// For the files of frozen tracks.

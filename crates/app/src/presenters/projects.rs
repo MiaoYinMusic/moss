@@ -1,13 +1,14 @@
 //! Profile data and project folders. File panel and chooser glue is below.
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{Editor, Person};
+use moss_project_model::{Editor, FolderError, Person, ProjectFolder};
 use moss_project_session::{
-    InterruptedRecording, Session, SessionError, Setup, SharedCopy, Template,
+    InterruptedRecording, Others, Session, SessionError, Setup, SharedCopy, Template,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,8 @@ pub struct ProjectStore {
     pub profile: PathBuf,
     /// Where new projects go unless the user chooses another folder.
     pub projects: PathBuf,
+    /// A folder that a test or a script has instead of the Trash of this Mac.
+    pub trash: Option<PathBuf>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -56,12 +59,7 @@ impl Entry {
 
     fn recent(self) -> Recent {
         let missing = !self.path.join("changes.log").is_file();
-        let name = self
-            .path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let name = name_of(&self.path);
         let when = UNIX_EPOCH
             .checked_add(Duration::from_secs(self.opened))
             .map(|time| {
@@ -70,6 +68,7 @@ impl Entry {
             })
             .unwrap_or_default();
         Recent {
+            id: ProjectFolder::local_id_at(&self.path).ok(),
             shared: if missing {
                 None
             } else {
@@ -91,6 +90,7 @@ impl ProjectStore {
         Self {
             profile,
             projects: home.join("Music/Moss"),
+            trash: None,
         }
     }
 
@@ -123,6 +123,11 @@ impl ProjectStore {
             .map_err(|_| "Reopen Moss to update recent projects.")?;
         let mut list = self.list()?;
         change(&mut list);
+        // If a new name differs only in upper and lower case, both lead to the same folder.
+        let mut places = HashSet::new();
+        let place = |path: &Path| path.canonicalize().unwrap_or(path.to_owned());
+        list.entries.retain(|it| places.insert(place(&it.path)));
+        list.entries.truncate(20);
         let bytes = postcard::to_stdvec(&list).map_err(
             |_| "Moss couldn’t remember this folder. Choose a folder with a Unicode name.",
         )?;
@@ -142,12 +147,53 @@ impl ProjectStore {
         self.update(|list| {
             list.entries.retain(|e| e.path != entry.path);
             list.entries.insert(0, entry);
-            list.entries.truncate(20);
         })
     }
 
     pub fn forget(&self, path: &Path) -> Result<(), String> {
         self.update(|list| list.entries.retain(|e| e.path != path))
+    }
+
+    /// What to say of the others before a project goes to the Trash, if it was shared. Fails if
+    /// it cannot go there.
+    pub fn before_trash(&self, path: &Path, id: Option<&str>) -> Result<Option<Others>, String> {
+        let _closed = Self::keep_closed(path, id)?;
+        Ok(Session::others(path, &self.profile))
+    }
+
+    /// Nobody can open the project before this is dropped. Fails if it is open, or not the one
+    /// that had this id in the list.
+    fn keep_closed(path: &Path, id: Option<&str>) -> Result<fs::File, String> {
+        let name = short(&name_of(path));
+        if ProjectFolder::local_id_at(path).ok().as_deref() != id {
+            return Err(t!(
+                "“{name}” has been moved or replaced. Moss has left everything as it is.",
+                name
+            ));
+        }
+        let closed = ProjectFolder::check(path).and_then(|()| ProjectFolder::keep_closed(path));
+        closed.map_err(|error| match error {
+            FolderError::NotAProject(_) => t!(
+                "“{name}” is damaged or not a Moss project. Moss has left the folder as it is.",
+                name
+            ),
+            FolderError::InUse(_) => t!("“{name}” is open. Close it and try again.", name),
+            other => sentence(other),
+        })
+    }
+
+    /// Whatever goes wrong, the folder stays where it is. Call it on the main thread.
+    fn move_to_trash(&self, path: &Path) -> Result<(), String> {
+        let moved = match &self.trash {
+            None => crate::macos::trash(path),
+            Some(trash) => fs::create_dir_all(trash)
+                .and_then(|()| fs::rename(path, trash.join(path.file_name().unwrap_or_default())))
+                .map_err(|error| error.to_string()),
+        };
+        moved.map_err(|error| {
+            let name = short(&name_of(path));
+            t!("“{name}” is still where it was. {error}", name, error)
+        })
     }
 
     pub fn set_reopen_last(&self, on: bool) -> Result<(), String> {
@@ -221,10 +267,7 @@ impl ProjectStore {
         match fs::symlink_metadata(&path) {
             Ok(_) => {
                 // The whole of it is in the field.
-                let shown = match name.char_indices().nth(40) {
-                    Some((end, _)) => format!("{}…", name[..end].trim_end()),
-                    None => name.to_owned(),
-                };
+                let shown = short(name);
                 Err(format!(
                     "“{shown}” already exists here. Choose another name."
                 ))
@@ -252,6 +295,19 @@ impl ProjectStore {
             editor.rename_project(name).map_err(sentence)?;
         }
         Ok(editor)
+    }
+}
+
+pub fn name_of(project: &Path) -> String {
+    let name = project.file_stem().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// A message in the start window has three lines, and what matters is often at its end.
+pub fn short(name: &str) -> String {
+    match name.char_indices().nth(40) {
+        Some((end, _)) => format!("{}…", name[..end].trim_end()),
+        None => name.to_owned(),
     }
 }
 
@@ -375,9 +431,24 @@ pub fn start_event(
             }
             StartEvent::TrashTemplate(template) => {
                 let _closed = template.keep_closed().map_err(sentence)?;
-                crate::macos::trash(&template.path)?;
+                store.move_to_trash(&template.path)?;
                 return cx
                     .background_spawn(async move { store.start_data(folder) })
+                    .await
+                    .map(Outcome::Updated);
+            }
+            StartEvent::TrashProject { path, id } => {
+                // Much can have happened since the question.
+                let _closed = ProjectStore::keep_closed(&path, id.as_deref())?;
+                store.move_to_trash(&path)?;
+                return cx
+                    .background_spawn(async move {
+                        store.forget(&path).map_err(|error| {
+                            let name = short(&name_of(&path));
+                            t!("“{name}” is in the Trash. {error}", name, error)
+                        })?;
+                        store.start_data(folder)
+                    })
                     .await
                     .map(Outcome::Updated);
             }
@@ -564,6 +635,7 @@ mod tests {
         ProjectStore {
             profile: rig.profile.folder().to_owned(),
             projects: rig.folder().to_owned(),
+            trash: Some(rig.folder().join("Trash")),
         }
     }
 
