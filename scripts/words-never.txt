@@ -1,0 +1,22 @@
+# What scripts/check-words.py takes for a text of the interface and is none: a file or a folder
+# as a whole, or a file and one text as the script prints it. Everybody sees the English there.
+
+# Only agents read these.
+crates/app/src/agents/mcp.rs
+crates/app/src/agents/plugins/files.rs
+crates/app/src/agents/tools.rs
+crates/app/src/agents/wire.rs
+
+# The command line, the report for GitHub, a benchmark, and what a wrong language file says
+# in the build.
+crates/app/src/args.rs
+crates/app/src/benchmark/mod.rs
+crates/app/src/issue_report.rs
+crates/ui-kit/src/words/plural.rs
+
+# Drawings, a font, and the names of places where keys work.
+crates/ui-kit/src/editor_paint.rs ".SystemUIFont"
+crates/ui-kit/src/icons.rs
+crates/ui-kit/src/text_field/mod.rs "Composing"
+crates/ui-kit/src/text_field/mod.rs "TextField EditingText Composing"
+crates/ui-kit/src/text_field/mod.rs "TextField EditingText"

@@ -1,4 +1,5 @@
-# Both languages have the same documents and headings, and every link leads somewhere.
+# Both languages have the same documents and headings, and every link leads somewhere. Each text
+# of the window is in every language file.
 name: Documents
 
 on:
@@ -17,4 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # With the commit before, which has the list of unfinished files that may only get shorter.
+          fetch-depth: 2
       - run: python3 scripts/check-docs.py --self-test && python3 scripts/check-docs.py
+      - run: python3 scripts/check-words.py --self-test && python3 scripts/check-words.py
