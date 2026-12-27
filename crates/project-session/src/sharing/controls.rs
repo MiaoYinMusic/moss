@@ -316,7 +316,7 @@ impl Session {
                 && local_server::is_host_of(profile, &it.project)
         });
         let others = (!is_host).then_some(true);
-        let glance = ProjectFolder::glance(path);
+        let glance = ProjectFolder::glance_at_main(path);
         // Nobody else gets to see them.
         let alternatives = glance.as_ref().ok().map(|it| !it.has_alternatives);
         let all = [changes, files, recordings, others, alternatives];
