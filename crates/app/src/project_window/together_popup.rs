@@ -17,8 +17,12 @@ use crate::widgets::{self, Floating, theme};
 
 /// Longer than a notice: whoever reads it has done nothing to expect it.
 const BUBBLE_TIME: Duration = Duration::from_secs(10);
+const BUBBLE_WIDTH: f32 = 292.0;
+const BUBBLE_HEIGHT: f32 = 100.0;
+/// Below the upper edge of the half Together, which is 12 below that of the window.
+const BUBBLE_TOP: f32 = 47.0;
 /// What else lies over the tracks begins here in the window while the bubble is there.
-pub const BELOW_BUBBLE: f32 = 167.0;
+pub const BELOW_BUBBLE: f32 = 12.0 + BUBBLE_TOP + BUBBLE_HEIGHT + 8.0;
 
 pub enum TogetherPopup {
     Help,
@@ -171,8 +175,8 @@ impl ProjectWindow {
         let bubble = div()
             .debug_selector(|| "brought-in".to_owned())
             .occlude()
-            .w(px(BUBBLE.0))
-            .h(px(BUBBLE.1))
+            .w(px(BUBBLE_WIDTH))
+            .h(px(BUBBLE_HEIGHT))
             .flex()
             .flex_col()
             .justify_between()
@@ -196,21 +200,18 @@ impl ProjectWindow {
         // As wide as the half, which has it in its middle.
         let place = div()
             .absolute()
-            .top(px(BUBBLE.2))
+            .top(px(BUBBLE_TOP))
             .left_0()
             .right_0()
             .flex()
             .justify_center();
-        let bubble = div().relative().flex_none().child(bubble).child(tip());
+        let bubble = div().relative().flex_none().child(bubble).child(beak());
         Some(place.child(deferred(bubble)))
     }
 }
 
-/// Its width and height, and how far it is below the upper edge of the half Together.
-const BUBBLE: (f32, f32, f32) = (292.0, 100.0, 47.0);
-
 /// Points at the half Together, and hides the edge of the bubble there.
-fn tip() -> Div {
+fn beak() -> Div {
     let picture = drawing(20.0, |to| {
         let mut inside = PathBuilder::fill();
         let corners = [(0.0, 11.5), (0.0, 10.0), (10.0, 0.0), (20.0, 10.0)];
@@ -227,7 +228,7 @@ fn tip() -> Div {
     div()
         .absolute()
         .top(px(-10.0))
-        .left(px(BUBBLE.0 / 2.0 - 10.0))
+        .left(px(BUBBLE_WIDTH / 2.0 - 10.0))
         .child(picture.w(px(20.0)).h(px(12.0)))
 }
 

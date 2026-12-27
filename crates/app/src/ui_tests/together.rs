@@ -412,6 +412,29 @@ fn the_bubble_goes_with_what_it_says(cx: &mut TestAppContext) {
     assert!(ben.is_in());
 }
 
+/// That is for oneself, so the press of Anna counts when it is over.
+#[gpui::test]
+fn the_bubble_comes_after_a_recording(cx: &mut TestAppContext) {
+    let (mut anna, mut ben) = with_anna(cx);
+    let document = ben.document.clone();
+    let _microphone = document.update(ben.cx, |w, cx| {
+        let voice = w.project().tracks_in_order()[0].id;
+        w.select_track(voice, cx);
+        w.session_mut().use_offline_input(1)
+    });
+    ben.press("r", false);
+    ben.tick();
+    assert!(ben.transport().recording);
+    anna.follow(true);
+    until(&mut anna, &mut ben, "her press is there", |_, ben| {
+        ben.session(|s| s.follow_state().comes_back)
+    });
+    assert!(!ben.is_shown(BUBBLE));
+    ben.click_widget("stop");
+    until(&mut anna, &mut ben, "it is over", |_, ben| ben.is_in());
+    assert!(ben.is_shown("Anna turned on Play Together."));
+}
+
 /// Who has just shared a project often still has the dialog open.
 #[gpui::test]
 fn the_bubble_waits_behind_a_dialog_and_hides_no_other_words(cx: &mut TestAppContext) {
