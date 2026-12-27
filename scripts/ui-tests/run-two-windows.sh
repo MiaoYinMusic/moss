@@ -168,6 +168,14 @@ class Player:
             self.send(command)
             self.wait()
 
+    def at_once(self, *commands):
+        """Without a pause for this program between them, however busy the Mac is."""
+        first = self.number + 1
+        for command in commands:
+            self.send(command)
+        for self.number in range(first, first + len(commands)):
+            self.wait()
+
     def state(self, deadline=None):
         self.send("state state.txt")
         self.wait(deadline)

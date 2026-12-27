@@ -101,12 +101,15 @@ assert 'slot "Chord"' not in agree()
 
 
 # Record MIDI into the second bar after the default one-bar count-in.
-anna.do("click 300,872", "click 614,149", "clock start.txt", "key cmd-k", "key r")
+anna.do("click 300,872", "click 614,149", "clock start.txt", "key cmd-k")
+counting = [f"counting{number}.txt" for number in range(8)]
+anna.at_once("key r", *(step for name in counting for step in ("wait 0.2", "clock " + name)))
 anna.until("recording true")
-anna.do("clock counting.txt", "wait 2.6", "clock recording.txt",
+anna.do("wait 2.6", "clock recording.txt",
         "keydown a", "wait 0.2", "keyup a", "key space", "key cmd-k")
 anna.do("wait-recorded")
 anna.until("recording false")
 start = tick("start.txt")
-assert start > 4 * 15360 and tick("counting.txt") < start < tick("recording.txt")
+places = [min(map(tick, counting)), start, tick("recording.txt")]
+assert start > 4 * 15360 and places[0] < start < places[2], places
 assert agree().count("    note ") > restored.count("    note ")
