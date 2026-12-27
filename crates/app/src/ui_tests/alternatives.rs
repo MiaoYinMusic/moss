@@ -174,6 +174,40 @@ fn no_other_one_opens_behind_a_dialog(cx: &mut TestAppContext) {
     assert_eq!(r.open_name(), "Main");
 }
 
+/// Otherwise somebody sets up a server first, and hears afterwards that it was in vain.
+#[gpui::test]
+fn the_share_dialog_only_says_that_alternatives_cannot_be_shared(cx: &mut TestAppContext) {
+    for (names, can_share) in [(&["Slow"][..], false), (&[], true)] {
+        let mut r = song(names, cx);
+        let windows = r.cx.windows().len();
+        let shell = r.shell.clone();
+        (r.cx).update(|window, cx| shell.update(cx, |it, cx| it.open_share(window, cx)));
+        r.tick();
+        assert_eq!(r.cx.windows().len() > windows, can_share, "the settings");
+        assert_eq!(r.is_shown("cannot-share"), !can_share);
+        for id in ["share", "choose-server"] {
+            assert_eq!(r.is_shown(id), can_share, "{id}");
+        }
+        assert!(r.is_shown("share-join"));
+    }
+}
+
+/// The menu shows New Alternative in grey, and cannot say why.
+#[gpui::test]
+fn the_list_of_a_shared_song_says_why_there_is_only_main(cx: &mut TestAppContext) {
+    let mut r = song(&[], cx);
+    for is_shared in [false, true] {
+        if is_shared {
+            let share = |w: &mut Workspace| w.session_mut().begin_share().unwrap();
+            r.document.update(r.cx, |w, _| share(w));
+        }
+        r.cx.dispatch_action(EditAlternatives);
+        r.frames();
+        assert_eq!(r.is_shown("alternatives-hint"), is_shared);
+        r.type_keys("escape");
+    }
+}
+
 #[gpui::test]
 fn whoever_records_hears_why_no_other_one_can_be_opened(cx: &mut TestAppContext) {
     let mut r = song(&["Slow"], cx);

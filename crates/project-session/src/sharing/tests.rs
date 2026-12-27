@@ -252,6 +252,32 @@ fn the_others_do_not_have_the_alternatives_of_a_closed_copy() {
     assert_eq!(sent(), Some(Sent::NotAll));
 }
 
+/// Another version of Moss has shared Main, while another alternative was the last one here. So
+/// the others are only in Main.
+#[test]
+fn whoever_has_joined_main_counts_in_a_closed_copy_with_alternatives() {
+    let mut here = shared();
+    let invite = here.sharing.invite.clone().unwrap();
+    here.stop_sharing().unwrap();
+    here.new_alternative("Slow").unwrap();
+    let folder = here.core.editor.folder_mut().unwrap();
+    super::invite::remember(folder, &invite).unwrap();
+    here.close();
+    let is_alone = || {
+        let others = Session::others(&here.song(), here.profile.folder());
+        others.unwrap().is_alone
+    };
+    assert!(is_alone());
+
+    let mut ben = Editor::in_memory(Rig::without_project("Ben").profile.me().clone());
+    let (mut editor, _) = Editor::open(&here.song(), here.profile.me().clone()).unwrap();
+    let next = editor.seen() + 1;
+    editor.receive((next..).zip(ben.take_outgoing())).unwrap();
+    assert_eq!(editor.alternative_name(), "Slow");
+    drop(editor);
+    assert!(!is_alone());
+}
+
 #[test]
 fn the_dialog_learns_how_the_server_is_reached() {
     if !moss_sharing::test_relay::available() {
