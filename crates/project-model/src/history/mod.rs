@@ -1044,7 +1044,10 @@ impl Editor {
             UndoBy::Agent(_) if !self.history.undone_by(ids[0]).is_empty() => {
                 format!("Redo {}", label.strip_prefix("Undo ").unwrap_or(label))
             }
-            UndoBy::Agent(tasks) if tasks.len() > 1 => format!("Undo {} steps", tasks.len()),
+            UndoBy::Agent(tasks) if tasks.len() > 1 => {
+                let label = format!("{} steps", tasks.len());
+                format!("Undo {label}")
+            }
             _ => format!("Undo {label}"),
         };
         Ok((ids, label))

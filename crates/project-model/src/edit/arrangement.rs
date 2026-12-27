@@ -108,7 +108,8 @@ impl Editor {
     }
 
     pub fn move_markers(&mut self, ids: &[MarkerId], by: Ticks) -> Result<(), EditError> {
-        self.edit(ChangeKind::Edit, &title("Move", ids.len(), "Marker"), |e| {
+        let label = title(ids.len(), "Move Marker", "Move {n} Markers");
+        self.edit(ChangeKind::Edit, &label, |e| {
             for &id in ids {
                 let tick = marker_tick(e.marker_time(id)?.saturating_add(by))?;
                 if by != 0 {
@@ -122,7 +123,7 @@ impl Editor {
     pub fn delete_markers(&mut self, ids: &[MarkerId]) -> Result<(), EditError> {
         self.edit(
             ChangeKind::Edit,
-            &title("Delete", ids.len(), "Marker"),
+            &title(ids.len(), "Delete Marker", "Delete {n} Markers"),
             |e| {
                 for &id in ids {
                     e.marker_time(id)?;
@@ -363,100 +364,92 @@ impl Editor {
         ids: &[SongSectionId],
         action: Action,
     ) -> Result<Vec<SongSectionId>, EditError> {
-        let (verb, before) = match action {
-            Action::Move(before) => ("Move", before),
-            Action::Copy(before) => ("Copy", before),
-            Action::Clear => ("Clear", None),
-            Action::Remove => ("Remove", None),
+        let (one, many, before) = match action {
+            Action::Move(before) => ("Move Section", "Move {n} Sections", before),
+            Action::Copy(before) => ("Copy Section", "Copy {n} Sections", before),
+            Action::Clear => ("Clear Section", "Clear {n} Sections", None),
+            Action::Remove => ("Remove Section", "Remove {n} Sections", None),
         };
         let selected: BTreeSet<_> = ids.iter().copied().collect();
-        self.edit(
-            ChangeKind::Edit,
-            &title(verb, selected.len(), "Section"),
-            |e| {
-                let sections = e.project.song_sections().to_vec();
-                let place = before
-                    .map(|id| e.section_index(id))
-                    .transpose()?
-                    .unwrap_or(sections.len());
-                let picked: Vec<_> = sections
-                    .iter()
-                    .filter(|s| selected.contains(&s.id))
-                    .collect();
-                if picked.len() != selected.len() {
-                    return Err(MISSING_SECTION);
-                }
-                if picked.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let copying = matches!(action, Action::Copy(_));
-                let clearing = matches!(action, Action::Clear);
-                let mut copies = Vec::new();
-                let mut order = Vec::new();
-                let mut blocks = Vec::new();
-                let mut removed = Vec::new();
-                let mut at = 0;
-                let mut insertion = 0;
-                for i in 0..=sections.len() {
-                    if i == place && matches!(action, Action::Move(_) | Action::Copy(_)) {
-                        insertion = order.len();
-                        for s in &picked {
-                            let id = if copying {
-                                let id = e.new_section(&e.written_name(s.id.0), s.length);
-                                e.put(id, Field::COLOUR, s.colour.map(i64::from));
-                                copies.push(id);
-                                id
-                            } else {
-                                s.id
-                            };
-                            order.push(id);
-                            Block::push(&mut blocks, s.start, s.start + s.length, at, copying);
-                            at += s.length;
-                        }
+        self.edit(ChangeKind::Edit, &title(selected.len(), one, many), |e| {
+            let sections = e.project.song_sections().to_vec();
+            let place = before
+                .map(|id| e.section_index(id))
+                .transpose()?
+                .unwrap_or(sections.len());
+            let picked: Vec<_> = sections
+                .iter()
+                .filter(|s| selected.contains(&s.id))
+                .collect();
+            if picked.len() != selected.len() {
+                return Err(MISSING_SECTION);
+            }
+            if picked.is_empty() {
+                return Ok(Vec::new());
+            }
+            let copying = matches!(action, Action::Copy(_));
+            let clearing = matches!(action, Action::Clear);
+            let mut copies = Vec::new();
+            let mut order = Vec::new();
+            let mut blocks = Vec::new();
+            let mut removed = Vec::new();
+            let mut at = 0;
+            let mut insertion = 0;
+            for i in 0..=sections.len() {
+                if i == place && matches!(action, Action::Move(_) | Action::Copy(_)) {
+                    insertion = order.len();
+                    for s in &picked {
+                        let id = if copying {
+                            let id = e.new_section(&e.written_name(s.id.0), s.length);
+                            e.put(id, Field::COLOUR, s.colour.map(i64::from));
+                            copies.push(id);
+                            id
+                        } else {
+                            s.id
+                        };
+                        order.push(id);
+                        Block::push(&mut blocks, s.start, s.start + s.length, at, copying);
+                        at += s.length;
                     }
-                    let Some(s) = sections.get(i) else { break };
-                    if selected.contains(&s.id) && !copying {
-                        if clearing {
-                            at += s.length;
-                        }
-                        if matches!(action, Action::Remove) {
-                            e.put(s.id, Field::DELETED, true);
-                            Block::push(&mut removed, s.start, s.start + s.length, s.start, false);
-                        }
-                        continue;
+                }
+                let Some(s) = sections.get(i) else { break };
+                if selected.contains(&s.id) && !copying {
+                    if clearing {
+                        at += s.length;
                     }
-                    order.push(s.id);
-                    Block::push(&mut blocks, s.start, s.start + s.length, at, false);
-                    at += s.length;
-                }
-                within_song(at)?;
-                if matches!(action, Action::Move(_) | Action::Copy(_)) {
-                    if order.iter().copied().eq(sections.iter().map(|s| s.id)) {
-                        return Ok(copies);
+                    if matches!(action, Action::Remove) {
+                        e.put(s.id, Field::DELETED, true);
+                        Block::push(&mut removed, s.start, s.start + s.length, s.start, false);
                     }
-                    e.order_sections(&order, insertion, picked.len());
+                    continue;
                 }
-                let end = sections.last().map_or(0, |s| s.start + s.length);
-                Block::push(&mut blocks, end, MAX_TIME + 1, at, false);
-                if !clearing {
-                    e.arrange_markers(&blocks, &removed)?;
-                    e.arrange_signatures(
-                        &blocks,
-                        e.project.bars().signatures().collect(),
-                        Self::put_signature,
-                    )?;
-                    e.arrange_signatures(
-                        &blocks,
-                        e.project.keys().chosen().collect(),
-                        Self::put_key,
-                    )?;
-                    e.arrange_chords(&blocks)?;
-                    e.arrange_curves(&blocks, &removed)?;
+                order.push(s.id);
+                Block::push(&mut blocks, s.start, s.start + s.length, at, false);
+                at += s.length;
+            }
+            within_song(at)?;
+            if matches!(action, Action::Move(_) | Action::Copy(_)) {
+                if order.iter().copied().eq(sections.iter().map(|s| s.id)) {
+                    return Ok(copies);
                 }
-                e.arrange_regions(&blocks)?;
-                Ok(copies)
-            },
-        )
+                e.order_sections(&order, insertion, picked.len());
+            }
+            let end = sections.last().map_or(0, |s| s.start + s.length);
+            Block::push(&mut blocks, end, MAX_TIME + 1, at, false);
+            if !clearing {
+                e.arrange_markers(&blocks, &removed)?;
+                e.arrange_signatures(
+                    &blocks,
+                    e.project.bars().signatures().collect(),
+                    Self::put_signature,
+                )?;
+                e.arrange_signatures(&blocks, e.project.keys().chosen().collect(), Self::put_key)?;
+                e.arrange_chords(&blocks)?;
+                e.arrange_curves(&blocks, &removed)?;
+            }
+            e.arrange_regions(&blocks)?;
+            Ok(copies)
+        })
     }
 
     fn arrange_markers(&mut self, blocks: &[Block], removed: &[Block]) -> Result<(), EditError> {

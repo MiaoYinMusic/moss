@@ -138,7 +138,14 @@ impl Editor {
         of: Automated,
         points: &[(Ticks, f64, Option<Bend>)],
     ) -> Result<Vec<PointId>, EditError> {
-        let label = title("Add", points.len(), of.point());
+        let label = match of {
+            Automated::Tempo => title(points.len(), "Add Tempo Point", "Add {n} Tempo Points"),
+            _ => title(
+                points.len(),
+                "Add Automation Point",
+                "Add {n} Automation Points",
+            ),
+        };
         self.edit(ChangeKind::Edit, &label, |editor| {
             // A pasted course is like one that was drawn.
             let ticks = points.iter().map(|p| p.0);
@@ -207,7 +214,14 @@ impl Editor {
     /// Other points that the group passes on its way are deleted. Those between
     /// the moved ones stay.
     pub fn move_points(&mut self, of: Automated, points: &[Point]) -> Result<(), EditError> {
-        let label = title("Move", points.len(), of.point());
+        let label = match of {
+            Automated::Tempo => title(points.len(), "Move Tempo Point", "Move {n} Tempo Points"),
+            _ => title(
+                points.len(),
+                "Move Automation Point",
+                "Move {n} Automation Points",
+            ),
+        };
         self.edit(ChangeKind::Edit, &label, |editor| {
             if let Some(lane) = editor.check_automated(of)? {
                 return lane.change(editor, points, true, &label);
@@ -227,7 +241,14 @@ impl Editor {
     }
 
     pub fn delete_points(&mut self, of: Automated, ids: &[PointId]) -> Result<(), EditError> {
-        let label = title("Delete", ids.len(), of.point());
+        let label = match of {
+            Automated::Tempo => title(ids.len(), "Delete Tempo Point", "Delete {n} Tempo Points"),
+            _ => title(
+                ids.len(),
+                "Delete Automation Point",
+                "Delete {n} Automation Points",
+            ),
+        };
         self.edit(ChangeKind::Edit, &label, |editor| {
             if let Some(lane) = editor.check_automated(of)? {
                 return lane.delete(editor, ids);
@@ -663,16 +684,6 @@ impl Editor {
             self.put_line(to, point.tick, point.value, point.bend)?;
         }
         Ok(())
-    }
-}
-
-impl Automated {
-    /// What one of its points is called in the history.
-    fn point(self) -> &'static str {
-        match self {
-            Self::Tempo => "Tempo Point",
-            _ => "Automation Point",
-        }
     }
 }
 

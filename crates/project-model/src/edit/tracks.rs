@@ -170,7 +170,7 @@ impl Editor {
     }
 
     fn delete_named_tracks(&mut self, tracks: &[TrackId], count: usize) -> Result<(), EditError> {
-        let label = title("Delete", count, "Track");
+        let label = title(count, "Delete Track", "Delete {n} Tracks");
         self.edit(ChangeKind::Edit, &label, |editor| {
             for track in tracks {
                 if editor.find_track(*track)?.kind == TrackKind::Output {
@@ -338,7 +338,10 @@ impl Editor {
     }
 
     pub fn mute_tracks(&mut self, tracks: &[TrackId], muted: bool) -> Result<(), EditError> {
-        let label = title(if muted { "Mute" } else { "Unmute" }, tracks.len(), "Track");
+        let label = match muted {
+            true => title(tracks.len(), "Mute Track", "Mute {n} Tracks"),
+            false => title(tracks.len(), "Unmute Track", "Unmute {n} Tracks"),
+        };
         self.edit(ChangeKind::Mixer, &label, |editor| {
             for track in tracks {
                 editor.find_track(*track)?;

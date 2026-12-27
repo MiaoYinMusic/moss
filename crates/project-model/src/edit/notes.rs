@@ -307,7 +307,7 @@ impl Editor {
         source: SourceId,
         notes: &[NewNote],
     ) -> Result<Vec<NoteId>, EditError> {
-        let label = title("Add", notes.len(), "Note");
+        let label = title(notes.len(), "Add Note", "Add {n} Notes");
         self.edit(ChangeKind::Edit, &label, |editor| {
             editor.find_notes(source)?;
             let notes = notes.iter();
@@ -402,8 +402,8 @@ impl Editor {
     ) -> Result<(), EditError> {
         let notes = self.changed(source, ids, |note| *note);
         let label = match (ticks, semitones) {
-            (0, _) => title("Transpose", notes.len(), "Note"),
-            _ => title("Move", notes.len(), "Note"),
+            (0, _) => title(notes.len(), "Transpose Note", "Transpose {n} Notes"),
+            _ => title(notes.len(), "Move Note", "Move {n} Notes"),
         };
         let first = notes.iter().map(|note| note.start).min().unwrap_or(0);
         let last = notes.iter().map(Note::end).max().unwrap_or(0);
@@ -505,7 +505,7 @@ impl Editor {
                 ..*note
             }
         });
-        let label = title("Resize", resized.len(), "Note");
+        let label = title(resized.len(), "Resize Note", "Resize {n} Notes");
         self.change_notes(source, &resized, &label)
     }
 
@@ -618,13 +618,13 @@ impl Editor {
             };
             clip.map_or(new, |c| c.keep_hold(note, new))
         });
-        let label = title("Quantize", quantized.len(), "Note");
+        let label = title(quantized.len(), "Quantize Note", "Quantize {n} Notes");
         self.change_notes(source, &quantized, &label)
     }
 
     pub fn delete_notes(&mut self, source: SourceId, ids: &[NoteId]) -> Result<(), EditError> {
         let notes = self.changed(source, ids, |note| *note);
-        let label = title("Delete", notes.len(), "Note");
+        let label = title(notes.len(), "Delete Note", "Delete {n} Notes");
         self.edit(ChangeKind::Edit, &label, |editor| {
             editor.find_notes(source)?;
             for note in &notes {
@@ -779,7 +779,11 @@ impl Editor {
         self.change_controls(
             source,
             &moving,
-            &title("Move", moving.len(), "Controller Event"),
+            &title(
+                moving.len(),
+                "Move Controller Event",
+                "Move {n} Controller Events",
+            ),
         )
     }
 

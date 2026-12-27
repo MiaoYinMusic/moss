@@ -1078,7 +1078,11 @@ impl Editor {
     /// Makes ordinary regions of what take folders play. The other takes are no
     /// longer there; Undo brings them back.
     pub fn flatten_takes(&mut self, clips: &[ClipId]) -> Result<Vec<ClipId>, EditError> {
-        let label = title("Flatten", clips.len(), "Take Folder");
+        let label = title(
+            clips.len(),
+            "Flatten Take Folder",
+            "Flatten {n} Take Folders",
+        );
         self.edit(ChangeKind::Edit, &label, |editor| {
             let mut parts = Vec::new();
             let clips = editor.find_clips(clips)?;
