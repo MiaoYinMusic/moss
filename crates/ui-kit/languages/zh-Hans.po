@@ -66,6 +66,7 @@ msgid "A file of the others is still on its way."
 msgid_plural "{n} files of the others are still on their way."
 msgstr[0] "其他人还有 {n} 个文件没有传到。"
 
+msgctxt "why"
 msgid "A new build of {name} arrived"
 msgstr "{name} 有了新的构建版本"
 
@@ -1745,6 +1746,13 @@ msgstr "反转右声道"
 msgid "Invitation or server link"
 msgstr "邀请或服务器链接"
 
+msgid "It did not start: {why}."
+msgstr "未能启动：{why}。"
+
+msgctxt "failure"
+msgid "It did not start: {why}."
+msgstr "未能启动：{why}。"
+
 msgid "It has everything that the project has now, and none of its history. Find it in File > New from Template."
 msgstr "模板包含项目现在的全部内容，但不包含历史记录。可在“文件 > 从模板新建”中找到它。"
 
@@ -2211,6 +2219,7 @@ msgstr "无法更新 Moss。"
 msgid "Moss could not check the media folder"
 msgstr "Moss 无法检查媒体文件夹"
 
+msgctxt "why"
 msgid "Moss could not check {name}. {error}. See Settings → Plug-ins"
 msgstr "Moss 无法检查 {name}。{error}。请查看“设置 > 插件”"
 
@@ -4210,9 +4219,6 @@ msgstr "这个应为 {name} 的 app 是另一个版本。"
 msgid "The certificate of {host} is not valid for that name."
 msgstr "{host} 的证书与这个名称不符。"
 
-msgid "The check stopped"
-msgstr "检查已停止"
-
 msgid "The chord before this one was deleted."
 msgstr "前一个和弦已被删除。"
 
@@ -5428,6 +5434,7 @@ msgstr "{name}  ·  位于  {position}"
 msgid "{name}   until  {position}"
 msgstr "{name}  ·  结束于  {position}"
 
+msgctxt "why"
 msgid "{name} changed since you allowed it. Answer in the Moss window. After a decline, let it ask again in Settings → Agents"
 msgstr "{name} 在你允许之后有了改动。请在 Moss 窗口中回答。如果你拒绝了，可以在“设置 > 智能体”中允许它再次询问"
 
@@ -5446,6 +5453,7 @@ msgstr "{name}已在另一个 Moss 中打开，请先在那里关闭它"
 msgid "{name} wants to work in this project"
 msgstr "{name} 想在这个项目中工作"
 
+msgctxt "why"
 msgid "{name} was removed"
 msgstr "{name} 已移除"
 
@@ -5594,6 +5602,9 @@ msgstr "“{name}”还在原处。{error}"
 
 msgid "“{name}” was not imported. {error}"
 msgstr "“{name}”未导入。{error}"
+
+msgid "“{plugin}” on “{track}” does not run. {failure}"
+msgstr "“{track}”上的“{plugin}”没有运行。{failure}"
 
 msgid "⚠ Licence window?"
 msgstr "⚠ 授权窗口？"

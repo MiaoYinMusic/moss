@@ -277,7 +277,8 @@ def texts(path, source, tokens, errors):
         elif kind == 'text' and at not in done:
             name, _, is_quiet = stack[-1]
             if name in ('n!', 'command::<>') and tokens[i - 1][1] == '(':
-                marked.append((('', value, ''), place(path, source, at)))
+                context = tokens[i + 2][1] if tokens[i + 1][1] == 'as' else ''
+                marked.append(((context, value, ''), place(path, source, at)))
                 errors += [f'{place(path, source, at)}: {{{name}}} needs a name'
                            for name in values(value) if not re.fullmatch(r'\w+', name)]
                 continue
@@ -568,6 +569,8 @@ def self_test():
             (window, r't!("A \"b\"\n" as c);', 'msgctxt "c"\nmsgid "A \\"b\\"\\n"\nmsgstr ""'),
             (window, 't!(n, "{n} bar" | "{n} bars");',
              'msgid "{n} bar"\nmsgid_plural "{n} bars"\nmsgstr[0] ""\nmsgstr[1] ""'),
+            (window, 'fn f() { n!("{a} is gone" as why, a = b) }',
+             'msgctxt "why"\nmsgid "{a} is gone"\nmsgstr ""'),
             (window, 'fn f() { command::<Redo>("Redo", "cmd-Z") }', 'msgid "Redo"'),
             (engine, 'const A: &str = "Too loud";', 'msgid "Too loud"'),
             (engine, 'x!("{} is in {song:?} at {:.1}");', 'msgid "{1} is in {song} at {2}"'),

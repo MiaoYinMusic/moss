@@ -497,12 +497,13 @@ macro_rules! t {
 /// - `n!("Save")` gives a [`Text`](crate::words::Text).
 /// - `n!("Check {file}", file = name)` gives the English as a `String`, such as for an error that
 ///   the log gets, too. The window passes it to [`say`](crate::words::say).
+/// - `n!("{name} is gone" as why, name = name)` is for a value `{why}` in another text.
 #[macro_export]
 macro_rules! n {
     ($text:literal) => {
         $crate::words::Text($text)
     };
-    ($text:literal, $($name:ident = $value:expr),+ $(,)?) => {
+    ($text:literal $(as $context:ident)?, $($name:ident = $value:expr),+ $(,)?) => {
         format!(concat!($text), $($name = $value),+)
     };
 }
@@ -805,6 +806,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         assert_eq!(t!("Key" as sampler), "Key");
         assert_eq!((n!("Save").0, n!("Save").look_up()), ("Save", "Save"));
         assert_eq!(n!("{name} is on", name = "Kit"), "Kit is on");
+        assert_eq!(n!("{name} is on" as why, name = "Kit"), "Kit is on");
         assert_eq!(t!("{name} was removed", name), "Kit was removed");
         assert_eq!(
             t!("{b} {name}, {b} dB", name, b = format_args!("{db:+.1}")),
@@ -850,6 +852,27 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             format!("{mac}(Connection closed. Check the invite and reconnect.)"),
         ] {
             let said = table.say(&english).replace("Moss", "").replace("1.caf", "");
+            let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(!is_english, "{said}");
+        }
+    }
+
+    #[test]
+    fn why_a_plug_in_or_an_update_failed_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for english in [
+            "“1” on “2” does not run. It did not start: 1 changed since you allowed it. Answer in \
+             the Moss window. After a decline, let it ask again in Settings → Agents.",
+            "“1” on “2” does not run. It did not start: A new build of 1 arrived.",
+            "It did not start: 1 was removed.",
+            "It did not start: Moss could not check 1. 2. See Settings → Plug-ins.",
+            "Moss 0.3.0 is out. Quit Moss, move it to the Applications folder in the Finder and \
+             open it there. Where it is now, it cannot be updated.",
+            "Moss 0.3.0 could not be installed. The new version could not be copied",
+            "Moss could not get the new version. It took too long",
+        ] {
+            let said = table.say(english).replace("Moss", "");
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
         }

@@ -180,7 +180,8 @@ crates/app/src/timeline/paint.rs "Take {take}"
 crates/app/src/timeline/paint.rs "Take {}"
 
 # Files, commands, addresses, a font and a short name, for Settings and updates. Also whose
-# name a new profile has.
+# name a new profile has, and that a thread ended too early.
+crates/app/src/agents/plugins/mod.rs "The check stopped."
 crates/app/src/settings/mod.rs "Musician"
 crates/app/src/settings/mod.rs "USER"
 crates/app/src/settings/plugins_tab.rs "AU"

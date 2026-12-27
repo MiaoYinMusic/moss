@@ -357,7 +357,7 @@ fn hashed(rx: &Hashing) -> Poll<io::Result<[u8; 32]>> {
         Ok(hash) => Poll::Ready(hash),
         Err(mpsc::TryRecvError::Empty) => Poll::Pending,
         Err(mpsc::TryRecvError::Disconnected) => {
-            Poll::Ready(Err(io::Error::other(n!("The check stopped").0)))
+            Poll::Ready(Err(io::Error::other("The check stopped.")))
         }
     }
 }
@@ -369,7 +369,7 @@ fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()
     // A slot keeps this sentence, so it has to be true before and after the answer.
     let changed = n!(
         "{name} changed since you allowed it. Answer in the Moss window. \
-         After a decline, let it ask again in Settings → Agents",
+         After a decline, let it ask again in Settings → Agents" as why,
         name = name
     );
     if trust.borrow().has_changed(&allowed.origin) {
@@ -386,9 +386,9 @@ fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()
         };
         let mut trust = trust.borrow_mut();
         let why = match trust.bundles.get(&path) {
-            None => n!("{name} was removed", name = name),
+            None => n!("{name} was removed" as why, name = name),
             // A new build or the person's answer came meanwhile. Its slots start again.
-            Some(now) if *now != allowed => n!("A new build of {name} arrived", name = name),
+            Some(now) if *now != allowed => n!("A new build of {name} arrived" as why, name = name),
             // Another check saw other files meanwhile.
             Some(_) if trust.has_changed(&allowed.origin) => changed,
             Some(_) => match hash {
@@ -405,7 +405,7 @@ fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()
                     let e = e.to_string();
                     let e = e.trim_end_matches('.');
                     n!(
-                        "Moss could not check {name}. {error}. See Settings → Plug-ins",
+                        "Moss could not check {name}. {error}. See Settings → Plug-ins" as why,
                         name = name,
                         error = e
                     )
