@@ -29,6 +29,8 @@ If the check takes something for a text that nobody reads in the window, add a l
 2. Fill in the first entry. `Plural-Forms` is the rule from the manual of gettext. `X-Stop` is the full stop, if it is another one than in English.
 3. Translate. One message can have several forms, `msgstr[0]` and so on, as the rule says.
 
+Some places have only the room that English and Chinese need: the half Together and the other words of the control bar, the bubble below it, the cards of Create Track Stack and the sort button of Project Audio. Start Moss with `--language long` to see them. If your words are longer, give them more room in the code.
+
 A translation can ask for a value in another context, `{what:dative}`. So far this works only for values that come from below the window in English.
 
 A `# comment` above an entry is for the next translator. The build reads every file in this folder by itself.
