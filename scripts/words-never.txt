@@ -26,9 +26,13 @@ crates/ui-kit/src/text_field/mod.rs "Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText"
 
-# A unit, what stays as it is in Logic Pro, and the id of a button.
+# Units, what stays as it is in Logic Pro, and the id of a button.
+crates/app/src/project_window/export_dialog.rs "LUFS"
 crates/app/src/project_window/inspector.rs "EqP"
 crates/app/src/project_window/inspector.rs "Out"
 crates/app/src/project_window/inspector.rs "{text} dB"
 crates/app/src/project_window/inspector.rs "{text} ms"
 crates/app/src/project_window/new_stack.rs "FX"
+
+# The name of a file.
+crates/app/src/project_window/export_dialog.rs "Audio"

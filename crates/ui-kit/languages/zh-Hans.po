@@ -21,9 +21,30 @@ msgstr "1/4 三连音"
 msgid "1/8 Triplet"
 msgstr "1/8 三连音"
 
+msgid "24-bit"
+msgstr "24 位"
+
+msgid "32-bit float"
+msgstr "32 位浮点"
+
+msgid "48 kHz stereo WAV. Existing names get a number."
+msgstr "48 kHz 立体声 WAV。重名的文件会加上编号。"
+
+msgid "48 kHz, stereo. The level stays as it is, and the tail after the end is kept."
+msgstr "48 kHz，立体声。电平保持不变，并保留结束位置之后的尾音。"
+
 msgid "A file of the others is still on its way."
 msgid_plural "{n} files of the others are still on their way."
 msgstr[0] "其他人还有 {n} 个文件没有传到。"
+
+msgid "Add Effects Tail to File"
+msgstr "将效果尾音添加到文件"
+
+msgid "Add Effects Tail to Region"
+msgstr "将效果尾音添加到片段"
+
+msgid "All Equally"
+msgstr "全部统一"
 
 msgid "All Tracks as Audio Files…"
 msgstr "所有轨道为音频文件…"
@@ -96,8 +117,24 @@ msgstr "蓝色"
 msgid "Bounce"
 msgstr "并轨"
 
+msgid "Bounce Regions in Place"
+msgstr "原位并轨片段"
+
+msgid "Bounce Track in Place"
+msgid_plural "Bounce {n} Tracks in Place"
+msgstr[0] "原位并轨 {n} 个轨道"
+
+msgid "Bounce…"
+msgstr "并轨…"
+
+msgid "Bouncing {job}"
+msgstr "正在并轨 {job}"
+
 msgid "Bus"
 msgstr "总线"
+
+msgid "Bypass Effect Plug-ins"
+msgstr "旁通效果插件"
 
 msgid "CPU"
 msgstr "CPU"
@@ -171,6 +208,9 @@ msgstr[0] "拷贝片段时也拷贝轨道自动化吗？"
 
 msgid "Coral"
 msgstr "珊瑚色"
+
+msgid "Could not remember bounce settings. {error}"
+msgstr "未能记住并轨设置。{error}"
 
 msgid "Count-in"
 msgstr "预备拍"
@@ -261,6 +301,9 @@ msgstr "要删除 {tracks} 和 {regions} 吗？"
 msgid "Deselect Stereo Out. It can’t be in a stack."
 msgstr "请取消选择 Stereo Out，它不能放在堆栈里。"
 
+msgid "Destination"
+msgstr "目的位置"
+
 msgid "Details"
 msgstr "详细信息"
 
@@ -303,8 +346,30 @@ msgstr "编辑器"
 msgid "Empty"
 msgstr "空"
 
+msgid "End"
+msgstr "结束"
+
+msgid "Enter a bar, or bar, beat, division and tick: 9 1 1 1"
+msgstr "请输入小节，或者小节、节拍、等份和音位：9 1 1 1"
+
+msgid "Enter a number for Target Level."
+msgstr "请为“目标电平”输入一个数字。"
+
 msgid "Export"
 msgstr "导出"
+
+msgid "Export All Tracks as Audio Files"
+msgstr "将所有轨道导出为音频文件"
+
+msgid "Export Regions as Audio Files"
+msgstr "将片段导出为音频文件"
+
+msgid "Export Track as Audio File"
+msgid_plural "Export {n} Tracks as Audio Files"
+msgstr[0] "将 {n} 个轨道导出为音频文件"
+
+msgid "Export…"
+msgstr "导出…"
 
 msgid "Extend Track Selection Down"
 msgstr "向下扩展轨道选择"
@@ -329,6 +394,9 @@ msgid "Fewer Tracks"
 msgstr "减少轨道"
 
 msgid "File"
+msgstr "文件"
+
+msgid "Files"
 msgstr "文件"
 
 msgid "Files being imported haven’t reached the server."
@@ -374,6 +442,9 @@ msgid "Freeze {n} Track Again"
 msgid_plural "Freeze {n} Tracks Again"
 msgstr[0] "重新冻结 {n} 个轨道"
 
+msgid "Freezing “{name}”"
+msgstr "正在冻结“{name}”"
+
 msgid "Functions"
 msgstr "功能"
 
@@ -413,8 +484,17 @@ msgstr "导入"
 msgid "Import Audio File…"
 msgstr "导入音频文件…"
 
+msgid "Importing {job}"
+msgstr "正在导入 {job}"
+
 msgid "In Curve"
 msgstr "渐强曲线"
+
+msgid "Include Audio Tail"
+msgstr "包括音频尾音"
+
+msgid "Include Volume/Pan Automation"
+msgstr "包括音量/声像自动化"
 
 msgid "Input"
 msgstr "输入"
@@ -434,6 +514,9 @@ msgstr "检查器"
 msgid "Instrument"
 msgstr "乐器"
 
+msgid "It has everything that the project has now, and none of its history. Find it in File > New from Template."
+msgstr "模板包含项目现在的全部内容，但不包含历史记录。可在“文件 > 从模板新建”中找到它。"
+
 msgid "It was built from source and does not update itself. The releases are on github.com/{repository}/releases."
 msgstr "这个版本是从源代码构建的，不会自动更新。正式发布的版本在 github.com/{repository}/releases。"
 
@@ -449,6 +532,10 @@ msgstr "加入项目…"
 
 msgid "Join Regions"
 msgstr "接合片段"
+
+msgctxt "job"
+msgid "Joined Regions"
+msgstr "接合后的片段"
 
 msgctxt "month"
 msgid "Jul"
@@ -477,17 +564,26 @@ msgstr "键盘移调 −1 个半音"
 msgid "Later"
 msgstr "稍后"
 
+msgid "Leave"
+msgstr "保留"
+
 msgid "Leave Automation"
 msgstr "保留自动化"
 
 msgid "Lime"
 msgstr "青柠色"
 
+msgid "Loading {job}"
+msgstr "正在载入 {job}"
+
 msgid "Loop"
 msgstr "循环"
 
 msgid "Loop Regions"
 msgstr "循环片段"
+
+msgid "Loudness"
+msgstr "响度"
 
 msgid "MIDI File…"
 msgstr "MIDI 文件…"
@@ -509,11 +605,18 @@ msgctxt "month"
 msgid "May"
 msgstr "5月"
 
+msgctxt "job"
+msgid "Measure Region Levels"
+msgstr "片段电平"
+
 msgid "Merge"
 msgstr "合并"
 
 msgid "Messages"
 msgstr "消息"
+
+msgid "Method"
+msgstr "依据"
 
 msgid "Metronome Click"
 msgstr "节拍器咔哒声"
@@ -652,6 +755,12 @@ msgstr "没有模板"
 msgid "None"
 msgstr "无"
 
+msgid "Normalize"
+msgstr "正常化"
+
+msgid "Normalize Region Gain"
+msgstr "正常化片段增益"
+
 msgid "Normalize Region Gain…"
 msgstr "正常化片段增益…"
 
@@ -686,6 +795,12 @@ msgstr "关"
 
 msgid "Older sound · "
 msgstr "旧声音 · "
+
+msgid "On"
+msgstr "开"
+
+msgid "One File"
+msgstr "一个文件"
 
 msgid "One bus mixes all tracks."
 msgstr "一条总线混合所有轨道。"
@@ -743,14 +858,29 @@ msgstr "重叠音频录音"
 msgid "Overlapping MIDI Recordings"
 msgstr "重叠 MIDI 录音"
 
+msgid "Overload Protection Only"
+msgstr "仅过载保护"
+
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
 
 msgid "Paste"
 msgstr "粘贴"
 
+msgid "Peak"
+msgstr "峰值"
+
 msgid "People"
 msgstr "成员"
+
+msgid "Per Region"
+msgstr "每个片段"
+
+msgid "Per Track"
+msgstr "每个轨道"
+
+msgid "Per Track Equally"
+msgstr "每个轨道统一"
 
 msgid "Pink"
 msgstr "粉色"
@@ -766,6 +896,9 @@ msgstr "播放或停止"
 
 msgid "Play or Stop Selected Audio File"
 msgstr "播放或停止所选音频文件"
+
+msgid "Process"
+msgstr "处理方式"
 
 msgid "Project Audio"
 msgstr "项目音频"
@@ -809,6 +942,12 @@ msgstr "退出 Moss"
 msgid "Quit anyway?"
 msgstr "仍要退出吗？"
 
+msgid "Range"
+msgstr "范围"
+
+msgid "Receiving {job}"
+msgstr "正在接收 {job}"
+
 msgid "Record"
 msgstr "录音"
 
@@ -823,6 +962,9 @@ msgstr "重做"
 
 msgid "Region"
 msgstr "片段"
+
+msgid "Regions Individually"
+msgstr "每个片段单独"
 
 msgid "Regions as Audio Files…"
 msgstr "片段为音频文件…"
@@ -857,6 +999,9 @@ msgstr "给轨道重新命名…"
 msgid "Render Track for Others"
 msgstr "为其他人渲染轨道"
 
+msgid "Rendering {job}"
+msgstr "正在渲染 {job}"
+
 msgid "Repeat Regions"
 msgstr "重复片段"
 
@@ -881,6 +1026,9 @@ msgstr "重启"
 msgid "Restart anyway?"
 msgstr "仍要重启吗？"
 
+msgid "Restore Defaults"
+msgstr "恢复默认"
+
 msgid "Reverse"
 msgstr "倒转"
 
@@ -904,6 +1052,9 @@ msgstr "仍要保存为新项目吗？"
 
 msgid "Save As…"
 msgstr "保存为…"
+
+msgid "Save as Template"
+msgstr "保存为模板"
 
 msgid "Save as Template…"
 msgstr "保存为模板…"
@@ -952,6 +1103,9 @@ msgstr "原位并轨所选轨道…"
 
 msgid "Selection as MIDI File…"
 msgstr "所选内容为 MIDI 文件…"
+
+msgid "Sending {job}"
+msgstr "正在发送 {job}"
 
 msgctxt "month"
 msgid "Sep"
@@ -1057,12 +1211,21 @@ msgctxt "who"
 msgid "Somebody"
 msgstr "某人"
 
+msgid "Song"
+msgstr "整首歌曲"
+
+msgid "Source"
+msgstr "来源"
+
 msgctxt "key"
 msgid "Space"
 msgstr "空格键"
 
 msgid "Split Regions at Playhead Position"
 msgstr "在播放头位置拆分片段"
+
+msgid "Start"
+msgstr "开始"
 
 msgid "Stay Offline"
 msgstr "保持离线"
@@ -1075,6 +1238,10 @@ msgstr "停止。再按一次，跳到开头"
 
 msgid "Stretch"
 msgstr "伸展"
+
+msgctxt "job"
+msgid "Stretched Audio"
+msgstr "伸展后的音频"
 
 msgid "Summing Stack"
 msgstr "总和堆栈"
@@ -1091,6 +1258,9 @@ msgstr "接手乐器"
 msgid "Takes"
 msgstr "分段"
 
+msgid "Target Level"
+msgstr "目标电平"
+
 msgid "Tempo"
 msgstr "速度"
 
@@ -1103,6 +1273,9 @@ msgstr "前一个和弦已被删除。"
 msgid "The current recording hasn’t reached the server."
 msgstr "当前的录音还没有传到服务器。"
 
+msgid "The end must come after the start."
+msgstr "结束位置必须在开始位置之后。"
+
 msgid "The input device is not connected. Press Create again to go on without it."
 msgstr "输入设备没有连接。再按一次“创建”，可以不用它继续。"
 
@@ -1114,6 +1287,9 @@ msgstr "一个等份的长度"
 
 msgid "The project was closed before all files of the others were here."
 msgstr "其他人的文件还没有全部传到，项目就关闭了。"
+
+msgid "The selected tracks or regions are gone. Choose others."
+msgstr "所选的轨道或片段已经不在了。请选取其他的。"
 
 msgid "The server refused the connection. Open Share to see why and reconnect."
 msgstr "服务器拒绝了连接。请打开“共享”查看原因并重新连接。"
@@ -1248,8 +1424,14 @@ msgstr "版本"
 msgid "View"
 msgstr "显示"
 
+msgid "WAV file"
+msgstr "WAV 文件"
+
 msgid "Wait"
 msgstr "等待"
+
+msgid "Waiting"
+msgstr "等待中"
 
 msgid "Waiting for sound · "
 msgstr "正在等待声音 · "
@@ -1292,6 +1474,9 @@ msgstr "垂直缩小"
 
 msgid "Zoom to Fit Selection or All Contents"
 msgstr "缩放以适合所选内容或所有内容"
+
+msgid "and {more} more"
+msgstr "还有 {more} 个"
 
 msgid "macOS could not open the window. {error}"
 msgstr "macOS 无法打开窗口。{error}"
