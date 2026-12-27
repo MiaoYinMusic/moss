@@ -16,6 +16,7 @@ use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -43,10 +44,91 @@ pub struct ProjectFolder {
     path: PathBuf,
     log: File,
     log_length: u64,
+    disk: Arc<Mutex<Disk>>,
     session: Option<u64>,
     local: Local,
     /// Released by the system even if Moss crashes.
     _lock: File,
+}
+
+/// Asks the disk for the log, also beside the thread that writes it.
+struct Disk {
+    /// A handle of its own. It stays with the file when the folder gets another name, and
+    /// Linux tells each handle of an error only once.
+    log: File,
+    /// How much of the log the disk has confirmed.
+    confirmed: u64,
+    /// The last flush may have failed. Then the system can have thrown away what it had not
+    /// written, and the next flush says nothing about that.
+    is_unsure: bool,
+    /// Of a new project: the folder and the one around it, until their names are on the disk.
+    folders: Vec<File>,
+}
+
+impl Disk {
+    fn open(path: &Path, log: &File) -> io::Result<Arc<Mutex<Self>>> {
+        let own = project_file::existing(
+            &path.join(LOG),
+            project_file::options().read(true).write(true),
+        )?;
+        if project_file::id_of(&own)? != project_file::id_of(log)? {
+            return Err(io::Error::other("the project is being replaced"));
+        }
+        Ok(Arc::new(Mutex::new(Self {
+            log: own,
+            confirmed: 0,
+            is_unsure: false,
+            folders: Vec::new(),
+        })))
+    }
+
+    /// Waits until the log is on the disk up to here.
+    fn flush(&mut self, until: u64) -> io::Result<()> {
+        if self.is_unsure {
+            self.write_again(until)?;
+        }
+        self.is_unsure = true;
+        for folder in &self.folders {
+            match folder.sync_all() {
+                // Not every kind of disk can do this for a folder.
+                Err(error) if error.kind() != io::ErrorKind::InvalidInput => return Err(error),
+                _ => {}
+            }
+        }
+        self.log.sync_data()?;
+        self.folders.clear();
+        self.is_unsure = false;
+        self.confirmed = self.confirmed.max(until);
+        Ok(())
+    }
+
+    /// Writes what the disk has not confirmed once more, at the same place.
+    fn write_again(&mut self, until: u64) -> io::Result<()> {
+        let mut end = vec![0; until.saturating_sub(self.confirmed) as usize];
+        self.log.seek(SeekFrom::Start(self.confirmed))?;
+        self.log.read_exact(&mut end)?;
+        let mut rest = end.strip_prefix(LOG_HEADER).unwrap_or(&end);
+        while let Some(record) = read_record(rest) {
+            rest = &rest[RECORD_HEADER + record.len()..];
+        }
+        if !rest.is_empty() {
+            return Err(io::Error::other("the end of the project is damaged"));
+        }
+        self.log.seek(SeekFrom::Start(self.confirmed))?;
+        self.log.write_all(&end)
+    }
+}
+
+/// Waits for the disk on any thread. See [`ProjectFolder::flush_later`].
+pub struct Flush {
+    disk: Arc<Mutex<Disk>>,
+    until: u64,
+}
+
+impl Flush {
+    pub fn run(self) -> io::Result<()> {
+        lock_disk(&self.disk).flush(self.until)
+    }
 }
 
 /// One channel of the input device, or two that lie next to each other.
@@ -292,9 +374,18 @@ impl ProjectFolder {
             .open(path.join(LOG))
             .map_err(error)?;
         log.write_all(LOG_HEADER).map_err(error)?;
+        let disk = Disk::open(path, &log).map_err(error)?;
+        if cfg!(unix) {
+            let around = path.parent().filter(|it| !it.as_os_str().is_empty());
+            let folders = [path, around.unwrap_or(Path::new("."))];
+            // Without the right to read the one around it, nobody can sync that.
+            let folders = folders.iter().filter_map(|it| File::open(it).ok());
+            lock_disk(&disk).folders = folders.collect();
+        }
         let mut folder = Self {
             path: path.to_owned(),
             log,
+            disk,
             session: None,
             log_length: LOG_HEADER.len() as u64,
             local: Local::new(person),
@@ -329,6 +420,8 @@ impl ProjectFolder {
             // The end is worth keeping: after a damaged block there may be more.
             let kept = unused_name(path);
             project_file::write(&kept, &bytes[length..]).map_err(error)?;
+            // Before the log loses it. A disk that cannot do this must not keep the song shut.
+            let _ = project_file::sync(&kept).and_then(|()| project_file::sync_folder(path));
             log.set_len(length as u64).map_err(error)?;
             repaired = Some(format!(
                 "The end of the project was damaged, {} bytes. Moss opened what comes before it \
@@ -347,6 +440,7 @@ impl ProjectFolder {
         }
         let mut folder = Self {
             path: path.to_owned(),
+            disk: Disk::open(path, &log).map_err(error)?,
             log,
             session: None,
             log_length: length as u64,
@@ -663,11 +757,41 @@ impl ProjectFolder {
         self.log = File::open(self.path.join(LOG)).unwrap();
     }
 
+    /// The disk refuses the next flush, and does what it is told after that.
+    #[cfg(test)]
+    pub(crate) fn fail_next_flush(&mut self) {
+        // This waits for nothing on any system, because there is no disk behind it.
+        let nothing = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let mut disk = lock_disk(&self.disk);
+        let log = std::mem::replace(&mut disk.log, File::open(nothing).unwrap());
+        assert!(disk.flush(self.log_length).is_err());
+        disk.log = log;
+    }
+
     /// Waits until everything is on the disk itself, so that it would survive a
     /// power cut. Every change survives a crash of Moss without this.
     pub fn flush(&mut self) -> io::Result<()> {
-        self.log.sync_data()
+        self.flush_later().run()
     }
+
+    /// The same for everything until now, on whatever thread runs it.
+    pub fn flush_later(&self) -> Flush {
+        Flush {
+            disk: self.disk.clone(),
+            until: self.log_length,
+        }
+    }
+
+    /// Whoever had the project open before may have asked the disk and been refused. So the
+    /// next flush writes the log again first.
+    pub fn doubt_the_disk(&self) {
+        lock_disk(&self.disk).is_unsure = true;
+    }
+}
+
+fn lock_disk(disk: &Mutex<Disk>) -> MutexGuard<'_, Disk> {
+    // What a panic has left is written again.
+    disk.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn local_id(log: &fs::Metadata, (_, number): project_file::FileId) -> io::Result<String> {
