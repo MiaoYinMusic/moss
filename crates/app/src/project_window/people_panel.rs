@@ -143,7 +143,7 @@ impl PersonData {
         let detail = if self.online {
             self.status.clone()
         } else {
-            "Offline".into()
+            t!("Offline").into()
         };
         div()
             .flex()
@@ -163,7 +163,7 @@ impl PersonData {
                             .gap_1()
                             .items_center()
                             .child(div().min_w_0().truncate().child(self.name.clone()))
-                            .when(self.you, |row| row.child(dim("(you)"))),
+                            .when(self.you, |row| row.child(dim(t!("(you)")))),
                     )
                     .when(!detail.is_empty(), |row| {
                         row.child(dim(detail).line_clamp(2))
@@ -189,8 +189,8 @@ impl PersonData {
             Icon::Speaker
         };
         let tip = match is_silent {
-            true => format!("Hear {}", self.name),
-            false => format!("Do not hear {}", self.name),
+            true => t!("Hear {who}", who = self.name),
+            false => t!("Do not hear {who}", who = self.name),
         };
         let silence =
             widgets::icon_button(format!("silence-{name:x}"), tip.clone(), shape, is_silent)
@@ -215,7 +215,7 @@ impl PersonData {
             },
         );
         let value = match is_silent {
-            true => "Silent".to_owned(),
+            true => t!("Silent").to_owned(),
             false if voice.volume_db.abs() < 0.5 => "0 dB".to_owned(),
             false => format!("{:+.0} dB", voice.volume_db),
         };
@@ -249,17 +249,19 @@ impl Transfer {
             .filter(|f| f.is_finite())
             .map(|f| f.clamp(0., 1.));
         let text = match self.kind {
-            TransferKind::Rendering { current, total } => format!("{current} of {total}"),
+            TransferKind::Rendering { current, total } => {
+                t!("{current} of {total}", current, total)
+            }
             _ => fraction.map_or_else(String::new, |f| format!("{:.0} %", f * 100.)),
         };
         (text, fraction)
     }
 
     fn row(&self) -> Div {
-        let verb = match self.kind {
-            TransferKind::Sending => "Sending",
-            TransferKind::Receiving => "Receiving",
-            TransferKind::Rendering { .. } => "Rendering",
+        let what = match self.kind {
+            TransferKind::Sending => t!("Sending {job}", job = self.name),
+            TransferKind::Receiving => t!("Receiving {job}", job = self.name),
+            TransferKind::Rendering { .. } => t!("Rendering {job}", job = self.name),
         };
         let (progress, fraction) = self.progress();
         div()
@@ -271,13 +273,7 @@ impl Transfer {
                     .items_center()
                     .gap_1()
                     .text_xs()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("{verb} {}", self.name)),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(what))
                     .child(dim(progress)),
             )
             .children(fraction.map(|f| widgets::progress(f).mt_1()))
@@ -311,7 +307,7 @@ impl Render for PeoplePanel {
         let call = data.call.as_ref().map(|call| {
             let on = call.on;
             let hears = widgets::checkbox("hear-call", on)
-                .child("Hear the call")
+                .child(t!("Hear the call"))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::HearCall(!on))));
             div()
                 .px_3()
@@ -337,7 +333,7 @@ impl Render for PeoplePanel {
                     .border_b_1()
                     .border_color(theme::divider())
                     .child(
-                        widgets::panel_title("People")
+                        widgets::panel_title(t!("People"))
                             .children(data.together.as_ref().map(|it| halves(it, cx))),
                     )
                     .when(!data.connection.is_empty(), |header| {
@@ -346,7 +342,7 @@ impl Render for PeoplePanel {
                     .children(
                         data.started_by
                             .as_ref()
-                            .map(|name| dim(format!("Leading · {name}")).px_3().truncate()),
+                            .map(|name| dim(t!("Leading · {who}", who = name)).px_3().truncate()),
                     )
                     .children(call),
             )
@@ -359,7 +355,7 @@ impl Render for PeoplePanel {
                     .px_3()
                     .py_2()
                     .when(data.people.is_empty(), |list| {
-                        list.child(dim("No one is here yet."))
+                        list.child(dim(t!("No one is here yet.")))
                     })
                     .children(people)
                     .child(
@@ -369,10 +365,10 @@ impl Render for PeoplePanel {
                             .mb_1()
                             .border_t_1()
                             .border_color(theme::border())
-                            .child("Transfers"),
+                            .child(t!("Transfers")),
                     )
                     .when(data.transfers.is_empty(), |list| {
-                        list.child(dim("No transfers in progress."))
+                        list.child(dim(t!("No transfers in progress.")))
                     })
                     .children(data.transfers.iter().map(Transfer::row)),
             )

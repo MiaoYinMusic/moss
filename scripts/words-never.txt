@@ -38,6 +38,8 @@ crates/app/src/project_window/inspector.rs "Out"
 crates/app/src/project_window/inspector.rs "{text} dB"
 crates/app/src/project_window/inspector.rs "{text} ms"
 crates/app/src/project_window/new_stack.rs "FX"
+crates/app/src/project_window/people_panel.rs "0 dB"
+crates/app/src/project_window/people_panel.rs "{:+.0} dB"
 
 # The name of a file.
 crates/app/src/project_window/export_dialog.rs "Audio"

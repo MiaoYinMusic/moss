@@ -58,15 +58,6 @@ crates/instruments/src/
 crates/plugin-host/src/
 crates/sound-kit/src/
 
-# Project window, sharing, people and history.
-crates/app/src/presenters/people.rs
-crates/app/src/presenters/together.rs
-crates/app/src/project_window/history_panel.rs
-crates/app/src/project_window/people_panel.rs
-crates/app/src/project_window/share_dialog.rs
-crates/app/src/project_window/side_panel.rs
-crates/app/src/project_window/together_popup.rs
-
 # Start window, Settings, updates and the questions of agents.
 crates/app/src/agents/mod.rs
 crates/app/src/agents/plugins/mod.rs
