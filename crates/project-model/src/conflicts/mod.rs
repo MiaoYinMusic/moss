@@ -81,6 +81,8 @@ pub enum Outcome {
 pub(crate) struct Looked {
     /// Something has come, or the server has got something.
     pub has_news: bool,
+    /// Something has come that is only looked at when the server has got what I did before.
+    waits: bool,
     /// Those whose edits have crossed a step before this one have been told.
     pub told: usize,
     /// How many changes of other alternatives the log has before that place. Up to 0.2.11,
@@ -91,6 +93,9 @@ pub(crate) struct Looked {
     /// Steps of others that their authors' computers are about to take back, and the one
     /// because of which. They must not hide anything.
     going: BTreeMap<usize, usize>,
+    /// What the log says about `told` and `told_elsewhere`, and about `going`.
+    written_told: (usize, usize),
+    written_going: BTreeMap<usize, usize>,
     /// Takings back before this step are compared with all that is older.
     renewed: usize,
     /// Every change is compared with many others, so this is kept as long as that takes.
@@ -745,15 +750,23 @@ impl Editor {
         self.told_until(self.alternatives.before(end));
         self.looked = Looked {
             has_news: false,
+            waits: self.has_more(),
             told: self.looked.told,
             told_elsewhere: self.looked.told_elsewhere,
             judged: end,
             going: std::mem::take(&mut self.looked.going),
+            written_told: self.looked.written_told,
+            written_going: std::mem::take(&mut self.looked.written_going),
             renewed: self.looked.renewed,
             ..Looked::default()
         };
-        // A notice on its own leaves no edit to mark how far we got.
-        if !met.is_empty() {
+        // The next start goes on from here. If it looked at the same steps again, it could decide
+        // something else, because the song has changed since then.
+        if self.looked.going != self.looked.written_going {
+            self.write_going();
+        }
+        let told = (self.looked.told, self.looked.told_elsewhere);
+        if told != self.looked.written_told || !met.is_empty() {
             self.write_told();
         }
         Ok(met.into_iter().map(|met| self.in_words(met)).collect())
@@ -775,8 +788,11 @@ impl Editor {
 
     /// After a project was opened: what came last, when it was closed or crashed, has
     /// perhaps not been looked at. What I have done since then shows that it has, but not
-    /// what I had done when the log said it last, at `told_at`.
+    /// what I had done when the log said it last, at `told_at`. That is enough for what is told,
+    /// but not for what is taken back: a crash can have come between two of these.
     pub(crate) fn look_again(&mut self, told_at: usize) {
+        self.looked.written_told = (self.looked.told, self.looked.told_elsewhere);
+        self.looked.judged = self.looked.told;
         let mine = self.history.steps[told_at..]
             .iter()
             // That can have been while another alternative was open.
@@ -795,18 +811,30 @@ impl Editor {
         (looked.told, looked.told_elsewhere) = place.max((looked.told, looked.told_elsewhere));
     }
 
+    /// What the log says about [`Looked::going`].
+    pub(crate) fn read_going(&mut self, going: &[(ChangeId, ChangeId)]) {
+        let place = |id| self.history.place(id);
+        let going = going.iter();
+        let going = going.filter_map(|(id, reason)| Some((place(*id)?, place(*reason)?)));
+        self.looked.going = going.collect();
+        self.looked.written_going = self.looked.going.clone();
+    }
+
     /// What has come during a recording or another gesture is only looked at when that is
-    /// over. If the project is closed before, the log has to say that it was not.
+    /// over, and some of it only when the server has got what I did before. If the project is
+    /// closed until then, the log has to say so, or what I do now would hide it.
     pub(crate) fn keep_news(&mut self) {
-        let told = self.looked.told.min(self.history.steps.len());
-        let has_arrived = || {
-            let elsewhere = self.looked.told_elsewhere;
-            self.history.steps[told..].iter().any(|s| s.has_arrived)
-                || self.alternatives.has_arrived_since(elsewhere)
-        };
-        if self.looked.has_news && has_arrived() {
+        if self.looked.waits || self.looked.has_news && self.has_more() {
             self.write_told();
         }
+    }
+
+    /// Whether something has come that has not been looked at.
+    fn has_more(&self) -> bool {
+        let told = self.looked.told.min(self.history.steps.len());
+        let elsewhere = self.looked.told_elsewhere;
+        self.history.steps[told..].iter().any(|s| s.has_arrived)
+            || self.alternatives.has_arrived_since(elsewhere)
     }
 
     pub(crate) fn write_told(&mut self) {
@@ -818,7 +846,21 @@ impl Editor {
         let open = self.alternatives.open;
         if let (Some(last), Some(folder)) = (last, self.folder_mut()) {
             // If the disk refuses it, something is told twice. That is better than not now.
-            folder.told(open, last).ok();
+            if folder.told(open, last).is_ok() {
+                self.looked.written_told = told;
+            }
+        }
+    }
+
+    fn write_going(&mut self) {
+        let id = |place: &usize| self.history.steps[*place].change.id;
+        let going = self.looked.going.iter();
+        let going: Vec<_> = going.map(|(at, reason)| (id(at), id(reason))).collect();
+        let open = self.alternatives.open;
+        if let Some(folder) = self.folder_mut()
+            && folder.going(open, &going).is_ok()
+        {
+            self.looked.written_going = self.looked.going.clone();
         }
     }
 

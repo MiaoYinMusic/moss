@@ -932,11 +932,12 @@ fn what_i_have_heard_before_they_went_apart_is_not_told_again() {
     assert_eq!(outcomes(anna), []);
 }
 
-/// Ben is recording, so his Moss takes his edit back only later. Anna is away for a moment before
-/// hers has looked at it.
+/// Ben is recording, so his Moss takes his edit back only later. Anna is away for a moment, before
+/// hers has looked at it, or when it already expects that his edit goes. But he goes on with it, and
+/// it stays.
 #[test]
 fn a_short_visit_does_not_hide_a_crossing() {
-    for is_away in [false, true] {
+    for (has_looked, is_away) in [(false, false), (false, true), (true, true)] {
         let scratch = Scratch::new("alternative-short-visit");
         let mut band = band(&scratch, 2);
         let track = plain_track(&mut band.editors[0]);
@@ -954,6 +955,9 @@ fn a_short_visit_does_not_hide_a_crossing() {
         let ben = band.editors[1].take_outgoing();
         band.server.extend(ben);
         band.sync(0);
+        if has_looked {
+            band.editors[0].settle_crossings().unwrap();
+        }
         if is_away {
             for id in [ChangeId::MAIN, slow] {
                 band.editors[0].open_alternative(id).unwrap();

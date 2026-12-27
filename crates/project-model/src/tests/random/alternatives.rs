@@ -5,7 +5,6 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::super::project_folder::Scratch;
 use super::*;
@@ -29,8 +28,6 @@ struct Versions {
     /// The parent of each alternative, and what its maker had of that.
     begins: BTreeMap<ChangeId, (ChangeId, HashSet<ChangeId>)>,
     restarts: u64,
-    /// See [`Self::has_unsettled`].
-    is_unsettled: bool,
 }
 
 fn members(e: &Editor) -> HashSet<ChangeId> {
@@ -85,7 +82,6 @@ impl Versions {
             withheld: HashSet::new(),
             begins: BTreeMap::new(),
             restarts: 0,
-            is_unsettled: false,
         };
         all.go_to_a_new_server();
         let first = all.s.changes.iter().map(|it| (it.id, ChangeId::MAIN));
@@ -215,19 +211,15 @@ impl Versions {
         panic!("they never come to an end");
     }
 
-    /// Whether somebody who opens the project again here still has something to take back.
-    ///
-    /// After each start, Moss compares all edits again, and what has been done since can change
-    /// the result. That is so without alternatives, too, and in Moss 0.2.10. But it is rare.
-    fn has_unsettled(&self) -> bool {
-        self.s.editors.iter().any(|e| {
+    /// Whoever opens the project again here has nothing to do and hears nothing.
+    fn assert_settled(&self) {
+        for e in &self.s.editors {
             let mut again = e.look_into(e.alternative()).unwrap();
             let count = again.history.steps.len();
-            again.settle_crossings().unwrap();
-            // A note that both stay writes nothing.
-            let mut made = again.history.steps[count..].iter();
-            made.any(|step| !step.change.is_empty())
-        })
+            assert_eq!(again.settle_crossings().unwrap(), []);
+            let made = again.history.steps[count..].iter();
+            assert_eq!(made.map(|step| &step.change.label).next(), None);
+        }
     }
 
     /// What belongs to an alternative.
@@ -419,7 +411,9 @@ impl Versions {
             if self.is_server || id == ChangeId::MAIN {
                 self.s.check_result();
             }
-            self.is_unsettled |= self.is_server && self.has_unsettled();
+            if self.is_server {
+                self.assert_settled();
+            }
         }
         // What an older Moss makes of the same changes.
         let mut old = Editor::empty(person(3).id, 1, Clock::fixed(1_000_000));
@@ -496,27 +490,18 @@ impl Versions {
     }
 }
 
-/// Returns how many there were.
-fn seeds(count: u64, run: impl Fn(u64) + std::panic::RefUnwindSafe) -> u64 {
+fn seeds(count: u64, run: impl Fn(u64) + std::panic::RefUnwindSafe) {
     let seeds = std::env::var("MOSS_SEEDS").ok();
     let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(count);
     for seed in seed_range(seeds) {
         let result = std::panic::catch_unwind(|| run(seed));
         assert!(result.is_ok(), "seed {seed}");
     }
-    seeds
 }
 
 #[test]
 fn everybody_ends_with_the_same_in_each_alternative() {
-    let unsettled = AtomicU64::new(0);
-    let count = seeds(40, |seed| {
-        let mut all = Versions::new(seed, true);
-        all.run();
-        unsettled.fetch_add(u64::from(all.is_unsettled), Relaxed);
-    });
-    let unsettled = unsettled.into_inner();
-    assert!(unsettled * 100 <= count, "{unsettled} of {count} songs");
+    seeds(40, |seed| Versions::new(seed, true).run());
 }
 
 #[test]
