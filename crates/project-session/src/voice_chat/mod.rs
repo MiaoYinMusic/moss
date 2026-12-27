@@ -271,6 +271,10 @@ impl Call {
         let Some(line) = &self.line else {
             return Err(SessionError::say(FAILED));
         };
+        // Nobody would hear a real microphone without the codec. A test has none.
+        if !cfg!(target_os = "macos") && !core.is_offline {
+            Encoder::new().map_err(|error| SessionError::Say(error.to_string()))?;
+        }
         let channels = channels(core);
         recording.set_talking(core, Some(channels))?;
         let mut mic = lock(&line.shared.microphone);

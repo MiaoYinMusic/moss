@@ -4,7 +4,8 @@
 # window), clippy, the tests of all crates, and the stories that work real windows of Moss, hidden
 # and muted. Names choose some of it, for example "tests", "stories" or "prints song".
 # Returns 1 if anything fails. No agent, microphone or plug-in of others takes part.
-# On Linux it leaves out what scripts/linux-skips.txt names.
+# On Linux it leaves out what scripts/linux-skips.txt names. On Windows it runs in Git Bash,
+# leaves out what scripts/windows-skips.txt names, too, and has no stories yet.
 # With MOSS_DRIVE_LANGUAGE=test the stories also look for forgotten and lost translations.
 set -uo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
@@ -19,6 +20,8 @@ out=$(cd "$out" && pwd) || exit
 timeout=${MOSS_DRIVE_TIMEOUT:-300}
 language=${MOSS_DRIVE_LANGUAGE:-}
 unset "${!MOSS_@}"
+# Python on Windows reads text in another encoding by itself.
+export PYTHONUTF8=1
 export MOSS_TEST_HIDDEN_EDITOR=1 MOSS_DRIVE_BUILD=0 MOSS_DRIVE_TIMEOUT=$timeout
 export MOSS_DRIVE_LANGUAGE=$language
 
@@ -66,6 +69,10 @@ clippy() {
             cargo clippy $(linux_host) -- -D warnings
         return
     fi
+    if [[ ${OS:-} == Windows_NT ]]; then
+        cargo clippy --workspace --lib --bins -- -D warnings
+        return
+    fi
     cargo clippy --workspace --all-targets -- -D warnings &&
         cargo clippy --workspace --all-targets --features moss/drive -- -D warnings
 }
@@ -78,6 +85,47 @@ linux_tests() {
     done <scripts/linux-skips.txt
     echo "note: left out what scripts/linux-skips.txt names"
     cargo test "$@" --no-fail-fast -- --exact "${skip[@]}"
+}
+
+# Runs tests on Windows, without those that cannot pass there yet. A command line has at most
+# 32,767 characters there, too few for all names of the two lists. So this gives those that
+# these tests have. The tests put their files into $temp, if a check sets it.
+windows_tests() {
+    local skip
+    mapfile -t skip < <(cargo test "$@" -- --list 2>/dev/null | sed -n 's/: test\r*$//p' | sort -u |
+        comm -12 - <(sed '/^#/d; /^$/d; s/\r$//' scripts/{linux,windows}-skips.txt | sort -u))
+    echo "note: left out ${#skip[@]} tests that scripts/linux-skips.txt or windows-skips.txt names"
+    ((${#skip[@]} == 0)) || printf 'left out: %s\n' "${skip[@]}"
+    TMP=${temp:-$TMP} TEMP=${temp:-$TEMP} cargo test "$@" --no-fail-fast -- \
+        --exact "${skip[@]/#/--skip=}"
+}
+
+# The tests on Windows. Every call compiles much of Moss again, because the crates need different
+# features of each other. So windows.yml spreads them over machines.
+app() { windows_tests -p moss-ui-kit -p moss --lib --bins; }
+
+songs() {
+    # The files of these tests get longer names than the 260 characters that Windows once took.
+    local code=0 temp
+    temp="$(cygpath -w "$TMP")\\$(printf 'a folder with a long name %.0s' {1..9})"
+    temp=${temp:0:225}x
+    mkdir -p "$temp" || return
+    windows_tests -p moss-project-model -p moss-media-files -p moss-sharing-network || code=1
+    windows_tests -p moss-project-session || code=1
+    rmdir "$temp" && return $code
+    echo "error: the tests have left these files behind:"
+    find "$temp" -mindepth 1 -printf '%P\n' | head -n 100
+    return 1
+}
+
+sharing() { windows_tests -p moss-sharing -p moss-audio-engine -p moss-actions; }
+
+sound() {
+    local code=0
+    windows_tests -p moss-effects -p moss-instruments -p moss-sound-kit -p moss-time-stretch || code=1
+    windows_tests -p moss-midi-input -p moss-voice-chat --lib || code=1
+    windows_tests -p moss-plugin-host --lib --bins || code=1
+    return $code
 }
 
 tests() {
@@ -135,8 +183,12 @@ run() {
         (story "$name"; exit $?) </dev/null >"$log" 2>&1 &
     else
         # Run the check and all its build steps under one deadline.
-        python3 -I scripts/run-limited.py "$name" bash -uo pipefail -c \
-            "$(declare -f cargo linux_host linux_tests "$name")"$'\n'"$name" </dev/null >"$log" 2>&1 &
+        local limited=(python3 -I scripts/run-limited.py "$name")
+        # Python knows no process groups on Windows.
+        [[ ${OS:-} != Windows_NT ]] || limited=(timeout 3600)
+        "${limited[@]}" bash -uo pipefail -c \
+            "$(declare -f cargo linux_host linux_tests windows_tests "$name")"$'\n'"$name" \
+            </dev/null >"$log" 2>&1 &
     fi
     set +m
     if wait $!; then
@@ -156,6 +208,7 @@ run() {
 }
 
 checks=(format docs clippy tests host)
+[[ ${OS:-} != Windows_NT ]] || checks=(format docs clippy app songs sharing sound)
 stories=()
 for file in scripts/ui-tests/*.py scripts/ui-tests/*.txt; do
     [[ -f $file ]] || continue
@@ -187,6 +240,11 @@ if [[ $OSTYPE == linux* ]]; then
         grep -qxF "$name" scripts/linux-skips.txt || working+=("$name")
     done
     stories=("${working[@]}")
+elif [[ ${OS:-} == Windows_NT ]]; then
+    # Nobody has worked a window of Moss on Windows yet, so "stories" is unknown there.
+    all=("${checks[@]}")
+    [[ $# == 0 ]] && set -- "${checks[@]}"
+    stories=(stories)
 fi
 [[ $# == 0 ]] && set -- "${checks[@]}" stories
 chosen=()

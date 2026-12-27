@@ -1,7 +1,11 @@
 //! Frame and validate sharing protocol messages.
 
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
+#[cfg(unix)]
+use std::os::fd::AsFd as Handle;
+#[cfg(windows)]
+use std::os::windows::io::AsSocket as Handle;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -184,21 +188,30 @@ impl<W: Write> TimedWrite for W {
 
 #[derive(Clone, Copy)]
 pub struct Output<'a, S = &'a TcpStream>(pub S, pub &'a AtomicBool);
-impl<S: Write> TimedWrite for Output<'_, S> {
+impl<S: Write + Handle> TimedWrite for Output<'_, S> {
     fn write_until(&mut self, bytes: &[u8], until: Instant) -> io::Result<usize> {
         let until = until.min(Instant::now() + SILENCE);
         loop {
             if self.1.load(Ordering::Acquire) {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
+            #[cfg(windows)]
+            if !crate::windows::has_room(&self.0, WRITE_WAIT)? {
+                if Instant::now() >= until {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                continue;
+            }
             match self.0.write(&bytes[..bytes.len().min(64 * 1024)]) {
+                // Windows sends them all the same, so there no write may be repeated.
                 Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) =>
+                    if cfg!(unix)
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock
+                                | io::ErrorKind::TimedOut
+                                | io::ErrorKind::Interrupted
+                        ) =>
                 {
                     if Instant::now() >= until {
                         return Err(io::ErrorKind::TimedOut.into());
@@ -208,6 +221,14 @@ impl<S: Write> TimedWrite for Output<'_, S> {
             }
         }
     }
+}
+
+/// Ends a connection and wakes who reads from it. Who writes looks at the sign of its
+/// [`Output`], which the reader sets when it is done.
+pub fn hang_up(socket: &TcpStream) {
+    let _ = socket.shutdown(Shutdown::Both);
+    #[cfg(windows)]
+    crate::windows::wake(socket);
 }
 
 // Allow twice the transfer time at 256 kbit/s, plus the idle budget.
@@ -266,6 +287,7 @@ pub trait Input {
     fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize>;
 }
 
+#[cfg(unix)]
 impl Input for std::os::unix::net::UnixStream {
     fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize> {
         self.set_read_timeout(Some(remaining(deadline)?))?;
@@ -480,5 +502,79 @@ mod tests {
         let old = Instant::now() - Duration::from_secs(20);
         let result = write_from(&mut Vec::new(), &Reply::Welcome, old);
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn a_slow_reader_gets_each_byte_once() {
+        use std::thread;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let pause = Duration::from_millis(20);
+        socket.set_write_timeout(Some(pause)).unwrap();
+        peer.set_read_timeout(Some(SILENCE)).unwrap();
+        // No power of two divides its period, so a part that is lost or doubled shows.
+        let bytes: Vec<u8> = (0..6_000_000).map(|i| (i % 251) as u8).collect();
+        let got = thread::scope(|scope| {
+            let reader = scope.spawn(move || {
+                let (mut got, mut buffer) = (Vec::<u8>::new(), vec![0; 1 << 20]);
+                loop {
+                    thread::sleep(3 * pause);
+                    match peer.read(&mut buffer).unwrap() {
+                        0 => return got,
+                        n => got.extend(&buffer[..n]),
+                    }
+                }
+            });
+            let closed = AtomicBool::new(false);
+            Output(&socket, &closed)
+                .write_all_until(&bytes, Instant::now() + SILENCE)
+                .unwrap();
+            socket.shutdown(Shutdown::Write).unwrap();
+            reader.join().unwrap()
+        });
+        let wrong = got.iter().zip(&bytes).position(|(a, b)| a != b);
+        assert_eq!((got.len(), wrong), (bytes.len(), None));
+    }
+
+    #[test]
+    fn a_stuck_partner_holds_nobody_after_hanging_up() {
+        use std::{sync::mpsc, thread};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _peer = listener.accept().unwrap();
+        socket.set_write_timeout(Some(WRITE_WAIT)).unwrap();
+        let closed = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let (tx, written) = mpsc::channel();
+            let (socket, closed) = (&socket, &closed);
+            let until = Instant::now() + SILENCE;
+            // As the server and a call do it.
+            let reader = scope.spawn(move || {
+                let result = socket.read_until(&mut [0], until);
+                assert!(!matches!(result, Ok(1..)));
+                closed.store(true, Ordering::Release);
+                Instant::now()
+            });
+            let writer = scope.spawn(move || {
+                let mut output = Output(socket, closed);
+                while output.write_until(&[0; 64 * 1024], until).is_ok() {
+                    tx.send(()).unwrap();
+                }
+                Instant::now()
+            });
+            // It has written nothing for a while, so it waits, and it has not ended.
+            let stuck = loop {
+                if let Err(error) = written.recv_timeout(3 * WRITE_WAIT) {
+                    break error;
+                }
+            };
+            assert_eq!(stuck, mpsc::RecvTimeoutError::Timeout);
+            let start = Instant::now();
+            hang_up(socket);
+            let waited = [reader, writer].map(|it| it.join().unwrap() - start);
+            assert!(waited[0] < WRITE_WAIT, "the reader: {waited:?}");
+            assert!(waited[1] < 2 * WRITE_WAIT, "the writer: {waited:?}");
+        });
     }
 }

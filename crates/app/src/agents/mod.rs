@@ -688,7 +688,7 @@ mod tests {
         let mut rig = crate::presenters::support::Rig::new("Anna");
         let shared = SharedRunnerState::default();
         let [mut a, mut b] = [1, 2].map(|id| {
-            let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (peer, other) = wire::UnixStream::pair().unwrap();
             let wait = Some(Duration::from_secs(30));
             other.set_read_timeout(wait).unwrap();
             let peer = Peer::start(peer).unwrap();
@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn a_full_queue_preserves_the_other_calls_and_time_already_waited() {
         let mut rig = crate::presenters::support::Rig::new("Anna");
-        let (peer, mut other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, mut other) = wire::UnixStream::pair().unwrap();
         let mut client = Client::new(
             1,
             "Codex".into(),
@@ -793,7 +793,7 @@ mod tests {
     #[test]
     fn errors_before_approval_carry_no_project_news() {
         let mut rig = crate::presenters::support::Rig::new("Anna");
-        let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, other) = wire::UnixStream::pair().unwrap();
         other
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
@@ -822,7 +822,7 @@ mod tests {
         let mut agents = Agents::default();
         let mut rig = crate::presenters::support::Rig::new("Anna");
         for (id, name) in [(1, "Band"), (2, "Band"), (3, "Other")] {
-            let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (peer, _other) = wire::UnixStream::pair().unwrap();
             agents.clients.push_back(Client::new(
                 id,
                 name.into(),
@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn queued_jobs_and_failures_have_distinct_wire_answers() {
         let mut rig = crate::presenters::support::Rig::new("Anna");
-        let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, other) = wire::UnixStream::pair().unwrap();
         other
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
@@ -942,7 +942,7 @@ mod tests {
         let session = Session::create(&rig.song(), rig.setup()).unwrap();
         let document = cx.new(|_| Workspace::new(session));
         document.update(cx, |w, cx| {
-            let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (peer, other) = wire::UnixStream::pair().unwrap();
             let wait = Duration::from_secs(30);
             other.set_read_timeout(Some(wait)).unwrap();
             let peer = Peer::start(peer).unwrap();
@@ -964,7 +964,7 @@ mod tests {
 
     #[test]
     fn a_job_answers_when_it_is_done_and_holds_up_nothing_else() {
-        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, _other) = wire::UnixStream::pair().unwrap();
         let mut client = Client::new(
             1,
             "Codex".into(),
@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn measure_waits_on_its_job_without_submitting_it_twice() {
         let mut rig = crate::presenters::support::Rig::new("Anna");
-        let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, other) = wire::UnixStream::pair().unwrap();
         other
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();

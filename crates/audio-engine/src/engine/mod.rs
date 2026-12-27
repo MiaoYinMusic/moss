@@ -719,6 +719,12 @@ impl Engine {
             output::follow_default(stream, &mut self.output, &self.shared);
             self.send(Message::ResetInput);
         }
+        let heard_after = Duration::from_nanos(self.shared.heard_after.load(Relaxed));
+        // It is never quite the same twice, and nobody needs to know that.
+        let is_new = heard_after.abs_diff(self.output.latency) > Duration::from_millis(1);
+        if is_new && !heard_after.is_zero() {
+            self.output.latency = heard_after;
+        }
         let mut retired = Vec::new();
         while let Ok(garbage) = self.garbage.pop() {
             retired.extend(garbage.into_processors());

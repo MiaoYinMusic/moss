@@ -3,7 +3,10 @@
 use super::*;
 use std::f64::consts::TAU;
 use std::process::Command;
-use std::time::Instant;
+
+#[cfg(windows)]
+#[path = "../../test-support/links.rs"]
+mod links;
 
 const RATE: f64 = 48_000.0;
 
@@ -521,6 +524,46 @@ fn adding_good_bytes_repairs_corrupt_store_entries() {
             assert_eq!(store.path(&hash).unwrap(), path);
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_sound_gets_its_place_although_somebody_holds_that_for_a_moment() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = Temp::new();
+    let store = Store::open(tmp.path("store")).unwrap();
+    let hash = store.put_bytes(b"abc", "caf").unwrap();
+    let path = store.path(&hash).unwrap();
+    fs::write(&path, b"bad").unwrap();
+    // As some virus scanners do it: others may read the file, and nobody may replace it.
+    let holder = File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(holder);
+    });
+    let added = store.put_bytes(b"abc", "caf");
+    holder.join().unwrap();
+    assert_eq!(added.unwrap(), hash);
+    assert!(store.verify(&hash).unwrap());
+}
+
+/// On Windows a file locks the folder, and is deleted when it is closed.
+#[cfg(windows)]
+#[test]
+fn the_lock_never_deletes_what_a_link_leads_to() {
+    let tmp = Temp::new();
+    let store = Store::open(tmp.path("store")).unwrap();
+    let mine = tmp.path("mine");
+    fs::write(&mine, b"mine").unwrap();
+    if !links::symlink(&mine, &tmp.path("store").join(".moss-lock")) {
+        return;
+    }
+    store.put_bytes(b"abc", "caf").unwrap();
+    assert_eq!(fs::read(&mine).unwrap(), b"mine");
 }
 
 #[test]

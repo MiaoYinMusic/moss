@@ -96,6 +96,22 @@ objc2-core-audio-types = "0.3.2"
 objc2-audio-toolbox = "0.3.2"    # reads audio files of every format macOS knows
 objc2-core-midi = "0.3.2"        # MIDI keyboards
 
+# Windows. All of these are already in the dependency tree through GPUI, cpal or iroh.
+getrandom = { version = "0.4.4", features = ["std"] } # random keys
+uds_windows = "1.2.1"             # sockets with a name, for agents
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Performance",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+winapi-util = "0.1.11"           # which file a handle is, and how many names it has
+
 [profile.dev]
 opt-level = 1
 
