@@ -14,6 +14,7 @@ use gpui::{
 };
 use moss_project_model::{Device, EditError, InputChannels, TrackId, TrackKind};
 use moss_project_session::{SessionError, TrackSetup, TracksToAdd};
+use moss_ui_kit::words;
 
 use crate::mixer::plugin_menu::{Dismiss, Picked, PluginCatalog, PluginChoice, PluginMenu};
 use crate::presenters::library;
@@ -167,9 +168,9 @@ impl Card {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Instrument => "Software Instrument",
-            Self::Audio => "Audio",
-            Self::Bus => "Bus",
+            Self::Instrument => t!("Software Instrument"),
+            Self::Audio => t!("Audio"),
+            Self::Bus => t!("Bus"),
         }
     }
 
@@ -192,9 +193,9 @@ impl Card {
     /// Its most important setting.
     fn setting(self) -> &'static str {
         match self {
-            Self::Instrument => "Instrument",
-            Self::Audio => "Input",
-            Self::Bus => "Output",
+            Self::Instrument => t!("Instrument"),
+            Self::Audio => t!("Input"),
+            Self::Bus => t!("Output"),
         }
     }
 
@@ -633,22 +634,61 @@ impl NewTrack {
         if count == 1 || own == count || is_gone {
             return None;
         }
-        let inputs = if *channels == 1 { "input" } else { "inputs" };
-        let (who, are) = match count - own {
-            _ if own == 0 => ("The tracks keep", "are"),
-            1 => ("The other track keeps", "is"),
-            _ => ("The other tracks keep", "are"),
-        };
-        let default = self.default_input(cx);
-        let off = match (self.draft.monitoring, self.draft.armed) {
-            _ if !settings_window::shows_new_track_details(cx) => None,
-            (false, false) => None,
-            (true, false) => Some("not monitored"),
-            (false, true) => Some("not record-enabled"),
-            (true, true) => Some("not monitored or record-enabled"),
-        };
-        let rest = off.map_or_else(String::new, |off| format!(" and {are} {off}"));
-        Some(format!("Only {channels} {inputs}. {who} {default}{rest}."))
+        let inputs = t!(*channels, "{n} input" | "{n} inputs");
+        let default = input_name(self.default_input(cx));
+        let is_shown = settings_window::shows_new_track_details(cx);
+        let (monitored, armed) = (self.draft.monitoring, self.draft.armed);
+        // Every sentence as a whole, for the other languages.
+        Some(match (own, count - own) {
+            (0, _) => match (is_shown && monitored, is_shown && armed) {
+                (false, false) => t!("Only {inputs}. The tracks keep {default}.", inputs, default),
+                (true, false) => t!(
+                    "Only {inputs}. The tracks keep {default} and are not monitored.",
+                    inputs,
+                    default
+                ),
+                (false, true) => t!(
+                    "Only {inputs}. The tracks keep {default} and are not record-enabled.",
+                    inputs,
+                    default
+                ),
+                (true, true) => t!(
+                    "Only {inputs}. The tracks keep {default} and are not monitored or record-enabled.",
+                    inputs,
+                    default
+                ),
+            },
+            (_, others) => match (is_shown && monitored, is_shown && armed) {
+                (false, false) => t!(
+                    others,
+                    "Only {inputs}. The other track keeps {default}."
+                        | "Only {inputs}. The other tracks keep {default}.",
+                    inputs,
+                    default
+                ),
+                (true, false) => t!(
+                    others,
+                    "Only {inputs}. The other track keeps {default} and is not monitored."
+                        | "Only {inputs}. The other tracks keep {default} and are not monitored.",
+                    inputs,
+                    default
+                ),
+                (false, true) => t!(
+                    others,
+                    "Only {inputs}. The other track keeps {default} and is not record-enabled."
+                        | "Only {inputs}. The other tracks keep {default} and are not record-enabled.",
+                    inputs,
+                    default
+                ),
+                (true, true) => t!(
+                    others,
+                    "Only {inputs}. The other track keeps {default} and is not monitored or record-enabled."
+                        | "Only {inputs}. The other tracks keep {default} and are not monitored or record-enabled.",
+                    inputs,
+                    default
+                ),
+            },
+        })
     }
 
     // ---- creating ----------------------------------------------------------
@@ -685,7 +725,7 @@ impl NewTrack {
         let device = match device {
             Ok(device) => device,
             Err(problem) => {
-                self.problem = Some(problem.into());
+                self.problem = Some(words::say(&problem).into());
                 return cx.notify();
             }
         };
@@ -723,7 +763,10 @@ impl NewTrack {
                 self.give_back_focus(window, cx);
                 cx.emit(Created(tracks));
             }
-            Err(error) => self.problem = Some(SessionError::from(error).to_string().into()),
+            Err(error) => {
+                let problem = SessionError::from(error).to_string();
+                self.problem = Some(words::say(&problem).into());
+            }
         }
         cx.notify();
     }
@@ -753,16 +796,16 @@ impl NewTrack {
         let has_own_input = self.draft.card == Card::Audio && self.draft.input.is_some();
         if has_own_input && is_gone(List::Input) {
             if self.device.is_some() {
-                return Some("This input is no longer connected. Choose another one.");
+                return Some(n!("This input is no longer connected. Choose another one.").0);
             }
             // There is no other one to choose.
             self.draft.input = None;
             return Some(
-                "The input device is not connected. Press Create again to go on without it.",
+                n!("The input device is not connected. Press Create again to go on without it.").0,
             );
         }
         (self.output(cx).is_some() && is_gone(List::Output))
-            .then_some("This output no longer exists. Choose another one.")
+            .then_some(n!("This output no longer exists. Choose another one.").0)
     }
 
     // ---- drawing -----------------------------------------------------------
@@ -904,22 +947,22 @@ impl NewTrack {
 
     pub fn instrument_text(&self, cx: &App) -> SharedString {
         let Some(chosen) = &self.draft.instrument else {
-            return "Empty".into();
+            return t!("Empty").into();
         };
         let mut choices = self.catalog.read(cx).choices.iter();
         match choices.any(|choice| choice.key == chosen.key) {
             true => chosen.plain_name().to_owned().into(),
-            false => "Unavailable".into(),
+            false => t!("Unavailable").into(),
         }
     }
 
     fn list_text(&self, list: List, cx: &App) -> SharedString {
         match self.chosen(list, cx) {
-            Choice::Input(_) if self.has_no_device() => "No Input Device".into(),
+            Choice::Input(_) if self.has_no_device() => t!("No Input Device").into(),
             Choice::Input(input) => self.input_text(input).into(),
             Choice::Output(output) => {
                 let output = self.document.read(cx).project().track(output);
-                output.map_or("Unavailable".into(), |track| track.name.clone().into())
+                output.map_or(t!("Unavailable").into(), |track| track.name.clone().into())
             }
         }
     }

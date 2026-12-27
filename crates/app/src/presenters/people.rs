@@ -3,11 +3,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*, px};
-use moss_project_model::{ChangeId, ChangeKind, PersonId, Project};
+use moss_project_model::{Author, ChangeId, ChangeKind, Editor, PersonId, Project};
 use moss_project_session::{
     CallState, CallStatus, Changed, FollowState, Job, JobKind, PersonState, Session, SessionError,
     ShareTarget, SharingState, SharingStatus,
 };
+use moss_ui_kit::words;
 
 use crate::presenters::together::{Capsule, Shows, Together};
 use crate::project_window::history_panel::{HistoryEvent, HistoryLine, HistoryPanel};
@@ -19,8 +20,11 @@ use crate::project_window::workspace::person_colour;
 use crate::widgets::icons::Icon;
 use crate::{widgets, widgets::theme};
 
-const ONLY_HERE: &str = "This project is shared on this Mac only. To talk with people on other \
-    computers, click Share and share it through a server.";
+const ONLY_HERE: &str = n!(
+    "This project is shared on this Mac only. To talk with people on other computers, click Share \
+     and share it through a server."
+)
+.0;
 
 #[derive(Default)]
 pub struct People {
@@ -110,7 +114,7 @@ impl People {
             }
             data.call = Some(CallData {
                 on: call.status != CallStatus::Left,
-                problem: call.status.problem(),
+                problem: problem(call),
             });
         }
         let together = Together::of(session);
@@ -157,16 +161,16 @@ impl People {
     pub fn microphone_button(&self, session: &Session) -> Option<Stateful<Div>> {
         let call = call(session)?;
         let is_on = call.microphone;
-        let tip = match call.status.problem() {
+        let tip = match problem(call) {
             Some(problem) => problem,
             None if is_on && call.status == CallStatus::Connecting => {
-                "Connecting. The others do not hear you yet"
+                t!("Connecting. The others do not hear you yet")
             }
             None if is_on && call.callers.is_empty() => {
-                "Your microphone is on, but nobody else is in the call"
+                t!("Your microphone is on, but nobody else is in the call")
             }
-            None if is_on => "The others hear you. Click to switch your microphone off",
-            None => "Talk with the others. Wear headphones. Your microphone is off",
+            None if is_on => t!("The others hear you. Click to switch your microphone off"),
+            None => t!("Talk with the others. Wear headphones. Your microphone is off"),
         };
         let (shape, color) = match is_on {
             true => (Icon::Microphone, theme::text()),
@@ -176,7 +180,7 @@ impl People {
             CallStatus::Ready => theme::accent(),
             _ => theme::cycle(),
         });
-        let button = widgets::bar_icon("call-microphone", "Microphone", shape, color, lit);
+        let button = widgets::bar_icon("call-microphone", t!("Microphone"), shape, color, lit);
         Some(button.tooltip(widgets::tip(tip)))
     }
 
@@ -348,7 +352,7 @@ impl People {
                 id: entry.id.to_bytes(),
                 person: PersonData {
                     id: id.to_bytes(),
-                    name: editor.author_name(&entry.author),
+                    name: author_name(editor, &entry.author),
                     colour,
                     you,
                     status: String::new(),
@@ -357,8 +361,8 @@ impl People {
                     voice: None,
                 },
                 label: match entry.label.as_str() {
-                    _ if saved => "Saved Project".into(),
-                    "Introduce" => "Set Name and Color".into(),
+                    _ if saved => n!("Saved Project").0.into(),
+                    "Introduce" => n!("Set Name and Color").0.into(),
                     _ => entry.label,
                 },
                 time: UNIX_EPOCH + Duration::from_millis(entry.unix_ms),
@@ -366,9 +370,23 @@ impl People {
                 conflict,
                 saved,
                 can_undo: undoable,
+                by_agent: entry.author.agent.is_some(),
             });
         }
         lines
+    }
+}
+
+/// As [`Editor::author_name`], in the language of the window.
+fn author_name(editor: &Editor, author: &Author) -> String {
+    let who = match editor.project().person(author.person) {
+        _ if author.person == editor.me() => t!("You" as who),
+        Some(person) if !person.name.is_empty() => &person.name,
+        _ => t!("somebody else" as who),
+    };
+    match &author.agent {
+        Some(agent) => t!("{agent}, for {who}", agent = agent.name, who),
+        None => who.to_owned(),
     }
 }
 
@@ -386,16 +404,20 @@ pub fn person(project: &Project, state: PersonState) -> PersonData {
         project
             .track(id)
             .map(|t| t.name.as_str())
-            .unwrap_or("a track")
+            .unwrap_or(t!("a track"))
     };
     let mut status = match (state.recording, state.is_playing, state.is_following) {
         (Some(track), ..) => match state.also_recording {
-            Some(other) => format!("Recording on {} and {}", name(track), name(other)),
-            None => format!("Recording on {}", name(track)),
+            Some(other) => t!(
+                "Recording on {track} and {other}",
+                track = name(track),
+                other = name(other)
+            ),
+            None => t!("Recording on {track}", track = name(track)),
         },
-        (_, true, true) => "Playing together".to_owned(),
-        (_, true, false) => "Playing alone".to_owned(),
-        (_, false, true) => "Play Together is on".to_owned(),
+        (_, true, true) => t!("Playing together").to_owned(),
+        (_, true, false) => t!("Playing alone").to_owned(),
+        (_, false, true) => t!("Play Together is on").to_owned(),
         (_, false, false) => String::new(),
     };
     if let Some(track) = state.selected_track
@@ -404,8 +426,7 @@ pub fn person(project: &Project, state: PersonState) -> PersonData {
         if !status.is_empty() {
             status.push_str(" · ");
         }
-        status.push_str(name(track));
-        status.push_str(" selected");
+        status.push_str(&t!("{track} selected", track = name(track)));
     }
     PersonData {
         id: state.id.to_bytes(),
@@ -427,6 +448,12 @@ pub fn call(session: &Session) -> Option<&CallState> {
     (session.sharing().invite.is_some() && is_there).then_some(call)
 }
 
+/// Why nobody can talk, for the window.
+fn problem(call: &CallState) -> Option<&'static str> {
+    (call.status.problem()).map(|problem| words::text("", problem))
+}
+
+/// In English, for a notice.
 pub fn call_problem(session: &Session) -> Option<&'static str> {
     match call(session) {
         Some(call) => call.status.problem(),
@@ -467,10 +494,10 @@ fn presence(
         SharingStatus::Connecting => ShareState::Connecting,
         SharingStatus::Connected => ShareState::Connected,
         SharingStatus::Offline(reason) => ShareState::Offline {
-            reason: reason.clone(),
+            reason: words::say(reason),
         },
         SharingStatus::Refused(reason) => ShareState::Refused {
-            reason: reason.clone(),
+            reason: words::say(reason),
         },
     };
     let started_by = follow
@@ -492,14 +519,17 @@ fn presence(
         route: sharing.route,
         unsent: sharing.unsent,
         uploads: sharing.uploads,
-        upload_errors: sharing.upload_errors.clone(),
+        upload_errors: (sharing.upload_errors.iter())
+            .map(|error| words::say(error))
+            .collect(),
         invite: sharing.invite.clone(),
         people: people.clone(),
         is_host: sharing.is_host,
         listed: sharing.listed,
-        listing_error: sharing.listing_error.clone(),
+        listing_error: sharing.listing_error.as_deref().map(words::say),
         moving: sharing.moving,
-        not_moved: sharing.not_moved.clone(),
+        not_moved: (sharing.not_moved.as_deref())
+            .map(|reason| words::say(&share_dialog::not_moved(reason))),
         ..ShareData::default()
     };
     let total = jobs.iter().filter(|j| j.kind == JobKind::Rendering).count();

@@ -29,6 +29,8 @@ If the check takes something for a text that nobody reads in the window, add a l
 2. Fill in the first entry. `Plural-Forms` is the rule from the manual of gettext. `X-Stop` is the full stop, if it is another one than in English.
 3. Translate. One message can have several forms, `msgstr[0]` and so on, as the rule says.
 
+Some places have only the room that English and Chinese need: the half Together and the other words of the control bar, the bubble below it, the cards of Create Track Stack and the sort button of Project Audio. Start Moss with `--language long` to see them. If your words are longer, give them more room in the code.
+
 A translation can ask for a value in another context, `{what:dative}`. So far this works only for values that come from below the window in English.
 
 A `# comment` above an entry is for the next translator. The build reads every file in this folder by itself.
@@ -48,9 +50,18 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | bounce in place | `原位并轨` |
 | Share | `共享` |
 | session, a shared project on a server | `共享项目` |
+| Alone, Together (two halves of one switch) | `单独`, `一起` |
+| Play Together, Play Alone | `一起播放`, `单独播放` |
+| people in the project | `成员` |
+| invitation, sharing server | `邀请`, `共享服务器` |
+| call | `通话` |
+| Leave a shared project | `离开` |
 | Autopunch | `自动插入` |
 | reverse | `倒转` |
 | normalize | `正常化` |
+| Fade In, Fade Out | `渐强`, `渐弱` |
+| extensions of a chord | `延伸` |
+| tail of an effect | `尾音` |
 | group | `组` |
 | preset | `预置` |
 | key command | `键盘命令` |

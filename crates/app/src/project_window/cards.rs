@@ -6,14 +6,22 @@ use gpui::{
     KeyDownEvent, PathBuilder, Pixels, SharedString, Stateful, Window, canvas, div, fill,
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba, size,
 };
+use moss_ui_kit::words::Text;
 
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::TextField;
 use crate::widgets::{self, theme};
 
 const LABEL: u32 = 0xc4c8c9;
-const COLOURS: [&str; theme::TRACK_COLOURS] = [
-    "Blue", "Mint", "Apricot", "Purple", "Cyan", "Pink", "Lime", "Coral",
+const COLOURS: [Text; theme::TRACK_COLOURS] = [
+    n!("Blue"),
+    n!("Mint"),
+    n!("Apricot"),
+    n!("Purple"),
+    n!("Cyan"),
+    n!("Pink"),
+    n!("Lime"),
+    n!("Coral"),
 ];
 
 // ---- the dialog ------------------------------------------------------------
@@ -72,7 +80,7 @@ pub fn footer() -> Div {
 }
 
 pub fn cancel_button() -> Stateful<Div> {
-    widgets::button("cancel-track", "Cancel")
+    widgets::button("cancel-track", t!("Cancel"))
         .h(px(29.0))
         .w(px(84.0))
         .rounded(px(7.0))
@@ -84,7 +92,7 @@ pub fn cancel_button() -> Stateful<Div> {
 
 pub fn create_button(id: &'static str) -> Stateful<Div> {
     let green = [rgb(0x9cd973), rgb(0x8cc860)];
-    widgets::primary(id, "Create")
+    widgets::primary(id, t!("Create"))
         .h(px(29.0))
         .px(px(15.0))
         .gap(px(8.0))
@@ -284,6 +292,7 @@ pub fn labelled(width: f32, label: &'static str, content: impl IntoElement) -> D
     let label = div()
         .flex_none()
         .w(px(width))
+        .truncate()
         .text_size(px(12.0))
         .text_color(rgb(LABEL))
         .child(label);
@@ -363,8 +372,8 @@ pub fn colour_dots<T: 'static>(
 fn colour_dot(index: usize, colour: Option<u32>, is_chosen: bool) -> Stateful<Div> {
     let id = SharedString::from(format!("new-color-{index}"));
     let name = match index.checked_sub(1) {
-        None => "Automatic",
-        Some(index) => COLOURS[index],
+        None => t!("Automatic"),
+        Some(index) => COLOURS[index].look_up(),
     };
     let sign = match colour {
         None => Some(icon(Icon::Reset, 14.0, theme::text())),

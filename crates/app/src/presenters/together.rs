@@ -5,6 +5,7 @@ use gpui::{
     AnyView, App, ClickEvent, Div, Entity, FontWeight, Hsla, Stateful, Window, div, prelude::*, px,
 };
 use moss_project_session::{Session, SharingStatus};
+use moss_ui_kit::words;
 
 use crate::presenters::people;
 use crate::project_window::people_panel::PersonData;
@@ -92,11 +93,18 @@ fn half_width(on: bool, others: usize, shows: Shows) -> f32 {
     match (on, shows) {
         (false, Shows::Halves) => 44.0,
         (false, _) => 50.0,
-        (true, Shows::Halves) => WORD + end,
-        (true, Shows::Number) => WORD + FACE + end,
+        (true, Shows::Halves) => word() + end,
+        (true, Shows::Number) => word() + FACE + end,
         // With nobody there it waits, which takes the same place as one face.
-        (true, _) => WORD + hand_width(others) + end,
+        (true, _) => word() + hand_width(others) + end,
     }
+}
+
+/// Up to the first face. The bar has to know it before it draws, and in Chinese the word is
+/// half as long.
+fn word() -> f32 {
+    let is_short = t!("Together").chars().count() < 4;
+    if is_short { WORD - 27.0 } else { WORD }
 }
 
 fn hand_width(count: usize) -> f32 {
@@ -181,24 +189,24 @@ impl Together {
         let (together, _) = self.parted();
         let (is_empty, names) = (self.others.is_empty(), names(together));
         match (self.me, together.len()) {
-            _ if !self.is_connected => "You are not connected to the others right now.".into(),
+            _ if !self.is_connected => t!("You are not connected to the others right now.").into(),
             (Me::Recording { comes_back: true }, _) => {
-                "You are recording. Play Together is on afterwards.".into()
+                t!("You are recording. Play Together is on afterwards.").into()
             }
-            (Me::Recording { .. }, _) => "You are recording.".into(),
-            _ if is_empty => "Nobody else is here right now.".into(),
-            (Me::Alone, 0) => "Nobody plays together right now.".into(),
-            (Me::Here, 0) => "Nobody else plays together right now.".into(),
-            (Me::Alone, 1) => format!("{names} has Together on. You listen alone."),
-            (Me::Alone, _) => format!("{names} play together without you."),
+            (Me::Recording { .. }, _) => t!("You are recording.").into(),
+            _ if is_empty => t!("Nobody else is here right now.").into(),
+            (Me::Alone, 0) => t!("Nobody plays together right now.").into(),
+            (Me::Here, 0) => t!("Nobody else plays together right now.").into(),
+            (Me::Alone, 1) => t!("{names} has Together on. You listen alone.", names),
+            (Me::Alone, _) => t!("{names} play together without you.", names),
             (Me::Here, 1) if self.waits => {
-                format!("{names} is playing. You join at the next start.")
+                t!("{names} is playing. You join at the next start.", names)
             }
             (Me::Here, _) if self.waits => {
-                "The others are playing. You join at the next start.".into()
+                t!("The others are playing. You join at the next start.").into()
             }
-            (Me::Here, 1) => format!("You and {names} play together."),
-            (Me::Here, _) => format!("You, {names} play together."),
+            (Me::Here, 1) => t!("You and {names} play together.", names),
+            (Me::Here, _) => t!("You, {names} play together.", names),
         }
     }
 
@@ -207,12 +215,12 @@ impl Together {
         let (together, _) = self.parted();
         match on {
             _ if on == self.is_on() => self.status(),
-            false if self.is_recording() => "Stay alone after this recording".into(),
-            false => "Listen on your own".into(),
-            true if self.is_recording() => "Play together after this recording".into(),
-            true if self.others.is_empty() => "Wait for the others".into(),
-            true if together.is_empty() => "Bring the others in".into(),
-            true => format!("Play together with {}", names(together)),
+            false if self.is_recording() => t!("Stay alone after this recording").into(),
+            false => t!("Listen on your own").into(),
+            true if self.is_recording() => t!("Play together after this recording").into(),
+            true if self.others.is_empty() => t!("Wait for the others").into(),
+            true if together.is_empty() => t!("Bring the others in").into(),
+            true => t!("Play together with {names}", names = names(together)),
         }
     }
 
@@ -245,7 +253,7 @@ impl Together {
         on: bool,
         choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        let label = if on { "Together" } else { "Alone" };
+        let label = if on { t!("Together") } else { t!("Alone") };
         let lit = self.light(on);
         let half = widgets::bar_text(id, label, lit).px_0().justify_center();
         match lit {
@@ -262,9 +270,10 @@ impl Together {
     ) -> Stateful<Div> {
         let (id, width) = match on {
             false => ("people-alone", 48.0),
-            true => ("people-together", 68.0),
+            true => ("people-together", (word() + 1.0).max(48.0)),
         };
-        self.choice(id, on, choose).h(px(24.0)).w(px(width))
+        let half = self.choice(id, on, choose);
+        half.h(px(24.0)).min_w(px(width)).px_1()
     }
 
     /// In the control bar.
@@ -293,7 +302,7 @@ impl Together {
         let row = div()
             .debug_selector(|| "together-faces".to_owned())
             .absolute()
-            .left(px(WORD))
+            .left(px(word()))
             .h_full()
             .flex()
             .items_center();
@@ -414,7 +423,7 @@ fn dots() -> Div {
 /// How a sentence speaks of somebody with this name.
 pub fn name_in_words(name: &str) -> String {
     match people::short(name) {
-        name if name.is_empty() => "Somebody".to_owned(),
+        name if name.is_empty() => t!("Somebody" as who).to_owned(),
         name => name,
     }
 }
@@ -425,8 +434,12 @@ fn names(people: &[PersonData]) -> String {
     match people {
         [] => String::new(),
         [one] => name(one),
-        [one, two] => format!("{} and {}", name(one), name(two)),
-        [one, rest @ ..] => format!("{} and {} others", name(one), rest.len()),
+        [one, two] => words::listed(&[name(one), name(two)]),
+        [one, rest @ ..] => t!(
+            rest.len(),
+            "{who} and {n} other" | "{who} and {n} others",
+            who = name(one)
+        ),
     }
 }
 

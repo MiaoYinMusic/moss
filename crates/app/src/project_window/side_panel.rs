@@ -63,7 +63,7 @@ impl ProjectWindow {
                 )
                 .children(offer.map(|offer| self.offer_button("message-", offer, cx)))
         });
-        let header = widgets::panel_title("Messages");
+        let header = widgets::panel_title(t!("Messages"));
         div().flex().flex_col().child(header).child(
             div()
                 .id("messages")
@@ -73,7 +73,11 @@ impl ProjectWindow {
                 .overflow_y_scroll()
                 .px_3()
                 .when(is_empty, |list| {
-                    list.child(dim().py_2().child("Moss has had nothing to say so far."))
+                    list.child(
+                        dim()
+                            .py_2()
+                            .child(t!("Moss has had nothing to say so far.")),
+                    )
                 })
                 .children(rows),
         )
