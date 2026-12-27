@@ -27,7 +27,14 @@ use crate::{FileState, Job, JobKind};
 const REST: Duration = Duration::from_millis(100);
 /// After an error, such as a full disk.
 const RETRY: Duration = Duration::from_secs(20);
-const LINKED: &str = " is linked to another file and was not shared.";
+
+fn linked(name: &str) -> String {
+    format!("{name} is linked to another file and was not shared.")
+}
+
+fn is_linked(reason: &str) -> bool {
+    reason.ends_with(" is linked to another file and was not shared.")
+}
 
 struct Retry {
     at: Instant,
@@ -477,7 +484,7 @@ impl Files {
     }
 
     fn rejected(&mut self, core: &mut Core, file: FileHash, reason: String) {
-        if reason.ends_with(LINKED) {
+        if is_linked(&reason) {
             self.warn_link(core, file, reason);
             self.look_again();
             return;
@@ -512,11 +519,11 @@ impl Files {
 
     fn linked(&mut self, core: &mut Core, file: FileHash, path: &Path) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        self.warn_link(core, file, format!("{name}{LINKED}"));
+        self.warn_link(core, file, linked(&name));
     }
 
     fn warn_link(&mut self, core: &mut Core, file: FileHash, reason: String) {
-        if reason.ends_with(LINKED) {
+        if is_linked(&reason) {
             self.retries.remove(&file);
             self.blocked.insert(file);
             self.remember(file, Some(Upload::Failed(reason.clone())));
@@ -794,20 +801,20 @@ fn files_in(folder: &Path) -> io::Result<Scan> {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if !metadata.is_file() {
-            let kind = if metadata.is_symlink() {
-                "a symbolic link"
-            } else {
-                "not a regular file"
-            };
-            scan.skipped.push((
-                file,
-                format!(
-                    "Moss skipped {name}. It is {kind}. Replace it with a regular file to share it."
+            let what = match metadata.is_symlink() {
+                true => format!(
+                    "Moss skipped {name}. It is a symbolic link. Replace it with a regular file \
+                     to share it."
                 ),
-            ));
+                false => format!(
+                    "Moss skipped {name}. It is not a regular file. Replace it with a regular \
+                     file to share it."
+                ),
+            };
+            scan.skipped.push((file, what));
         } else if metadata.nlink() != 1 {
             scan.hard_links.push(file);
-            scan.skipped.push((file, format!("{name}{LINKED}")));
+            scan.skipped.push((file, linked(&name)));
         } else {
             files.push((metadata.len(), file, path));
         }

@@ -73,7 +73,7 @@ const LAST_FILE: Duration = Duration::from_millis(700);
 /// refused them.
 const RETRY_NANOS: u64 = 1_000_000_000;
 
-const KEPT: &str = " It is kept as an interrupted recording, so you can try again.";
+const KEPT: &str = "It is kept as an interrupted recording, so you can try again.";
 const NO_PLUGIN: &str = "This recording has only knob movements, and their plug-in is gone \
                          from the track or belongs to someone else. Put the plug-in back or take \
                          it over, then open the project again to recover the recording.";
@@ -1037,7 +1037,7 @@ impl Recording {
 
     fn keep(&mut self, core: &mut Core, path: &Path, mut text: String) {
         if let Some(kept) = recovery::look_at(path, &core.editor) {
-            text += KEPT;
+            text = format!("{text} {KEPT}");
             self.interrupted.push(kept);
             core.changed.recording = true;
         }
@@ -1308,14 +1308,16 @@ impl Recording {
         let (track, input) = tracks.find(|(_, input)| last(*input) > u32::from(available))?;
         let name = &core.editor.project().track(*track)?.name;
         let number = last(input);
-        let inputs = match available {
-            1 => "only one input".to_owned(),
-            _ => format!("only {available} inputs"),
-        };
-        Some(SessionError::Say(format!(
-            "“{name}” records from input {number}, and the device has {inputs}. Choose another \
-             input in its channel strip."
-        )))
+        Some(SessionError::Say(match available {
+            1 => format!(
+                "“{name}” records from input {number}, and the device has only one input. Choose \
+                 another input in its channel strip."
+            ),
+            _ => format!(
+                "“{name}” records from input {number}, and the device has only {available} \
+                 inputs. Choose another input in its channel strip."
+            ),
+        }))
     }
 
     /// Opens the input if somebody needs it, and closes it when nobody does, so
@@ -1536,7 +1538,7 @@ impl Recording {
             }
             let (clips, notices) = core.editor.land(|editor| take.land_with_rides(editor))?;
             if only_rides && clips.is_empty() {
-                return Err(SessionError::Say(notices.join(" ") + KEPT));
+                return Err(SessionError::Say(format!("{} {KEPT}", notices.join(" "))));
             }
             for message in notices {
                 core.notice(message);

@@ -1428,12 +1428,16 @@ impl Editor {
             Err(EditError::UndoBlocked {
                 blocking: Some(other),
                 ..
-            }) if ids.contains(&other) => Err(EditError::UndoBlocked {
-                label: label.to_owned(),
-                who: "The song".to_owned(),
-                what: "still uses part of this step. Undo the related edits together.".to_owned(),
-                blocking: None,
-            }),
+            }) if ids.contains(&other) => {
+                let why = "The song still uses part of this step. Undo the related edits together.";
+                let (who, what) = why.split_at(why.find("still").unwrap_or_default());
+                Err(EditError::UndoBlocked {
+                    label: label.to_owned(),
+                    who: who.trim_end().to_owned(),
+                    what: what.to_owned(),
+                    blocking: None,
+                })
+            }
             result => result,
         }
     }

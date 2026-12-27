@@ -1050,7 +1050,10 @@ fn remarks<'a>(
     };
     let mut notes = Vec::new();
     if !no_instrument.is_empty() {
-        notes.push(format!("{}: {NO_INSTRUMENT}", list(no_instrument)));
+        notes.push(format!(
+            "{}: No instrument. Add one to hear the notes.",
+            list(no_instrument)
+        ));
     }
     if let Some(file) = file {
         if !missing.is_empty() {
@@ -1064,16 +1067,24 @@ fn remarks<'a>(
         }
         return Ok(notes);
     }
-    let remarks = [
-        (missing, "Not in it, because the sound is missing here"),
-        (
-            older,
-            "Not with the last edits, because their sound has not arrived",
-        ),
-        (effects, "Without these effects, which do not run here"),
-    ];
-    let remarks = remarks.into_iter().filter(|(names, _)| !names.is_empty());
-    notes.extend(remarks.map(|(names, text)| format!("{text}: {}.", list(names))));
+    if !missing.is_empty() {
+        notes.push(format!(
+            "Not in it, because the sound is missing here: {}.",
+            list(missing)
+        ));
+    }
+    if !older.is_empty() {
+        notes.push(format!(
+            "Not with the last edits, because their sound has not arrived: {}.",
+            list(older)
+        ));
+    }
+    if !effects.is_empty() {
+        notes.push(format!(
+            "Without these effects, which do not run here: {}.",
+            list(effects)
+        ));
+    }
     Ok(notes)
 }
 

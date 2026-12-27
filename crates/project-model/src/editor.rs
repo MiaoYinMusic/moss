@@ -388,7 +388,8 @@ impl fmt::Display for EditError {
             Self::UndoBlocked {
                 label, who, what, ..
             } => {
-                write!(f, "“{label}” is not possible: {who} {what}")
+                let why = format!("{who} {what}");
+                write!(f, "“{label}” is not possible: {why}")
             }
             Self::Disk(error) => write!(
                 f,
