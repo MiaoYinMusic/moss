@@ -12,6 +12,7 @@ crates/app/src/agents/plugins/files.rs "Invalid plug-in record."
 crates/app/src/agents/plugins/files.rs "Keep every link and file inside the bundle."
 crates/app/src/agents/plugins/files.rs "Keep the bundle below 500 MB and 20,000 entries."
 crates/app/src/agents/plugins/files.rs "Plug-ins are not available on Linux yet."
+crates/app/src/agents/plugins/files.rs "Plug-ins are not available on Windows yet."
 crates/app/src/agents/plugins/mod.rs "A bounce or freeze has to end first."
 crates/app/src/agents/plugins/mod.rs "Cancelled"
 crates/app/src/agents/plugins/mod.rs "Check permissions for Plug-ins. {e}"
@@ -43,9 +44,13 @@ crates/app/src/agents/plugins/mod.rs "Wait and try again. {e}"
 crates/app/src/agents/plugins/mod.rs "{} already belongs to another plug-in. Choose a new unique id or rebuild at its original path."
 crates/app/src/agents/tools.rs
 crates/app/src/agents/wire.rs
+crates/app/src/agents/wire_windows.rs
 crates/plugin-host/src/plugin_check.rs
 crates/plugin-host/src/process/client.rs "cannot start a plugin process: {why}"
 crates/plugin-host/src/process/client.rs "the plugin {how}"
+
+# Windows never refuses the microphone.
+crates/app/src/macos_windows.rs "Moss may not use the microphone."
 
 # The command line, the report for GitHub, a benchmark, and what a wrong language file says
 # in the build. On Linux also why there cannot be a window.
@@ -185,6 +190,7 @@ crates/app/src/timeline/paint.rs "Take {}"
 crates/app/src/agents/plugins/mod.rs "The check stopped."
 crates/app/src/settings/mod.rs "Musician"
 crates/app/src/settings/mod.rs "USER"
+crates/app/src/settings/mod.rs "USERNAME"
 crates/app/src/settings/plugins_tab.rs "AU"
 crates/app/src/settings/window.rs " --profile {}"
 crates/app/src/settings/window.rs "Claude Code"
@@ -203,4 +209,5 @@ crates/app/src/updates/release.rs "Moss.app"
 crates/app/src/updates/release.rs "Moss.zip"
 crates/app/src/updates/release.rs "application/vnd.github+json"
 crates/app/src/updates/release.rs "repos/{REPOSITORY}/releases/{page}"
+crates/app/src/updates/window.rs "Consolas"
 crates/app/src/updates/window.rs "Menlo"

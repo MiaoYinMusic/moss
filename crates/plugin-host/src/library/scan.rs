@@ -159,7 +159,7 @@ pub(crate) fn background_priority() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn background_priority() {}
 
 pub(crate) fn is_clap(path: &Path) -> bool {
@@ -230,9 +230,9 @@ fn report_classes(bundle: &OsStr) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn report_classes(_bundle: &OsStr) {
-    scan_process::report(&["failed", "plug-ins are not available on Linux yet"]);
+    scan_process::report(&["failed", "plug-ins are not available on this system yet"]);
 }
 
 fn interpret(path: &Path, outcome: Outcome) -> Result<Vec<PluginInfo>, ScanError> {
@@ -304,7 +304,10 @@ pub(crate) fn class_id_from_hex(hex: &str) -> Option<[u8; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
     use std::process::ExitStatus;
 
     const CLASS_ID: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 254, 255];
@@ -322,7 +325,7 @@ mod tests {
     }
 
     fn scan(records: Vec<Vec<String>>, status: Option<i32>) -> Result<Vec<PluginInfo>, ScanError> {
-        let status = status.map(ExitStatus::from_raw);
+        let status = status.map(|raw| ExitStatus::from_raw(raw as _));
         interpret(Path::new("a.vst3"), Outcome { records, status })
     }
 
@@ -383,6 +386,7 @@ mod tests {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
         fs::write(root.join("file.vst3"), "").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root, root.join("Empty/cycle")).unwrap();
 
         let expected = [

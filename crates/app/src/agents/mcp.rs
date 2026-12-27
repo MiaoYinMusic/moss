@@ -1,9 +1,8 @@
 //! Stdio ends here. A helper can list tools and answer ping even without a window.
-use super::wire::{self, Reply, Request, VERSION};
+use super::wire::{self, Reply, Request, UnixStream, VERSION};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, SyncSender};

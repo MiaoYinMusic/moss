@@ -1,0 +1,96 @@
+# Tests Moss on Windows for every pull request, as tests.yml does on macOS and Linux.
+# It has no secrets and may only read, because anybody can open a pull request.
+name: Windows
+
+on:
+  pull_request:
+    paths-ignore: ['docs/**', 'README*.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', 'README*.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+  # Keeps the build small enough to store it for the next run.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Nearly all of the time goes into compiling Moss's own crates, again for each line of
+        # tests in scripts/test-all.sh. So the lines are spread over machines.
+        include:
+          - {part: app, checks: clippy app}
+          - {part: songs, checks: songs}
+          - {part: sharing and sound, checks: sharing sound}
+    name: Windows ${{ matrix.part }}
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get Rust
+        run: rustup toolchain install
+      - name: What earlier runs on main have built
+        id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/debug
+          key: windows-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Get the crates
+        run: cargo fetch --locked
+      - name: scripts/test-all.sh ${{ matrix.checks }}
+        timeout-minutes: 65
+        run: scripts/test-all.sh ${{ matrix.checks }}
+      - name: The programs say what they are
+        if: matrix.part == 'app'
+        run: |
+          cargo build --offline --locked -p moss -p moss-sharing --bins
+          target/debug/moss --version
+      - name: What is left out
+        if: always()
+        run: |
+          cat >>"$GITHUB_STEP_SUMMARY" <<'END'
+          These tests are left out, because Moss lacks something on Windows. `scripts/linux-skips.txt`
+          and `scripts/windows-skips.txt` say what. The stories in `scripts/ui-tests` and the tests in
+          `crates/plugin-host/tests` do not run here either. Tests that do not compile
+          on Windows are not below, but at the top of `scripts/windows-skips.txt`.
+
+          END
+          cat target/test-all/*.log | sed -n 's/^left out: \(.*\)/- `\1`/p' >>"$GITHUB_STEP_SUMMARY"
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows ${{ matrix.part }}
+          path: target/test-all/*.log
+          retention-days: 7
+      - name: Leave Moss's own crates out of what is kept
+        if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        # They are compiled anew each time, because a checkout makes all files new.
+        run: |
+          shopt -s nullglob
+          rm -rf target/debug/{*.exe,*.pdb,*.d,build/moss*,deps/{,lib}moss*,.fingerprint/moss*,incremental}
+      - name: Keep the build for the next runs
+        if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/debug
+          key: ${{ steps.built.outputs.cache-primary-key }}

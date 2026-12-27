@@ -39,8 +39,8 @@ pub(crate) fn nanos_of(ticks: u64) -> u64 {
     (u128::from(ticks) * u128::from(base.numer) / u128::from(base.denom.max(1))) as u64
 }
 
-/// Linux host time is in nanoseconds already.
-#[cfg(target_os = "linux")]
+/// On Linux and Windows, host time is in nanoseconds already.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn nanos_of(ticks: u64) -> u64 {
     ticks
 }

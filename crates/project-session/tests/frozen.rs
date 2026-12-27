@@ -1,6 +1,9 @@
 //! What a frozen track plays: its file instead of its regions, its instrument and its inserts,
 //! which do not run. Everything behind the inserts stays live.
 
+// See scripts/windows-skips.txt.
+#![cfg(unix)]
+
 #[path = "support/freezing.rs"]
 mod freezing;
 mod support;

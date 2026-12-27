@@ -1,4 +1,4 @@
-//! Plug-in bundles are not loaded on Linux yet.
+//! Plug-in bundles are not loaded on Linux and Windows yet.
 
 use std::path::Path;
 

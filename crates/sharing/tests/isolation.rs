@@ -670,6 +670,7 @@ fn door_isolation_on_all_threads() {
     assert!(status.success());
 }
 
+#[cfg(unix)]
 #[test]
 fn direct_requires_loopback_and_a_valid_identity() {
     let temp = Temp::new("bad-door");
@@ -686,6 +687,7 @@ fn direct_requires_loopback_and_a_valid_identity() {
     assert_eq!(fs::read(temp.0.join("door.key")).unwrap(), b"short");
 }
 
+#[cfg(unix)]
 fn child_pid(parent: u32) -> i32 {
     #[cfg(target_os = "linux")]
     let children = fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).unwrap();
@@ -701,6 +703,7 @@ fn child_pid(parent: u32) -> i32 {
     children.trim().parse().unwrap()
 }
 
+#[cfg(unix)]
 fn process_details(pid: i32) -> Vec<u8> {
     #[cfg(target_os = "linux")]
     {
@@ -719,6 +722,7 @@ fn process_details(pid: i32) -> Vec<u8> {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn direct_peers_die_together_and_keep_their_keys_private() {
     use moss_sharing_network::{Auth, Welcome, request, response};

@@ -104,8 +104,13 @@ fn path_of(url: &str) -> Option<PathBuf> {
         });
     }
     let path = String::from_utf8(path).ok()?;
+    // In `file:///C:/Music`, the last slash is not part of the path.
+    let path = match cfg!(windows) {
+        true => path.strip_prefix('/').unwrap_or(&path),
+        false => &path,
+    };
     // Without the slash at the end that folders have.
-    Some(Path::new(&path).components().collect())
+    Some(Path::new(path).components().collect())
 }
 
 /// What Moss is made of. Tests bring their own.
@@ -425,7 +430,8 @@ fn show_chooser(problem: Option<String>, to_join: bool, cx: &mut App) {
                 }
                 Err(error) => {
                     eprintln!("Moss could not open its window. {error}");
-                    #[cfg(target_os = "linux")]
+                    // Without a menu bar, nobody could end it.
+                    #[cfg(not(target_os = "macos"))]
                     if cx.windows().is_empty() {
                         std::process::exit(1);
                     }
@@ -448,10 +454,11 @@ fn open_start(
     let options = WindowOptions {
         window_bounds: Some(centered(START_WINDOW, cx)),
         window_min_size: Some(MIN_START_WINDOW),
-        // Its toolbar is in the title bar of a Mac.
+        // Its toolbar is in the title bar of a Mac. On Windows it would replace the title bar
+        // together with the button that closes the window.
         titlebar: Some(TitlebarOptions {
             title: Some(start_title(cx).into()),
-            appears_transparent: true,
+            appears_transparent: cfg!(target_os = "macos"),
             traffic_light_position: Some(point(px(BUTTONS.0), px(BUTTONS.1))),
         }),
         // Otherwise macOS 27 waits for a second click before it passes one on.
@@ -3389,7 +3396,7 @@ mod tests {
         let [old, path] = ["song.moss", "Song.moss"].map(|name| rig.folder().join(name));
         std::fs::rename(&old, &path).unwrap();
         if !old.exists() {
-            std::os::unix::fs::symlink(&path, &old).unwrap();
+            assert!(crate::links::symlink(&path, &old));
         }
         perform_and_wait(StartEvent::Open { path }, cx);
         cx.update(close_project);
@@ -3572,20 +3579,19 @@ mod tests {
 
     #[test]
     fn paths_from_the_finder_may_have_spaces_and_other_letters() {
-        let path = |url| path_of(url).map(|path| path.to_string_lossy().into_owned());
+        let root = if cfg!(windows) { "C:/" } else { "/" };
+        let path = |url: &str| path_of(&format!("file:///{}{url}", root.trim_start_matches('/')));
+        let there = |path: &str| Some(PathBuf::from(format!("{root}{path}")));
         assert_eq!(
-            path("file:///Users/jo/My%20Song.moss/").as_deref(),
-            Some("/Users/jo/My Song.moss")
+            path("Users/jo/My%20Song.moss/"),
+            there("Users/jo/My Song.moss")
         );
-        assert_eq!(
-            path("file:///%E9%9D%92%E8%8B%94.moss").as_deref(),
-            Some("/青苔.moss")
-        );
-        assert_eq!(path("moss://invite"), None);
-        assert_eq!(path("file:///a%2"), None);
+        assert_eq!(path("%E9%9D%92%E8%8B%94.moss"), there("青苔.moss"));
+        assert_eq!(path_of("moss://invite"), None);
+        assert_eq!(path("a%2"), None);
         let requests = OpenRequests::default();
         requests.add(vec!["file:///a.moss".into(), "moss://x".into()]);
-        assert_eq!(requests.take(), Some("/a.moss".into()));
+        assert_eq!(requests.take(), path_of("file:///a.moss"));
         assert_eq!(requests.take(), None);
     }
 

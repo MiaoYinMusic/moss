@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -263,7 +263,7 @@ impl Hub {
         let oldest = lines.iter().position(same).expect("extra call");
         let old = lines.remove(oldest);
         old.outbox.close();
-        let _ = old.socket.shutdown(Shutdown::Both);
+        wire::hang_up(&old.socket);
         true
     }
 
@@ -312,12 +312,12 @@ impl Hub {
             let writer = thread::Builder::new().spawn_scoped(scope, || {
                 let output = wire::Output(socket, &closed);
                 let _ = line.outbox.run(output, Down::Heard);
-                let _ = socket.shutdown(Shutdown::Both);
+                wire::hang_up(socket);
             });
             let result = writer.and_then(|_| self.listen(line));
             closed.store(true, Ordering::Release);
             line.outbox.close();
-            let _ = socket.shutdown(Shutdown::Both);
+            wire::hang_up(socket);
             result
         })
     }

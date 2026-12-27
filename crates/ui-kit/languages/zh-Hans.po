@@ -1269,6 +1269,9 @@ msgstr "请输入 0 到 1 之间的参数值。"
 msgid "Enter a name without a slash or colon."
 msgstr "请输入不含斜杠和冒号的名称。"
 
+msgid "Enter a name without a slash, a colon or one of these: \\ * ? \" < > |"
+msgstr "请输入不含斜杠、冒号和以下字符的名称：\\ * ? \" < > |"
+
 msgid "Enter a name."
 msgstr "请输入名称。"
 
@@ -1289,9 +1292,6 @@ msgstr "请输入较短且不含空字符的值。"
 
 msgid "Enter a template name that does not begin with a period."
 msgstr "请输入不以句点开头的模板名称。"
-
-msgid "Enter a template name without a slash or colon."
-msgstr "请输入不含斜杠和冒号的模板名称。"
 
 msgid "Enter at most 127 UTF-16 units without null characters."
 msgstr "请最多输入 127 个 UTF-16 单位，且不含空字符。"
@@ -2456,6 +2456,9 @@ msgstr[0] "将 {n} 个段落移到  {position}"
 
 msgid "Moves what you play on MIDI keyboards and with Musical Typing. You hear and record the new notes."
 msgstr "为 MIDI 键盘和“音乐键入”弹奏的音符移调。你听到和录下的都是移调后的音符。"
+
+msgid "Moving to the Recycle Bin is not available on Windows yet."
+msgstr "Windows 上还不能移到回收站。"
 
 msgid "Moving to the Trash is not available on Linux yet."
 msgstr "在 Linux 上还不能移到废纸篓。"
@@ -3882,11 +3885,17 @@ msgstr "短钢弦"
 msgid "Show Automation"
 msgstr "显示自动化"
 
+msgid "Show Templates in File Explorer"
+msgstr "在文件资源管理器中显示模板"
+
 msgid "Show Templates in Files"
 msgstr "在“文件”中显示模板"
 
 msgid "Show Templates in Finder"
 msgstr "在访达中显示模板"
+
+msgid "Show in File Explorer"
+msgstr "在文件资源管理器中显示"
 
 msgid "Show in Files"
 msgstr "在“文件”中显示"
@@ -4872,6 +4881,9 @@ msgstr "使用轨道颜色"
 msgid "Use a real Plug-ins folder."
 msgstr "“Plug-ins”必须是一个真正的文件夹。"
 
+msgid "Use your computer keyboard (⌘K)."
+msgstr "请使用电脑键盘（⌘K）。"
+
 msgid "Vel Filter"
 msgstr "力度滤音"
 
@@ -5012,6 +5024,9 @@ msgstr "宽度"
 
 msgid "Window"
 msgstr "窗口"
+
+msgid "Windows keeps this name for itself. Enter another one."
+msgstr "Windows 保留了这个名称。请输入其他名称。"
 
 msgid "With {who}"
 msgstr "在 {who} 那里"
@@ -5278,8 +5293,11 @@ msgstr[0] "另外 {n} 个片段"
 msgid "only note plug-ins found"
 msgstr "只找到了音符插件"
 
-msgid "plug-ins are not available on Linux yet"
-msgstr "Linux 上还不能使用插件"
+msgid "plug-ins are not available on Windows yet"
+msgstr "Windows 上还不能使用插件"
+
+msgid "plug-ins are not available on this system yet"
+msgstr "此系统上还不能使用插件"
 
 msgid "plugins must be used from the main thread"
 msgstr "插件只能在主线程上使用"
