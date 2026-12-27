@@ -104,6 +104,13 @@ fn small(text: impl Into<SharedString>) -> Div {
     div().text_xs().text_color(color).child(text.into())
 }
 
+/// Below the list of a shared song, which has only Main.
+fn why_only_main(session: &Session) -> Option<Div> {
+    let why = (!session.can_have_alternatives()).then(|| session.check_leaving().err())??;
+    let hint = small(words::say(&why.to_string()));
+    Some(hint.debug_selector(|| "alternatives-hint".into()))
+}
+
 fn problem(text: SharedString) -> Div {
     small(text)
         .debug_selector(|| "alternative-problem".into())
@@ -535,6 +542,7 @@ impl Render for AlternativeList {
             )
             .children(self.deleted(cx))
             .children((self.problem.clone()).map(problem))
+            .children(why_only_main(self.document.read(cx).session()))
             // From edge to edge.
             .child(div().mx(px(-16.0)).h(px(1.0)).bg(theme::divider()))
             .child(buttons);
