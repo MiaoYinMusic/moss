@@ -70,7 +70,12 @@ impl ProjectWindow {
         }
     }
 
-    fn open_alternative(&mut self, id: ChangeId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_alternative(
+        &mut self,
+        id: ChangeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // One can have come after the click on a tab.
         if self.has_dialog(cx) {
             return;

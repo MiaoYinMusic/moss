@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    Stateful, Subscription, Window, div, prelude::*, px,
 };
 use moss_project_model::{Alternative, ChangeId};
 
@@ -39,8 +39,8 @@ const FIELD: f32 = 150.0;
 
 #[derive(Default)]
 pub struct TitleRow {
-    /// The tab that was pressed, until its song is open.
-    opening: Option<ChangeId>,
+    /// The tab that was pressed, until its song is open, and what waits for a key meanwhile.
+    opening: Option<(ChangeId, Subscription)>,
     renaming: Option<(ChangeId, widgets::Editor)>,
     /// Those without a tab, because the window is too narrow.
     pub rest: Vec<Alternative>,
@@ -114,7 +114,8 @@ impl ProjectWindow {
         let w = self.document.read(cx);
         let song = application::song_name(w, cx);
         let editor = w.session().editor();
-        let open = self.title_row.opening.unwrap_or(editor.alternative());
+        let opening = self.title_row.opening.as_ref().map(|(id, _)| *id);
+        let open = opening.unwrap_or(editor.alternative());
         let mut all = editor.alternatives();
         all.retain(|it| !it.is_gone || it.id == open);
         let has_tabs = all.len() > 1;
@@ -355,12 +356,22 @@ impl ProjectWindow {
 
     /// A switch can wait for the settings of a plug-in, so the tab is drawn as open before.
     pub(crate) fn open_tab(&mut self, id: ChangeId, window: &mut Window, cx: &mut Context<Self>) {
-        self.title_row.opening = Some(id);
+        // A key that comes sooner is for the song whose tab is drawn as open.
+        let (this, here) = (cx.weak_entity(), window.window_handle());
+        let key = cx.intercept_keystrokes(move |_, window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if window.window_handle() == here && this.title_row.opening.take().is_some() {
+                    this.open_alternative(id, window, cx);
+                }
+            });
+        });
+        self.title_row.opening = Some((id, key));
         cx.notify();
-        Self::after_the_next_frame(window, cx, move |this, window, cx| {
-            this.title_row.opening = None;
-            window.dispatch_action(Box::new(OpenAlternative { id }), cx);
-            cx.notify();
+        Self::after_the_next_frame(window, cx, |this, window, cx| {
+            if let Some((id, _)) = this.title_row.opening.take() {
+                window.dispatch_action(Box::new(OpenAlternative { id }), cx);
+                cx.notify();
+            }
         });
     }
 
