@@ -9,16 +9,37 @@ msgctxt "list"
 msgid ", "
 msgstr "、"
 
+msgid "/{division} triplet"
+msgstr "/{division} 三连音"
+
+msgid "A control"
+msgstr "一个控制项"
+
 msgid "A file of the others is still on its way."
 msgid_plural "{n} files of the others are still on their way."
 msgstr[0] "其他人还有 {n} 个文件没有传到。"
 
+msgid "Add to Sampler"
+msgstr "添加到采样器"
+
+msgid "Alias"
+msgstr "替身"
+
 msgid "All Tracks as Audio Files…"
 msgstr "所有轨道为音频文件…"
+
+msgid "Always"
+msgstr "始终"
 
 msgctxt "month"
 msgid "Apr"
 msgstr "4月"
+
+msgid "Arrangement"
+msgstr "编配"
+
+msgid "Ask"
+msgstr "询问"
 
 msgid "Audio File…"
 msgstr "音频文件…"
@@ -30,20 +51,59 @@ msgstr "8月"
 msgid "Auto Input Monitoring"
 msgstr "自动输入监听"
 
+msgid "Automation Off"
+msgstr "关闭自动化"
+
 msgid "Autopunch Mode"
 msgstr "自动插入模式"
+
+msgid "Bar"
+msgstr "小节"
+
+msgid "Beat"
+msgstr "节拍"
+
+msgid "Bend  {percent} %"
+msgstr "弯曲  {percent} %"
+
+msgid "Bend Automation"
+msgstr "弯曲自动化"
+
+msgid "Blue"
+msgstr "蓝色"
 
 msgid "Bounce"
 msgstr "并轨"
 
+msgid "Bypass"
+msgstr "旁通"
+
 msgid "Cancel"
 msgstr "取消"
+
+msgid "Cannot import {name}"
+msgstr "无法导入 {name}"
 
 msgid "Capture as Recording"
 msgstr "采集为录音"
 
+msgid "Catch"
+msgstr "跟随"
+
 msgid "Catch Playhead Position"
 msgstr "跟随播放头位置"
+
+msgid "Change Send"
+msgstr "更改发送"
+
+msgid "Change Tempo"
+msgstr "更改速度"
+
+msgid "Change Tempo Ramp"
+msgstr "更改速度渐变"
+
+msgid "Change Velocity"
+msgstr "更改力度"
 
 msgid "Check for Updates…"
 msgstr "检查更新…"
@@ -57,6 +117,9 @@ msgstr "重新打开这个项目后，请再次选择“共享”。"
 msgid "Choose another project folder. {error}"
 msgstr "请选择其他项目文件夹。{error}"
 
+msgid "Chord"
+msgstr "和弦"
+
 msgid "Close"
 msgstr "关闭"
 
@@ -65,6 +128,9 @@ msgstr "关闭项目"
 
 msgid "Close anyway?"
 msgstr "仍要关闭吗？"
+
+msgid "Color"
+msgstr "颜色"
 
 msgid "Configure Global Tracks…"
 msgstr "配置全局轨道…"
@@ -81,8 +147,30 @@ msgstr "将替身转换为片段拷贝"
 msgid "Convert Folder Stack to Summing Stack"
 msgstr "将文件夹堆栈转换为总和堆栈"
 
+msgid "Convert to New Sampler Track · Flex Markers"
+msgstr "转换成新的采样器轨道 · Flex 标记"
+
+msgid "Convert to New Sampler Track · Hits"
+msgstr "转换成新的采样器轨道 · 瞬变"
+
 msgid "Copy"
 msgstr "拷贝"
+
+msgid "Copy Automation"
+msgstr "拷贝自动化"
+
+msgid "Copy Markers"
+msgstr "拷贝标记"
+
+msgid "Copy Tempo Points"
+msgstr "拷贝速度点"
+
+msgid "Copy {name}   to  {position}"
+msgstr "将 {name} 拷贝到  {position}"
+
+msgid "Copy {n} Section   to  {position}"
+msgid_plural "Copy {n} Sections   to  {position}"
+msgstr[0] "将 {n} 个段落拷贝到  {position}"
 
 msgid "Count-in"
 msgstr "预备拍"
@@ -93,14 +181,26 @@ msgstr "在每个片段边界处创建 1 个自动化点"
 msgid "Create 2 Automation Points at Every Region Border"
 msgstr "在每个片段边界处创建 2 个自动化点"
 
+msgid "Create Automation Point"
+msgstr "创建自动化点"
+
 msgid "Create Chord"
 msgstr "创建和弦"
+
+msgid "Create Empty MIDI Region"
+msgstr "创建空 MIDI 片段"
 
 msgid "Create Folder Stack"
 msgstr "创建文件夹堆栈"
 
+msgid "Create MIDI Track from Flex Pitch Data"
+msgstr "根据 Flex Pitch 数据创建 MIDI 轨道"
+
 msgid "Create Marker"
 msgstr "创建标记"
+
+msgid "Create Marker Here"
+msgstr "在此创建标记"
 
 msgid "Create Marker Without Rounding"
 msgstr "创建标记但不取整"
@@ -108,14 +208,26 @@ msgstr "创建标记但不取整"
 msgid "Create Marker for Region Selection"
 msgstr "为所选片段创建标记"
 
+msgid "Create Sampler"
+msgstr "创建采样器"
+
 msgid "Create Summing Stack"
 msgstr "创建总和堆栈"
+
+msgid "Create Tempo Point"
+msgstr "创建速度点"
 
 msgid "Create Track Stack…"
 msgstr "创建 Track Stack…"
 
+msgid "Crossfade"
+msgstr "交叉渐变"
+
 msgid "Cut"
 msgstr "剪切"
+
+msgid "Cut Regions"
+msgstr "剪切片段"
 
 msgid "Cycle Mode"
 msgstr "循环模式"
@@ -123,6 +235,9 @@ msgstr "循环模式"
 msgctxt "month"
 msgid "Dec"
 msgstr "12月"
+
+msgid "Default"
+msgstr "默认"
 
 msgid "Delete"
 msgstr "删除"
@@ -135,6 +250,9 @@ msgstr "删除所有轨道自动化"
 
 msgid "Delete Automation"
 msgstr "删除自动化"
+
+msgid "Delete Flex Marker"
+msgstr "删除 Flex 标记"
 
 msgid "Delete Marker"
 msgstr "删除标记"
@@ -151,14 +269,52 @@ msgstr "删除轨道"
 msgid "Delete Visible Automation on Selected Track"
 msgstr "删除所选轨道上可见的自动化"
 
+msgid "Delete {name} Automation"
+msgstr "删除 {name} 自动化"
+
+msgid "Delete {n} Track"
+msgid_plural "Delete {n} Tracks"
+msgstr[0] "删除 {n} 个轨道"
+
+msgid "Delete “{name}”"
+msgstr "删除“{name}”"
+
 msgid "Discard"
 msgstr "放弃"
 
 msgid "Discard Recording"
 msgstr "放弃录音"
 
+msgid "Div"
+msgstr "等份"
+
+msgid "Division"
+msgstr "等份"
+
+msgid "Drag"
+msgstr "拖移"
+
+msgid "Drag: No Overlap"
+msgstr "拖移：无重叠"
+
+msgid "Drag: Overlap"
+msgstr "拖移：重叠"
+
+msgid "Drag: X-Fade"
+msgstr "拖移：交叉渐变"
+
+msgid "Duplicate {n} Track"
+msgid_plural "Duplicate {n} Tracks"
+msgstr[0] "复制 {n} 个轨道"
+
 msgid "Edit"
 msgstr "编辑"
+
+msgid "Edit Chord…"
+msgstr "编辑和弦…"
+
+msgid "Enter Tempo…"
+msgstr "输入速度…"
 
 msgid "Export"
 msgstr "导出"
@@ -168,6 +324,15 @@ msgstr "向下扩展轨道选择"
 
 msgid "Extend Track Selection Up"
 msgstr "向上扩展轨道选择"
+
+msgid "Fade Curve"
+msgstr "渐变曲线"
+
+msgid "Fade In"
+msgstr "渐强"
+
+msgid "Fade Out"
+msgstr "渐弱"
 
 msgctxt "month"
 msgid "Feb"
@@ -188,14 +353,32 @@ msgstr "展平 Track Stack"
 msgid "Flatten and Merge"
 msgstr "展平并合并"
 
+msgid "Flatten the folder to reverse a single recording."
+msgstr "请先展平分段文件夹，再倒转单个录音。"
+
+msgid "Flex Off"
+msgstr "Flex 关"
+
 msgid "Flex On/Off"
 msgstr "开/关 Flex"
+
+msgid "Flex Pitch"
+msgstr "Flex Pitch"
+
+msgid "Fn"
+msgstr "功能"
 
 msgid "Follow Track Stacks"
 msgstr "跟随 Track Stack"
 
+msgid "Force Legato"
+msgstr "强制连奏"
+
 msgid "Forward"
 msgstr "前进"
+
+msgid "Freeze Again"
+msgstr "重新冻结"
 
 msgid "Freeze Changed Tracks"
 msgstr "冻结已更改的轨道"
@@ -203,8 +386,22 @@ msgstr "冻结已更改的轨道"
 msgid "Freeze Track"
 msgstr "冻结轨道"
 
+msgid "Freeze {n} Track"
+msgid_plural "Freeze {n} Tracks"
+msgstr[0] "冻结 {n} 个轨道"
+
+msgid "Freeze {n} Track Again"
+msgid_plural "Freeze {n} Tracks Again"
+msgstr[0] "重新冻结 {n} 个轨道"
+
 msgid "Functions"
 msgstr "功能"
+
+msgid "Gain"
+msgstr "增益"
+
+msgid "Gain tool. Drag an audio region up or down to change its volume"
+msgstr "增益工具。上下拖移音频片段来更改它的音量"
 
 msgid "Global Tracks"
 msgstr "全局轨道"
@@ -224,6 +421,9 @@ msgstr "跳到位置…"
 msgid "Go to Previous Marker and Set Locators"
 msgstr "跳到上一个标记并设定定位符"
 
+msgid "Green"
+msgstr "绿色"
+
 msgid "Import"
 msgstr "导入"
 
@@ -233,12 +433,30 @@ msgstr "导入音频文件…"
 msgid "Input Monitoring"
 msgstr "输入监听"
 
+msgid "Input {number}"
+msgstr "输入 {number}"
+
+msgid "Input {number}–{next}"
+msgstr "输入 {number}–{next}"
+
+msgid "Install the plug-in and rescan it in Settings."
+msgstr "请安装此插件，并在“设置”中重新扫描。"
+
+msgid "It is not installed on this Mac, so you hear the bus without it."
+msgstr "这台 Mac 上没有安装它，所以你听到的总线不含它的效果。"
+
 msgid "It was built from source and does not update itself. The releases are on github.com/{repository}/releases."
 msgstr "这个版本是从源代码构建的，不会自动更新。正式发布的版本在 github.com/{repository}/releases。"
+
+msgid "Its sound file is not on this Mac yet. It arrives by itself."
+msgstr "它的声音文件还不在这台 Mac 上，会自动传来。"
 
 msgctxt "month"
 msgid "Jan"
 msgstr "1月"
+
+msgid "Join Notes"
+msgstr "接合音符"
 
 msgid "Join Project…"
 msgstr "加入项目…"
@@ -250,9 +468,18 @@ msgctxt "month"
 msgid "Jul"
 msgstr "7月"
 
+msgid "Jump to the next tempo"
+msgstr "直接跳到下一个速度"
+
 msgctxt "month"
 msgid "Jun"
 msgstr "6月"
+
+msgid "Key Signature Change Here…"
+msgstr "在此更改调号…"
+
+msgid "Key Signature Change at Playhead…"
+msgstr "在播放头处更改调号…"
 
 msgid "Keyboard Transpose +1 Semitone"
 msgstr "键盘移调 +1 个半音"
@@ -260,8 +487,23 @@ msgstr "键盘移调 +1 个半音"
 msgid "Keyboard Transpose −1 Semitone"
 msgstr "键盘移调 −1 个半音"
 
+msgid "Keyboard Transpose, for MIDI keyboards and Musical Typing"
+msgstr "键盘移调，用于 MIDI 键盘和音乐键入"
+
+msgid "Last Touched: {name}"
+msgstr "上次触碰：{name}"
+
 msgid "Later"
 msgstr "稍后"
+
+msgid "Loading…"
+msgstr "正在载入…"
+
+msgid "Loop"
+msgstr "循环"
+
+msgid "Loop Region"
+msgstr "循环片段"
 
 msgid "Loop Regions"
 msgstr "循环片段"
@@ -275,6 +517,9 @@ msgstr "正在用模板“{template}”创建“{name}”…"
 msgctxt "month"
 msgid "Mar"
 msgstr "3月"
+
+msgid "Marker"
+msgstr "标记"
 
 msgctxt "month"
 msgid "May"
@@ -313,6 +558,9 @@ msgstr "Moss 还没有检查完要上传的文件。"
 msgid "Moss is still copying it or waiting for files of the others. It tells you when the template is saved."
 msgstr "Moss 还在拷贝模板，或者在等其他人的文件。保存好以后会告诉你。"
 
+msgid "Moss is still looking for the hits in this recording. Try again in a moment."
+msgstr "Moss 仍在这个录音中查找瞬变。请稍后再试。"
+
 msgid "Moss is still starting the share."
 msgstr "共享还没有准备好。"
 
@@ -329,8 +577,17 @@ msgstr "重新打开这个项目并连接到服务器后，Moss 会继续同步�
 msgid "Moss {version} is the newest version."
 msgstr "Moss {version} 已是最新版本。"
 
+msgid "Move"
+msgstr "移动"
+
+msgid "Move Notes to Playhead Position"
+msgstr "将音符移到播放头位置"
+
 msgid "Move Region to Playhead Position"
 msgstr "将片段移到播放头位置"
+
+msgid "Move Track Automation with Regions"
+msgstr "移动片段时也移动轨道自动化"
 
 msgid "Move the template “{name}” to the Trash?"
 msgstr "要将模板“{name}”移到废纸篓吗？"
@@ -338,20 +595,42 @@ msgstr "要将模板“{name}”移到废纸篓吗？"
 msgid "Move to Trash"
 msgstr "移到废纸篓"
 
+msgid "Move {name}   to  {position}"
+msgstr "将 {name} 移到  {position}"
+
+msgid "Move {n} Section   to  {position}"
+msgid_plural "Move {n} Sections   to  {position}"
+msgstr[0] "将 {n} 个段落移到  {position}"
+
+msgid "Mute"
+msgstr "静音"
+
 msgid "Mute Regions"
 msgstr "静音片段"
 
 msgid "Navigate"
 msgstr "浏览"
 
+msgid "Never"
+msgstr "从不"
+
 msgid "New Audio Track"
 msgstr "新建音频轨道"
+
+msgid "New Bus"
+msgstr "新建总线"
 
 msgid "New Comp"
 msgstr "新建合成"
 
 msgid "New Region"
 msgstr "新片段"
+
+msgid "New Sampler track"
+msgstr "新建采样器轨道"
+
+msgid "New Section at the End"
+msgstr "在末尾新建段落"
 
 msgid "New Software Instrument Track"
 msgstr "新建软件乐器轨道"
@@ -368,8 +647,23 @@ msgstr "从模板新建"
 msgid "New…"
 msgstr "新建…"
 
+msgid "No Output"
+msgstr "没有输出"
+
+msgid "No Overlap"
+msgstr "无重叠"
+
+msgid "No Send"
+msgstr "没有发送"
+
+msgid "No Sound"
+msgstr "没有声音"
+
 msgid "No Templates"
 msgstr "没有模板"
+
+msgid "None"
+msgstr "无"
 
 msgid "Normalize Region Gain…"
 msgstr "正常化片段增益…"
@@ -394,11 +688,45 @@ msgctxt "month"
 msgid "Oct"
 msgstr "10月"
 
+msgid "Off"
+msgstr "关"
+
+msgid "Off for Everybody"
+msgstr "对所有人关闭"
+
+msgid "Older"
+msgstr "较旧"
+
+msgid "Older sound · "
+msgstr "旧声音 · "
+
+msgid "On"
+msgstr "开"
+
 msgid "Open Recent"
 msgstr "打开最近使用"
 
+msgid "Open a project to test the microphone."
+msgstr "请打开一个项目来测试麦克风。"
+
+msgid "Open in Audio Editor"
+msgstr "在音频编辑器中打开"
+
+msgid "Open in Piano Roll"
+msgstr "在钢琴卷帘中打开"
+
 msgid "Open…"
 msgstr "打开…"
+
+msgid "Orange"
+msgstr "橙色"
+
+msgctxt "fade"
+msgid "Out"
+msgstr "出"
+
+msgid "Overlap"
+msgstr "重叠"
 
 msgid "Overlapping Audio Recordings"
 msgstr "重叠音频录音"
@@ -409,11 +737,41 @@ msgstr "重叠 MIDI 录音"
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
 
+msgid "Pan"
+msgstr "声像"
+
 msgid "Paste"
 msgstr "粘贴"
 
+msgid "Paste Automation"
+msgstr "粘贴自动化"
+
+msgid "Paste Chords"
+msgstr "粘贴和弦"
+
+msgid "Paste Regions"
+msgstr "粘贴片段"
+
+msgid "Paste Tempo Points"
+msgstr "粘贴速度点"
+
+msgid "Pencil"
+msgstr "铅笔"
+
+msgid "Pencil tool. Draws automation and adds regions"
+msgstr "铅笔工具。绘制自动化，添加片段"
+
 msgid "People"
 msgstr "成员"
+
+msgid "Pink"
+msgstr "粉色"
+
+msgid "Pinned"
+msgstr "已固定"
+
+msgid "Pitch"
+msgstr "音高"
 
 msgid "Play from Selection"
 msgstr "从选择位置播放"
@@ -424,6 +782,24 @@ msgstr "播放或停止"
 msgid "Play or Stop Selected Audio File"
 msgstr "播放或停止所选音频文件"
 
+msgid "Pointer"
+msgstr "指针"
+
+msgid "Pointer tool"
+msgstr "指针工具"
+
+msgid "Polyphonic"
+msgstr "复音"
+
+msgid "Post Fader"
+msgstr "推子后"
+
+msgid "Post Pan"
+msgstr "后声像"
+
+msgid "Pre Fader"
+msgstr "推子前"
+
 msgid "Project or Section…"
 msgstr "项目或部分…"
 
@@ -432,6 +808,15 @@ msgstr "用它创建的项目不受影响。"
 
 msgid "Projects that began with the old one stay as they are."
 msgstr "用旧模板创建的项目不受影响。"
+
+msgid "Purple"
+msgstr "紫色"
+
+msgid "Quantize"
+msgstr "量化"
+
+msgid "Quantize Selected Notes"
+msgstr "量化所选音符"
 
 msgid "Quantize Selected Regions"
 msgstr "量化所选片段"
@@ -448,11 +833,26 @@ msgstr "退出 Moss"
 msgid "Quit anyway?"
 msgstr "仍要退出吗？"
 
+msgid "Ramp   {percent} %"
+msgstr "渐变   {percent} %"
+
+msgid "Ramp to Next Tempo"
+msgstr "渐变到下一个速度"
+
 msgid "Record"
+msgstr "录音"
+
+msgid "Record Enable"
+msgstr "录音启用"
+
+msgid "Recording"
 msgstr "录音"
 
 msgid "Recover"
 msgstr "恢复"
+
+msgid "Red"
+msgstr "红色"
 
 msgid "Redo"
 msgstr "重做"
@@ -463,11 +863,29 @@ msgstr "片段为音频文件…"
 msgid "Regions in Place…"
 msgstr "原位并轨片段…"
 
+msgid "Remove Fade"
+msgstr "移除渐变"
+
+msgid "Remove Overlaps"
+msgstr "移除重叠"
+
+msgid "Rename Comp"
+msgstr "给合成重新命名"
+
+msgid "Rename Marker"
+msgstr "给标记重新命名"
+
 msgid "Rename Marker…"
 msgstr "给标记重新命名…"
 
 msgid "Rename Regions…"
 msgstr "给片段重新命名…"
+
+msgid "Rename Section"
+msgstr "给段落重新命名"
+
+msgid "Rename Take"
+msgstr "给分段重新命名"
 
 msgid "Rename Take or Comp…"
 msgstr "给分段或合成重新命名…"
@@ -475,8 +893,24 @@ msgstr "给分段或合成重新命名…"
 msgid "Rename Track…"
 msgstr "给轨道重新命名…"
 
+msgid "Rename {n} Track…"
+msgid_plural "Rename {n} Tracks…"
+msgstr[0] "给 {n} 个轨道重新命名…"
+
+msgid "Rename “{name}”…"
+msgstr "给“{name}”重新命名…"
+
+msgid "Rename…"
+msgstr "重新命名…"
+
 msgid "Render Track for Others"
 msgstr "为其他人渲染轨道"
+
+msgid "Render for Others"
+msgstr "为其他人渲染"
+
+msgid "Repeat Notes"
+msgstr "重复音符"
 
 msgid "Repeat Regions"
 msgstr "重复片段"
@@ -489,6 +923,9 @@ msgstr "要替换模板“{name}”吗？"
 
 msgid "Report a Problem…"
 msgstr "报告问题…"
+
+msgid "Reset All"
+msgstr "全部还原"
 
 msgid "Reset All Flex Edits"
 msgstr "还原所有 Flex 编辑"
@@ -526,6 +963,15 @@ msgstr "保存为模板…"
 msgid "Saved the template “{name}”."
 msgstr "已保存模板“{name}”。"
 
+msgid "Scissors"
+msgstr "剪刀"
+
+msgid "Scissors tool. Click a region to split it there"
+msgstr "剪刀工具。点按片段，在该处拆分"
+
+msgid "Search Parameters"
+msgstr "搜索参数"
+
 msgid "Search Project Audio"
 msgstr "搜索项目音频"
 
@@ -550,6 +996,18 @@ msgstr "选择上一个分段或合成"
 msgid "Select Previous Track"
 msgstr "选择上一个轨道"
 
+msgid "Select Take"
+msgstr "选择分段"
+
+msgid "Select a track with enough tracks below it to paste these regions."
+msgstr "请选择一个下方有足够轨道的轨道，再粘贴这些片段。"
+
+msgid "Select an existing instrument."
+msgstr "请选择一个现有的乐器。"
+
+msgid "Select one audio region to convert."
+msgstr "请选择一个要转换的音频片段。"
+
 msgid "Selected Tracks as Audio Files…"
 msgstr "所选轨道为音频文件…"
 
@@ -558,6 +1016,9 @@ msgstr "原位并轨所选轨道…"
 
 msgid "Selection as MIDI File…"
 msgstr "所选内容为 MIDI 文件…"
+
+msgid "Send to {name}"
+msgstr "发送到 {name}"
 
 msgctxt "month"
 msgid "Sep"
@@ -584,17 +1045,32 @@ msgstr "按播放头设定出点定位符"
 msgid "Set Rounded Locators by Selection and Enable Cycle"
 msgstr "按所选内容设定取整定位符并启用循环"
 
+msgid "Set Vibrato to 0"
+msgstr "将颤音设定为 0"
+
+msgid "Set to Original Pitch"
+msgstr "设定为原始音高"
+
+msgid "Set to Perfect Pitch"
+msgstr "设定为完美音高"
+
 msgid "Settings…"
 msgstr "设置…"
 
 msgid "Share…"
 msgstr "共享…"
 
+msgid "Show Automation"
+msgstr "显示自动化"
+
 msgid "Show Templates in Files"
 msgstr "在“文件”中显示模板"
 
 msgid "Show Templates in Finder"
 msgstr "在访达中显示模板"
+
+msgid "Show in Tracks Area"
+msgstr "在轨道区域中显示"
 
 msgid "Show/Hide All Plug-in Windows"
 msgstr "显示/隐藏所有插件窗口"
@@ -641,14 +1117,32 @@ msgstr "显示/隐藏分段"
 msgid "Show/Hide Tempo Track"
 msgstr "显示/隐藏速度轨道"
 
+msgid "Signature"
+msgstr "拍号/调号"
+
+msgid "Slice Regions"
+msgstr "给片段切片"
+
 msgid "Slice at Flex Markers"
 msgstr "在 Flex 标记处切片"
 
 msgid "Slice at Transient Markers"
 msgstr "在瞬变标记处切片"
 
+msgid "Slicing"
+msgstr "切片"
+
+msgid "Smart"
+msgstr "敏捷"
+
+msgid "Snap"
+msgstr "吸附"
+
 msgid "Snap to Grid"
 msgstr "吸附到网格"
+
+msgid "Solo"
+msgstr "独奏"
 
 msgid "Some changes haven’t reached the server."
 msgstr "有些更改还没有传到服务器。"
@@ -661,11 +1155,26 @@ msgctxt "key"
 msgid "Space"
 msgstr "空格键"
 
+msgid "Split Notes at Playhead Position"
+msgstr "在播放头位置拆分音符"
+
+msgid "Split Region at This Transient"
+msgstr "在此瞬变处拆分片段"
+
 msgid "Split Regions at Playhead Position"
 msgstr "在播放头位置拆分片段"
 
+msgid "Split Section at Playhead Position"
+msgstr "在播放头位置拆分段落"
+
 msgid "Stay Offline"
 msgstr "保持离线"
+
+msgid "Straight"
+msgstr "直线"
+
+msgid "Stretch"
+msgstr "伸展"
 
 msgid "Take Folder"
 msgstr "分段文件夹"
@@ -673,8 +1182,18 @@ msgstr "分段文件夹"
 msgid "Take Over Instrument"
 msgstr "接手乐器"
 
+msgid "Take Over {n} Instrument"
+msgid_plural "Take Over {n} Instruments"
+msgstr[0] "接手 {n} 个乐器"
+
+msgid "Take Over “{name}” from {who}"
+msgstr "从 {who} 接手“{name}”"
+
 msgid "Takes"
 msgstr "分段"
+
+msgid "Tempo"
+msgstr "速度"
 
 msgid "The current recording hasn’t reached the server."
 msgstr "当前的录音还没有传到服务器。"
@@ -688,6 +1207,9 @@ msgstr "其他人的文件还没有全部传到，项目就关闭了。"
 msgid "The server refused the connection. Open Share to see why and reconnect."
 msgstr "服务器拒绝了连接。请打开“共享”查看原因并重新连接。"
 
+msgid "The sound file of this recording is not on this Mac yet, so Moss cannot look for the hits in it."
+msgstr "这个录音的声音文件还不在这台 Mac 上，所以 Moss 无法查找其中的瞬变。"
+
 msgid "The template “{name}” is not saved yet. {anyway}"
 msgstr "模板“{name}”还没有保存好。{anyway}"
 
@@ -697,6 +1219,15 @@ msgstr "找不到模板“{name}”。"
 msgid "The template “{name}” was not saved. {why}"
 msgstr "未能保存模板“{name}”。{why}"
 
+msgid "There are no redundant automation points."
+msgstr "没有多余的自动化点。"
+
+msgid "There is no automation to delete."
+msgstr "没有可删除的自动化。"
+
+msgid "This channel cannot hold regions. Choose an audio or software instrument track."
+msgstr "这个通道不能放置片段。请选择音频轨道或软件乐器轨道。"
+
 msgid "This is Moss {version}."
 msgstr "当前版本是 Moss {version}。"
 
@@ -705,6 +1236,12 @@ msgstr "这个项目通过 {server} 共享。要连接吗？"
 
 msgid "This project is still in the server's session list."
 msgstr "这个项目还列在服务器的共享项目列表里。"
+
+msgid "Time Signature Change Here…"
+msgstr "在此更改拍号…"
+
+msgid "Time Signature Change at Playhead…"
+msgstr "在播放头处更改拍号…"
 
 msgid "Toggle Channel Strip Mute"
 msgstr "开关通道条静音"
@@ -718,6 +1255,9 @@ msgstr "开关轨道录音启用"
 msgid "Track"
 msgstr "轨道"
 
+msgid "Track Color…"
+msgstr "轨道颜色…"
+
 msgid "Transpose +1 Octave"
 msgstr "移调 +1 个八度"
 
@@ -730,6 +1270,15 @@ msgstr "移调 −1 个八度"
 msgid "Transpose −1 Semitone"
 msgstr "移调 −1 个半音"
 
+msgid "Trim"
+msgstr "修剪"
+
+msgid "Turn Off Loop"
+msgstr "关闭循环"
+
+msgid "Turn off Flex to use Reverse."
+msgstr "请先关闭 Flex，再使用倒转。"
+
 msgid "Undo"
 msgstr "撤销"
 
@@ -738,6 +1287,10 @@ msgstr "撤销历史记录"
 
 msgid "Unfreeze Track"
 msgstr "解冻轨道"
+
+msgid "Unfreeze {n} Track"
+msgid_plural "Unfreeze {n} Tracks"
+msgstr[0] "解冻 {n} 个轨道"
 
 msgid "Unknown date"
 msgstr "未知日期"
@@ -748,17 +1301,29 @@ msgstr "解开分段文件夹"
 msgid "Unpack Take Folder to New Tracks"
 msgstr "将分段文件夹解开到新轨道"
 
+msgid "Up to date"
+msgstr "已是最新"
+
 msgid "Update to Moss {version}…"
 msgstr "更新到 Moss {version}…"
 
 msgid "Use a real Plug-ins folder."
 msgstr "“Plug-ins”必须是一个真正的文件夹。"
 
+msgid "Version {number}"
+msgstr "版本 {number}"
+
 msgid "View"
 msgstr "显示"
 
+msgid "Volume"
+msgstr "音量"
+
 msgid "Wait"
 msgstr "等待"
+
+msgid "Waiting for sound · "
+msgstr "正在等待声音 · "
 
 msgid "What's New in Moss"
 msgstr "Moss 新功能"
@@ -766,17 +1331,44 @@ msgstr "Moss 新功能"
 msgid "Window"
 msgstr "窗口"
 
+msgid "Without Effects"
+msgstr "无效果"
+
+msgid "Without effects · "
+msgstr "无效果 · "
+
 msgid "Without them, their regions stay silent in the copy for good. Moss can wait, and then save the copy by itself."
 msgstr "缺少这些文件，副本里对应的片段会一直没有声音。Moss 可以等文件传齐，再自动保存副本。"
 
 msgid "Without them, their regions stay silent in the template for good. Moss can wait, and then save the template by itself."
 msgstr "缺少这些文件，模板里对应的片段会一直没有声音。Moss 可以等文件传齐，再自动保存模板。"
 
+msgid "X-Fade"
+msgstr "交叉渐变"
+
+msgid "Yellow"
+msgstr "黄色"
+
+msgid "You hear it as it was before the last changes. The new sound follows."
+msgstr "你听到的是最近更改之前的声音。新声音随后就到。"
+
+msgid "You hear it without {names} until its owner’s Mac has sent the sound."
+msgstr "在所有者的 Mac 发来声音之前，你听到的声音不含{names}。"
+
+msgid "You monitor the input without this plug-in. Recorded regions use its owner’s sound."
+msgstr "你监听的输入不经过此插件。录好的片段会使用其所有者那里的声音。"
+
+msgid "Zoom Horizontal   {out} {closer} or ⌘− ⌘+. Hold ⌃⌥ and drag around an area, or click to go back"
+msgstr "水平缩放   {out} {closer} 或 ⌘− ⌘+。按住 ⌃⌥ 拖出一个区域来放大，点按则返回"
+
 msgid "Zoom Horizontal In"
 msgstr "水平放大"
 
 msgid "Zoom Horizontal Out"
 msgstr "水平缩小"
+
+msgid "Zoom Vertical   {lower} {higher}"
+msgstr "垂直缩放   {lower} {higher}"
 
 msgid "Zoom Vertical In"
 msgstr "垂直放大"
@@ -787,8 +1379,28 @@ msgstr "垂直缩小"
 msgid "Zoom to Fit Selection or All Contents"
 msgstr "缩放以适合所选内容或所有内容"
 
+msgid "choose a version of this region"
+msgstr "请选择这个片段的一个版本"
+
 msgid "macOS could not open the window. {error}"
 msgstr "macOS 无法打开窗口。{error}"
+
+msgid "one more region"
+msgid_plural "{n} more regions"
+msgstr[0] "另外 {n} 个片段"
+
+msgid "the takes changed or are missing here. Copy the folder again or flatten it before copying"
+msgstr "分段已更改或在此处缺失。请重新拷贝分段文件夹，或先展平再拷贝"
+
+msgid "{action}   Position  {position}     Length  {length} ticks"
+msgstr "{action}  ·  位置  {position}     长度  {length} 音位"
+
+msgid "{action}  ·  {n} sample"
+msgid_plural "{action}  ·  {n} samples"
+msgstr[0] "{action}  ·  {n} 个采样"
+
+msgid "{bpm} BPM   at  {position}"
+msgstr "{bpm} BPM   位于  {position}"
 
 msgid "{command}: {way}"
 msgstr "{command}：{way}"
@@ -796,8 +1408,17 @@ msgstr "{command}：{way}"
 msgid "{day} at {time} · {seconds} seconds. Recover this recording where it started?"
 msgstr "{day} {time} · {seconds} 秒。要把这段录音恢复到原来的位置吗？"
 
+msgid "{input} and following"
+msgstr "从 {input} 起依次"
+
 msgid "{month} {day}, {year}"
 msgstr "{year}年{month}{day}日"
+
+msgid "{more} more"
+msgstr "另外 {more} 项"
+
+msgid "{more} more. Type a part of the name"
+msgstr "还有 {more} 个。请键入名称的一部分"
 
 msgid "{names} and {last}"
 msgstr "{names} 和 {last}"
@@ -805,12 +1426,38 @@ msgstr "{names} 和 {last}"
 msgid "{names} and {more} more are still working on this project."
 msgstr "{names} 和另外 {more} 人还在编辑这个项目。"
 
+msgid "{names} did not go along."
+msgstr "{names} 没有一起移动。"
+
+msgid "{names} did not go along. {track} has no matching control that can take it."
+msgid_plural "{names} did not go along. {track} has no matching control that can take them."
+msgstr[0] "{names} 没有一起移动。{track} 上没有可以接收的对应控制项。"
+
 msgid "{names} is still working on this project."
 msgid_plural "{names} are still working on this project."
 msgstr[0] "{names} 还在编辑这个项目。"
 
+msgid "{name}   Position  {position}    Length  {length}"
+msgstr "{name}  ·  位置  {position}    长度  {length}"
+
+msgid "{name}   at  {position}"
+msgstr "{name}  ·  位于  {position}"
+
+msgid "{name}   until  {position}"
+msgstr "{name}  ·  结束于  {position}"
+
+msgid "{n} automation point was redundant."
+msgid_plural "{n} automation points were redundant."
+msgstr[0] "有 {n} 个自动化点是多余的，已删除。"
+
 msgid "{pending} {anyway}"
 msgstr "{pending}{anyway}"
+
+msgid "{regions} did not move, because a note would leave C−2 to G8. Transpose by less."
+msgstr "{regions}没有移动，因为会有音符超出 C−2 到 G8 的范围。请减小移调幅度。"
+
+msgid "“{name}” at bar {bar}"
+msgstr "第 {bar} 小节的“{name}”"
 
 msgid "“{name}” is not a Moss project. Choose a folder that ends in .moss."
 msgstr "“{name}”不是 Moss 项目。请选择以 .moss 结尾的文件夹。"

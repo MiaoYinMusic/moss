@@ -17,6 +17,7 @@ use gpui::{
     PinchEvent, Render, canvas, div, fill,
 };
 use moss_project_model::{PitchNote, PitchScale, SAMPLE_RATE, gain_of};
+use moss_ui_kit::words::Text;
 
 /// One press of a zoom key, as in the tracks area.
 const ZOOM_STEP: f64 = 1.25;
@@ -34,11 +35,11 @@ const SCALES: [(&str, u16); 3] = [
     ("Minor", PitchScale::MINOR),
 ];
 
-pub fn mode_name(mode: FlexMode) -> &'static str {
+pub fn mode_name(mode: FlexMode) -> Text {
     match mode {
-        FlexMode::Slicing => "Slicing",
-        FlexMode::Polyphonic => "Polyphonic",
-        FlexMode::Pitch => "Flex Pitch",
+        FlexMode::Slicing => n!("Slicing"),
+        FlexMode::Polyphonic => n!("Polyphonic"),
+        FlexMode::Pitch => n!("Flex Pitch"),
     }
 }
 
@@ -291,7 +292,7 @@ impl AudioEditor {
                 editor.grid.is_on = !editor.grid.is_on;
                 cx.notify();
             }));
-        let mode_name = mode.map_or("Off", mode_name);
+        let mode_name = mode.map_or("Off", |mode| mode_name(mode).look_up());
         widgets::toolbar()
             // Keep related controls together when the inspector or a side
             // panel leaves too little room for one row.
@@ -341,7 +342,7 @@ impl AudioEditor {
             .child(widgets::group().child(snap).child(self.menu_button(
                 Menu::Snap,
                 "audio-menu",
-                self.grid.snap.label(),
+                self.grid.snap.label().look_up(),
                 cx,
             )))
     }
@@ -352,11 +353,16 @@ impl AudioEditor {
         };
         let modes = [FlexMode::Slicing, FlexMode::Polyphonic, FlexMode::Pitch].map(|mode| {
             let (name, is_used) = (mode_name(mode), c.mode == Some(mode));
-            let id = format!("flex-{name}");
-            MenuLine::new(id, name, is_used, move |editor: &mut Self, _, cx| {
-                editor.menu = None;
-                cx.emit(AudioEvent::SetMode(mode));
-            })
+            let id = format!("flex-{}", name.0);
+            MenuLine::new(
+                id,
+                name.look_up(),
+                is_used,
+                move |editor: &mut Self, _, cx| {
+                    editor.menu = None;
+                    cx.emit(AudioEvent::SetMode(mode));
+                },
+            )
         });
         modes.into()
     }
@@ -364,12 +370,17 @@ impl AudioEditor {
     fn snap_lines(&self) -> Vec<MenuLine<Self>> {
         let snaps = Snap::ALL.map(|snap| {
             let (name, is_used) = (snap.label(), self.grid.snap == snap);
-            let id = format!("audio-{name}");
-            MenuLine::new(id, name, is_used, move |editor: &mut Self, _, _| {
-                editor.grid.snap = snap;
-                editor.grid.is_on = true;
-                editor.menu = None;
-            })
+            let id = format!("audio-{}", name.0);
+            MenuLine::new(
+                id,
+                name.look_up(),
+                is_used,
+                move |editor: &mut Self, _, _| {
+                    editor.grid.snap = snap;
+                    editor.grid.is_on = true;
+                    editor.menu = None;
+                },
+            )
         });
         snaps.into()
     }

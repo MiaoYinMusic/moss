@@ -273,7 +273,7 @@ impl PianoRoll {
             || title.clone(),
             |owner| format!("Locked by {owner} · {title}"),
         );
-        let snap = self.grid.snap.label();
+        let snap = self.grid.snap.label().look_up();
         let chosen = self.selected.len() + self.selected_in_strip();
         let tool = |id, label, shape, tip, pencil| {
             widgets::icon_button(id, label, shape, self.pencil == pencil)
@@ -468,13 +468,18 @@ impl PianoRoll {
 
     fn snap_lines(&self) -> Vec<MenuLine<Self>> {
         let lines = Snap::ALL.map(|snap| {
-            let id = format!("roll-{}", snap.label());
+            let id = format!("roll-{}", snap.label().0);
             let is_used = self.grid.snap == snap;
-            MenuLine::new(id, snap.label(), is_used, move |r: &mut Self, _, _| {
-                r.grid.snap = snap;
-                r.grid.is_on = true;
-                r.snap_menu = false;
-            })
+            MenuLine::new(
+                id,
+                snap.label().look_up(),
+                is_used,
+                move |r: &mut Self, _, _| {
+                    r.grid.snap = snap;
+                    r.grid.is_on = true;
+                    r.snap_menu = false;
+                },
+            )
         });
         lines.into()
     }

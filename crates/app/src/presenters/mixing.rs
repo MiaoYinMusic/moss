@@ -10,6 +10,7 @@ use moss_project_model::{
     SlotId, SourceId, TICKS_PER_QUARTER, Track, TrackId, TrackKind, VersionId,
 };
 use moss_project_session::{Changed, Meters, RegionSound, Session, SessionError, SlotStatus};
+use moss_ui_kit::words;
 
 use super::audio;
 use super::library::{self, Library};
@@ -359,7 +360,7 @@ impl Mixing {
                 let track = session
                     .project()
                     .slot(slot_id(slot))
-                    .ok_or("Select an existing instrument.")?
+                    .ok_or(n!("Select an existing instrument.").0)?
                     .track;
                 self.new_effect = Some(session.insert_instrument(track, kind)?);
             }
@@ -491,24 +492,19 @@ fn transpose(
         let track = project.track(clip.track).filter(|_| clip.name.is_empty());
         let name = track.map_or(&clip.name, |track| &track.name);
         let bar = project.bars().at(clip.start).index + 1;
-        format!("“{name}” at bar {bar}")
+        t!("“{name}” at bar {bar}", name, bar)
     });
     let mut named: Vec<_> = named.collect();
-    match stay.len().saturating_sub(NAMED) {
-        0 => {}
-        1 => named.push("one more region".to_owned()),
-        more => named.push(format!("{more} more regions")),
+    if stay.len() > NAMED {
+        let more = stay.len() - NAMED;
+        named.push(t!(more, "one more region" | "{n} more regions"));
     }
-    let Some(last) = named.pop() else {
-        return Ok(None);
-    };
-    let regions = match named.is_empty() {
-        true => last,
-        false => format!("{} and {last}", named.join(", ")),
-    };
-    Ok(Some(format!(
-        "{regions} did not move, because a note would leave C−2 to G8. Transpose by less."
-    )))
+    Ok((!named.is_empty()).then(|| {
+        t!(
+            "{regions} did not move, because a note would leave C−2 to G8. Transpose by less.",
+            regions = words::listed(&named)
+        )
+    }))
 }
 
 /// Moves notes and hits to the grid, in one step.
@@ -565,7 +561,7 @@ fn quantize_with(
     };
     // What is too large for the others must not change this copy alone.
     session
-        .edit(|e| e.group_within(moss_project_session::MAX_CHANGE, "Quantize", quantize))
+        .edit(|e| e.group_within(moss_project_session::MAX_CHANGE, n!("Quantize").0, quantize))
         .map_err(Into::into)
 }
 
@@ -644,7 +640,7 @@ fn strip(session: &Session, track: &Track) -> StripData {
         output: track
             .output
             .map(name_of)
-            .or_else(|| (track.id != TrackId::OUTPUT).then(|| "No Output".into())),
+            .or_else(|| (track.id != TrackId::OUTPUT).then(|| t!("No Output").into())),
         automation: AutomationData {
             mode: session.automation_mode(track.id),
             has_curves: !project.automated(track.id).is_empty(),
@@ -687,7 +683,9 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
             let source = session.track_state(slot.track).input_monitoring;
             let state = if !slot.bypassed && source == moss_project_session::InputMonitoring::Input
             {
-                let why = "You monitor the input without this plug-in. Recorded regions use its owner’s sound.";
+                let why = t!(
+                    "You monitor the input without this plug-in. Recorded regions use its owner’s sound."
+                );
                 SlotState::Missing(why.into())
             } else {
                 SlotState::Ready
@@ -696,7 +694,7 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
         }
         // On a bus, it has to run here to be heard.
         SlotStatus::NotInstalled if locked_by.is_some() => {
-            let why = "It is not installed on this Mac, so you hear the bus without it.";
+            let why = t!("It is not installed on this Mac, so you hear the bus without it.");
             (SlotState::Missing(why.into()), false, locked_by)
         }
         status if locked_by.is_some() => (slot_status(status), false, locked_by),
@@ -744,7 +742,7 @@ fn slot_status(status: SlotStatus) -> SlotState {
         SlotStatus::Late => SlotState::Late,
         SlotStatus::Crashed(reason) => SlotState::Crashed(reason),
         SlotStatus::NotInstalled => {
-            SlotState::Missing("Install the plug-in and rescan it in Settings.".into())
+            SlotState::Missing(t!("Install the plug-in and rescan it in Settings.").into())
         }
     }
 }
@@ -765,7 +763,7 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
                 (
                     v.id.raw(),
                     if v.name.is_empty() {
-                        format!("Version {}", n + 1)
+                        t!("Version {number}", number = n + 1)
                     } else {
                         v.name.clone()
                     },
@@ -774,13 +772,13 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
             .collect();
         choices.reverse();
         let status = match session.region_sound(clip.id) {
-            _ if clip.pinned.is_some() => "Pinned",
-            Some(RegionSound::UpToDate) => "Up to date",
-            Some(RegionSound::Older) => "Older",
-            Some(RegionSound::Pinned) => "Pinned",
-            Some(RegionSound::Loading) => "Loading…",
-            Some(RegionSound::WithoutEffects) => "Without Effects",
-            _ => "No Sound",
+            _ if clip.pinned.is_some() => t!("Pinned"),
+            Some(RegionSound::UpToDate) => t!("Up to date"),
+            Some(RegionSound::Older) => t!("Older"),
+            Some(RegionSound::Pinned) => t!("Pinned"),
+            Some(RegionSound::Loading) => t!("Loading…"),
+            Some(RegionSound::WithoutEffects) => t!("Without Effects"),
+            _ => t!("No Sound"),
         };
         RegionVersion {
             status,
@@ -801,13 +799,13 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
         colour: clip.colour,
         reverse: clip.reverse,
         reverse_reason: if clip.chosen.is_some() {
-            Some("Flatten the folder to reverse a single recording.")
+            Some(t!("Flatten the folder to reverse a single recording."))
         } else if session
             .project()
             .track(clip.track)
             .is_some_and(|t| !moss_project_model::FlexMode::allows_reverse(t.flex))
         {
-            Some("Turn off Flex to use Reverse.")
+            Some(t!("Turn off Flex to use Reverse."))
         } else {
             None
         },
@@ -858,7 +856,9 @@ fn edit_regions(e: &mut Editor, event: &RegionEvent) -> Result<(), EditError> {
                     .version(v)
                     .is_none_or(|v| v.source != clip.source)
             }) {
-                return Err(EditError::Impossible("choose a version of this region"));
+                return Err(EditError::Impossible(
+                    n!("choose a version of this region").0,
+                ));
             }
             e.pin_version(id, version)
         }
@@ -870,11 +870,12 @@ fn edit_regions(e: &mut Editor, event: &RegionEvent) -> Result<(), EditError> {
         SetTranspose { regions, semitones } => {
             e.set_region_transpose(&ids(regions), i32::from(*semitones))
         }
-        SetVelocity { regions, offset } => {
-            edit_notes(e, &ids(regions), "Change Velocity", |e, source, notes| {
-                e.change_velocity(source, notes, (*offset).into())
-            })
-        }
+        SetVelocity { regions, offset } => edit_notes(
+            e,
+            &ids(regions),
+            n!("Change Velocity").0,
+            |e, source, notes| e.change_velocity(source, notes, (*offset).into()),
+        ),
     }
 }
 

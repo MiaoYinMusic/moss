@@ -20,8 +20,27 @@ crates/app/src/issue_report.rs
 crates/ui-kit/src/words/plural.rs
 
 # Drawings, a font, and the names of places where keys work.
+crates/app/src/timeline/paint.rs ".SystemUIFont"
 crates/ui-kit/src/editor_paint.rs ".SystemUIFont"
 crates/ui-kit/src/icons.rs
 crates/ui-kit/src/text_field/mod.rs "Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText"
+
+# A unit, and what stays as it is in Logic Pro.
+crates/app/src/menus/mod.rs "EqP"
+crates/app/src/presenters/mixing.rs "SC · {}"
+crates/app/src/timeline/gain.rs "{} dB"
+crates/app/src/timeline/track_header.rs "Latch"
+crates/app/src/timeline/track_header.rs "Read"
+crates/app/src/timeline/track_header.rs "Touch"
+crates/app/src/timeline/track_header.rs "Write"
+
+# Names of takes and sections in the song.
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Bridge"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Chorus"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Intro"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Outro"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Verse"
+crates/app/src/timeline/paint.rs "Take {take}"
+crates/app/src/timeline/paint.rs "Take {}"

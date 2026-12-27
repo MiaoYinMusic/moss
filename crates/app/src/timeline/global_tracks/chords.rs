@@ -435,7 +435,9 @@ impl Timeline {
         };
         let ids = self.document.update(cx, |w, cx| {
             w.edit(cx, |e| {
-                e.group("Paste Chords", |e| e.write_chords(at..last + len, &changes))
+                e.group(n!("Paste Chords").0, |e| {
+                    e.write_chords(at..last + len, &changes)
+                })
             })
         });
         if let Some(ids) = ids {

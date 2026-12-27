@@ -20,6 +20,7 @@ use crate::macos::{self, MicrophoneAccess};
 use crate::presenters::people::call_problem;
 use crate::project_window::notifications::Notices;
 use crate::widgets::theme;
+use moss_ui_kit::words;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Selection {
@@ -123,9 +124,9 @@ impl SoundMark {
     /// In front of the name of the region.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Waiting => "Waiting for sound · ",
-            Self::Older => "Older sound · ",
-            Self::WithoutEffects => "Without effects · ",
+            Self::Waiting => t!("Waiting for sound · "),
+            Self::Older => t!("Older sound · "),
+            Self::WithoutEffects => t!("Without effects · "),
         }
     }
 }
@@ -1087,18 +1088,21 @@ impl Workspace {
     pub fn sound_hint(&self, clip: &Clip) -> Option<String> {
         Some(match self.sound_mark(clip)? {
             SoundMark::Waiting => {
-                "Its sound file is not on this Mac yet. It arrives by itself.".to_owned()
+                t!("Its sound file is not on this Mac yet. It arrives by itself.").to_owned()
             }
             SoundMark::Older => {
-                "You hear it as it was before the last changes. The new sound follows.".to_owned()
+                t!("You hear it as it was before the last changes. The new sound follows.")
+                    .to_owned()
             }
             SoundMark::WithoutEffects => {
                 let project = self.project();
                 let missing = self.session().missing_effects(clip.id).iter();
                 let missing = missing.filter_map(|slot| project.slot(*slot));
                 let names = missing.map(|slot| format!("“{}”", slot.device.name()));
-                let names = names.collect::<Vec<_>>().join(" and ");
-                format!("You hear it without {names} until its owner’s Mac has sent the sound.")
+                t!(
+                    "You hear it without {names} until its owner’s Mac has sent the sound.",
+                    names = words::listed(&names.collect::<Vec<_>>())
+                )
             }
         })
     }
@@ -1194,8 +1198,8 @@ impl Workspace {
 /// What a menu and a button call it for so many tracks.
 pub fn freeze_again(tracks: usize) -> SharedString {
     match tracks {
-        0 | 1 => "Freeze Again".into(),
-        n => format!("Freeze {n} Tracks Again").into(),
+        0 | 1 => t!("Freeze Again").into(),
+        n => t!(n, "Freeze {n} Track Again" | "Freeze {n} Tracks Again").into(),
     }
 }
 
