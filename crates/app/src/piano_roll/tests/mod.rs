@@ -282,6 +282,16 @@ fn selection_band_shift_click_and_navigation_follow_time(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_number_of_selected_notes_stays_in_a_narrow_window(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    r.cx.simulate_click(r.at(1200 * T, 60), NONE);
+    let wide = r.cx.debug_bounds("roll-chosen").unwrap().size.width;
+    r.cx.simulate_resize(size(px(400.0), px(320.0)));
+    let narrow = r.cx.debug_bounds("roll-chosen").unwrap().size.width;
+    assert_eq!(narrow, wide);
+}
+
+#[gpui::test]
 fn move_copy_and_resize_apply_one_delta_to_the_chord(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let a = r.at(1200 * T, 60);

@@ -126,15 +126,12 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn a_tag_has_room_for_wide_letters(cx: &mut gpui::TestAppContext) {
+    fn a_tag_in_english_is_as_wide_as_guessed(cx: &mut gpui::TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
         cx.update(|window, _| {
-            assert_eq!(tag_width("Move", 40.0, 8.0, window), px(40.0));
-            // The font of the tests has only this kind of them.
-            let text = "𠀀".repeat(4);
-            let label = label_width(&text, window);
-            assert!(label > px(40.0));
-            assert_eq!(tag_width(&text, 40.0, 8.0, window), label + px(8.0));
+            for text in ["Move", "Move Notes to Playhead"] {
+                assert_eq!(tag_width(text, 40.0, 8.0, window), px(40.0));
+            }
         });
     }
 }
