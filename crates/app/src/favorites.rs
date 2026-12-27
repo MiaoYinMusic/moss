@@ -9,7 +9,7 @@ use gpui::{
 use moss_project_session::{PluginFavorites, PluginGroup, Profile, SessionError};
 
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::{self, Floating, theme};
+use crate::widgets::{self, Floating, theme, words};
 use crate::widgets::{MenuLine, Menus};
 
 struct Shared {
@@ -40,13 +40,13 @@ pub fn problem(cx: &App) -> Option<String> {
     shared.profile.plugin_favorites().problem()
 }
 
-/// The windows follow after the current update.
+/// The windows follow after the current update. The error is English, also for agents.
 pub fn change(
     cx: &mut App,
     change: impl FnOnce(&mut PluginFavorites) -> Result<(), SessionError>,
 ) -> Result<(), String> {
     let shared = cx.try_global::<Shared>();
-    let profile = shared.ok_or("Reopen Moss to change the favorites.")?;
+    let profile = shared.ok_or(n!("Reopen Moss to change the favorites.").0)?;
     let result = profile.profile.plugin_favorites().change(change);
     refresh(cx);
     result.map_err(|error| error.to_string())
@@ -73,6 +73,14 @@ pub fn refresh(cx: &mut App) {
     }
 }
 
+fn star_label(is_on: bool) -> &'static str {
+    if is_on {
+        t!("Remove from Favorites")
+    } else {
+        t!("Add to Favorites")
+    }
+}
+
 /// The star at the right end of a line, which is the GPUI group `line`. An empty one
 /// shows only under the pointer, or if the line `is_marked`. The line does not get the
 /// click on it.
@@ -84,11 +92,7 @@ pub fn star(
     line: SharedString,
     toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let tip = if is_on {
-        "Remove from Favorites"
-    } else {
-        "Add to Favorites"
-    };
+    let tip = star_label(is_on);
     let (shape, color) = if is_on {
         (Icon::StarFilled, theme::cycle())
     } else {
@@ -116,7 +120,7 @@ pub fn star(
             }
         })
         .child(icon(shape, size, color));
-    widgets::findable(star, "plugin-star", format!("Star {name}"))
+    widgets::findable(star, "plugin-star", t!("Star {plugin}", plugin = name))
 }
 
 #[derive(Clone, PartialEq)]
@@ -184,7 +188,7 @@ impl FavoritesMenu {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut PluginFavorites) -> Result<(), SessionError>,
     ) -> bool {
-        self.error = change(cx, edit).err();
+        self.error = change(cx, edit).err().map(|error| words::say(&error));
         cx.notify();
         self.error.is_none()
     }
@@ -193,8 +197,8 @@ impl FavoritesMenu {
     fn ask_name(&mut self, group: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         let title = match group {
-            None => "New Group",
-            Some(_) => "Rename Group",
+            None => t!("New Group"),
+            Some(_) => t!("Rename Group"),
         };
         let accept = {
             let group = group.clone();
@@ -230,11 +234,7 @@ impl FavoritesMenu {
     fn plugin_lines(&self, key: &str, cx: &App) -> Vec<MenuLine<Self>> {
         let favorites = current(cx);
         let is_on = favorites.is_starred(key);
-        let label = if is_on {
-            "Remove from Favorites"
-        } else {
-            "Add to Favorites"
-        };
+        let label = star_label(is_on);
         let plugin = key.to_owned();
         let star = MenuLine::new("favorite", label, false, move |this: &mut Self, _, cx| {
             this.change(cx, |favorites| {
@@ -281,7 +281,7 @@ impl FavoritesMenu {
         let old = name.clone();
         let rename = MenuLine::new(
             "rename-plugin-group",
-            "Rename…",
+            t!("Rename…"),
             false,
             move |this: &mut Self, window, cx| this.ask_name(Some(old.clone()), window, cx),
         );
@@ -301,7 +301,7 @@ impl FavoritesMenu {
         let gone = name.clone();
         let delete = MenuLine::new(
             "delete-plugin-group",
-            "Delete Group",
+            t!("Delete Group"),
             false,
             move |this: &mut Self, _, cx| {
                 this.change(cx, |favorites| favorites.delete_group(&gone));
@@ -309,8 +309,8 @@ impl FavoritesMenu {
         );
         let mut lines = vec![
             rename,
-            to("plugin-group-up", "Move Up", up),
-            to("plugin-group-down", "Move Down", down),
+            to("plugin-group-up", t!("Move Up"), up),
+            to("plugin-group-down", t!("Move Down"), down),
             delete,
         ];
         for line in &mut lines {
@@ -353,7 +353,7 @@ impl FavoritesMenu {
 fn new_group() -> MenuLine<FavoritesMenu> {
     MenuLine::new(
         "new-plugin-group",
-        "New Group…",
+        t!("New Group…"),
         false,
         |this: &mut FavoritesMenu, window, cx| this.ask_name(None, window, cx),
     )

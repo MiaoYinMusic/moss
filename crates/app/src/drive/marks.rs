@@ -14,6 +14,7 @@ use gpui::{
     MissingGlyphSink, OwnedMenu, OwnedMenuItem, Pixels, PlatformTextSystem, RenderGlyphParams,
     Result, Size, TextRenderingMode,
 };
+use moss_project_session::{Effect, Instrument, MidiEffect};
 use moss_ui_kit::words::{self, MARKS};
 
 use crate::{application, widgets};
@@ -119,6 +120,10 @@ pub fn report(profile: &Path, code: ExitCode) -> ExitCode {
         let is_done =
             !include_str!("../../../../scripts/words-later.txt").contains("\ncrates/app/");
         for text in found.unmarked.iter().filter(|text| words::is_known(text)) {
+            if is_device(text) {
+                eprintln!("The window shows “{text}” in English. That is right for a device only.");
+                continue;
+            }
             eprintln!("The window shows “{text}” in English, but it has a translation.");
             if is_done {
                 code = ExitCode::FAILURE;
@@ -126,6 +131,15 @@ pub fn report(profile: &Path, code: ExitCode) -> ExitCode {
         }
     });
     code
+}
+
+/// The names of Moss's own effects and instruments stay English. Some are also a label with a
+/// translation, such as “Gain” for a knob, and nobody sees here which of them the window shows.
+fn is_device(text: &str) -> bool {
+    let effects = Effect::ALL.iter().map(|it| it.name());
+    let instruments = Instrument::ALL.iter().map(|it| it.name());
+    let midi_effects = MidiEffect::ALL.iter().map(|it| it.name());
+    (effects.chain(instruments).chain(midi_effects)).any(|name| name == text)
 }
 
 impl Found {

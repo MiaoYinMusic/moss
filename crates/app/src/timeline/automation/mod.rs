@@ -15,7 +15,7 @@ use moss_project_model::{
     TrackId,
 };
 use moss_project_session::{Session, built_in_parameter};
-use moss_ui_kit::words;
+use moss_ui_kit::{parameters, words};
 
 use crate::menus::Popup;
 use crate::timeline::global_tracks::Selected;
@@ -48,7 +48,7 @@ pub fn control_name(project: &Project, of: Automated, english: String) -> String
     match of {
         Automated::Parameter(..) => english,
         Automated::Knob(slot, id) => knob(project, slot, id).map_or(english, |it| {
-            let name = words::text("", it.name);
+            let name = parameters::name_of(it);
             match it.group {
                 "" => name.into(),
                 group => format!("{} {name}", words::text("", group)),
@@ -64,15 +64,16 @@ pub fn control_text(session: &Session, of: Automated, value: f64) -> String {
         Automated::Knob(slot, id) => knob(session.project(), slot, id),
         _ => None,
     };
-    let is_on = match knob.map(|it| (it.kind, it.from_unit(value))) {
-        Some((KnobKind::Choice(items), value)) => {
-            return words::text("", items[value as usize]).into();
+    match knob {
+        Some(it) if !matches!(it.kind, KnobKind::Range { .. }) => {
+            parameters::value_of(it, it.from_unit(value))
         }
-        Some((KnobKind::Switch, value)) => value != 0.0,
-        None if matches!(of, Automated::Mute(_)) => value >= 0.5,
-        _ => return session.text_of(of, value),
-    };
-    if is_on { t!("On") } else { t!("Off") }.into()
+        None if matches!(of, Automated::Mute(_)) => match value >= 0.5 {
+            true => t!("On").into(),
+            false => t!("Off").into(),
+        },
+        _ => session.text_of(of, value),
+    }
 }
 
 fn knob(project: &Project, slot: SlotId, id: u16) -> Option<&'static Parameter> {
