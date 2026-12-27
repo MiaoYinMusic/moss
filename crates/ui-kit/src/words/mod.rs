@@ -581,6 +581,55 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         assert_eq!(table(CHINESE).say(error), "文件“a.wav”不见了。");
     }
 
+    /// As the errors of the plug-in host come, whose last full stop is cut off for the place
+    /// behind a colon.
+    #[test]
+    fn a_full_stop_too_much_or_too_few_does_not_matter() {
+        let mut entries = [
+            ("", "it did not start: {why}.", "未能启动：{why}。"),
+            ("", "the plugin has no {what}", "插件没有 {what}"),
+            ("", "the plugin has no editor", "插件没有自己的窗口"),
+            ("what", "CLAP factory", "CLAP 工厂"),
+            ("", "the plugin is broken: {reason}", "插件已损坏：{reason}"),
+            (
+                "why",
+                "the plugin is broken: {reason}",
+                "插件已损坏：{reason}",
+            ),
+            ("reason", "it failed", "它失败了"),
+            ("reason", "Check the codes.", "请检查代码。"),
+            ("", "Parameter {n}", "参数 {n}"),
+            (
+                "",
+                "Parameter {id} is gone. Refresh.",
+                "参数 {id} 不见了。请刷新。",
+            ),
+        ];
+        entries.sort_by_key(|(context, english, _)| (*english, *context));
+        let entries = entries.map(|(context, english, chinese)| {
+            format!("msgctxt \"{context}\"\nmsgid \"{english}\"\nmsgstr \"{chinese}\"\n\n")
+        });
+        let table = table(&entries.concat());
+        for (english, expected) in [
+            ("The plugin has no editor.", "插件没有自己的窗口。"),
+            ("The plugin has no CLAP factory.", "插件没有 CLAP 工厂。"),
+            ("The plugin is broken: it failed.", "插件已损坏：它失败了。"),
+            (
+                "The plugin is broken: Check the codes.",
+                "插件已损坏：请检查代码。",
+            ),
+            (
+                "It did not start: the plugin is broken: Check the codes.",
+                "未能启动：插件已损坏：请检查代码。",
+            ),
+            ("Parameter 7 is gone. Refresh", "参数 7 不见了。请刷新"),
+            ("Parameter 7", "参数 7"),
+            ("Parameter lists are long.", "Parameter lists are long."),
+        ] {
+            assert_eq!(table.say(english), expected);
+        }
+    }
+
     #[test]
     fn joined_messages_are_found_one_by_one() {
         let table = table(
