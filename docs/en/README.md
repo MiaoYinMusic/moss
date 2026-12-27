@@ -2,7 +2,7 @@
 
 [中文](../zh/README.md)
 
-Choose a topic by task. Settings and menu names match the English labels in Moss.
+Choose a topic by task. Settings and menu names are those of Moss in English. If your window is in Chinese, press ⌘, and choose **English** under **Language** in the first tab. [More about languages](../../README.md#language).
 
 ## Use Moss
 

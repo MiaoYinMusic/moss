@@ -82,18 +82,18 @@
 
 | 操作 | 用法 |
 | --- | --- |
-| `pack_takes` | 把同轨的录音 `regions` 装进同一个分段文件夹。给 `track` 可先把多轨录音移到这条轨道。遍的序号按片段新建或导入的先后排。返回 `region`、按这个序号排列的原片段号 `packed` 和遍数 `takes`。可用 `as` |
-| `unpack_takes` | 拆开 `regions`。当前播放的内容留在原轨，其余遍静音。给 `new_tracks:true` 把其余遍各放一轨。片段用各自那一遍的名字。`regions` 和 `tracks` 一一对应 |
-| `edit_take` | 给 `region` 和 `read takes` 里的 `take` 或 `comp` 序号。用 `name` 改名，空串恢复原名。`delete:true` 删除一遍时，`changed_comps` 列出用过这一遍的合成编号。删除后要重读序号。共用的文件夹一起改。只有录音的人能删那一遍 |
+| `pack_takes` | 把同轨的录音 `regions` 装进同一个分段文件夹。给 `track` 可先把多轨录音移到这条轨道。分段的序号按片段新建或导入的先后排。返回 `region`、按这个序号排列的原片段号 `packed` 和分段数 `takes`。可用 `as` |
+| `unpack_takes` | 拆开 `regions`。当前播放的内容留在原轨，其余分段静音。给 `new_tracks:true` 把其余分段各放一轨。片段用各自分段的名字。`regions` 和 `tracks` 一一对应 |
+| `edit_take` | 给 `region` 和 `read takes` 里的 `take` 或 `comp` 序号。用 `name` 改名，空串恢复原名。`delete:true` 删除一个分段时，`changed_comps` 列出用过这个分段的合成编号。删除后要重读序号。共用的文件夹一起改。只有录音的人能删那个分段 |
 
-- MIDI 片段也可以有分段，`read takes` 用 `notes` 给出每遍的音符数。可用 `choose_take`、`edit_take`、`flatten_takes` 和不带 `new_tracks` 的 `unpack_takes`。MIDI 分段整遍播放。`comp` 和 `pack_takes` 只用于音频。`read region` 加 `take` 可以看另一遍的音符，不切换播放。要改那一遍的音符，先选它。
+- MIDI 片段也可以有分段，`read takes` 用 `notes` 给出每个分段的音符数。可用 `choose_take`、`edit_take`、`flatten_takes` 和不带 `new_tracks` 的 `unpack_takes`。MIDI 分段整个播放。`comp` 和 `pack_takes` 只用于音频。`read region` 加 `take` 可以看另一个分段的音符，不切换播放。要改那个分段的音符，先选它。
 - 想让用户听一个分段，又不改文件夹的选择，用 [`transport` 的 `audition_take`](mcp.md#本机走带)。
-- `read takes` 只列片段露出的部分，可以原样写回 `comp`。完全没露出的遍标 `hidden:true`，序号不变。
-- `choose_take` 和 `comp` 对量化锁定的同一遍录音一起生效，跟着换的片段列在 `moved_with`。有一支麦克风没有一起录的那一遍时，都不改并报错。
-- `comp` 选的遍必须覆盖指定的整段。`new:true` 先把当前听到的内容另存为新合成，再按 `parts` 改。省略 `parts` 就只另存。返回片段号和合成序号。
+- `read takes` 只列片段露出的部分，可以原样写回 `comp`。完全没露出的分段标 `hidden:true`，序号不变。
+- `choose_take` 和 `comp` 对量化锁定的同一遍录音一起生效，跟着换的片段列在 `moved_with`。有一支麦克风没有一起录的那个分段时，都不改并报错。
+- `comp` 选的分段必须覆盖指定的整段。`new:true` 先把当前听到的内容另存为新合成，再按 `parts` 改。省略 `parts` 就只另存。返回片段号和合成序号。
 - `flatten_takes` 默认把每一段展平成一个片段。循环的合成有空白或分成几段时，先关掉循环。展平后仍从接缝开始过渡 10 毫秒。用 Moss 0.2.3 打开时，按居中的交叉渐变播放。
-- 要展平并合并（**展平并合并**），单独发 `{"do":"flatten_takes","regions":"r4","merge":true}`。每个文件夹变成一个同名片段。合成会录成一份新录音，从任务的 `result.regions` 读取片段号。如果每个文件夹播放的都是完整的一遍，就不用新建文件，片段号直接在 `done[0].regions` 里返回。要再改各个分段，先撤销。
-- 展平与选遍或改合成撞在一起时，先到服务器的整步留下，后到的整步收回，作者在 `yours` 里收到 `taken_back`，接着在同一个合成上改的几步也一起收回。
+- 要展平并合并（**展平并合并**），单独发 `{"do":"flatten_takes","regions":"r4","merge":true}`。每个文件夹变成一个同名片段。合成会录成一份新录音，从任务的 `result.regions` 读取片段号。如果每个文件夹播放的都是一个完整的分段，就不用新建文件，片段号直接在 `done[0].regions` 里返回。要再改各个分段，先撤销。
+- 展平与选分段或改合成撞在一起时，先到服务器的整步留下，后到的整步收回，作者在 `yours` 里收到 `taken_back`，接着在同一个合成上改的几步也一起收回。
 - 展平拆开的一半，与用 `join_regions` 接合两半撞在一起时也一样。`moved_with` 也包括点名的轨道上跟着变的其他片段。
 
 ## 自动化
@@ -202,7 +202,7 @@
 
 ## Flex Pitch
 
-- `set_strip` 给 `flex:"pitch"`。各项操作都能加 `take` 改指定的一遍。合成正在播放时要给遍号，所有用到这一遍的片段都听到修改，列在 `linked_regions`。
+- `set_strip` 给 `flex:"pitch"`。各项操作都能加 `take` 改指定的分段。合成正在播放时要给分段号，所有用到这个分段的片段都听到修改，列在 `linked_regions`。
 - `correct_pitch` 给 `region`、`scale:"A minor"`（省略就用歌曲在那里的调号）和百分数 `strength`。`set_pitch` 给 `numbers`，可改 `pitch` 或 `shift_cents`、`drift_in`、`drift_out`、`vibrato`、`gain_db`、`formant`。
 - `move_pitch_notes` 给 `by` 或单音的 `at`、`length`。编号从 1 起。往前移小节与 `move_regions` 一样算。移动前先露出被裁掉的音符边缘。
 - 拆分、接合后重读序号。要撤掉拆分，`reset_pitch` 选中两半。拆分还在时返回 `split_kept:true`。`notes_from_audio` 可给已有乐器轨 `track`，省略则新建。
@@ -263,7 +263,7 @@
 - 同一个声源在好几处出现时（替身、循环），只改一次。五项操作的结果用 `shared_or_looped` 列出与别的选中片段共用内容的片段，以及循环的片段，循环的录音也算。改动会在它们的每一处都听到。没选中的替身列在 `linked_regions`。
 - 格点按点名或选中的片段算，钢琴卷帘按打开的片段算。选了多个位置时，同一音符按选中范围里最早的起音位置算。控制器和同一遍录音的起音也只动一次。
 - 交叠的量化锁定组连成一组，沿着共用的麦克风一直找到最后一支，都跟第一条参考轨。用来对齐或提取律动的参考片段按每遍实际播放的时间取起音。音符从修剪后的左边缘响起也算，跨过拆分处接着响的不算。
-- 合成作 `align` 或 `apply_groove` 的参考时，按每段实际选中的遍取起音。这五项操作和 `flex_marker` 不能移动录音的合成本身，先选单独一遍或用 `flatten_takes` 展平。量化锁定的组共用第一条录音的起音，没点名的麦克风也一起动，结果的 `moved_with` 列出它们。`reset_flex` 和移动 Flex Pitch 音符也这样联动。
+- 合成作 `align` 或 `apply_groove` 的参考时，按每一截实际选中的分段取起音。这五项操作和 `flex_marker` 不能移动录音的合成本身，先选单独一个分段或用 `flatten_takes` 展平。量化锁定的组共用第一条录音的起音，没点名的麦克风也一起动，结果的 `moved_with` 列出它们。`reset_flex` 和移动 Flex Pitch 音符也这样联动。
 - 锁定的轨道上同时发声、相差不到 50 毫秒的片段算同一遍，按文件的帧共用一份标记，所以麦克风之间的时间差保持不变。文件长短、修剪、拆分不同也一起动，循环的每一圈都算。一起录的被挪开 50 毫秒以上，或伸展、速度不同、两个循环错开，没法一起动时，整遍都不改，点名的报错并写出差多少，批量的列在 `left_out`。
 - 先把它们改成一致，或关掉这个组的 `quantize_locked`。`set_strip` 的 `flex` 也对锁定的轨道一起设置。`flex_marker` 移动一下时，只起固定作用的相邻标记若在 20 毫秒以内就让开。
 
