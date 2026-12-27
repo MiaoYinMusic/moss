@@ -66,11 +66,26 @@ msgid "A file of the others is still on its way."
 msgid_plural "{n} files of the others are still on their way."
 msgstr[0] "其他人还有 {n} 个文件没有传到。"
 
+msgid "A new build of {name} arrived"
+msgstr "{name} 有了新的构建版本"
+
+msgid "A plug-in is a program that can read and change everything you can."
+msgstr "插件是一种程序。凡是你能读取和更改的内容，它都能读取和更改。"
+
+msgid "A project that is on a server stays there, even if you remove the server here. One that is shared on this Mac can move: click Share in its window."
+msgstr "已经在服务器上的项目会留在那里，即使你在这里移除了这个服务器。在这台 Mac 上共享的项目可以移走：请在它的窗口中点按“共享”。"
+
 msgid "A server link shows all listed songs of a server. Whoever has the server finds it in Settings › Sharing › Copy Link."
 msgstr "用服务器链接可以看到服务器上列出的所有歌曲。服务器的所有者可以在“设置 > 共享 > 拷贝链接”中找到它。"
 
+msgid "A sharing server keeps a copy of the projects that you share, so that people on other computers can work on them with you."
+msgstr "共享服务器会保存一份你共享的项目，让其他电脑上的人能和你一起制作。"
+
 msgid "Add"
 msgstr "添加"
+
+msgid "Add Anyway"
+msgstr "仍要添加"
 
 msgid "Add Effects Tail to File"
 msgstr "将效果尾音添加到文件"
@@ -90,6 +105,9 @@ msgstr "添加乐器输出"
 msgid "Add Note"
 msgstr "添加音符"
 
+msgid "Add Server…"
+msgstr "添加服务器…"
+
 msgid "Add at Playhead"
 msgstr "添加到播放头处"
 
@@ -104,6 +122,21 @@ msgstr "添加到个人收藏"
 
 msgid "Add to Sampler"
 msgstr "添加到采样器"
+
+msgid "Added by {agent}"
+msgstr "由 {agent} 添加"
+
+msgid "Added {address}. To share a project, click Share in the project window."
+msgstr "已添加 {address}。要共享项目，请在项目窗口中点按“共享”。"
+
+msgid "Added {address}. To use it, choose it above."
+msgstr "已添加 {address}。要使用它，请在上方选取。"
+
+msgid "After installing a plug-in, scan for new plug-ins."
+msgstr "安装插件后，请扫描新插件。"
+
+msgid "Agents"
+msgstr "智能体"
 
 msgid "Alias"
 msgstr "替身"
@@ -122,6 +155,18 @@ msgstr "所有更改都已发送"
 
 msgid "All its recordings go with it. Until you empty the Trash, you can put it back."
 msgstr "项目里的所有录音也会一起移走。清空废纸篓之前，你都可以把它放回原处。"
+
+msgid "Allow"
+msgstr "允许"
+
+msgid "Allow Moss in System Settings → Privacy & Security → Microphone."
+msgstr "请在“系统设置 > 隐私与安全性 > 麦克风”中允许 Moss。"
+
+msgid "Allow declined plug-in requests to ask again"
+msgstr "允许再次询问已拒绝的插件请求"
+
+msgid "Allow this agent to add builds from this path?"
+msgstr "要允许这个智能体从此路径添加各个构建版本吗？"
 
 msgid "Alone"
 msgstr "单独"
@@ -223,6 +268,9 @@ msgstr "音频单元"
 msgid "Audio Units"
 msgstr "音频单元"
 
+msgid "Audio Units · Updated automatically by macOS"
+msgstr "音频单元 · 由 macOS 自动更新"
+
 msgctxt "reason"
 msgid "AudioComponentRegister failed. Check the Audio Unit codes and access to AudioToolbox."
 msgstr "AudioComponentRegister 失败。请检查音频单元的代码和对 AudioToolbox 的访问。"
@@ -252,6 +300,9 @@ msgstr "自动释音"
 
 msgid "Automatic"
 msgstr "自动"
+
+msgid "Automation"
+msgstr "自动化"
 
 msgid "Automation Mode"
 msgstr "自动化模式"
@@ -438,6 +489,9 @@ msgstr "CLAP 设置的写入功能"
 msgid "CPU"
 msgstr "CPU"
 
+msgid "Call Input"
+msgstr "通话输入"
+
 msgid "Cancel"
 msgstr "取消"
 
@@ -452,6 +506,15 @@ msgstr "无法加入。请检查邀请，然后再试。"
 
 msgid "Cannot list sessions. Ask the owner to check the server folder and its permissions."
 msgstr "无法列出共享项目。请让所有者检查服务器上的文件夹及其权限。"
+
+msgid "Cannot open the plug-in library. Check permissions on {file} and reopen Moss. {error}"
+msgstr "无法打开插件库。请检查 {file} 的权限，然后重新打开 Moss。{error}"
+
+msgid "Cannot read settings. Check permissions on {folder} and restart Moss. {error}"
+msgstr "无法读取设置。请检查 {folder} 的权限，然后重新打开 Moss。{error}"
+
+msgid "Cannot save settings. Check permissions on {folder}. {error}"
+msgstr "无法保存设置。请检查 {folder} 的权限。{error}"
 
 msgid "Cannot save the listing. Ask the owner to check the server folder and its permissions."
 msgstr "无法保存“在列表中显示”的设置。请让服务器的所有者检查服务器上的文件夹及其权限。"
@@ -489,6 +552,15 @@ msgstr "更改力度"
 msgid "Change the key at the playhead"
 msgstr "更改播放头处的调"
 
+msgid "Changed"
+msgstr "已改动"
+
+msgid "Changed since you allowed it. Answer in the Moss window."
+msgstr "在你允许之后有了改动。请在 Moss 窗口中回答。"
+
+msgid "Changed since you allowed it. Let it ask again in Settings → Agents."
+msgstr "在你允许之后有了改动。请在“设置 > 智能体”中允许它再次询问。"
+
 msgid "Change…"
 msgstr "更改…"
 
@@ -500,6 +572,12 @@ msgstr "通道条"
 
 msgid "Character"
 msgstr "特性"
+
+msgid "Check"
+msgstr "检查"
+
+msgid "Check & Add"
+msgstr "检查并添加"
 
 msgctxt "reason"
 msgid "Check AudioComponents and factoryFunction in Info.plist."
@@ -518,9 +596,15 @@ msgctxt "reason"
 msgid "Check that this Audio Unit is installed and available on this Mac."
 msgstr "请检查这个音频单元是否已安装并能在这台 Mac 上使用。"
 
+msgid "Check the Agents folder in this profile, then switch agents off and on. {error}"
+msgstr "请检查这个配置文件夹中的“Agents”文件夹，然后关闭智能体再打开。{error}"
+
 msgctxt "reason"
 msgid "Check the Audio Unit codes."
 msgstr "请检查音频单元的代码。"
+
+msgid "Check the Plug-ins folder in this profile. {error}"
+msgstr "请检查这个配置文件夹中的“Plug-ins”文件夹。{error}"
 
 msgid "Check the format and units of the parameter."
 msgstr "请检查参数的格式和单位。"
@@ -531,8 +615,14 @@ msgstr "请检查 --server-root 指定的共享证书文件。{error}"
 msgid "Checking files…"
 msgstr "正在检查文件…"
 
+msgid "Checking plug-in"
+msgstr "正在检查插件"
+
 msgid "Checking the server…"
 msgstr "正在检查服务器…"
+
+msgid "Checking {address}…"
+msgstr "正在检查 {address}…"
 
 msgctxt "preset"
 msgid "Chiming Bell"
@@ -543,6 +633,12 @@ msgstr "专用组"
 
 msgid "Choose"
 msgstr "选取"
+
+msgid "Choose Installed or Moss above, then click the star of a plug-in to add it."
+msgstr "请在上方选取“已安装”或“Moss”，然后点按插件的星标，就能添加。"
+
+msgid "Choose Installed or Moss above, then right-click a plug-in to add it."
+msgstr "请在上方选取“已安装”或“Moss”，然后右键点按插件，就能添加。"
 
 msgid "Choose Server…"
 msgstr "选取服务器…"
@@ -630,6 +726,12 @@ msgstr "合音踏钹"
 msgid "Color"
 msgstr "颜色"
 
+msgid "Comes with Moss."
+msgstr "Moss 自带。"
+
+msgid "Coming soon"
+msgstr "即将推出"
+
 msgctxt "search"
 msgid "Compressor"
 msgstr "压缩器 压限"
@@ -646,11 +748,23 @@ msgstr "冲突"
 msgid "Connect"
 msgstr "连接"
 
+msgid "Connect a Client"
+msgstr "连接客户端"
+
+msgid "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K)."
+msgstr "请连接 MIDI 键盘并打开电源，或者使用电脑键盘（⌘K）。"
+
 msgid "Connect headphones before you talk. Otherwise the others hear themselves and your song."
 msgstr "说话前请先接上耳机。不然其他人会听到自己的声音和你的歌曲。"
 
 msgid "Connected"
 msgstr "已连接"
+
+msgid "Connected Now"
+msgstr "当前连接"
+
+msgid "Connected to {address}."
+msgstr "已连接到 {address}。"
 
 msgid "Connecting shares this project's edits and media files. Moss remembers your choice for this project and server."
 msgstr "连接后会共享这个项目的更改和媒体文件。Moss 会记住你对这个项目和服务器的选择。"
@@ -671,6 +785,9 @@ msgstr "连接已关闭。请检查邀请并重新连接。"
 msgid "Continue"
 msgstr "继续"
 
+msgid "Controller {controller} ({value})"
+msgstr "控制器 {controller}（{value}）"
+
 msgid "Controller {number}"
 msgstr "控制器 {number}"
 
@@ -689,11 +806,20 @@ msgstr "转换成新的采样器轨道 · 瞬变"
 msgid "Copied"
 msgstr "已拷贝"
 
+msgid "Copied the command for {client}."
+msgstr "已拷贝 {client} 的命令。"
+
 msgid "Copy"
 msgstr "拷贝"
 
 msgid "Copy Automation"
 msgstr "拷贝自动化"
+
+msgid "Copy Link"
+msgstr "拷贝链接"
+
+msgid "Copy Link is for people you trust. Anyone with the link can open the listed projects of that server and share new ones on it."
+msgstr "请只把拷贝的链接发给你信任的人。任何人有了这个链接，都能打开该服务器上列出的项目，也能在上面共享新项目。"
 
 msgid "Copy Markers"
 msgstr "拷贝标记"
@@ -734,11 +860,23 @@ msgstr "未能记住并轨设置。{error}"
 msgid "Could not save the recent plug-ins list. {error}"
 msgstr "无法保存最近使用的插件列表。{error}"
 
+msgid "Couldn't connect to MIDI input {id} (OSStatus {status}). Reconnect the keyboard and refresh MIDI inputs."
+msgstr "无法连接 MIDI 输入 {id}（OSStatus {status}）。请重新连接键盘，然后刷新 MIDI 输入。"
+
+msgid "Couldn't reach the MIDI server (OSStatus {status}). Check Audio MIDI Setup and reopen MIDI input."
+msgstr "无法连接 MIDI 服务器（OSStatus {status}）。请检查“音频 MIDI 设置”，然后重新打开 MIDI 输入。"
+
+msgid "Couldn't start MIDI notifications. Restart Moss."
+msgstr "无法启动 MIDI 通知。请重新打开 Moss。"
+
 msgid "Couldn’t check this server."
 msgstr "无法检查这台服务器。"
 
 msgid "Couldn’t check this server. {error}"
 msgstr "无法检查这台服务器。{error}"
+
+msgid "Couldn’t update the plug-in library. {error}"
+msgstr "无法更新插件库。{error}"
 
 msgid "Count-in"
 msgstr "预备拍"
@@ -748,6 +886,9 @@ msgstr "牛铃"
 
 msgid "Crash"
 msgstr "吊镲"
+
+msgid "Crashed"
+msgstr "已崩溃"
 
 msgid "Create"
 msgstr "创建"
@@ -854,12 +995,18 @@ msgctxt "month"
 msgid "December"
 msgstr "12月"
 
+msgid "Decline"
+msgstr "拒绝"
+
 msgctxt "preset"
 msgid "Deep Room"
 msgstr "深邃房间"
 
 msgid "Default"
 msgstr "默认"
+
+msgid "Default Input"
+msgstr "默认输入"
 
 msgid "Delay"
 msgstr "延迟"
@@ -950,6 +1097,9 @@ msgstr "检测低音截频"
 msgid "Detune"
 msgstr "失谐"
 
+msgid "Devices"
+msgstr "设备"
+
 msgid "Diffusion"
 msgstr "扩散"
 
@@ -964,6 +1114,9 @@ msgstr "放弃"
 
 msgid "Discard Recording"
 msgstr "放弃录音"
+
+msgid "Disconnect"
+msgstr "断开连接"
 
 msgid "Display"
 msgstr "显示屏"
@@ -1121,6 +1274,9 @@ msgstr "请最多输入 127 个 UTF-16 单位，且不含空字符。"
 msgid "Enter the server’s DNS name and port, such as relay.moss.test:8443."
 msgstr "请输入服务器的 DNS 名称和端口，例如 relay.moss.test:8443。"
 
+msgid "Enter −5000 to 5000."
+msgstr "请输入 −5000 到 5000。"
+
 msgid "Env Depth"
 msgstr "包络深度"
 
@@ -1158,6 +1314,9 @@ msgstr "导出…"
 
 msgid "Expression"
 msgstr "表达式"
+
+msgid "Expression ({value})"
+msgstr "表达式（{value}）"
 
 msgid "Extend Track Selection Down"
 msgstr "向下扩展轨道选择"
@@ -1304,6 +1463,9 @@ msgstr "强制连奏"
 msgid "Formant"
 msgstr "共振峰"
 
+msgid "Format"
+msgstr "格式"
+
 msgid "Forward"
 msgstr "前进"
 
@@ -1356,8 +1518,20 @@ msgctxt "search"
 msgid "Gate"
 msgstr "噪声门 门限"
 
+msgid "General"
+msgstr "通用"
+
 msgid "Generator"
 msgstr "发生器"
+
+msgid "GitHub could not find the latest Moss release. Check https://github.com/{repository}/releases."
+msgstr "GitHub 找不到最新的 Moss 版本。请查看 https://github.com/{repository}/releases。"
+
+msgid "GitHub has answered too many requests from this network. Try again in an hour."
+msgstr "这个网络向 GitHub 发出的请求太多。请一小时后再试一次。"
+
+msgid "GitHub sent more than Moss expects. Try again later."
+msgstr "GitHub 发来的数据超出了 Moss 的预期。请稍后再试一次。"
 
 msgctxt "preset"
 msgid "Glass Pluck"
@@ -1414,6 +1588,9 @@ msgstr "启用组"
 msgid "Groups Off"
 msgstr "组已关闭"
 
+msgid "Groups…"
+msgstr "组…"
+
 msgid "Guitar"
 msgstr "吉他"
 
@@ -1455,11 +1632,17 @@ msgctxt "preset"
 msgid "Hollow Keys"
 msgstr "空洞键盘"
 
+msgid "How to set up a sharing server"
+msgstr "如何架设共享服务器"
+
 msgid "Hr"
 msgstr "时"
 
 msgid "Hysteresis"
 msgstr "迟滞"
+
+msgid "I/O Buffer Size"
+msgstr "I/O 缓冲区大小"
 
 msgid "Import"
 msgstr "导入"
@@ -1496,11 +1679,17 @@ msgstr "包括音频尾音"
 msgid "Include Volume/Pan Automation"
 msgstr "包括音量/声像自动化"
 
+msgid "Incompatible"
+msgstr "不兼容"
+
 msgid "Input"
 msgstr "输入"
 
 msgid "Input (dB)"
 msgstr "输入 (dB)"
+
+msgid "Input Device"
+msgstr "输入设备"
 
 msgid "Input Gain"
 msgstr "输入增益"
@@ -1517,11 +1706,17 @@ msgstr "输入 {number}"
 msgid "Input {number}–{next}"
 msgstr "输入 {number}–{next}"
 
+msgid "Inputs"
+msgstr "输入"
+
 msgid "Inspector"
 msgstr "检查器"
 
 msgid "Install the plug-in and rescan it in Settings."
 msgstr "请安装此插件，并在“设置”中重新扫描。"
+
+msgid "Installed"
+msgstr "已安装"
 
 msgid "Instrument"
 msgstr "乐器"
@@ -1537,6 +1732,9 @@ msgstr "参数无效或只读"
 
 msgid "Invalid parameter value"
 msgstr "参数值无效"
+
+msgid "Invalid settings"
+msgstr "设置无效"
 
 msgid "Invert Left"
 msgstr "反转左声道"
@@ -1556,6 +1754,9 @@ msgstr "这台 Mac 上没有安装它，所以你听到的总线不含它的效�
 msgctxt "reason"
 msgid "It stopped answering."
 msgstr "对方没有响应。"
+
+msgid "It took too long"
+msgstr "用时过长"
 
 msgid "It was built from source and does not update itself. The releases are on github.com/{repository}/releases."
 msgstr "这个版本是从源代码构建的，不会自动更新。正式发布的版本在 github.com/{repository}/releases。"
@@ -1615,12 +1816,19 @@ msgstr "6月"
 msgid "Kept strongest hits"
 msgstr "只保留了最强的瞬变"
 
+msgid "Kept the previous audio settings. {error}"
+msgstr "已保留之前的音频设置。{error}"
+
 msgid "Key"
 msgstr "按键"
 
 msgctxt "music"
 msgid "Key"
 msgstr "调"
+
+msgctxt "server"
+msgid "Key"
+msgstr "密钥"
 
 msgid "Key High"
 msgstr "最高按键"
@@ -1640,6 +1848,12 @@ msgstr "第 {bar} 小节的调号"
 msgid "Key Track"
 msgstr "按键跟踪"
 
+msgid "Keyboard"
+msgstr "键盘"
+
+msgid "Keyboard Transpose"
+msgstr "键盘移调"
+
 msgid "Keyboard Transpose +1 Semitone"
 msgstr "键盘移调 +1 个半音"
 
@@ -1657,6 +1871,9 @@ msgstr "按键"
 
 msgid "Kick"
 msgstr "底鼓"
+
+msgid "Kind"
+msgstr "类型"
 
 msgid "Knee"
 msgstr "拐点"
@@ -1702,12 +1919,18 @@ msgstr "保留自动化"
 msgid "Leave Shared Project?"
 msgstr "要离开共享项目吗？"
 
+msgid "Leave the key empty if the server doesn’t need one."
+msgstr "如果服务器不需要密钥，就不用填写。"
+
 msgctxt "project"
 msgid "Leave…"
 msgstr "离开…"
 
 msgid "Length"
 msgstr "长度"
+
+msgid "Let agents on this Mac work in Moss"
+msgstr "允许这台 Mac 上的智能体在 Moss 中工作"
 
 msgid "Level"
 msgstr "电平"
@@ -1718,6 +1941,9 @@ msgstr "青柠色"
 msgctxt "search"
 msgid "Limiter"
 msgstr "限制器 限幅器 压限"
+
+msgid "Link or Address"
+msgstr "链接或地址"
 
 msgid "Linked Controls"
 msgstr "联动控制项"
@@ -1785,11 +2011,20 @@ msgstr "低频搁架"
 msgid "Low Tom"
 msgstr "低音嗵嗵鼓"
 
+msgid "MIDI"
+msgstr "MIDI"
+
 msgid "MIDI FX"
 msgstr "MIDI 效果"
 
 msgid "MIDI File…"
 msgstr "MIDI 文件…"
+
+msgid "MIDI Quantize"
+msgstr "MIDI 量化"
+
+msgid "MIDI keyboards are not available on Linux yet."
+msgstr "在 Linux 上还不能使用 MIDI 键盘。"
 
 msgid "Major"
 msgstr "大调"
@@ -1804,6 +2039,9 @@ msgstr "大调五声音阶"
 msgctxt "preset"
 msgid "Major Seventh"
 msgstr "大七和弦"
+
+msgid "Maker"
+msgstr "生产企业"
 
 msgid "Makeup Gain"
 msgstr "补偿增益"
@@ -1859,6 +2097,9 @@ msgstr "依据"
 
 msgid "Metronome Click"
 msgstr "节拍器咔哒声"
+
+msgid "Metronome while recording"
+msgstr "录音时打开节拍器"
 
 msgid "Microphone"
 msgstr "麦克风"
@@ -1931,6 +2172,9 @@ msgstr "调式"
 msgid "Modulation"
 msgstr "调制"
 
+msgid "Modulation ({value})"
+msgstr "调制（{value}）"
+
 msgid "Monitor Anyway"
 msgstr "仍要监听"
 
@@ -1943,6 +2187,18 @@ msgstr "更多"
 msgid "More Tracks"
 msgstr "增加轨道"
 
+msgid "Moss Server"
+msgstr "Moss 服务器"
+
+msgid "Moss asks once per client name in this project. Undo agent edits in History."
+msgstr "在这个项目中，Moss 对每个客户端名称只询问一次。智能体所做的编辑可以在“历史记录”中撤销。"
+
+msgid "Moss cannot be updated, because you may not change {folder}. Move Moss to a folder that belongs to you."
+msgstr "无法更新 Moss，因为你没有更改 {folder} 的权限。请将 Moss 移到属于你的文件夹。"
+
+msgid "Moss cannot read its files. Check permissions or add the original bundle again."
+msgstr "Moss 无法读取它的文件。请检查权限，或重新添加原来的插件包。"
+
 msgid "Moss cannot tell whether the others have all changes and files of this copy."
 msgstr "Moss 无法确定，这个副本里的更改和文件是否都已经传给其他人。"
 
@@ -1954,6 +2210,18 @@ msgstr "无法更新 Moss。"
 
 msgid "Moss could not check the media folder"
 msgstr "Moss 无法检查媒体文件夹"
+
+msgid "Moss could not check {name}. {error}. See Settings → Plug-ins"
+msgstr "Moss 无法检查 {name}。{error}。请查看“设置 > 插件”"
+
+msgid "Moss could not get the new version from GitHub."
+msgstr "Moss 无法从 GitHub 获取新版本。"
+
+msgid "Moss could not get the new version from GitHub. It answered {status}."
+msgstr "Moss 无法从 GitHub 获取新版本。GitHub 的回答是 {status}。"
+
+msgid "Moss could not get the new version."
+msgstr "Moss 无法获取新版本。"
 
 msgid "Moss could not make the folder for templates. {error}"
 msgstr "Moss 无法创建模板文件夹。{error}"
@@ -1985,6 +2253,12 @@ msgstr "Moss 无法记住这个文件夹。请选择名称为 Unicode 的文件�
 msgid "Moss couldn’t save recent projects. Check permissions on {path}. {error}"
 msgstr "Moss 无法保存最近使用的项目列表。请检查 {path} 的权限。{error}"
 
+msgid "Moss does not understand what GitHub says about its releases."
+msgstr "Moss 看不懂 GitHub 返回的版本信息。"
+
+msgid "Moss downloads version {version}."
+msgstr "Moss 正在下载版本 {version}。"
+
 msgid "Moss has had nothing to say so far."
 msgstr "Moss 还没有消息要告诉你。"
 
@@ -2012,6 +2286,9 @@ msgstr "Moss 没有使用麦克风的权限。"
 msgid "Moss may not use the microphone. Allow it in System Settings > Privacy & Security > Microphone, and try again."
 msgstr "Moss 没有使用麦克风的权限。请在“系统设置 > 隐私与安全性 > 麦克风”中允许，然后再试一次。"
 
+msgid "Moss restored the defaults. The damaged settings are in {file}."
+msgstr "Moss 已恢复默认设置。损坏的设置保存在 {file}。"
+
 msgid "Moss sends this project to {address} and makes a new invitation, which also works on other computers. The old one stops working."
 msgstr "Moss 会把这个项目发送到 {address}，并生成新的邀请，在其他电脑上也能使用。旧的邀请会失效。"
 
@@ -2022,6 +2299,9 @@ msgstr[0] "Moss 还需要检查或上传 {n} 个文件。"
 msgid "Moss stopped while recording “{track}”."
 msgstr "Moss 在录制“{track}”时意外退出。"
 
+msgid "Moss was updated to version {version}."
+msgstr "Moss 已更新到版本 {version}。"
+
 msgctxt "why"
 msgid "Moss was updated while it was running. Quit it and open it again"
 msgstr "Moss 在运行时已更新。请退出后重新打开"
@@ -2029,11 +2309,29 @@ msgstr "Moss 在运行时已更新。请退出后重新打开"
 msgid "Moss will resume syncing when you reopen this project and connect to the server."
 msgstr "重新打开这个项目并连接到服务器后，Moss 会继续同步。"
 
+msgid "Moss {version} could not be installed."
+msgstr "无法安装 Moss {version}。"
+
+msgid "Moss {version} is out, but without a file for this Mac."
+msgstr "Moss {version} 已发布，但没有适合这台 Mac 的文件。"
+
+msgid "Moss {version} is out."
+msgstr "Moss {version} 已发布。"
+
+msgid "Moss {version} is ready."
+msgstr "Moss {version} 已准备好。"
+
+msgid "Moss {version} is ready. You get it when you quit, or at once with Moss > Update to Moss {version}."
+msgstr "Moss {version} 已准备好。它会在你退出后安装，也可以选取“Moss > 更新到 Moss {version}”立即安装。"
+
 msgid "Moss {version} is the newest version."
 msgstr "Moss {version} 已是最新版本。"
 
 msgid "Move"
 msgstr "移动"
+
+msgid "Move Bundle to Trash"
+msgstr "将插件包移到废纸篓"
 
 msgid "Move Down"
 msgstr "下移"
@@ -2086,6 +2384,9 @@ msgstr "移到废纸篓"
 msgid "Move to Trash…"
 msgstr "移到废纸篓…"
 
+msgid "Move track automation with regions"
+msgstr "移动片段时也移动轨道自动化"
+
 msgid "Move track automation with the region?"
 msgid_plural "Move track automation with the regions?"
 msgstr[0] "移动片段时也移动轨道自动化吗？"
@@ -2096,6 +2397,9 @@ msgstr "将 {name} 移到  {position}"
 msgid "Move {n} Section   to  {position}"
 msgid_plural "Move {n} Sections   to  {position}"
 msgstr[0] "将 {n} 个段落移到  {position}"
+
+msgid "Moves what you play on MIDI keyboards and with Musical Typing. You hear and record the new notes."
+msgstr "给你用 MIDI 键盘和音乐键入弹奏的音符移调。听到和录下的都是移调后的音符。"
 
 msgid "Moving to the Trash is not available on Linux yet."
 msgstr "在 Linux 上还不能移到废纸篓。"
@@ -2118,6 +2422,9 @@ msgstr "静音"
 msgid "Mute Regions"
 msgstr "静音片段"
 
+msgid "My Info"
+msgstr "我的简介"
+
 msgid "Name"
 msgstr "名称"
 
@@ -2127,6 +2434,9 @@ msgstr "窄脉冲主音"
 
 msgid "Navigate"
 msgstr "浏览"
+
+msgid "Needs Attention"
+msgstr "需要处理"
 
 msgid "Needs a newer Moss"
 msgstr "需要更高版本的 Moss"
@@ -2182,6 +2492,9 @@ msgstr "新建轨道…"
 msgid "New from Template"
 msgstr "从模板新建"
 
+msgid "New keyboards are used automatically. Press a key or a pedal to see whether it arrives here."
+msgstr "新键盘会自动启用。按一下琴键或踏板，看看这里有没有反应。"
+
 msgid "Newest First"
 msgstr "最新的在前"
 
@@ -2218,6 +2531,9 @@ msgstr "没有模板"
 msgid "No Tracks"
 msgstr "没有轨道"
 
+msgid "No agents connected."
+msgstr "没有已连接的智能体。"
+
 msgid "No audio in this song yet."
 msgstr "这首歌曲还没有音频。"
 
@@ -2230,6 +2546,9 @@ msgstr "没有找到音频插件。"
 msgid "No changes yet."
 msgstr "还没有更改。"
 
+msgid "No favorites."
+msgstr "没有个人收藏。"
+
 msgid "No hits yet"
 msgstr "还没有找到瞬变"
 
@@ -2238,6 +2557,9 @@ msgstr "没有连接输入设备。请在设置中选取一个。"
 
 msgid "No matching plug-ins"
 msgstr "没有匹配的插件"
+
+msgid "No matching plug-ins."
+msgstr "没有匹配的插件。"
 
 msgid "No notes found. Try a solo voice or bass, or transpose the whole region."
 msgstr "没有找到音符。请换成单独的人声或贝斯，或者对整个片段移调。"
@@ -2248,8 +2570,14 @@ msgstr "还没有人加入。"
 msgid "No parameter values"
 msgstr "没有参数值"
 
+msgid "No plug-ins installed."
+msgstr "没有安装插件。"
+
 msgid "No recent projects."
 msgstr "没有最近使用的项目。"
+
+msgid "No release notes are available for this version."
+msgstr "这个版本没有更新说明。"
 
 msgid "No sessions on this server yet. Projects that are shared through it appear here."
 msgstr "这台服务器上还没有共享项目。通过它共享的项目会显示在这里。"
@@ -2281,6 +2609,9 @@ msgstr "噪声"
 msgid "None"
 msgstr "无"
 
+msgid "None of these plug-ins is available."
+msgstr "这些插件都不可用。"
+
 msgid "Normalize"
 msgstr "正常化"
 
@@ -2289,6 +2620,9 @@ msgstr "正常化片段增益"
 
 msgid "Normalize Region Gain…"
 msgstr "正常化片段增益…"
+
+msgid "Not Now"
+msgstr "以后"
 
 msgid "Not all files of the others can arrive any more. Save it again to go without them."
 msgstr "其他人有些文件已经传不过来了。再保存一次，就会略过缺少的文件。"
@@ -2315,8 +2649,17 @@ msgctxt "search"
 msgid "Note Repeater"
 msgstr "音符重复"
 
+msgid "Note {key} ({velocity})"
+msgstr "音符 {key}（{velocity}）"
+
+msgid "Note {key} up"
+msgstr "松开音符 {key}"
+
 msgid "Nothing in this group fits this slot"
 msgstr "这个组里没有适合此插槽的插件"
+
+msgid "Nothing in this group."
+msgstr "这个组是空的。"
 
 msgctxt "month"
 msgid "Nov"
@@ -2415,6 +2758,9 @@ msgstr "只有这台 Mac 上的 Moss 才能加入。"
 msgid "Only people with the invitation can join."
 msgstr "只有收到邀请的人才能加入。"
 
+msgid "Only people you share a project with see your name and color. If you choose none, you get one that nobody else has."
+msgstr "只有和你共享项目的人才能看到你的名称和颜色。如果不选颜色，你会得到一种别人都没有的颜色。"
+
 msgid "Only {count} fit through G8"
 msgstr "到 G8 只能放下 {count} 个"
 
@@ -2462,8 +2808,14 @@ msgstr "开音踏钹"
 msgid "Open Recent"
 msgstr "打开最近使用"
 
+msgid "Open System Settings…"
+msgstr "打开系统设置…"
+
 msgid "Open a Moss profile to add a server."
 msgstr "要添加服务器，请先打开一个 Moss 配置文件夹。"
+
+msgid "Open a Moss profile to change sharing settings."
+msgstr "请打开 Moss 配置文件夹，再更改共享设置。"
 
 msgid "Open a project to test the microphone."
 msgstr "请打开一个项目来测试麦克风。"
@@ -2474,8 +2826,14 @@ msgstr "在音频编辑器中打开"
 msgid "Open in Piano Roll"
 msgstr "在钢琴卷帘中打开"
 
+msgid "Opens the guide on GitHub"
+msgstr "在 GitHub 上打开指南"
+
 msgid "Open…"
 msgstr "打开…"
+
+msgid "Optional"
+msgstr "可选"
 
 msgid "Opto"
 msgstr "光学"
@@ -2516,6 +2874,9 @@ msgstr "渐弱曲线"
 
 msgid "Output"
 msgstr "输出"
+
+msgid "Output Device"
+msgstr "输出设备"
 
 msgid "Output Gain"
 msgstr "输出增益"
@@ -2576,6 +2937,9 @@ msgstr "粘贴链接"
 
 msgid "Paste an invitation or a server link."
 msgstr "请粘贴邀请或服务器链接。"
+
+msgid "Paused   {done} of {total} bundles"
+msgstr "已暂停   {done} / {total} 个插件包"
 
 msgid "Peak"
 msgstr "峰值"
@@ -2641,6 +3005,9 @@ msgstr "变调"
 msgid "Pitch and velocity changes add up with each repeat."
 msgstr "每次重复都会累加音高和力度的变化。"
 
+msgid "Pitch bend ({value})"
+msgstr "弯音（{value}）"
+
 msgid "Plate"
 msgstr "金属板"
 
@@ -2695,6 +3062,12 @@ msgstr "正在一起播放"
 msgid "Plug-in Parameter"
 msgstr "插件参数"
 
+msgid "Plug-in library unavailable."
+msgstr "插件库不可用。"
+
+msgid "Plug-ins"
+msgstr "插件"
+
 msgid "Pointer"
 msgstr "指针"
 
@@ -2734,11 +3107,23 @@ msgstr "按 {key} 让你们两人一起停止。"
 msgid "Press {key} to stop for everyone."
 msgstr "按 {key} 让大家一起停止。"
 
+msgid "Pressure ({value})"
+msgstr "通道压力（{value}）"
+
+msgid "Pressure on {key} ({pressure})"
+msgstr "{key} 的压力（{pressure}）"
+
 msgid "Preview   ·   {file}    {duration}    ·    Drop to load"
 msgstr "预览   ·   {file}    {duration}    ·    松开以载入"
 
 msgid "Process"
 msgstr "处理方式"
+
+msgid "Program {number}"
+msgstr "音色 {number}"
+
+msgid "Project Access"
+msgstr "项目访问权限"
 
 msgid "Project Audio"
 msgstr "项目音频"
@@ -2804,6 +3189,9 @@ msgstr "退出"
 msgid "Quit Moss"
 msgstr "退出 Moss"
 
+msgid "Quit Moss, move it to the Applications folder in the Finder and open it there. Where it is now, it cannot be updated."
+msgstr "请退出 Moss，在访达中将它移到“应用程序”文件夹，再从那里打开。在现在的位置无法更新。"
+
 msgid "Quit anyway?"
 msgstr "仍要退出吗？"
 
@@ -2831,6 +3219,9 @@ msgstr "速率"
 
 msgid "Ratio"
 msgstr "比率"
+
+msgid "Ready"
+msgstr "就绪"
 
 msgid "Receiving sample   {percent}%"
 msgstr "正在接收采样   {percent}%"
@@ -2864,6 +3255,9 @@ msgstr "由 {who} 录制 · {date}"
 
 msgid "Recording"
 msgstr "录音"
+
+msgid "Recording Delay"
+msgstr "录音延迟"
 
 msgid "Recording on {track}"
 msgstr "正在 {track} 上录音"
@@ -2996,6 +3390,9 @@ msgstr "重新打开上次的项目"
 msgid "Reopen Moss to change the favorites."
 msgstr "重新打开 Moss 后才能更改个人收藏。"
 
+msgid "Reopen Moss to find its path."
+msgstr "请重新打开 Moss，以便找到它的路径。"
+
 msgid "Reopen Moss to update recent projects."
 msgstr "重新打开 Moss 后才能更新最近使用的项目列表。"
 
@@ -3037,6 +3434,9 @@ msgstr "共振"
 
 msgid "Restart"
 msgstr "重启"
+
+msgid "Restart Now"
+msgstr "立即重启"
 
 msgid "Restart anyway?"
 msgstr "仍要重启吗？"
@@ -3080,9 +3480,15 @@ msgctxt "preset"
 msgid "Round Sub Bass"
 msgstr "圆润超低音"
 
+msgid "Roundtrip {total} ms ({output} ms output)"
+msgstr "往返 {total} ms（输出 {output} ms）"
+
 msgctxt "preset"
 msgid "Rubber Bass"
 msgstr "橡胶贝斯"
+
+msgid "Run one command in Terminal, then restart the client."
+msgstr "请在“终端”中运行其中一条命令，然后重新打开客户端。"
 
 msgid "Sample"
 msgstr "采样"
@@ -3137,11 +3543,26 @@ msgstr "缩放"
 msgid "Scale Quantize"
 msgstr "音阶量化"
 
+msgid "Scan Again"
+msgstr "重新扫描"
+
+msgid "Scan New and Failed Plug-ins"
+msgstr "扫描新插件和出错的插件"
+
 msgid "Scan interrupted. Choose Scan Again to retry."
 msgstr "扫描已中断。请选取“重新扫描”再试一次。"
 
+msgid "Scanning   {done} of {total} bundles"
+msgstr "正在扫描   {done} / {total} 个插件包"
+
+msgid "Scanning in another copy of Moss…"
+msgstr "另一个 Moss 正在扫描…"
+
 msgid "Scanning {done} of {total}"
 msgstr "正在扫描 {done} / {total}"
+
+msgid "Scanning…"
+msgstr "正在扫描…"
 
 msgid "Scissors"
 msgstr "剪刀"
@@ -3193,6 +3614,9 @@ msgstr "选择分段"
 
 msgid "Select a MIDI region to edit its notes."
 msgstr "请选择一个 MIDI 片段来编辑其中的音符。"
+
+msgid "Select a plug-in to see its location or scan it again."
+msgstr "选择一个插件，可以查看它的位置或重新扫描。"
 
 msgid "Select a track with enough tracks below it to paste these regions."
 msgstr "请选择一个下方有足够轨道的轨道，再粘贴这些片段。"
@@ -3256,6 +3680,12 @@ msgstr "9月"
 msgid "Server"
 msgstr "服务器"
 
+msgid "Server link copied."
+msgstr "已拷贝服务器链接。"
+
+msgid "Server link or host:port"
+msgstr "服务器链接或 host:port"
+
 msgid "Sessions"
 msgstr "共享项目"
 
@@ -3298,6 +3728,15 @@ msgstr "设定为原始音高"
 msgid "Set to Perfect Pitch"
 msgstr "设定为完美音高"
 
+msgid "Settings"
+msgstr "设置"
+
+msgid "Settings not saved. Enter a server address or select This Mac only."
+msgstr "设置没有保存。请输入服务器地址，或选取“仅这台 Mac”。"
+
+msgid "Settings not saved. {error}"
+msgstr "设置没有保存。{error}"
+
 msgid "Settings…"
 msgstr "设置…"
 
@@ -3322,8 +3761,14 @@ msgstr "通过服务器共享…"
 msgid "Share on This Mac"
 msgstr "在这台 Mac 上共享"
 
+msgid "Share projects through"
+msgstr "共享项目时使用"
+
 msgid "Share this project first. Then everybody in it can talk."
 msgstr "请先共享这个项目。这样项目里的人就都能通话。"
+
+msgid "Share without a server of your own."
+msgstr "没有自己的服务器也能共享。"
 
 msgid "Shared with {all}"
 msgstr "与 {all} 共享"
@@ -3333,6 +3778,9 @@ msgstr "与其他采样共用按键"
 
 msgid "Share…"
 msgstr "共享…"
+
+msgid "Sharing"
+msgstr "共享"
 
 msgid "Sharing settings are not saved. In Settings → Sharing, enter a valid server or select This Mac only."
 msgstr "共享设置没有保存。请在“设置 > 共享”中输入有效的服务器，或选取“仅这台 Mac”。"
@@ -3435,6 +3883,9 @@ msgstr "正弦波"
 msgid "Size"
 msgstr "大小"
 
+msgid "Skipped {files}. Check permissions or add the original bundle again."
+msgstr "已跳过 {files}。请检查权限，或重新添加原来的插件包。"
+
 msgctxt "preset"
 msgid "Skipping Stones"
 msgstr "打水漂"
@@ -3492,8 +3943,17 @@ msgctxt "preset"
 msgid "Soft Tape"
 msgstr "柔和磁带"
 
+msgid "Soft pedal down ({value})"
+msgstr "踩下弱音踏板（{value}）"
+
+msgid "Soft pedal up ({value})"
+msgstr "松开弱音踏板（{value}）"
+
 msgid "Software Instrument"
 msgstr "软件乐器"
+
+msgid "Software Monitoring"
+msgstr "软件监听"
 
 msgid "Solo"
 msgstr "独奏"
@@ -3506,6 +3966,9 @@ msgstr "这个副本里可能有些更改或文件还没有传出去，只有你
 
 msgid "Some files weren’t shared"
 msgstr "有些文件没有共享"
+
+msgid "Some plug-ins are waiting for a licence window."
+msgstr "有些插件正在等待授权窗口。"
 
 msgctxt "who"
 msgid "Somebody"
@@ -3522,6 +3985,12 @@ msgstr "有人在用旧版本的 Moss。使用新功能前，请让对方先更�
 
 msgid "Song"
 msgstr "整首歌曲"
+
+msgid "Sostenuto pedal down ({value})"
+msgstr "踩下持音踏板（{value}）"
+
+msgid "Sostenuto pedal up ({value})"
+msgstr "松开持音踏板（{value}）"
 
 msgid "Sound"
 msgstr "声音"
@@ -3566,6 +4035,9 @@ msgstr "收藏 {plugin}"
 msgid "Start"
 msgstr "开始"
 
+msgid "State"
+msgstr "状态"
+
 msgid "Stay Offline"
 msgstr "保持离线"
 
@@ -3595,6 +4067,9 @@ msgstr "要停止共享吗？"
 
 msgid "Stop Sharing…"
 msgstr "停止共享…"
+
+msgid "Stop Test"
+msgstr "停止测试"
 
 msgid "Stop recording first"
 msgstr "请先停止录音"
@@ -3632,6 +4107,12 @@ msgstr "挂四和弦"
 msgid "Sustain"
 msgstr "延音"
 
+msgid "Sustain pedal down ({value})"
+msgstr "踩下延音踏板（{value}）"
+
+msgid "Sustain pedal up ({value})"
+msgstr "松开延音踏板（{value}）"
+
 msgid "Swap Channels"
 msgstr "交换声道"
 
@@ -3647,6 +4128,12 @@ msgstr "合成器"
 msgctxt "search"
 msgid "Synth"
 msgstr "合成器"
+
+msgid "System Setting"
+msgstr "系统设置"
+
+msgid "System Setting ({name})"
+msgstr "系统设置（{name}）"
 
 msgid "Tab  Sustain"
 msgstr "Tab  延音"
@@ -3694,6 +4181,9 @@ msgstr "速度"
 msgid "Tempo from {position}"
 msgstr "从 {position} 起的速度"
 
+msgid "Test Input"
+msgstr "测试输入"
+
 msgid "Texture"
 msgstr "纹理"
 
@@ -3714,8 +4204,14 @@ msgstr "音频单元没有及时启动。请再试一次。"
 msgid "The Audio Unit refused the value ({status}). Choose another value."
 msgstr "音频单元拒绝了这个值（{status}）。请选择其他值。"
 
+msgid "The app that should be {name} is another version."
+msgstr "这个应为 {name} 的 app 是另一个版本。"
+
 msgid "The certificate of {host} is not valid for that name."
 msgstr "{host} 的证书与这个名称不符。"
+
+msgid "The check stopped"
+msgstr "检查已停止"
 
 msgid "The chord before this one was deleted."
 msgstr "前一个和弦已被删除。"
@@ -3732,6 +4228,9 @@ msgstr "共享这个项目的 Moss 没有响应。你可以继续工作。Moss �
 msgid "The current recording hasn’t reached the server."
 msgstr "当前的录音还没有传到服务器。"
 
+msgid "The download of Moss {version} was damaged. Try again."
+msgstr "下载的 Moss {version} 已损坏。请再试一次。"
+
 msgid "The end must come after the start."
 msgstr "结束位置必须在开始位置之后。"
 
@@ -3747,8 +4246,14 @@ msgstr "文件已损坏"
 msgid "The file is missing"
 msgstr "文件缺失"
 
+msgid "The file of Moss {version} is no longer on GitHub. Try again later."
+msgstr "GitHub 上已经没有 Moss {version} 的文件。请稍后再试一次。"
+
 msgid "The file panel was closed. Try again."
 msgstr "文件面板已关闭。请再试一次。"
+
+msgid "The file that should be Moss {version} was not signed by the makers of Moss, so it is not installed."
+msgstr "这个应为 Moss {version} 的文件没有 Moss 开发者的签名，因此没有安装。"
 
 msgid "The input device is not connected. Press Create again to go on without it."
 msgstr "输入设备没有连接。再按一次“创建”，可以不用它继续。"
@@ -3776,6 +4281,12 @@ msgstr "一个等份的长度"
 
 msgid "The media folder is a symbolic link. Replace it with a real files folder and reopen the project."
 msgstr "媒体文件夹是一个符号链接。请换成真正的 files 文件夹，然后重新打开项目。"
+
+msgid "The new version could not be copied"
+msgstr "无法拷贝新版本"
+
+msgid "The new version of Moss does not work on this Mac."
+msgstr "新版本的 Moss 无法在这台 Mac 上运行。"
 
 msgid "The others are playing. You join at the next start."
 msgstr "其他人正在播放。下次播放时你会加入。"
@@ -3950,8 +4461,14 @@ msgstr "这个邀请来自另一台电脑上的 Moss，但连接没有加密。�
 msgid "This is Moss {version}."
 msgstr "当前版本是 Moss {version}。"
 
+msgid "This is Moss {version}. It changes to a new version when you quit."
+msgstr "当前版本是 Moss {version}。有新版本时，会在你退出后更换。"
+
 msgid "This key signature is no longer here."
 msgstr "这个调号已经不在这里了。"
+
+msgid "This local client can read and edit the song, import files, save or replace templates and change your favorite plug-ins. Allow only a client you just started."
+msgstr "这个本地客户端可以读取和编辑歌曲、导入文件、保存或替换模板，还可以更改你个人收藏的插件。请只允许你刚刚启动的客户端。"
 
 msgid "This output no longer exists. Choose another one."
 msgstr "这个输出已经不存在了。请选取另一个。"
@@ -4059,6 +4576,9 @@ msgctxt "why"
 msgid "Timed out"
 msgstr "超时"
 
+msgid "Timed out. Check the licence and choose Scan Again."
+msgstr "超时。请检查授权，然后选取“重新扫描”。"
+
 msgid "Timing"
 msgstr "时序"
 
@@ -4105,6 +4625,9 @@ msgstr "轨道"
 msgid "Track Color…"
 msgstr "轨道颜色…"
 
+msgid "Tracks choose their own in the channel strip."
+msgstr "每条轨道可以在通道条中选取自己的输入。"
+
 msgid "Transfers"
 msgstr "传输"
 
@@ -4148,6 +4671,9 @@ msgstr "三连音攀升"
 
 msgid "Try Again"
 msgstr "重试"
+
+msgid "Try a different name or maker."
+msgstr "请换一个名称或生产企业试试。"
 
 msgid "Tune"
 msgstr "音高"
@@ -4201,6 +4727,9 @@ msgstr "解开分段文件夹"
 msgid "Unpack Take Folder to New Tracks"
 msgstr "将分段文件夹解开到新轨道"
 
+msgid "Unreadable"
+msgstr "无法读取"
+
 msgid "Unreadable sample · Load another file"
 msgstr "采样无法读取 · 请载入其他文件"
 
@@ -4219,11 +4748,20 @@ msgstr "已是最新"
 msgid "Up-Downmix"
 msgstr "上混与下混"
 
+msgid "Update Moss automatically"
+msgstr "自动更新 Moss"
+
 msgid "Update Moss · {name}"
 msgstr "更新 Moss · {name}"
 
 msgid "Update to Moss {version}…"
 msgstr "更新到 Moss {version}…"
+
+msgid "Updates"
+msgstr "更新"
+
+msgid "Use"
+msgstr "使用"
 
 msgid "Use Track Color"
 msgstr "使用轨道颜色"
@@ -4295,6 +4833,9 @@ msgstr "声部"
 msgid "Volume"
 msgstr "音量"
 
+msgid "Volume ({value})"
+msgstr "音量（{value}）"
+
 msgid "WAV file"
 msgstr "WAV 文件"
 
@@ -4350,6 +4891,12 @@ msgstr "这个轨道的录音来源"
 msgid "What's New in Moss"
 msgstr "Moss 新功能"
 
+msgid "What's New in Moss {version}"
+msgstr "Moss {version} 新功能"
+
+msgid "When I Quit"
+msgstr "退出时更新"
+
 msgctxt "piano"
 msgid "White"
 msgstr "白键"
@@ -4378,6 +4925,9 @@ msgstr "缺少这些文件，副本里对应的片段会一直没有声音。Mos
 msgid "Without them, their regions stay silent in the template for good. Moss can wait, and then save the template by itself."
 msgstr "缺少这些文件，模板里对应的片段会一直没有声音。Moss 可以等文件传齐，再自动保存模板。"
 
+msgid "Working in Moss"
+msgstr "正在 Moss 中工作"
+
 msgid "X-Fade"
 msgstr "交叉渐变"
 
@@ -4403,6 +4953,9 @@ msgstr "你正在录音。"
 msgid "You are recording. Play Together is on afterwards."
 msgstr "你正在录音。录完后会一起播放。"
 
+msgid "You can run one on a computer that stays on, also on this Mac. Or add the link of a server that somebody has sent you."
+msgstr "你可以在一台一直开着的电脑上运行共享服务器，这台 Mac 也可以。你也可以添加别人发给你的服务器链接。"
+
 msgid "You hear it as it was before the last changes. The new sound follows."
 msgstr "你听到的是最近更改之前的声音。新声音随后就到。"
 
@@ -4421,6 +4974,9 @@ msgstr "你监听的输入不经过此插件。录好的片段会使用其所有
 msgid "You, {names} play together."
 msgstr "你、{names} 都选了“一起”。"
 
+msgid "Your Servers"
+msgstr "你的服务器"
+
 msgid "Your microphone is off because its input has changed or was disconnected. Click the microphone to talk again."
 msgstr "输入已更改或断开连接，所以你的麦克风已关闭。点按麦克风可以继续通话。"
 
@@ -4432,6 +4988,9 @@ msgstr "连接中断过，所以你的麦克风已关闭。点按麦克风可以
 
 msgid "Your microphone is on, but nobody else is in the call"
 msgstr "你的麦克风开着，但通话里没有其他人"
+
+msgid "Your voice, in shared projects."
+msgstr "你在共享项目中说话的声音。"
 
 msgid "Zoom Horizontal   {out} {closer} or ⌘− ⌘+. Hold ⌃⌥ and drag around an area, or click to go back"
 msgstr "水平缩放   {out} {closer} 或 ⌘− ⌘+。按住 ⌃⌥ 拖出一个区域来放大，点按则返回"
@@ -4611,6 +5170,9 @@ msgctxt "function"
 msgid "restoring Audio Unit settings"
 msgstr "恢复音频单元设置"
 
+msgid "samples"
+msgstr "采样"
+
 msgctxt "how"
 msgid "scan stopped"
 msgstr "扫描已停止"
@@ -4737,8 +5299,20 @@ msgid "{action}  ·  {n} sample"
 msgid_plural "{action}  ·  {n} samples"
 msgstr[0] "{action}  ·  {n} 个采样"
 
+msgid "{agents} · Open Agents settings"
+msgstr "{agents} · 打开“智能体”设置"
+
+msgid "{agents} · Share"
+msgstr "{agents} · 共享"
+
+msgid "{agent} added it. Its files are no longer those that you allowed. Allow Moss to load them?"
+msgstr "它是 {agent} 添加的。它的文件已经不是你当时允许的那些文件。要允许 Moss 载入这些文件吗？"
+
 msgid "{agent} saved the template “{name}”."
 msgstr "{agent} 保存了模板“{name}”。"
+
+msgid "{agent} wants to add {file}"
+msgstr "{agent} 想添加 {file}"
 
 msgid "{agent}, for {who}"
 msgstr "{agent}，替 {who} 操作"
@@ -4784,6 +5358,12 @@ msgstr "{db} dB"
 
 msgid "{device}\n{khz} kHz, {frames} frames, {ms} ms\n{dropouts} dropouts"
 msgstr "{device}\n{khz} kHz，{frames} 个采样，{ms} 毫秒\n中断 {dropouts} 次"
+
+msgid "{file}   ·   Switching affects all {count} plug-ins in this bundle."
+msgstr "{file}   ·   开关会影响这个插件包中的全部 {count} 个插件。"
+
+msgid "{file} has changed since you allowed it"
+msgstr "{file} 在你允许之后有了改动"
 
 msgid "{found} of {n} file"
 msgid_plural "{found} of {n} files"
@@ -4848,6 +5428,9 @@ msgstr "{name}  ·  位于  {position}"
 msgid "{name}   until  {position}"
 msgstr "{name}  ·  结束于  {position}"
 
+msgid "{name} changed since you allowed it. Answer in the Moss window. After a decline, let it ask again in Settings → Agents"
+msgstr "{name} 在你允许之后有了改动。请在 Moss 窗口中回答。如果你拒绝了，可以在“设置 > 智能体”中允许它再次询问"
+
 msgid "{name} exists already; choose another name"
 msgstr "{name}已经存在，请换一个名称"
 
@@ -4860,17 +5443,34 @@ msgstr "{name}不是 Moss 项目"
 msgid "{name} is open in another copy of Moss; close it there first"
 msgstr "{name}已在另一个 Moss 中打开，请先在那里关闭它"
 
+msgid "{name} wants to work in this project"
+msgstr "{name} 想在这个项目中工作"
+
+msgid "{name} was removed"
+msgstr "{name} 已移除"
+
 msgid "{name} · {n} region selected"
 msgid_plural "{name} · {n} regions selected"
 msgstr[0] "{name} · 已选择 {n} 个片段"
+
+msgid "{n} Bar"
+msgid_plural "{n} Bars"
+msgstr[0] "{n} 小节"
 
 msgid "{n} Region"
 msgid_plural "{n} Regions"
 msgstr[0] "{n} 个片段"
 
+msgid "{n} Samples"
+msgstr "{n} 采样"
+
 msgid "{n} Track: {names}"
 msgid_plural "{n} Tracks: {names}"
 msgstr[0] "{n} 个轨道：{names}"
+
+msgid "{n} agent"
+msgid_plural "{n} agents"
+msgstr[0] "{n} 个智能体"
 
 msgid "{n} automation point was redundant."
 msgid_plural "{n} automation points were redundant."
@@ -4890,6 +5490,18 @@ msgstr[0] "还有 {n} 个文件要检查或上传"
 msgid "{n} input"
 msgid_plural "{n} inputs"
 msgstr[0] "{n} 个输入"
+
+msgid "{n} plug-in"
+msgid_plural "{n} plug-ins"
+msgstr[0] "{n} 个插件"
+
+msgid "{n} plug-in available"
+msgid_plural "{n} plug-ins available"
+msgstr[0] "{n} 个插件可用"
+
+msgid "{n} plug-in, {gone} not available"
+msgid_plural "{n} plug-ins, {gone} not available"
+msgstr[0] "{n} 个插件，{gone} 个不可用"
 
 msgid "{n} region"
 msgid_plural "{n} regions"
@@ -4985,3 +5597,6 @@ msgstr "“{name}”未导入。{error}"
 
 msgid "−∞ dB"
 msgstr "−∞ dB"
+
+msgid "⚠ Licence window?"
+msgstr "⚠ 授权窗口？"

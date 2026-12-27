@@ -56,6 +56,7 @@ struct Client {
     recent: Option<(Instant, String)>,
 }
 struct Job {
+    /// For the window.
     label: String,
     state: Value,
 }
@@ -202,8 +203,9 @@ impl Agents {
             match Server::open(folder) {
                 Ok(server) => self.server = Some(server),
                 Err(e) => {
-                    self.problem = Some(format!(
-                        "Check the Agents folder in this profile, then switch agents off and on. {e}"
+                    self.problem = Some(t!(
+                        "Check the Agents folder in this profile, then switch agents off and on. {error}",
+                        error = e
                     ))
                 }
             }
@@ -254,7 +256,7 @@ impl Agents {
                         c.jobs.insert(
                             id,
                             Job {
-                                label: "Checking plug-in".into(),
+                                label: t!("Checking plug-in").into(),
                                 state: result.clone(),
                             },
                         );
@@ -421,7 +423,7 @@ impl Client {
         }
         if call.progress == 0 {
             self.peer
-                .reply(Reply::Progress(key, 0, "Working in Moss".into()));
+                .reply(Reply::Progress(key, 0, n!("Working in Moss").0.into()));
             if matches!(call.tool.as_str(), "do" | "measure") {
                 // Show the label and let the window paint before starting an edit.
                 call.progress = 1;
@@ -438,7 +440,7 @@ impl Client {
                     && let std::collections::btree_map::Entry::Vacant(entry) = self.jobs.entry(id)
                 {
                     let (label, state) = match call.tool.as_str() {
-                        "job" => ("Working in Moss".into(), result.clone()),
+                        "job" => (t!("Working in Moss").into(), result.clone()),
                         _ => (
                             label,
                             serde_json::json!({"job":id,"finished":false,"queued":true}),
@@ -510,10 +512,9 @@ impl Status {
     pub fn sign(&self, is_only_this: bool) -> Option<gpui::Stateful<gpui::Div>> {
         use gpui::{prelude::*, px};
         let (_, name) = self.connected.first()?;
-        let text = if self.connected.len() == 1 {
-            name.clone()
-        } else {
-            format!("{} agents", self.connected.len())
+        let agents = match self.connected.len() {
+            1 => name.clone(),
+            count => t!(count, "{n} agent" | "{n} agents"),
         };
         let sign = crate::widgets::button("agents-sign", "AI")
             .rounded_full()
@@ -521,9 +522,9 @@ impl Status {
             .text_color(crate::widgets::theme::accent())
             .px(px(6.));
         if is_only_this {
-            return Some(sign.tooltip(crate::widgets::tip(format!("{text} · Share"))));
+            return Some(sign.tooltip(crate::widgets::tip(t!("{agents} · Share", agents))));
         }
-        let tip = crate::widgets::tip(format!("{text} · Open Agents settings"));
+        let tip = crate::widgets::tip(t!("{agents} · Open Agents settings", agents));
         Some(sign.tooltip(tip).on_click(|_, _, cx| {
             cx.stop_propagation();
             cx.defer(crate::settings_window::open_agents);
@@ -550,13 +551,17 @@ impl Status {
             .whitespace_normal();
         let panel = if let Some((id, name)) = &self.asking {
             let id = *id;
-            let title = format!("{name} wants to work in this project");
-            let note = "This local client can read and edit the song, import files, save or replace templates and change your favorite plug-ins. Allow only a client you just started.";
-            let decline = widgets::button("agent-decline", "Not Now").on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                access(cx, id, false);
-            });
-            let allow = widgets::primary("agent-allow", "Allow").on_click(move |_, _, cx| {
+            let title = t!("{name} wants to work in this project", name);
+            let note = t!(
+                "This local client can read and edit the song, import files, save or replace \
+                 templates and change your favorite plug-ins. Allow only a client you just started."
+            );
+            let decline =
+                widgets::button("agent-decline", t!("Not Now")).on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    access(cx, id, false);
+                });
+            let allow = widgets::primary("agent-allow", t!("Allow")).on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 access(cx, id, true);
             });
@@ -581,16 +586,16 @@ impl Status {
             let file = question.path.file_name()?.to_string_lossy();
             let (title, ask) = if question.changed {
                 (
-                    format!("{file} has changed since you allowed it"),
-                    format!(
-                        "{} added it. Its files are no longer those that you allowed. Allow Moss to load them?",
-                        question.agent
+                    t!("{file} has changed since you allowed it", file),
+                    t!(
+                        "{agent} added it. Its files are no longer those that you allowed. Allow Moss to load them?",
+                        agent = question.agent
                     ),
                 )
             } else {
                 (
-                    format!("{} wants to add {file}", question.agent),
-                    "Allow this agent to add builds from this path?".into(),
+                    t!("{agent} wants to add {file}", agent = question.agent, file),
+                    t!("Allow this agent to add builds from this path?").into(),
                 )
             };
             let choice = |id: &'static str, label: &'static str, yes| {
@@ -612,15 +617,17 @@ impl Status {
                 .w(px(400.))
                 .child(widgets::text("plugin-question", title).font_weight(FontWeight::SEMIBOLD))
                 .child(div().child(question.path.display().to_string()))
-                .child("A plug-in is a program that can read and change everything you can.")
+                .child(t!(
+                    "A plug-in is a program that can read and change everything you can."
+                ))
                 .child(ask)
                 .child(
                     div()
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .child(choice("plugin-no", "Decline", false))
-                        .child(choice("plugin-yes", "Allow", true)),
+                        .child(choice("plugin-no", t!("Decline"), false))
+                        .child(choice("plugin-yes", t!("Allow"), true)),
                 )
         } else {
             let label = self.working.as_ref()?;

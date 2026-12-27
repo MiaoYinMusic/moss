@@ -968,7 +968,8 @@ fn by_name<'a>(
     found.into_iter().map(|(_, i)| i)
 }
 
-fn matches_query(choice: &PluginChoice, query: &str) -> bool {
+/// Whether it has all words of the query, which has small letters only.
+pub(crate) fn matches_query(choice: &PluginChoice, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
