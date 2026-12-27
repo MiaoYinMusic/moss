@@ -9,6 +9,7 @@ use gpui::{
 };
 use moss_project_model::{Alternative, ChangeId, Editor};
 use moss_project_session::{Session, SessionError};
+use moss_ui_kit::words;
 
 use super::history_panel::file_time;
 use super::{ProjectWindow, Timeline, offer_recordings};
@@ -84,9 +85,17 @@ impl ProjectWindow {
         let Err(problem) = session.check_leaving() else {
             return true;
         };
-        self.complain(problem.to_string(), cx);
+        self.complain(problem, cx);
         offer_recordings(&self.document, window, cx);
         false
+    }
+}
+
+/// Main is the only name that nobody has given, so it has a word in every language.
+pub(crate) fn shown_name(it: &Alternative) -> SharedString {
+    match it.id {
+        ChangeId::MAIN => t!("Main" as alternatives).into(),
+        _ => it.name.clone().into(),
     }
 }
 
@@ -148,7 +157,7 @@ impl NewDialog {
         match made {
             Ok(_) => cx.emit(DismissEvent),
             Err(problem) => {
-                self.problem = Some(problem.to_string().into());
+                self.problem = Some(words::say(&problem.to_string()).into());
                 cx.notify();
             }
         }
@@ -158,29 +167,33 @@ impl NewDialog {
 impl Render for NewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let all = self.document.read(cx).session().editor().alternatives();
-        let hint = "It begins with the song as it is now. What you change in it stays out of the \
-            other alternatives.";
-        let warning = "A song with alternatives cannot be shared yet, even after you delete them. \
-            A later version of Moss will share them.";
+        let hint = t!(
+            "It begins with the song as it is now. What you change in it stays out of the other \
+             alternatives."
+        );
+        let warning = t!(
+            "A song with alternatives cannot be shared yet, even after you delete them. A later \
+             version of Moss will share them."
+        );
         let name = div()
             .flex()
             .items_center()
             .gap_3()
-            .child(div().text_color(theme::text_dim()).child("Name"))
+            .child(div().text_color(theme::text_dim()).child(t!("Name")))
             .child(div().flex_1().min_w_0().child(self.name.clone()));
         let buttons = div()
             .flex()
             .justify_end()
             .gap_2()
             .child(
-                widgets::button("alternative-cancel", "Cancel")
+                widgets::button("alternative-cancel", t!("Cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
             )
             .child(
-                widgets::primary("alternative-create", "Create")
+                widgets::primary("alternative-create", t!("Create"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             );
-        let dialog = dialog("new-alternative", "New Alternative")
+        let dialog = dialog("new-alternative", t!("New Alternative"))
             .child(name)
             .child(match &self.problem {
                 Some(text) => problem(text.clone()),
@@ -280,7 +293,9 @@ impl AlternativeList {
         edit: impl FnOnce(&mut Session) -> Result<(), SessionError>,
     ) -> bool {
         let result = self.document.update(cx, |w, cx| w.attempt(cx, edit));
-        self.problem = result.err().map(|problem| problem.to_string().into());
+        self.problem = result
+            .err()
+            .map(|problem| words::say(&problem.to_string()).into());
         self.rows = rows(self.document.read(cx).session().editor());
         cx.notify();
         self.problem.is_none()
@@ -357,8 +372,8 @@ impl AlternativeList {
         let (id, is_open) = (it.id, it.id == self.open);
         let is_selected = self.selected == id;
         let note = match it {
-            _ if is_open => "Open",
-            it if it.needs_update => "Needs a newer Moss",
+            _ if is_open => t!("Open" as alternatives),
+            it if it.needs_update => t!("Needs a newer Moss"),
             _ => "",
         };
         let name = match &self.renaming {
@@ -377,7 +392,7 @@ impl AlternativeList {
                         .truncate()
                         .text_color(theme::text())
                         .when(is_open, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .child(it.name.clone()),
+                        .child(shown_name(it)),
                 )
                 .child(div().flex_none().child(note)),
         };
@@ -410,7 +425,7 @@ impl AlternativeList {
             }))
             .child(name.flex_1().min_w_0())
             .child(right);
-        widgets::findable(row, format!("alternative-{index}"), it.name.clone())
+        widgets::findable(row, format!("alternative-{index}"), shown_name(it))
     }
 
     /// Rows with lines between them.
@@ -459,14 +474,14 @@ impl AlternativeList {
             .text_color(theme::text_dim())
             .cursor_pointer()
             .child(icon(sign, 14.0, theme::text_dim()))
-            .child("Deleted Alternatives")
+            .child(t!("Deleted Alternatives"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.shows_deleted = !this.shows_deleted;
                 cx.notify();
             }));
         let rows = deleted.into_iter().map(|(index, (it, _))| {
             let id = it.id;
-            let restore = widgets::button(format!("alternative-restore-{index}"), "Restore")
+            let restore = widgets::button(format!("alternative-restore-{index}"), t!("Restore"))
                 .text_color(theme::text())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit(cx, |session| session.restore_alternative(id));
@@ -474,7 +489,7 @@ impl AlternativeList {
             self.row(index, it, restore, cx)
         });
         let rows = (self.shows_deleted).then(|| self.list("deleted-rows", 4.0, rows.collect()));
-        let title = widgets::findable(title, "alternatives-deleted", "Deleted Alternatives");
+        let title = widgets::findable(title, "alternatives-deleted", t!("Deleted Alternatives"));
         Some(div().flex().flex_col().gap_2().child(title).children(rows))
     }
 }
@@ -492,13 +507,13 @@ impl Render for AlternativeList {
             })
             .collect();
         let rename = match self.selected {
-            ChangeId::MAIN => widgets::placeholder("alternative-rename", "Rename"),
-            _ => widgets::button("alternative-rename", "Rename")
+            ChangeId::MAIN => widgets::placeholder("alternative-rename", t!("Rename")),
+            _ => widgets::button("alternative-rename", t!("Rename"))
                 .on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))),
         };
         let delete = match self.can_delete() {
-            false => widgets::placeholder("alternative-delete", "Delete"),
-            true => widgets::button("alternative-delete", "Delete")
+            false => widgets::placeholder("alternative-delete", t!("Delete")),
+            true => widgets::button("alternative-delete", t!("Delete"))
                 .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
         };
         let buttons = div()
@@ -508,10 +523,10 @@ impl Render for AlternativeList {
             .child(delete)
             .child(div().flex_1())
             .child(
-                widgets::primary("alternatives-done", "Done")
+                widgets::primary("alternatives-done", t!("Done"))
                     .on_click(cx.listener(|this, _, _, cx| this.done(cx))),
             );
-        let dialog = dialog("edit-alternatives", "Edit Alternatives")
+        let dialog = dialog("edit-alternatives", t!("Edit Alternatives"))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .child(

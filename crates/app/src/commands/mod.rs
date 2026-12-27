@@ -17,6 +17,7 @@ use moss_project_session::{KeyPress, Template};
 pub use moss_ui_kit::text_field::{Copy, Cut, DeleteSelection, Paste, Redo, SelectAll, Undo};
 use moss_ui_kit::words::{self, Text};
 
+use crate::project_window::shown_name;
 use crate::start_window::StartEvent;
 use crate::updates::{self, Version};
 use crate::{application, issue_report};
@@ -709,7 +710,7 @@ pub fn app_menus(
     let mut project_alternatives: Vec<_> = (alternatives.iter())
         .filter(|(_, it)| !it.is_gone)
         .map(|(is_open, it)| {
-            MenuItem::action(it.name.clone(), OpenAlternative { id: it.id })
+            MenuItem::action(shown_name(it), OpenAlternative { id: it.id })
                 .checked(*is_open)
                 .disabled(it.needs_update)
         })
@@ -746,7 +747,7 @@ pub fn app_menus(
             item::<SaveAs>(),
             item::<SaveAsTemplate>(),
             line(),
-            MenuItem::submenu(Menu::new("Project Alternatives").items(project_alternatives)),
+            MenuItem::submenu(Menu::new(t!("Project Alternatives")).items(project_alternatives)),
             line(),
             item::<Share>(),
             item::<ToggleCallMicrophone>(),
@@ -994,10 +995,13 @@ mod tests {
     #[test]
     fn the_menu_has_the_alternatives_in_their_order_and_none_that_is_deleted() {
         let one = |name: &str, is_gone, needs_update| {
-            let (id, name) = (ChangeId::MAIN, name.to_owned());
+            let id = match name {
+                "Main" => ChangeId::MAIN,
+                _ => ChangeId::from_bytes([1; 16]),
+            };
             Alternative {
                 id,
-                name,
+                name: name.to_owned(),
                 is_gone,
                 needs_update,
             }

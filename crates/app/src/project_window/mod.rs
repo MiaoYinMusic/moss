@@ -24,6 +24,8 @@ pub mod new_stack;
 pub mod new_track;
 mod template_dialog;
 pub mod together_popup;
+pub(crate) use alternatives::shown_name;
+
 use crate::timeline::files::{self, Placement};
 
 use std::path::{Path, PathBuf};
