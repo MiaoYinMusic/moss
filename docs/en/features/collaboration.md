@@ -66,11 +66,13 @@ Moss saves as you work. Press ⌘S to mark a point in History or ⇧⌘S to save
 
 ## Listen together
 
-A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time.
+A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now or, while you record, what comes afterwards. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time.
 
 When somebody chooses Together, idle collaborators join automatically, including people who open the project later. Anyone already listening alone keeps playing. Anyone recording joins afterward. If somebody else has brought you in, a bubble below Together says who turned on Play Together and what Space does now. Its Play Alone button takes you out again.
 
 You can choose Together at the same moment as your collaborator, or one after the other: a click on the half that is lit changes nothing, so you both end up together. Others join automatically only when someone chooses Together. If you choose Alone, you stay out until somebody chooses Together again.
+
+While you record, you always listen on your own. What you choose meanwhile counts after the recording, and choosing Together then brings nobody else in. If you stop while the others are already playing, you join them at the next start.
 
 The faces in Together are the other people who are online. Those who play together are bright, and the others are dimmed. A green ring around some of them means that they play together without you. Three dots mean that nobody else is here yet. People has the same two halves.
 

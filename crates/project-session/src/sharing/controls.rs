@@ -428,7 +428,8 @@ impl Session {
     ///
     /// Switching it on brings the others in, except for those who play or record
     /// something alone at the moment. Each of them can leave again. A recording is
-    /// for oneself, and after it, this goes on.
+    /// for oneself, and after it, this goes on. Switching it on meanwhile brings
+    /// nobody in.
     pub fn follow(&mut self, on: bool) {
         self.end_audition();
         self.sharing.follow(&mut self.core, on);
