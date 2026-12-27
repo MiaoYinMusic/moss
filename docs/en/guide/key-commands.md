@@ -144,7 +144,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 
 Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them, select it too or move it away. Unmute muted regions or leave them out. Flatten MIDI take folders first. If audio needs a new recording, join MIDI separately.
 
-A single region also works if Loop repeats it. All its passes become one region with Loop off, even if the last pass is cut off. If you select only such regions, the menu of the region says **Join Loops into One Region**. Other regions with the same notes or recording stay as they are.
+A single region also works if Loop repeats it. All its passes become one region with Loop off, even if the last pass is cut off. If you select only this region, its menu says **Join Loops into One Region**. Other regions with the same notes or recording stay as they are.
 
 Joining MIDI writes out the notes of every pass. A note or pedal held over from the other half of a split starts again at the split, unless you join both halves. The Note Repeater and an Arpeggiator with Latch no longer stop at the end of each pass.
 

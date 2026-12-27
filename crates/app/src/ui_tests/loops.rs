@@ -95,12 +95,12 @@ fn the_menu_joins_the_loops_of_notes(cx: &mut TestAppContext) {
     });
     assert_eq!(join_entry(&mut r, &[id, elsewhere]), "Join Regions");
     set_loop(&mut r, elsewhere, Loop::Until(2 * BAR));
-    assert_eq!(join_entry(&mut r, &[id, elsewhere]), LOOPS, "two tracks");
+    assert_eq!(join_entry(&mut r, &[id, elsewhere]), "Join Regions");
     assert!(r.labels(Popup::Edit).iter().any(|l| l == "Join Regions"));
 
     let at = r.at(BAR * 3 / 2, 0);
     r.right_click(at);
-    r.click_widget(LOOPS);
+    r.click_widget("Join Regions");
     let [joined, _] = r.selected()[..] else {
         panic!("{:?}", r.selected())
     };
