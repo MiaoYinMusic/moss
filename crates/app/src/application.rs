@@ -561,7 +561,7 @@ fn ask_before_trash(name: &str, sent: Option<Sent>, cx: &mut App) -> Task<Option
         )),
         Some(Sent::All) | None => None,
     };
-    let others = t!("The copies of the others and on the server stay.");
+    let others = t!("Copies that the others or the server have stay as they are.");
     let detail = [
         warning,
         Some(t!(
@@ -647,7 +647,7 @@ fn place_of_forgotten(event: &StartEvent) -> Option<String> {
     let folder = path.parent().filter(|_| is_there)?;
     let (name, folder) = (projects::name_of(path), start_window::shown(folder));
     Some(t!(
-        "“{name}” is still in {folder}. Open it there to see it in the list again.",
+        "“{name}” is off the list, but not deleted. Open it again from {folder}.",
         name,
         folder
     ))
@@ -3057,7 +3057,7 @@ mod tests {
             detail
         };
         let rest = "All its recordings go with it. Until you empty the Trash, you can put it \
-                    back.\n\nThe copies of the others and on the server stay.";
+                    back.\n\nCopies that the others or the server have stay as they are.";
         assert_eq!(ask(cx), rest);
 
         // Nobody writes down which files the server on this Mac has.
@@ -3074,6 +3074,22 @@ mod tests {
         let only_here = "Some changes or files in this copy may not have reached the others. If so, \
                          only you have them.";
         assert_eq!(ask(cx), format!("{only_here}\n\n{rest}"));
+
+        // Then the page Join has no copy of it either, and it can be joined again.
+        let copies = |cx: &mut TestAppContext| {
+            let window = start_window(cx).unwrap();
+            window
+                .read_with(cx, |start, _| start.data().copies.len())
+                .unwrap()
+        };
+        assert_eq!(copies(cx), 1);
+        let (path, id) = (path.clone(), id.clone());
+        perform_and_wait(StartEvent::TrashProject { path, id }, cx);
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        assert_eq!(copies(cx), 0);
+        let in_trash = rig.folder().join("Trash/Song.moss/unfinished/take.caf");
+        assert!(in_trash.is_file());
     }
 
     #[gpui::test]
@@ -3089,8 +3105,11 @@ mod tests {
         perform_and_wait(forget(), cx);
         assert!(recents(cx).is_empty() && path.is_dir());
         let note = start_note(cx).unwrap();
-        assert!(note.starts_with("“Song” is still in "), "{note}");
-        assert!(note.ends_with(". Open it there to see it in the list again."));
+        let folder = start_window::shown(path.parent().unwrap());
+        assert_eq!(
+            note,
+            format!("“Song” is off the list, but not deleted. Open it again from {folder}.")
+        );
 
         // Nobody has to look for one that is gone.
         std::fs::rename(&path, rig.folder().join("Moved.moss")).unwrap();

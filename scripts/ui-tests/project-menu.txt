@@ -32,7 +32,7 @@ state recorded.txt
 click #show-share
 wait-for #share
 click #share
-wait-state "sharing connected"
+wait-state "sharing Connected host true unsent 0"
 click #share-close
 wait-idle
 key cmd-w
@@ -74,6 +74,6 @@ right 640,150
 wait-for #project-forget
 click #project-forget
 wait-gone #recent
-wait-for #start-note "“Duet” is still in"
+wait-for #start-note "“Duet” is off the list"
 shot forgotten.png
 quit
