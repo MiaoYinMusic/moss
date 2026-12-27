@@ -681,6 +681,16 @@ msgstr "这台 Mac 上没有安装“{name}”。"
     }
 
     #[test]
+    fn an_exact_text_goes_before_a_pattern_also_with_a_capital_letter() {
+        let table = table(
+            "msgid \"the scan result is damaged\"\nmsgstr \"扫描结果已损坏\"\n\n\
+             msgid \"{name} is damaged\"\nmsgstr \"{name}已损坏\"\n",
+        );
+        assert_eq!(table.say("The scan result is damaged."), "扫描结果已损坏。");
+        assert_eq!(table.say("“Kit” is damaged."), "“Kit”已损坏。");
+    }
+
+    #[test]
     fn a_name_is_never_changed() {
         let table = table(
             "msgid \"Record\"\nmsgstr \"录音\"\n\n\
@@ -854,6 +864,38 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             let said = table.say(&english).replace("Moss", "").replace("1.caf", "");
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
+        }
+    }
+
+    #[test]
+    fn why_a_server_cannot_be_added_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let network = "The local network may be interfering. Check the network or ask the owner \
+            to check the server certificate.";
+        for english in [
+            &format!("Moss could not verify the certificate of 1.2. {network}"),
+            &format!("The certificate of 1.2 is not valid for that name. {network}"),
+            "This server needs its server key to share a new project. Enter it in Settings → \
+             Sharing.",
+            "Enter a server key with exactly 64 hexadecimal characters.",
+        ] {
+            let said = table.say(english).replace("Moss", "");
+            let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(!is_english, "{said}");
+        }
+    }
+
+    /// Only the end of these is the end of a text of Moss.
+    #[test]
+    fn unknown_messages_stay_english_as_a_whole() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for english in [
+            "The list of something new is damaged. Move it aside.",
+            "Nothing new is a Moss project, and this is not a Moss project.",
+        ] {
+            assert_eq!(table.say(english), english);
         }
     }
 
