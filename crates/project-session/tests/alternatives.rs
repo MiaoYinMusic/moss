@@ -1070,6 +1070,7 @@ fn write_into(path: &PathBuf, bytes: &[u8]) {
 }
 
 /// What the hands hold could not be written any more.
+#[cfg(unix)]
 #[test]
 fn nothing_ends_on_a_full_disk() {
     // To a process, a disk is full as well when no file may get any larger. Shells count in

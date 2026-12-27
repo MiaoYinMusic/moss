@@ -15,7 +15,7 @@ use moss_project_session::{
     Preferences, Profile, SAMPLE_RATE, Session, Setup, SlotStatus,
 };
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::thread;
@@ -70,7 +70,8 @@ fn kill(dir: &Path, during: &str, mut host: Option<&mut Rig>, later: Duration) {
     command
         .args(["--exact", "session_child", "--ignored", "--nocapture"])
         .env("MOSS_CRASH_TEST", during)
-        .current_dir(dir);
+        // Not as its working directory, whose name has at most 258 characters on Windows.
+        .env("MOSS_CRASH_FOLDER", dir);
     if let Some(h) = host.as_ref() {
         let invite = h.sharing().invite.as_ref().unwrap();
         assert!(invite.starts_with("moss://127.0.0.1:"));
@@ -109,11 +110,12 @@ fn session_child() {
     let Ok(during) = std::env::var("MOSS_CRASH_TEST") else {
         return;
     };
-    let path = Path::new("Song.moss");
-    let setup = setup(Path::new("."));
+    let dir = &PathBuf::from(std::env::var_os("MOSS_CRASH_FOLDER").unwrap());
+    let setup = setup(dir);
     if during == "switch" {
-        return go_there_and_back(path, setup);
+        return go_there_and_back(dir, setup);
     }
+    let path = &dir.join("Song.moss");
     if during == "download" {
         let invite = std::env::var("MOSS_CRASH_INVITE").unwrap();
         let mut s = Session::join(&invite, path, setup).unwrap();
@@ -128,7 +130,7 @@ fn session_child() {
                         && entry.metadata().is_ok_and(|m| m.len() > 0)
                 })
         });
-        ready();
+        ready(dir);
         return;
     }
     let mut s = Session::create(path, setup).unwrap();
@@ -151,7 +153,7 @@ fn session_child() {
                 })
                 .unwrap();
                 if i == 49 {
-                    fs::write("ready", []).unwrap();
+                    fs::write(dir.join("ready"), []).unwrap();
                 }
             }
             panic!("parent did not stop the editor");
@@ -179,7 +181,7 @@ fn session_child() {
                 // MIDI is journalled once per second of the offline clock.
                 s.recording().iter().any(|take| take.frames > 60_000)
             });
-            ready();
+            ready(dir);
         }
         "render" => {
             s.edit(|e| {
@@ -197,7 +199,7 @@ fn session_child() {
                 )
             })
             .unwrap();
-            let mix = Path::new("Mix.wav");
+            let mix = &dir.join("Mix.wav");
             let first = s
                 .bounce(mix, BounceRange::Ticks(0, BEAT), Format::Float32)
                 .unwrap();
@@ -205,7 +207,7 @@ fn session_child() {
                 s.tick();
                 s.take_finished_job(first).map(Result::unwrap).is_some()
             });
-            fs::copy(mix, "finished.wav").unwrap();
+            fs::copy(mix, dir.join("finished.wav")).unwrap();
             s.bounce(mix, BounceRange::Ticks(0, 240 * BEAT), Format::Float32)
                 .unwrap();
             until(|| {
@@ -213,7 +215,7 @@ fn session_child() {
                 s.bounce_jobs()
                     .any(|(_, job)| job.fraction.is_some_and(|f| f > 0. && f < 0.95))
             });
-            ready();
+            ready(dir);
         }
         _ => panic!("unknown operation"),
     }
@@ -221,10 +223,10 @@ fn session_child() {
 
 /// What an alternative leaves in the song is of its own kind, so that nothing can be in the
 /// wrong one: the names of markers, the place of a knob and the level of a fader.
-fn go_there_and_back(path: &Path, mut setup: Setup) {
+fn go_there_and_back(dir: &Path, mut setup: Setup) {
     let plugins = Rc::new(FakePlugins::default());
     setup.plugins = plugins.clone();
-    let mut s = Session::create(path, setup).unwrap();
+    let mut s = Session::create(&dir.join("Song.moss"), setup).unwrap();
     let keys = s
         .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
         .unwrap();
@@ -244,10 +246,10 @@ fn go_there_and_back(path: &Path, mut setup: Setup) {
         let here = s.editor().alternative();
         let name = s.editor().alternative_name();
         s.edit(|e| e.add_marker(round * BEAT, &name)).unwrap();
-        fs::write("done.new", round.to_string()).unwrap();
-        fs::rename("done.new", "done").unwrap();
+        fs::write(dir.join("done.new"), round.to_string()).unwrap();
+        fs::rename(dir.join("done.new"), dir.join("done")).unwrap();
         if round == 20 {
-            fs::write("ready", []).unwrap();
+            fs::write(dir.join("ready"), []).unwrap();
         }
         plugins.running()[0].turn_knob(knob_of(here, round));
         s.set_automation_mode(&[keys], AutomationMode::Latch);
@@ -278,8 +280,8 @@ fn level_of(alternative: ChangeId) -> f64 {
     }
 }
 
-fn ready() {
-    fs::write("ready", []).unwrap();
+fn ready(dir: &Path) {
+    fs::write(dir.join("ready"), []).unwrap();
     thread::sleep(LIMIT);
     panic!("child was not stopped");
 }
