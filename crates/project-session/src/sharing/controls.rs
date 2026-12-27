@@ -309,7 +309,7 @@ impl Session {
         let files = file_transfers::all_in(&path.join("files")).ok();
         let files = files.zip(invite.as_ref());
         let files = files.and_then(|(it, invite)| upload_receipts::has_all(profile, invite, &it));
-        let recordings = Some(!recording::is_left_in(path));
+        let recordings = recording::is_left_in(path).map(|it| !it);
         // The server on this Mac does not write down who has fetched what.
         let is_host = invite.is_some_and(|it| {
             matches!(it.address, Address::Local(_))

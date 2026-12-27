@@ -102,11 +102,15 @@ fn is_recording(path: &Path) -> bool {
     has_notes(path) || path.extension().is_some_and(|it| it == AUDIO)
 }
 
-/// Whether a crash has left one in this project, which nobody has to open.
-pub(crate) fn is_left_in(project: &Path) -> bool {
-    let files = fs::read_dir(project.join(UNFINISHED));
-    let mut files = files.into_iter().flatten().flatten();
-    files.any(|file| is_recording(&file.path()))
+/// Whether a crash has left one in this project, which nobody has to open. `None` if the disk
+/// does not say.
+pub(crate) fn is_left_in(project: &Path) -> Option<bool> {
+    let files = match fs::read_dir(project.join(UNFINISHED)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        files => files.ok()?,
+    };
+    let files: Result<Vec<_>, _> = files.collect();
+    Some(files.ok()?.iter().any(|file| is_recording(&file.path())))
 }
 
 /// Looks for files that were never completed. Those without any music are put away.

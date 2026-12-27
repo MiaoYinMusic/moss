@@ -513,7 +513,9 @@ impl StartWindow {
         let listed: HashSet<_> = recents.chain(copies).chain(templates).collect();
         self.pictures.retain(|path, _| listed.contains(path));
         self.stamps.retain(|path, _| listed.contains(path));
-        if matches!(&self.menu, Some((Subject::Project(path), _)) if !listed.contains(path)) {
+        // A song that is left only as a copy from a server has no menu.
+        let has_menu = |path: &Path| self.data.recents.iter().any(|it| it.path == *path);
+        if matches!(&self.menu, Some((Subject::Project(path), _)) if !has_menu(path)) {
             self.menu = None;
             self.menu_keys.reset();
         }
@@ -2370,6 +2372,19 @@ mod tests {
         press(cx, "recent-0", MouseButton::Right, 1);
         cx.simulate_keystrokes("enter");
         assert!(events.try_recv().is_err(), "the next menu has no line yet");
+        // Off the list, but still there as a copy from a server.
+        view.update_in(cx, |this, window, cx| {
+            let copy = SharedCopy {
+                server: "b.test:443".into(),
+                project: [1; 16],
+                person: PersonId::from_raw(1),
+                left: false,
+            };
+            let mut data = with_songs(&[]);
+            data.copies = vec![("Music/Bridge".into(), copy)];
+            this.set_data(data, window, cx);
+            assert!(this.menu.is_none());
+        });
     }
 
     #[gpui::test]

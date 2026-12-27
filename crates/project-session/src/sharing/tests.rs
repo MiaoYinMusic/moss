@@ -121,6 +121,11 @@ fn a_closed_copy_says_whether_the_others_have_all_of_it() {
     assert_eq!(sent(&rig), Some(Sent::NotAll));
     fs::remove_file(unfinished.join("take.caf")).unwrap();
     assert!(is_all(&rig));
+    fs::remove_dir(&unfinished).unwrap();
+    fs::write(&unfinished, b"no folder").unwrap();
+    assert_eq!(sent(&rig), Some(Sent::Unknown));
+    fs::remove_file(&unfinished).unwrap();
+    assert!(is_all(&rig));
     let file = rig
         .song()
         .join("files")
