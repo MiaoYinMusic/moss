@@ -9,6 +9,9 @@ msgctxt "list"
 msgid " and "
 msgstr "、"
 
+msgid "(AudioToolbox {status})"
+msgstr "（AudioToolbox {status}）"
+
 msgid "(you)"
 msgstr "（你）"
 
@@ -102,6 +105,12 @@ msgstr "现在有一个子轨道把声音送到堆栈之外。请检查路由，
 
 msgid "A track has room for 8 effects. Remove one, or use another track."
 msgstr "一个轨道最多放 8 个效果。请移除一个，或使用其他轨道。"
+
+msgid "Acknowledgement disagrees with project history."
+msgstr "收到的确认与项目的历史记录不一致。"
+
+msgid "Acknowledgement out of order."
+msgstr "收到的确认顺序不对。"
 
 msgid "Add"
 msgstr "添加"
@@ -349,6 +358,18 @@ msgstr "音频单元 · 由 macOS 自动更新"
 msgid "Audio cannot lie on a software instrument track. Drop it on an audio track, or below all tracks to get a new one."
 msgstr "音频不能放在软件乐器轨道上。请将它拖到音频轨道上，或拖到所有轨道下方以新建轨道。"
 
+msgid "Audio contains non-finite samples. Check the input or plug-in."
+msgstr "音频含有无效的采样值。请检查输入或插件。"
+
+msgid "Audio files can't be read on Linux yet."
+msgstr "在 Linux 上还不能读取音频文件。"
+
+msgid "Audio has stopped responding. Save the project and start Moss again."
+msgstr "音频没有响应。请保存项目，然后重新启动 Moss。"
+
+msgid "Audio import cancelled."
+msgstr "已取消导入音频。"
+
 msgid "AudioComponentRegister failed. Check the Audio Unit codes and access to AudioToolbox."
 msgstr "AudioComponentRegister 失败。请检查音频单元的代码和对 AudioToolbox 的访问。"
 
@@ -514,6 +535,9 @@ msgstr "明亮俱乐部"
 msgid "Bring the others in"
 msgstr "带其他人一起播放"
 
+msgid "Broken pipe (os error {n})"
+msgstr "连接已断开（错误 {n}）"
+
 msgid "Built-in"
 msgstr "内建"
 
@@ -591,6 +615,12 @@ msgstr "取消"
 msgid "Cancelled “{name}”."
 msgstr "已取消“{name}”。"
 
+msgid "Cannot convert the audio. Check the sample rate and channel count."
+msgstr "无法转换音频。请检查采样速率和通道数量。"
+
+msgid "Cannot decode the audio. Check for a damaged or incomplete file."
+msgstr "无法解码音频。请检查文件是否损坏或不完整。"
+
 msgid "Cannot import {file}"
 msgstr "无法导入“{file}”"
 
@@ -600,11 +630,17 @@ msgstr "无法加入。请检查邀请，然后再试。"
 msgid "Cannot list sessions. Ask the owner to check the server folder and its permissions."
 msgstr "无法列出共享项目。请让所有者检查服务器上的文件夹及其权限。"
 
+msgid "Cannot open audio. Check the file format and permissions."
+msgstr "无法打开音频。请检查文件的格式和权限。"
+
 msgid "Cannot open the plug-in library. Check permissions on {file} and reopen Moss. {error}"
 msgstr "无法打开插件库。请检查 {file} 的权限，然后重新打开 Moss。{error}"
 
 msgid "Cannot read settings. Check permissions on {folder} and restart Moss. {error}"
 msgstr "无法读取设置。请检查 {folder} 的权限，然后重新打开 Moss。{error}"
+
+msgid "Cannot read the audio format. Check for a damaged header."
+msgstr "无法读取音频格式。文件的开头可能已损坏。"
 
 msgid "Cannot receive this file. {error}"
 msgstr "无法接收这个文件。{error}"
@@ -810,6 +846,12 @@ msgstr "请检查参数的格式和单位。"
 msgid "Check the sharing certificate file given with --server-root. {error}"
 msgstr "请检查 --server-root 指定的共享证书文件。{error}"
 
+msgid "Check the transfer offset and file size (64 GiB maximum)."
+msgstr "请检查传输位置和文件大小（最大 64 GiB）。"
+
+msgid "Check {path} and try again. {error}"
+msgstr "请检查 {path}，然后再试一次。{error}"
+
 msgid "Checking files…"
 msgstr "正在检查文件…"
 
@@ -853,6 +895,9 @@ msgstr "请选择一个含有音符的 MIDI 文件。"
 msgid "Choose a built-in instrument or effect."
 msgstr "请选取一个内建乐器或效果。"
 
+msgid "Choose a file to upload."
+msgstr "请选择要上传的文件。"
+
 msgid "Choose a group"
 msgstr "选择组"
 
@@ -870,6 +915,12 @@ msgstr "请在项目之内从左到右选择插入范围。"
 
 msgid "Choose a range inside the recording."
 msgstr "请选择录音之内的范围。"
+
+msgid "Choose a regular file to add to the project."
+msgstr "请选择一个普通文件添加到项目中。"
+
+msgid "Choose a regular file to upload."
+msgstr "请选择一个普通文件来上传。"
 
 msgid "Choose a sample that is still in the project."
 msgstr "请选择一个还在项目中的采样。"
@@ -1000,6 +1051,9 @@ msgstr "关闭项目"
 msgid "Close anyway?"
 msgstr "仍要关闭吗？"
 
+msgid "Close the other Moss server using this folder."
+msgstr "请关闭正在使用这个文件夹的另一个 Moss 服务器。"
+
 msgid "Closed Hat"
 msgstr "合音踏钹"
 
@@ -1063,6 +1117,15 @@ msgstr "正在连接…"
 
 msgid "Connection closed. Check the invite and reconnect."
 msgstr "连接已关闭。请检查邀请并重新连接。"
+
+msgid "Connection refused (os error {n})"
+msgstr "连接被拒绝（错误 {n}）"
+
+msgid "Connection reset by peer (os error {n})"
+msgstr "对方中断了连接（错误 {n}）"
+
+msgid "Connection timed out (os error {n})"
+msgstr "连接超时（错误 {n}）"
 
 msgid "Continue"
 msgstr "继续"
@@ -1310,6 +1373,9 @@ msgstr "循环模式"
 msgid "Damaged"
 msgstr "已损坏"
 
+msgid "Damaged project log. Restore the server backup."
+msgstr "项目日志已损坏。请用备份恢复服务器。"
+
 msgid "Damping"
 msgstr "阻尼"
 
@@ -1490,6 +1556,9 @@ msgstr "检测低音截频"
 msgid "Detune"
 msgstr "失谐"
 
+msgid "Device not configured (os error {n})"
+msgstr "设备已断开（错误 {n}）"
+
 msgid "Devices"
 msgstr "设备"
 
@@ -1502,6 +1571,9 @@ msgstr "数码"
 msgid "Direct connection to the server."
 msgstr "与服务器直接连接。"
 
+msgid "Disc quota exceeded (os error {n})"
+msgstr "磁盘配额已用完（错误 {n}）"
+
 msgid "Discard"
 msgstr "放弃"
 
@@ -1510,6 +1582,9 @@ msgstr "放弃录音"
 
 msgid "Disconnect"
 msgstr "断开连接"
+
+msgid "Disk quota exceeded (os error {n})"
+msgstr "磁盘配额已用完（错误 {n}）"
 
 msgid "Display"
 msgstr "显示屏"
@@ -1547,6 +1622,12 @@ msgstr "多利安调式"
 
 msgid "Down"
 msgstr "向下"
+
+msgid "Download checksum failed. Check the server copy and retry."
+msgstr "下载的文件未通过校验。请检查服务器上的副本，然后再试一次。"
+
+msgid "Download interrupted. Try again."
+msgstr "下载中断了。请再试一次。"
 
 msgid "Drag"
 msgstr "拖移"
@@ -1610,6 +1691,12 @@ msgstr "复制轨道"
 
 msgid "Duplicate Tracks"
 msgstr "复制轨道"
+
+msgid "Duplicate acknowledgement number."
+msgstr "收到的确认编号重复。"
+
+msgid "Duplicate change in the project log. Restore the server backup."
+msgstr "项目日志中有重复的更改。请用备份恢复服务器。"
 
 msgid "Duplicate {n} Track"
 msgid_plural "Duplicate {n} Tracks"
@@ -1695,6 +1782,9 @@ msgstr "请输入项目名称。"
 msgid "Enter a server key with exactly 64 hexadecimal characters."
 msgstr "请输入完整的服务器密钥，它正好有 64 个十六进制字符。"
 
+msgid "Enter a session name of 1 to 128 bytes without control characters."
+msgstr "请输入 1 到 128 字节的项目名称，不要含有控制字符。"
+
 msgid "Enter a shorter name. A plug-in group can have up to {n} characters."
 msgstr "请输入更短的名称。插件组的名称最多 {n} 个字符。"
 
@@ -1715,6 +1805,9 @@ msgstr "请输入 1 到 1000 BPM 之间的速度。"
 
 msgid "Enter at most 127 UTF-16 units without null characters."
 msgstr "请最多输入 127 个 UTF-16 单位，且不含空字符。"
+
+msgid "Enter the DNS name and port of the sharing server."
+msgstr "请输入共享服务器的 DNS 名称和端口。"
 
 msgid "Enter the server’s DNS name and port, such as relay.moss.test:8443."
 msgstr "请输入服务器的 DNS 名称和端口，例如 relay.moss.test:8443。"
@@ -1742,6 +1835,9 @@ msgstr "加入了服务器的人都能打开这个项目。"
 
 msgid "Expected a Moss sharing server. Check the address and port."
 msgstr "这不是 Moss 共享服务器。请检查地址和端口。"
+
+msgid "Expected a Moss welcome."
+msgstr "服务器的响应不符合预期。"
 
 msgid "Export"
 msgstr "导出"
@@ -1828,6 +1924,12 @@ msgstr "文件"
 
 msgid "File BPM"
 msgstr "文件 BPM"
+
+msgid "File name too long (os error {n})"
+msgstr "文件名太长（错误 {n}）"
+
+msgid "File too large (os error {n})"
+msgstr "文件太大（错误 {n}）"
 
 msgid "Files"
 msgstr "文件"
@@ -2126,6 +2228,9 @@ msgctxt "preset"
 msgid "Hollow Keys"
 msgstr "空洞键盘"
 
+msgid "Host is down (os error {n})"
+msgstr "对方的电脑没有响应（错误 {n}）"
+
 msgid "How to set up a sharing server"
 msgstr "如何设置共享服务器"
 
@@ -2218,6 +2323,9 @@ msgstr "输入 {number}"
 msgid "Input {number}–{next}"
 msgstr "输入 {number}–{next}"
 
+msgid "Input/output error (os error {n})"
+msgstr "读写时出错（错误 {n}）"
+
 msgid "Inputs"
 msgstr "输入"
 
@@ -2242,14 +2350,29 @@ msgstr "乐器已旁通。"
 msgid "Interval"
 msgstr "间隔"
 
+msgid "Invalid audio file path."
+msgstr "音频文件的路径无效。"
+
+msgid "Invalid audio format. Re-export the file as WAV or CAF."
+msgstr "音频格式无效。请将文件重新导出为 WAV 或 CAF。"
+
+msgid "Invalid download offset or size."
+msgstr "下载的位置或大小无效。"
+
 msgid "Invalid list of sessions. Ask the server owner to check the server."
 msgstr "共享项目列表无效。请让服务器的所有者检查服务器。"
+
+msgid "Invalid message size."
+msgstr "消息的大小无效。"
 
 msgid "Invalid or read-only parameter"
 msgstr "参数无效或只读"
 
 msgid "Invalid parameter value"
 msgstr "参数值无效"
+
+msgid "Invalid record size. Restore the server backup."
+msgstr "项目日志中有一条记录的大小无效。请用备份恢复服务器。"
 
 msgid "Invalid settings"
 msgstr "设置无效"
@@ -2380,6 +2503,12 @@ msgstr "保留录音"
 
 msgid "Keep at least 1 ms on both sides of a slice border."
 msgstr "切片分界线两边至少各留 1 毫秒。"
+
+msgid "Keep every link and file inside the bundle."
+msgstr "插件包里的链接和文件不能指向插件包以外的地方。"
+
+msgid "Keep the bundle below 500 MB and 20,000 entries."
+msgstr "插件包不能超过 500 MB 或 20,000 个文件。"
 
 msgid "Keep the slices inside the file."
 msgstr "切片不能超出文件的范围。"
@@ -2716,11 +2845,17 @@ msgstr "用于测量电平的片段"
 msgid "Measurement cancelled."
 msgstr "测量已取消。"
 
+msgid "Media file error: {error}"
+msgstr "媒体文件出错：{error}"
+
 msgid "Members"
 msgstr "成员"
 
 msgid "Merge"
 msgstr "合并"
+
+msgid "Message too large."
+msgstr "消息太大。"
 
 msgid "Messages"
 msgstr "消息"
@@ -2775,6 +2910,15 @@ msgstr "薄荷色"
 
 msgid "Missing"
 msgstr "缺失"
+
+msgid "Missing download."
+msgstr "收到的文件没有对应的下载。"
+
+msgid "Missing file request."
+msgstr "收到的文件没有对应的请求。"
+
+msgid "Missing upload offer."
+msgstr "上传还没有开始，服务器就有了响应。"
 
 msgid "Missing. {reason}"
 msgstr "缺失。{reason}"
@@ -2838,6 +2982,12 @@ msgstr "无法更新 Moss，因为你没有更改 {folder} 的权限。请将 Mo
 
 msgid "Moss cannot freeze “{name}”."
 msgstr "Moss 无法冻结“{name}”。"
+
+msgid "Moss cannot read SMPTE timing. Export with ticks per quarter note."
+msgstr "Moss 无法读取按 SMPTE 计时的 MIDI 文件。请按每四分音符的音位数计时，然后导出。"
+
+msgid "Moss cannot read format 2 or newer MIDI files. Export as format 0 or 1."
+msgstr "Moss 无法读取格式 2 或更新的 MIDI 文件。请导出为格式 0 或 1。"
 
 msgid "Moss cannot read its files. Check permissions or add the original bundle again."
 msgstr "Moss 无法读取它的文件。请检查权限，或重新添加原来的插件包。"
@@ -3258,6 +3408,12 @@ msgstr "需要更高版本的 Moss"
 msgid "Network"
 msgstr "网络"
 
+msgid "Network is down (os error {n})"
+msgstr "网络已断开（错误 {n}）"
+
+msgid "Network is unreachable (os error {n})"
+msgstr "无法连接到网络（错误 {n}）"
+
 msgid "Never"
 msgstr "从不"
 
@@ -3428,6 +3584,10 @@ msgstr "没有找到音符。请换成单独的人声或贝斯，或者对整个
 msgid "No one is here yet."
 msgstr "还没有人加入。"
 
+msgctxt "device"
+msgid "No output device"
+msgstr "没有输出设备"
+
 msgid "No parameter values"
 msgstr "没有参数值"
 
@@ -3440,8 +3600,17 @@ msgstr "没有最近使用的项目。"
 msgid "No release notes are available for this version."
 msgstr "这个版本没有更新说明。"
 
+msgid "No route to host (os error {n})"
+msgstr "无法到达对方的电脑（错误 {n}）"
+
 msgid "No sessions on this server yet. Projects that are shared through it appear here."
 msgstr "这台服务器上还没有共享项目。通过它共享的项目会显示在这里。"
+
+msgid "No space left on device (os error {n})"
+msgstr "磁盘空间不足（错误 {n}）"
+
+msgid "No such file or directory (os error {n})"
+msgstr "找不到文件或文件夹（错误 {n}）"
 
 msgid "No transfers in progress."
 msgstr "没有正在进行的传输。"
@@ -3493,6 +3662,9 @@ msgstr "其他人有些文件已经传不过来了。再保存一次，就会略
 
 msgid "Not connected. {reason}"
 msgstr "未连接。{reason}"
+
+msgid "Not enough memory for this audio. Import a shorter file."
+msgstr "内存不足，无法载入这段音频。请导入较短的文件。"
 
 msgid "Not everything has arrived from the others yet. Wait a moment, and try again."
 msgstr "其他人的内容还没有全部传到。请稍等一会儿再试。"
@@ -3737,6 +3909,12 @@ msgstr "在 GitHub 上打开指南"
 msgid "Open…"
 msgstr "打开…"
 
+msgid "Operation not permitted (os error {n})"
+msgstr "不允许执行这项操作（错误 {n}）"
+
+msgid "Operation timed out (os error {n})"
+msgstr "超时（错误 {n}）"
+
 msgid "Optional"
 msgstr "可选"
 
@@ -3896,6 +4074,12 @@ msgstr "每个轨道一个"
 
 msgid "Per Track Equally"
 msgstr "按轨道统一"
+
+msgid "Permission denied (os error {n})"
+msgstr "没有权限（错误 {n}）"
+
+msgid "Permission denied. Check the file's sharing and permissions."
+msgstr "没有权限。请检查文件的“共享与权限”。"
 
 msgid "Piano"
 msgstr "钢琴"
@@ -4185,6 +4369,9 @@ msgstr "速率"
 msgid "Ratio"
 msgstr "比率"
 
+msgid "Read-only file system (os error {n})"
+msgstr "磁盘是只读的（错误 {n}）"
+
 msgid "Ready"
 msgstr "就绪"
 
@@ -4232,6 +4419,9 @@ msgstr "正在 {track} 上录音"
 
 msgid "Recording on {track} and {other}"
 msgstr "正在 {track} 和 {other} 上录音"
+
+msgid "Recording too large. Start another take."
+msgstr "录音太大。请开始录制新的分段。"
 
 msgid "Recover"
 msgstr "恢复"
@@ -4425,6 +4615,9 @@ msgstr "替换"
 
 msgid "Replace the linked file with a private copy."
 msgstr "请将链接的文件换成单独的副本。"
+
+msgid "Replace the symbolic link with a regular file to share it."
+msgstr "要共享它，请将符号链接换成普通文件。"
 
 msgid "Replace the template “{name}”?"
 msgstr "要替换模板“{name}”吗？"
@@ -5073,6 +5266,9 @@ msgstr "软件乐器"
 msgid "Software Monitoring"
 msgstr "软件监听"
 
+msgid "Software caused connection abort (os error {n})"
+msgstr "连接中断了（错误 {n}）"
+
 msgid "Solo"
 msgstr "独奏"
 
@@ -5392,6 +5588,18 @@ msgstr "MIDI 文件不包含插件参数的自动化。要保留它的声音，�
 msgid "The app that should be {name} is another version."
 msgstr "下载的 app 不是 {name}，而是另一个版本。"
 
+msgid "The audio device cannot be opened: {error}."
+msgstr "无法打开音频设备：{error}。"
+
+msgid "The audio file contains non-finite samples. Re-export the source."
+msgstr "音频文件含有无效的采样值。请重新导出原来的音频。"
+
+msgid "The audio file ends early. Restore a complete copy."
+msgstr "音频文件不完整。请换成完整的副本。"
+
+msgid "The audio file is damaged. Restore a complete copy."
+msgstr "音频文件已损坏。请换成完整的副本。"
+
 msgid "The audio in it could not be read."
 msgstr "其中的音频无法读取。"
 
@@ -5404,11 +5612,20 @@ msgstr "{host} 的证书与这个名称不符。可能是本地网络在干扰�
 msgid "The change could not be saved. {why}"
 msgstr "更改无法保存。{why}"
 
+msgid "The check stopped."
+msgstr "检查中断了。"
+
 msgid "The chord before this one was deleted."
 msgstr "前一个和弦已被删除。"
 
+msgid "The chosen audio device is not connected. Connect it or choose another one."
+msgstr "选取的音频设备没有连接。请连接它，或选取其他设备。"
+
 msgid "The combined audio uses the first track’s output and sends."
 msgstr "合并后的音频使用第一个轨道的输出和发送。"
+
+msgid "The connection was lost before the server confirmed this. Check the session list and try again."
+msgstr "服务器还没有确认，连接就断开了。请检查共享项目列表，然后再试一次。"
 
 msgid "The copies of the others and the one on the server stay as they are."
 msgstr "其他人和服务器上的副本不受影响。"
@@ -5442,6 +5659,12 @@ msgstr "这首歌曲的末尾已损坏。打开后，损坏的部分会保存在
 
 msgid "The export could not be finished."
 msgstr "导出未能完成。"
+
+msgid "The file changed during upload. Retry with a finished file."
+msgstr "上传时文件有变化。请等文件写完后再试。"
+
+msgid "The file contains no readable audio frames."
+msgstr "文件中没有可以读取的音频。"
 
 msgid "The file could not be deleted"
 msgstr "文件无法删除"
@@ -5659,6 +5882,12 @@ msgstr "录音无法写入"
 msgid "The recording does not fit. Check the region ends."
 msgstr "录音长度不符。请检查片段的结尾。"
 
+msgid "The recording file changed. Recover the unfinished take before recording again."
+msgstr "录音文件被改动过。再次录音之前，请先恢复未完成的分段。"
+
+msgid "The recording file disappeared. Check the project folder before recording again."
+msgstr "录音文件不见了。再次录音之前，请检查项目文件夹。"
+
 msgid "The recording writer stopped unexpectedly. Check the unfinished recordings."
 msgstr "写入录音的过程意外停止。请检查未完成的录音。"
 
@@ -5685,6 +5914,9 @@ msgstr "所选片段已静音。请先取消静音。"
 
 msgid "The selected tracks or regions are gone. Choose others."
 msgstr "所选的轨道或片段已经不在了。请选取其他的。"
+
+msgid "The server file is damaged. Ask a collaborator to upload it again."
+msgstr "服务器上的文件已损坏。请让其他成员重新上传。"
 
 msgid "The server inside Moss could not start"
 msgstr "Moss 内建的服务器无法启动"
@@ -5779,6 +6011,9 @@ msgstr "轨道已删除。"
 msgid "The track, the tempo or its side chain changed meanwhile. Freeze it again."
 msgstr "轨道、速度或侧链在此期间已更改。请重新冻结。"
 
+msgid "The waveform contains invalid samples."
+msgstr "波形含有无效的采样值。"
+
 msgid "The window could not be remembered"
 msgstr "无法记住窗口的状态"
 
@@ -5800,8 +6035,14 @@ msgstr "已经有名为“{name}”的插件组。请输入其他名称。"
 msgid "There is already a template named “{name}”. Choose another name."
 msgstr "已经有名为“{name}”的模板。请换一个名称。"
 
+msgid "There is no audio input. Connect a microphone or an interface."
+msgstr "没有音频输入。请连接麦克风或音频接口。"
+
 msgid "There is no audio on this track yet."
 msgstr "这个轨道上还没有音频。"
+
+msgid "There is no audio output. Connect one, and Moss will use it."
+msgstr "没有音频输出。连接后，Moss 会自动使用它。"
 
 msgid "There is no automation to delete."
 msgstr "没有可删除的自动化。"
@@ -5863,8 +6104,14 @@ msgstr "精简控制器事件"
 msgid "Thin Out {controller}"
 msgstr "精简 {controller} 事件"
 
+msgid "This MIDI file is incomplete or damaged. Try exporting it again as format 0 or 1."
+msgstr "这个 MIDI 文件不完整或已损坏。请重新导出为格式 0 或 1，然后再试一次。"
+
 msgid "This MIDI file is too large. Import it in parts."
 msgstr "这个 MIDI 文件太大。请分几部分导入。"
+
+msgid "This MIDI interval is too long. Export a shorter selection."
+msgstr "这段 MIDI 太长。请导出较短的选区。"
 
 msgid "This Mac only"
 msgstr "仅这台 Mac"
@@ -5898,6 +6145,12 @@ msgstr "这个文件夹里现在是另一个项目。请从更新后的列表中
 
 msgid "This has been removed."
 msgstr "它已移除。"
+
+msgid "This input has only one channel. Choose input 1 and a mono format."
+msgstr "这个输入只有一个通道。请选取输入 1 和单声道格式。"
+
+msgid "This input has only {channels} channels. Choose one of them."
+msgstr "这个输入只有 {channels} 个通道。请选取其中一个。"
 
 msgid "This input is no longer connected. Choose another one."
 msgstr "这个输入已经断开连接。请选取另一个。"
@@ -6118,6 +6371,9 @@ msgstr "音色"
 msgid "Too many files are open. Close other apps and try again."
 msgstr "打开的文件过多。请关闭其他 App，然后再试一次。"
 
+msgid "Too many outstanding download chunks."
+msgstr "等待写入的下载数据太多。"
+
 msgid "Too many people are in calls on this sharing server. Try again later."
 msgstr "这台共享服务器上通话的人太多。请稍后再试。"
 
@@ -6258,6 +6514,21 @@ msgstr "撤销“{label}”：{why}"
 msgid "Undone"
 msgstr "已撤销"
 
+msgid "Unexpected acknowledgement."
+msgstr "收到了多余的确认。"
+
+msgid "Unexpected data after message."
+msgstr "消息后面有多余的数据。"
+
+msgid "Unexpected file reply."
+msgstr "收到了意外的文件响应。"
+
+msgid "Unexpected file reply. Retry the transfer."
+msgstr "收到了意外的文件响应。请重新传输。"
+
+msgid "Unexpected message or gap in the project history."
+msgstr "收到了意外的消息，或者项目的历史记录有缺口。"
+
 msgid "Unfreeze"
 msgstr "解冻"
 
@@ -6276,6 +6547,10 @@ msgstr "未知"
 
 msgid "Unknown date"
 msgstr "未知日期"
+
+msgctxt "device"
+msgid "Unknown output"
+msgstr "未知的输出"
 
 msgid "Unmute Region"
 msgstr "取消片段静音"
@@ -6303,6 +6578,9 @@ msgstr "无法读取"
 
 msgid "Unreadable sample · Load another file"
 msgstr "采样无法读取 · 请载入其他文件"
+
+msgid "Unsupported or damaged audio. Re-export it as WAV or CAF."
+msgstr "音频的格式不受支持，或者音频已损坏。请重新导出为 WAV 或 CAF。"
 
 msgid "Unused"
 msgstr "未使用"
@@ -6334,6 +6612,12 @@ msgstr "更新到 Moss {version}…"
 msgid "Updates"
 msgstr "更新"
 
+msgid "Upload checksum failed. Check the source and upload again."
+msgstr "上传的文件未通过校验。请检查原文件，然后重新上传。"
+
+msgid "Upload stalled. Check the server copy and retry."
+msgstr "上传停住了。请检查服务器上的副本，然后再试一次。"
+
 msgid "Use"
 msgstr "使用"
 
@@ -6342,6 +6626,9 @@ msgstr "请使用 1/1、1/2、1/4、1/8、1/16 或 1/8T。"
 
 msgid "Use Track Color"
 msgstr "使用轨道颜色"
+
+msgid "Use a file extension of 1–32 letters or digits without a dot."
+msgstr "文件扩展名请使用 1–32 个字母或数字，不含点。"
 
 msgid "Use a real Plug-ins folder."
 msgstr "“Plug-ins”必须是一个真正的文件夹。"
@@ -6416,6 +6703,9 @@ msgstr "音量"
 
 msgid "Volume ({value})"
 msgstr "音量（{value}）"
+
+msgid "WAV exceeds 4 GB. Export a shorter selection."
+msgstr "WAV 文件超过 4 GB。请导出较短的选区。"
 
 msgid "WAV file"
 msgstr "WAV 文件"
@@ -7122,6 +7412,9 @@ msgstr "CLAP ID 无效"
 msgctxt "reason"
 msgid "invalid bundle path"
 msgstr "包的路径无效"
+
+msgid "invalid data"
+msgstr "数据无效"
 
 msgid "invalid plug-in identity"
 msgstr "插件的 ID 无效"
@@ -7856,6 +8149,9 @@ msgctxt "event"
 msgid "time signatures"
 msgstr "拍号"
 
+msgid "timed out"
+msgstr "超时"
+
 msgctxt "because"
 msgid "to avoid a feedback loop"
 msgstr "为了避免反馈回路"
@@ -7897,12 +8193,18 @@ msgstr "这个文件夹堆栈有自动化。请先打开子轨道的自动化，
 msgid "turn this parameter in the plug-in"
 msgstr "请在插件中调整这个参数"
 
+msgid "uncategorized error"
+msgstr "找不到服务器的地址"
+
 msgid "undo, going back and saving cannot be a part of another edit"
 msgstr "撤销、回到以前的状态和保存不能是另一个编辑的一部分"
 
 msgctxt "why"
 msgid "unexpected data at the end"
 msgstr "末尾有多余的数据"
+
+msgid "unexpected end of file"
+msgstr "对方关闭了连接"
 
 msgctxt "why"
 msgid "unexpected second part"

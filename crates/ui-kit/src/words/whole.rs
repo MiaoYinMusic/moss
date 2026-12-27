@@ -38,6 +38,17 @@ impl Filled {
         })
     }
 
+    /// For a place with another sentence behind it.
+    fn as_sentence(&self, stop: &str) -> Self {
+        match self.english.ends_with(['.', '!', '?', '…', ')']) {
+            true => self.clone(),
+            false => Self {
+                english: self.english.clone() + ".",
+                said: self.said.clone() + stop,
+            },
+        }
+    }
+
     /// Two messages in a row.
     fn and(&self, next: &Self, stop: &str) -> Self {
         let is_wide = stop != "." && !self.said.ends_with(|c: char| c.is_ascii());
@@ -79,6 +90,10 @@ fn fill(
             let value = values.entry(name).or_insert_with(|| value(name));
             if TEXTS.contains(&name) && after.starts_with('.') {
                 *value = value.without_stop(language.stop).unwrap_or(value.clone());
+            }
+            let next = after.strip_prefix(' ').and_then(|it| it.chars().next());
+            if TEXTS.contains(&name) && next.is_some_and(char::is_uppercase) {
+                *value = value.as_sentence(language.stop);
             }
             english = english + &value.english + after;
         }

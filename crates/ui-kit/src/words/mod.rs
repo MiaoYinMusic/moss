@@ -693,6 +693,8 @@ mod whole;
 
 #[cfg(test)]
 mod tests {
+    use std::io::{self, ErrorKind};
+
     use super::*;
 
     /// As `build.rs` takes it in.
@@ -1084,6 +1086,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  server's owner."
             ),
             format!("{server}It stopped answering."),
+            format!("{server}unexpected end of file"),
+            format!("{server}Connection refused (os error 61)"),
             format!(
                 "{server}Moss could not verify the certificate of 1.2. The local network may be \
                  interfering. Check the network or ask the owner to check the server certificate."
@@ -1091,11 +1095,53 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             format!("{server}This project has too many open connections on the sharing server."),
             format!("{mac}(It stopped answering.)"),
             format!("{mac}(Connection closed. Check the invite and reconnect.)"),
+            format!("{mac}(uncategorized error)"),
+            "The project is still shared on this Mac. It stopped answering.".to_owned(),
         ] {
             let said = table
                 .say("", &english)
                 .replace("Moss", "")
+                .replace("Mac", "")
                 .replace("1.caf", "");
+            let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(!is_english, "{said}");
+        }
+    }
+
+    /// macOS and Linux have different words and numbers. Each is asked for its own.
+    #[test]
+    fn what_the_system_says_about_files_and_connections_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let wanted = [
+            ErrorKind::StorageFull,
+            ErrorKind::QuotaExceeded,
+            ErrorKind::PermissionDenied,
+            ErrorKind::NotFound,
+            ErrorKind::ReadOnlyFilesystem,
+            ErrorKind::FileTooLarge,
+            ErrorKind::InvalidFilename,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+            ErrorKind::TimedOut,
+            ErrorKind::NetworkDown,
+            ErrorKind::NetworkUnreachable,
+            ErrorKind::HostUnreachable,
+        ];
+        let all = (1..140).map(io::Error::from_raw_os_error);
+        let numbered: Vec<_> = all.filter(|it| wanted.contains(&it.kind())).collect();
+        assert!(numbered.len() >= wanted.len(), "{numbered:?}");
+        let unknown = io::Error::from_raw_os_error(9999).kind();
+        let plain = [
+            ErrorKind::UnexpectedEof,
+            ErrorKind::TimedOut,
+            ErrorKind::InvalidData,
+            unknown,
+        ];
+        for error in numbered.into_iter().chain(plain.map(io::Error::from)) {
+            let said = table.say("", &format!("The file could not be saved: {error}."));
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
         }
@@ -1175,7 +1221,9 @@ msgstr "这台 Mac 上没有安装“{name}”。"
              the Moss window. After a decline, let it ask again in Settings → Agents.",
             "“1” on “2” does not run. It did not start: A new build of 1 arrived.",
             "It did not start: 1 was removed.",
-            "It did not start: Moss could not check 1. 2. See Settings → Plug-ins.",
+            "It did not start: Moss could not check 1. The check stopped. See Settings → Plug-ins.",
+            "It did not start: Moss could not check 1. No such file or directory (os error 2). See \
+             Settings → Plug-ins.",
             "Moss 0.3.0 is out. Quit Moss, move it to the Applications folder in the Finder and \
              open it there. Where it is now, it cannot be updated.",
             "Moss 0.3.0 could not be installed. The new version could not be copied",
@@ -1273,14 +1321,26 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             (
                 "“Kit” was not frozen. The file could not be saved: No space left on device (os \
                  error 28). Check the free space on the disk, then freeze the track again.",
-                "“Kit”未冻结。文件无法保存：No space left on device (os error 28). 请检查磁盘的可用\
-                 空间，然后重新冻结轨道。",
+                "“Kit”未冻结。文件无法保存：磁盘空间不足（错误 28）。请检查磁盘的可用空间，然后重新\
+                 冻结轨道。",
             ),
             (
                 "“Kit” gave no usable sound for 40 ms when “Keys” was rendered, so others can \
                  hear a gap there. Choose Track > Render Track for Others to try again.",
                 "渲染“Keys”时，“Kit”有 40 毫秒没有给出可用的声音，所以其他人可能会听到一处空白。要\
                  再试一次，请选取“轨道 > 为其他人渲染轨道”。",
+            ),
+            (
+                "“Kit.wav” was not imported. Unsupported or damaged audio. Re-export it as WAV or \
+                 CAF. (AudioToolbox 1954115647).",
+                "“Kit.wav”未导入。音频的格式不受支持，或者音频已损坏。请重新导出为 WAV 或 CAF。\
+                 （AudioToolbox 1954115647）。",
+            ),
+            (
+                "A file could not be sent to the others. “Kit.wav” — Check /Song.moss/files/1.caf \
+                 and try again. Permission denied (os error 13)",
+                "有一个文件无法发送给其他人。“Kit.wav”：请检查 /Song.moss/files/1.caf，然后再试\
+                 一次。没有权限（错误 13）",
             ),
             (
                 "MIDI import of “Song.mid” left out tempo events (3), key signatures (1), tracks \

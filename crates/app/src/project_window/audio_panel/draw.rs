@@ -6,6 +6,7 @@ use gpui::{
 };
 use moss_project_model::SAMPLE_RATE;
 use moss_project_session::{FileState, Instrument};
+use moss_ui_kit::words;
 
 use super::*;
 use crate::commands::{ImportAudio, PlayProjectAudio, hint};
@@ -144,7 +145,8 @@ fn facts(w: &Workspace, file: FileHash) -> String {
     let mb = f.bytes as f64 / 1_000_000.;
     format!(
         "{} · {} kHz{bits} · {channels} · {mb:.1} MB",
-        f.kind,
+        // “Audio”, if Moss does not know the kind.
+        words::text("", f.kind),
         f.sample_rate / 1000.
     )
 }

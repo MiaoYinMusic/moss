@@ -65,6 +65,10 @@ TEXTS = {'error', 'label', 'reason', 'why'}
 # What somebody has done. Moss puts a name in front of it, or “You”, which changes the verb.
 DONE = re.compile(r'(has|uses|moved)(?= )')
 AFTER_YOU = {'has': 'have', 'uses': 'use', 'moved': 'moved'}
+# What the system and the standard library of Rust say about files and connections stands in no
+# code of Moss. A test of crates/ui-kit asks them for it.
+SYSTEM = re.compile(r'.+ \(os error \{n\}\)|invalid data|timed out|uncategorized error'
+                    r'|unexpected end of file')
 # What stands between names in the window.
 GLUE = re.compile(r',\s|\s\w+\s')
 
@@ -466,7 +470,7 @@ def check():
             is_below = {without_names(it) for it in key[1:]} & below.keys()
             # A word from below, or how names stand beside each other, such as {kind} “{name}”.
             is_word = key[0] and (key[1] in words or not letters(key[1]))
-            if not (key in marked or is_below or is_word):
+            if not (key in marked or is_below or is_word or SYSTEM.fullmatch(key[1])):
                 errors.append(f'{path}:{line}: nobody says {quoted(key[1])} any more')
         lacking = [(key, where) for key, where in marked.items() if key not in keys]
         lacking += [it for text, it in wanted.items() if text not in known[path]]
@@ -617,6 +621,7 @@ def self_test():
             (window, 'fn f() { n!("Open") }', 'xx.po has no "Open"'),
             (language, 'msgctxt "why"\nmsgid "damaged"\nmsgstr "x"', None),
             (language, 'msgctxt "thing"\nmsgid "{kind} “{name}”"\nmsgstr "x"', None),
+            (language, 'msgid "No space (os error {n})"\nmsgstr "x"', None),
             (engine, 'text.replacen("Undo It", "Undo Part of It", 1);', None),
             (engine, '#[cfg(test)] mod tests { fn f() { "In a test" } }', None),
         ]:
