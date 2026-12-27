@@ -15,6 +15,7 @@ use moss_project_model::{
     TrackKind,
 };
 use moss_project_session::SessionError;
+use moss_ui_kit::words;
 
 use crate::project_window::layout::SavedWindow;
 use crate::project_window::people_panel::PersonData;
@@ -78,7 +79,7 @@ impl Picture {
     /// Writes nothing. Of a damaged song it shows what comes before the damage.
     pub fn read(path: &Path) -> Result<Self, SharedString> {
         let glance = ProjectFolder::glance(path);
-        let glance = glance.map_err(|error| SessionError::from(error).to_string())?;
+        let glance = glance.map_err(|error| words::say(&SessionError::from(error).to_string()))?;
         let me = glance.local.as_ref().map(|local| local.person);
         let window = glance.local.and_then(|local| {
             let window = SavedWindow::read(&local.window)?;

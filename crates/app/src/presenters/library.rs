@@ -83,7 +83,7 @@ fn choice(info: &PluginInfo) -> PluginChoice {
                 "" | "Fx" | "Instrument" | "Mono" | "Stereo" | "Surround"
             )
         })
-        .unwrap_or("Other");
+        .unwrap_or(n!("Other").0);
     PluginChoice {
         key: key(info),
         name: info.name.clone(),
@@ -137,10 +137,9 @@ pub(super) fn choose(
     choice: &PluginChoice,
     cx: &mut App,
     insert: impl FnOnce(Device) -> Result<(), SessionError>,
-) -> Result<(), String> {
-    let device = installed(choice, cx)?;
-    insert(device).map_err(|e| e.to_string())?;
-    count_use(choice, cx)
+) -> Result<(), SessionError> {
+    insert(installed(choice, cx)?)?;
+    Ok(count_use(choice, cx)?)
 }
 
 /// A menu can stay open while someone switches off a bundle. Resolves the class again.
@@ -152,7 +151,9 @@ pub fn installed(choice: &PluginChoice, cx: &App) -> Result<Device, String> {
         (info.is_instrument() == choice.instrument).then(|| SystemPlugins::describe(info))
     };
     find().ok_or_else(|| {
-        "This plug-in is unavailable. Check Plug-ins in Settings and try again.".to_owned()
+        n!("This plug-in is unavailable. Check Plug-ins in Settings and try again.")
+            .0
+            .to_owned()
     })
 }
 
@@ -166,7 +167,10 @@ pub fn count_use(choice: &PluginChoice, cx: &mut App) -> Result<(), String> {
         let result = lib.used(id);
         cx.notify();
         result.map_err(|e| {
-            format!("The plug-in was inserted. Check permissions for the recent plug-ins list. {e}")
+            n!(
+                "The plug-in was inserted. Check permissions for the recent plug-ins list. {error}",
+                error = e
+            )
         })
     })
 }

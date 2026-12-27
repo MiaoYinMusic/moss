@@ -46,6 +46,10 @@ pub struct RollNote {
 }
 
 impl RollNote {
+    fn end(self) -> Ticks {
+        self.start + self.length
+    }
+
     fn attack(self) -> Option<u8> {
         (self.velocity > 0).then_some(self.velocity)
     }
@@ -114,11 +118,11 @@ pub fn placement_end(
     looped: bool,
 ) -> Result<Ticks, &'static str> {
     if start < region.0 || start < offset {
-        return Err("Move the playhead to the start of the MIDI region or later.");
+        return Err(n!("Move the playhead to the start of the MIDI region or later.").0);
     }
     let last = start + notes.length();
     if last > MAX_TIME || last - offset > MAX_TIME {
-        return Err("Move the notes earlier so they fit in the project.");
+        return Err(n!("Move the notes earlier so they fit in the project.").0);
     }
     // Only a start outside the pass asks to move its edge.
     let last = if looped {
@@ -131,10 +135,10 @@ pub fn placement_end(
     }
     let end = bars.at(last - 1).end;
     if end > MAX_TIME || end - offset > MAX_TIME {
-        return Err("Move the notes earlier so the last bar fits in the project.");
+        return Err(n!("Move the notes earlier so the last bar fits in the project.").0);
     }
     if end > limit {
-        return Err("Move the notes earlier or make room before the next region.");
+        return Err(n!("Move the notes earlier or make room before the next region.").0);
     }
     Ok(end)
 }
@@ -830,27 +834,60 @@ impl PianoRoll {
         )
     }
 
+    /// The notes between two times, the highest one last. Later ones lie above earlier ones, and
+    /// selected ones above the others. What lies inside a selected note stays above it, or it
+    /// would seem to be gone.
+    fn stacked(&self, from: f64, to: f64) -> impl DoubleEndedIterator<Item = &Indexed> {
+        let notes: Vec<_> = self.notes.between(from, to).collect();
+        let mut stacked = Vec::with_capacity(notes.len());
+        // The selected note of each key that goes on longest.
+        let mut longest = [(0, 0); 128];
+        for chord in notes.chunk_by(|a, b| a.note.start == b.note.start) {
+            for n in chord.iter().filter(|n| self.selected(n.note.id)) {
+                let (end, longest) = (n.note.end(), &mut longest[usize::from(n.note.key)]);
+                if end > longest.1 {
+                    *longest = (n.note.start, end);
+                }
+            }
+            for n in chord {
+                let (start, end) = longest[usize::from(n.note.key)];
+                let is_inside = n.note.end() < end || (n.note.end() == end && n.note.start > start);
+                let height = match (self.selected(n.note.id), is_inside) {
+                    (true, _) => 1,
+                    (false, true) => 2,
+                    (false, false) => 0,
+                };
+                stacked.push((height, *n));
+            }
+        }
+        stacked.sort_by_key(|(height, _)| *height);
+        stacked.into_iter().map(|(_, n)| n)
+    }
+
     fn hit(&self, p: Pt) -> Option<(RollNote, Part)> {
         let key = self.key_at(p)?;
         let tick = self.tick(p.x) - self.offset() as f64;
-        self.notes
-            .between(tick - 3.0 * self.viewport.ticks_per_px(), tick + 1.0)
-            .rev()
-            .find_map(|n| {
-                let bounds = self.bounds(n.note);
-                if n.note.key != key || !bounds.contains(&p) {
-                    return None;
-                }
-                let edge = (bounds.size.width / 4.0).min(px(5.0));
-                let part = if p.x < bounds.left() + edge {
-                    Part::Left
-                } else if p.x >= bounds.right() - edge {
-                    Part::Right
-                } else {
-                    Part::Body
-                };
-                Some((n.note, part))
-            })
+        let notes = self.stacked(tick - 3.0 * self.viewport.ticks_per_px(), tick + 1.0);
+        let notes = notes.rev().filter_map(|n| {
+            let bounds = self.bounds(n.note);
+            if n.note.key != key || !bounds.contains(&p) {
+                return None;
+            }
+            let edge = (bounds.size.width / 4.0).min(px(5.0));
+            let part = if p.x < bounds.left() + edge {
+                Part::Left
+            } else if p.x >= bounds.right() - edge {
+                Part::Right
+            } else {
+                Part::Body
+            };
+            Some((n.note, part))
+        });
+        let notes: Vec<_> = notes.collect();
+        // Another note can lie over the end of a selected one.
+        let mut ends =
+            (notes.iter()).filter(|(n, part)| *part != Part::Body && self.selected(n.id));
+        ends.next().or(notes.first()).copied()
     }
 
     fn limits(&self) -> Limits {

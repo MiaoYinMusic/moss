@@ -16,7 +16,8 @@ fn stack_keys_and_disclosure_share_focus_with_the_mixer(cx: &mut TestAppContext)
     );
     let selected = r.tracks();
     r.press("shift-cmd-d", false);
-    r.click_widget("folder-stack");
+    r.click_and_draw("folder-stack");
+    r.click_widget("create-stack");
     let main = r.selected_track();
     assert_eq!(r.project(|p| p.subtracks(main).to_vec()), selected);
     r.press("down", false);
@@ -80,21 +81,21 @@ fn drop_into_a_closed_stack_and_back_out_at_the_left_edge(cx: &mut TestAppContex
     assert_eq!(r.project(|p| p.track(bass).unwrap().stack), None);
 }
 
-fn shift() -> Modifiers {
+pub(super) fn shift() -> Modifiers {
     Modifiers {
         shift: true,
         ..Default::default()
     }
 }
 
-fn command() -> Modifiers {
+pub(super) fn command() -> Modifiers {
     Modifiers {
         platform: true,
         ..Default::default()
     }
 }
 
-fn stack(r: &mut Rig, first: usize, last: usize) -> TrackId {
+pub(super) fn stack(r: &mut Rig, first: usize, last: usize) -> TrackId {
     r.pick(first, Modifiers::default());
     if first != last {
         r.pick(last, shift());

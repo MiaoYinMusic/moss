@@ -288,6 +288,15 @@ impl Session {
         by: Option<crate::AgentEdit>,
     ) -> Result<JobId, SessionError> {
         let piece = self.sample_piece(id)?;
+        // Slices take the place of the region, which is muted for them.
+        let muted = at.is_some().then(|| piece.tracks[0]);
+        let filled = match target {
+            SampleTarget::New => None,
+            SampleTarget::Track(track) => Some(track),
+            SampleTarget::Slot(slot) => self.project().slot(slot).map(|slot| slot.track),
+        };
+        let tracks = muted.into_iter().chain(filled);
+        self.core.editor.check_not_frozen(tracks)?;
         self.sounds.enqueue(
             &self.core,
             Request {

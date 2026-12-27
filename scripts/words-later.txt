@@ -1,0 +1,12 @@
+# Files whose texts are not marked or translated yet, by the parts of Moss. scripts/check-words.py
+# reads all others. This list may only get shorter: it says when a line is done.
+
+# What the window says for the crates below it.
+crates/audio-engine/src/
+crates/media-files/src/
+crates/midi-input/src/
+crates/project-model/src/
+crates/project-session/src/
+crates/sharing/src/
+crates/sharing-network/src/
+crates/voice-chat/src/

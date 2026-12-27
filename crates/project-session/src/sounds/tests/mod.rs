@@ -49,6 +49,7 @@ impl Stage {
             is_shared: self.is_shared,
             sharing: &session.sharing,
             online: &self.online,
+            is_recording: false,
         };
         let news = session.sounds.tick(&mut session.core, &around);
         drop(session.core.engine.poll());
@@ -402,7 +403,7 @@ fn a_track_is_rendered_again_only_once_for_each_wish() {
         assert_eq!(versions(&stage.rig), count);
         let notices = std::mem::take(&mut stage.rig.core.changed.notices);
         assert_eq!(notices.len(), wishes.len(), "{notices:?}");
-        assert!(notices.iter().all(|it| it.contains("is rendered")));
+        assert!(notices.iter().all(|it| it.text.contains("is rendered")));
         assert!(stage.rig.jobs().is_empty());
     }
 }
@@ -900,7 +901,8 @@ fn a_plugin_that_cannot_save_says_so_once() {
     while start.elapsed() < Duration::from_millis(4_500) {
         stage.tick(&[]);
         let notices = std::mem::take(&mut stage.rig.core.changed.notices);
-        seen.borrow_mut().extend(notices);
+        seen.borrow_mut()
+            .extend(notices.into_iter().map(|it| it.text));
         thread::sleep(Duration::from_millis(5));
     }
     let seen = seen.into_inner();
@@ -912,7 +914,7 @@ fn a_plugin_that_cannot_save_says_so_once() {
     stage.until("it is saved after all", |session| {
         session.project().slot(slot).unwrap().state.is_some()
     });
-    assert_eq!(stage.rig.core.changed.notices, Vec::<String>::new());
+    assert_eq!(stage.rig.core.changed.notices, []);
     let jobs = stage.rig.jobs();
     assert!(jobs.iter().all(|job| job.kind != JobKind::Bouncing));
 }

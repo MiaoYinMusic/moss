@@ -54,10 +54,11 @@ impl JobProgress {
         self.jobs.is_empty()
     }
 
-    /// A bounce was asked for and can be cancelled. Everything else happens by
-    /// itself.
+    /// A bounce or a freeze was asked for and can be cancelled. Everything else happens
+    /// by itself.
     pub fn bounce(&self) -> Option<&Job> {
-        self.jobs.iter().find(|job| job.kind == JobKind::Bouncing)
+        let is_asked_for = |job: &&Job| matches!(job.kind, JobKind::Bouncing | JobKind::Freezing);
+        self.jobs.iter().find(is_asked_for)
     }
 
     /// Of everything together, so that it does not start again with each job.
@@ -72,15 +73,18 @@ pub fn done(job: &Job) -> f32 {
 }
 
 pub fn title(job: &Job) -> String {
-    let verb = match job.kind {
-        JobKind::Loading => "Loading",
-        JobKind::Importing => "Importing",
-        JobKind::Rendering => "Rendering",
-        JobKind::Bouncing => "Bouncing",
-        JobKind::Sending => "Sending",
-        JobKind::Receiving => "Receiving",
+    let name = &job.name;
+    let title = match job.kind {
+        JobKind::Loading => t!("Loading {job}", job = name),
+        JobKind::Importing => t!("Importing {job}", job = name),
+        JobKind::Rendering => t!("Rendering {job}", job = name),
+        JobKind::Bouncing => t!("Bouncing {job}", job = name),
+        JobKind::Freezing => t!("Freezing “{name}”", name),
+        JobKind::Sending => t!("Sending {job}", job = name),
+        JobKind::Receiving => t!("Receiving {job}", job = name),
     };
-    format!("{verb} {}", job.name).trim_end().to_owned()
+    // Some have no name.
+    title.trim_end().to_owned()
 }
 
 /// Keeps its place free while there is nothing to wait for, so that the buttons next
@@ -111,7 +115,11 @@ pub fn ring(busy: &JobProgress, cx: &Context<ProjectWindow>) -> Div {
         .tooltip(list(&cx.entity()))
         .tooltip_show_delay(Duration::from_millis(150));
     let names: Vec<_> = busy.jobs.iter().map(title).collect();
-    place.child(widgets::findable(ring, "busy", names.join(", ")))
+    place.child(widgets::findable(
+        ring,
+        "busy",
+        names.join(t!(", " as list)),
+    ))
 }
 
 /// Clockwise from the top.
@@ -166,7 +174,7 @@ impl Render for List {
                     div()
                         .font_features(widgets::even_digits())
                         .text_color(theme::text_dim())
-                        .child(percent(job).unwrap_or("Waiting".to_owned())),
+                        .child(percent(job).unwrap_or(t!("Waiting").to_owned())),
                 );
             div()
                 .flex()
@@ -191,7 +199,7 @@ impl Render for List {
                 .rounded_md()
                 .children(jobs.iter().take(LISTED).map(line))
                 .children((more > 0).then(|| {
-                    let text = format!("and {more} more");
+                    let text = t!("and {more} more", more);
                     div().text_color(theme::text_dim()).child(text)
                 })),
         )
@@ -226,6 +234,20 @@ mod tests {
         assert_eq!(busy.finished, 0);
         busy.set(vec![job("Waiting", None)]);
         assert_eq!(busy.done(), 0.5);
+    }
+
+    #[test]
+    fn a_freeze_can_be_cancelled_like_a_bounce() {
+        let freeze = Job {
+            kind: JobKind::Freezing,
+            ..job("Bass", Some(0.5))
+        };
+        assert_eq!(title(&freeze), "Freezing “Bass”");
+        let mut busy = JobProgress::new(vec![job("Verse", None), freeze.clone()]);
+        assert_eq!(busy.bounce(), Some(&freeze));
+        busy.set(vec![job("Verse", None)]);
+        assert_eq!(busy.finished, 1);
+        assert!(busy.bounce().is_none());
     }
 
     #[test]

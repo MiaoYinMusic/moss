@@ -9,9 +9,13 @@ use gpui::{
     App, Axis, Bounds, Context, CursorStyle, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, Pixels, Point, Window, px, size,
 };
+use moss_effects::{Kind as KnobKind, Parameter};
 use moss_project_model::{
-    Automated, Bend, Curve, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, Ticks, TrackId,
+    Automated, Bend, Curve, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, SlotId, Ticks,
+    TrackId,
 };
+use moss_project_session::{Session, built_in_parameter};
+use moss_ui_kit::{parameters, words};
 
 use crate::menus::Popup;
 use crate::timeline::global_tracks::Selected;
@@ -38,6 +42,43 @@ const LEVEL: f32 = 3.0;
 const TOLERANCE: f64 = 0.004;
 /// The same for points that one can do without.
 const REDUNDANT: f64 = 0.0005;
+
+/// What Moss or another plug-in calls it. Only the words of Moss are looked up.
+pub fn control_name(project: &Project, of: Automated, english: String) -> String {
+    match of {
+        Automated::Parameter(..) => english,
+        Automated::Knob(slot, id) => knob(project, slot, id).map_or(english, |it| {
+            let name = parameters::name_of(it);
+            match it.group {
+                "" => name.into(),
+                group => format!("{} {name}", words::text("", group)),
+            }
+        }),
+        _ => words::say(&english),
+    }
+}
+
+/// How a value of it is written, with its unit.
+pub fn control_text(session: &Session, of: Automated, value: f64) -> String {
+    let knob = match of {
+        Automated::Knob(slot, id) => knob(session.project(), slot, id),
+        _ => None,
+    };
+    match knob {
+        Some(it) if !matches!(it.kind, KnobKind::Range { .. }) => {
+            parameters::value_of(it, it.from_unit(value))
+        }
+        None if matches!(of, Automated::Mute(_)) => match value >= 0.5 {
+            true => t!("On").into(),
+            false => t!("Off").into(),
+        },
+        _ => session.text_of(of, value),
+    }
+}
+
+fn knob(project: &Project, slot: SlotId, id: u16) -> Option<&'static Parameter> {
+    built_in_parameter(project.slot(slot)?, id)
+}
 
 /// How the curves are looked at and worked with in this window.
 #[derive(Default)]
@@ -198,6 +239,16 @@ enum Kind {
 }
 
 impl CurveDrag {
+    /// The track whose sound in front of the fader it changes.
+    pub fn changed_track(&self, project: &Project) -> Option<TrackId> {
+        let (Automated::Knob(slot, _) | Automated::Parameter(slot, _)) = self.lane.of else {
+            return None;
+        };
+        let is_edit = self.has_moved && !matches!(self.kind, Kind::Range { .. });
+        let slot = project.slot(slot).filter(|slot| is_edit && !slot.bypassed);
+        slot.map(|slot| slot.track)
+    }
+
     /// Whether somebody has taken away what is dragged, or has changed the line that is bent.
     pub fn is_gone(&self, project: &Project) -> bool {
         let points = project.points(self.lane.of);
@@ -328,8 +379,9 @@ impl Timeline {
             let over = self.automation.over(track.id, project);
             let below: Vec<_> = self.automation.below(track.id, project).collect();
             for of in std::iter::once(over).chain(below) {
-                if let Some(name) = w.session().names_of(of) {
-                    self.automation.names.insert(of, name);
+                if let Some((effect, name)) = w.session().names_of(of) {
+                    let name = control_name(project, of, name);
+                    self.automation.names.insert(of, (effect, name));
                 }
             }
         }
@@ -642,8 +694,11 @@ impl Timeline {
         };
         let (_, bend) = self.dragged_bend(drag).filter(|_| drag.has_moved)?;
         let text = match bend.is_straight() {
-            true => "Straight".into(),
-            false => format!("Bend  {:+.0} %", bend.get() * 100.0),
+            true => t!("Straight").into(),
+            false => t!(
+                "Bend  {percent} %",
+                percent = format_args!("{:+.0}", bend.get() * 100.0)
+            ),
         };
         (drag.lane == *lane).then_some((drag.now, text))
     }
@@ -655,7 +710,7 @@ impl Timeline {
         };
         let bent = [CurvePoint { bend, ..*point }];
         self.document.update(cx, |w, cx| {
-            w.edit(cx, |e| e.change_points(of, &bent, "Bend Automation"))
+            w.edit(cx, |e| e.change_points(of, &bent, n!("Bend Automation").0))
         });
     }
 
@@ -730,9 +785,7 @@ impl Timeline {
             }
             // A double-click on the line only makes a point.
             Under::Point(id) if event.click_count == 2 && made != Some(id) => {
-                self.select_points(of, []);
-                self.document
-                    .update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &[id])));
+                self.delete_points(of, &[id], cx);
                 return true;
             }
             Under::Point(id) => {
@@ -1058,7 +1111,7 @@ impl Timeline {
                 }
                 let course = moved.iter().zip(self.selected_bends(of, cx));
                 let course: Vec<_> = course.map(|(it, bend)| (it.tick, it.value, bend)).collect();
-                self.put_course(of, &course, "Copy Automation", cx);
+                self.put_course(of, &course, n!("Copy Automation").0, cx);
             }
             Kind::New { .. } => {
                 let point = self.new_point(&drag, cx);
@@ -1192,7 +1245,9 @@ impl Timeline {
                 })
             })
         });
-        self.select_points(of, new.into_iter().flatten());
+        if let Some(new) = new {
+            self.select_points(of, new);
+        }
     }
 
     // ---- commands --------------------------------------------------------
@@ -1203,26 +1258,53 @@ impl Timeline {
             return false;
         };
         let ids: Vec<_> = ids.iter().copied().collect();
-        self.select_points(of, []);
-        self.document
-            .update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &ids)));
+        self.delete_points(of, &ids, cx);
         true
+    }
+
+    /// They stay selected if they cannot go.
+    fn delete_points(&mut self, of: Automated, ids: &[PointId], cx: &mut Context<Self>) {
+        let document = self.document.clone();
+        let done = document.update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, ids)));
+        if done.is_some() {
+            self.select_points(of, []);
+        }
     }
 
     /// Returns false if no points are selected.
     pub fn copy_points(&mut self, cx: &Context<Self>) -> bool {
-        let Some((of, ids)) = self.automation.selected_points() else {
+        let Some(points) = self.points_to_copy(cx) else {
             return false;
         };
+        self.automation.copied = points;
+        self.globals.clear_clipboard();
+        true
+    }
+
+    /// Returns false if no points are selected. The clipboard gets them only if they can go.
+    pub fn cut_points(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(points) = self.points_to_copy(cx) else {
+            return false;
+        };
+        self.delete_selected_points(cx);
+        if self.automation.selected_points().is_none() {
+            self.automation.copied = points;
+            self.globals.clear_clipboard();
+            cx.emit(super::Copied);
+        }
+        true
+    }
+
+    /// The selected points from the first one on.
+    fn points_to_copy(&self, cx: &Context<Self>) -> Option<Vec<(Ticks, f64, Bend)>> {
+        let (of, ids) = self.automation.selected_points()?;
         let points = self.document.read(cx).project().points(of);
         let points = points.iter().filter(|point| ids.contains(&point.id));
         let points: Vec<_> = points.map(|it| (it.tick, of.height(it.value))).collect();
         let first = points.first().map_or(0, |(tick, _)| *tick);
         let points = points.into_iter().zip(self.selected_bends(of, cx));
         let points = points.map(|((tick, height), bend)| (tick - first, height, bend));
-        self.automation.copied = points.collect();
-        self.globals.clear_clipboard();
-        true
+        Some(points.collect())
     }
 
     /// Into what the selected track shows, at the playhead.
@@ -1239,7 +1321,7 @@ impl Timeline {
             })
             .filter(|(tick, ..)| *tick < MAX_TIME)
             .collect();
-        self.put_course(of, &course, "Paste Automation", cx);
+        self.put_course(of, &course, n!("Paste Automation").0, cx);
     }
 
     pub fn delete_automation(&mut self, extent: Extent, cx: &mut Context<Self>) {
@@ -1262,7 +1344,7 @@ impl Timeline {
 
     pub fn delete_curves(&mut self, curves: &[Automated], cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| match curves.is_empty() {
-            true => w.complain("There is no automation to delete.", cx),
+            true => w.complain(t!("There is no automation to delete."), cx),
             false => drop(w.edit(cx, |e| e.delete_automation(curves))),
         });
     }
@@ -1276,9 +1358,11 @@ impl Timeline {
             let dropped = w.edit(cx, |e| e.thin_automation(&curves, REDUNDANT));
             let text = match dropped {
                 None => return,
-                Some(0) => "There are no redundant automation points.".into(),
-                Some(1) => "1 automation point was redundant.".into(),
-                Some(count) => format!("{count} automation points were redundant."),
+                Some(0) => t!("There are no redundant automation points.").into(),
+                Some(count) => t!(
+                    count,
+                    "{n} automation point was redundant." | "{n} automation points were redundant."
+                ),
             };
             w.notices.tell(text);
             cx.notify();

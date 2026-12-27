@@ -71,6 +71,7 @@ mod tests {
         Recent {
             name: "Song".into(),
             path,
+            id: None,
             missing: false,
             shared,
             when: "Today".into(),

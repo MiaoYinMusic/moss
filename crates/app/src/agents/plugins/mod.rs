@@ -9,7 +9,8 @@ use files::Stage;
 use gpui::{App, Global};
 use moss_actions::ActionRunner;
 use moss_plugin_host::{PluginId, PluginInfo, PluginLibrary};
-use moss_project_session::{BuildWait, JobKind, PluginError, Reply, Session, SystemPlugins};
+use moss_project_session::{BuildWait, PluginError, Reply, Session, SystemPlugins};
+use moss_ui_kit::words::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -204,21 +205,23 @@ impl Home {
         self.skipped.iter().cloned().chain(unreadable).collect()
     }
     /// The state of a bundle that does not load, and what the person can do.
-    pub fn blocked(&self, path: &Path) -> Option<(&'static str, &'static str)> {
+    pub fn blocked(&self, path: &Path) -> Option<(Text, Text)> {
         let trust = self.trust.borrow();
         let blocked = trust.blocked.get(&trust.bundles.get(path)?.origin)?;
         Some(match blocked {
             Blocked::Changed => (
-                "Changed",
-                "Changed since you allowed it. Answer in the Moss window.",
+                n!("Changed"),
+                n!("Changed since you allowed it. Answer in the Moss window."),
             ),
             Blocked::Declined => (
-                "Changed",
-                "Changed since you allowed it. Let it ask again in Settings → Agents.",
+                n!("Changed"),
+                n!("Changed since you allowed it. Let it ask again in Settings → Agents."),
             ),
             Blocked::Unreadable => (
-                "Unreadable",
-                "Moss cannot read its files. Check permissions or add the original bundle again.",
+                n!("Unreadable"),
+                n!(
+                    "Moss cannot read its files. Check permissions or add the original bundle again."
+                ),
             ),
         })
     }
@@ -359,13 +362,15 @@ fn hashed(rx: &Hashing) -> Poll<io::Result<[u8; 32]>> {
     }
 }
 
-/// Only what the person allowed loads.
+/// Only what the person allowed loads. Agents read the reason in the slot, too, so it is in
+/// English.
 fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()>> {
     let allowed = trust.borrow().bundles.get(path)?.clone();
     // A slot keeps this sentence, so it has to be true before and after the answer.
-    let changed = format!(
+    let changed = n!(
         "{name} changed since you allowed it. Answer in the Moss window. \
-         After a decline, let it ask again in Settings → Agents"
+         After a decline, let it ask again in Settings → Agents" as why,
+        name = name
     );
     if trust.borrow().has_changed(&allowed.origin) {
         return Some(Box::pin(std::future::ready(Err(PluginError::NotAllowed(
@@ -381,9 +386,9 @@ fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()
         };
         let mut trust = trust.borrow_mut();
         let why = match trust.bundles.get(&path) {
-            None => format!("{name} was removed"),
+            None => n!("{name} was removed" as why, name = name),
             // A new build or the person's answer came meanwhile. Its slots start again.
-            Some(now) if *now != allowed => format!("A new build of {name} arrived"),
+            Some(now) if *now != allowed => n!("A new build of {name} arrived" as why, name = name),
             // Another check saw other files meanwhile.
             Some(_) if trust.has_changed(&allowed.origin) => changed,
             Some(_) => match hash {
@@ -399,7 +404,11 @@ fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()
                     trust.blocked.insert(allowed.origin, Blocked::Unreadable);
                     let e = e.to_string();
                     let e = e.trim_end_matches('.');
-                    format!("Moss could not check {name}. {e}. See Settings → Plug-ins")
+                    n!(
+                        "Moss could not check {name}. {error}. See Settings → Plug-ins" as why,
+                        name = name,
+                        error = e
+                    )
                 }
             },
         };
@@ -888,7 +897,7 @@ impl Queue {
                 if s.transport().recording {
                     return Err(RECORDING.into());
                 }
-                if s.jobs().iter().any(|job| job.kind == JobKind::Bouncing) {
+                if s.bounce_jobs().next().is_some() {
                     return Err(BOUNCE.into());
                 }
                 remove(&folder, cx)?;
@@ -991,7 +1000,7 @@ impl Queue {
 
 const RECORDING: &str = "The recording has to end first.";
 const PREVIOUS_CHANGED: &str = "The installed build changed since the person allowed it, so Moss did not load it to compare settings.";
-const BOUNCE: &str = "A bounce has to end first.";
+const BOUNCE: &str = "A bounce or freeze has to end first.";
 
 fn prepare(
     start: &mut Instant,

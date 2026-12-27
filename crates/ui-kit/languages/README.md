@@ -1,0 +1,105 @@
+# Languages of the window
+
+English stands in the code. Every other language is one file here, in the `.po` format of gettext, which programs for translators open. For now only a driven Moss can start in another language, with `--language zh-Hans`.
+
+What Moss saves, shares, logs or tells an agent stays in English in every language. The history is translated only where the window shows it.
+
+## Add a text
+
+1. Mark it in the code. `t!("Save")` looks it up where it is drawn. `t!("Delete {name}", name)` has a value, and `t!(count, "{n} file" | "{n} files")` counts. `t!("Key" as sampler)` has a context, for an English word that means several things. `n!("Save")` marks a text in a table, and `look_up()` translates it where it is drawn. See [words](../src/words/mod.rs).
+2. Never build a sentence from pieces. Other languages order the words differently.
+3. Run `python3 scripts/check-words.py --add`. It puts the missing entries into each file here.
+4. Translate them. An empty translation or a lost value ends the build with the line.
+
+A value stays as it is, so a track with the name Record is never translated. Only if its name is also a context, such as `{who}`, is it looked up there. So hand it over in English, marked with `n!("{name} is gone" as why, name = name)` if it comes from the window itself. And give no context the name of a value that people name, such as `{template}`.
+
+Crates below the window know no languages. They return finished English, and the window passes it to `words::say`, which finds the entry again. A text there only needs its entry, with a name for each value: `{file} is gone`. `{n}` stands for a number only, so `Parameter {n}` takes no other sentence for a parameter. For a label without values, `words::text("", label)` is fast enough while drawing. If fewer than six letters stand beside the values, as in `Input {n}`, the window needs a `t!` of its own.
+
+An id must not be a translated text. Whatever goes into the song, a file or an answer to an agent must not be one either.
+
+If the check takes something for a text that nobody reads in the window, add a line with the file and the text to `scripts/words-never.txt`, such as `crates/ui-kit/src/text_field/mod.rs "Composing"`. `scripts/words-later.txt` names the files that are not translated yet. Mark all texts of a file, then delete its line. The list may only get shorter.
+
+## See it in the window
+
+`MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories` plays the [stories](../../../docs/en/development/ui-tests.md#texts-in-other-languages) with invisible marks around each text that was looked up. A story fails if marks reach an id, the song, a file or an agent. `unmarked.txt` beside its pictures lists what the window showed without marks. If one of these texts has a translation, the story fails, too, and `stderr.log` names it. With `long`, texts are 40% longer. Look at the pictures for words that are cut off.
+
+## Add a language
+
+1. Copy `zh-Hans.po` to a file with the code of the language, such as `de.po`, and empty the translations.
+2. Fill in the first entry. `Plural-Forms` is the rule from the manual of gettext. `X-Stop` is the full stop, if it is another one than in English.
+3. Translate. One message can have several forms, `msgstr[0]` and so on, as the rule says.
+
+Some places have only the room that English and Chinese need: the half Together and the other words of the control bar, the bubble below it, the cards of Create Track Stack and the sort button of Project Audio. Start Moss with `--language long` to see them. If your words are longer, give them more room in the code.
+
+A translation can ask for a value in another context, `{what:dative}`. So far this works only for values that come from below the window in English.
+
+A `# comment` above an entry is for the next translator. The build reads every file in this folder by itself.
+
+## Chinese
+
+Write as a musician would say it, short, and not word by word. Say `你`, not `您`. Put a space between Chinese and Latin letters or numbers, and also around a value: `{who} 还在编辑`. It goes away if the value is Chinese. Quote names with `“”`. A sentence ends with `。`, a label without it. The same English with the same meaning gets the same Chinese, so look into the file first.
+
+Where Apple’s Logic Pro has a word, use it. These have been decided:
+
+| English | Chinese |
+| --- | --- |
+| project | `项目` |
+| region | `片段` |
+| take, comp | `分段`, `合成` |
+| bounce | `并轨` |
+| bounce in place | `原位并轨` |
+| Share | `共享` |
+| session, a shared project on a server | `共享项目` |
+| Alone, Together (two halves of one switch) | `单独`, `一起` |
+| Play Together, Play Alone | `一起播放`, `单独播放` |
+| people in the project | `成员` |
+| invitation, sharing server | `邀请`, `共享服务器` |
+| call | `通话` |
+| Join, Rejoin a shared project | `加入`, `重新加入` |
+| Leave a shared project | `离开` |
+| server key | `服务器密钥` |
+| agent, client | `智能体`, `客户端` |
+| bundle, build of a plug-in | `插件包`, `构建版本` |
+| Allow, Decline, Not Now | `允许`, `拒绝`, `以后` |
+| Settings → Sharing, in a sentence | `“设置 > 共享”` |
+| Maker of a plug-in | `生产企业` |
+| Software Monitoring | `软件监听`, like the other kinds of monitoring |
+| Recent Projects | `最近使用的项目` |
+| Empty, in the list of templates | `空项目` |
+| Autopunch | `自动插入` |
+| reverse | `倒转` |
+| normalize | `正常化` |
+| Fade In, Fade Out | `渐强`, `渐弱` |
+| extensions of a chord | `延伸` |
+| tail of an effect | `尾音` |
+| group | `组` |
+| preset | `预置` |
+| key command | `键盘命令` |
+| Smart, as a snap value | `敏捷` |
+| Folder Stack, Summing Stack | `文件夹堆栈`, `总和堆栈` |
+| Save, Copy, Discard | `保存`, `拷贝`, `放弃` |
+| Go to, Toggle | `跳到`, `开关` |
+| Rename Track… | `给轨道重新命名…` |
+| automation lane | `自动化主道` |
+| Play Surface | `弹奏表面` |
+| Key and Time in the control bar | `调`, `拍号` |
+| Div and Division in the control bar | `等份` for both |
+| Favorites, of plug-ins | `个人收藏` |
+| Attack, Decay, Sustain, Release | `起音`, `衰减`, `延音`, `释音` |
+| Filter, Cutoff, Resonance | `滤音器`, `截频`, `共振` |
+| Amp, the envelope of the volume | `振幅` |
+| Threshold | `阈值` |
+| Voice, of a synthesizer or a chord | `声部` |
+| slice (also Slicing), transient | `切片`, `瞬变` |
+| tick | `音位` |
+| Tune and Tone of a drum | `音高`, `音色` |
+| Latch of the Arpeggiator | `保持`. As an automation mode it stays English |
+| section of the Arrangement track | `段落` |
+| tempo point, ramp | `速度点`, `渐变` |
+| Expression, Channel Pressure | `表达式`, `通道压力` |
+| Vibrato, Formant | `颤音`, `共振峰` |
+| Scale Quantize, Pitch Correction | `音阶量化`, `音高修正` |
+| Bypassed, Frozen, Late | `已旁通`, `已冻结`, `超时` |
+| Thin Out | `精简` |
+
+These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor. Their entries with the context `search` are only what a search in the plug-in menu finds, too. Several words can stand there.

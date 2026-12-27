@@ -16,6 +16,17 @@ pub(super) enum Upload {
     Failed(String),
 }
 
+/// Whether the server has confirmed all these files. `None` if nobody writes that down, as for
+/// a project that is shared on this Mac.
+pub(super) fn has_all(profile: &Path, invite: &Invite, files: &[FileHash]) -> Option<bool> {
+    if files.is_empty() {
+        return Some(true);
+    }
+    let history = Log::for_relay(profile, invite)?.read().ok()?;
+    let is_there = |file| history.get(file) == Some(&Upload::Confirmed);
+    Some(files.iter().all(is_there))
+}
+
 pub(super) struct Log {
     path: PathBuf,
     server: String,

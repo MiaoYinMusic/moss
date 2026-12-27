@@ -9,7 +9,7 @@ use moss_project_model::{
 };
 
 use super::*;
-use crate::support::{Rig, peak};
+use crate::support::{Rig, peak, texts};
 
 pub(super) const BAR: Ticks = 4 * BEAT;
 
@@ -425,7 +425,7 @@ fn a_selected_stack_goes_on_playing_its_instruments() {
     let (mut rig, first) = keys();
     let layers = [rig.add_instrument("Pad").0, rig.add_instrument("Bells").0];
     let summing = moss_project_model::StackKind::Summing;
-    let stack = rig.create_track_stack(&layers, summing, "").unwrap();
+    let stack = rig.create_track_stack(&layers, summing, "", None).unwrap();
     rig.select_track(Some(first));
     rig.play();
     wait(&mut rig, 160);
@@ -902,8 +902,7 @@ fn a_cut_log_keeps_the_pedal_and_says_what_happened() {
     assert_eq!(controls[0].kind, ControlKind::Controller(64));
     assert_eq!(controls[0].amount, 1.);
     assert!(
-        rig.tick()
-            .notices
+        texts(&rig.tick())
             .iter()
             .any(|n| { n == "You played for so long that only the newest part was captured." })
     );
@@ -1342,4 +1341,23 @@ fn a_wheel_turned_before_still_counts_after_an_old_movement() {
         let mut before = played.controls.iter().filter(|c| c.tick <= start);
         assert_eq!(before.next_back().map(|c| c.amount), Some(1.), "{start}");
     }
+}
+
+#[test]
+fn what_a_frozen_track_refuses_can_be_captured_when_it_is_thawed() {
+    let (mut rig, track) = keys();
+    rig.play();
+    wait(&mut rig, 160);
+    tap(&mut rig, 60, 160);
+    rig.stop();
+    let freeze = |rig: &mut Rig, tracks: &[TrackId]| {
+        rig.core.editor.set_frozen(tracks.iter().copied().collect());
+    };
+    freeze(&mut rig, &[track]);
+    let error = rig.capture_midi().unwrap_err().to_string();
+    assert_eq!(error, "“Organ” is frozen. Unfreeze it first.");
+    assert!(heard(&rig, track).is_empty());
+    freeze(&mut rig, &[]);
+    rig.capture_midi().unwrap();
+    assert_eq!(heard(&rig, track), [60]);
 }

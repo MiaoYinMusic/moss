@@ -794,7 +794,7 @@ fn recording_and_bounce_restart_the_settings_timeout() {
     let mut start = Instant::now();
     for (wait, message) in [
         (BuildWait::Recording, "The recording has to end first."),
-        (BuildWait::Bounce, "A bounce has to end first."),
+        (BuildWait::Bounce, "A bounce or freeze has to end first."),
     ] {
         start -= Duration::from_secs(11);
         assert_eq!(

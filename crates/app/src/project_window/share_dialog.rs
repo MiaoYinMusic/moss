@@ -1,12 +1,13 @@
 //! File > Share and the control bar button. Leaving a relay affects only this copy.
 
+use crate::presenters::together;
 use crate::project_window::people_panel::PersonData;
 use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 use gpui::{
-    ClipboardItem, Context, Div, EventEmitter, FocusHandle, MouseButton, Stateful, Window, div,
-    prelude::*, px,
+    ClipboardItem, Context, Div, EventEmitter, FocusHandle, Hsla, MouseButton, Stateful, Window,
+    div, prelude::*, px,
 };
 use moss_project_session::ShareTarget;
 
@@ -45,7 +46,7 @@ pub struct ShareData {
     pub from_here: bool,
     /// It is on its way from this Mac to the server.
     pub moving: bool,
-    /// Why it has not got there.
+    /// That it has not got there, and why.
     pub not_moved: Option<String>,
     /// Files that it needs, and that the others have not sent yet.
     pub missing: usize,
@@ -106,29 +107,31 @@ impl ShareData {
 
     pub fn connection(&self) -> String {
         let status = match &self.state {
-            _ if self.moving => return "Moving to the server…".into(),
-            ShareState::NotShared => return "Not shared".into(),
-            ShareState::Connecting => "Connecting…".to_owned(),
-            ShareState::Connected => "Connected".to_owned(),
-            ShareState::Offline { reason } => format!("Offline. {reason}"),
-            ShareState::Refused { reason } => format!("Not connected. {reason}"),
+            _ if self.moving => return t!("Moving to the server…").into(),
+            ShareState::NotShared => return t!("Not shared").into(),
+            ShareState::Connecting => t!("Connecting…").to_owned(),
+            ShareState::Connected => t!("Connected").to_owned(),
+            ShareState::Offline { reason } => t!("Offline. {reason}", reason),
+            ShareState::Refused { reason } => t!("Not connected. {reason}", reason),
         };
-        match self.unsent {
-            0 if self.state == ShareState::Connected && self.through_server() => match self.uploads
-            {
-                None => format!("{status} · Checking files…"),
-                Some(0) if !self.upload_errors.is_empty() => {
-                    format!("{status} · Some files weren’t shared")
-                }
-                Some(0) => format!("{status} · All changes sent"),
-                Some(1) => format!("{status} · 1 file left to check or upload"),
-                Some(count) => format!("{status} · {count} files left to check or upload"),
+        let progress = match self.unsent {
+            0 if self.state != ShareState::Connected => return status,
+            0 if self.through_server() => match self.uploads {
+                None => t!("Checking files…").into(),
+                Some(0) if !self.upload_errors.is_empty() => t!("Some files weren’t shared").into(),
+                Some(0) => t!("All changes sent").into(),
+                Some(count) => t!(
+                    count,
+                    "{n} file left to check or upload" | "{n} files left to check or upload"
+                ),
             },
-            0 if self.state == ShareState::Connected => format!("{status} · All changes sent"),
-            0 => status,
-            1 => format!("{status} · 1 change waiting to send"),
-            count => format!("{status} · {count} changes waiting to send"),
-        }
+            0 => t!("All changes sent").into(),
+            count => t!(
+                count,
+                "{n} change waiting to send" | "{n} changes waiting to send"
+            ),
+        };
+        format!("{status} · {progress}")
     }
 }
 
@@ -157,31 +160,20 @@ enum Question {
     Move,
 }
 
-/// Attach the same click handler as File > Share. The faces or the icon are enough
-/// where there is no room for the word.
-pub fn share_button(people: &[PersonData], has_word: bool) -> Stateful<Div> {
-    let online = people.iter().filter(|person| person.online);
-    let count = online.clone().count();
-    widgets::bar_text("show-share", if has_word { "Share" } else { "" }, None)
+/// Attach the same click handler as File > Share. The icon of an invitation or the faces are
+/// enough where there is no room for the word.
+pub fn share_button(has_word: bool, invite: Option<Hsla>, online: &[PersonData]) -> Stateful<Div> {
+    widgets::bar_text("show-share", if has_word { t!("Share") } else { "" }, None)
+        .flex_row_reverse()
         .when(!has_word, |button| button.gap_0().px(px(8.0)))
-        // Nobody can be here yet, so this is what to do about it.
-        .when(count == 0, |button| {
+        .when_some(invite, |button, color| {
             button
-                .text_color(theme::accent())
-                .child(icon(Icon::Invite, 17.0, theme::accent()))
-                .flex_row_reverse()
+                .text_color(color)
+                .child(icon(Icon::Invite, 17.0, color))
         })
-        .when(count > 0, |button| button.pr(px(4.0)))
-        .child(
-            div()
-                .flex()
-                .children(online.take(3).enumerate().map(|(index, person)| {
-                    // Like cards in a hand.
-                    let badge = person.badge().border_2().border_color(theme::capsule());
-                    badge.size(px(26.0)).when(index > 0, |b| b.ml(px(-6.0)))
-                })),
-        )
-        .when(count > 3, |button| button.child(format!("+{}", count - 3)))
+        .when(!online.is_empty(), |button| {
+            button.child(together::faces(online, together::FACE, theme::capsule()))
+        })
 }
 
 pub struct ShareDialog {
@@ -277,70 +269,72 @@ impl ShareDialog {
 
     /// Before the project is shared: where it goes, and who can join it there.
     fn destination(&self, cx: &Context<Self>) -> Div {
-        let what = "Others can arrange and record. They hear your plug-ins as audio and cannot \
-                    change their settings.";
+        let what = t!(
+            "Others can arrange and record. They hear your plug-ins as audio and cannot change \
+             their settings."
+        );
         let body = div().flex().flex_col().gap_2();
         let server = |name: String| {
             div()
                 .flex()
                 .gap_2()
                 .items_center()
-                .child(div().text_color(theme::text_dim()).child("Server"))
+                .child(div().text_color(theme::text_dim()).child(t!("Server")))
                 .child(
                     widgets::text("share-server", name)
                         .flex_1()
                         .min_w_0()
                         .truncate(),
                 )
-                .child(self.choose_server(widgets::button, "Change…", cx))
+                .child(self.choose_server(widgets::button, t!("Change…"), cx))
         };
         match &self.data.target {
             ShareTarget::NoServer => body
-                .child(
+                .child(t!(
                     "To work with people on other computers, set up a sharing server first, or \
-                     add the one that somebody has sent you.",
-                )
-                .child(small(
-                    "Without a server, only copies of Moss on this Mac can join.",
-                )),
+                     add the one that somebody has sent you."
+                ))
+                .child(small(t!(
+                    "Without a server, only copies of Moss on this Mac can join."
+                ))),
             ShareTarget::ThisMac => body
                 .child(what)
-                .child(server("This Mac only".into()))
-                .child(small("Only copies of Moss on this Mac can join.")),
+                .child(server(t!("This Mac only").into()))
+                .child(small(t!("Only copies of Moss on this Mac can join."))),
             ShareTarget::Server { address, .. } => {
                 let body = body.child(what).child(server(address.clone()));
                 body.when(self.data.from_here, |body| {
-                    body.child(small(
+                    body.child(small(t!(
                         "This project was shared on this Mac before. On the server it gets a new \
-                         invitation. Send it to everybody who had the old one.",
-                    ))
+                         invitation. Send it to everybody who had the old one."
+                    )))
                 })
             }
-            ShareTarget::Again { address } => body.child(what).child(small(format!(
+            ShareTarget::Again { address } => body.child(what).child(small(t!(
                 "This project was shared through {address} before. It goes back there, with the \
-                 same people and the same invitation."
+                 same people and the same invitation.",
+                address
             ))),
             ShareTarget::AgainHere => body
-                .child(
+                .child(t!(
                     "Another copy of Moss on this Mac shared this project. It goes back there, \
-                     with the same people and the same invitation.",
-                )
-                .child(small(
+                     with the same people and the same invitation."
+                ))
+                .child(small(t!(
                     "To share it with people on other computers, choose File > Save As, and share \
-                     the new copy.",
-                )),
-            ShareTarget::Unsaved => body.child(
+                     the new copy."
+                ))),
+            ShareTarget::Unsaved => body.child(t!(
                 "Moss could not save the sharing settings. Choose again where to share your \
-                 projects.",
-            ),
+                 projects."
+            )),
         }
     }
 
     /// Who can do something with an invitation for this Mac, and what helps the others.
     fn only_here(&self, cx: &Context<Self>) -> Div {
-        let only = "The invitation works on this Mac only.";
         if !self.data.is_host {
-            return small(only);
+            return small(t!("The invitation works on this Mac only."));
         }
         let note = div()
             .flex_none()
@@ -354,28 +348,37 @@ impl ShareDialog {
             .border_color(theme::outline());
         let (help, button) = match &self.data.target {
             ShareTarget::Server { address, .. } => (
-                format!("share the project through {address}."),
-                widgets::primary("move-to-server", "Share Through Server…")
+                t!(
+                    "The invitation works on this Mac only. To invite people on other \
+                     computers, share the project through {address}.",
+                    address
+                ),
+                widgets::primary("move-to-server", t!("Share Through Server…"))
                     .on_click(cx.listener(|this, _, _, cx| this.ask(Question::Move, cx))),
             ),
             ShareTarget::ThisMac | ShareTarget::Unsaved => (
-                "choose a sharing server.".into(),
-                self.choose_server(widgets::primary, "Choose Server…", cx),
+                t!(
+                    "The invitation works on this Mac only. To invite people on other \
+                     computers, choose a sharing server."
+                )
+                .into(),
+                self.choose_server(widgets::primary, t!("Choose Server…"), cx),
             ),
             _ => (
-                "set up a sharing server.".into(),
-                self.choose_server(widgets::primary, "Set Up Server…", cx),
+                t!(
+                    "The invitation works on this Mac only. To invite people on other \
+                     computers, set up a sharing server."
+                )
+                .into(),
+                self.choose_server(widgets::primary, t!("Set Up Server…"), cx),
             ),
         };
         note.children(
             self.data.not_moved.as_ref().map(|reason| {
-                widgets::text("not-moved", not_moved(reason)).text_color(theme::alarm())
+                widgets::text("not-moved", reason.clone()).text_color(theme::alarm())
             }),
         )
-        .child(widgets::text(
-            "only-here",
-            format!("{only} To invite people on other computers, {help}"),
-        ))
+        .child(widgets::text("only-here", help))
         .child(button)
     }
 
@@ -388,34 +391,34 @@ impl ShareDialog {
             .filter(|_| question == Question::Move)
         else {
             return body.child(if self.data.is_host {
-                "Other windows will disconnect. They’ll keep their local copies."
+                t!("Other windows will disconnect. They’ll keep their local copies.")
             } else {
-                "This copy will stop syncing. Others can keep working on the server. Choose Share \
-                 to reconnect."
+                t!(
+                    "This copy will stop syncing. Others can keep working on the server. Choose \
+                     Share to reconnect."
+                )
             });
         };
         let others = self.data.people.iter().any(|person| !person.you);
-        let missing = match self.data.missing {
-            0 => None,
-            1 => Some(
+        let missing = (self.data.missing > 0).then(|| {
+            t!(
+                self.data.missing,
                 "One file has not arrived from the others yet. Wait a moment, or go on without \
                  it. What uses it will be silent."
-                    .to_owned(),
-            ),
-            count => Some(format!(
-                "{count} files have not arrived from the others yet. Wait a moment, or go on \
-                 without them. What uses them will be silent."
-            )),
-        };
-        body.child(format!(
+                    | "{n} files have not arrived from the others yet. Wait a moment, or go on \
+                       without them. What uses them will be silent."
+            )
+        });
+        body.child(t!(
             "Moss sends this project to {address} and makes a new invitation, which also works \
-             on other computers. The old one stops working."
+             on other computers. The old one stops working.",
+            address
         ))
         .when(others, |body| {
-            body.child(
+            body.child(t!(
                 "Those who have joined on this Mac need the new one, too. What they have not \
-                 sent yet stays only in their own copies.",
-            )
+                 sent yet stays only in their own copies."
+            ))
         })
         .children(
             missing.map(|text| widgets::text("files-missing", text).text_color(theme::cycle())),
@@ -456,10 +459,12 @@ impl ShareDialog {
                             .text_xs()
                             .text_color(theme::text_dim())
                             .child(match route {
-                                moss_sharing::Route::Direct => "Direct connection to the server.",
-                                moss_sharing::Route::Entrance => {
-                                    "Through the server’s entrance. Large files can take longer."
+                                moss_sharing::Route::Direct => {
+                                    t!("Direct connection to the server.")
                                 }
+                                moss_sharing::Route::Entrance => t!(
+                                    "Through the server’s entrance. Large files can take longer."
+                                ),
                             })
                     }),
             )
@@ -482,14 +487,14 @@ impl ShareDialog {
             })
             .when(self.data.can_retry(), |shared| {
                 shared.child(
-                    widgets::button("retry-share", "Try Again")
+                    widgets::button("retry-share", t!("Try Again"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Retry))),
                 )
             })
             .when(
                 !self.is_complete && !matches!(self.data.state, ShareState::Refused { .. }),
                 |shared| {
-                    let wait = "The invitation appears here when sending finishes.";
+                    let wait = t!("The invitation appears here when sending finishes.");
                     shared.child(div().text_color(theme::text_dim()).child(wait))
                 },
             )
@@ -525,7 +530,11 @@ impl ShareDialog {
                             .child(
                                 widgets::button(
                                     "copy-invite",
-                                    if self.copied { "Copied" } else { "Copy" },
+                                    if self.copied {
+                                        t!("Copied")
+                                    } else {
+                                        t!("Copy")
+                                    },
                                 )
                                 .w(px(68.))
                                 .on_click(cx.listener(
@@ -557,7 +566,7 @@ impl ShareDialog {
                             list.child(
                                 div()
                                     .text_color(theme::text_dim())
-                                    .child("No one is here yet."),
+                                    .child(t!("No one is here yet.")),
                             )
                         })
                         .children(people.iter().map(PersonData::row)),
@@ -600,10 +609,10 @@ impl ShareDialog {
         match self.question {
             Some(Question::Stop) => {
                 let label = match self.data.is_host {
-                    true => "Stop Sharing",
-                    false => "Leave",
+                    true => t!("Stop Sharing"),
+                    false => t!("Leave" as project),
                 };
-                return row.child(cancel("Cancel")).child(
+                return row.child(cancel(t!("Cancel"))).child(
                     widgets::button("confirm-stop", label)
                         .text_color(theme::alarm())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -615,9 +624,9 @@ impl ShareDialog {
                 );
             }
             Some(Question::Move) => {
-                return row.child(cancel("Cancel")).child(
-                    widgets::primary("confirm-move", "Share Through Server").on_click(cx.listener(
-                        |this, _, _, cx| {
+                return row.child(cancel(t!("Cancel"))).child(
+                    widgets::primary("confirm-move", t!("Share Through Server")).on_click(
+                        cx.listener(|this, _, _, cx| {
                             if this.question.take() == Some(Question::Move) {
                                 cx.emit(ShareEvent::MoveToServer {
                                     listed: this.will_list,
@@ -625,48 +634,50 @@ impl ShareDialog {
                                 });
                                 cx.notify();
                             }
-                        },
-                    )),
+                        }),
+                    ),
                 );
             }
             None => {}
         }
         let row = row
             .child(
-                widgets::button("share-join", "Join…")
+                widgets::button("share-join", t!("Join…"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Join))),
             )
             .child(div().flex_1());
         if self.data.can_share() {
             let share = cx.listener(|_, _: &gpui::ClickEvent, _, cx| cx.emit(ShareEvent::Share));
-            let row = row.child(cancel("Cancel"));
+            let row = row.child(cancel(t!("Cancel")));
             return match self.data.target {
                 ShareTarget::NoServer => row
-                    .child(widgets::button("share", "Share on This Mac").on_click(share))
-                    .child(self.choose_server(widgets::primary, "Set Up Server…", cx)),
+                    .child(widgets::button("share", t!("Share on This Mac")).on_click(share))
+                    .child(self.choose_server(widgets::primary, t!("Set Up Server…"), cx)),
                 ShareTarget::Unsaved => {
-                    row.child(self.choose_server(widgets::primary, "Choose Server…", cx))
+                    row.child(self.choose_server(widgets::primary, t!("Choose Server…"), cx))
                 }
-                _ => row.child(widgets::primary("share", "Share").on_click(share)),
+                _ => row.child(widgets::primary("share", t!("Share")).on_click(share)),
             };
         }
         row.when(self.data.can_disconnect(), |row| {
             let (id, label) = if self.data.is_host {
-                ("stop-sharing", "Stop Sharing…")
+                ("stop-sharing", t!("Stop Sharing…"))
             } else {
-                ("leave-project", "Leave…")
+                ("leave-project", t!("Leave…" as project))
             };
             row.child(
                 widgets::button(id, label)
                     .on_click(cx.listener(|this, _, _, cx| this.ask(Question::Stop, cx))),
             )
         })
-        .child(cancel("Done"))
+        .child(cancel(t!("Done")))
     }
 }
 
+/// In English, for [`say`](moss_ui_kit::words::say).
 pub fn not_moved(reason: &str) -> String {
-    format!("The project is still shared on this Mac. {reason}")
+    let still = n!("The project is still shared on this Mac.").0;
+    format!("{still} {reason}")
 }
 
 fn small(text: impl Into<gpui::SharedString>) -> Div {
@@ -677,13 +688,13 @@ fn small(text: impl Into<gpui::SharedString>) -> Div {
 }
 
 fn listing(listed: bool) -> Stateful<Div> {
-    widgets::checkbox("show-session", listed).child("Show in the server's session list")
+    widgets::checkbox("show-session", listed).child(t!("Show in the server's session list"))
 }
 
 fn listing_hint(listed: bool) -> Div {
     let hint = match listed {
-        true => "Everyone who has joined the server can open this project.",
-        false => "Only people with the invitation can join.",
+        true => t!("Everyone who has joined the server can open this project."),
+        false => t!("Only people with the invitation can join."),
     };
     widgets::text("listing-hint", hint)
         .text_xs()
@@ -693,10 +704,10 @@ fn listing_hint(listed: bool) -> Div {
 impl Render for ShareDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = match (self.question, self.data.is_host) {
-            (Some(Question::Move), _) => "Share Through Server?",
-            (Some(Question::Stop), true) => "Stop Sharing?",
-            (Some(Question::Stop), false) => "Leave Shared Project?",
-            (None, _) => "Share Project",
+            (Some(Question::Move), _) => t!("Share Through Server?"),
+            (Some(Question::Stop), true) => t!("Stop Sharing?"),
+            (Some(Question::Stop), false) => t!("Leave Shared Project?"),
+            (None, _) => t!("Share Project"),
         };
         let data = &self.data;
         let dialog = div()

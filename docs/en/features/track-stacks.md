@@ -4,7 +4,17 @@
 
 To control several tracks together, first decide whether their signals should pass through a common bus.
 
-Press ⇧⌘D to choose a type in a dialog. ⇧⌘H creates a Folder Stack, ⇧⌘G creates a Summing Stack and ⇧⌘U flattens a stack. The Track menu and the track header shortcut menu offer Create Track Stack…, Convert Folder Stack to Summing Stack and Flatten Track Stack. Select a main track or subtrack for the last two commands. Apple’s page omits ⇧⌘U. See [Commands to verify](logic-pro.md#still-to-check).
+Select tracks and press ⇧⌘D to open Create Track Stack. ⇧⌘H creates a Folder Stack and ⇧⌘G a Summing Stack without the dialog. ⇧⌘U flattens a stack. The Track menu and the track header shortcut menu offer Create Track Stack…, Convert Folder Stack to Summing Stack and Flatten Track Stack. Select a main track or subtrack for the last two commands. Apple’s page omits ⇧⌘U. See [Commands to verify](logic-pro.md#still-to-check).
+
+## The Create Track Stack dialog
+
+The dialog has a card for each type. Summing Stack is chosen when it opens.
+
+- Press F or S to create a Folder Stack or a Summing Stack at once. Or choose a card with a click, ← or →, then press Return or click Create. A double-click on a card also creates the stack. Esc closes the dialog.
+- Name shows in gray what Moss calls the stack if you leave the field empty. Press Tab to go there and back to the cards.
+- With the first color, the arrow, Moss picks one. You can still change the name and the color later.
+- At the bottom you see the tracks that go into the stack. They stay the ones you selected before you opened the dialog. If a collaborator deletes one of them, it leaves the list.
+- If Stereo Out is selected too, Create is off and the dialog says why.
 
 ## Compare the two types
 

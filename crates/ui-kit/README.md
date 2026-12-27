@@ -4,6 +4,8 @@
 
 Moss windows share [buttons, menus and other controls](src/lib.rs), icons, colors and drawing tools. The [text field](src/text_field/mod.rs) handles selection, input methods and undo. With `drive`, scripts can find controls by name.
 
+Write each text of the interface with [`t!`](src/words/mod.rs), such as `t!("Save")`. It is looked up in the language of the window. The languages are in [`languages`](languages), and a mistake in one of these files stops the build.
+
 ## Start a panel
 
 Follow the [Bell panel](examples/bell.rs). List the parameters and make one [Parameters](src/parameters/mod.rs) entity per panel. Pass in the current values and the IDs with automation. Lay out knobs, switches, choices, tabs and small value fields in rows and cards. Give the envelope card four IDs in attack, decay, sustain and release order. The plot and value row take a fixed 419 × 102 pixels. The headless example needs GPUI’s `test-support` feature.

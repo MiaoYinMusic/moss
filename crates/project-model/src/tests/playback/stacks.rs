@@ -36,6 +36,26 @@ fn nested_stacks_follow_home_and_preserve_custom_routes() {
     check(&e);
 }
 
+/// The dialog shows it before the stack is there.
+#[test]
+fn a_stack_without_a_name_gets_the_first_free_one() {
+    let mut e = editor(0);
+    let [a, b, c] = std::array::from_fn(|_| e.audio_track());
+    for (kind, names) in [
+        (Folder, ["Folder 1", "Folder 2", "Folder 3"]),
+        (Summing, ["Sum 1", "Sum 2", "Sum 3"]),
+    ] {
+        for (track, name) in [a, b, c].into_iter().zip(names) {
+            assert_eq!(e.automatic_stack_name(kind), name);
+            let stack = e.create_track_stack(&[track], kind, "  ").unwrap();
+            assert_eq!(e.project().track(stack).unwrap().name, name);
+        }
+    }
+    let first = e.project().track(a).unwrap().stack.unwrap();
+    e.rename_track(first, "Drums").unwrap();
+    assert_eq!(e.automatic_stack_name(Summing), "Sum 1");
+}
+
 #[test]
 fn flatten_merges_fader_travel_and_steps_or_changes_nothing() {
     let mut e = editor(0);

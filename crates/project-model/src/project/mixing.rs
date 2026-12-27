@@ -242,18 +242,27 @@ impl Project {
 
     /// Everything needed to run a strip, even when its output isn't heard.
     pub fn upstream(&self, roots: impl IntoIterator<Item = TrackId>) -> BTreeSet<TrackId> {
-        self.inputs(roots, true)
+        self.inputs(roots, |_| true)
+    }
+
+    /// The same, but nobody steers those that play a file.
+    pub fn upstream_of_files(
+        &self,
+        roots: impl IntoIterator<Item = TrackId>,
+        plays_file: impl Fn(TrackId) -> bool,
+    ) -> BTreeSet<TrackId> {
+        self.inputs(roots, |id| !plays_file(id))
     }
 
     /// Strips whose audio goes into the mix, excluding side-chain-only sources.
     pub fn audio_inputs(&self, roots: impl IntoIterator<Item = TrackId>) -> BTreeSet<TrackId> {
-        self.inputs(roots, false)
+        self.inputs(roots, |_| false)
     }
 
     fn inputs(
         &self,
         roots: impl IntoIterator<Item = TrackId>,
-        detectors: bool,
+        detectors: impl Fn(TrackId) -> bool,
     ) -> BTreeSet<TrackId> {
         let mut needed = BTreeSet::new();
         let mut pending: Vec<_> = roots.into_iter().collect();
@@ -261,7 +270,7 @@ impl Project {
             if !needed.insert(id) {
                 continue;
             }
-            if detectors {
+            if detectors(id) {
                 pending.extend(
                     self.slots(id)
                         .iter()

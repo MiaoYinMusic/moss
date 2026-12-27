@@ -18,9 +18,12 @@ pub(super) mod side_panel;
 pub(super) mod track_dialogs;
 pub mod workspace;
 
+mod cards;
 mod export_dialog;
+pub mod new_stack;
 pub mod new_track;
 mod template_dialog;
+pub mod together_popup;
 use crate::timeline::files::{self, Placement};
 
 use std::path::{Path, PathBuf};
@@ -35,8 +38,10 @@ use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, Session, ShareTarget, SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, Notice, Offer, Session, ShareTarget,
+    SharingStatus,
 };
+use moss_ui_kit::words;
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
 use crate::benchmark::Bench;
@@ -66,6 +71,7 @@ use crate::project_window::layout::{
 use crate::project_window::people_panel::{PeopleEvent, PeoplePanel};
 use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
 use crate::project_window::template_dialog::TemplateDialog;
+use crate::project_window::together_popup::TogetherPopup;
 use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
@@ -118,12 +124,16 @@ pub struct ProjectWindow {
     last_dropout: Option<Instant>,
     /// The sound was interrupted a short while ago.
     pub has_dropouts: bool,
+    /// Why there is no sound, in the language of the window.
+    pub output_problem: Option<SharedString>,
     /// What else the control bar shows about the engine.
     pub status: Status,
     /// What takes time now.
     pub jobs: JobProgress,
     /// A number in the LCD is being dragged.
     pub number_drag: Option<NumberDrag>,
+    /// Below the choice between Alone and Together.
+    pub together_popup: Option<TogetherPopup>,
     /// Something is being typed in the LCD or a dialog.
     pub entry: Option<ControlBarInput>,
     pub open_popup: Option<Popup>,
@@ -350,9 +360,11 @@ impl ProjectWindow {
             meters: Meters::default(),
             last_dropout: None,
             has_dropouts: false,
+            output_problem: output_problem(w.session()),
             status: Status::default(),
             jobs: JobProgress::new(w.session().jobs()),
             number_drag: None,
+            together_popup: None,
             entry: None,
             open_popup: None,
             popup_keys: widgets::MenuKeys::default(),
@@ -397,6 +409,9 @@ impl ProjectWindow {
             self.import_errors.clear();
         }
         self.tell_views(&changed, cx);
+        if self.check_together_popup(cx) {
+            cx.notify();
+        }
         self.keep_focus(window, cx);
         for key in &changed.keys {
             if let Some(command) = commands::from_plugin_window(key) {
@@ -501,6 +516,7 @@ impl ProjectWindow {
             self.keep_live_settings(cx);
         }
         if changed.devices {
+            self.output_problem = output_problem(self.document.read(cx).session());
             self.show_transpose(cx);
         }
         if changed.devices
@@ -521,6 +537,9 @@ impl ProjectWindow {
         }
         if redraw || changed.devices {
             cx.notify();
+        }
+        if let Some(by) = changed.brought_in {
+            self.show_brought_in(by, cx);
         }
     }
 
@@ -615,7 +634,7 @@ impl ProjectWindow {
         self.saved = state;
         self.document.update(cx, |w, cx| {
             if let Err(error) = w.session_mut().set_window_state_with_extra(bytes, extra) {
-                w.complain(error.to_string(), cx);
+                w.complain(error, cx);
             }
         });
     }
@@ -653,7 +672,7 @@ impl ProjectWindow {
 
     // ---- what the views want -----------------------------------------------
 
-    pub fn complain(&self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn complain(&self, problem: impl Into<Notice>, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| w.complain(problem, cx));
     }
 
@@ -670,7 +689,7 @@ impl ProjectWindow {
                 let track = TrackId::from_raw(track);
                 let channels = self.document.read(cx).session().input_channels();
                 if channels == 0 {
-                    let problem = "No input device is connected. Choose one in the settings.";
+                    let problem = n!("No input device is connected. Choose one in the settings.").0;
                     return self.document.update(cx, |w, cx| w.complain(problem, cx));
                 }
                 (Popup::Inputs { track, channels }, at)
@@ -776,7 +795,7 @@ impl ProjectWindow {
                 finished: false, ..
             } => self.document.update(cx, |w, cx| {
                 if let Err(problem) = Effects::event(w.session_mut(), event) {
-                    w.complain(problem.to_string(), cx);
+                    w.complain(problem, cx);
                 }
             }),
             _ => self.document.update(cx, |w, cx| {
@@ -871,6 +890,7 @@ impl ProjectWindow {
 
     /// With the cycle on, playback starts at its beginning.
     pub fn play_or_stop(&mut self, cx: &mut Context<Self>) {
+        self.close_bubble(cx);
         let session = self.document.read(cx).session();
         let ends = session.transport().playing || session.auditioned_take().is_some();
         self.document.update(cx, |w, cx| {
@@ -882,6 +902,7 @@ impl ProjectWindow {
     }
 
     pub fn press_play(&mut self, cx: &mut Context<Self>) {
+        self.close_bubble(cx);
         if !self.is_playing(cx) {
             self.document.update(cx, |w, cx| {
                 w.with_session(cx, |session| session.play());
@@ -892,6 +913,7 @@ impl ProjectWindow {
 
     /// The first press stops. The next one goes back to the beginning.
     pub fn press_stop(&mut self, cx: &mut Context<Self>) {
+        self.close_bubble(cx);
         let session = self.document.read(cx).session();
         let is_alone = !session.transport().playing
             && (session.listening().is_some() || session.auditioned_take().is_some());
@@ -905,6 +927,7 @@ impl ProjectWindow {
     }
 
     pub fn play_from_selection(&mut self, cx: &mut Context<Self>) {
+        self.close_bubble(cx);
         let range = self.timeline.update(cx, |t, cx| {
             t.selected_boxes_range(cx).or_else(|| t.selection_range(cx))
         });
@@ -958,10 +981,9 @@ impl ProjectWindow {
             self.complain(problem, cx);
         } else {
             self.document.update(cx, |w, cx| {
-                w.notices.tell(if on {
-                    "Auto Input Monitoring on"
-                } else {
-                    "Auto Input Monitoring off"
+                w.notices.tell(match on {
+                    true => n!("Auto Input Monitoring on").0,
+                    false => n!("Auto Input Monitoring off").0,
                 });
                 cx.notify();
             });
@@ -1090,7 +1112,7 @@ impl ProjectWindow {
                 if application::project(cx) != Some(&document) {
                     return;
                 }
-                application::ask_to_leave(&["Save As", "Cancel"], cx, move |cx| {
+                application::ask_to_leave(application::Leaving::SaveAs, cx, move |cx| {
                     document.update(cx, |w, cx| {
                         let save = |s: &mut Session| s.save_as_confirmed(&path, as_it_is);
                         if !w.is_closed() && w.change(cx, save).is_some() {
@@ -1126,7 +1148,11 @@ impl ProjectWindow {
         cx: &mut Context<Self>,
     ) -> Option<Task<Option<usize>>> {
         let files = self.files_on_their_way(cx);
-        (files > 0).then(|| ask_to_wait(files, "copy", window, cx))
+        let detail = t!(
+            "Without them, their regions stay silent in the copy for good. \
+             Moss can wait, and then save the copy by itself."
+        );
+        (files > 0).then(|| ask_to_wait(files, detail, window, cx))
     }
 
     /// Onto the selected audio track, or else a new one.
@@ -1184,8 +1210,11 @@ impl ProjectWindow {
                     };
                     if let Err(error) = result {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        self.import_errors
-                            .push(format!("“{name}” was not imported. {error}"));
+                        self.import_errors.push(n!(
+                            "“{name}” was not imported. {error}",
+                            name = name,
+                            error = error
+                        ));
                     }
                 }
                 Ok::<_, moss_project_session::SessionError>(())
@@ -1235,7 +1264,10 @@ impl ProjectWindow {
                     let path = midi_path(&chosen);
                     if path != chosen && path.exists() {
                         this.complain(
-                            "That MIDI file already exists. Choose its full name to replace it.",
+                            n!(
+                                "That MIDI file already exists. Choose its full name to replace it."
+                            )
+                            .0,
                             cx,
                         );
                         return;
@@ -1441,17 +1473,21 @@ impl ProjectWindow {
     }
 
     /// The window of a plug-in, or the panel of one of Moss's own effects.
-    fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
+    pub(crate) fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             let is_own = w.session().midi_effect(slot).is_some()
                 || w.session().effect(slot).is_some()
                 || w.session().instrument(slot).is_some();
             if is_own {
-                return self.effects.open(w.session(), slot, cx);
+                let track = w.project().slot(slot).map(|slot| slot.track);
+                return match w.session().editor().check_not_frozen(track) {
+                    Ok(()) => self.effects.open(w.session(), slot, cx),
+                    Err(error) => w.complain(error, cx),
+                };
             }
             // Not `change`: what a new track is missing is still to be read.
             if let Err(error) = w.with_session(cx, |s| s.open_plugin_window(slot)) {
-                w.complain(error.to_string(), cx);
+                w.complain(error, cx);
             }
         });
     }
@@ -1503,6 +1539,9 @@ impl ProjectWindow {
         if event.keystroke.key == "escape" {
             (self.timeline).update(cx, |t, cx| match t.dialog {
                 Some(Dialog::New(_)) => t.close_new_track(window, cx),
+                Some(Dialog::Stack(_)) => {
+                    t.close_stack_dialog(window, cx);
+                }
                 _ => t.cancel(cx),
             });
             return cx.stop_propagation();
@@ -1588,7 +1627,8 @@ impl ProjectWindow {
             || self.layout.inspector
                 && (self.mixing.inspector).update(cx, |i, cx| i.menu_key(event, window, cx))
             || (self.timeline.read(cx).new_track_form().cloned())
-                .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)));
+                .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)))
+            || event.keystroke.key == "escape" && self.close_together_help(cx);
         if is_taken {
             cx.stop_propagation();
         }
@@ -1696,24 +1736,37 @@ impl ProjectWindow {
         cx.notify();
     }
 
-    pub(crate) fn monitor_anyway_button(
-        id: &'static str,
+    /// `prefix` tells the one in the banner from those in the list.
+    pub(crate) fn offer_button(
+        &self,
+        prefix: &str,
+        offer: Offer,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        widgets::button(id, "Monitor Anyway")
+        let id = match offer {
+            Offer::MonitorAnyway => "monitor-anyway",
+            Offer::Unfreeze(_) => "unfreeze",
+            Offer::FreezeAgain => "freeze-again",
+        };
+        let label = self.document.read(cx).offer_label(&offer);
+        widgets::button(format!("{prefix}{id}"), label)
             .flex_none()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.document.update(cx, |w, cx| {
-                    w.session_mut().monitor_anyway();
-                    w.dismiss_notice(cx);
-                });
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.document.update(cx, |w, cx| w.accept(&offer, cx));
             }))
     }
 
     /// Lies over the first track, below the global tracks. Nothing moves for it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let notice = self.document.read(cx).notices.banner()?;
+        let w = self.document.read(cx);
+        let notice = w.notices.banner()?;
+        let offer = notice.offer.clone().filter(|offer| w.is_open(offer));
         let globals = self.timeline.read(cx).globals.height();
+        let top = BANNER_TOP + globals;
+        let top = match self.shows_bubble() {
+            true => top.max(together_popup::BELOW_BUBBLE),
+            false => top,
+        };
         let banner = div()
             .debug_selector(|| "notice".into())
             .occlude()
@@ -1727,11 +1780,7 @@ impl ProjectWindow {
             .floating()
             .when(notice.is_problem, |d| d.border_color(theme::alarm()))
             .child(widgets::text("notice-text", notice.text.clone()).py(px(2.0)))
-            .when(
-                self.document.read(cx).session().monitoring_blocked()
-                    && notice.text.as_ref() == moss_project_session::MONITORING_NOTICE,
-                |d| d.child(Self::monitor_anyway_button("monitor-anyway", cx)),
-            )
+            .children(offer.map(|offer| self.offer_button("", offer, cx)))
             .child(
                 widgets::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {
                     this.document.update(cx, Workspace::dismiss_notice);
@@ -1740,7 +1789,7 @@ impl ProjectWindow {
         Some(
             div()
                 .absolute()
-                .top(px(BANNER_TOP + globals))
+                .top(px(top))
                 .left_0()
                 .right_0()
                 .px_4()
@@ -1749,6 +1798,11 @@ impl ProjectWindow {
                 .child(banner),
         )
     }
+}
+
+/// Looked up here and not where it is drawn, which is in every frame.
+fn output_problem(session: &Session) -> Option<SharedString> {
+    (session.output_problem()).map(|problem| words::say(problem).into())
 }
 
 /// Puts back what the window had when the project was closed.
@@ -1769,18 +1823,20 @@ fn restore(w: &mut Workspace, saved: &SavedWindow, cx: &mut Context<Workspace>) 
     }
 }
 
-/// Without the files of the others, their regions stay silent in a `copy` for good.
-fn ask_to_wait(files: usize, copy: &str, window: &mut Window, cx: &mut App) -> Task<Option<usize>> {
-    let question = match files {
-        1 => "A file of the others is still on its way.".to_owned(),
-        files => format!("{files} files of the others are still on their way."),
-    };
-    let detail = format!(
-        "Without them, their regions stay silent in the {copy} for good. \
-         Moss can wait, and then save the {copy} by itself."
+/// `detail` says what becomes of a copy without the files of the others.
+fn ask_to_wait(
+    files: usize,
+    detail: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Option<usize>> {
+    let question = t!(
+        files,
+        "A file of the others is still on its way."
+            | "{n} files of the others are still on their way."
     );
-    let buttons = &["Wait", "Save Anyway", "Cancel"];
-    file_dialogs::ask(&question, Some(&detail), buttons, window, cx)
+    let buttons = &[n!("Wait"), n!("Save Anyway"), n!("Cancel")];
+    file_dialogs::ask(&question, Some(detail), buttons, window, cx)
 }
 
 fn ask_to_connect(
@@ -1792,11 +1848,11 @@ fn ask_to_connect(
         return;
     };
     let answer = file_dialogs::ask(
-        &format!("This project connects to {server}. Connect?"),
-        Some(
-            "Connecting shares this project's edits and media files. Moss remembers your choice for this project and server.",
-        ),
-        &["Stay Offline", "Connect"],
+        &t!("This project connects to {server}. Connect?", server),
+        Some(t!(
+            "Connecting shares this project's edits and media files. Moss remembers your choice for this project and server."
+        )),
+        &[n!("Stay Offline"), n!("Connect")],
         window,
         cx,
     );
@@ -1926,7 +1982,8 @@ impl Render for ProjectWindow {
         });
         let side = (self.layout.side).map(|side| self.render_side(side, cx));
         let typing = (self.typing.clone()).filter(|typing| typing.read(cx).is_visible());
-        // This may close a menu that has no place any more.
+        // These may close what has no place any more.
+        self.check_together_popup(cx);
         let control_bar = self.render_control_bar(window, cx);
         self.show_waiting_cards(window, cx);
         let keeps_keys = self.timeline.read(cx).dialog.is_some() || self.has_menu(cx);

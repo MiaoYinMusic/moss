@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::SharedString;
+use moss_project_session::Offer;
+use moss_ui_kit::words;
 
 /// Long enough to read two sentences.
 const PROBLEM_SHOWN_FOR: Duration = Duration::from_secs(9);
@@ -12,6 +14,9 @@ const PROBLEM_SHOWN_FOR: Duration = Duration::from_secs(9);
 const NEWS_SHOWN_FOR: Duration = Duration::from_secs(4);
 /// What the session says may be news or a problem, but problems need more words.
 const READING_A_LETTER: Duration = Duration::from_millis(60);
+/// From here on a character is a word or half of one, as in Chinese.
+const FIRST_WIDE: char = '\u{2e80}';
+const LETTERS_IN_A_WIDE_ONE: u32 = 3;
 const KEPT: usize = 200;
 
 #[derive(Clone, Debug)]
@@ -19,6 +24,7 @@ pub struct Notice {
     pub text: SharedString,
     /// Something went wrong, or was refused.
     pub is_problem: bool,
+    pub offer: Option<Offer>,
     pub at: SystemTime,
 }
 
@@ -34,25 +40,35 @@ pub struct Notices {
 
 impl Notices {
     /// Something that happened by itself.
-    pub fn tell(&mut self, text: impl Into<SharedString>) {
-        self.add(text.into(), false);
+    pub fn tell(&mut self, notice: impl Into<moss_project_session::Notice>) {
+        self.add(notice.into(), false);
     }
 
     /// Why something did not work, and what to do.
-    pub fn complain(&mut self, text: impl Into<SharedString>) {
-        self.add(text.into(), true);
+    pub fn complain(&mut self, notice: impl Into<moss_project_session::Notice>) {
+        self.add(notice.into(), true);
     }
 
-    fn add(&mut self, text: SharedString, is_problem: bool) {
+    fn add(&mut self, notice: moss_project_session::Notice, is_problem: bool) {
+        let moss_project_session::Notice { text, offer } = notice;
         let shown_for = match is_problem {
             true => PROBLEM_SHOWN_FOR,
             false => NEWS_SHOWN_FOR,
         };
-        let reading = READING_A_LETTER * text.chars().count() as u32;
+        let text = words::say(&text);
+        let letters = (text.chars()).map(|c| {
+            if c < FIRST_WIDE {
+                1
+            } else {
+                LETTERS_IN_A_WIDE_ONE
+            }
+        });
+        let reading = READING_A_LETTER * letters.sum();
         self.until = Some(Instant::now() + shown_for.max(reading));
         let notice = Notice {
-            text,
+            text: text.into(),
             is_problem,
+            offer,
             at: SystemTime::now(),
         };
         // Pressing a key again and again must not fill the list.
@@ -126,6 +142,7 @@ mod tests {
         };
         assert!(shown_for("Jo has joined.".into()) <= NEWS_SHOWN_FOR);
         assert!(shown_for("a".repeat(160)) > Duration::from_secs(9));
+        assert!(shown_for("好".repeat(60)) > Duration::from_secs(9));
     }
 
     #[test]

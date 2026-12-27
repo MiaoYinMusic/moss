@@ -1,24 +1,28 @@
 //! Undo History. Only visible edits need text shaping or date formatting.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::project_window::people_panel::PersonData;
 use crate::{widgets, widgets::theme};
 use gpui::{
-    Context, Div, EventEmitter, ListAlignment, ListState, Window, div, list, prelude::*, px,
+    Context, Div, EventEmitter, ListAlignment, ListState, SharedString, Window, div, list,
+    prelude::*, px,
 };
+use moss_ui_kit::words;
 
 #[derive(Clone)]
 pub struct HistoryLine {
     pub id: [u8; 16],
     pub person: PersonData,
+    /// In English, if Moss has written it.
     pub label: String,
     pub time: SystemTime,
     pub undone: bool,
     pub saved: bool,
     pub conflict: bool,
     pub can_undo: bool,
+    pub by_agent: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +38,9 @@ pub struct HistoryPanel {
     filter: Option<usize>,
     choosing: bool,
     visible: Vec<usize>,
+    /// The labels in the language of the window. That takes too long for all of them at once,
+    /// and for each time that a line is drawn.
+    said: HashMap<String, SharedString>,
     list: ListState,
 }
 
@@ -46,6 +53,7 @@ impl Default for HistoryPanel {
             filter: None,
             choosing: false,
             visible: Vec::new(),
+            said: HashMap::new(),
             list: ListState::new(0, ListAlignment::Top, px(100.)),
         }
     }
@@ -95,8 +103,8 @@ impl HistoryPanel {
 
     fn filter_button(&self, cx: &Context<Self>) -> Div {
         let author = self.filter.map(|i| &self.lines[i].person);
-        let label = author.map_or("Everyone", |person| &person.name);
-        widgets::panel_title("Undo History").child(
+        let label = author.map_or(t!("Everyone"), |person| &person.name);
+        widgets::panel_title(t!("Undo History")).child(
             div().flex_1().min_w_0().flex().justify_end().child(
                 div()
                     .id("filter")
@@ -147,15 +155,22 @@ impl HistoryPanel {
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(person.map_or("Everyone", |p| &p.name).to_owned()),
+                            .child(person.map_or(t!("Everyone"), |p| &p.name).to_owned()),
                     )
             }))
     }
 
-    fn row(&self, index: usize, cx: &Context<Self>) -> Div {
+    fn row(&mut self, index: usize, cx: &Context<Self>) -> Div {
         let i = self.visible[index];
         let line = &self.lines[i];
         let id = line.id;
+        let label = match line.by_agent {
+            // An agent chooses its own words.
+            true => line.label.clone().into(),
+            false => (self.said.entry(line.label.clone()))
+                .or_insert_with_key(|label| words::say(label).into())
+                .clone(),
+        };
         let (day, clock) = local_time(line.time);
         let first = index == 0 || local_time(self.lines[self.visible[index - 1]].time).0 != day;
         let current = self.current == Some(i);
@@ -194,8 +209,8 @@ impl HistoryPanel {
             .child(
                 author()
                     .group_hover("edit", |s| s.invisible())
-                    .when(current, |row| row.child("Current"))
-                    .when(line.undone, |row| row.child("Undone"))
+                    .when(current, |row| row.child(t!("Current")))
+                    .when(line.undone, |row| row.child(t!("Undone")))
                     .child(div().flex_none().text_color(theme::text_dim()).child(clock)),
             )
             .child(
@@ -209,14 +224,14 @@ impl HistoryPanel {
                                 .flex_none()
                                 .text_xs()
                                 .text_color(theme::cycle())
-                                .child("Conflict"),
+                                .child(t!("Conflict")),
                         )
                     })
                     .when(line.saved, |row| {
                         row.text_color(theme::accent())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
-                    .child(widgets::text("history-label", line.label.clone()).truncate()),
+                    .child(widgets::text("history-label", label).truncate()),
             )
             .child(
                 div()
@@ -233,17 +248,20 @@ impl HistoryPanel {
                     .group_hover("edit", |s| s.visible())
                     .when(line.can_undo, |row| {
                         row.child(
-                            widgets::button(format!("undo-{}", u128::from_be_bytes(id)), "Undo")
-                                .debug_selector(move || format!("undo-edit-{index}"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(HistoryEvent::Undo { id })
-                                })),
+                            widgets::button(
+                                format!("undo-{}", u128::from_be_bytes(id)),
+                                t!("Undo"),
+                            )
+                            .debug_selector(move || format!("undo-edit-{index}"))
+                            .on_click(
+                                cx.listener(move |_, _, _, cx| cx.emit(HistoryEvent::Undo { id })),
+                            ),
                         )
                     })
                     .child(
                         widgets::toggle(
                             format!("go-back-{}", u128::from_be_bytes(id)),
-                            "Go Back to Here",
+                            t!("Go Back to Here"),
                             true,
                         )
                         .debug_selector(move || format!("restore-{index}"))
@@ -293,7 +311,7 @@ impl Render for HistoryPanel {
                     div()
                         .p_2()
                         .text_color(theme::text_dim())
-                        .child("No changes yet."),
+                        .child(t!("No changes yet.")),
                 )
             })
             .child(
@@ -307,59 +325,81 @@ impl Render for HistoryPanel {
             .when(!self.visible.is_empty(), |panel| {
                 panel.child(div().p_2().flex_none()
                 .border_t_1().border_color(theme::border()).text_xs().text_color(theme::text_dim())
-                .child("Going back adds a change you can undo. All later edits stay in history."))
+                .child(t!("Going back adds a change you can undo. All later edits stay in history.")))
             })
     }
 }
 
 pub(crate) fn local_time(time: SystemTime) -> (String, String) {
     let Some([_, min, hour, day, month, year, ..]) = local_fields(time) else {
-        return ("Unknown date".into(), "—".into());
+        return (t!("Unknown date").into(), "—".into());
     };
-    let month = &MONTHS[month as usize][..3];
+    let month = short_month(month);
+    let year = i64::from(year) + 1900;
     (
-        format!("{month} {day}, {}", i64::from(year) + 1900),
+        t!("{month} {day}, {year}", month, day, year),
         format!("{hour:02}:{min:02}"),
     )
 }
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+/// January is 0.
+fn short_month(index: i32) -> &'static str {
+    [
+        t!("Jan" as month),
+        t!("Feb" as month),
+        t!("Mar" as month),
+        t!("Apr" as month),
+        t!("May" as month),
+        t!("Jun" as month),
+        t!("Jul" as month),
+        t!("Aug" as month),
+        t!("Sep" as month),
+        t!("Oct" as month),
+        t!("Nov" as month),
+        t!("Dec" as month),
+    ][index as usize]
+}
+
+fn long_month(index: i32) -> &'static str {
+    [
+        t!("January" as month),
+        t!("February" as month),
+        t!("March" as month),
+        t!("April" as month),
+        t!("May" as month),
+        t!("June" as month),
+        t!("July" as month),
+        t!("August" as month),
+        t!("September" as month),
+        t!("October" as month),
+        t!("November" as month),
+        t!("December" as month),
+    ][index as usize]
+}
 
 /// In few words if it is read `now`.
 pub(super) fn file_time(time: SystemTime, now: Option<SystemTime>) -> String {
     let Some([_, min, hour, day, month, year, _, ordinal, _]) = local_fields(time) else {
-        return "Unknown date".into();
+        return t!("Unknown date").into();
     };
-    let month = MONTHS[month as usize];
     let year = i64::from(year) + 1900;
+    let short = short_month(month);
     let date = match now.and_then(local_fields) {
         Some([_, _, _, _, _, y, _, n, _]) if i64::from(y) + 1900 == year => match n - ordinal {
-            0 => "Today".into(),
-            1 => "Yesterday".into(),
-            _ => format!("{day} {}", &month[..3]),
+            0 => t!("Today").into(),
+            1 => t!("Yesterday").into(),
+            _ => t!("{day} {month}", day, month = short),
         },
         Some([_, _, _, _, _, y, _, 0, _])
-            if i64::from(y) + 1900 == year + 1 && month == "December" && day == 31 =>
+            if i64::from(y) + 1900 == year + 1 && month == 11 && day == 31 =>
         {
-            "Yesterday".into()
+            t!("Yesterday").into()
         }
-        Some(_) => format!("{day} {} {year}", &month[..3]),
-        None => format!("{day} {month} {year}"),
+        Some(_) => t!("{day} {month} {year}", day, month = short, year),
+        None => t!("{day} {month} {year}", day, month = long_month(month), year),
     };
-    format!("{date}, {hour:02}:{min:02}")
+    let time = format!("{hour:02}:{min:02}");
+    t!("{date}, {time}", date, time)
 }
 
 /// Darwin's localtime_r accounts for daylight saving at the time of the edit.
@@ -406,6 +446,7 @@ mod tests {
             saved: false,
             conflict: false,
             can_undo: index.is_multiple_of(2),
+            by_agent: false,
         }
     }
 

@@ -2,6 +2,7 @@
 //! values as the numbers that MIDI has for them.
 
 use moss_project_model::{ControlKind, Motion};
+use moss_ui_kit::words::Text;
 
 pub const PEDAL: ControlKind = ControlKind::Controller(64);
 const PAN: ControlKind = ControlKind::Controller(10);
@@ -17,18 +18,35 @@ pub const COMMON: [ControlKind; 7] = [
     ControlKind::Pressure,
 ];
 
+/// Or the number of one that has no name.
+fn known(kind: ControlKind) -> Result<Text, u8> {
+    Ok(match kind {
+        ControlKind::PitchBend => n!("Pitch Bend"),
+        ControlKind::Pressure => n!("Channel Pressure"),
+        ControlKind::Controller(1) => n!("Modulation"),
+        ControlKind::Controller(7) => n!("Volume"),
+        ControlKind::Controller(10) => n!("Pan"),
+        ControlKind::Controller(11) => n!("Expression"),
+        ControlKind::Controller(64) => n!("Sustain"),
+        ControlKind::Controller(number) => return Err(number),
+        ControlKind::Parameter { .. } => n!("Plug-in Parameter"),
+    })
+}
+
+/// In English, for ids and the history.
 pub fn name(kind: ControlKind) -> String {
-    match kind {
-        ControlKind::PitchBend => "Pitch Bend".into(),
-        ControlKind::Pressure => "Channel Pressure".into(),
-        ControlKind::Controller(1) => "Modulation".into(),
-        ControlKind::Controller(7) => "Volume".into(),
-        ControlKind::Controller(10) => "Pan".into(),
-        ControlKind::Controller(11) => "Expression".into(),
-        ControlKind::Controller(64) => "Sustain".into(),
-        ControlKind::Controller(number) => format!("Controller {number}"),
-        ControlKind::Parameter { .. } => "Plug-in Parameter".into(),
-    }
+    known(kind).map_or_else(
+        |number| n!("Controller {number}", number = number),
+        |name| name.0.into(),
+    )
+}
+
+/// In the language of the window.
+pub fn shown_name(kind: ControlKind) -> String {
+    known(kind).map_or_else(
+        |number| t!("Controller {number}", number),
+        |name| name.look_up().into(),
+    )
 }
 
 /// Whether the strip below the notes shows it. Parameters of plug-ins are

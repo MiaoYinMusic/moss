@@ -583,7 +583,7 @@ fn control(event: PlayControl) -> Option<Control> {
 mod tests {
     use super::*;
     use crate::SharingStatus;
-    use crate::support::{Rig, until};
+    use crate::support::{Rig, texts, until};
     use moss_project_model::{Clock, Loop, Person, PersonId, UndoScope};
 
     const Q: Ticks = TICKS_PER_QUARTER;
@@ -665,7 +665,7 @@ mod tests {
             assert_eq!((note.start, note.end(), note.velocity), (2194, Q, 93));
             assert_eq!(after.controls(clip.source).len(), 5);
         }
-        assert!(!r.tick().notices.join(" ").contains("tempo events"));
+        assert!(!texts(&r.tick()).join(" ").contains("tempo events"));
         assert_eq!(after.tempo().bpm_at(Q as f64).get(), 120.);
         assert_eq!(after.tempo().bpm_at((2 * Q) as f64).get(), 150.);
         assert_eq!(r.undo(UndoScope::Edits).unwrap(), "Import MIDI File");
@@ -689,7 +689,7 @@ mod tests {
         assert_eq!(r.project().bpm().get(), 130.0);
         assert_eq!(r.project().bars(), after.bars());
         assert_eq!(r.project().keys(), after.keys());
-        let notice = r.tick().notices.join(" ");
+        let notice = texts(&r.tick()).join(" ");
         assert!(notice.contains("song.mid"));
         assert!(notice.contains("tempo events (3)") && notice.contains("time signatures (2)"));
         assert!(notice.contains("key signatures (2)"));
@@ -711,8 +711,7 @@ mod tests {
         assert_eq!(r.project().keys().iter().len(), 1);
         assert_eq!(r.project().keys().at(0).to_string(), "Bb");
         assert!(
-            r.tick()
-                .notices
+            texts(&r.tick())
                 .join(" ")
                 .contains("unsupported key signatures (1)")
         );
@@ -757,8 +756,7 @@ mod tests {
         r.import_midi_file(&path, 0).unwrap();
         assert_eq!(r.project().keys(), &old);
         assert!(
-            r.tick()
-                .notices
+            texts(&r.tick())
                 .join(" ")
                 .contains("unsupported key signatures (2)")
         );
@@ -833,7 +831,7 @@ mod tests {
             let found: Vec<_> = r.project().tempo().changes().collect();
             let found: Vec<_> = found.iter().map(|(at, bpm)| (*at, bpm.get())).collect();
             assert_eq!(found, changes);
-            let notice = r.tick().notices.join(" ");
+            let notice = texts(&r.tick()).join(" ");
             assert!(!notice.contains("tempo events"), "{notice}");
         }
     }
@@ -906,7 +904,7 @@ mod tests {
             [0, Q, 2 * Q].map(|t| tempo.bpm_at(t as f64).get()),
             [100., 20., 400.]
         );
-        assert!(r.tick().notices.join(" ").contains("20 to 400 BPM (2)"));
+        assert!(texts(&r.tick()).join(" ").contains("20 to 400 BPM (2)"));
     }
 
     #[test]
@@ -1107,7 +1105,7 @@ mod tests {
             .unwrap();
         let path = r.folder().join("selected.mid");
         r.export_midi_file_with_notice(&[clip], &path).unwrap();
-        assert!(r.tick().notices.join(" ").contains("parameter automation"));
+        assert!(texts(&r.tick()).join(" ").contains("parameter automation"));
         let song = midi_file::read(&path).unwrap();
         assert_eq!(song.division, 960);
         assert_eq!(song.signatures, [(0, 3, 2), (2880, 5, 3)]);

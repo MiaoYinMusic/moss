@@ -15,6 +15,7 @@ use gpui::{
 use moss_project_model::{Alternative, ChangeId, OverlappingAudio, OverlappingMidi};
 use moss_project_session::{KeyPress, Template};
 pub use moss_ui_kit::text_field::{Copy, Cut, DeleteSelection, Paste, Redo, SelectAll, Undo};
+use moss_ui_kit::words::{self, Text};
 
 use crate::start_window::StartEvent;
 use crate::updates::{self, Version};
@@ -148,6 +149,9 @@ actions!(
         DeleteTrack,
         RenameTrack,
         RenderTrack,
+        FreezeTrack,
+        UnfreezeTrack,
+        FreezeChangedTracks,
         TakeOver,
         PreviousTrack,
         NextTrack,
@@ -198,13 +202,13 @@ pub struct OpenAlternative {
     pub id: ChangeId,
 }
 
-const SHOW_TEMPLATES: &str = match cfg!(target_os = "macos") {
-    true => "Show Templates in Finder",
-    false => "Show Templates in Files",
+const SHOW_TEMPLATES: Text = match cfg!(target_os = "macos") {
+    true => n!("Show Templates in Finder"),
+    false => n!("Show Templates in Files"),
 };
 
 /// What the setting is called here and at the Record button.
-pub const OVERLAPPING_AUDIO: &str = "Overlapping Audio Recordings";
+pub const OVERLAPPING_AUDIO: Text = n!("Overlapping Audio Recordings");
 
 /// Record > Overlapping Audio Recordings.
 #[derive(Clone, Copy, Debug, PartialEq, Action)]
@@ -213,7 +217,7 @@ pub struct SetOverlappingAudio {
     pub overlapping: OverlappingAudio,
 }
 
-pub const OVERLAPPING_MIDI: &str = "Overlapping MIDI Recordings";
+pub const OVERLAPPING_MIDI: Text = n!("Overlapping MIDI Recordings");
 
 /// Record > Overlapping MIDI Recordings.
 #[derive(Clone, Copy, Debug, PartialEq, Action)]
@@ -240,12 +244,13 @@ impl Overlapping {
 
 pub struct Command {
     /// Apple's name for it, so that it is found where a Logic user looks.
-    pub label: &'static str,
+    label: &'static str,
     /// As GPUI writes it. Empty if Logic has no such command.
     key: &'static str,
     pub action: fn() -> Box<dyn Action>,
 }
 
+/// Marks the label, as `n!` does.
 const fn command<A: Action + Default>(label: &'static str, key: &'static str) -> Command {
     Command {
         label,
@@ -385,6 +390,9 @@ pub const COMMANDS: &[Command] = &[
     command::<DeleteTrack>("Delete Track", "cmd-backspace"),
     command::<RenameTrack>("Rename Track…", "shift-enter"),
     command::<RenderTrack>("Render Track for Others", ""),
+    command::<FreezeTrack>("Freeze Track", ""),
+    command::<UnfreezeTrack>("Unfreeze Track", ""),
+    command::<FreezeChangedTracks>("Freeze Changed Tracks", ""),
     command::<TakeOver>("Take Over Instrument", ""),
     command::<PreviousTrack>("Select Previous Track", "up"),
     command::<NextTrack>("Select Next Track", "down"),
@@ -425,7 +433,7 @@ pub const COMMANDS: &[Command] = &[
 /// What a command is called, and its key.
 pub fn hint<A: Action + Default>() -> String {
     let command = Command::of::<A>();
-    format!("{}   {}", command.label, command.key_hint())
+    format!("{}   {}", command.label(), command.key_hint())
         .trim_end()
         .to_owned()
 }
@@ -438,6 +446,11 @@ impl Command {
             .iter()
             .find(|command| (command.action)().partial_eq(&action))
             .expect("every action is in the list")
+    }
+
+    /// In the language of the window.
+    pub fn label(&self) -> &'static str {
+        words::text("", self.label)
     }
 
     pub fn regions_only(&self) -> bool {
@@ -503,7 +516,7 @@ impl Command {
             }
         }
         match key.as_str() {
-            "space" => hint.push_str("Space"),
+            "space" => hint.push_str(t!("Space" as key)),
             "enter" => hint.push('↩'),
             "backspace" => hint.push('⌫'),
             "left" => hint.push('←'),
@@ -657,7 +670,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 fn item<A: Action + Default>() -> MenuItem {
-    MenuItem::action(Command::of::<A>().label, A::default())
+    MenuItem::action(Command::of::<A>().label(), A::default())
 }
 
 /// The menu bar at the top of the screen, with the same menus as in Logic Pro.
@@ -687,9 +700,12 @@ pub fn app_menus(
         .collect();
     if templates.is_empty() {
         // Nothing listens to it, so macOS shows it in grey.
-        from_template.push(MenuItem::action("No Templates", NoTemplates).disabled(true));
+        from_template.push(MenuItem::action(t!("No Templates"), NoTemplates).disabled(true));
     }
-    from_template.extend([line(), MenuItem::action(SHOW_TEMPLATES, ShowTemplates)]);
+    from_template.extend([
+        line(),
+        MenuItem::action(SHOW_TEMPLATES.look_up(), ShowTemplates),
+    ]);
     let mut project_alternatives: Vec<_> = (alternatives.iter())
         .filter(|(_, it)| !it.is_gone)
         .map(|(is_open, it)| {
@@ -703,7 +719,9 @@ pub fn app_menus(
     }
     project_alternatives.extend([item::<NewAlternative>(), item::<EditAlternatives>()]);
     let update = match update {
-        Some(version) => MenuItem::action(format!("Update to Moss {version}…"), CheckForUpdates),
+        Some(version) => {
+            MenuItem::action(t!("Update to Moss {version}…", version), CheckForUpdates)
+        }
         None => item::<CheckForUpdates>(),
     };
     vec![
@@ -716,12 +734,12 @@ pub fn app_menus(
             line(),
             item::<Quit>(),
         ]),
-        Menu::new("File").items([
+        Menu::new(t!("File")).items([
             item::<New>(),
-            MenuItem::submenu(Menu::new("New from Template").items(from_template)),
+            MenuItem::submenu(Menu::new(t!("New from Template")).items(from_template)),
             item::<Open>(),
             item::<JoinProject>(),
-            MenuItem::submenu(Menu::new("Open Recent").items(recent)),
+            MenuItem::submenu(Menu::new(t!("Open Recent")).items(recent)),
             item::<CloseProject>(),
             line(),
             item::<Save>(),
@@ -733,24 +751,24 @@ pub fn app_menus(
             item::<Share>(),
             item::<ToggleCallMicrophone>(),
             line(),
-            MenuItem::submenu(Menu::new("Import").items([
-                MenuItem::action("Audio File…", ImportAudio),
+            MenuItem::submenu(Menu::new(t!("Import")).items([
+                MenuItem::action(t!("Audio File…"), ImportAudio),
                 item::<ImportMidi>(),
             ])),
-            MenuItem::submenu(Menu::new("Export").items([
+            MenuItem::submenu(Menu::new(t!("Export")).items([
                 item::<ExportTrack>(),
                 item::<ExportAllTracks>(),
                 item::<ExportRegions>(),
                 line(),
                 item::<ExportMidi>(),
             ])),
-            MenuItem::submenu(Menu::new("Bounce").items([
+            MenuItem::submenu(Menu::new(t!("Bounce")).items([
                 item::<Bounce>(),
                 item::<BounceRegions>(),
                 item::<BounceTrack>(),
             ])),
         ]),
-        Menu::new("Edit").items([
+        Menu::new(t!("Edit")).items([
             item::<Undo>(),
             item::<Redo>(),
             item::<ToggleUndoHistory>(),
@@ -773,7 +791,7 @@ pub fn app_menus(
             item::<PreviousRegion>(),
             item::<NextRegion>(),
         ]),
-        Menu::new("Track").items([
+        Menu::new(t!("Track")).items([
             item::<NewTracks>(),
             item::<NewInstrument>(),
             item::<NewAudio>(),
@@ -788,6 +806,10 @@ pub fn app_menus(
             item::<RenameTrack>(),
             item::<DeleteTrack>(),
             line(),
+            item::<FreezeTrack>(),
+            item::<UnfreezeTrack>(),
+            item::<FreezeChangedTracks>(),
+            line(),
             item::<RenderTrack>(),
             item::<TakeOver>(),
             line(),
@@ -796,7 +818,7 @@ pub fn app_menus(
             item::<ExtendUp>(),
             item::<ExtendDown>(),
         ]),
-        Menu::new("Navigate").items([
+        Menu::new(t!("Navigate")).items([
             item::<PlayOrStop>(),
             item::<PlayFromSelection>(),
             line(),
@@ -827,27 +849,29 @@ pub fn app_menus(
             item::<CyclePreviousMarker>(),
             item::<CycleNextMarker>(),
         ]),
-        Menu::new("Record").items([
+        Menu::new(t!("Record")).items([
             item::<Record>(),
             item::<CaptureRecording>(),
             item::<DiscardRecording>(),
             line(),
-            MenuItem::submenu(
-                Menu::new(OVERLAPPING_AUDIO).items(OverlappingAudio::ALL.map(|choice| {
+            MenuItem::submenu(Menu::new(OVERLAPPING_AUDIO.look_up()).items(
+                OverlappingAudio::ALL.map(|choice| {
                     let action = SetOverlappingAudio {
                         overlapping: choice,
                     };
-                    MenuItem::action(choice.label(), action).checked(choice == overlapping.audio)
-                })),
-            ),
-            MenuItem::submenu(Menu::new(OVERLAPPING_MIDI).items(OverlappingMidi::ALL.map(
-                |choice| {
+                    MenuItem::action(words::text("", choice.label()), action)
+                        .checked(choice == overlapping.audio)
+                }),
+            )),
+            MenuItem::submenu(Menu::new(OVERLAPPING_MIDI.look_up()).items(
+                OverlappingMidi::ALL.map(|choice| {
                     let action = SetOverlappingMidi {
                         overlapping: choice,
                     };
-                    MenuItem::action(choice.label(), action).checked(choice == overlapping.midi)
-                },
-            ))),
+                    MenuItem::action(words::text("", choice.label()), action)
+                        .checked(choice == overlapping.midi)
+                }),
+            )),
             line(),
             item::<ArmTrack>(),
             item::<MonitorTrack>(),
@@ -860,7 +884,7 @@ pub fn app_menus(
             item::<ToggleMetronome>(),
             item::<ToggleCountIn>(),
         ]),
-        Menu::new("Mix").items([
+        Menu::new(t!("Mix")).items([
             item::<MuteTrack>(),
             item::<SoloTrack>(),
             line(),
@@ -870,14 +894,14 @@ pub fn app_menus(
             item::<ToggleAutomationLanes>(),
             item::<PointAtBorders>(),
             item::<PointsAtBorders>(),
-            MenuItem::submenu(Menu::new("Delete Automation").items([
+            MenuItem::submenu(Menu::new(t!("Delete Automation")).items([
                 item::<DeleteVisibleAutomation>(),
                 item::<DeleteTrackAutomation>(),
                 item::<ThinAutomation>(),
                 item::<DeleteAllAutomation>(),
             ])),
         ]),
-        Menu::new("Functions").items([
+        Menu::new(t!("Functions")).items([
             item::<Quantize>(),
             item::<TransposeUp>(),
             item::<TransposeDown>(),
@@ -890,7 +914,7 @@ pub fn app_menus(
             item::<NormalizeGain>(),
             item::<ResetFlex>(),
             line(),
-            MenuItem::submenu(Menu::new("Takes").items([
+            MenuItem::submenu(Menu::new(t!("Takes")).items([
                 item::<ToggleTakes>(),
                 item::<PreviousTake>(),
                 item::<NextTake>(),
@@ -910,7 +934,7 @@ pub fn app_menus(
             item::<MuteRegions>(),
             item::<LoopRegions>(),
         ]),
-        Menu::new("View").items([
+        Menu::new(t!("View")).items([
             item::<ToggleInspector>(),
             item::<TogglePianoRoll>(),
             item::<ToggleEditor>(),
@@ -937,7 +961,7 @@ pub fn app_menus(
             item::<ZoomVerticalIn>(),
             item::<ZoomVerticalOut>(),
         ]),
-        Menu::new("Window").items([
+        Menu::new(t!("Window")).items([
             item::<ToggleMusicalTyping>(),
             item::<TogglePluginWindows>(),
             line(),

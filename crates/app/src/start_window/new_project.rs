@@ -1,8 +1,7 @@
 //! What a new project begins with, its name and its folder.
 
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, Hsla, MouseDownEvent, SharedString, Window, div,
-    prelude::*, px, rgb,
+    ClickEvent, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px, rgb,
 };
 use moss_project_session::Template;
 
@@ -53,7 +52,7 @@ impl StartWindow {
         let room = room - if is_low { 187. } else { 222. };
         let is_first = self.is_first();
         let create = self.create_button(window, cx);
-        let templates = label("Templates")
+        let templates = label(t!("Templates"))
             .mt(space(12., 6.))
             .mb(px(6.))
             .text_size(px(12.));
@@ -74,17 +73,17 @@ impl StartWindow {
             .border_l_1()
             .border_color(theme::border())
             .bg(rgb(0x202223))
-            .child(heading("New Project"))
+            .child(heading(t!("New Project")))
             .when(!is_first, |it| {
                 it.child(templates).child(self.tiles(room, cx))
             })
             .child(
-                row("Name")
+                row(t!("Name"))
                     .mt(if is_first { px(16.) } else { space(21., 11.) })
                     .child(div().flex_1().min_w_0().child(self.name.clone())),
             )
             .child(
-                row("Location")
+                row(t!("Location"))
                     .mt(space(11., 5.))
                     .h(px(28.))
                     .child(self.location(cx)),
@@ -95,7 +94,7 @@ impl StartWindow {
 
     /// The folder for something new, and the button for another one.
     pub(super) fn location(&self, cx: &Context<Self>) -> Div {
-        let choose = small_button("project-folder", "Choose…")
+        let choose = small_button("project-folder", t!("Choose…"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::ChooseFolder)));
         div()
             .flex_1()
@@ -112,7 +111,7 @@ impl StartWindow {
         let sign = || div().debug_selector(|| "return-creates".into()).child("↩");
         // Otherwise it opens a song, or accepts the new name of a template.
         let return_creates = !self.is_in_list(window) && self.renaming.is_none();
-        let button = green_button("choose-project", "Create")
+        let button = green_button("choose-project", t!("Create"))
             .h(px(32.))
             .min_w(px(116.))
             .gap(px(14.))
@@ -163,7 +162,7 @@ impl StartWindow {
         let is_chosen = self.template.as_ref() == template;
         let (id, name) = match template {
             Some(template) => ("template", template.name.clone()),
-            None => ("template-empty", "Empty".into()),
+            None => ("template-empty", t!("Empty" as tile).into()),
         };
         let selector = match i {
             0 => id.into(),
@@ -210,17 +209,10 @@ impl StartWindow {
             .child(div().flex_1().min_w_0().truncate().child(name))
             .when(is_chosen, |tile| tile.child(check))
             .when_some(on_menu, |tile, template| {
-                tile.on_any_mouse_down(cx.listener(
-                    move |this, event: &MouseDownEvent, window, cx| {
-                        if widgets::wants_menu(event) {
-                            // The focus stays where the next lines put it.
-                            window.prevent_default();
-                            this.template = Some(template.clone());
-                            this.give_keys(false, window, cx);
-                            this.menu = Some((template.clone(), event.position));
-                        }
-                    },
-                ))
+                let subject = super::Subject::Template(template);
+                tile.on_any_mouse_down(cx.listener(move |this, event, window, cx| {
+                    this.open_menu_of(&subject, event, window, cx);
+                }))
             })
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.template = clicked.clone();

@@ -167,6 +167,17 @@ fn former(folder: &ProjectFolder) -> PathBuf {
 /// The same header and Local record as ProjectFolder. Ignore unknown formats
 /// and never put the invitation secret into the recent projects list.
 pub(super) fn shared_project(path: &Path) -> Option<super::SharedCopy> {
+    let (local, invite) = of_folder(path)?;
+    Some(super::SharedCopy {
+        server: invite.address.to_string().to_ascii_lowercase(),
+        project: invite.project,
+        person: local.person,
+        left: local.invite.is_none(),
+    })
+}
+
+/// As [`last_known`], for a project that is not open.
+pub(super) fn of_folder(path: &Path) -> Option<(moss_project_model::Local, Invite)> {
     use std::io::Read;
     let mut bytes = Vec::new();
     project_file::open(&path.join("local"))
@@ -176,9 +187,8 @@ pub(super) fn shared_project(path: &Path) -> Option<super::SharedCopy> {
         .ok()?;
     let bytes = bytes.strip_prefix(b"MOSSLOC\x01")?;
     let (local, _) = postcard::take_from_bytes::<moss_project_model::Local>(bytes).ok()?;
-    let left = local.invite.is_none();
-    let text = match local.invite {
-        Some(text) => text,
+    let invite = match &local.invite {
+        Some(text) => read(text).ok()?,
         None => {
             let mut text = String::new();
             project_file::open(&path.join(FORMER))
@@ -186,14 +196,8 @@ pub(super) fn shared_project(path: &Path) -> Option<super::SharedCopy> {
                 .take(1024)
                 .read_to_string(&mut text)
                 .ok()?;
-            text
+            read(&text).ok()?
         }
     };
-    let invite = read(&text).ok()?;
-    Some(super::SharedCopy {
-        server: invite.address.to_string().to_ascii_lowercase(),
-        project: invite.project,
-        person: local.person,
-        left,
-    })
+    Some((local, invite))
 }

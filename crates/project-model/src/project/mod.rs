@@ -7,6 +7,7 @@ pub(super) mod automation_curve;
 pub(super) mod build_project;
 pub(super) mod flex;
 pub(super) mod id;
+pub(super) mod logarithms;
 pub(super) mod mixing;
 pub(super) mod sampler_zones;
 pub(super) mod stacks;
@@ -313,6 +314,11 @@ impl Clip {
 
     pub fn end(&self) -> Ticks {
         self.start + self.length
+    }
+
+    /// Whether it loops and has room for that. The last repeat can be cut off.
+    pub fn repeats(&self) -> bool {
+        self.repeats_until > self.end()
     }
 
     /// Whether nobody has edited it. A new tempo alone changes the length of what

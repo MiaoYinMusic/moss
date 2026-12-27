@@ -282,6 +282,8 @@ fn related(action: &str) -> &'static str {
         "export" => "stem wav mixdown",
         "save_template" => "reuse starting point new project",
         "bounce_in_place" => "print render audio",
+        "freeze_track" => "cpu processor load relieve plug-in",
+        "unfreeze_track" => "thaw edit frozen",
         _ => "",
     }
 }

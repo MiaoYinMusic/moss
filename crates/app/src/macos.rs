@@ -17,6 +17,11 @@ unsafe extern "C" {
     static AVMediaTypeAudio: Object;
 }
 
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    static NSApp: Object;
+}
+
 #[link(name = "objc")]
 #[allow(clashing_extern_declarations, reason = "see objc_msgSend below")]
 unsafe extern "C" {
@@ -64,11 +69,13 @@ unsafe extern "C" {
     fn send_at(receiver: Object, selector: Object, argument: Object, at: Place) -> Object;
 }
 
+/// An agent reads the error, too, so it is in English.
 pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
     let path =
         std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
     // SAFETY: the path is terminated. Foundation objects are borrowed for this
-    // call on the main thread. Both optional output pointers may be null.
+    // call on the main thread. The first output pointer may be null. The second one gets an
+    // error only after a refusal, and its text lives as long as that.
     unsafe {
         let manager = send(
             objc_getClass(c"NSFileManager".as_ptr()),
@@ -79,15 +86,22 @@ pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
             sel_registerName(c"fileURLWithPath:".as_ptr()),
             string(path.as_ptr()),
         );
+        let mut error = ptr::null();
         if trash_url(
             manager,
             sel_registerName(c"trashItemAtURL:resultingItemURL:error:".as_ptr()),
             url,
             ptr::null_mut(),
-            ptr::null_mut(),
+            &raw mut error,
         ) == 0
         {
-            return Err("Check permissions to move this to the Trash.".into());
+            let why = send(error, sel_registerName(c"localizedDescription".as_ptr()));
+            let why = send(why, sel_registerName(c"UTF8String".as_ptr()));
+            if why.is_null() {
+                return Err(n!("Check permissions to move this to the Trash.").0.into());
+            }
+            let why = std::ffi::CStr::from_ptr(why.cast());
+            return Err(why.to_string_lossy().into_owned());
         }
     }
     Ok(())
@@ -101,6 +115,34 @@ struct Place {
 }
 
 // ---- windows -------------------------------------------------------------------
+
+/// Says in which menu macOS lists the open windows. GPUI does so for the menu "Window", which it
+/// does not find in another language.
+pub fn list_windows_in(title: &str) {
+    // SAFETY: this is the main thread, where GPUI has just set the menus. Without them, or in a
+    // hidden Moss without an `NSApp`, all these objects are nil, and nil answers with nil.
+    unsafe {
+        let bar = send(NSApp, sel_registerName(c"mainMenu".as_ptr()));
+        let menu = submenu(bar, title);
+        if !menu.is_null() {
+            set_object(NSApp, sel_registerName(c"setWindowsMenu:".as_ptr()), menu);
+        }
+    }
+}
+
+/// # Safety
+/// `menu` must be an `NSMenu` or nil. What is returned belongs to it.
+unsafe fn submenu(menu: Object, title: &str) -> Object {
+    let Ok(title) = std::ffi::CString::new(title) else {
+        return ptr::null();
+    };
+    // SAFETY: see above. The methods have the signatures that the names of the functions say.
+    unsafe {
+        let selector = sel_registerName(c"itemWithTitle:".as_ptr());
+        let item = send_object(menu, selector, string(title.as_ptr()));
+        send(item, sel_registerName(c"submenu".as_ptr()))
+    }
+}
 
 /// Gives the title bar the colour of what is below it, and white text. GPUI can
 /// only make it disappear.
@@ -206,8 +248,12 @@ pub enum MicrophoneAccess {
     Denied,
 }
 
-pub const MICROPHONE_DENIED: &str = "Moss may not use the microphone. Allow it in System \
-    Settings > Privacy & Security > Microphone, and try again.";
+/// In English, as an agent reads it, too.
+pub const MICROPHONE_DENIED: &str = n!(
+    "Moss may not use the microphone. Allow it in System Settings > Privacy & Security > \
+     Microphone, and try again."
+)
+.0;
 
 /// Checking authorization never requests it or starts a capture session.
 pub fn microphone() -> MicrophoneAccess {
@@ -369,6 +415,14 @@ unsafe fn string(text: *const c_char) -> Object {
 mod tests {
     use super::*;
 
+    /// Nothing is there, so nothing reaches the Trash of whoever runs this.
+    #[test]
+    fn the_trash_says_why_it_refuses() {
+        let name = format!("moss-not-there-{}", std::process::id());
+        let why = trash(&std::env::temp_dir().join(&name)).unwrap_err();
+        assert!(why.contains(&name), "{why}");
+    }
+
     #[test]
     fn a_program_that_does_not_say_what_for_never_asks() {
         assert!(!must_ask_for_microphone());
@@ -392,6 +446,28 @@ mod tests {
             assert_eq!(mine, get(c"IBeamCursorForVerticalLayout"));
             assert_ne!(mine, get(c"pointingHandCursor"), "the picture can be read");
             assert!(!send(mine, sel_registerName(c"image".as_ptr())).is_null());
+        }
+    }
+
+    #[test]
+    fn the_menu_of_the_windows_is_found_in_every_language() {
+        // SAFETY: the methods have the signatures that the names of the functions say. The two
+        // new menus are never released.
+        unsafe {
+            let new = |class: &std::ffi::CStr| {
+                let class = objc_getClass(class.as_ptr());
+                send(class, sel_registerName(c"new".as_ptr()))
+            };
+            let [bar, item, windows] = [c"NSMenu", c"NSMenuItem", c"NSMenu"].map(new);
+            let set = |name: &std::ffi::CStr, object, value| {
+                set_object(object, sel_registerName(name.as_ptr()), value);
+            };
+            set(c"setTitle:", item, string(c"窗口".as_ptr()));
+            set(c"setSubmenu:", item, windows);
+            set(c"addItem:", bar, item);
+            assert_eq!(submenu(bar, "窗口"), windows);
+            assert!(submenu(bar, "Window").is_null());
+            assert!(submenu(ptr::null(), "窗口").is_null());
         }
     }
 

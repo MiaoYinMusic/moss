@@ -19,6 +19,7 @@ use crate::favorites::{self, FavoritesMenu, Subject};
 use crate::mixer::channel_strip::{SlotData, SlotState, StripEvent};
 use crate::widgets::Floating;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
+use crate::widgets::words::{self, Text};
 use crate::{widgets, widgets::theme};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,8 +39,25 @@ impl PluginChoice {
         self.built_in.is_some() || self.native.is_some() || self.midi.is_some()
     }
 
+    /// What a search finds beside the name of Moss's own, which stays English.
+    fn search_words(&self) -> &'static str {
+        let name = (self.built_in.map(Effect::name))
+            .or(self.native.map(Instrument::name))
+            .or(self.midi.map(MidiEffect::name));
+        name.map_or("", |name| words::text("search", name))
+    }
+
     fn format(&self) -> Option<Format> {
         Some(self.key.parse::<PluginId>().ok()?.format)
+    }
+
+    /// As the window shows it.
+    fn format_label(&self) -> &'static str {
+        match self.format() {
+            None => t!("Built-in"),
+            Some(Format::AudioUnit) => t!("Audio Unit"),
+            Some(format) => format.name(),
+        }
     }
 
     /// Without the format, which the library adds if there are several with this name.
@@ -61,12 +79,12 @@ pub struct PluginCatalog {
 }
 
 /// One that comes with Moss.
-fn built_in(device: Device, category: &str) -> PluginChoice {
+fn built_in(device: Device, category: Text) -> PluginChoice {
     PluginChoice {
         key: catalog_key(&device).unwrap_or_default(),
         name: device.name().into(),
         vendor: "Moss".into(),
-        category: category.into(),
+        category: category.0.into(),
         instrument: device.is_instrument(),
         built_in: None,
         midi: None,
@@ -83,7 +101,7 @@ impl Default for PluginCatalog {
             });
             PluginChoice {
                 built_in: Some(effect),
-                ..built_in(device, "Audio FX")
+                ..built_in(device, n!("Audio FX"))
             }
         });
         let instruments = Instrument::ALL.into_iter().map(|kind| {
@@ -93,12 +111,12 @@ impl Default for PluginCatalog {
             };
             PluginChoice {
                 native: Some(kind),
-                ..built_in(device, "Instrument")
+                ..built_in(device, n!("Instrument"))
             }
         });
         let midi = MidiEffect::ALL.map(|effect| PluginChoice {
             midi: Some(effect),
-            ..built_in(Device::MidiFx(effect), "MIDI FX")
+            ..built_in(Device::MidiFx(effect), n!("MIDI FX"))
         });
         Self {
             choices: effects.chain(instruments).chain(midi).collect(),
@@ -194,35 +212,106 @@ impl Row {
         }
     }
 
-    fn label(&self, catalog: &PluginCatalog) -> String {
+    /// In English, for the ids and the order.
+    fn name<'a>(&'a self, catalog: &'a PluginCatalog) -> &'a str {
         match self {
-            Self::Empty => "Empty".into(),
-            Self::Favorites => "Favorites".into(),
-            Self::Moss => "Moss".into(),
-            Self::TakeOver => "Take Over".into(),
-            Self::Remove => "No Plug-in".into(),
-            Self::SideChain => "Side Chain".into(),
-            Self::Bypass => "Bypass".into(),
-            Self::Restart => "Restart".into(),
-            Self::Category(name) | Self::Vendor(name) | Self::Group(name) => name.clone(),
-            Self::Favorite(i) | Self::Plugin(i) => catalog.choices[*i].name.clone(),
+            Self::Moss => "Moss",
+            Self::Category(name) | Self::Vendor(name) | Self::Group(name) => name,
+            Self::Favorite(i) | Self::Plugin(i) => &catalog.choices[*i].name,
+            _ => self.words().map_or("", |words| words.0),
         }
+    }
+
+    /// As the window shows it.
+    fn label<'a>(&'a self, catalog: &'a PluginCatalog) -> &'a str {
+        match self {
+            Self::Category(name) => category_label(name),
+            Self::Vendor(name) => vendor_label(name),
+            _ => (self.words()).map_or_else(|| self.name(catalog), |words| words.look_up()),
+        }
+    }
+
+    /// Those with words of Moss, not with a name.
+    fn words(&self) -> Option<Text> {
+        Some(match self {
+            Self::Empty => n!("Empty"),
+            Self::Favorites => n!("Favorites"),
+            Self::TakeOver => n!("Take Over"),
+            Self::Remove => n!("No Plug-in"),
+            Self::SideChain => n!("Side Chain"),
+            Self::Bypass => n!("Bypass"),
+            Self::Restart => n!("Restart"),
+            _ => return None,
+        })
     }
 }
 
+/// What makers of plug-ins write themselves is not among them.
+const CATEGORIES: [Text; 33] = [
+    n!("Analyzer"),
+    n!("Audio FX"),
+    n!("Audio Units"),
+    n!("Bass"),
+    n!("Channel Strip"),
+    n!("Delay"),
+    n!("Distortion"),
+    n!("Drum"),
+    n!("Drums"),
+    n!("Dynamics"),
+    n!("EQ"),
+    n!("External"),
+    n!("Filter"),
+    n!("Generator"),
+    n!("Guitar"),
+    n!("Instrument"),
+    n!("MIDI FX"),
+    n!("Mastering"),
+    n!("Microphone"),
+    n!("Modulation"),
+    n!("Multi"),
+    n!("Network"),
+    n!("Other"),
+    n!("Piano"),
+    n!("Pitch Shift"),
+    n!("Restoration"),
+    n!("Reverb"),
+    n!("Sampler"),
+    n!("Spatial"),
+    n!("Synth"),
+    n!("Tools"),
+    n!("Up-Downmix"),
+    n!("Vocals"),
+];
+
 fn category(choice: &PluginChoice) -> &str {
     if choice.category.is_empty() {
-        "Other"
+        n!("Other").0
     } else {
         &choice.category
     }
 }
 
+/// As the window shows it.
+fn category_label(category: &str) -> &str {
+    let known = CATEGORIES.iter().find(|known| known.0 == category);
+    known.map_or(category, |known| known.look_up())
+}
+
+const NO_VENDOR: Text = n!("Unknown");
+
 fn vendor(choice: &PluginChoice) -> &str {
     if choice.vendor.is_empty() {
-        "Unknown"
+        NO_VENDOR.0
     } else {
         &choice.vendor
+    }
+}
+
+fn vendor_label(vendor: &str) -> &str {
+    if vendor == NO_VENDOR.0 {
+        NO_VENDOR.look_up()
+    } else {
+        vendor
     }
 }
 
@@ -258,7 +347,7 @@ impl PluginMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| TextField::new("Search Plug-ins", cx));
+        let field = cx.new(|cx| TextField::new(t!("Search Plug-ins"), cx));
         Self::with(Purpose::Slot(target), field, catalog, window, cx)
     }
 
@@ -558,7 +647,8 @@ impl PluginMenu {
     }
 
     fn toggle_star(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.error = favorites::toggle_star(key, cx).err();
+        let result = favorites::toggle_star(key, cx);
+        self.error = result.err().map(|error| words::say(&error));
         cx.notify();
     }
 
@@ -672,7 +762,7 @@ impl PluginMenu {
     /// What a click on a row does, and how it is found. The rest is for the two looks.
     fn row_frame(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
         let row = &self.rows[index];
-        let name = row.label(&self.catalog);
+        let name = row.name(&self.catalog).to_owned();
         let id = (row.choice(&self.catalog)).map_or(&name, |choice| &choice.key);
         let subject = self.subject(index);
         let drawn = (row.clone(), self.catalog.clone());
@@ -710,7 +800,8 @@ impl PluginMenu {
                     this.choose(index, window, cx);
                 }
             }));
-        widgets::findable(frame, "plugin-choice", name)
+        let label = row.label(&self.catalog).to_owned();
+        widgets::findable(frame, "plugin-choice", label)
     }
 
     /// At the end of its row.
@@ -736,14 +827,14 @@ impl PluginMenu {
             return self.instrument_row(index, cx).into_any_element();
         }
         let row = &self.rows[index];
-        let name = row.label(&self.catalog);
+        let label = row.label(&self.catalog).to_owned();
         if row.is_heading() {
             let id = match row {
                 Row::Moss => "menu-Moss",
                 _ => "menu-Favorites",
             };
             let height = self.purpose.row_height();
-            return widgets::text(id, name)
+            return widgets::text(id, label)
                 .h(height)
                 .line_height(height)
                 .px_2()
@@ -755,20 +846,25 @@ impl PluginMenu {
         let choice = row.choice(&self.catalog);
         let slot = self.purpose.slot();
         let with = slot.and_then(|slot| slot.taken_with.as_ref());
-        let with = with.map(|instrument| format!("with {instrument}"));
         let detail = match row {
-            Row::TakeOver => with.as_deref().unwrap_or_default(),
+            Row::TakeOver => with.map_or_else(String::new, |instrument| {
+                t!("with {instrument}", instrument)
+            }),
             Row::Plugin(_) | Row::Favorite(_)
                 if choice.is_some_and(PluginChoice::comes_with_moss) =>
             {
-                ""
+                String::new()
             }
-            Row::Plugin(_) if self.folder.is_none() && self.query(cx).is_empty() => "Recent",
-            Row::Plugin(_) | Row::Favorite(_) => choice.map_or("", vendor),
-            Row::Group(_) => "Group  ›",
-            Row::Category(_) => "Category  ›",
-            Row::Vendor(_) => "Manufacturer  ›",
-            _ => "",
+            Row::Plugin(_) if self.folder.is_none() && self.query(cx).is_empty() => {
+                t!("Recent").into()
+            }
+            Row::Plugin(_) | Row::Favorite(_) => choice
+                .map_or("", |choice| vendor_label(vendor(choice)))
+                .into(),
+            Row::Group(_) => format!("{}  ›", t!("Group")),
+            Row::Category(_) => format!("{}  ›", t!("Category")),
+            Row::Vendor(_) => format!("{}  ›", t!("Manufacturer")),
+            _ => String::new(),
         };
         let selected = index == self.selected;
         self.row_frame(index, cx)
@@ -776,14 +872,14 @@ impl PluginMenu {
             .px_2()
             .rounded(px(5.))
             .hover(|d| d.bg(theme::control_hover()))
-            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(div().flex_1().min_w_0().truncate().child(label))
             .child(
                 div()
                     .max_w(px(110.))
                     .truncate()
                     .text_size(px(11.))
                     .when(!selected, |d| d.text_color(theme::text_dim()))
-                    .child(detail.to_owned()),
+                    .child(detail),
             )
             .when(matches!(row, Row::Bypass), |row| {
                 row.child(widgets::check(slot.is_some_and(|slot| slot.bypassed)))
@@ -799,11 +895,12 @@ impl PluginMenu {
             Some(folder) => format!("‹  {}", folder.label(&self.catalog)),
             None if owner.is_some() => {
                 let plugin = slot.map_or("", |slot| &slot.name);
-                format!("{plugin} · Locked by {}", owner.unwrap_or_default())
+                let who = owner.unwrap_or_default();
+                t!("{plugin} · Locked by {who}", plugin, who)
             }
-            None if target.midi => "MIDI FX".into(),
-            None if target.instrument => "Software Instrument".into(),
-            None => "Audio FX".into(),
+            None if target.midi => t!("MIDI FX").into(),
+            None if target.instrument => t!("Software Instrument").into(),
+            None => t!("Audio FX").into(),
         };
         let rows = self.rows.len().min(self.purpose.rows_in_view());
         let height = self.purpose.row_height() * rows as f32;
@@ -837,8 +934,8 @@ impl PluginMenu {
             .child(match self.rows.is_empty() {
                 true => {
                     let nothing = match &self.folder {
-                        Some(Row::Group(_)) => "Nothing in this group fits this slot",
-                        _ => "No matching plug-ins",
+                        Some(Row::Group(_)) => t!("Nothing in this group fits this slot"),
+                        _ => t!("No matching plug-ins"),
                     };
                     let line = div().p_2().text_color(theme::text_dim());
                     line.child(nothing).into_any_element()
@@ -871,22 +968,29 @@ fn by_name<'a>(
     found.into_iter().map(|(_, i)| i)
 }
 
-fn matches_query(choice: &PluginChoice, query: &str) -> bool {
+/// Whether it has all words of the query, which has small letters only.
+pub(crate) fn matches_query(choice: &PluginChoice, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    let format = match choice.format() {
-        Some(Format::AudioUnit) => "Audio Units AU",
-        Some(format) => format.name(),
-        None => "",
+    let (format, format_label) = match choice.format() {
+        Some(Format::AudioUnit) => ("Audio Units AU", choice.format_label()),
+        Some(format) => (format.name(), ""),
+        None => ("", ""),
     };
-    let text = format!(
-        "{} {} {} {format}",
-        choice.name,
-        vendor(choice),
-        category(choice)
-    )
-    .to_lowercase();
+    let (vendor, category) = (vendor(choice), category(choice));
+    // In both languages.
+    let text = [
+        &choice.name,
+        choice.search_words(),
+        vendor,
+        vendor_label(vendor),
+        category,
+        category_label(category),
+        format,
+        format_label,
+    ];
+    let text = text.join(" ").to_lowercase();
     query.split_whitespace().all(|part| text.contains(part))
 }
 
@@ -1027,7 +1131,7 @@ impl Render for PluginMenu {
                         .px_1()
                         .text_xs()
                         .text_color(theme::text_dim())
-                        .child(format!("Scanning {done} of {total}")),
+                        .child(t!("Scanning {done} of {total}", done, total)),
                 )
             })
     }

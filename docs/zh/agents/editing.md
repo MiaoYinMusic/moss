@@ -66,8 +66,9 @@
 - MIDI 片段一开循环就固定每遍的长度，关掉仍保留。改音符和控制器不改变每遍的长度，用 `trim_region` 改边缘。
 - `copy_regions` 给了 `to` 就从那里复制。省略时从原片段后面找，每隔 `every` 看一次，整组在各自目标轨道上都有空位才放下。可以反复发，也可用 `times` 连续复制（1–500，默认 1）。
 - 默认间隔是整组选区的跨度，循环到下一片段的只算一遍。每轮按原片段起点从早到晚排列。`at` 和返回的 `regions` 一一对应，`as` 指第一份。
-- 用 `join_regions` 时每轨至少选两个片段。每轨接成一个片段，所有轨道一起撤销。中间还有别的片段发声时，选上它或移开。已静音的片段先取消静音，或不选它。
-- MIDI 片段和同一份录音里未经改动、前后相接的几段可以立即接合。结果只有一个片段时可以用 `as`。按范围选择时可能跳过整条轨道，原因见 `left_out`。
+- 用 `join_regions` 时每轨至少选两个片段，或者一个正在循环重复的片段，它的每一遍会接成一个关掉循环的片段。每轨接成一个片段，所有轨道一起撤销。中间还有别的片段发声时，选上它或移开。已静音的片段先取消静音，或不选它。
+- MIDI 片段和同一份录音里未经改动、前后相接的几段可以立即接合。结果只有一个片段时可以用 `as`。按范围选择时可能跳过整条轨道，比如只有一个循环片段的，原因见 `left_out`。
+- 从拆开的另一半一直按过来的 MIDI 音符或踏板，会在拆分处重新开始，两半一起接合就不会。Note Repeater 和开了 Latch 的 Arpeggiator 不再在循环的每一遍结尾停下。
 - 只要有一轨需要新录音，就单独发 `join_regions`，省略 `as`。MIDI 另发。一次任务里的轨道要么一起改，要么都不改。从[后台任务](actions.md#后台任务)的 `result.regions` 读取片段号。
 - 新录音听起来和原来一样。片段增益、渐强、渐弱、交叉渐变、空白、Flex 和音高编辑、移调、倒放、拉伸和循环的每一遍都录进文件。Moss 录下的是轨道处理前的声音。播放时轨道的插件、推子、发送和自动化继续生效。只要原来有一个片段开了 Follow Tempo，新片段就会打开它。旧文件都保留。要再单独改各段和渐变，先撤销。
 - `duplicate_part` 保留拆开的两半之间的联系。截取录音时，普通渐变只保留范围内原有的部分。复制交叉渐变时尽量框住整个渐变。
@@ -112,7 +113,7 @@
 | 要改的 | 操作和参数 |
 | --- | --- |
 | 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
-| 轨道文件夹 | 用 `create_track_stack` 建文件夹，给 `tracks`、`kind`（`folder` 或 `summing`）和可省略的 `name`。`flatten_track_stack` 拆开，`convert_folder_stack` 把 Folder 换成 Summing，两个都给主轨的 `track`。`move_tracks` 的 `stack` 指定放进哪个文件夹，`null` 是最外面一层。复制或删除主轨时包含所有子轨。`delete_track` 的 `tracks` 列出所有删除的轨道 |
+| 轨道文件夹 | 用 `create_track_stack` 建文件夹，给 `tracks`、`kind`（`folder` 或 `summing`），还可以给 `name` 和 `colour`（`#RRGGBB`）。`flatten_track_stack` 拆开，`convert_folder_stack` 把 Folder 换成 Summing，两个都给主轨的 `track`。`move_tracks` 的 `stack` 指定放进哪个文件夹，`null` 是最外面一层。复制或删除主轨时包含所有子轨。`delete_track` 的 `tracks` 列出所有删除的轨道 |
 
 - `set_strip`、`set_output`、`add_send`、`add_effect`、`delete_track`、`duplicate_track` 选 `track` 或 `tracks` 之一。
 - 列表按给出的顺序，不能为空、不能重复。点名的轨道只要有一条不合适，整次请求就不做。原来的单数结果和 `as` 指第一项。复数结果 `tracks`、`sends`、`slots` 给出全部编号。
@@ -151,6 +152,17 @@
 - 抢同一输入时，`arm_tracks` 按给出的顺序，每个输入都优先给先点名的轨道。保存输入失败时，输入和启用状态都不变。
 - macOS 已拒绝麦克风权限时，`monitor_tracks` 不能打开监听，`arm_tracks` 若会启用实机音频输入也不能启用，包括编组和轨道文件夹带上的轨道。结果和 `read strip` 可查实际的输入、监听和录音启用状态，`moved_with` 也说明哪条轨道被取消启用。这几项操作只准备录音。
 - `solo_tracks` 总是单独发，只改本机。给 `tracks` 和 `on`，默认跟组联动，`alone:true` 单改。只给 `on:false` 清除全部独奏。`tracks` 和 `moved_with` 分别列出点名和联动中实际改变的轨道及其 `soloed` 状态。
+
+## 冻结轨道
+
+```json
+{"label":"冻结乐队","actions":[{"do":"freeze_track","tracks":["Bass","Keys"]}]}
+```
+
+- [冻结的轨道](../features/mixing.md#冻结轨道)播放一个文件，里面是它在推子之前的声音，只对这台 Mac 有效。给 `track` 或 `tracks`。给轨道文件夹的主轨时，冻结里面的轨道。`freeze_track` 单独发，再[查询任务](mcp.md#查询和取消任务)。`result.tracks` 列出冻结了的轨道，`remarks` 说明其他轨道为什么没有冻结。歌曲没有变，所以没有 `step`。
+- 改动冻结轨道的片段、音符、插件或插件自动化时，整次请求失败。错误里写明是哪些轨道，`frozen` 列出它们的短编号。先单独发 `unfreeze_track`，再重发这次修改。它马上回答 `tracks`，没有解冻的写在 `remarks` 里。如果是用户冻结的，告诉用户你解冻了，或者改完再冻结。
+- `set_strip` 的音量、声像和静音、发送以及它们的自动化照常可用。
+- 别人的修改、撤销、新的速度，或者改了它的侧链听的轨道，都可能改变冻结轨道的声音。Moss 不拒绝这样的修改，但这条轨道又由插件播放，`read project` 里是 `"freeze":"changed"`。用 `freeze_track` 重新冻结。
 
 ## 混音组
 

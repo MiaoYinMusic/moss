@@ -128,6 +128,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 - **File dialogs** all go through `file_dialogs.rs` so scripts can choose files for the user. See [UI tests](ui-tests.md).
 - **Icons** are custom drawings in `ui-kit/src/icons.rs`.
 - **Colors** live in `ui-kit/src/theme.rs`.
+- **Texts** of the window are marked with `t!` and translated in `ui-kit/languages`. Its [guide](../../../crates/ui-kit/languages/README.md) shows how to add a text or a language.
 - **Parameter panels** start with the [Bell example](../../../crates/ui-kit/examples/bell.rs). Give one `Parameters` entity the table, values and automation marks. Lay out rows, cards and envelopes, then listen for `Edit`. The kit handles drags and typing. The app adds the slot, routes undo and keeps EQ band rules, waveforms and slices.
 
 ### Selection and linked controls
