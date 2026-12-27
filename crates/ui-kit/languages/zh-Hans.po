@@ -701,7 +701,7 @@ msgid "Drum"
 msgstr "鼓"
 
 msgid "Drums"
-msgstr "鼓"
+msgstr "鼓组"
 
 msgctxt "search"
 msgid "Drums"
