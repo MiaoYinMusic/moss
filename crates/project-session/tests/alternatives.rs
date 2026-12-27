@@ -1208,6 +1208,8 @@ fn on_a_disk_that_a_ride_would_fill() {
         rig.hold(of, if step % 2 == 0 { -20.0 } else { -5.0 });
         rig.play_for(MOMENT / 10);
     }
+    let region = rig.project().clips_on(keys).next().unwrap().clone();
+    rig.hold_region_gains([(region.id, -20.0)].into());
     let before = (shown(&rig), log(&rig));
     let ride = rig.being_written(of).unwrap().to_vec();
     let why = rig.open_alternative(ChangeId::MAIN).unwrap_err();
@@ -1216,6 +1218,7 @@ fn on_a_disk_that_a_ride_would_fill() {
     assert!(why.to_string().contains("disk"), "{why}");
     assert!((shown(&rig), log(&rig)) == before);
     assert_eq!(rig.being_written(of).unwrap(), ride);
+    assert_eq!(rig.region_gain(&region), -20.0);
     assert!(rig.can_redo_recording());
     assert_eq!(rig.editor().alternative(), slow);
 }
