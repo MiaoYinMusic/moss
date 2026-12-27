@@ -128,6 +128,19 @@ On stop, the whole set moves from `running` to `finishing`. Moss finishes the no
 
 An early undo hides every preview and silences the overlays. Once the change lands, Moss undoes it so redo still works. If the project write fails, Moss retries the whole set for recordings with notes. After a crash, it recovers note logs and individual audio files separately from `unfinished`.
 
+### Until the disk has the take
+
+macOS keeps what a program has written in memory for a while, and a power cut takes it. So the file in `unfinished` stays after the take has landed, until the disk has confirmed the log. `recording/safety_copies.rs` does this:
+
+- One background thread puts audio files back into `files/` if they are missing, syncs that folder, and then the log. Then Moss removes the files in `unfinished`. The window, the sound and the next recording do not wait. Takes that land meanwhile share the next flush, so there is never more than one running and one to come.
+- If the disk refuses, the files stay. Moss says so once and tries again after ten seconds and with the next take. A flush after a failed one can report success for data that was lost. So `ProjectFolder` first reads the unconfirmed end of the log, checks it and writes it again.
+- Closing a project and Save As wait for the disk. The first save of a new project does too, before the temporary files go.
+- In a shared project, the others get a take when the disk has it, or after two seconds. Otherwise a power cut could leave it with them, and Moss would offer it here once more.
+
+After a power cut, the next start can find both the take and its file. The IDs tell that they are the same: `Editor::land_as` gives all objects of a take a session number whose lower 48 bits come from the name of the file (`RecordingId`). The upper bits grow with every take, because of two points at the same tick the one with the larger ID counts. `Editor::landed` looks for these numbers in the history of all alternatives. If the take is there, Moss flushes the log once more and removes the file without a word. If it is missing or undone, Moss offers the file. No new line in the log is needed for this, and older versions read the numbers as ordinary ones. They offer every file in `unfinished`, also one whose take is in the project.
+
+Moss does not flush the files in `unfinished` while it records. A power cut then can cost the last seconds, or a short recording of notes. `recording/power_cut_tests.rs` cuts the log and the files back to what the disk had confirmed, at each of these moments, and opens the project again.
+
 About once a second the main thread adds a `ride` line for each new or continuing plug-in gesture, even while the hand still holds the knob. The first two numbers are the current MIDI pass and tick. In `notes/recovery_log.rs` at tag `v0.2.10`, `NoteTake::repeat` reads those numbers and checks the pass against the jumps already in the log before skipping an unknown line. Older versions can still read the notes that follow.
 
 Each line identifies the gesture within the track, the slot and parameter, the writing mode, the newest change in the history when the gesture began, the original value and the cycle range. The next two numbers identify the first pass and point to replace. Tick and value pairs follow, with `|` between passes. The last point can still move, so the next line starts there. If a cycle overwrites a pass, the line starts at the first replaced pass. A line without its final newline changes nothing. A `ride` line that makes no sense, such as one with a mode from a newer version, is skipped, and everything else is still read.

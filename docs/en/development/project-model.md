@@ -254,7 +254,7 @@ A template is an ordinary project folder in `Templates/` of the profile. Its fol
 
 ### Why Moss implements its own CRDT
 
-The document is a flat table, `(object ID, field) → value`. Each value carries a timestamp. The later one wins. Session IDs break ties. Opening a project generates a random session ID and records the author alongside it, so even one person on two computers gets a consistent order. This simple CRDT is a last-writer-wins map (LWW-Map).
+The document is a flat table, `(object ID, field) → value`. Each value carries a timestamp. The later one wins. Session IDs break ties. Opening a project generates a random session ID and records the author alongside it, so even one person on two computers gets a consistent order. The objects of a recording get a [session number of their own](recording.md#until-the-disk-has-the-take). This simple CRDT is a last-writer-wins map (LWW-Map).
 
 Moss implements this table itself without Loro, Automerge or Yrs.
 
