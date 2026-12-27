@@ -130,6 +130,7 @@ impl Panel {
         let display = area(12., 204., 588., 78.)
             .bg(theme::lcd())
             .rounded(px(6.))
+            .px_2()
             .flex()
             .flex_col()
             .items_center()

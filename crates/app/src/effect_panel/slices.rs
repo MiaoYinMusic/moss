@@ -565,29 +565,29 @@ impl Panel {
         }
 
         let row = |x, width| area(x, 160., width, 29.).text_size(px(11.));
-        for (x, width, way, name) in [
-            (5., 75., Way::Hits, n!("Transients")),
-            (83., 49., Way::Beats, n!("Beats")),
-            (135., 48., Way::Equal, n!("Equal")),
-            (186., 59., Way::Manual, n!("By hand")),
-        ] {
+        let ways = [
+            (75., Way::Hits, n!("Transients")),
+            (49., Way::Beats, n!("Beats")),
+            (48., Way::Equal, n!("Equal")),
+            (59., Way::Manual, n!("By hand")),
+        ];
+        // A long word takes the room that the others leave.
+        let ways = ways.map(|(width, way, name)| {
             let label = name.look_up();
-            display = display.child(
-                row(x, width).child(
-                    named(
-                        button(label, settings.way == way),
-                        format!("slice-{}", name.0),
-                        label,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, _, _, cx| {
-                            p.apply_settings(id, Settings { way, ..settings }, None, cx);
-                        }),
-                    ),
-                ),
+            let button = named(
+                button(label, settings.way == way),
+                format!("slice-{}", name.0),
+                label,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |p, _, _, cx| {
+                    p.apply_settings(id, Settings { way, ..settings }, None, cx);
+                }),
             );
-        }
+            div().flex_basis(px(width)).h_full().child(button)
+        });
+        display = display.child(row(5., 240.).flex().gap(px(3.)).children(ways));
         let mut fields = vec![
             (444., 101., First, n!("First Key"), key_name(settings.first)),
             (648., 80., Key, n!("Key"), key_name(settings.key)),

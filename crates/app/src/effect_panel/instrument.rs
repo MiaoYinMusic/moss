@@ -556,6 +556,9 @@ impl Panel {
                 ),
             ));
         }
+        // From the right, as wide as in English or as their words need.
+        let tool = |width, button| div().flex_basis(px(width)).h_full().child(button);
+        let mut tools = area(638., 15., 236., 24.).flex().justify_end().gap(px(4.));
         if slicing {
             let armed = self.selection.learn == Some(id);
             let learn = if armed {
@@ -563,22 +566,19 @@ impl Panel {
             } else {
                 t!("Learn Key")
             };
-            strip = strip.child(
-                area(638., 15., 78., 24.).child(
-                    named(
-                        button(learn, armed).text_size(px(11.)),
-                        "slice-learn".into(),
-                        learn,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, _, _, cx| {
-                            p.selection.learn = (!armed).then_some(id);
-                            cx.notify();
-                        }),
-                    ),
-                ),
+            let learn = named(
+                button(learn, armed).text_size(px(11.)),
+                "slice-learn".into(),
+                learn,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |p, _, _, cx| {
+                    p.selection.learn = (!armed).then_some(id);
+                    cx.notify();
+                }),
             );
+            tools = tools.child(tool(78., learn));
         }
         let (map, remove) = (n!("Map from C1"), n!("Remove"));
         let map = named(
@@ -604,11 +604,7 @@ impl Panel {
             MouseButton::Left,
             cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Remove(id))),
         );
-        body.child(
-            strip
-                .child(area(720., 15., 88., 24.).child(map))
-                .child(area(812., 15., 62., 24.).child(remove)),
-        )
+        body.child(strip.child(tools.child(tool(88., map)).child(tool(62., remove))))
     }
 
     pub(super) fn sample_tracker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {

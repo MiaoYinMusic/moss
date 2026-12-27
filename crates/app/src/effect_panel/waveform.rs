@@ -489,7 +489,9 @@ impl Panel {
         // Slices that are there, and the Slice mode, show the tools anyway.
         let optional = self.value(2040, cx) != 2. && self.pieces(id).len() < 2;
         display = display.children(optional.then(|| {
-            area(878. - CUT_WIDTH - 2., 0., CUT_WIDTH, 18.)
+            (div().absolute().top_0().right(px(2.)))
+                .min_w(px(CUT_WIDTH))
+                .h(px(18.))
                 .text_size(px(11.))
                 .child(
                     named(button(cut, !set.is_empty()), "sampler-Slice".into(), cut).on_mouse_down(
