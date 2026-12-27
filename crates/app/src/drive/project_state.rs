@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use gpui::App;
 use moss_project_model::{Automated, MIN_VOLUME_DB, Project, Track, TrackId, TrackKind};
-use moss_project_session::{AutomationMode, CallStatus, Session, SharingStatus};
+use moss_project_session::{AutomationMode, CallStatus, Session, SharingStatus, SlotStatus};
 
 use crate::application;
 use crate::project_window::workspace::Workspace;
@@ -233,7 +233,12 @@ fn write_track(
         } else {
             ""
         };
-        writeln!(out, "    here {:?}{window}", state.status)?;
+        // On a busy Mac the sound of a plug-in that is ready can be late. No story waits for that.
+        let (status, late) = match state.status {
+            SlotStatus::Late => (SlotStatus::Ready, ", late"),
+            status => (status, ""),
+        };
+        writeln!(out, "    here {status:?}{window}{late}")?;
     }
     let mut clips: Vec<_> = project.clips_on(track.id).collect();
     clips.sort_by_key(|clip| (clip.start, clip.id));
