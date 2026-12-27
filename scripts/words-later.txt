@@ -36,22 +36,6 @@ crates/app/src/timeline/regions.rs
 crates/app/src/timeline/takes/mod.rs
 crates/app/src/timeline/track_header.rs
 
-# Effects, instruments and the lists of plug-ins.
-crates/app/src/effect_panel/controls.rs
-crates/app/src/effect_panel/eq.rs
-crates/app/src/effect_panel/instrument.rs
-crates/app/src/effect_panel/layout.rs
-crates/app/src/effect_panel/midi.rs
-crates/app/src/effect_panel/paint.rs
-crates/app/src/effect_panel/preview.rs
-crates/app/src/effect_panel/slices.rs
-crates/app/src/effect_panel/waveform.rs
-crates/app/src/presenters/effects.rs
-crates/ui-kit/src/parameters/controls.rs
-crates/effects/src/
-crates/instruments/src/
-crates/sound-kit/src/
-
 # Project window, sharing, people and history.
 crates/app/src/presenters/people.rs
 crates/app/src/project_window/audio_panel/draw.rs

@@ -142,8 +142,8 @@ impl Parameters {
         };
         let p = self.parameter(id);
         let label = match (&target, p.kind) {
-            (Target::Tab(_, i), Kind::Choice(items)) => items[*i],
-            _ => p.name,
+            (Target::Tab(_, i), Kind::Choice(items)) => words::text("", items[*i]),
+            _ => name_of(p),
         };
         let pressed = target.clone();
         let button = element
@@ -158,12 +158,13 @@ impl Parameters {
                         .role(gpui::Role::Tab)
                         .aria_selected(value == i as f64);
                 }
-                let mut text = p.text(value);
+                let mut text = value_of(p, value);
                 if let Target::Handle(ref g) = target
                     && let &[_, second] = g.ids()
                 {
                     let other = self.parameter(second);
-                    text = format!("{text}, {} {}", other.name, other.text(self.value(second)));
+                    let (name, value) = (name_of(other), value_of(other, self.value(second)));
+                    text = format!("{text}, {name} {value}");
                 }
                 let button = button.aria_value(text);
                 match p.kind {
@@ -187,7 +188,7 @@ impl Parameters {
         if let Target::Tab(_, i) = target
             && self.value(id) == i as f64
         {
-            return widgets::findable(button, key, format!("{label} selected"));
+            return widgets::findable(button, key, crate::t!("{choice} selected", choice = label));
         }
         widgets::findable(button, key, label)
     }
@@ -200,7 +201,8 @@ impl Parameters {
         if let Some(editor) = self.editor(id) {
             return root.child(editor);
         }
-        let label = |name: &'static str| {
+        let name = name_of(p);
+        let label = || {
             centered()
                 .gap(px(4.))
                 .children(self.dot(id))
@@ -242,14 +244,14 @@ impl Parameters {
                                     })),
                             ),
                     )
-                    .child(p.name)
+                    .child(name)
             }
             Kind::Choice(_) => face
                 .flex_col()
                 .cursor_pointer()
                 .bg(theme::control())
-                .when(!compact, |d| d.child(label(p.name)))
-                .child(centered().gap(px(3.)).child(p.text(value)).child(icon(
+                .when(!compact, |d| d.child(label()))
+                .child(centered().gap(px(3.)).child(value_of(p, value)).child(icon(
                     Icon::TriangleDown,
                     12.,
                     theme::text_dim(),
@@ -263,7 +265,7 @@ impl Parameters {
                 face.flex_col()
                     .cursor(CursorStyle::ResizeUpDown)
                     .gap(px(2.))
-                    .child(label(p.name))
+                    .child(label())
                     .child(canvas(|_, _, _| (), move |b, _, w, _| ring(b, unit, w)).size(px(42.)))
                     .child(
                         div()
@@ -303,6 +305,7 @@ impl Parameters {
             .rounded(px(8.))
             .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)));
         for (i, &name) in items.iter().enumerate() {
+            let name = words::text("", name);
             let selected = self.value(id) == i as f64;
             let item = area(
                 6. + (i % cols) as f32 * 106.,
@@ -340,11 +343,15 @@ impl Parameters {
         }))
     }
 
+    /// A group of the parameters names the card, or else `name`, which is already looked up.
     /// Panics for an empty list or an unknown parameter ID.
     pub fn card(&self, frame: Div, name: &'static str, ids: &[u16]) -> Div {
         let first = ids.first().expect("card needs at least one parameter");
         let group = self.parameter(*first).group;
-        let title = if group.is_empty() { name } else { group };
+        let title = match group {
+            "" => name,
+            group => words::text("", group),
+        };
         frame
             .bg(theme::card())
             .rounded(px(7.))
@@ -373,7 +380,7 @@ impl Parameters {
             .gap(px(3.))
             .children(items.iter().enumerate().map(|(i, &label)| {
                 let on = self.value(id) == i as f64;
-                let tab = button(label, on)
+                let tab = button(words::text("", label), on)
                     .relative()
                     .flex_1()
                     .h_full()

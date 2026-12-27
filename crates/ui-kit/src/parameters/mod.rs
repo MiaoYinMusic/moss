@@ -1,5 +1,5 @@
 //! Plain values and gestures shared by parameter panels.
-use crate::{self as widgets, MenuKey, MenuKeys, theme};
+use crate::{self as widgets, MenuKey, MenuKeys, theme, words};
 use gpui::{
     App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
@@ -64,6 +64,26 @@ pub struct Parameters {
 }
 
 impl EventEmitter<Edit> for Parameters {}
+
+/// The name of a parameter of Moss in the language of the window. A plug-in of another maker
+/// can have the same one, but keeps its own words.
+pub fn name_of(p: &Parameter) -> &'static str {
+    match p.kind {
+        // The keys of a song, or how much stronger notes get.
+        Kind::Range { .. } if p.name == "Scale" => crate::t!("Scale" as amount),
+        _ => words::text("", p.name),
+    }
+}
+
+/// The same for a value. A text field needs the English of `Parameter::text`, which `parse` reads.
+pub fn value_of(p: &Parameter, value: f64) -> String {
+    match p.kind {
+        Kind::Range { .. } => p.text(value),
+        Kind::Choice(items) => words::text("", items[p.clamp(value) as usize]).into(),
+        Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
+        Kind::Switch => crate::t!("On").into(),
+    }
+}
 
 /// A long list of choices stands in columns.
 fn columns(items: usize) -> usize {
