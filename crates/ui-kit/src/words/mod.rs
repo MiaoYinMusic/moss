@@ -530,6 +530,50 @@ msgstr "这台 Mac 上没有安装“{name}”。"
     }
 
     #[test]
+    fn joined_messages_are_found_one_by_one() {
+        let table = table(
+            "msgid \"The file is damaged. Replace it.\"\nmsgstr \"文件已损坏。请替换。\"\n\n\
+             msgid \"“{name}” has no regions. Muted ones do not count.\"\n\
+             msgstr \"“{name}”没有片段。静音的不算。\"\n\n\
+             msgid \"“{name}” was not imported. {error}\"\nmsgstr \"未导入“{name}”。{error}\"\n",
+        );
+        let kit = "“Kit” has no regions. Muted ones do not count.";
+        let bass = "“Dr. Bass” has no regions. Muted ones do not count.";
+        let said = "“Kit”没有片段。静音的不算。“Dr. Bass”没有片段。静音的不算。";
+        assert_eq!(table.say(&format!("{kit} {bass}")), said);
+        // The value at the end takes what is not known, but not the next message.
+        let import =
+            "“a. b” was not imported. No space. Free some. The file is damaged. Replace it.";
+        assert_eq!(
+            table.say(&format!("{import} {kit}")),
+            "未导入“a. b”。No space. Free some. 文件已损坏。请替换。“Kit”没有片段。静音的不算。"
+        );
+    }
+
+    #[test]
+    fn a_name_is_never_changed() {
+        let table = table(
+            "msgid \"Record\"\nmsgstr \"录音\"\n\n\
+             msgid \"lower the volume of ‘{name}’ first\"\nmsgstr \"‘{name}’的音量要先降低\"\n\n\
+             msgctxt \"what\"\nmsgid \"this track\"\nmsgstr \"这个轨道\"\n\n\
+             msgid \"{what} belongs to {owner}\"\nmsgstr \"{what}属于 {owner}\"\n",
+        );
+        for (english, expected) in [
+            ("Record", "录音"),
+            ("Could not open Vol. Record", "Could not open Vol. Record"),
+            ("The folder is St. Record.", "The folder is St. Record."),
+            (
+                "Lower the volume of ‘kick’ first.",
+                "‘kick’的音量要先降低。",
+            ),
+            ("this track belongs to anna", "这个轨道属于 anna"),
+            ("This track belongs to anna.", "这个轨道属于 anna。"),
+        ] {
+            assert_eq!(table.say(english), expected);
+        }
+    }
+
+    #[test]
     fn a_value_is_looked_up_only_if_its_name_is_a_context() {
         let table = table(CHINESE);
         for (english, expected) in [

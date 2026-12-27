@@ -349,6 +349,22 @@ mod tests {
         }
     }
 
+    /// Otherwise “one file” would stand for three.
+    #[test]
+    fn the_only_form_of_a_text_that_counts_says_the_number() {
+        let file = |form: &str, many: &str| {
+            let header = "msgid \"\"\nmsgstr \"Plural-Forms: nplurals=1; plural=0;\\n\"\n\n";
+            let entry = format!("msgid \"A file\"\nmsgid_plural {many:?}\nmsgstr[0] {form:?}\n");
+            read(&(header.to_owned() + &entry)).err()
+        };
+        assert_eq!(file("{n} 个文件", "{n} files"), None);
+        assert_eq!(file("文件", "Files"), None);
+        assert_eq!(
+            file("一个文件", "{n} files").as_deref(),
+            Some("4: \"一个文件\" has lost the value {n}")
+        );
+    }
+
     #[test]
     fn a_wrong_header_is_not_taken() {
         let header = |rule: &str| format!("msgid \"\"\nmsgstr \"{rule}\\n\"\n");
