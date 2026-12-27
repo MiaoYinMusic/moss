@@ -10,7 +10,7 @@ use gpui::{
     Stateful, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
     relative, size,
 };
-use moss_midi_input::{InputId, InputInfo, Message, MidiInput};
+use moss_midi_input::{InputId, InputInfo, Message};
 use moss_project_model::InputChannels;
 use moss_project_session::SavedServer;
 
@@ -75,57 +75,6 @@ pub trait Devices {
     fn microphone(&self) -> MicrophoneAccess;
     fn midi_inputs(&self) -> Vec<InputInfo>;
     fn set_midi_disabled(&self, ids: &[InputId]);
-}
-
-pub struct SystemDevices {
-    pub midi: Option<Rc<MidiInput>>,
-}
-
-impl Devices for SystemDevices {
-    // Connect the engine here when it can switch devices while playing.
-    fn outputs(&self) -> Vec<DeviceInfo> {
-        Vec::new()
-    }
-
-    fn inputs(&self) -> Vec<DeviceInfo> {
-        Vec::new()
-    }
-
-    fn output_latency_ms(&self, _: &App) -> Option<f64> {
-        None
-    }
-
-    fn apply_audio(&self, _: &AudioSettings, _: &mut App) -> Result<(), String> {
-        Err("Audio device switching is unavailable in this build.".into())
-    }
-
-    fn test_input(&self, on: bool, _: &mut App) -> Result<(), String> {
-        if on {
-            Err("Input testing is unavailable in this build.".into())
-        } else {
-            Ok(())
-        }
-    }
-
-    fn input_levels(&self, _: &App) -> Vec<f32> {
-        Vec::new()
-    }
-
-    fn microphone(&self) -> MicrophoneAccess {
-        macos::microphone()
-    }
-
-    fn midi_inputs(&self) -> Vec<InputInfo> {
-        self.midi
-            .as_ref()
-            .map_or_else(Vec::new, |midi| midi.inputs())
-    }
-
-    fn set_midi_disabled(&self, ids: &[InputId]) {
-        if let Some(midi) = &self.midi {
-            midi.set_disabled(ids);
-        }
-    }
 }
 
 struct Preferences {
