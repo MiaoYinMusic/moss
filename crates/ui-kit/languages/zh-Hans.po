@@ -787,6 +787,9 @@ msgstr "缩放以适合所选内容或所有内容"
 msgid "macOS could not open the window. {error}"
 msgstr "macOS 无法打开窗口。{error}"
 
+msgid "{command}: {way}"
+msgstr "{command}：{way}"
+
 msgid "{day} at {time} · {seconds} seconds. Recover this recording where it started?"
 msgstr "{day} {time} · {seconds} 秒。要把这段录音恢复到原来的位置吗？"
 

@@ -1080,8 +1080,9 @@ fn beats_away(from: Ticks, steps: i64, bars: &Bars) -> Ticks {
 /// What a click on the button does now.
 fn record_hint(overlapping: OverlappingAudio) -> String {
     let command = Command::of::<Record>();
-    let (label, key) = (command.label(), command.key_hint());
-    format!("{label}: {}   {key}", overlapping.label())
+    let way = moss_ui_kit::words::text("", overlapping.label());
+    let label = t!("{command}: {way}", command = command.label(), way);
+    format!("{label}   {}", command.key_hint())
 }
 
 fn bar_icon(
