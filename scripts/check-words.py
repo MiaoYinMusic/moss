@@ -69,6 +69,9 @@ AFTER_YOU = {'has': 'have', 'uses': 'use', 'moved': 'moved'}
 # code of Moss. A test of crates/ui-kit asks them for it.
 SYSTEM = re.compile(r'.+ \(os error \{n\}\)|invalid data|timed out|uncategorized error'
                     r'|unexpected end of file')
+# A thing in the middle of a sentence, as Editor::describe says it. It is a value there, and an
+# entry without the context of the value leaves it in English.
+THING = re.compile(r'the( (?!(is|are|has|have|cannot|needs)\b)[\w-]+){1,3}')
 # What stands between names in the window.
 GLUE = re.compile(r',\s|\s\w+\s')
 
@@ -472,6 +475,10 @@ def check():
             is_word = key[0] and (key[1] in words or not letters(key[1]))
             if not (key in marked or is_below or is_word or SYSTEM.fullmatch(key[1])):
                 errors.append(f'{path}:{line}: nobody says {quoted(key[1])} any more')
+        with_context = {text for context, text, _ in keys if context}
+        errors += [f'{path}: {quoted(text)} stands inside of sentences, so its entry needs the '
+                   'context of the value, such as "thing", and one with "kind" if a name follows'
+                   for text in below if THING.fullmatch(text) and text not in with_context]
         lacking = [(key, where) for key, where in marked.items() if key not in keys]
         lacking += [it for text, it in wanted.items() if text not in known[path]]
         errors += [f'{where}: {path.name} has no {quoted(key[1])}' for key, where in lacking]
@@ -603,6 +610,8 @@ def self_test():
             (engine, 'x!("For {who}: {why}");', 'msgid "For {who}: {why}"'),
             (engine, 'x!("has cut {}");', 'msgid "{who} has cut {1}"'),
             (engine, 'x!("uses it in {}");', 'msgid "You use it in {1}"'),
+            (engine, 'const A: &str = "the cue point";', 'needs the context of the value'),
+            (engine, 'const A: &str = "the project is damaged";', 'has no "the project is damaged"'),
             (language, 'msgid "{kind} “{name}”"\nmsgstr "x"', 'nobody says'),
             (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:54: nobody says "Gone" any more'),
             (language, 'msgctxt "menu"\nmsgid "Undo"\nmsgstr "x"', 'nobody says "Undo"'),
