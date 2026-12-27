@@ -27,6 +27,11 @@ struct Found {
     marks: &'static [char],
     /// What the window has shown without marks.
     unmarked: BTreeSet<String>,
+    /// Whether some of it has not been compared with the song yet.
+    has_new: bool,
+    /// What a song had when the window showed it. These are nobody's to translate, also after a
+    /// track was deleted.
+    names: BTreeSet<String>,
     mistakes: BTreeSet<String>,
 }
 
@@ -73,18 +78,30 @@ pub fn clean_controls(controls: &mut [widgets::Control]) {
     with(|found| found.controls(controls));
 }
 
+fn song(cx: &App) -> Option<String> {
+    application::project(cx).map(|it| format!("{:#?}", it.read(cx).project()))
+}
+
+/// After each picture.
+pub fn note_names(cx: &App) {
+    with(|found| {
+        if found.has_new
+            && let Some(song) = song(cx)
+        {
+            found.note_names(&song);
+        }
+    });
+}
+
 /// The song in memory and the menu bar, at the end of a script.
 pub fn look_around(cx: &App) {
-    let song = application::project(cx).map(|it| format!("{:#?}", it.read(cx).project()));
+    let song = song(cx);
     let menus = cx.get_menus().unwrap_or_default();
     with(|found| {
         found.menus(menus);
         if let Some(song) = song {
             found.keep_out("The song", &song);
-            // The names in it are nobody's to translate.
-            found
-                .unmarked
-                .retain(|text| !song.contains(&format!("{text:?}")));
+            found.note_names(&song);
         }
     });
 }
@@ -116,18 +133,13 @@ pub fn report(profile: &Path, code: ExitCode) -> ExitCode {
             eprintln!("{mistake}");
             code = ExitCode::FAILURE;
         }
-        // It can come from a file of the window that is not done yet.
-        let is_done =
-            !include_str!("../../../../scripts/words-later.txt").contains("\ncrates/app/");
         for text in found.unmarked.iter().filter(|text| words::is_known(text)) {
             if is_device(text) {
                 eprintln!("The window shows “{text}” in English. That is right for a device only.");
                 continue;
             }
             eprintln!("The window shows “{text}” in English, but it has a translation.");
-            if is_done {
-                code = ExitCode::FAILURE;
-            }
+            code = ExitCode::FAILURE;
         }
     });
     code
@@ -147,6 +159,8 @@ impl Found {
         Self {
             marks,
             unmarked: BTreeSet::new(),
+            has_new: false,
+            names: BTreeSet::new(),
             mistakes: BTreeSet::new(),
         }
     }
@@ -166,10 +180,19 @@ impl Found {
         let begins_inside = usize::from(first == Some(*last));
         for piece in text.split(self.marks).skip(begins_inside).step_by(2) {
             let mut pairs = piece.as_bytes().windows(2);
-            if pairs.any(|pair| pair.iter().all(u8::is_ascii_alphabetic)) {
-                self.unmarked.insert(piece.trim().replace('\n', " "));
+            let text = piece.trim().replace('\n', " ");
+            if pairs.any(|pair| pair.iter().all(u8::is_ascii_alphabetic))
+                && !self.names.contains(&text)
+            {
+                self.has_new |= self.unmarked.insert(text);
             }
         }
+    }
+
+    fn note_names(&mut self, song: &str) {
+        let is_name = |text: &String| song.contains(&format!("{text:?}"));
+        (self.names).extend(self.unmarked.extract_if(.., |text| is_name(text)));
+        self.has_new = false;
     }
 
     fn keep_out(&mut self, place: &str, text: &str) {
@@ -367,6 +390,18 @@ mod tests {
                 "The name of a file has what only the window may show: New Group.txt",
             ]
         );
+    }
+
+    #[test]
+    fn a_name_stays_a_name_after_its_track_was_deleted() {
+        let mut found = Found::new(&MARKS[..2]);
+        found.shown("Bass");
+        found.shown("Volume");
+        found.note_names(r#"name: "Bass", input: "Volume 2""#);
+        // Its history still says it.
+        found.shown("\u{2063}Delete \u{2064}Bass\u{2063} now\u{2064}");
+        found.note_names("");
+        assert_eq!(Vec::from_iter(&found.unmarked), ["Volume"]);
     }
 
     #[test]

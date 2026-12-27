@@ -1,6 +1,6 @@
 # Languages of the window
 
-English stands in the code. Every other language is one file here, in the `.po` format of gettext, which programs for translators open. Until every window is translated, only a driven Moss can start in another language, with `--language zh-Hans`.
+English stands in the code. Every other language is one file here, in the `.po` format of gettext, which programs for translators open. For now only a driven Moss can start in another language, with `--language zh-Hans`.
 
 What Moss saves, shares, logs or tells an agent stays in English in every language. The history is translated only where the window shows it.
 
@@ -21,7 +21,7 @@ If the check takes something for a text that nobody reads in the window, add a l
 
 ## See it in the window
 
-`MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories` plays the [stories](../../../docs/en/development/ui-tests.md#texts-in-other-languages) with invisible marks around each text that was looked up. A story fails if marks reach an id, the song, a file or an agent. `unmarked.txt` beside its pictures lists what the window showed without marks, and `stderr.log` names those that have a translation. With `long`, texts are 40% longer. Look at the pictures for words that are cut off.
+`MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories` plays the [stories](../../../docs/en/development/ui-tests.md#texts-in-other-languages) with invisible marks around each text that was looked up. A story fails if marks reach an id, the song, a file or an agent. `unmarked.txt` beside its pictures lists what the window showed without marks. If one of these texts has a translation, the story fails, too, and `stderr.log` names it. With `long`, texts are 40% longer. Look at the pictures for words that are cut off.
 
 ## Add a language
 

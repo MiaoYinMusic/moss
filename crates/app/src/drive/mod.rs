@@ -317,6 +317,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
                         window.draw(cx).clear(cx);
                     });
                 }
+                cx.update(|cx| marks::note_names(cx));
             }
         }
     }
