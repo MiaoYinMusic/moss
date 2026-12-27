@@ -26,3 +26,9 @@ library::scan_process::tests::a_grandchild_holding_stdout_does_not_block_the_par
 library::scan_process::tests::a_hanging_child_is_killed
 library::scan_process::tests::cancelling_a_scan_reaps_the_child_before_the_timeout
 library::scan_process::tests::large_output_does_not_block_the_child
+
+# The Recycle Bin. Windows also refuses to move a folder while Moss holds its lock.
+application::tests::a_list_that_cannot_be_saved_does_not_hide_where_the_project_is
+application::tests::a_project_goes_to_the_trash_after_one_question
+application::tests::a_project_that_left_the_list_stays_and_the_window_says_where
+application::tests::the_question_about_a_shared_project_says_what_only_this_copy_has
