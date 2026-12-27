@@ -1277,6 +1277,10 @@ impl Sharing {
                 true => AfterRecording::ComesBack,
                 false => AfterRecording::StaysOut,
             };
+            if !on {
+                // If somebody brings me in later, it was not this press.
+                self.people.call(false);
+            }
             core.changed.sharing = true;
             return;
         }
