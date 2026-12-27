@@ -9,5 +9,555 @@ msgctxt "list"
 msgid ", "
 msgstr "、"
 
+msgid "All Tracks as Audio Files…"
+msgstr "所有轨道为音频文件…"
+
+msgid "Audio File…"
+msgstr "音频文件…"
+
+msgid "Auto Input Monitoring"
+msgstr "自动输入监听"
+
+msgid "Autopunch Mode"
+msgstr "自动插入模式"
+
+msgid "Bounce"
+msgstr "并轨"
+
+msgid "Capture as Recording"
+msgstr "捕捉为录音"
+
+msgid "Catch Playhead Position"
+msgstr "跟随播放头位置"
+
+msgid "Check for Updates…"
+msgstr "检查更新…"
+
+msgid "Close Project"
+msgstr "关闭项目"
+
+msgid "Configure Global Tracks…"
+msgstr "配置全局轨道…"
+
+msgid "Convert Alias to a Region Copy"
+msgstr "将替身转换为片段拷贝"
+
+msgid "Convert Folder Stack to Summing Stack"
+msgstr "将文件夹堆栈转换为总和堆栈"
+
+msgid "Copy"
+msgstr "拷贝"
+
+msgid "Count-in"
+msgstr "预备拍"
+
+msgid "Create 1 Automation Point at Every Region Border"
+msgstr "在每个片段边界创建 1 个自动化点"
+
+msgid "Create 2 Automation Points at Every Region Border"
+msgstr "在每个片段边界创建 2 个自动化点"
+
+msgid "Create Chord"
+msgstr "创建和弦"
+
+msgid "Create Folder Stack"
+msgstr "创建文件夹堆栈"
+
+msgid "Create Marker"
+msgstr "创建标记"
+
+msgid "Create Marker Without Rounding"
+msgstr "创建标记而不取整"
+
+msgid "Create Marker for Region Selection"
+msgstr "为所选片段创建标记"
+
+msgid "Create Summing Stack"
+msgstr "创建总和堆栈"
+
+msgid "Create Track Stack…"
+msgstr "创建 Track Stack…"
+
+msgid "Cut"
+msgstr "剪切"
+
+msgid "Cycle Mode"
+msgstr "循环模式"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Delete All Automation on Selected Track"
+msgstr "删除所选轨道上的所有自动化"
+
+msgid "Delete All Track Automation"
+msgstr "删除所有轨道自动化"
+
+msgid "Delete Automation"
+msgstr "删除自动化"
+
+msgid "Delete Marker"
+msgstr "删除标记"
+
+msgid "Delete Redundant Automation Points"
+msgstr "删除多余的自动化点"
+
+msgid "Delete Take or Comp"
+msgstr "删除分段或合成"
+
+msgid "Delete Track"
+msgstr "删除轨道"
+
+msgid "Delete Visible Automation on Selected Track"
+msgstr "删除所选轨道上可见的自动化"
+
+msgid "Discard Recording"
+msgstr "丢弃录音"
+
+msgid "Edit"
+msgstr "编辑"
+
+msgid "Export"
+msgstr "导出"
+
+msgid "Extend Track Selection Down"
+msgstr "向下扩展轨道选择"
+
+msgid "Extend Track Selection Up"
+msgstr "向上扩展轨道选择"
+
+msgid "File"
+msgstr "文件"
+
+msgid "Flatten Take Folder"
+msgstr "展平分段文件夹"
+
+msgid "Flatten Track Stack"
+msgstr "展平 Track Stack"
+
+msgid "Flatten and Merge"
+msgstr "展平并合并"
+
+msgid "Flex On/Off"
+msgstr "打开/关闭 Flex"
+
+msgid "Follow Track Stacks"
+msgstr "跟随 Track Stack"
+
+msgid "Forward"
+msgstr "快进"
+
+msgid "Freeze Changed Tracks"
+msgstr "冻结已更改的轨道"
+
+msgid "Freeze Track"
+msgstr "冻结轨道"
+
+msgid "Functions"
+msgstr "功能"
+
+msgid "Global Tracks"
+msgstr "全局轨道"
+
+msgid "Go to Beginning"
+msgstr "前往开头"
+
+msgid "Go to End of Last Region"
+msgstr "前往最后一个片段的结尾"
+
+msgid "Go to Next Marker and Set Locators"
+msgstr "前往下一个标记并设定定位符"
+
+msgid "Go to Position…"
+msgstr "前往位置…"
+
+msgid "Go to Previous Marker and Set Locators"
+msgstr "前往上一个标记并设定定位符"
+
+msgid "Import"
+msgstr "导入"
+
+msgid "Import Audio File…"
+msgstr "导入音频文件…"
+
+msgid "Input Monitoring"
+msgstr "输入监听"
+
+msgid "Join Project…"
+msgstr "加入项目…"
+
+msgid "Join Regions"
+msgstr "接合片段"
+
+msgid "Keyboard Transpose +1 Semitone"
+msgstr "键盘移调 +1 个半音"
+
+msgid "Keyboard Transpose −1 Semitone"
+msgstr "键盘移调 −1 个半音"
+
+msgid "Loop Regions"
+msgstr "循环片段"
+
+msgid "MIDI File…"
+msgstr "MIDI 文件…"
+
+msgid "Merge"
+msgstr "合并"
+
+msgid "Messages"
+msgstr "消息"
+
+msgid "Metronome Click"
+msgstr "节拍器咔哒声"
+
+msgid "Microphone On/Off in Call"
+msgstr "打开/关闭通话麦克风"
+
+msgid "Minimize"
+msgstr "最小化"
+
+msgid "Mix"
+msgstr "混音"
+
+msgid "Move Region to Playhead Position"
+msgstr "将片段移到播放头位置"
+
+msgid "Mute Regions"
+msgstr "将片段静音"
+
+msgid "Navigate"
+msgstr "导航"
+
+msgid "New Audio Track"
+msgstr "新建音频轨道"
+
+msgid "New Comp"
+msgstr "新建合成"
+
+msgid "New Region"
+msgstr "新建片段"
+
+msgid "New Software Instrument Track"
+msgstr "新建软件乐器轨道"
+
+msgid "New Track with Duplicate Settings"
+msgstr "以相同设置新建轨道"
+
+msgid "New Tracks…"
+msgstr "新建轨道…"
+
+msgid "New from Template"
+msgstr "从模板新建"
+
+msgid "New…"
+msgstr "新建…"
+
+msgid "No Templates"
+msgstr "没有模板"
+
+msgid "Normalize Region Gain…"
+msgstr "正常化片段增益…"
+
+msgid "Nudge Region Position Left"
+msgstr "向左挪动片段位置"
+
+msgid "Nudge Region Position Right"
+msgstr "向右挪动片段位置"
+
+msgid "Open Recent"
+msgstr "打开最近使用"
+
+msgid "Open…"
+msgstr "打开…"
+
+msgid "Overlapping Audio Recordings"
+msgstr "重叠的音频录音"
+
+msgid "Overlapping MIDI Recordings"
+msgstr "重叠的 MIDI 录音"
+
+msgid "Pack Take Folder"
+msgstr "打包分段文件夹"
+
+msgid "Paste"
+msgstr "粘贴"
+
+msgid "People"
+msgstr "成员"
+
+msgid "Play from Selection"
+msgstr "从所选内容开始播放"
+
+msgid "Play or Stop"
+msgstr "播放或停止"
+
+msgid "Play or Stop Selected Audio File"
+msgstr "播放或停止所选音频文件"
+
+msgid "Project or Section…"
+msgstr "项目或部分…"
+
+msgid "Quantize Selected Regions"
+msgstr "量化所选片段"
+
+msgid "Quick Swipe Comping"
+msgstr "快速扫动合成"
+
+msgid "Quit Moss"
+msgstr "退出 Moss"
+
+msgid "Record"
+msgstr "录音"
+
+msgid "Redo"
+msgstr "重做"
+
+msgid "Regions as Audio Files…"
+msgstr "片段为音频文件…"
+
+msgid "Regions in Place…"
+msgstr "原位并轨片段…"
+
+msgid "Rename Marker…"
+msgstr "重新命名标记…"
+
+msgid "Rename Regions…"
+msgstr "重新命名片段…"
+
+msgid "Rename Take or Comp…"
+msgstr "重新命名分段或合成…"
+
+msgid "Rename Track…"
+msgstr "重新命名轨道…"
+
+msgid "Render Track for Others"
+msgstr "为其他人渲染轨道"
+
+msgid "Repeat Regions"
+msgstr "重复片段"
+
+msgid "Report a Problem…"
+msgstr "报告问题…"
+
+msgid "Reset All Flex Edits"
+msgstr "还原所有 Flex 编辑"
+
+msgid "Reset Keyboard Transpose"
+msgstr "还原键盘移调"
+
+msgid "Rewind"
+msgstr "倒回"
+
+msgid "Save"
+msgstr "存储"
+
+msgid "Save As…"
+msgstr "存储为…"
+
+msgid "Save as Template…"
+msgstr "存储为模板…"
+
+msgid "Search Project Audio"
+msgstr "搜索项目音频"
+
+msgid "Select All"
+msgstr "全选"
+
+msgid "Select Next Region"
+msgstr "选择下一个片段"
+
+msgid "Select Next Take or Comp"
+msgstr "选择下一个分段或合成"
+
+msgid "Select Next Track"
+msgstr "选择下一个轨道"
+
+msgid "Select Previous Region"
+msgstr "选择上一个片段"
+
+msgid "Select Previous Take or Comp"
+msgstr "选择上一个分段或合成"
+
+msgid "Select Previous Track"
+msgstr "选择上一个轨道"
+
+msgid "Selected Tracks as Audio Files…"
+msgstr "所选轨道为音频文件…"
+
+msgid "Selected Tracks in Place…"
+msgstr "原位并轨所选轨道…"
+
+msgid "Selection as MIDI File…"
+msgstr "所选内容为 MIDI 文件…"
+
+msgid "Set Locators by Marker and Enable Cycle"
+msgstr "按标记设定定位符并启用循环"
+
+msgid "Set Locators by Next Marker and Enable Cycle"
+msgstr "按下一个标记设定定位符并启用循环"
+
+msgid "Set Locators by Previous Marker and Enable Cycle"
+msgstr "按上一个标记设定定位符并启用循环"
+
+msgid "Set Locators by Selection and Enable Cycle"
+msgstr "按所选内容设定定位符并启用循环"
+
+msgid "Set Punch In Locator by Playhead"
+msgstr "按播放头设定入点定位符"
+
+msgid "Set Punch Out Locator by Playhead"
+msgstr "按播放头设定出点定位符"
+
+msgid "Set Rounded Locators by Selection and Enable Cycle"
+msgstr "按所选内容设定取整定位符并启用循环"
+
+msgid "Settings…"
+msgstr "设置…"
+
+msgid "Share…"
+msgstr "共享…"
+
+msgid "Show Templates in Files"
+msgstr "在“文件”中显示模板"
+
+msgid "Show Templates in Finder"
+msgstr "在访达中显示模板"
+
+msgid "Show/Hide All Plug-in Windows"
+msgstr "显示/隐藏所有插件窗口"
+
+msgid "Show/Hide Arrangement Track"
+msgstr "显示/隐藏编配轨道"
+
+msgid "Show/Hide Automation"
+msgstr "显示/隐藏自动化"
+
+msgid "Show/Hide Automation Lanes"
+msgstr "显示/隐藏自动化通道"
+
+msgid "Show/Hide Chord Track"
+msgstr "显示/隐藏和弦轨道"
+
+msgid "Show/Hide Editor"
+msgstr "显示/隐藏编辑器"
+
+msgid "Show/Hide Inspector"
+msgstr "显示/隐藏检查器"
+
+msgid "Show/Hide Marker Track"
+msgstr "显示/隐藏标记轨道"
+
+msgid "Show/Hide Mixer"
+msgstr "显示/隐藏混音器"
+
+msgid "Show/Hide Piano Roll"
+msgstr "显示/隐藏钢琴卷帘"
+
+msgid "Show/Hide Play Surface"
+msgstr "显示/隐藏演奏键盘"
+
+msgid "Show/Hide Project Audio"
+msgstr "显示/隐藏项目音频"
+
+msgid "Show/Hide Signature Track"
+msgstr "显示/隐藏拍号轨道"
+
+msgid "Show/Hide Takes"
+msgstr "显示/隐藏分段"
+
+msgid "Show/Hide Tempo Track"
+msgstr "显示/隐藏速度轨道"
+
+msgid "Slice at Flex Markers"
+msgstr "在 Flex 标记处切分"
+
+msgid "Slice at Transient Markers"
+msgstr "在瞬变标记处切分"
+
+msgid "Snap to Grid"
+msgstr "吸附到网格"
+
+msgctxt "key"
+msgid "Space"
+msgstr "空格键"
+
+msgid "Split Regions at Playhead Position"
+msgstr "在播放头位置拆分片段"
+
+msgid "Take Folder"
+msgstr "分段文件夹"
+
+msgid "Take Over Instrument"
+msgstr "接手乐器"
+
+msgid "Takes"
+msgstr "分段"
+
+msgid "Toggle Channel Strip Mute"
+msgstr "切换通道条静音"
+
+msgid "Toggle Channel Strip Solo"
+msgstr "切换通道条独奏"
+
+msgid "Toggle Track Record Enable"
+msgstr "切换轨道录音启用"
+
+msgid "Track"
+msgstr "轨道"
+
+msgid "Transpose +1 Octave"
+msgstr "移调 +1 个八度"
+
+msgid "Transpose +1 Semitone"
+msgstr "移调 +1 个半音"
+
+msgid "Transpose −1 Octave"
+msgstr "移调 −1 个八度"
+
+msgid "Transpose −1 Semitone"
+msgstr "移调 −1 个半音"
+
+msgid "Undo"
+msgstr "撤销"
+
+msgid "Undo History"
+msgstr "撤销历史"
+
+msgid "Unfreeze Track"
+msgstr "解冻轨道"
+
+msgid "Unpack Take Folder"
+msgstr "解开分段文件夹"
+
+msgid "Unpack Take Folder to New Tracks"
+msgstr "将分段文件夹解开到新轨道"
+
+msgid "Update to Moss {version}…"
+msgstr "更新到 Moss {version}…"
+
+msgid "View"
+msgstr "显示"
+
+msgid "What's New in Moss"
+msgstr "Moss 新功能"
+
+msgid "Window"
+msgstr "窗口"
+
+msgid "Zoom Horizontal In"
+msgstr "水平放大"
+
+msgid "Zoom Horizontal Out"
+msgstr "水平缩小"
+
+msgid "Zoom Vertical In"
+msgstr "垂直放大"
+
+msgid "Zoom Vertical Out"
+msgstr "垂直缩小"
+
+msgid "Zoom to Fit Selection or All Contents"
+msgstr "缩放以适合所选内容或全部内容"
+
 msgid "{names} and {last}"
 msgstr "{names} 和 {last}"

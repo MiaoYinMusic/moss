@@ -2,6 +2,9 @@
 //!
 //! Moss, a digital audio workstation for macOS on which people work together.
 
+#[macro_use(n, t)]
+extern crate moss_ui_kit;
+
 pub(crate) mod agents;
 
 mod application;
