@@ -3088,6 +3088,9 @@ msgstr "Moss 无法使用它的设置文件夹"
 msgid "Moss cannot write into the folder of the project"
 msgstr "Moss 无法写入项目的文件夹"
 
+msgid "Moss connects directly to your sharing server when it is in the same network."
+msgstr "如果你的共享服务器在同一个网络中，Moss 会直接连接它。"
+
 msgid "Moss connects them from this Mac. Until you open the project again, everybody works on a copy of their own. Then all changes come together."
 msgstr "大家是通过这台 Mac 连接的。你离开后，每个人先在自己的副本上继续工作。等你再次打开项目，所有更改会合并到一起。"
 
@@ -3226,6 +3229,9 @@ msgstr "Moss 没有使用麦克风的权限。请在“系统设置 > 隐私与�
 
 msgid "Moss opened Main instead of “{name}”: {error}"
 msgstr "Moss 没有打开“{name}”，而是打开了主版本：{error}"
+
+msgid "Moss records what you sing or play into the tracks that you arm. In a shared project, the others hear you while your microphone is on."
+msgstr "Moss 会把你唱的或弹的录到启用了录音的轨道上。在共享项目中，只要你的麦克风开着，其他人就能听到你。"
 
 msgid "Moss restored the defaults. The damaged settings are in {file}."
 msgstr "Moss 已恢复默认设置。损坏的设置保存在 {file}。"
@@ -5425,6 +5431,9 @@ msgstr "有些文件没有共享"
 
 msgid "Some plug-ins are waiting for a licence window."
 msgstr "有些插件正在等待授权窗口。"
+
+msgid "Some plug-ins control other apps, for example to open a folder in the Finder."
+msgstr "有些插件会控制其他 App，例如在访达中打开文件夹。"
 
 msgid "Some tracks are not frozen in the copy, because their files could not be copied: {error}."
 msgstr "副本中有些轨道没有冻结，因为它们的文件无法拷贝：{error}。"

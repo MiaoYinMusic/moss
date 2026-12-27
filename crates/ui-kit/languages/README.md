@@ -1,6 +1,6 @@
 # Languages of the window
 
-English stands in the code. Every other language is one file here, in the `.po` format of gettext, which programs for translators open. For now only a driven Moss can start in another language, with `--language zh-Hans`.
+English stands in the code. Every other language is one file here, in the `.po` format of gettext, which programs for translators open. Moss starts in the language that Settings → General names, or else in that of the computer.
 
 What Moss saves, shares, logs or tells an agent stays in English in every language. The history is translated only where the window shows it.
 
@@ -30,23 +30,32 @@ So write whole sentences in those crates, each in one literal, and join finished
 
 An id must not be a translated text. Whatever goes into the song, a file or an answer to an agent must not be one either.
 
-If the check takes something for a text that nobody reads in the window, add a line with the file and the text to `scripts/words-never.txt`, such as `crates/ui-kit/src/text_field/mod.rs "Composing"`. `scripts/words-later.txt` names the files that are not translated yet. Mark all texts of a file, then delete its line. The list may only get shorter.
+If the check takes something for a text that nobody reads in the window, add a line with the file and the text to `scripts/words-never.txt`, such as `crates/ui-kit/src/text_field/mod.rs "Composing"`.
+
+What macOS asks in the name of Moss, such as for the microphone, stands in `scripts/bundle.sh`. The check reads it there, and `scripts/app-languages.py` puts the translations into the app.
 
 ## See it in the window
+
+A driven Moss speaks English, whatever the computer or its profile says, so that no story depends on them. `--language zh-Hans` starts it in one language, and `--language settings` in that of its profile.
 
 `MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories` plays the [stories](../../../docs/en/development/ui-tests.md#texts-in-other-languages) with invisible marks around each text that was looked up. A story fails if marks reach an id, the song, a file or an agent. `unmarked.txt` beside its pictures lists what the window showed without marks. If one of these texts has a translation, the story fails, too, and `stderr.log` names it. With `long`, texts are 40% longer. Look at the pictures for words that are cut off.
 
 ## Add a language
 
 1. Copy `zh-Hans.po` to a file with the code of the language, such as `de.po`, and empty the translations.
-2. Fill in the first entry. `Plural-Forms` is the rule from the manual of gettext. `X-Stop` is the full stop, if it is another one than in English.
+2. Fill in the first entry:
+   - `Plural-Forms` is the rule from the manual of gettext.
+   - `X-Name` is what the language calls itself. The settings show it so in every language.
+   - `X-System` says which computers get it: how the names of their languages begin, such as `zh yue` for `zh-Hant-TW`. The longest one counts if two files fit.
+   - `X-Stop` is the full stop, if it is another one than in English.
+   - `X-Fonts` names fonts of macOS, if it takes the letters from the wrong one, such as Chinese ones from a Japanese font.
 3. Translate. One message can have several forms, `msgstr[0]` and so on, as the rule says.
 
 Some places have only the room that English and Chinese need: the half Together and the other words of the control bar, the bubble below it, the cards of Create Track Stack and the sort button of Project Audio. Start Moss with `--language long` to see them. If your words are longer, give them more room in the code.
 
 A translation can ask for a value in another context, `{what:dative}`. So far this works only for values that come from below the window in English.
 
-A `# comment` above an entry is for the next translator. The build reads every file in this folder by itself.
+A `# comment` above an entry is for the next translator. The build reads every file in this folder by itself, and so do the settings and the app for macOS.
 
 ## Chinese
 
