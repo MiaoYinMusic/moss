@@ -7,6 +7,7 @@ file can have wrong in itself, such as the order or a lost value, ends the build
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,10 +17,11 @@ LANGUAGES = Path('crates/ui-kit/languages')
 # Their texts are marked with t! or n!.
 WINDOW = [Path('crates/app/src'), Path('crates/ui-kit/src')]
 # These know no languages, and the window looks up what they say. So a translation is enough.
-# What crates/actions says is only for agents.
 BELOW = [Path('crates') / name / 'src' for name in (
     'audio-engine', 'effects', 'instruments', 'media-files', 'midi-input', 'plugin-host',
     'project-model', 'project-session', 'sharing', 'sharing-network', 'sound-kit', 'voice-chat')]
+# These have no texts for people. What crates/actions says is only for agents.
+WITHOUT = [Path('crates') / name / 'src' for name in ('actions', 'test-support', 'time-stretch')]
 LATER = Path('scripts/words-later.txt')
 NEVER = Path('scripts/words-never.txt')
 
@@ -56,6 +58,8 @@ WORD = re.compile(r'''
   | ((cmd|ctrl|alt|shift)-)+\S | [a-z]+[A-Z]\w* | ([A-Z][a-z]+){2,} | \{\w*\}[._]\w+
   | [a-z_-]+(\.\S+)?\ =\ .* | Moss
 ''', re.X)
+# words::say looks for no pattern with fewer letters beside its values, unless it has a context.
+LETTERS = 6
 # What stands between names in the window.
 GLUE = re.compile(r',\s|\s\w+\s')
 
@@ -290,9 +294,17 @@ def texts(path, source, tokens, errors):
     return marked, others
 
 
+def is_short(text):
+    return '{' in text and len(re.findall(r'[^\W\d_]', without_names(text))) < LETTERS
+
+
 def read_language(path):
     """The number of forms, and the line of each key."""
     text = path.read_text(encoding='utf8')
+    return int(re.search(r'nplurals=(\d+)', text)[1]), read_keys(text)
+
+
+def read_keys(text):
     keys, fields, line = {}, {}, 1
     for n, row in enumerate([*text.splitlines(), ''], 1):
         found = re.match(r'\s*(msg\S+)?\s*"(.*)"\s*$', row)
@@ -305,7 +317,24 @@ def read_language(path):
                 key = tuple(fields.get(it, '') for it in ('msgctxt', 'msgid', 'msgid_plural'))
                 keys[key] = line
             fields = {}
-    return int(re.search(r'nplurals=(\d+)', text)[1]), keys
+    return keys
+
+
+def order(key):
+    """As the build wants it."""
+    return key[1], key[0]
+
+
+def add(path, forms, keys):
+    """Puts entries where they belong. The build then asks for each translation."""
+    entries, last = [], ('', '')
+    for block in path.read_text(encoding='utf8').rstrip('\n').split('\n\n'):
+        # The header stays the first one, and a comment on its own where it is.
+        last = next(map(order, read_keys(block)), last)
+        entries.append((last, block))
+    entries += [(order(key), entry(key, forms)) for key in keys]
+    entries.sort(key=lambda it: it[0])
+    path.write_text('\n\n'.join(block for _, block in entries) + '\n', encoding='utf8')
 
 
 def entry(key, forms):
@@ -315,7 +344,7 @@ def entry(key, forms):
     if many:
         lines.append(f'msgid_plural {quoted(many)}')
     lines += [f'msgstr[{form}] ""' for form in range(forms)] if many else ['msgstr ""']
-    return '\n'.join(lines) + '\n'
+    return '\n'.join(lines)
 
 
 def in_words(text):
@@ -354,7 +383,7 @@ def quoted(text):
 
 
 def check():
-    """The problems, and the missing entries of each language file."""
+    """The problems, and for each language file its number of forms and the missing keys."""
     errors, marked, below = [], {}, {}
     later, never, unfinished, used = read_list(LATER), read_list(NEVER), set(), set()
     languages = {path: read_language(path) for path in sorted(LANGUAGES.glob('*.po'))}
@@ -362,6 +391,9 @@ def check():
     known = {path: {without_names(text) for _, one, many in keys
                     for text in (one, one.replace('{n}', '1'), many)}
              for path, (_, keys) in languages.items()}
+    errors += [f'{folder} is a new crate. Name it at the top of scripts/check-words.py'
+               for folder in sorted(Path('crates').glob('*/src'))
+               if folder not in WINDOW + BELOW + WITHOUT]
     for folder in WINDOW + BELOW:
         for path, (source, tokens) in sorted(crate(folder).items()):
             for found in re.finditer(r'\bwords::start\b', source):
@@ -371,6 +403,8 @@ def check():
             keys, others = texts(path, source, tokens, errors)
             for key, where in keys:
                 marked.setdefault(key, where)
+            if keys and line_for(path, never):
+                errors.append(f'{NEVER}: {path} has marked texts, so name the others one by one')
             for text, where in others:
                 exception = line_for(path, never) or f'{path.as_posix()} {quoted(text)}'
                 line = line_for(path, later)
@@ -389,22 +423,35 @@ def check():
     errors += [f'{LATER}: {line} is new, and this list may only get shorter'
                for line in longer(later)]
     errors += [f'{NEVER}: nothing needs the line {line}' for line in never if line not in used]
+    # The window can look up a short text by itself, or in the context of a value.
+    found = [text for _, *both in marked for text in both]
+    found += [key[1] for _, keys in languages.values() for key in keys if key[0]]
+    found = {without_names(text) for text in found}
+    wanted = {}
+    for text, (written, where, line) in below.items():
+        if is_short(text) and not line and text not in found:
+            errors.append(f'{where}: {quoted(in_words(written))} is too short for words::say. '
+                          'Look it up with t! in the window')
+        elif not line:
+            wanted[text] = ('', in_words(written), ''), where
     missing = {}
     for path, (forms, keys) in languages.items():
         for key, line in keys.items():
             if key not in marked and not {without_names(it) for it in key[1:]} & below.keys():
                 errors.append(f'{path}:{line}: nobody says {quoted(key[1])} any more')
         lacking = [(key, where) for key, where in marked.items() if key not in keys]
-        lacking += [(('', in_words(text), ''), where) for text, where, line in below.values()
-                    if not line and without_names(text) not in known[path]]
+        lacking += [it for text, it in wanted.items() if text not in known[path]]
         errors += [f'{where}: {path.name} has no {quoted(key[1])}' for key, where in lacking]
         if lacking:
-            order = sorted({key for key, _ in lacking}, key=lambda key: (key[1], key[0]))
-            missing[path] = [entry(key, forms) for key in order]
+            missing[path] = forms, sorted({key for key, _ in lacking}, key=order)
     return errors, missing
 
 
 def self_test():
+    # With them, git would work on the repository whose rebase or hook runs this.
+    for name in [name for name in os.environ if name.startswith('GIT_')]:
+        del os.environ[name]
+
     def put(path, body):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -419,7 +466,8 @@ def self_test():
 
     def answer():
         errors, missing = check()
-        return '\n'.join(errors + [text for texts in missing.values() for text in texts])
+        return '\n'.join(errors + [entry(key, forms) for forms, keys in missing.values()
+                                   for key in keys])
 
     here = Path.cwd()
     with tempfile.TemporaryDirectory() as tmp:
@@ -430,7 +478,8 @@ def self_test():
         engine = Path('crates/audio-engine/src/lib.rs')
         put(engine, """fn e() {
             ("No device", "1 file is lost", format!("{} files are lost", 2));
-            format!("{} of {n:.1} dB", 3)
+            format!("{} loses {n:.1} dB", 3);
+            format!("Take {}", 4)
         }""")
         put('crates/app/src/main.rs', """
             mod window;
@@ -459,7 +508,8 @@ def self_test():
                 t!(files, "{n} file by {who}" | "{n} files by {who}", who = "me".to_owned());
                 t!(files, "One file" | "Many files");
                 command::<Undo>("Undo", "cmd-z");
-                n!("In {n} s");
+                n!("In {n} s", n = 5);
+                t!("Take {n}", n);
                 println!("For {} developers", if x { "In There" } else { "And there" });
                 if x == "Is Compared" || matches!(x, "Is Matched") {}
                 match x { "Is Read" | "Too" => 'a', _ => '"' };
@@ -475,21 +525,22 @@ def self_test():
         put('crates/app/src/tests.rs', 'fn t() { "In all tests" }')
         keys = [('', key, '') for key in (
             'A "raw" text', 'In a part', 'In {n} s', 'No device', 'On Linux', 'On a Mac',
-            'Say "{name}"\u2026 and more', 'Undo', '{part} of {n} dB')]
+            'Say "{name}"\u2026 and more', 'Take {n}', 'Undo', '{part} loses {n} dB')]
         keys += [('button', 'Open', ''), ('', '{n} file by {who}', '{n} files by {who}'),
                  ('', 'One file', 'Many files'), ('', '{n} file is lost', '{n} files are lost')]
         language = put(LANGUAGES / 'xx.po', '\n'.join(
             ['msgid ""\nmsgstr ""\n"Plural-Forms: nplurals=2; plural=n > 1;\\n"\n',
-             *(entry(key, 2) for key in keys)]))
+             *(entry(key, 2) + '\n' for key in keys)]))
         later = put(LATER, f'# Later\n{old}\n')
         never = put(NEVER, '# Never\ncrates/app/src/linux.rs "Not for people"\n')
+        translated = language.read_text(encoding='utf8')
         clean = answer()
         if clean:
             sys.exit('Invalid self-test fixture: ' + clean)
 
         no_mark = 'is not marked with t! or n!'
         for path, change, expected in [
-            (window, 'fn f() { "Not Marked" }', f'mod.rs:30: "Not Marked" {no_mark}'),
+            (window, 'fn f() { "Not Marked" }', f'mod.rs:31: "Not Marked" {no_mark}'),
             (kit, 'fn f() { r##"A "#raw"# one"## }', no_mark),
             (window, "x!('\"', \"One b\");", no_mark),
             (window, r'fn f() { "\u{41}b\x63 \"d\"" }', no_mark),
@@ -506,13 +557,14 @@ def self_test():
             (window, 'fn f() { t!("Open" as button, n) }', '{n} must be both'),
             (window, 'const A: &str = n!("{} left");', '{} needs a name'),
             (window, 'fn f() { t!("New") }', 'xx.po has no "New"'),
-            (window, r't!("A \"b\"\n" as c);', 'msgctxt "c"\nmsgid "A \\"b\\"\\n"\nmsgstr ""\n'),
+            (window, r't!("A \"b\"\n" as c);', 'msgctxt "c"\nmsgid "A \\"b\\"\\n"\nmsgstr ""'),
             (window, 't!(n, "{n} bar" | "{n} bars");',
-             'msgid "{n} bar"\nmsgid_plural "{n} bars"\nmsgstr[0] ""\nmsgstr[1] ""\n'),
+             'msgid "{n} bar"\nmsgid_plural "{n} bars"\nmsgstr[0] ""\nmsgstr[1] ""'),
             (window, 'fn f() { command::<Redo>("Redo", "cmd-Z") }', 'msgid "Redo"'),
             (engine, 'const A: &str = "Too loud";', 'msgid "Too loud"'),
-            (engine, 'x!("{} in {song:?} at {:.1}");', 'msgid "{1} in {song} at {2}"'),
-            (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:51: nobody says "Gone" any more'),
+            (engine, 'x!("{} is in {song:?} at {:.1}");', 'msgid "{1} is in {song} at {2}"'),
+            (engine, 'x!("Input {}");', '"Input {1}" is too short for words::say'),
+            (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:54: nobody says "Gone" any more'),
             (language, 'msgctxt "menu"\nmsgid "Undo"\nmsgstr "x"', 'nobody says "Undo"'),
             (window, 'fn f() { words::start("xx") }', 'only a driven Moss'),
             (later, 'crates/app/src/window/part.rs', 'part.rs is done or gone'),
@@ -520,6 +572,7 @@ def self_test():
             (later, 'crates/audio-engine/src/', 'audio-engine/src/ is done or gone'),
             (never, 'crates/app/src/mac.rs', 'nothing needs the line crates/app/src/mac.rs'),
             (never, 'crates/app/src/mac.rs "Gone"', 'nothing needs the line'),
+            (never, 'crates/app/src/window/part.rs', 'part.rs has marked texts'),
             # These are right.
             (window, '#[cfg(feature = "drive")] fn f() { words::start("xx") }', None),
             (window, '#[cfg(test)] mod tests { fn f() { "}" } }', None),
@@ -533,6 +586,22 @@ def self_test():
             if expected not in found if expected else found:
                 sys.exit(f'Self-test: {change!r} in {path} gives {found!r}, not {expected!r}')
             path.write_text(before, encoding='utf8')
+
+        looper = put('crates/looper/src/lib.rs', '')
+        if f'{looper.parent} is a new crate' not in answer():
+            sys.exit('Self-test: a new crate is not seen')
+        shutil.rmtree(looper.parents[1])
+
+        part = Path('crates/app/src/window/part.rs')
+        before = part.read_text(encoding='utf8')
+        put(part, 'fn p() { t!("In a part"); t!("A new one" as menu); t!(n, "{n} bar" | "{n} bars"); }')
+        for path, (forms, keys) in check()[1].items():
+            add(path, forms, keys)
+        keys = [*read_language(language)[1]]
+        if answer() or keys != sorted(keys, key=order) or len(keys) != 16:
+            sys.exit(f'Self-test: --add leaves {keys} and {answer()!r}')
+        put(part, before)
+        put(language, translated)
 
         # Only with the commit before can the list be seen to grow.
         git('init', '-q')
@@ -559,9 +628,13 @@ if __name__ == '__main__':
     else:
         os.chdir(Path(__file__).resolve().parents[1])
         problems, missing = check()
+        if sys.argv[1:] == ['--add']:
+            for path, (forms, keys) in missing.items():
+                add(path, forms, keys)
+                print(f'Translate the {len(keys)} new entries in {path}')
+            problems, missing = check()
         for problem in problems:
             print(problem)
-        for path, entries in missing.items():
-            print(f'\nTo be sorted into {path}:\n')
-            print('\n'.join(entries))
+        if missing:
+            print('With --add, this script puts the missing entries into the language files.')
         sys.exit(int(bool(problems)))

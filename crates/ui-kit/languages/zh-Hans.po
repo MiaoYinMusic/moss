@@ -751,6 +751,9 @@ msgstr "将分段文件夹解开到新轨道"
 msgid "Update to Moss {version}…"
 msgstr "更新到 Moss {version}…"
 
+msgid "Use a real Plug-ins folder."
+msgstr "“Plug-ins”必须是一个真正的文件夹。"
+
 msgid "View"
 msgstr "显示"
 
