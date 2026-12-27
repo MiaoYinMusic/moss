@@ -165,6 +165,7 @@ impl StartEvent {
 }
 
 /// What the right button was pressed on.
+#[derive(Clone)]
 enum Subject {
     Template(Template),
     /// Where a recent project is.
@@ -1006,10 +1007,10 @@ impl StartWindow {
         Some(widgets::popup_at(*at, list, close))
     }
 
-    /// Chooses the project, too, as the Finder does.
-    fn open_project_menu(
+    /// Chooses the subject, too, as the Finder does.
+    fn open_menu_of(
         &mut self,
-        path: &Path,
+        subject: &Subject,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1017,9 +1018,12 @@ impl StartWindow {
         if widgets::wants_menu(event) {
             // The focus stays where the next lines put it.
             window.prevent_default();
-            self.stage = Some(path.to_owned());
-            self.give_keys(true, window, cx);
-            self.menu = Some((Subject::Project(path.to_owned()), event.position));
+            match subject {
+                Subject::Template(template) => self.template = Some(template.clone()),
+                Subject::Project(path) => self.stage = Some(path.clone()),
+            }
+            self.give_keys(matches!(subject, Subject::Project(_)), window, cx);
+            self.menu = Some((subject.clone(), event.position));
         }
     }
 
