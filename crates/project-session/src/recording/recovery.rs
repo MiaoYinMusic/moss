@@ -11,6 +11,7 @@ use super::audio_take::note_of;
 use super::controls::InterruptedRecording;
 use super::notes;
 use super::take_placement::Facts;
+use crate::state::UNFINISHED;
 
 /// Where files go that nobody wants.
 const DISCARDED: &str = "discarded";
@@ -97,6 +98,17 @@ pub(super) fn look_at(path: &Path, editor: &Editor) -> Option<InterruptedRecordi
     })
 }
 
+fn is_recording(path: &Path) -> bool {
+    has_notes(path) || path.extension().is_some_and(|it| it == AUDIO)
+}
+
+/// Whether a crash has left one in this project, which nobody has to open.
+pub(crate) fn is_left_in(project: &Path) -> bool {
+    let files = fs::read_dir(project.join(UNFINISHED));
+    let mut files = files.into_iter().flatten().flatten();
+    files.any(|file| is_recording(&file.path()))
+}
+
 /// Looks for files that were never completed. Those without any music are put away.
 pub(super) fn find(folder: &Path, editor: &Editor) -> Vec<InterruptedRecording> {
     // Usually there is no such folder, because nothing was recorded yet.
@@ -108,7 +120,7 @@ pub(super) fn find(folder: &Path, editor: &Editor) -> Vec<InterruptedRecording> 
         .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_file()))
         .map(|entry| entry.path());
     let mut found: Vec<_> = files
-        .filter(|path| has_notes(path) || path.extension().is_some_and(|it| it == AUDIO))
+        .filter(|path| is_recording(path))
         .filter_map(|path| {
             let recording = look_at(&path, editor);
             if recording.is_none() {

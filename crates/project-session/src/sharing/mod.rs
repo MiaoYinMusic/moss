@@ -36,7 +36,8 @@ use moss_project_model::{
 use moss_sharing::{Address, Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
 pub use controls::{
-    FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
+    FollowState, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
+    SharingStatus,
 };
 
 use crate::plugin_ownership::Belongings;

@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
-use moss_project_model::{FileHash, PersonId, TrackId};
+use moss_project_model::{FileHash, PersonId, ProjectFolder, TrackId};
 
 use crate::playback_plan::Material;
+use crate::recording;
 use crate::{FileState, Session, SessionError, Setup};
 
-use super::{RECORDING, invite};
+use super::{RECORDING, file_transfers, invite, upload_receipts};
 
 /// The connection, for the Share dialog.
 #[derive(Clone, Default, PartialEq)]
@@ -156,6 +157,16 @@ impl SharedCopy {
     }
 }
 
+/// Whether the others have what is in a copy of a shared project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    All,
+    /// The server has not confirmed some changes or files.
+    NotAll,
+    /// Nothing on the disk says it.
+    Unknown,
+}
+
 /// Only an explicit, checked Join can grant permission without prompting.
 pub struct PreparedJoin(moss_project_model::Editor);
 
@@ -273,6 +284,27 @@ impl Session {
     /// Identify a recent copy without locking it or replaying its history.
     pub fn shared_project(path: &Path) -> Option<SharedCopy> {
         invite::shared_project(path)
+    }
+
+    /// What the disk says about that, without opening the copy or asking its server. `None` if
+    /// it was never shared.
+    pub fn sent(path: &Path, profile: &Path) -> Option<Sent> {
+        let changes = ProjectFolder::is_confirmed(path);
+        let invite = invite::of_folder(path).map(|(_, invite)| invite);
+        if invite.is_none() && !matches!(changes, Ok(Some(_))) {
+            return None;
+        }
+        let changes = changes.ok().map(|it| it == Some(true));
+        let files = file_transfers::all_in(&path.join("files")).ok();
+        let files = files.zip(invite.as_ref());
+        let files = files.and_then(|(it, invite)| upload_receipts::has_all(profile, invite, &it));
+        let recordings = Some(!recording::is_left_in(path));
+        let all = [changes, files, recordings];
+        Some(match () {
+            () if all.contains(&Some(false)) => Sent::NotAll,
+            () if all.contains(&None) => Sent::Unknown,
+            () => Sent::All,
+        })
     }
 
     /// Ends the connection. Everybody keeps a copy of the project.

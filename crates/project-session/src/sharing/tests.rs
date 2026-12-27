@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use moss_project_model::{Agent, Change, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope};
 use moss_sharing::{ClockCorrection, Event};
 
-use super::SharingStatus;
+use super::{Sent, SharingStatus};
 use crate::Session;
 use crate::support::Rig;
 
@@ -59,6 +59,68 @@ fn what_the_server_confirms_at_the_end_is_written_down() {
         unsent == 0
     });
     assert!(is_written);
+}
+
+#[test]
+fn a_closed_copy_says_whether_the_others_have_all_of_it() {
+    let sent = |rig: &Rig| Session::sent(&rig.song(), rig.profile.folder());
+    let voice = |rig: &mut Rig| {
+        rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+    };
+    let mut alone = Rig::new("Sam");
+    voice(&mut alone);
+    alone.close();
+    assert_eq!(sent(&alone), None);
+
+    // Nobody writes down what the server on this Mac has got.
+    let mut here = shared();
+    here.close();
+    assert_eq!(sent(&here), Some(Sent::All), "there are no files");
+    here.open();
+    here.core.store.put_bytes(b"voice", "wav").unwrap();
+    here.close();
+    assert_eq!(sent(&here), Some(Sent::Unknown));
+
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut rig, server, _relay) = on_server();
+    rig.core.store.put_bytes(b"voice", "wav").unwrap();
+    voice(&mut rig);
+    rig.until("sent", |s| {
+        s.sharing().unsent == 0 && s.sharing().uploads == Some(0)
+    });
+    rig.close();
+    // The receipts are written by a thread of their own.
+    let is_all = |rig: &Rig| sent(rig) == Some(Sent::All);
+    assert!(crate::support::attempts().any(|()| is_all(&rig)));
+
+    let unfinished = rig.song().join("unfinished");
+    fs::create_dir_all(&unfinished).unwrap();
+    fs::write(unfinished.join("take.caf"), b"cut off").unwrap();
+    assert_eq!(sent(&rig), Some(Sent::NotAll));
+    fs::remove_file(unfinished.join("take.caf")).unwrap();
+    assert!(is_all(&rig));
+    let file = rig
+        .song()
+        .join("files")
+        .join(format!("{}.wav", "7".repeat(64)));
+    fs::write(&file, b"by hand").unwrap();
+    assert_eq!(sent(&rig), Some(Sent::NotAll));
+    fs::remove_file(&file).unwrap();
+    assert!(is_all(&rig));
+
+    drop(server);
+    rig.open();
+    voice(&mut rig);
+    rig.close();
+    assert_eq!(sent(&rig), Some(Sent::NotAll));
+    // It is gone from the server, but the others still have their copies.
+    rig.open();
+    rig.stop_sharing().unwrap();
+    rig.close();
+    assert_eq!(sent(&rig), Some(Sent::NotAll));
 }
 
 #[test]
