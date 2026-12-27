@@ -169,7 +169,8 @@ fn read_entry(fields: Vec<(&str, String)>, forms: u64) -> Result<Entry, String> 
     Ok(entry)
 }
 
-/// A translation has the values of the English text. One that counts may leave out the number.
+/// A translation has the values of the English text. One of several forms may leave out the
+/// number, such as the one for a single file.
 fn check_values(entry: &Entry) -> Result<(), String> {
     let mut wanted = values(&entry.english)?;
     wanted.extend(values(&entry.many)?);
@@ -188,7 +189,7 @@ fn check_values(entry: &Entry) -> Result<(), String> {
             return Err(format!("{:?} has no value {{{value}}}", entry.english));
         }
         let mut missing = wanted.difference(&there);
-        if let Some(value) = missing.find(|value| entry.many.is_empty() || **value != "n") {
+        if let Some(value) = missing.find(|value| entry.forms.len() == 1 || **value != "n") {
             return Err(format!("{form:?} has lost the value {{{value}}}"));
         }
     }

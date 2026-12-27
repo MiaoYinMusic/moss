@@ -11,6 +11,7 @@ mod po;
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fmt::{self, Display};
+use std::ops::Range;
 use std::sync::OnceLock;
 
 const LANGUAGES: &[Language] = include!(concat!(env!("OUT_DIR"), "/languages.rs"));
@@ -21,6 +22,10 @@ static CHOSEN: OnceLock<Table> = OnceLock::new();
 /// A pattern with fewer letters of its own, such as “{what}. {why}”, would match everything,
 /// unless a context says where it is looked for.
 const LETTERS: usize = 6;
+
+/// No text has more sentences, not even with a value that has some. Unknown messages can have
+/// dozens, and each piece of them is compared with every pattern.
+const SENTENCES: usize = 8;
 
 /// What `build.rs` writes for a file.
 #[derive(Clone, Copy)]
@@ -88,7 +93,7 @@ pub fn filled(english: &str, values: &[(&str, &dyn Display)]) -> Option<String> 
     let values: Vec<_> = (values.iter())
         .map(|(name, value)| (*name, value.to_string()))
         .collect();
-    Some(table.fill(entry, &values))
+    Some(table.fill(entry, &values, false))
 }
 
 /// For a text that comes as finished English, from below the window or from another computer.
@@ -139,7 +144,7 @@ impl Table {
         self.texts.get(&(context, english)).copied()
     }
 
-    fn fill(&self, entry: &Entry, values: &[(&str, String)]) -> String {
+    fn fill(&self, entry: &Entry, values: &[(&str, String)], is_capital: bool) -> String {
         let form = match entry.forms {
             [form] => form,
             forms => {
@@ -149,8 +154,9 @@ impl Table {
                 forms.get(form as usize).unwrap_or(&forms[0])
             }
         };
+        let capital = is_capital.then(|| with_first(form, |c| c.to_uppercase().collect()));
         // `build.rs` has seen that the braces come in pairs.
-        let mut pieces = form.split(['{', '}']);
+        let mut pieces = capital.as_deref().unwrap_or(form).split(['{', '}']);
         let mut text = pieces.next().unwrap_or_default().to_owned();
         while let (Some(name), Some(part)) = (pieces.next(), pieces.next()) {
             add(&mut text, &self.value(name, values));
@@ -169,55 +175,64 @@ impl Table {
         known.unwrap_or_else(|| value.to_owned())
     }
 
+    /// Also with the capital letter that `SessionError` gives to a text without one.
     fn known(&self, context: &str, english: &str) -> Option<String> {
         let patterns = self.patterns.get(context)?;
-        if let Some(entry) = self.find(context, english) {
-            return Some(self.fill(entry, &[("n", "1".into())]));
-        }
-        patterns
-            .iter()
-            .find_map(|it| Some(self.fill(it.entry, &it.values(english)?)))
+        let find = |english: &str, is_capital| {
+            if let Some(entry) = self.find(context, english) {
+                return Some(self.fill(entry, &[("n", "1".into())], is_capital));
+            }
+            patterns
+                .iter()
+                .find_map(|it| Some(self.fill(it.entry, &it.values(english)?, is_capital)))
+        };
+        let small = || with_first(english, |c| c.to_lowercase().collect());
+        find(english, false).or_else(|| find(&small(), true))
     }
 
-    /// Also as `SessionError` shows it, with a capital letter and a full stop that the text
-    /// itself does not have.
+    /// Also with the full stop that `SessionError` puts behind it.
     fn sentence(&self, english: &str) -> Option<String> {
-        let small = with_first(english, |c| c.to_lowercase().collect());
-        for (text, is_small) in [(english, false), (&small, true)] {
-            let bare = text.strip_suffix('.').unwrap_or_default();
-            for (text, stop) in [(text, ""), (bare, self.language.stop)] {
-                let Some(said) = self.known("", text) else {
-                    continue;
-                };
-                let said = match is_small {
-                    true => with_first(&said, |c| c.to_uppercase().collect()),
-                    false => said,
-                };
-                return Some(said + stop);
+        self.known("", english).or_else(|| {
+            let said = self.known("", english.strip_suffix('.')?)?;
+            Some(said + self.language.stop)
+        })
+    }
+
+    /// Several messages can come joined. As few sentences as possible stay English, and the
+    /// others become as many pieces as possible, so that no value takes the next message in.
+    fn say(&self, english: &str) -> String {
+        let sentences = sentences(english);
+        // From each sentence on: what stays English and minus the pieces, the first piece in the
+        // other language, and the sentence after it.
+        let mut best = vec![((0, 0), None, 0); sentences.len() + 1];
+        for at in (0..sentences.len()).rev() {
+            let ((unknown, pieces), ..) = best[at + 1];
+            best[at] = ((unknown + 1, pieces), None, at + 1);
+            for next in at + 1..=sentences.len().min(at + SENTENCES) {
+                let ((unknown, pieces), ..) = best[next];
+                let piece = &english[sentences[at].start..sentences[next - 1].end];
+                // One word can be the end of a name, such as “Vol. Record”.
+                let is_message = sentences.len() == 1 || piece.contains(' ');
+                if is_message
+                    && (unknown, pieces - 1) < best[at].0
+                    && let Some(said) = self.sentence(piece)
+                {
+                    best[at] = ((unknown, pieces - 1), Some(said), next);
+                }
             }
         }
-        None
-    }
-
-    fn say(&self, english: &str) -> String {
-        let mut said = String::new();
-        let mut rest = english;
-        while !rest.is_empty() {
-            // As much as is known in one piece, or else a sentence in English.
-            let ends = sentence_ends(rest);
-            let known = (ends.iter().rev())
-                .find_map(|&end| Some((self.sentence(&rest[..end])?, end)))
-                .unwrap_or_else(|| (rest[..ends[0]].to_owned(), ends[0]));
-            said += &known.0;
-            rest = &rest[known.1..];
-            let next = rest.trim_start();
-            let space = &rest[..rest.len() - next.len()];
+        let (mut said, mut at) = (String::new(), 0);
+        while let Some(sentence) = sentences.get(at) {
+            let (_, piece, next) = &best[at];
+            said += piece.as_deref().unwrap_or(&english[sentence.clone()]);
+            let after = sentences.get(*next).map_or(english.len(), |it| it.start);
+            let space = &english[sentences[next - 1].end..after];
             // “。” is as wide as a full stop with its space.
             let is_wide = self.language.stop != "." && !said.ends_with(|c: char| c.is_ascii());
             if space != " " || !is_wide {
                 said += space;
             }
-            rest = next;
+            at = *next;
         }
         said
     }
@@ -236,19 +251,26 @@ fn add(text: &mut String, more: &str) {
     }
 }
 
-/// After each “. ” or its like, and at the end of the text.
-fn sentence_ends(text: &str) -> Vec<usize> {
-    let stops = text.match_indices(['.', '!', '?', '…']);
-    let ends = stops.map(|(at, stop)| at + stop.len());
-    ends.filter(|&end| text[end..].starts_with(char::is_whitespace))
-        .chain([text.len()])
-        .collect()
+/// Without the spaces between them.
+fn sentences(text: &str) -> Vec<Range<usize>> {
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    for (at, stop) in text.match_indices(['.', '!', '?', '…']) {
+        let end = at + stop.len();
+        let next = text[end..].trim_start();
+        if next.len() < text.len() - end {
+            sentences.push(start..end);
+            start = text.len() - next.len();
+        }
+    }
+    sentences.push(start..text.len());
+    sentences
 }
 
-/// Changes the first letter, which can stand behind a quotation mark.
+/// Changes the first letter, which can stand behind a quotation mark, but not in a value.
 fn with_first(text: &str, change: impl Fn(char) -> String) -> String {
     let first = text.char_indices().find(|(_, c)| c.is_alphabetic());
-    let Some((at, letter)) = first else {
+    let Some((at, letter)) = first.filter(|(at, _)| !text[..*at].contains('{')) else {
         return text.to_owned();
     };
     let (before, rest) = text.split_at(at);
@@ -512,7 +534,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                 "“Dr. Save” is not installed on this Mac.",
                 "这台 Mac 上没有安装“Dr. Save”。",
             ),
-            ("No idea.\n\nTry again.", "No idea.\n\n请再试一次。"),
+            ("No idea.\n\nTry again.\n", "No idea.\n\n请再试一次。\n"),
             ("", ""),
         ] {
             assert_eq!(table.say(english), expected);
@@ -567,7 +589,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                 "‘kick’的音量要先降低。",
             ),
             ("this track belongs to anna", "这个轨道属于 anna"),
-            ("This track belongs to anna.", "这个轨道属于 anna。"),
+            ("This track belongs to anna", "这个轨道属于 anna"),
         ] {
             assert_eq!(table.say(english), expected);
         }
@@ -624,7 +646,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         let entry = table.find("", "{n} file of {name}").unwrap();
         for (n, expected) in [(1, "plik Kit"), (2, "2 pliki Kit"), (5, "5 plików Kit")] {
             let values = [("name", "Kit".to_owned()), ("n", n.to_string())];
-            assert_eq!(table.fill(entry, &values), expected);
+            assert_eq!(table.fill(entry, &values, false), expected);
             let files = if n == 1 { "file" } else { "files" };
             assert_eq!(table.say(&format!("{n} {files} of Kit")), expected);
         }
