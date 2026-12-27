@@ -166,7 +166,7 @@ Press ⌘Z to restore the original regions on all tracks in one step. This lets 
 | Piano Roll | ⌘T / ⌘J | Split only selected notes crossing the playhead / join selected notes by pitch from earliest start to latest end with the first note’s velocity |
 | Piano Roll | In-window Functions → Force Legato / Remove Overlaps | Extend or shorten each selected group to the next selected start. Notes starting together change together. The last group stays intact. Remove Overlaps shortens only notes overlapping the next selected note of the same pitch |
 | Piano Roll | Double-click or ⌘-click empty space, ⌘-drag | Draw a note, drag to set its length |
-| Piano Roll | ⇧-click, drag a marquee, drag notes or their ends | Select several, move or resize. ⌥-drag to copy. ⇧-drag to lock direction |
+| Piano Roll | ⇧-click, drag a marquee, drag notes or their ends | Select several, move or resize. ⌥-drag to copy. ⇧-drag to lock direction. If notes of the same pitch overlap, a selected one lies on top, so you can drag its covered end |
 | Piano Roll | Drag a velocity bar / click or drag keys / click or drag in the lower ruler | Change velocity / audition / move the playhead |
 | Piano Roll | Choose Pencil in the toolbar or hold ⌘ | Click empty space to draw notes. Draw controllers below. With Pencil selected, hold ⌘ to switch temporarily to Pointer |
 | Below the Piano Roll | Click the name on the left | Choose Velocity, Sustain, Pitch Bend, Modulation, Expression, Volume, Pan, Channel Pressure or another controller in the region. A dot marks those in use. The choice survives region changes. Delete All and Thin Out at the bottom affect only this controller in this region |

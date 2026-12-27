@@ -788,7 +788,7 @@ impl PianoRoll {
                 );
             }
         };
-        for item in self.notes.between(first, last) {
+        for item in self.stacked(first, last) {
             let mut n = item.note;
             let selected = self.selected(n.id);
             if selected && edit.is_some_and(|e| !e.copy) {
