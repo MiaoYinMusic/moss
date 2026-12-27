@@ -1483,6 +1483,9 @@ msgctxt "month"
 msgid "January"
 msgstr "1月"
 
+msgid "Join Loops into One Region"
+msgstr "将循环接合为一个片段"
+
 msgid "Join Notes"
 msgstr "接合音符"
 
