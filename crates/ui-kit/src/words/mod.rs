@@ -153,8 +153,8 @@ impl Table {
         let mut pieces = form.split(['{', '}']);
         let mut text = pieces.next().unwrap_or_default().to_owned();
         while let (Some(name), Some(part)) = (pieces.next(), pieces.next()) {
-            text += &self.value(name, values);
-            text += part;
+            add(&mut text, &self.value(name, values));
+            add(&mut text, part);
         }
         text
     }
@@ -220,6 +220,19 @@ impl Table {
             rest = next;
         }
         said
+    }
+}
+
+/// A translation writes a space between Chinese and a value, for a name such as “Ann”. Between
+/// two Chinese words it goes away.
+fn add(text: &mut String, more: &str) {
+    let is_chinese = |c: char| matches!(c, '\u{3400}'..='\u{9fff}');
+    let (before, after) = (text.trim_end_matches(' '), more.trim_start_matches(' '));
+    if before.ends_with(is_chinese) && after.starts_with(is_chinese) {
+        text.truncate(before.len());
+        text.push_str(after);
+    } else {
+        text.push_str(more);
     }
 }
 

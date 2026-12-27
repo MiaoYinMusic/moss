@@ -11,7 +11,7 @@ msgstr "、"
 
 msgid "A file of the others is still on its way."
 msgid_plural "{n} files of the others are still on their way."
-msgstr[0] "其他人的 {n} 个文件还在传输。"
+msgstr[0] "其他人还有 {n} 个文件没有传到。"
 
 msgid "All Tracks as Audio Files…"
 msgstr "所有轨道为音频文件…"
@@ -40,7 +40,7 @@ msgid "Cancel"
 msgstr "取消"
 
 msgid "Capture as Recording"
-msgstr "捕捉为录音"
+msgstr "采集为录音"
 
 msgid "Catch Playhead Position"
 msgstr "跟随播放头位置"
@@ -73,7 +73,7 @@ msgid "Connect"
 msgstr "连接"
 
 msgid "Connecting shares this project's edits and media files. Moss remembers your choice for this project and server."
-msgstr "连接后会共享这个项目的编辑和媒体文件。Moss 会记住你对这个项目和服务器的选择。"
+msgstr "连接后会共享这个项目的更改和媒体文件。Moss 会记住你对这个项目和服务器的选择。"
 
 msgid "Convert Alias to a Region Copy"
 msgstr "将替身转换为片段拷贝"
@@ -88,10 +88,10 @@ msgid "Count-in"
 msgstr "预备拍"
 
 msgid "Create 1 Automation Point at Every Region Border"
-msgstr "在每个片段边界创建 1 个自动化点"
+msgstr "在每个片段边界处创建 1 个自动化点"
 
 msgid "Create 2 Automation Points at Every Region Border"
-msgstr "在每个片段边界创建 2 个自动化点"
+msgstr "在每个片段边界处创建 2 个自动化点"
 
 msgid "Create Chord"
 msgstr "创建和弦"
@@ -103,7 +103,7 @@ msgid "Create Marker"
 msgstr "创建标记"
 
 msgid "Create Marker Without Rounding"
-msgstr "创建标记而不取整"
+msgstr "创建标记但不取整"
 
 msgid "Create Marker for Region Selection"
 msgstr "为所选片段创建标记"
@@ -140,7 +140,7 @@ msgid "Delete Marker"
 msgstr "删除标记"
 
 msgid "Delete Redundant Automation Points"
-msgstr "删除多余的自动化点"
+msgstr "删除多余自动化点"
 
 msgid "Delete Take or Comp"
 msgstr "删除分段或合成"
@@ -152,10 +152,10 @@ msgid "Delete Visible Automation on Selected Track"
 msgstr "删除所选轨道上可见的自动化"
 
 msgid "Discard"
-msgstr "丢弃"
+msgstr "放弃"
 
 msgid "Discard Recording"
-msgstr "丢弃录音"
+msgstr "放弃录音"
 
 msgid "Edit"
 msgstr "编辑"
@@ -189,13 +189,13 @@ msgid "Flatten and Merge"
 msgstr "展平并合并"
 
 msgid "Flex On/Off"
-msgstr "打开/关闭 Flex"
+msgstr "开/关 Flex"
 
 msgid "Follow Track Stacks"
 msgstr "跟随 Track Stack"
 
 msgid "Forward"
-msgstr "快进"
+msgstr "前进"
 
 msgid "Freeze Changed Tracks"
 msgstr "冻结已更改的轨道"
@@ -210,19 +210,19 @@ msgid "Global Tracks"
 msgstr "全局轨道"
 
 msgid "Go to Beginning"
-msgstr "前往开头"
+msgstr "跳到开头"
 
 msgid "Go to End of Last Region"
-msgstr "前往最后一个片段的结尾"
+msgstr "跳到最后一个片段的结尾"
 
 msgid "Go to Next Marker and Set Locators"
-msgstr "前往下一个标记并设定定位符"
+msgstr "跳到下一个标记并设定定位符"
 
 msgid "Go to Position…"
-msgstr "前往位置…"
+msgstr "跳到位置…"
 
 msgid "Go to Previous Marker and Set Locators"
-msgstr "前往上一个标记并设定定位符"
+msgstr "跳到上一个标记并设定定位符"
 
 msgid "Import"
 msgstr "导入"
@@ -234,7 +234,7 @@ msgid "Input Monitoring"
 msgstr "输入监听"
 
 msgid "It was built from source and does not update itself. The releases are on github.com/{repository}/releases."
-msgstr "它是从源代码构建的，不会自动更新。发布的版本在 github.com/{repository}/releases。"
+msgstr "这个版本是从源代码构建的，不会自动更新。正式发布的版本在 github.com/{repository}/releases。"
 
 msgctxt "month"
 msgid "Jan"
@@ -290,7 +290,7 @@ msgid "Metronome Click"
 msgstr "节拍器咔哒声"
 
 msgid "Microphone On/Off in Call"
-msgstr "打开/关闭通话麦克风"
+msgstr "开/关通话麦克风"
 
 msgid "Minimize"
 msgstr "最小化"
@@ -302,26 +302,26 @@ msgid "Moss connects them from this Mac. Until you open the project again, every
 msgstr "他们通过这台 Mac 相互连接。在你再次打开项目之前，每个人都在自己的副本上工作。之后所有更改会合并到一起。"
 
 msgid "Moss could not be updated."
-msgstr "Moss 无法更新。"
+msgstr "无法更新 Moss。"
 
 msgid "Moss could not make the folder for templates. {error}"
-msgstr "Moss 无法创建存放模板的文件夹。{error}"
+msgstr "Moss 无法创建模板文件夹。{error}"
 
 msgid "Moss hasn’t finished checking files for upload."
 msgstr "Moss 还没有检查完要上传的文件。"
 
 msgid "Moss is still copying it or waiting for files of the others. It tells you when the template is saved."
-msgstr "Moss 还在拷贝模板，或者在等其他人的文件。存储好以后会告诉你。"
+msgstr "Moss 还在拷贝模板，或者在等其他人的文件。保存好以后会告诉你。"
 
 msgid "Moss is still starting the share."
-msgstr "Moss 还在开始共享。"
+msgstr "Moss 还在启动共享。"
 
 msgid "Moss still needs to check or upload {n} file."
 msgid_plural "Moss still needs to check or upload {n} files."
 msgstr[0] "Moss 还需要检查或上传 {n} 个文件。"
 
 msgid "Moss stopped while recording “{track}”."
-msgstr "Moss 在录制“{track}”时中断了。"
+msgstr "Moss 在录制“{track}”时意外退出。"
 
 msgid "Moss will resume syncing when you reopen this project and connect to the server."
 msgstr "重新打开这个项目并连接到服务器后，Moss 会继续同步。"
@@ -339,10 +339,10 @@ msgid "Move to Trash"
 msgstr "移到废纸篓"
 
 msgid "Mute Regions"
-msgstr "将片段静音"
+msgstr "静音片段"
 
 msgid "Navigate"
-msgstr "导航"
+msgstr "浏览"
 
 msgid "New Audio Track"
 msgstr "新建音频轨道"
@@ -351,7 +351,7 @@ msgid "New Comp"
 msgstr "新建合成"
 
 msgid "New Region"
-msgstr "新建片段"
+msgstr "新片段"
 
 msgid "New Software Instrument Track"
 msgstr "新建软件乐器轨道"
@@ -375,7 +375,7 @@ msgid "Normalize Region Gain…"
 msgstr "正常化片段增益…"
 
 msgid "Not all files of the others can arrive any more. Save it again to go without them."
-msgstr "其他人的文件已经无法全部传到。再存储一次就不再等这些文件。"
+msgstr "其他人的文件已经无法全部传到。再次保存，就会跳过这些文件。"
 
 msgctxt "month"
 msgid "Nov"
@@ -401,10 +401,10 @@ msgid "Open…"
 msgstr "打开…"
 
 msgid "Overlapping Audio Recordings"
-msgstr "重叠的音频录音"
+msgstr "重叠音频录音"
 
 msgid "Overlapping MIDI Recordings"
-msgstr "重叠的 MIDI 录音"
+msgstr "重叠 MIDI 录音"
 
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
@@ -416,7 +416,7 @@ msgid "People"
 msgstr "成员"
 
 msgid "Play from Selection"
-msgstr "从所选内容开始播放"
+msgstr "从所选内容播放"
 
 msgid "Play or Stop"
 msgstr "播放或停止"
@@ -464,16 +464,16 @@ msgid "Regions in Place…"
 msgstr "原位并轨片段…"
 
 msgid "Rename Marker…"
-msgstr "重新命名标记…"
+msgstr "给标记重新命名…"
 
 msgid "Rename Regions…"
-msgstr "重新命名片段…"
+msgstr "给片段重新命名…"
 
 msgid "Rename Take or Comp…"
-msgstr "重新命名分段或合成…"
+msgstr "给分段或合成重新命名…"
 
 msgid "Rename Track…"
-msgstr "重新命名轨道…"
+msgstr "给轨道重新命名…"
 
 msgid "Render Track for Others"
 msgstr "为其他人渲染轨道"
@@ -497,34 +497,34 @@ msgid "Reset Keyboard Transpose"
 msgstr "还原键盘移调"
 
 msgid "Restart"
-msgstr "重新启动"
+msgstr "重启"
 
 msgid "Restart anyway?"
-msgstr "仍要重新启动吗？"
+msgstr "仍要重启吗？"
 
 msgid "Rewind"
 msgstr "倒回"
 
 msgid "Save"
-msgstr "存储"
+msgstr "保存"
 
 msgid "Save Anyway"
-msgstr "仍然存储"
+msgstr "仍要保存"
 
 msgid "Save As"
-msgstr "存储为"
+msgstr "保存为"
 
 msgid "Save As anyway?"
-msgstr "仍要存储为新项目吗？"
+msgstr "仍要保存为新项目吗？"
 
 msgid "Save As…"
-msgstr "存储为…"
+msgstr "保存为…"
 
 msgid "Save as Template…"
-msgstr "存储为模板…"
+msgstr "保存为模板…"
 
 msgid "Saved the template “{name}”."
-msgstr "已存储模板“{name}”。"
+msgstr "已保存模板“{name}”。"
 
 msgid "Search Project Audio"
 msgstr "搜索项目音频"
@@ -606,7 +606,7 @@ msgid "Show/Hide Automation"
 msgstr "显示/隐藏自动化"
 
 msgid "Show/Hide Automation Lanes"
-msgstr "显示/隐藏自动化通道"
+msgstr "显示/隐藏自动化主道"
 
 msgid "Show/Hide Chord Track"
 msgstr "显示/隐藏和弦轨道"
@@ -627,7 +627,7 @@ msgid "Show/Hide Piano Roll"
 msgstr "显示/隐藏钢琴卷帘"
 
 msgid "Show/Hide Play Surface"
-msgstr "显示/隐藏演奏键盘"
+msgstr "显示/隐藏弹奏表面"
 
 msgid "Show/Hide Project Audio"
 msgstr "显示/隐藏项目音频"
@@ -642,10 +642,10 @@ msgid "Show/Hide Tempo Track"
 msgstr "显示/隐藏速度轨道"
 
 msgid "Slice at Flex Markers"
-msgstr "在 Flex 标记处切分"
+msgstr "在 Flex 标记处切片"
 
 msgid "Slice at Transient Markers"
-msgstr "在瞬变标记处切分"
+msgstr "在瞬变标记处切片"
 
 msgid "Snap to Grid"
 msgstr "吸附到网格"
@@ -655,7 +655,7 @@ msgstr "有些更改还没有传到服务器。"
 
 msgctxt "who"
 msgid "Somebody"
-msgstr "有人"
+msgstr "某人"
 
 msgctxt "key"
 msgid "Space"
@@ -680,7 +680,7 @@ msgid "The current recording hasn’t reached the server."
 msgstr "当前的录音还没有传到服务器。"
 
 msgid "The latest plug-in settings files and their edits may not reach the server."
-msgstr "最新的插件设置文件和相关编辑可能无法传到服务器。"
+msgstr "最新的插件设置文件和相关更改可能来不及传到服务器。"
 
 msgid "The project was closed before all files of the others were here."
 msgstr "其他人的文件还没有全部传到，项目就关闭了。"
@@ -689,13 +689,13 @@ msgid "The server refused the connection. Open Share to see why and reconnect."
 msgstr "服务器拒绝了连接。请打开“共享”查看原因并重新连接。"
 
 msgid "The template “{name}” is not saved yet. {anyway}"
-msgstr "模板“{name}”还没有存储完。{anyway}"
+msgstr "模板“{name}”还没有保存好。{anyway}"
 
 msgid "The template “{name}” is not there any more."
 msgstr "模板“{name}”已经不在了。"
 
 msgid "The template “{name}” was not saved. {why}"
-msgstr "模板“{name}”没有存储。{why}"
+msgstr "未能保存模板“{name}”。{why}"
 
 msgid "This is Moss {version}."
 msgstr "这是 Moss {version}。"
@@ -707,13 +707,13 @@ msgid "This project is still in the server's session list."
 msgstr "这个项目还在服务器的会话列表里。"
 
 msgid "Toggle Channel Strip Mute"
-msgstr "切换通道条静音"
+msgstr "开关通道条静音"
 
 msgid "Toggle Channel Strip Solo"
-msgstr "切换通道条独奏"
+msgstr "开关通道条独奏"
 
 msgid "Toggle Track Record Enable"
-msgstr "切换轨道录音启用"
+msgstr "开关轨道录音启用"
 
 msgid "Track"
 msgstr "轨道"
@@ -734,7 +734,7 @@ msgid "Undo"
 msgstr "撤销"
 
 msgid "Undo History"
-msgstr "撤销历史"
+msgstr "撤销历史记录"
 
 msgid "Unfreeze Track"
 msgstr "解冻轨道"
@@ -764,10 +764,10 @@ msgid "Window"
 msgstr "窗口"
 
 msgid "Without them, their regions stay silent in the copy for good. Moss can wait, and then save the copy by itself."
-msgstr "没有这些文件，他们的片段在副本里会一直没有声音。Moss 可以等文件传到，然后自动存储副本。"
+msgstr "没有这些文件，相应的片段在副本里会一直没有声音。Moss 可以等文件传到，然后自动保存副本。"
 
 msgid "Without them, their regions stay silent in the template for good. Moss can wait, and then save the template by itself."
-msgstr "没有这些文件，他们的片段在模板里会一直没有声音。Moss 可以等文件传到，然后自动存储模板。"
+msgstr "没有这些文件，相应的片段在模板里会一直没有声音。Moss 可以等文件传到，然后自动保存模板。"
 
 msgid "Zoom Horizontal In"
 msgstr "水平放大"
@@ -782,13 +782,13 @@ msgid "Zoom Vertical Out"
 msgstr "垂直缩小"
 
 msgid "Zoom to Fit Selection or All Contents"
-msgstr "缩放以适合所选内容或全部内容"
+msgstr "缩放以适合所选内容或所有内容"
 
 msgid "macOS could not open the window. {error}"
 msgstr "macOS 无法打开窗口。{error}"
 
 msgid "{day} at {time} · {seconds} seconds. Recover this recording where it started?"
-msgstr "{day} {time} · {seconds} 秒。要把这段录音恢复到开始录制的位置吗？"
+msgstr "{day} {time} · {seconds} 秒。要把这段录音恢复到原来的位置吗？"
 
 msgid "{month} {day}, {year}"
 msgstr "{year}年{month}{day}日"

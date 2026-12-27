@@ -32,7 +32,7 @@ A `# comment` above an entry is for the next translator. The build reads every f
 
 ## Chinese
 
-Write as a musician would say it, short, and not word by word. Say `你`, not `您`. Put a space between Chinese and Latin letters or numbers, and quote names with `“”`. A sentence ends with `。`, a label without it. The same English with the same meaning gets the same Chinese, so look into the file first.
+Write as a musician would say it, short, and not word by word. Say `你`, not `您`. Put a space between Chinese and Latin letters or numbers, and also around a value: `{who} 还在编辑`. It goes away if the value is Chinese. Quote names with `“”`. A sentence ends with `。`, a label without it. The same English with the same meaning gets the same Chinese, so look into the file first.
 
 Where Apple’s Logic Pro has a word, use it. These have been decided:
 
@@ -52,7 +52,11 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | key command | `键盘命令` |
 | Smart, as a snap value | `敏捷` |
 | Folder Stack, Summing Stack | `文件夹堆栈`, `总和堆栈` |
-| Save, Copy | `存储`, `拷贝` |
+| Save, Copy, Discard | `保存`, `拷贝`, `放弃` |
+| Go to, Toggle | `跳到`, `开关` |
+| Rename Track… | `给轨道重新命名…` |
+| automation lane | `自动化主道` |
+| Play Surface | `弹奏表面` |
 | Key and Time in the control bar | `调`, `拍号` |
 | Div and Division in the control bar | `等份` for both |
 
