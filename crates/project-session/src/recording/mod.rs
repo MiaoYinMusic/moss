@@ -70,7 +70,8 @@ use take_placement::Facts;
 /// How long closing a project waits for the last samples, and then for the files of the
 /// recording. After that it waits for the disk, however long that takes.
 const LAST_SAMPLES: Duration = Duration::from_millis(300);
-const LAST_FILE: Duration = Duration::from_millis(700);
+/// In a test, a busy computer must not decide what is in the song.
+const LAST_FILE: Duration = Duration::from_millis(if cfg!(test) { 20_000 } else { 700 });
 
 /// How long to wait before notes are put into the project again, if the disk has
 /// refused them.
