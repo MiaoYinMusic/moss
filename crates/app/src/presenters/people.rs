@@ -402,6 +402,20 @@ fn labels_of_agents(history: &[HistoryEntry]) -> HashMap<ChangeId, String> {
     labels
 }
 
+/// Those of [`labels_of_agents`] that stand in this message, the longest first.
+pub fn labels_in(session: &Session, message: &str) -> Vec<String> {
+    if words::is_english() || !message.contains('”') {
+        return Vec::new();
+    }
+    let labels = labels_of_agents(&session.history()).into_values();
+    let labels: BTreeSet<_> = labels
+        .filter(|label| message.contains(&format!("{label}”")))
+        .collect();
+    let mut labels: Vec<_> = labels.into_iter().collect();
+    labels.sort_by_key(|label| std::cmp::Reverse(label.len()));
+    labels
+}
+
 /// As [`Editor::author_name`], in the language of the window.
 fn author_name(editor: &Editor, author: &Author) -> String {
     let who = match editor.project().person(author.person) {

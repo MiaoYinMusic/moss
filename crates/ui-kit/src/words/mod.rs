@@ -27,7 +27,8 @@ const LETTERS: usize = 6;
 const LETTERS_BEFORE_TEXT: usize = 3;
 
 /// No text has more sentences, not even with a value that has some. Unknown messages can have
-/// dozens, and each piece of them is compared with every pattern.
+/// dozens, and each piece of them is compared with every pattern. Only a list of names with
+/// stops, such as “01. Kit.wav”, has more, and that is a whole message.
 const SENTENCES: usize = 10;
 
 /// The label of a change in the history, also as a value: “Undo {label}”.
@@ -44,6 +45,9 @@ const TEXTS: [&str; 4] = ["error", LABEL, "reason", "why"];
 const CLOSED: [&str; 10] = [
     "advice", "apart", "because", "event", "gap", "how", "items", "lost", "moved", "place",
 ];
+
+/// Among how many texts of a message stay English: so many that it is another message.
+const ANOTHER: usize = 1 << 20;
 
 /// What `build.rs` writes for a file.
 #[derive(Clone, Copy)]
@@ -129,7 +133,7 @@ pub fn filled(english: &str, values: &[(&str, &dyn Display)]) -> Option<String> 
     let values: Vec<_> = (values.iter())
         .map(|(name, value)| (*name, value.to_string()))
         .collect();
-    Some(table.fill(entry, &values, false).1)
+    Some(table.fill("", entry, &values, false).1)
 }
 
 /// Whether a file has it, also with its values filled in. A driven Moss asks that about English
@@ -147,6 +151,15 @@ pub fn say(english: &str) -> String {
     match CHOSEN.get() {
         None => english.to_owned(),
         Some(table) => table.say("", english),
+    }
+}
+
+/// The same for a message that can name changes. Nobody translates `labels`, which agents wrote.
+/// They stand at the end of quotation marks, as in “Undo Quieter drums”.
+pub fn say_except(english: &str, labels: &[String]) -> String {
+    match CHOSEN.get() {
+        None => english.to_owned(),
+        Some(table) => table.say_except(english, labels),
     }
 }
 
@@ -189,8 +202,12 @@ impl Table {
             for entry in language.entries.iter().filter(|it| it.context.is_empty()) {
                 texts.entry((name, entry.english)).or_insert(entry);
             }
-            // A label begins with a verb, so “{name} of {n} files” does not find “Undo …”.
-            let fits = |it: &&Pattern| name != LABEL || !it.parts[0].is_empty();
+            // A label begins with a verb and is no message, so neither “{name} of {n} files” nor
+            // “Undo {label}: {why}” finds “Undo …”.
+            let is_label = |it: &Pattern| {
+                !it.parts[0].is_empty() && !it.parts.iter().any(|part| part.contains(':'))
+            };
+            let fits = |it: &&Pattern| name != LABEL || is_label(it);
             let general = general.iter().filter(fits).cloned();
             patterns.entry(name).or_default().extend(general);
         }
@@ -220,8 +237,15 @@ impl Table {
         self.find("", english).is_some() || self.say("", english) != english
     }
 
-    /// Also returns how many texts among the values stay English, at least in part.
-    fn fill(&self, entry: &Entry, values: &[(&str, String)], is_capital: bool) -> (usize, String) {
+    /// Also returns how many texts among the values stay English, at least in part, or
+    /// [`ANOTHER`].
+    fn fill(
+        &self,
+        context: &str,
+        entry: &Entry,
+        values: &[(&str, String)],
+        is_capital: bool,
+    ) -> (usize, String) {
         let form = match entry.forms {
             [form] => form,
             forms => {
@@ -237,9 +261,9 @@ impl Table {
         let mut text = pieces.next().unwrap_or_default().to_owned();
         let mut unknown = 0;
         while let (Some(name), Some(part)) = (pieces.next(), pieces.next()) {
-            let value = self.value(name, values);
-            unknown += usize::from(value.0);
-            let value = self.language.quoted(name, value.1, &text);
+            let (wrong, value) = self.value(context, name, values);
+            unknown += wrong;
+            let value = self.language.quoted(name, value, &text);
             add(&mut text, &value);
             add(&mut text, part);
         }
@@ -248,20 +272,30 @@ impl Table {
 
     /// A value stays as it is, for example a track with the name “Record”, unless its name is
     /// a context, too. A translation can write `{what:dative}` for another context. Also returns
-    /// whether it is a text that stays English.
-    fn value(&self, field: &str, values: &[(&str, String)]) -> (bool, String) {
+    /// what [`fill`](Self::fill) counts.
+    fn value(&self, context: &str, field: &str, values: &[(&str, String)]) -> (usize, String) {
         let (name, case) = field.split_once(':').unwrap_or((field, field));
         let value = values.iter().find(|(it, _)| *it == name);
         let value = value.map_or("", |(_, value)| value);
+        if name == LABEL {
+            let known = self.known(LABEL, value);
+            // An agent has called it that.
+            return known.unwrap_or_else(|| (stops(value), value.to_owned()));
+        }
         if TEXTS.contains(&name) {
             let (wrong, said) = self.said(name, value);
-            return (wrong > 0, said);
+            return (wrong.min(1), said);
         }
-        let known = [case, name].iter().find_map(|it| self.known(it, value));
-        (
-            false,
-            known.map_or_else(|| value.to_owned(), |(_, said)| said),
-        )
+        let in_case = (case != name).then(|| self.known(case, value)).flatten();
+        match in_case.or_else(|| self.known(name, value)) {
+            Some((_, said)) => (0, said),
+            None => {
+                // The words of a label are so few that all its values have to fit.
+                let is_closed = context == LABEL && self.patterns.contains_key(name);
+                let is_another = is_closed || CLOSED.contains(&name);
+                (if is_another { ANOTHER } else { 0 }, value.to_owned())
+            }
+        }
     }
 
     /// Also returns how many stops there are in its names, and how many texts in its values stay
@@ -276,7 +310,8 @@ impl Table {
             if is_exact {
                 best = [english, &other].iter().find_map(|end| {
                     let values = [("n", "1".to_owned())];
-                    let (_, said) = self.fill(self.find(context, end)?, &values, is_capital);
+                    let entry = self.find(context, end)?;
+                    let (_, said) = self.fill(context, entry, &values, is_capital);
                     Some((0, *end, said))
                 });
             } else {
@@ -292,22 +327,12 @@ impl Table {
                     let Some((end, values)) = found else {
                         continue;
                     };
-                    // The words of a label are so few that all its values have to fit.
-                    let is_unknown = |(name, value): &(&str, String)| {
-                        let is_text = TEXTS.contains(name) || !self.patterns.contains_key(name);
-                        !is_text && self.known(name, value).is_none()
-                    };
-                    let mut wanted = (values.iter())
-                        .filter(|(name, _)| context == LABEL || CLOSED.contains(name));
-                    if wanted.any(is_unknown) {
-                        continue;
-                    }
                     let stops = stops_in_names(&values);
-                    let least = best.as_ref().map_or(usize::MAX, |(least, ..)| *least);
+                    let least = best.as_ref().map_or(ANOTHER, |(least, ..)| *least);
                     if stops >= least {
                         continue;
                     }
-                    let (unknown, said) = self.fill(pattern.entry, &values, is_capital);
+                    let (unknown, said) = self.fill(context, pattern.entry, &values, is_capital);
                     if stops + unknown < least {
                         best = Some((stops + unknown, end, said));
                     }
@@ -327,14 +352,18 @@ impl Table {
             };
             Some((stops, said))
         };
-        let small = with_first(english, |c| c.to_lowercase().collect());
+        // The next name of a list is no beginning, and asking twice for each takes for ever.
+        let is_message = context.is_empty() || TEXTS.contains(&context);
+        let is_start = is_message || english.starts_with(char::is_uppercase);
+        let small = is_start.then(|| with_first(english, |c| c.to_lowercase().collect()));
         // Exact ones first, as a pattern with a value at one end takes in what stands there.
         let found = [true, false].into_iter().find_map(|is_exact| {
             let found = find(english, false, is_exact);
             if let Some((0, _)) = found {
                 return found;
             }
-            let found = found.into_iter().chain(find(&small, true, is_exact));
+            let small = small.as_ref().and_then(|it| find(it, true, is_exact));
+            let found = found.into_iter().chain(small);
             found.min_by_key(|(stops, _)| *stops)
         });
         found.or_else(|| self.failed(english))
@@ -367,6 +396,21 @@ impl Table {
         }
     }
 
+    fn say_except(&self, english: &str, labels: &[String]) -> String {
+        // If Moss calls a change that as well, this one is probably no agent's.
+        let labels = labels.iter().filter(|it| self.find(LABEL, it).is_none());
+        let labels = labels.zip('\u{f0000}'..='\u{ffffd}');
+        let mut text = english.to_owned();
+        for (label, sign) in labels.clone() {
+            for before in ["“", " "] {
+                let sign = format!("{before}{sign}”");
+                text = text.replace(&format!("{before}{label}”"), &sign);
+            }
+        }
+        let said = self.say("", &text);
+        labels.fold(said, |said, (label, sign)| said.replace(sign, label))
+    }
+
     fn say(&self, context: &str, english: &str) -> String {
         self.said(context, english).1
     }
@@ -388,7 +432,9 @@ impl Table {
         for at in (0..sentences.len()).rev() {
             let ((wrong, pieces), ..) = best[at + 1];
             best[at] = ((wrong + 2, pieces), None, at + 1);
-            for next in at + 1..=sentences.len().min(at + SENTENCES) {
+            let near = at + 1..=sentences.len().min(at + SENTENCES);
+            let all = (sentences.len() > at + SENTENCES).then_some(sentences.len());
+            for next in near.chain(all) {
                 let ((wrong, pieces), ..) = best[next];
                 let piece = &english[sentences[at].start..sentences[next - 1].end];
                 // One word can be the end of a name, such as “Vol. Record”.
@@ -470,12 +516,13 @@ fn sentences(text: &str) -> Vec<Range<usize>> {
 /// ends in it and has not begun there is one, too.
 fn stops_in_names(values: &[(&str, String)]) -> usize {
     let names = values.iter().filter(|(name, _)| !TEXTS.contains(name));
-    let goes_on = |name: &str| (name.split_once('”')).is_some_and(|(it, _)| !it.contains('“'));
-    let stops = |name: &str| {
-        let sentences = sentences(name).len() - 1;
-        sentences + name.matches(": ").count() + usize::from(goes_on(name))
-    };
     names.map(|(_, value)| stops(value)).sum()
+}
+
+fn stops(name: &str) -> usize {
+    let goes_on = (name.split_once('”')).is_some_and(|(it, _)| !it.contains('“'));
+    let sentences = sentences(name).len() - 1;
+    sentences + name.matches(": ").count() + usize::from(goes_on)
 }
 
 /// Changes the first letter, which can stand behind a quotation mark, but not in a value.
@@ -993,7 +1040,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         let entry = table.find("", "{n} file of {name}").unwrap();
         for (n, expected) in [(1, "plik Kit"), (2, "2 pliki Kit"), (5, "5 plików Kit")] {
             let values = [("name", "Kit".to_owned()), ("n", n.to_string())];
-            assert_eq!(table.fill(entry, &values, false).1, expected);
+            assert_eq!(table.fill("", entry, &values, false).1, expected);
             let files = if n == 1 { "file" } else { "files" };
             assert_eq!(table.say("", &format!("{n} {files} of Kit")), expected);
         }
@@ -1320,6 +1367,25 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ),
         ] {
             assert_eq!(table.say("", english), expected);
+        }
+    }
+
+    #[test]
+    fn a_message_keeps_what_an_agent_called_its_change() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let labels = ["Add synth bass", "Move Region", "synth bass"].map(String::from);
+        for (english, expected) in [
+            (
+                "“Undo Add synth bass” is not possible: Ben has changed the track “Low” since.",
+                "无法执行“撤销‘Add synth bass’”：Ben 之后更改了轨道“Low”。",
+            ),
+            (
+                "Codex, for Ann did “Add synth bass” at the same moment as your “Move Region”.",
+                "Ann 的 Codex 的“Add synth bass”与你的“移动片段”同时发生。",
+            ),
+        ] {
+            assert_eq!(table.say_except(english, &labels), expected);
         }
     }
 

@@ -8729,9 +8729,6 @@ msgctxt "quoted"
 msgid "‘{name}’"
 msgstr "“{name}”"
 
-msgid "“{1}” is too large to be shared, so the others do not get it. Undo it, and do it again in several smaller steps."
-msgstr "“{1}”太大，无法共享，所以其他人收不到。请撤销它，再分成几个小步骤重做。"
-
 msgid "“{file}” is missing audio for {items}."
 msgstr "“{file}”中缺少{items}的音频。"
 
@@ -8743,6 +8740,9 @@ msgstr "“{file}”渲染时没有经过{items}。"
 
 msgid "“{label}” is not possible: {why}"
 msgstr "无法执行“{label}”：{why}"
+
+msgid "“{label}” is too large to be shared, so the others do not get it. Undo it, and do it again in several smaller steps."
+msgstr "“{label}”太大，无法共享，所以其他人收不到。请撤销它，再分成几个小步骤重做。"
 
 msgctxt "items"
 msgid "“{name}”"

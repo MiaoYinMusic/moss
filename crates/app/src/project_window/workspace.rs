@@ -17,7 +17,7 @@ use moss_project_session::{
 };
 
 use crate::macos::{self, MicrophoneAccess};
-use crate::presenters::people::call_problem;
+use crate::presenters::people::{call_problem, labels_in};
 use crate::project_window::notifications::Notices;
 use crate::widgets::theme;
 
@@ -283,7 +283,7 @@ impl Workspace {
             self.selection.track = self.session().selected_track();
         }
         for notice in &changed.notices {
-            self.notices.tell(notice.clone());
+            self.notify(notice.clone(), false);
         }
         let shows = !project.is_empty()
             || !changed.files.is_empty()
@@ -970,8 +970,15 @@ impl Workspace {
 
     /// Why something did not work.
     pub fn complain(&mut self, problem: impl Into<Notice>, cx: &mut Context<Self>) {
-        self.notices.complain(problem);
+        self.notify(problem.into(), true);
         cx.notify();
+    }
+
+    fn notify(&mut self, notice: Notice, is_problem: bool) {
+        let session = self.session.as_ref();
+        let labels = session.map(|session| labels_in(session, &notice.text));
+        self.notices
+            .add(notice, is_problem, &labels.unwrap_or_default());
     }
 
     /// Anything that may change the project or fail. The error is shown.
@@ -981,7 +988,7 @@ impl Workspace {
         gesture: impl FnOnce(&mut Session) -> Result<R, E>,
     ) -> Option<R> {
         self.attempt(cx, gesture)
-            .map_err(|error| self.notices.complain(error.into()))
+            .map_err(|error| self.notify(Notice::from(error.into()), true))
             .ok()
     }
 

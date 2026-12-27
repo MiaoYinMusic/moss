@@ -52,21 +52,27 @@ pub struct Notices {
 impl Notices {
     /// Something that happened by itself.
     pub fn tell(&mut self, notice: impl Into<moss_project_session::Notice>) {
-        self.add(notice.into(), false);
+        self.add(notice.into(), false, &[]);
     }
 
     /// Why something did not work, and what to do.
     pub fn complain(&mut self, notice: impl Into<moss_project_session::Notice>) {
-        self.add(notice.into(), true);
+        self.add(notice.into(), true, &[]);
     }
 
-    fn add(&mut self, notice: moss_project_session::Notice, is_problem: bool) {
+    /// `labels` are what agents called their changes, see [`words::say_except`].
+    pub fn add(
+        &mut self,
+        notice: moss_project_session::Notice,
+        is_problem: bool,
+        labels: &[String],
+    ) {
         let moss_project_session::Notice { text, offer } = notice;
         let shown_for = match is_problem {
             true => PROBLEM_SHOWN_FOR,
             false => NEWS_SHOWN_FOR,
         };
-        let text = words::say(&text);
+        let text = words::say_except(&text, labels);
         let letters = (text.chars()).map(|c| {
             if c < FIRST_WIDE {
                 1
