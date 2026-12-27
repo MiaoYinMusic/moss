@@ -83,7 +83,7 @@
 | 操作 | 用法 |
 | --- | --- |
 | `pack_takes` | 把同轨的录音 `regions` 装进同一个分段文件夹。给 `track` 可先把多轨录音移到这条轨道。分段的序号按片段新建或导入的先后排。返回 `region`、按这个序号排列的原片段号 `packed` 和分段数 `takes`。可用 `as` |
-| `unpack_takes` | 拆开 `regions`。当前播放的内容留在原轨，其余分段静音。给 `new_tracks:true` 把其余分段各放一轨。片段用各自分段的名字。`regions` 和 `tracks` 一一对应 |
+| `unpack_takes` | 解开 `regions`。当前播放的内容留在原轨，其余分段静音。给 `new_tracks:true` 把其余分段各放一轨。片段用各自分段的名字。`regions` 和 `tracks` 一一对应 |
 | `edit_take` | 给 `region` 和 `read takes` 里的 `take` 或 `comp` 序号。用 `name` 改名，空串恢复原名。`delete:true` 删除一个分段时，`changed_comps` 列出用过这个分段的合成编号。删除后要重读序号。共用的文件夹一起改。只有录音的人能删那个分段 |
 
 - MIDI 片段也可以有分段，`read takes` 用 `notes` 给出每个分段的音符数。可用 `choose_take`、`edit_take`、`flatten_takes` 和不带 `new_tracks` 的 `unpack_takes`。MIDI 分段整个播放。`comp` 和 `pack_takes` 只用于音频。`read region` 加 `take` 可以看另一个分段的音符，不切换播放。要改那个分段的音符，先选它。
