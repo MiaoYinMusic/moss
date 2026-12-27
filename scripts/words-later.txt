@@ -50,7 +50,6 @@ crates/app/src/presenters/effects.rs
 crates/ui-kit/src/parameters/controls.rs
 crates/effects/src/
 crates/instruments/src/
-crates/plugin-host/src/
 crates/sound-kit/src/
 
 # Project window, sharing, people and history.

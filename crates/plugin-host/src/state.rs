@@ -99,13 +99,13 @@ impl<'a> State<'a> {
 
 fn take<'a>(rest: &mut &'a [u8], count: usize) -> Result<&'a [u8], HostError> {
     rest.split_off(..count)
-        .ok_or(HostError::InvalidState("incomplete"))
+        .ok_or(HostError::InvalidState("it is incomplete"))
 }
 
 fn take_blob<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], HostError> {
     let (length, blob) = rest
         .split_first_chunk()
-        .ok_or(HostError::InvalidState("incomplete"))?;
+        .ok_or(HostError::InvalidState("it is incomplete"))?;
     *rest = blob;
     // A length that does not fit in memory is certainly beyond the end.
     let length = usize::try_from(u64::from_le_bytes(*length)).unwrap_or(usize::MAX);

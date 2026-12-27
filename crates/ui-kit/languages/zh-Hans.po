@@ -9,6 +9,10 @@ msgctxt "list"
 msgid ", "
 msgstr "、"
 
+msgctxt "what"
+msgid "32-bit processing"
+msgstr "32 位处理"
+
 msgid "A file of the others is still on its way."
 msgid_plural "{n} files of the others are still on their way."
 msgstr[0] "其他人还有 {n} 个文件没有传到。"
@@ -41,6 +45,10 @@ msgstr "音频单元"
 msgid "Audio Units"
 msgstr "音频单元"
 
+msgctxt "reason"
+msgid "AudioComponentRegister failed. Check the Audio Unit codes and access to AudioToolbox."
+msgstr "AudioComponentRegister 失败。请检查音频单元的代码和对 AudioToolbox 的访问。"
+
 msgctxt "month"
 msgid "Aug"
 msgstr "8月"
@@ -51,6 +59,9 @@ msgstr "自动输入监听"
 msgid "Autopunch Mode"
 msgstr "自动插入模式"
 
+msgid "BPM"
+msgstr "BPM"
+
 msgid "Bounce"
 msgstr "并轨"
 
@@ -59,6 +70,46 @@ msgstr "内建"
 
 msgid "Bypass"
 msgstr "旁通"
+
+msgctxt "reason"
+msgid "CLAP activation failed"
+msgstr "无法激活 CLAP 插件"
+
+msgctxt "reason"
+msgid "CLAP creation failed"
+msgstr "无法创建 CLAP 插件"
+
+msgctxt "what"
+msgid "CLAP descriptors"
+msgstr "CLAP 描述"
+
+msgctxt "what"
+msgid "CLAP factory"
+msgstr "CLAP 工厂"
+
+msgctxt "what"
+msgid "CLAP factory method"
+msgstr "CLAP 工厂方法"
+
+msgctxt "reason"
+msgid "CLAP init failed"
+msgstr "CLAP 初始化失败"
+
+msgctxt "reason"
+msgid "CLAP initialization in progress"
+msgstr "CLAP 正在初始化"
+
+msgctxt "what"
+msgid "CLAP state reader"
+msgstr "CLAP 设置的读取功能"
+
+msgctxt "why"
+msgid "CLAP state too large"
+msgstr "CLAP 设置过大"
+
+msgctxt "what"
+msgid "CLAP state writer"
+msgstr "CLAP 设置的写入功能"
 
 msgid "Cancel"
 msgstr "取消"
@@ -72,8 +123,26 @@ msgstr "跟随播放头位置"
 msgid "Category"
 msgstr "类别"
 
+msgctxt "reason"
+msgid "Check AudioComponents and factoryFunction in Info.plist."
+msgstr "请检查 Info.plist 中的 AudioComponents 和 factoryFunction。"
+
 msgid "Check for Updates…"
 msgstr "检查更新…"
+
+msgid "Check permissions on {file}. {error}"
+msgstr "请检查“{file}”的权限。{error}"
+
+msgctxt "reason"
+msgid "Check that this Audio Unit is installed and available on this Mac."
+msgstr "请检查这个音频单元是否已安装并能在这台 Mac 上使用。"
+
+msgctxt "reason"
+msgid "Check the Audio Unit codes."
+msgstr "请检查音频单元的代码。"
+
+msgid "Check the format and units of the parameter."
+msgstr "请检查参数的格式和单位。"
 
 msgid "Check the sharing certificate file given with --server-root. {error}"
 msgstr "请检查 --server-root 指定的共享证书文件。{error}"
@@ -214,8 +283,21 @@ msgstr "编辑"
 msgid "Empty"
 msgstr "空"
 
+msgid "Enter a finite parameter value between 0 and 1."
+msgstr "请输入 0 到 1 之间的参数值。"
+
+msgid "Enter a shorter value without null characters."
+msgstr "请输入较短且不含空字符的值。"
+
+msgid "Enter at most 127 UTF-16 units without null characters."
+msgstr "请最多输入 127 个 UTF-16 单位，且不含空字符。"
+
 msgid "Export"
 msgstr "导出"
+
+msgctxt "reason"
+msgid "Export the factoryFunction named in Info.plist."
+msgstr "请导出 Info.plist 中指定的 factoryFunction。"
 
 msgid "Extend Track Selection Down"
 msgstr "向下扩展轨道选择"
@@ -301,6 +383,12 @@ msgstr "输入监听"
 
 msgid "Instrument"
 msgstr "乐器"
+
+msgid "Invalid or read-only parameter"
+msgstr "参数无效或只读"
+
+msgid "Invalid parameter value"
+msgstr "参数值无效"
 
 msgid "It was built from source and does not update itself. The releases are on github.com/{repository}/releases."
 msgstr "这个版本是从源代码构建的，不会自动更新。正式发布的版本在 github.com/{repository}/releases。"
@@ -388,6 +476,9 @@ msgstr "无法更新 Moss。"
 msgid "Moss could not make the folder for templates. {error}"
 msgstr "Moss 无法创建模板文件夹。{error}"
 
+msgid "Moss has too many files open. Remove unused plug-ins, or wait if a bounce is running. Then try again."
+msgstr "Moss 打开的文件过多。请移除不用的插件；如果正在并轨，请等它完成。然后再试一次。"
+
 msgid "Moss hasn’t finished checking files for upload."
 msgstr "Moss 还没有检查完要上传的文件。"
 
@@ -403,6 +494,10 @@ msgstr[0] "Moss 还需要检查或上传 {n} 个文件。"
 
 msgid "Moss stopped while recording “{track}”."
 msgstr "Moss 在录制“{track}”时意外退出。"
+
+msgctxt "why"
+msgid "Moss was updated while it was running. Quit it and open it again"
+msgstr "Moss 在运行时已更新。请退出后重新打开"
 
 msgid "Moss will resume syncing when you reopen this project and connect to the server."
 msgstr "重新打开这个项目并连接到服务器后，Moss 会继续同步。"
@@ -470,8 +565,14 @@ msgstr "没有插件"
 msgid "No Templates"
 msgstr "没有模板"
 
+msgid "No audio plug-in found."
+msgstr "没有找到音频插件。"
+
 msgid "No matching plug-ins"
 msgstr "没有匹配的插件"
+
+msgid "No parameter values"
+msgstr "没有参数值"
 
 msgid "Normalize Region Gain…"
 msgstr "正常化片段增益…"
@@ -508,6 +609,9 @@ msgstr "打开…"
 msgid "Other"
 msgstr "其他"
 
+msgid "Output {n}"
+msgstr "输出 {n}"
+
 msgid "Overlapping Audio Recordings"
 msgstr "重叠音频录音"
 
@@ -516,6 +620,15 @@ msgstr "重叠 MIDI 录音"
 
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
+
+msgid "Parameter {id}"
+msgstr "参数 {id}"
+
+msgid "Parameter {id} is unavailable."
+msgstr "参数 {id} 不可用。"
+
+msgid "Parameter {id} is unavailable. Refresh the parameter list."
+msgstr "参数 {id} 不可用。请刷新参数列表。"
 
 msgid "Paste"
 msgstr "粘贴"
@@ -546,6 +659,10 @@ msgstr "用它创建的项目不受影响。"
 
 msgid "Projects that began with the old one stay as they are."
 msgstr "用旧模板创建的项目不受影响。"
+
+msgctxt "reason"
+msgid "Provide an AudioComponents array in Contents/Info.plist."
+msgstr "请在 Contents/Info.plist 中提供 AudioComponents 数组。"
 
 msgid "Quantize Selected Regions"
 msgstr "量化所选片段"
@@ -619,6 +736,9 @@ msgstr "要替换模板“{name}”吗？"
 msgid "Report a Problem…"
 msgstr "报告问题…"
 
+msgid "Request at most 20,000 parameters at once."
+msgstr "一次最多请求 20,000 个参数。"
+
 msgid "Reset All Flex Edits"
 msgstr "还原所有 Flex 编辑"
 
@@ -663,6 +783,9 @@ msgstr "保存为模板…"
 
 msgid "Saved the template “{name}”."
 msgstr "已保存模板“{name}”。"
+
+msgid "Scan interrupted. Choose Scan Again to retry."
+msgstr "扫描已中断。请选取“重新扫描”来重试。"
 
 msgid "Scanning {done} of {total}"
 msgstr "正在扫描 {done} / {total}"
@@ -838,14 +961,61 @@ msgstr "接手乐器"
 msgid "Takes"
 msgstr "分段"
 
+msgid "The Audio Unit cannot read this value. Refresh the parameters."
+msgstr "音频单元无法读取这个值。请刷新参数。"
+
+msgctxt "reason"
+msgid "The Audio Unit could not start. Try again."
+msgstr "音频单元无法启动。请再试一次。"
+
+msgctxt "reason"
+msgid "The Audio Unit did not start in time. Try again."
+msgstr "音频单元没有及时启动。请再试一次。"
+
+msgid "The Audio Unit refused the value ({status}). Choose another value."
+msgstr "音频单元拒绝了这个值（{status}）。请选择其他值。"
+
 msgid "The current recording hasn’t reached the server."
 msgstr "当前的录音还没有传到服务器。"
 
 msgid "The latest plug-in settings files and their edits may not reach the server."
 msgstr "最新的插件设置文件和相关更改可能来不及传到服务器。"
 
+msgid "The plug-in cannot display this value."
+msgstr "插件无法显示这个值。"
+
+msgid "The plug-in cannot display this value. Use the normalized value."
+msgstr "插件无法显示这个值。请使用归一化的值。"
+
+msgid "The plug-in cannot receive parameter changes."
+msgstr "这个插件无法接收参数更改。"
+
+msgid "The plug-in could not read this value."
+msgstr "插件无法读取这个值。"
+
+msgid "The plug-in could not read this value. Check the format and units."
+msgstr "插件无法读取这个值。请检查格式和单位。"
+
+msgid "The plug-in is busy."
+msgstr "插件正忙。"
+
+msgid "The plug-in is busy. Try again."
+msgstr "插件正忙。请再试一次。"
+
+msgid "The plug-in refused this parameter value. Try another value."
+msgstr "插件拒绝了这个参数值。请尝试其他值。"
+
+msgid "The plug-in returned an invalid value."
+msgstr "插件返回的值无效。"
+
+msgid "The plug-in returned damaged parameter data. Reload it and try again."
+msgstr "插件返回的参数数据已损坏。请重新载入插件，然后再试一次。"
+
 msgid "The plug-in was inserted. Check permissions for the recent plug-ins list. {error}"
 msgstr "插件已插入。请检查最近使用的插件列表的权限。{error}"
+
+msgid "The processor refused the edit. Check the parameter value and try again."
+msgstr "处理器拒绝了这次编辑。请检查参数值，然后再试一次。"
 
 msgid "The project was closed before all files of the others were here."
 msgstr "其他人的文件还没有全部传到，项目就关闭了。"
@@ -865,6 +1035,12 @@ msgstr "未能保存模板“{name}”。{why}"
 msgid "This is Moss {version}."
 msgstr "当前版本是 Moss {version}。"
 
+msgid "This parameter is read-only. Choose another parameter."
+msgstr "这个参数是只读的。请选择其他参数。"
+
+msgid "This plug-in has no parameter controller."
+msgstr "这个插件没有参数控制器。"
+
 msgid "This plug-in is unavailable. Check Plug-ins in Settings and try again."
 msgstr "这个插件不可用。请查看设置中的“插件”，然后重试。"
 
@@ -874,6 +1050,10 @@ msgstr "这个项目通过 {server} 共享。要连接吗？"
 msgid "This project is still in the server's session list."
 msgstr "这个项目还列在服务器的共享项目列表里。"
 
+msgctxt "why"
+msgid "Timed out"
+msgstr "超时"
+
 msgid "Toggle Channel Strip Mute"
 msgstr "开关通道条静音"
 
@@ -882,6 +1062,9 @@ msgstr "开关通道条独奏"
 
 msgid "Toggle Track Record Enable"
 msgstr "开关轨道录音启用"
+
+msgid "Too many files are open. Close other apps and try again."
+msgstr "打开的文件过多。请关闭其他 App，然后再试一次。"
 
 msgid "Tools"
 msgstr "工具"
@@ -940,6 +1123,12 @@ msgstr "人声"
 msgid "Wait"
 msgstr "等待"
 
+msgid "Wait for the current scan to finish."
+msgstr "请等待当前扫描完成。"
+
+msgid "Wait for the other copy of Moss to finish scanning."
+msgstr "请等待另一个 Moss 完成扫描。"
+
 msgid "What's New in Moss"
 msgstr "Moss 新功能"
 
@@ -967,8 +1156,233 @@ msgstr "垂直缩小"
 msgid "Zoom to Fit Selection or All Contents"
 msgstr "缩放以适合所选内容或所有内容"
 
+msgctxt "what"
+msgid "audio processor"
+msgstr "音频处理器"
+
+msgctxt "why"
+msgid "belongs to another plugin"
+msgstr "属于另一个插件"
+
+msgctxt "reason"
+msgid "bundleEntry failed"
+msgstr "bundleEntry 失败"
+
+msgctxt "why"
+msgid "cannot encode the Audio Unit settings"
+msgstr "音频单元的设置无法编码"
+
+msgid "cannot start a plugin process: {why}"
+msgstr "无法启动插件进程：{why}"
+
+msgctxt "what"
+msgid "compatible CLAP entry"
+msgstr "兼容的 CLAP 入口"
+
+msgctxt "what"
+msgid "complete CLAP interface"
+msgstr "完整的 CLAP 接口"
+
+msgctxt "function"
+msgid "connecting the Audio Unit input"
+msgstr "连接音频单元输入"
+
+msgctxt "why"
+msgid "could not load CLAP state"
+msgstr "无法载入 CLAP 设置"
+
+msgctxt "why"
+msgid "could not save CLAP state"
+msgstr "无法存储 CLAP 设置"
+
+msgctxt "how"
+msgid "crashed ({status})"
+msgstr "已崩溃（{status}）"
+
+msgid "crashed while loading ({how})"
+msgstr "载入时崩溃（{how}）"
+
+msgctxt "why"
+msgid "damaged message"
+msgstr "消息已损坏"
+
+msgid "did not finish loading in time"
+msgstr "没有及时完成载入"
+
+msgctxt "why"
+msgid "expected a binary Audio Unit property list"
+msgstr "不是音频单元的二进制属性列表"
+
+msgctxt "why"
+msgid "expected an Audio Unit settings dictionary"
+msgstr "不是音频单元的设置词典"
+
+msgctxt "reason"
+msgid "invalid CLAP id"
+msgstr "CLAP ID 无效"
+
+msgctxt "reason"
+msgid "invalid bundle path"
+msgstr "包的路径无效"
+
+msgctxt "how"
+msgid "is out of reach ({error})"
+msgstr "无法访问（{error}）"
+
+msgctxt "reason"
+msgid "it has no plugin factory"
+msgstr "它没有插件工厂"
+
+msgctxt "why"
+msgid "it is incomplete"
+msgstr "它不完整"
+
+msgctxt "reason"
+msgid "it is not a bundle"
+msgstr "它不是一个包"
+
 msgid "macOS could not open the window. {error}"
 msgstr "macOS 无法打开窗口。{error}"
+
+msgctxt "what"
+msgid "mono or stereo float stream at this sample rate"
+msgstr "适合此采样速率的单声道或立体声浮点流"
+
+msgctxt "reason"
+msgid "no GetPluginFactory"
+msgstr "没有 GetPluginFactory"
+
+msgctxt "reason"
+msgid "no bundleEntry"
+msgstr "没有 bundleEntry"
+
+msgctxt "why"
+msgid "not a plugin state"
+msgstr "不是插件设置"
+
+msgid "not built for this Mac's processor"
+msgstr "不适合这台 Mac 的处理器"
+
+msgctxt "why"
+msgid "nothing is loaded"
+msgstr "没有载入任何插件"
+
+msgid "only note plug-ins found"
+msgstr "只找到了音符插件"
+
+msgid "plug-ins are not available on Linux yet"
+msgstr "Linux 上还不能使用插件"
+
+msgid "plugins must be used from the main thread"
+msgstr "插件只能在主线程上使用"
+
+msgctxt "why"
+msgid "plugins must be used from the main thread"
+msgstr "插件只能在主线程上使用"
+
+msgctxt "function"
+msgid "restoring Audio Unit settings"
+msgstr "恢复音频单元设置"
+
+msgctxt "how"
+msgid "scan stopped"
+msgstr "扫描已停止"
+
+msgctxt "function"
+msgid "setting the maximum block size"
+msgstr "设定最大块大小"
+
+msgctxt "what"
+msgid "settings to save"
+msgstr "可以存储的设置"
+
+msgctxt "what"
+msgid "such class"
+msgstr "这个类"
+
+msgctxt "why"
+msgid "the app was rebuilt while it was running"
+msgstr "App 在运行时已重新构建"
+
+msgid "the plugin could not be loaded: {reason}"
+msgstr "插件无法载入：{reason}"
+
+msgctxt "why"
+msgid "the plugin could not be loaded: {reason}"
+msgstr "插件无法载入：{reason}"
+
+msgid "the plugin failed in {function} (code {result})"
+msgstr "插件在 {function} 时出错（代码 {result}）"
+
+msgctxt "why"
+msgid "the plugin failed in {function} (code {result})"
+msgstr "插件在 {function} 时出错（代码 {result}）"
+
+msgid "the plugin has no editor"
+msgstr "插件没有自己的窗口"
+
+msgctxt "why"
+msgid "the plugin has no editor"
+msgstr "插件没有自己的窗口"
+
+msgid "the plugin has no {what}"
+msgstr "插件没有 {what}"
+
+msgctxt "why"
+msgid "the plugin has no {what}"
+msgstr "插件没有 {what}"
+
+msgid "the plugin {how}"
+msgstr "插件 {how}"
+
+msgid "the saved plugin state is invalid: {why}"
+msgstr "存储的插件设置无效：{why}"
+
+msgctxt "why"
+msgid "the saved plugin state is invalid: {why}"
+msgstr "存储的插件设置无效：{why}"
+
+msgid "the scan could not run: {error}"
+msgstr "无法扫描：{error}"
+
+msgid "the scan result is damaged"
+msgstr "扫描结果已损坏"
+
+msgctxt "reason"
+msgid "too many CLAP descriptors"
+msgstr "CLAP 描述过多"
+
+msgctxt "why"
+msgid "unexpected data at the end"
+msgstr "末尾有多余的数据"
+
+msgctxt "why"
+msgid "unexpected second part"
+msgstr "有多余的第二部分"
+
+msgctxt "reason"
+msgid "unknown error"
+msgstr "未知错误"
+
+msgctxt "why"
+msgid "unknown version"
+msgstr "版本未知"
+
+msgctxt "what"
+msgid "valid CLAP audio ports"
+msgstr "有效的 CLAP 音频端口"
+
+msgctxt "what"
+msgid "valid CLAP id"
+msgstr "有效的 CLAP ID"
+
+msgctxt "how"
+msgid "was closed"
+msgstr "已关闭"
+
+msgctxt "how"
+msgid "was stopped"
+msgstr "已被停止"
 
 msgid "with {instrument}"
 msgstr "与 {instrument} 一起"
