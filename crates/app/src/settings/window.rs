@@ -1283,8 +1283,11 @@ impl Render for SettingsWindow {
             // Below what scrolls, so that nobody has to look for it.
             .children(notice.map(|s| {
                 let problem = widgets::text("settings-problem", s.clone());
-                let problem = problem.flex_none().px_6().pb_3();
-                problem.text_xs().text_color(theme::cycle())
+                let problem = problem.flex_none().px_6().py_3().border_t_1();
+                problem
+                    .border_color(theme::border())
+                    .text_xs()
+                    .text_color(theme::cycle())
             }))
     }
 }

@@ -1006,7 +1006,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ),
             ("", "Check the disk.", "请检查磁盘。"),
             ("", "Undo {label}: {why}", "撤销“{label}”：{why}"),
-            ("", "For {agent}: {why}", "{agent}：{why}"),
+            ("", "For {agent}: {why}", "给 {agent} 的消息：{why}"),
             ("", "Move Region", "移动片段"),
             ("", "{who} has deleted it", "{who} 把它删除了"),
         ];
@@ -1643,7 +1643,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             (
                 "Bounced to “Song”. Not in it, because the sound is missing here: “Alchemy”, \
                  “Keys” and 2 more.",
-                "已并轨到“Song”。这里缺少以下声音，所以其中没有它们：“Alchemy”、“Keys”和另外 2 个。",
+                "已并轨到“Song”。以下内容不在其中，因为这里缺少它们的声音：“Alchemy”、“Keys”和另外 2 个。",
             ),
             (
                 "“Kit” was not bounced. Nothing was changed. “Dr. Bass” crashed (signal 11). Try \
@@ -1688,7 +1688,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             (
                 "Recording “Kit” is downloading (0%). Wait and try again. If it stays at 0%, ask \
                  somebody who has the file to come online.",
-                "录音“Kit”正在下载 (0%)。请稍等一会儿再试。如果一直是 0%，请让有这个文件的人上线。",
+                "录音“Kit”正在下载（0%）。请稍等一会儿再试。如果一直是 0%，请让有这个文件的人上线。",
             ),
             (
                 "“Kit”, “Bass” and “Keys” are frozen. Unfreeze them first.",
