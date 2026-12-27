@@ -136,6 +136,9 @@ pub(crate) struct Recording {
     /// For tests: the disk refuses everything.
     #[cfg(test)]
     disk_is_full: bool,
+    /// For tests: the disk answers when they say so.
+    #[cfg(test)]
+    disk: Option<std::sync::Arc<power_cut_tests::SlowDisk>>,
     /// Files of earlier sessions, on their way into the project.
     recovering: Vec<AudioTake>,
     interrupted: Vec<InterruptedRecording>,
@@ -1811,6 +1814,8 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
 mod capture_random_tests;
 #[cfg(test)]
 mod capture_tests;
+#[cfg(test)]
+mod power_cut_tests;
 #[cfg(test)]
 mod punch_capture_tests;
 #[cfg(test)]
