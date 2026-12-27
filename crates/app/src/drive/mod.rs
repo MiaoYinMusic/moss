@@ -828,6 +828,8 @@ impl Driver {
     }
 
     async fn execute(&mut self, action: Action<'_>, cx: &mut AsyncApp) -> Result<String> {
+        // It can close the song before the next picture.
+        cx.update(|cx| marks::note_names(cx));
         match action {
             Action::Windows => {
                 return Ok(windows(cx)?
@@ -896,6 +898,7 @@ impl Driver {
             Action::Key(verb, stroke) => self.press(verb, stroke, cx).await?,
             Action::Menu(path) => self.choose_in_menu(path, cx).await?,
             Action::Type(text) => {
+                marks::never_translated(text);
                 self.frame(cx)?;
                 self.update(cx, |w, cx| type_text(w, cx, text))??;
             }

@@ -78,7 +78,8 @@ pub fn clean_controls(controls: &mut [widgets::Control]) {
     with(|found| found.controls(controls));
 }
 
-/// Lines that can be the same as words of the window, such as headings of release notes.
+/// Lines that can be the same as words of the window, such as headings of release notes and names
+/// that a script types.
 pub fn never_translated(markdown: &str) {
     let lines = markdown.lines().map(|line| line.replace("**", ""));
     let lines = lines.map(|line| line.trim_start_matches(['#', '-', ' ']).to_owned());
@@ -89,7 +90,7 @@ fn song(cx: &App) -> Option<String> {
     application::project(cx).map(|it| format!("{:#?}", it.read(cx).project()))
 }
 
-/// After each picture.
+/// After each picture and before each step of a script.
 pub fn note_names(cx: &App) {
     with(|found| {
         if found.has_new
