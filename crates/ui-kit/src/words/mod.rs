@@ -253,7 +253,9 @@ impl Table {
             let after = sentences.get(*next).map_or(english.len(), |it| it.start);
             let space = &english[sentences[next - 1].end..after];
             // “。” is as wide as a full stop with its space.
-            let is_wide = self.language.stop != "." && !said.ends_with(|c: char| c.is_ascii());
+            let is_wide = self.language.stop != "."
+                && piece.is_some()
+                && !said.ends_with(|c: char| c.is_ascii());
             if space != " " || !is_wide {
                 said += space;
             }
@@ -605,6 +607,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             table.say(&format!("{import} {kit}")),
             "未导入“a. b”。No space. Free some. 文件已损坏。请替换。“Kit”没有片段。静音的不算。"
         );
+        let unknown = "Still looking… Try again later.";
+        assert_eq!(table.say(unknown), unknown);
     }
 
     #[test]
