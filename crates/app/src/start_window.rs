@@ -405,9 +405,9 @@ impl StartWindow {
         &self.data
     }
 
+    /// In the language of the window. A name in it can look like a text of Moss.
     pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let error: SharedString = error.into();
-        self.error = Some(words::say(&error).into());
+        self.error = Some(error.into());
         self.note = None;
         cx.notify();
     }
@@ -777,7 +777,7 @@ impl StartWindow {
         if text.starts_with("moss+server://") {
             self.add_link(text.parse(), cx);
         } else if text.starts_with("moss") {
-            self.set_error(why, cx);
+            self.set_error(words::say(why), cx);
         } else {
             self.set_error(t!("Paste an invitation or a server link."), cx);
         }
@@ -1175,7 +1175,7 @@ impl StartWindow {
     fn add_link(&mut self, link: Result<ServerLink, &'static str>, cx: &mut Context<Self>) {
         let link = match link {
             Ok(link) => link,
-            Err(reason) => return self.set_error(reason, cx),
+            Err(reason) => return self.set_error(words::say(reason), cx),
         };
         let Some(profile) = self.profile.clone() else {
             return self.set_error(t!("Open a Moss profile to add a server."), cx);
@@ -1192,9 +1192,11 @@ impl StartWindow {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.work = None;
-                match checked
-                    .and_then(|server| profile.add_server(server).map_err(|e| e.to_string()))
-                {
+                let added = checked.and_then(|server| {
+                    let added = profile.add_server(server);
+                    added.map_err(|error| words::say(&error.to_string()))
+                });
+                match added {
                     Ok(()) => {
                         this.invite
                             .update(cx, |field, cx| field.set_value(String::new(), false, cx));

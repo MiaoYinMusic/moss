@@ -28,6 +28,17 @@ pub struct Notice {
     pub at: SystemTime,
 }
 
+impl Notice {
+    /// To draw it. Chinese has no space between two names in quotes, so a line could only end
+    /// inside of a name.
+    pub fn with_breaks(&self) -> SharedString {
+        match self.text.contains("、“") {
+            true => self.text.replace("、“", "、\u{200b}“").into(),
+            false => self.text.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Notices {
     /// The newest is the last.
@@ -113,6 +124,17 @@ impl Notices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_can_end_between_two_names_in_quotes() {
+        let mut notices = Notices::default();
+        notices.tell("“Kit”、“Bass”和“Keys”已冻结。");
+        let drawn = notices.banner().unwrap().with_breaks();
+        assert_eq!(drawn.as_ref(), "“Kit”、\u{200b}“Bass”和“Keys”已冻结。");
+        notices.tell("“Kit”, “Bass” and “Keys” are frozen.");
+        let notice = notices.banner().unwrap();
+        assert_eq!(notice.with_breaks(), notice.text);
+    }
 
     #[test]
     fn a_banner_goes_away_but_stays_in_the_list() {

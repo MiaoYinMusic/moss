@@ -22,7 +22,7 @@ Crates below the window know no languages. They return finished English, and the
 So write whole sentences in those crates, each in one literal, and join finished ones with a space. Everything else that the window cannot take apart again stays half English:
 
 - A part that is one of a few, such as how a plug-in ended, is a value whose name is a context: `It {how} in a render.` The names in `CLOSED` in [words](../src/words/mod.rs) always have an entry there.
-- `SessionError::Io("The file could not be saved", error)` needs an entry for its first part only. What the system says stays English, unless people really meet it. Then it has an entry with its number, `No space left on device (os error {n})`.
+- `SessionError::Io("The file could not be saved", error)` needs an entry for its first part only. Errors of the system that people really meet have an entry, too, with their number: `No space left on device (os error {n})`. All others stay English.
 - Why an undo is not possible begins with who did something. A literal that starts with `has`, `uses` or `moved` needs two entries: `{who} has changed {thing} since` and `You have changed {thing} since`.
 - A list, such as `“{name}”, {items}`, has no letters. That is fine with a context.
 

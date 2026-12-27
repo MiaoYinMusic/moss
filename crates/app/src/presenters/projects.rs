@@ -317,8 +317,9 @@ pub fn short(name: &str) -> String {
     }
 }
 
+/// In the language of the window, like all errors here.
 fn sentence(e: impl Into<SessionError>) -> String {
-    e.into().to_string()
+    words::say(&e.into().to_string())
 }
 
 use gpui::{App, Entity, Task, Window, prelude::*};
