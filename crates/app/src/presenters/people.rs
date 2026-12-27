@@ -9,6 +9,7 @@ use moss_project_session::{
     ShareTarget, SharingState, SharingStatus,
 };
 
+use crate::presenters::together::{Capsule, Shows, Together};
 use crate::project_window::history_panel::{HistoryEvent, HistoryLine, HistoryPanel};
 use crate::project_window::people_panel::{
     CallData, PeopleData, PeopleEvent, PeoplePanel, PersonData, Transfer, TransferKind, VoiceData,
@@ -18,10 +19,6 @@ use crate::project_window::workspace::person_colour;
 use crate::widgets::icons::Icon;
 use crate::{widgets, widgets::theme};
 
-/// The button that switches Play together on takes no more than this.
-pub const TOGETHER: f32 = 116.0;
-/// The button for the microphone, with the gap beside it.
-pub const MICROPHONE: f32 = widgets::BAR_BUTTON + 1.0;
 const ONLY_HERE: &str = "This project is shared on this Mac only. To talk with people on other \
     computers, click Share and share it through a server.";
 
@@ -33,7 +30,7 @@ pub struct People {
     dialog: Option<EntityId>,
     history: Option<EntityId>,
     seen: u64,
-    online: Vec<PersonData>,
+    together: Option<Together>,
     connection: String,
     target: ShareTarget,
     call: Option<CallState>,
@@ -116,18 +113,14 @@ impl People {
                 problem: call.status.problem(),
             });
         }
-        let online = share
-            .people
-            .iter()
-            .filter(|p| p.online && share.state != ShareState::NotShared)
-            .cloned()
-            .collect::<Vec<_>>();
+        let together = Together::of(session);
+        data.together.clone_from(&together);
         let redraw = agents_changed
-            || online != self.online
+            || together != self.together
             || self.connection != data.connection
             || self.call.as_ref() != call;
         if redraw {
-            self.online = online;
+            self.together = together;
             self.connection.clone_from(&data.connection);
             self.call = call.cloned();
         }
@@ -146,54 +139,21 @@ impl People {
         redraw
     }
 
-    /// Beside the share button, if the project is shared. Those who play together
-    /// are invited to be joined by name.
-    pub fn together_button(&self, session: &Session) -> Option<Stateful<Div>> {
-        session.sharing().invite.as_ref()?;
-        let is_on = session.follow_state().is_following;
-        let other = self.online.iter().find(|p| p.together && !p.you);
-        let is_invited = other.is_some() && !is_on;
-        let follow = session.follow_state();
-        let leader = match follow.leader {
-            Some(id) if id == session.editor().me() => "You started it. ".to_owned(),
-            Some(id) => session
-                .project()
-                .person(id)
-                .map_or_else(String::new, |leader| {
-                    format!("{} started it. ", leader.name)
-                }),
-            None => String::new(),
-        };
-        let (label, tip) = match (other, is_on) {
-            (Some(other), false) => (
-                format!("Join {}", short(&other.name)),
-                format!("Play what {} plays", other.name),
-            ),
-            (Some(_), true) => (
-                "Play together".to_owned(),
-                format!(
-                    "{leader}Whoever presses Play or Stop does it for everybody. \
-                    Click to play alone"
-                ),
-            ),
-            (None, true) => (
-                "Play together".to_owned(),
-                "Nobody else plays together with you at the moment".to_owned(),
-            ),
-            (None, false) => (
-                "Play together".to_owned(),
-                "Everybody in this project hears what any of you plays".to_owned(),
-            ),
-        };
-        let button = widgets::bar_text("play-together", label, is_on.then(theme::accent))
-            .max_w(px(TOGETHER))
-            .overflow_hidden()
-            .when(is_invited, |button| button.text_color(theme::accent()))
-            .tooltip(widgets::tip(tip));
-        Some(button)
+    /// None if the project is not shared.
+    pub fn together(&self) -> Option<&Together> {
+        self.together.as_ref()
     }
 
-    /// Beside the button for playing together, if people elsewhere can be in the project.
+    /// What there is in the capsule of the people, if the project is shared.
+    pub fn capsule(&self, has_microphone: bool) -> Option<Capsule> {
+        Some(Capsule {
+            others: self.together()?.others.len(),
+            has_microphone,
+            has_agent: !self.agents.connected.is_empty(),
+        })
+    }
+
+    /// Beside the halves for playing together, if people elsewhere can be in the project.
     pub fn microphone_button(&self, session: &Session) -> Option<Stateful<Div>> {
         let call = call(session)?;
         let is_on = call.microphone;
@@ -220,35 +180,66 @@ impl People {
         Some(button.tooltip(widgets::tip(tip)))
     }
 
-    /// How many people the share button has to show.
+    /// The bar of a shared project, with whoever this says.
     #[cfg(test)]
-    pub fn pretend_online(&mut self, names: &[&str]) {
-        let person = |name: &&str| PersonData {
-            id: [0; 16],
-            name: (*name).to_owned(),
-            colour: theme::accent(),
-            you: false,
-            status: String::new(),
-            online: true,
-            together: true,
-            voice: None,
+    pub fn pretend(&mut self, together: Together) {
+        self.together = Some(together);
+    }
+
+    #[cfg(test)]
+    pub fn pretend_agent(&mut self) {
+        self.agents.connected = vec![(1, "Agent".to_owned())];
+    }
+
+    #[cfg(test)]
+    pub fn pretend_work(&mut self, label: &str) {
+        self.agents.working = Some(label.to_owned());
+    }
+
+    pub fn share_button(&self, capsule: Option<&Capsule>, shows: Shows) -> Stateful<Div> {
+        let is_wide = matches!(shows, Shows::All | Shows::ShareFaces);
+        let sign = self.agents.sign(!is_wide);
+        let online = self.together().map_or_else(Vec::new, Together::online);
+        // Nobody can be here yet, so this is what to do about it.
+        let invite = match online.is_empty() {
+            true => theme::accent(),
+            false => theme::text(),
         };
-        self.online = names.iter().map(person).collect();
-    }
-
-    pub fn online(&self) -> usize {
-        self.online.len()
-    }
-
-    pub fn share_button(&self, has_word: bool, compact: bool) -> Stateful<Div> {
-        let tip = self.connection.clone();
-        let sign = self.agents.sign();
-        let faces = if compact { &[][..] } else { &self.online };
-        share_dialog::share_button(faces, has_word && sign.is_none())
+        let button = match capsule {
+            None => share_dialog::share_button(sign.is_none(), Some(invite), &[]),
+            Some(capsule) => {
+                // The sign of the agents takes the place of the word, or of the icon.
+                let has_word = shows == Shows::All && sign.is_none();
+                let online = match shows {
+                    Shows::ShareFaces => &online[..],
+                    _ => &[],
+                };
+                let has_icon = match shows {
+                    Shows::All => !has_word,
+                    Shows::ShareFaces => online.is_empty(),
+                    _ => sign.is_none(),
+                };
+                share_dialog::share_button(has_word, has_icon.then_some(invite), online)
+                    .w(px(capsule.share_width(shows)))
+                    .px_0()
+                    .gap_0()
+                    .justify_center()
+            }
+        };
+        button
             .relative()
             .children(sign)
-            .children(self.agents.popup())
-            .tooltip(widgets::tip(tip))
+            .tooltip(widgets::tip(self.connection.clone()))
+    }
+
+    /// The question of an agent, or what one does right now, which begins at `top` in the
+    /// window. It hangs from the Share button.
+    pub fn agent_popup(&self, top: f32) -> Option<Div> {
+        self.agents.popup(top)
+    }
+
+    pub fn agent_asks(&self) -> bool {
+        self.agents.asks()
     }
 
     pub fn people_event(&self, session: &mut Session, event: &PeopleEvent) {
@@ -382,7 +373,7 @@ impl People {
 }
 
 /// The first name, for a button.
-fn short(name: &str) -> String {
+pub fn short(name: &str) -> String {
     let first = name.split_whitespace().next().unwrap_or("");
     match first.char_indices().nth(11) {
         Some((end, _)) => format!("{}…", &first[..end]),
@@ -390,7 +381,7 @@ fn short(name: &str) -> String {
     }
 }
 
-fn person(project: &Project, state: PersonState) -> PersonData {
+pub fn person(project: &Project, state: PersonState) -> PersonData {
     let name = |id| {
         project
             .track(id)
@@ -404,7 +395,7 @@ fn person(project: &Project, state: PersonState) -> PersonData {
         },
         (_, true, true) => "Playing together".to_owned(),
         (_, true, false) => "Playing alone".to_owned(),
-        (_, false, true) => "Play together is on".to_owned(),
+        (_, false, true) => "Play Together is on".to_owned(),
         (_, false, false) => String::new(),
     };
     if let Some(track) = state.selected_track
@@ -535,7 +526,7 @@ fn presence(
     (
         PeopleData {
             people,
-            together: follow.is_following,
+            together: None,
             started_by,
             connection: share.connection(),
             call: None,
@@ -986,8 +977,8 @@ mod tests {
         assert_eq!((result.name.as_str(), result.pan), ("Keys", 0.));
     }
 
-    #[gpui::test]
-    fn room_data_and_one_switch(cx: &mut TestAppContext) {
+    #[test]
+    fn room_data() {
         let mut rig = Rig::new("Sam");
         let vocals = rig
             .edit(|e| e.add_track(TrackKind::Audio, "Vocals", None))
@@ -1023,6 +1014,7 @@ mod tests {
             FollowState {
                 is_following: true,
                 leader: Some(id),
+                ..FollowState::default()
             },
             vec![],
         );
@@ -1038,12 +1030,26 @@ mod tests {
         assert_eq!(data.people[0].colour, Hsla::from(rgb(0x123456)));
         assert_eq!(data.connection, share.connection());
         assert!(data.connection.contains("2 changes waiting"));
-        let (view, cx) = cx.add_window_view(|_, _| PeoplePanel::default());
-        let mut events = cx.events(&view);
-        view.update(cx, |v, cx| v.set_data(data, cx));
-        cx.run_until_parked();
-        let button = cx.debug_bounds("together").unwrap().center();
-        cx.simulate_click(button, Default::default());
-        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(false));
+    }
+
+    /// The words are those of the control bar.
+    #[test]
+    fn the_list_says_who_plays_together() {
+        let rig = Rig::new("Sam");
+        let me = rig.people().remove(0);
+        for (is_playing, is_following, status) in [
+            (true, true, "Playing together"),
+            (true, false, "Playing alone"),
+            (false, true, "Play Together is on"),
+            (false, false, ""),
+        ] {
+            let state = PersonState {
+                selected_track: None,
+                is_playing,
+                is_following,
+                ..me.clone()
+            };
+            assert_eq!(super::person(rig.project(), state).status, status);
+        }
     }
 }

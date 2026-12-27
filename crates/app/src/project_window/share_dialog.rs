@@ -1,12 +1,13 @@
 //! File > Share and the control bar button. Leaving a relay affects only this copy.
 
+use crate::presenters::together;
 use crate::project_window::people_panel::PersonData;
 use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 use gpui::{
-    ClipboardItem, Context, Div, EventEmitter, FocusHandle, MouseButton, Stateful, Window, div,
-    prelude::*, px,
+    ClipboardItem, Context, Div, EventEmitter, FocusHandle, Hsla, MouseButton, Stateful, Window,
+    div, prelude::*, px,
 };
 use moss_project_session::ShareTarget;
 
@@ -157,31 +158,20 @@ enum Question {
     Move,
 }
 
-/// Attach the same click handler as File > Share. The faces or the icon are enough
-/// where there is no room for the word.
-pub fn share_button(people: &[PersonData], has_word: bool) -> Stateful<Div> {
-    let online = people.iter().filter(|person| person.online);
-    let count = online.clone().count();
+/// Attach the same click handler as File > Share. The icon of an invitation or the faces are
+/// enough where there is no room for the word.
+pub fn share_button(has_word: bool, invite: Option<Hsla>, online: &[PersonData]) -> Stateful<Div> {
     widgets::bar_text("show-share", if has_word { "Share" } else { "" }, None)
+        .flex_row_reverse()
         .when(!has_word, |button| button.gap_0().px(px(8.0)))
-        // Nobody can be here yet, so this is what to do about it.
-        .when(count == 0, |button| {
+        .when_some(invite, |button, color| {
             button
-                .text_color(theme::accent())
-                .child(icon(Icon::Invite, 17.0, theme::accent()))
-                .flex_row_reverse()
+                .text_color(color)
+                .child(icon(Icon::Invite, 17.0, color))
         })
-        .when(count > 0, |button| button.pr(px(4.0)))
-        .child(
-            div()
-                .flex()
-                .children(online.take(3).enumerate().map(|(index, person)| {
-                    // Like cards in a hand.
-                    let badge = person.badge().border_2().border_color(theme::capsule());
-                    badge.size(px(26.0)).when(index > 0, |b| b.ml(px(-6.0)))
-                })),
-        )
-        .when(count > 3, |button| button.child(format!("+{}", count - 3)))
+        .when(!online.is_empty(), |button| {
+            button.child(together::faces(online, together::FACE, theme::capsule()))
+        })
 }
 
 pub struct ShareDialog {

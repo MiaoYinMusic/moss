@@ -1492,6 +1492,7 @@ pub(crate) mod preview {
     use super::*;
     use crate::args::Args;
     use crate::musical_typing::MusicalTyping;
+    use crate::presenters::together::{Me, Together};
     use crate::project_window::history_panel::{HistoryLine, HistoryPanel};
     use crate::project_window::people_panel::{
         CallData, PeopleData, PeoplePanel, PersonData, Transfer, TransferKind, VoiceData,
@@ -1507,7 +1508,8 @@ pub(crate) mod preview {
 
     struct Preview {
         view: AnyView,
-        bar: Option<Vec<PersonData>>,
+        /// Whether the button for sharing invites somebody, if it is there.
+        invites: Option<bool>,
     }
 
     impl Render for Preview {
@@ -1518,12 +1520,13 @@ pub(crate) mod preview {
                 .bg(theme::window())
                 .text_color(theme::text())
                 .text_size(px(13.0))
-                .children(self.bar.as_ref().map(|people| {
+                .children(self.invites.map(|invites| {
+                    let invite = invites.then(theme::accent);
                     div()
                         .flex()
                         .justify_end()
                         .p_2()
-                        .child(share_button(people, true))
+                        .child(share_button(true, invite, &[]))
                 }))
                 .child(self.view.clone())
         }
@@ -1622,7 +1625,7 @@ pub(crate) mod preview {
             status: status.into(),
         })
         .collect();
-        let mut bar = None;
+        let mut invites = None;
         let view: AnyView = match name {
             "field" | "field-selection" | "field-narrow" => {
                 crate::widgets::text_field::preview(name, window, cx)
@@ -1645,7 +1648,7 @@ pub(crate) mod preview {
                         view.set_data(
                             PeopleData {
                                 people,
-                                together: true,
+                                together: Some(Together::pretend(Me::Here, &["Jamie"], 1)),
                                 call: Some(CallData {
                                     on: true,
                                     problem: None,
@@ -1788,11 +1791,7 @@ pub(crate) mod preview {
                 } else {
                     invite
                 };
-                bar = Some(if state == ShareState::NotShared {
-                    vec![]
-                } else {
-                    people.clone()
-                });
+                invites = Some(state == ShareState::NotShared);
                 cx.new(|cx| {
                     let mut dialog = ShareDialog::new(window, cx);
                     let people = if is_new { vec![] } else { people };
@@ -1827,7 +1826,7 @@ pub(crate) mod preview {
                 .into()
             }
         };
-        Preview { view, bar }
+        Preview { view, invites }
     }
 }
 

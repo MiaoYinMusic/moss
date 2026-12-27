@@ -505,7 +505,9 @@ pub fn access(cx: &mut App, id: u64, allow: bool) {
 }
 
 impl Status {
-    pub fn sign(&self) -> Option<gpui::Stateful<gpui::Div>> {
+    /// On the Share button. Where there is room for nothing but this, a click on it is for
+    /// sharing.
+    pub fn sign(&self, is_only_this: bool) -> Option<gpui::Stateful<gpui::Div>> {
         use gpui::{prelude::*, px};
         let (_, name) = self.connected.first()?;
         let text = if self.connected.len() == 1 {
@@ -513,23 +515,28 @@ impl Status {
         } else {
             format!("{} agents", self.connected.len())
         };
-        Some(
-            crate::widgets::button("agents-sign", "AI")
-                .rounded_full()
-                .text_xs()
-                .text_color(crate::widgets::theme::accent())
-                .px(px(6.))
-                .tooltip(crate::widgets::tip(format!(
-                    "{text} · Open Agents settings"
-                )))
-                .on_click(|_, _, cx| {
-                    cx.stop_propagation();
-                    cx.defer(crate::settings_window::open_agents);
-                }),
-        )
+        let sign = crate::widgets::button("agents-sign", "AI")
+            .rounded_full()
+            .text_xs()
+            .text_color(crate::widgets::theme::accent())
+            .px(px(6.));
+        if is_only_this {
+            return Some(sign.tooltip(crate::widgets::tip(format!("{text} · Share"))));
+        }
+        let tip = crate::widgets::tip(format!("{text} · Open Agents settings"));
+        Some(sign.tooltip(tip).on_click(|_, _, cx| {
+            cx.stop_propagation();
+            cx.defer(crate::settings_window::open_agents);
+        }))
     }
 
-    pub fn popup(&self) -> Option<gpui::Div> {
+    /// A question waits for an answer.
+    pub fn asks(&self) -> bool {
+        self.asking.is_some() || self.plugin.is_some()
+    }
+
+    /// In the Share button. What an agent does right now begins at `top` in the window.
+    pub fn popup(&self, top: f32) -> Option<gpui::Div> {
         use crate::widgets::{self, Floating};
         use gpui::{Anchor, FontWeight, anchored, deferred, div, prelude::*, px};
         let panel = div()
@@ -631,11 +638,7 @@ impl Status {
                 .absolute()
                 // What it does comes up again and again. Show it over the lanes,
                 // where it hides no buttons and clicks go through it.
-                .top(px(if self.asking.is_some() || self.plugin.is_some() {
-                    42.
-                } else {
-                    118.
-                }))
+                .top(px(if self.asks() { 42. } else { top - 12. }))
                 .right_0()
                 .child(deferred(at).priority(3)),
         )
