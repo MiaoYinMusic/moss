@@ -6,6 +6,7 @@ use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point,
     Window, div, prelude::*, px,
 };
+use moss_ui_kit::words::{self, Text};
 
 use crate::mixer::channel_strip::{Positions, StripData, StripEvent, StripKind, WIDTH};
 use crate::mixer::plugin_menu::PluginCatalog;
@@ -53,7 +54,7 @@ impl RegionVersion {
         }
         let choices = self.choices.iter();
         let choices = choices.map(|(id, name)| (Some(*id), name.clone()));
-        std::iter::once((None, "Automatic".to_owned()))
+        std::iter::once((None, t!("Automatic").to_owned()))
             .chain(choices)
             .collect()
     }
@@ -100,17 +101,18 @@ impl Quantize {
         }
     }
 
+    /// In English, as it is also an id.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Off => "Off",
+            Self::Off => n!("Off").0,
             Self::Quarter => "1/4",
             Self::Eighth => "1/8",
             Self::Sixteenth => "1/16",
             Self::ThirtySecond => "1/32",
-            Self::QuarterTriplet => "1/4 Triplet",
-            Self::EighthTriplet => "1/8 Triplet",
-            Self::SixteenthTriplet => "1/16 Triplet",
-            Self::ThirtySecondTriplet => "1/32 Triplet",
+            Self::QuarterTriplet => n!("1/4 Triplet").0,
+            Self::EighthTriplet => n!("1/8 Triplet").0,
+            Self::SixteenthTriplet => n!("1/16 Triplet").0,
+            Self::ThirtySecondTriplet => n!("1/32 Triplet").0,
         }
     }
 }
@@ -219,11 +221,12 @@ pub(crate) enum QField {
 
 impl QField {
     pub const ALL: [Self; 3] = [Self::Swing, Self::Strength, Self::Range];
+    /// In English, as it is also an id.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Swing => "Q-Swing",
-            Self::Strength => "Q-Strength",
-            Self::Range => "Q-Range",
+            Self::Swing => n!("Q-Swing").0,
+            Self::Strength => n!("Q-Strength").0,
+            Self::Range => n!("Q-Range").0,
         }
     }
     pub fn value(self, q: moss_project_model::QuantizeOptions) -> String {
@@ -480,27 +483,26 @@ impl Inspector {
         let mut panel = box_frame();
         let regions = &self.regions;
         let Some(first) = regions.first() else {
-            return panel.child(header("Region").child("No Selection"));
+            return panel.child(header(t!("Region")).child(t!("No Selection")));
         };
         let name = if regions.len() == 1 {
             first.name.clone()
         } else {
-            format!("{} Regions", regions.len())
+            t!(regions.len(), "{n} Region" | "{n} Regions")
         };
         let mute = common(regions, |r| r.muted);
         let looped = common(regions, |r| r.looped);
-        let toggle = |label: &'static str, on: Option<bool>| {
-            let title = if on.is_none() {
-                format!("– {label}")
-            } else {
-                label.into()
-            };
-            widgets::toggle(label, title, on == Some(true))
+        let mixed = |label: &str, on: Option<bool>| match on {
+            None => format!("– {label}"),
+            Some(_) => label.to_owned(),
+        };
+        let toggle = |label: Text, on: Option<bool>| {
+            widgets::toggle(label.0, mixed(label.look_up(), on), on == Some(true))
                 .h(px(22.))
                 .flex_1()
         };
         panel = panel
-            .child(header("Region").child(self.editable(
+            .child(header(t!("Region")).child(self.editable(
                 Property::RegionName,
                 "region-name",
                 name,
@@ -513,31 +515,31 @@ impl Inspector {
                     .gap(px(6.))
                     .pb_1()
                     .child(
-                        toggle("Mute", mute).on_click(cx.listener(move |this, _, _, cx| {
+                        toggle(n!("Mute"), mute).on_click(cx.listener(move |this, _, _, cx| {
                             cx.emit(RegionEvent::SetMute {
                                 regions: this.ids(),
                                 muted: mute != Some(true),
                             });
                         })),
                     )
-                    .child(
-                        toggle("Loop", looped).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(toggle(n!("Loop"), looped).on_click(cx.listener(
+                        move |this, _, _, cx| {
                             cx.emit(RegionEvent::SetLoop {
                                 regions: this.ids(),
                                 looped: looped != Some(true),
                             });
-                        })),
-                    ),
+                        },
+                    ))),
             );
         if regions.iter().all(|r| r.quantize.is_some()) {
             let q = common(regions, |r| r.quantize).flatten();
             let name = if q == Some(Quantize::Off) {
-                "Apply…"
+                t!("Apply…")
             } else {
-                q.map_or("—", Quantize::label)
+                q.map_or("—", |q| words::text("", q.label()))
             };
             panel = panel.child(
-                header("Quantize").child(
+                header(t!("Quantize")).child(
                     widgets::button("quantize", name)
                         .h(px(22.))
                         .flex_1()
@@ -564,7 +566,7 @@ impl Inspector {
                 ),
             );
         }
-        let number = |label, property, value: Option<String>| {
+        let number = |label: Text, property, value: Option<String>| {
             let shown = match &value {
                 Some(text) if matches!(property, Property::FadeIn | Property::FadeOut) => {
                     format!("{text} ms")
@@ -582,8 +584,8 @@ impl Inspector {
                 Some(text) => text.clone(),
                 None => "—".into(),
             };
-            header(label).child(
-                self.editable(property, label, shown, value.unwrap_or_default(), cx)
+            header(label.look_up()).child(
+                self.editable(property, label.0, shown, value.unwrap_or_default(), cx)
                     .text_right()
                     .font_features(widgets::even_digits())
                     .bg(theme::lcd())
@@ -593,7 +595,7 @@ impl Inspector {
         // Swing, strength and range are for notes. Recordings have a list of their own.
         if regions.iter().all(|r| r.velocity.is_some()) {
             panel = panel.child(
-                widgets::toggle("region-more", "More", self.more)
+                widgets::toggle("region-more", t!("More"), self.more)
                     .h(px(22.))
                     .child(widgets::chevron())
                     .on_click(cx.listener(|p, _, _, cx| {
@@ -604,7 +606,7 @@ impl Inspector {
             if self.more {
                 for field in QField::ALL {
                     panel = panel.child(number(
-                        field.label(),
+                        Text(field.label()),
                         Property::Quantize(field),
                         Some(field.value(self.q)),
                     ));
@@ -612,7 +614,7 @@ impl Inspector {
             }
             if self.has_fx {
                 panel = panel.child(
-                    widgets::button("apply-midi-fx", "Apply MIDI Effects to Region")
+                    widgets::button("apply-midi-fx", t!("Apply MIDI Effects to Region"))
                         .h(px(24.))
                         .justify_center()
                         .on_click(cx.listener(|p, _, _, cx| {
@@ -625,7 +627,7 @@ impl Inspector {
             r.transpose.is_some() && r.fine_tune.is_some() == regions[0].fine_tune.is_some()
         }) {
             panel = panel.child(number(
-                "Transpose",
+                n!("Transpose"),
                 Property::Transpose,
                 common(regions, |r| r.transpose)
                     .flatten()
@@ -634,7 +636,7 @@ impl Inspector {
         }
         if regions.iter().all(|r| r.fine_tune.is_some()) {
             panel = panel.child(number(
-                "Fine Tune",
+                n!("Fine Tune"),
                 Property::FineTune,
                 common(regions, |r| r.fine_tune)
                     .flatten()
@@ -643,7 +645,7 @@ impl Inspector {
         }
         if regions.iter().all(|r| r.velocity.is_some()) {
             panel = panel.child(number(
-                "Velocity",
+                n!("Velocity"),
                 Property::Velocity,
                 common(regions, |r| r.velocity)
                     .flatten()
@@ -652,7 +654,7 @@ impl Inspector {
         }
         if regions.iter().all(|r| r.gain_db.is_some()) {
             panel = panel.child(number(
-                "Gain",
+                n!("Gain"),
                 Property::Gain,
                 common(regions, |r| r.gain_db)
                     .flatten()
@@ -661,8 +663,8 @@ impl Inspector {
         }
         if regions.iter().all(|r| r.fades_ms.is_some()) {
             for (label, property) in [
-                ("Fade In", Property::FadeIn),
-                ("Fade Out", Property::FadeOut),
+                (n!("Fade In"), Property::FadeIn),
+                (n!("Fade Out"), Property::FadeOut),
             ] {
                 let value = common(regions, |r| {
                     r.fades_ms
@@ -680,11 +682,7 @@ impl Inspector {
             panel = panel.child(
                 widgets::toggle(
                     "follow",
-                    if follow.is_none() {
-                        "– Follow Tempo"
-                    } else {
-                        "Follow Tempo"
-                    },
+                    mixed(t!("Follow Tempo"), follow),
                     follow == Some(true),
                 )
                 .h(px(22.))
@@ -701,9 +699,9 @@ impl Inspector {
             let stretch =
                 common(regions, |r| r.stretch).map(|s| format!("{}", (s * 10000.).round() / 100.));
             panel = panel
-                .child(number("Stretch", Property::Stretch, stretch))
+                .child(number(n!("Stretch"), Property::Stretch, stretch))
                 .child(
-                    widgets::toggle("region-more", "More", self.more)
+                    widgets::toggle("region-more", t!("More"), self.more)
                         .h(px(22.))
                         .child(widgets::chevron())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -715,7 +713,7 @@ impl Inspector {
                 let reason = regions.iter().find_map(|r| r.reverse_reason);
                 let checked = common(regions, |r| r.reverse) == Some(true);
                 let reverse = widgets::checkbox("region-reverse", checked)
-                    .child("Reverse")
+                    .child(t!("Reverse"))
                     .h(px(22.));
                 panel = if let Some(reason) = reason {
                     panel
@@ -739,18 +737,18 @@ impl Inspector {
                         .map(|n| format!("{n:+}"))
                 };
                 panel = panel
-                    .child(number("In Curve", Property::CurveIn, curve(true)))
-                    .child(number("Out Curve", Property::CurveOut, curve(false)));
+                    .child(number(n!("In Curve"), Property::CurveIn, curve(true)))
+                    .child(number(n!("Out Curve"), Property::CurveOut, curve(false)));
                 let kind = common(regions, |r| r.fade_type);
                 let buttons = [
-                    ("Out", FadeType::Out),
-                    ("X", FadeType::X),
-                    ("EqP", FadeType::EqP),
-                    ("X S", FadeType::XS),
+                    ("Out", t!("Out" as fade), FadeType::Out),
+                    ("X", "X", FadeType::X),
+                    ("EqP", "EqP", FadeType::EqP),
+                    ("X S", "X S", FadeType::XS),
                 ];
-                panel =
-                    panel.child(div().flex().gap_1().children(buttons.map(|(label, value)| {
-                        widgets::toggle(label, label, Some(value) == kind)
+                panel = panel.child(div().flex().gap_1().children(buttons.map(
+                    |(id, label, value)| {
+                        widgets::toggle(id, label, Some(value) == kind)
                             .flex_1()
                             .h(px(22.))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -759,13 +757,14 @@ impl Inspector {
                                     kind: value,
                                 })
                             }))
-                    })));
+                    },
+                )));
             }
         }
         if let [region] = regions.as_slice()
             && let Some(version) = &region.version
         {
-            let mut row = header("Version");
+            let mut row = header(t!("Version"));
             let lines = version.lines();
             if lines.is_empty() {
                 row = row.child(version.status);
@@ -816,9 +815,9 @@ impl Inspector {
             .justify_between()
             .children(choices.enumerate().map(|(i, colour)| {
                 let tip = if colour.is_none() {
-                    "Use Track Color"
+                    t!("Use Track Color")
                 } else {
-                    "Set Region Color"
+                    t!("Set Region Color")
                 };
                 div()
                     .id(("region-color", i))
@@ -851,7 +850,7 @@ impl Inspector {
 
     fn track_box(&self, cx: &Context<Self>) -> Div {
         let Some((track, name, kind)) = &self.track else {
-            return box_frame().child(header("Track").child("No Selection"));
+            return box_frame().child(header(t!("Track")).child(t!("No Selection")));
         };
         let shape = match kind {
             StripKind::Audio => Icon::Wave,
@@ -860,7 +859,7 @@ impl Inspector {
             StripKind::Bus | StripKind::Output => Icon::Mixer,
         };
         let mut panel = box_frame().child(
-            header("Track")
+            header(t!("Track"))
                 .child(icon(shape, 14.0, theme::text()))
                 .child(self.editable(
                     Property::TrackName,
@@ -876,7 +875,7 @@ impl Inspector {
         {
             let track = *track;
             panel = panel.child(
-                widgets::toggle("follow", "Follow Tempo", follow)
+                widgets::toggle("follow", t!("Follow Tempo"), follow)
                     .h(px(22.))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(StripEvent::SetFollowTempo {
@@ -947,7 +946,7 @@ impl Inspector {
                     .on_click(
                         cx.listener(move |this, _, w, cx| this.close_quantize(Some(q), w, cx)),
                     )
-                    .child(q.label());
+                    .child(words::text("", q.label()));
                 menu.keys.line(i, row)
             }));
         widgets::popup_at(

@@ -19,6 +19,20 @@ pub const COLORS: usize = crate::widgets::theme::TRACK_COLOURS;
 pub const DELAYS: std::ops::RangeInclusive<i32> = -5000..=5000;
 const FILE: &str = "settings.txt";
 
+/// Its `Display` is for the history and for agents.
+pub fn input_name(input: InputChannels) -> String {
+    let number = u32::from(input.first) + 1;
+    match input.stereo {
+        false => t!("Input {number}", number),
+        true => t!("Input {number}–{next}", number, next = number + 1),
+    }
+}
+
+/// For several tracks. Each takes the next input.
+pub fn inputs_from(input: InputChannels) -> String {
+    t!("{input} and following", input = input_name(input))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioSettings {
     /// None follows the system default, even when it changes.

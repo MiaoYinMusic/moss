@@ -66,22 +66,15 @@ crates/app/src/project_window/audio_panel/mod.rs
 crates/app/src/project_window/audio_panel/wave.rs
 crates/app/src/project_window/audio_panel/window.rs
 crates/app/src/project_window/bounce_dialog.rs
-crates/app/src/project_window/cards.rs
 crates/app/src/project_window/export_dialog.rs
 crates/app/src/project_window/history_panel.rs
-crates/app/src/project_window/inspector.rs
 crates/app/src/project_window/job_progress.rs
 crates/app/src/project_window/mod.rs
-crates/app/src/project_window/new_stack.rs
-crates/app/src/project_window/new_track.rs
-crates/app/src/project_window/new_track/details.rs
 crates/app/src/project_window/people_panel.rs
 crates/app/src/project_window/share_dialog.rs
 crates/app/src/project_window/side_panel.rs
 crates/app/src/project_window/template_dialog.rs
 crates/app/src/project_window/together_popup.rs
-crates/app/src/project_window/track_dialogs.rs
-crates/app/src/project_window/workspace.rs
 
 # Start window, Settings, updates and the questions of agents.
 crates/app/src/agents/mod.rs
