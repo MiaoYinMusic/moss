@@ -215,7 +215,7 @@ impl Freeze {
                 fs::remove_file(old)?;
             }
         }
-        fs::rename(complete, &path)?;
+        project_file::replace(complete, &path)?;
         Ok(path)
     }
 }

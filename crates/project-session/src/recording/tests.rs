@@ -789,6 +789,21 @@ fn the_microphone_is_closed_after_the_last_recording() {
     assert!(rig.recording.input.is_none());
 }
 
+/// Moss could not play there what it has recorded.
+#[cfg(windows)]
+#[test]
+fn audio_is_not_recorded_on_windows_yet() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    rig.arm_track(voice.unwrap(), true);
+    let why = "Recording audio is not available on Windows yet.";
+    let refused = rig.record().map_err(|error| error.to_string());
+    assert_eq!(refused, Err(why.to_owned()));
+    assert!(!rig.transport().recording && !rig.transport().playing);
+    let refused = rig.test_input(true).map_err(|error| error.to_string());
+    assert_eq!(refused, Err(why.to_owned()));
+}
+
 #[test]
 fn notes_that_the_disk_refuses_are_tried_again() {
     let mut rig = Rig::new("Anna");

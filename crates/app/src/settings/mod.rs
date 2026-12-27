@@ -11,7 +11,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use moss_midi_input::InputId;
-use moss_project_model::{InputChannels, OverlappingAudio, OverlappingMidi, PersonId};
+use moss_project_model::{
+    InputChannels, OverlappingAudio, OverlappingMidi, PersonId, project_file,
+};
 use moss_project_session::{KEYBOARD_TRANSPOSE, MOST_VOLUME_DB};
 use moss_ui_kit::words::Text;
 
@@ -143,9 +145,10 @@ impl Default for Settings {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn first_name() -> String {
-    std::env::var("USER").unwrap_or_else(|_| "Musician".into())
+    let variable = if cfg!(windows) { "USERNAME" } else { "USER" };
+    std::env::var(variable).unwrap_or_else(|_| "Musician".into())
 }
 
 #[cfg(target_os = "macos")]
@@ -227,7 +230,7 @@ impl Settings {
         let mut file = File::create_new(&tmp)?;
         file.write_all(self.encode().as_bytes())
             .and_then(|_| file.sync_all())
-            .and_then(|_| fs::rename(&tmp, folder.join(FILE)))
+            .and_then(|_| project_file::replace(&tmp, &folder.join(FILE)))
             .inspect_err(|_| {
                 let _ = fs::remove_file(tmp);
             })

@@ -145,6 +145,15 @@ impl PluginInfo {
     }
 }
 
+/// The opposite of `as_encoded_bytes`, for bytes that Moss wrote on this computer. A name that
+/// is not text gets lost on Windows.
+pub(crate) fn path_from(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    return <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes).into();
+    #[cfg(windows)]
+    return String::from_utf8_lossy(bytes).into_owned().into();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

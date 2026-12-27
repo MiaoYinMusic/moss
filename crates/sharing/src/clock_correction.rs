@@ -50,6 +50,14 @@ impl ClockCorrection {
 }
 
 fn started_ms() -> i64 {
+    wire::calendar() / 1_000 - since_start_ms()
+}
+
+#[cfg(windows)]
+use crate::windows::since_start_ms;
+
+#[cfg(unix)]
+fn since_start_ms() -> i64 {
     // Both count sleep, and go on evenly when somebody sets the clock. `Instant` stops on a
     // Mac that sleeps.
     #[cfg(target_os = "macos")]
@@ -62,7 +70,7 @@ fn started_ms() -> i64 {
     };
     // SAFETY: the call only writes to `time`. It cannot fail with a clock that exists.
     unsafe { libc::clock_gettime(SINCE_START, &mut time) };
-    wire::calendar() / 1_000 - (time.tv_sec * 1_000 + time.tv_nsec / 1_000_000)
+    time.tv_sec * 1_000 + time.tv_nsec / 1_000_000
 }
 
 #[cfg(test)]

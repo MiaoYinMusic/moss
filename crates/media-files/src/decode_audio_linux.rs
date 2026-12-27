@@ -1,11 +1,15 @@
-//! Audio files can't be decoded on Linux yet. Callers see an invalid file.
+//! Audio files can't be decoded on Linux and Windows yet. Callers see an invalid file.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use crate::{FileFacts, MediaError, Peaks};
 
-const UNAVAILABLE: MediaError = MediaError::Invalid("Audio files can't be read on Linux yet.");
+const REASON: &str = match cfg!(windows) {
+    true => "Audio files can't be read on Windows yet.",
+    false => "Audio files can't be read on Linux yet.",
+};
+const UNAVAILABLE: MediaError = MediaError::Invalid(REASON);
 
 #[derive(Clone, Debug)]
 pub struct Sound {
@@ -47,8 +51,6 @@ pub fn preview_peaks(_: &Path, _: f64, _: impl Fn() -> bool) -> Result<Peaks, Me
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const REASON: &str = "Audio files can't be read on Linux yet.";
 
     #[test]
     fn load_refuses_every_file() {

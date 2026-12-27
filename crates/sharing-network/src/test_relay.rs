@@ -3,7 +3,6 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
-use std::os::unix::fs::DirBuilderExt;
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -33,7 +32,11 @@ fn credentials() -> &'static Credentials {
 
 fn generate() -> Option<Credentials> {
     let folder = std::env::temp_dir().join(format!("moss-door-tls-{}", std::process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    #[cfg_attr(windows, expect(unused_mut))]
+    let mut new = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+    new.create(&folder).unwrap();
     // A config file also works with the LibreSSL shipped with macOS.
     fs::write(
         folder.join("openssl.cnf"),

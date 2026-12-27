@@ -974,6 +974,7 @@ fn nobody_leaves_before_a_plugin_has_told_how_it_starts() {
     assert!(rig.project().slot(slot).unwrap().state.is_some());
 }
 
+#[cfg(unix)]
 #[test]
 fn nobody_leaves_before_the_settings_are_on_the_disk() {
     use std::os::unix::fs::PermissionsExt;

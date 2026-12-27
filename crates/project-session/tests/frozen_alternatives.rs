@@ -1,6 +1,9 @@
 //! A track is frozen in one alternative of the song. In the others it plays what it played
 //! there, and nothing that happens to it in one takes the file of another away.
 
+// See scripts/windows-skips.txt.
+#![cfg(unix)]
+
 #[path = "support/freezing.rs"]
 mod freezing;
 mod support;

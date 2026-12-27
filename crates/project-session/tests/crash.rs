@@ -1,6 +1,8 @@
 //! Kill a real process after a known milestone, then reopen the same profile and song.
 //! The parent owns all temporary files. Nothing in the child needs to run on exit.
 
+#[path = "../../test-support/links.rs"]
+mod links;
 mod support;
 
 use moss_media_files::{Hash, Store, read_chunks, write_wav};
@@ -13,7 +15,6 @@ use moss_project_session::{
     Preferences, Profile, SAMPLE_RATE, Session, Setup, SlotStatus,
 };
 use std::fs;
-use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
@@ -89,9 +90,16 @@ fn kill(dir: &Path, during: &str, mut host: Option<&mut Rig>, later: Duration) {
         thread::sleep(Duration::from_millis(1));
     }
     thread::sleep(later);
-    // On Unix Child::kill sends SIGKILL to this child alone.
+    // Child::kill sends SIGKILL to this child alone, or on Windows ends it with 1.
     child.kill().unwrap();
-    assert_eq!(child.wait().unwrap().signal(), Some(9));
+    let status = child.wait().unwrap();
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(9)
+    );
+    #[cfg(windows)]
+    assert_eq!(status.code(), Some(1));
     assert!(dir.join("ready").is_file(), "timed out during {during}");
 }
 
@@ -391,7 +399,7 @@ fn opening_removes_what_measurements_of_older_versions_have_left() {
     let outside = rig.folder().join("Outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("Pad.wav"), "Mine").unwrap();
-    std::os::unix::fs::symlink(&outside, song.join("moss-measure-4711 3")).unwrap();
+    links::symlink(&outside, &song.join("moss-measure-4711 3"));
 
     // Not while somebody has it open.
     assert!(Session::open(&song, rig.setup()).is_err());

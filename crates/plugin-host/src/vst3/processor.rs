@@ -15,7 +15,7 @@ use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessorTrait, ParamID, ParamValue,
     ProcessContext, ProcessData,
 };
-use vst3::Steinberg::kResultOk;
+use vst3::Steinberg::{int32, kResultOk, uint32};
 
 use crate::main_thread::MainThreadDrop;
 use crate::midi::{CONTROLLERS, controller};
@@ -129,7 +129,7 @@ impl Processor {
         // denote a parameter-only call.
         let mut data: ProcessData = unsafe { mem::zeroed() };
         data.processMode = self.instance.process_mode;
-        data.symbolicSampleSize = kSample32 as i32;
+        data.symbolicSampleSize = kSample32 as int32;
         data.inputEvents = interface(&self.notes);
         data.outputEvents = interface(&self.output_events);
         data.inputParameterChanges = interface(&self.parameters);
@@ -198,7 +198,7 @@ impl AudioProcessor for Processor {
         let mut context = process_context(transport, self.sample_rate);
         let mut data = ProcessData {
             processMode: self.instance.process_mode,
-            symbolicSampleSize: kSample32 as i32,
+            symbolicSampleSize: kSample32 as int32,
             numSamples: frames as i32,
             numInputs: self.inputs.count(),
             numOutputs: self.outputs.count(),
@@ -270,7 +270,7 @@ fn process_context(transport: &Transport, sample_rate: f64) -> ProcessContext {
         context.cycleStartMusic = start;
         context.cycleEndMusic = end;
     }
-    context.state = state;
+    context.state = state as uint32;
     context.sampleRate = sample_rate;
     context.projectTimeSamples = transport.position_samples;
     context.continousTimeSamples = transport.continuous_samples;
@@ -864,8 +864,8 @@ pub(crate) mod tests {
     #[test]
     fn describes_the_transport() {
         let context = process_context(&TRANSPORT, 48_000.0);
-        assert_ne!(context.state & flags::kPlaying, 0);
-        assert_ne!(context.state & flags::kCycleActive, 0);
+        assert_ne!(context.state & flags::kPlaying as uint32, 0);
+        assert_ne!(context.state & flags::kCycleActive as uint32, 0);
         assert_eq!(context.barPositionMusic, 3.5);
         assert_eq!(
             (context.timeSigNumerator, context.timeSigDenominator),
@@ -881,7 +881,7 @@ pub(crate) mod tests {
             ..TRANSPORT
         };
         let state = process_context(&stopped, 48_000.0).state;
-        assert_eq!(state & (flags::kPlaying | flags::kCycleActive), 0);
+        assert_eq!(state & (flags::kPlaying | flags::kCycleActive) as uint32, 0);
     }
 
     #[test]

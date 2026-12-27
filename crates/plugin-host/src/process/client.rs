@@ -3,8 +3,6 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, Read};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
@@ -24,7 +22,7 @@ use super::executable;
 use super::protocol::{self, Reply, ReplyLength, Request};
 use super::remote::{RemoteProcessor, Timing, TimingCounters};
 use super::shared_memory::{QUIT, SENDS_NOTES, SharedMemory, TAKES_NOTES};
-use super::{CLOSING_TIME, KeyPress, VARIABLE};
+use super::{CLOSING_TIME, KeyPress, Socket, VARIABLE};
 use crate::parameters::normalized;
 use crate::state::State;
 use crate::{AudioConfig, Format, MAX_PARAMETERS, ParameterInfo, PluginInfo, TimedEdit};
@@ -569,7 +567,7 @@ impl Watch {
 /// The connection to a plugin process. Dropping it closes the process.
 pub struct Link {
     pub process: Arc<Process>,
-    socket: UnixStream,
+    socket: Socket,
     /// Drained by a thread, because writing blocks while the plugin hangs.
     requests: mpsc::Sender<Option<Request>>,
 }
@@ -604,7 +602,7 @@ impl Link {
                     Format::Vst3 | Format::Clap => "1",
                 },
             )
-            .stdin(OwnedFd::from(theirs))
+            .stdin(super::as_stdio(theirs))
             .stdout(memory)
             .stderr(stderr.unwrap_or_else(std::process::Stdio::inherit));
         let child = super::spawn(command)?;
@@ -715,7 +713,7 @@ impl Process {
     }
 
     /// Passes on replies until the process is gone.
-    fn supervise(&self, socket: UnixStream) {
+    fn supervise(&self, socket: Socket) {
         let mut replies = Replies {
             socket,
             process: self,
@@ -780,7 +778,7 @@ impl Drop for Process {
 /// process, which keeps everything that was open.
 struct Replies<'a> {
     /// Has a read timeout of [`LOOK_INTERVAL`].
-    socket: UnixStream,
+    socket: Socket,
     process: &'a Process,
     drain_until: Option<Instant>,
 }
@@ -809,7 +807,7 @@ impl Read for Replies<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -818,6 +816,8 @@ mod tests {
 
     use super::*;
     use crate::process::shared_memory::ReceivedBlock;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
 
     // No supervisor. The test supplies replies and decides when the child exits.
     fn process() -> Process {
