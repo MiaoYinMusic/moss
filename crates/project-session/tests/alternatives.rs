@@ -12,7 +12,7 @@ use std::time::Duration;
 use moss_media_files::{Store, write_wav};
 use moss_midi_input::Message;
 use moss_project_model::{
-    Alternative, Automated, ChangeId, ControlKind, FileHash, NewControl, NewNote, NewTake,
+    Alternative, Automated, ChangeId, ControlKind, Field, FileHash, NewControl, NewNote, NewTake,
     NewTakes, Project, ProjectFolder, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TimeSignature,
     TrackId, TrackKind, UndoScope,
 };
@@ -95,6 +95,12 @@ fn turn(rig: &mut Rig, knob: u8) -> Rc<FakePlugin> {
 fn organ(rig: &Rig) -> Rc<FakePlugin> {
     let mut running = rig.plugins.running().into_iter();
     running.find(|it| it.plugin.is_instrument).unwrap()
+}
+
+/// When a plug-in says that somebody has moved a knob in its window.
+fn nanos(rig: &Rig) -> u64 {
+    let second = moss_audio_engine::host_time_from_nanos(1_000_000_000);
+    (u128::from(rig.host_time()) * 1_000_000_000 / u128::from(second)) as u64
 }
 
 fn name(rig: &Rig) -> String {
@@ -316,10 +322,6 @@ fn rides_are_written_where_they_were_made() {
     rig.play_from(0);
     rig.play_for(BEAT_TIME);
     rig.hold(of, -20.0);
-    let nanos = |rig: &Rig| {
-        let second = moss_audio_engine::host_time_from_nanos(1_000_000_000);
-        (u128::from(rig.host_time()) * 1_000_000_000 / u128::from(second)) as u64
-    };
     use moss_project_session::ParameterEdit::{Moved, Touched};
     let plugin = organ(&rig);
     plugin.gesture(nanos(&rig), Touched(7));
@@ -338,6 +340,62 @@ fn rides_are_written_where_they_were_made() {
     assert!(!rig.project().points(of).is_empty());
     assert!(!rig.project().points(knob).is_empty());
     assert_eq!(rig.automation_mode(keys), AutomationMode::Read);
+}
+
+/// Before and after a ride, a knob stays where it is in this song.
+#[test]
+fn a_ride_on_a_knob_does_not_begin_with_its_place_in_the_other_song() {
+    use moss_project_session::ParameterEdit::Moved;
+    let (mut rig, keys, slot) = song();
+    let knob = Automated::Parameter(slot, 7);
+    rig.until("the parameters", |s| s.plugin_parameters(slot).is_some());
+    let plugin = organ(&rig);
+    let turn = |rig: &mut Rig, value: f64| {
+        let state = |s: &Session| s.project().slot(slot).unwrap().state;
+        let before = state(rig);
+        plugin.gesture(nanos(rig), Moved(7, value));
+        rig.until("the knob is in the song", |s| state(s) != before);
+    };
+    turn(&mut rig, 0.2);
+    rig.new_alternative("Slow").unwrap();
+    turn(&mut rig, 0.8);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    wait(&mut rig);
+    assert_eq!(plugin.knob(), 51);
+    rig.set_automation_mode(&[keys], AutomationMode::Touch);
+    rig.play_from(0);
+    rig.play_for(BEAT_TIME);
+    plugin.gesture(nanos(&rig), Moved(7, 0.5));
+    rig.play_for(BAR_TIME);
+    rig.stop();
+    rig.tick();
+    let curve = rig.project().curve(knob).unwrap();
+    let ends = [0, 3 * BAR].map(|tick| (curve.at(tick as f64) * 255.0).round());
+    assert_eq!(ends, [51.0, 51.0]);
+}
+
+/// The hand is still on the fader, but the group is not in this song.
+#[test]
+fn a_held_fader_takes_no_group_along_from_the_song_that_is_left() {
+    let (mut rig, keys, _) = song();
+    let voice = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    rig.new_alternative("Slow").unwrap();
+    rig.edit(|e| {
+        let pair = e.add_group("Pair", 1, &[keys, voice])?;
+        e.set_group_setting(pair, Field::GROUP_VOLUME, true)
+    })
+    .unwrap();
+    rig.set_groups_active(true);
+    let volumes = |rig: &Rig| [keys, voice].map(|it| rig.value_of(Automated::Volume(it)).unwrap());
+    rig.hold(Automated::Volume(keys), -10.0);
+    assert_eq!(volumes(&rig), [-10.0, -10.0]);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(volumes(&rig), [0.0, 0.0]);
+    rig.hold(Automated::Volume(keys), -20.0);
+    rig.release(Automated::Volume(keys)).unwrap();
+    assert_eq!(volumes(&rig), [-20.0, 0.0]);
 }
 
 #[test]
@@ -1184,6 +1242,8 @@ fn on_a_disk_that_a_ride_would_fill() {
         rig.hold(of, if step % 2 == 0 { -20.0 } else { -5.0 });
         rig.play_for(MOMENT / 10);
     }
+    let region = rig.project().clips_on(keys).next().unwrap().clone();
+    rig.hold_region_gains([(region.id, -20.0)].into());
     let before = (shown(&rig), log(&rig));
     let ride = rig.being_written(of).unwrap().to_vec();
     let why = rig.open_alternative(ChangeId::MAIN).unwrap_err();
@@ -1192,6 +1252,7 @@ fn on_a_disk_that_a_ride_would_fill() {
     assert!(why.to_string().contains("disk"), "{why}");
     assert!((shown(&rig), log(&rig)) == before);
     assert_eq!(rig.being_written(of).unwrap(), ride);
+    assert_eq!(rig.region_gain(&region), -20.0);
     assert!(rig.can_redo_recording());
     assert_eq!(rig.editor().alternative(), slow);
 }

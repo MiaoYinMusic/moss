@@ -301,6 +301,45 @@ fn the_share_dialog_only_says_that_alternatives_cannot_be_shared(cx: &mut TestAp
     }
 }
 
+/// A share that has failed leaves the song as it was, so it can get alternatives.
+#[gpui::test]
+fn the_share_dialog_says_it_also_after_a_share_that_failed(cx: &mut TestAppContext) {
+    let mut r = song(&[], cx);
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = nobody.local_addr().unwrap();
+    drop(nobody);
+    r.parts.profile.set_tls_options(moss_sharing::TlsOptions {
+        resolve: Some(("nobody.test".into(), address)),
+        ..Default::default()
+    });
+    (r.parts.profile)
+        .set_server("nobody.test:8443", "")
+        .unwrap();
+    let share = |w: &mut Workspace| w.session_mut().begin_share().unwrap();
+    r.document.update(r.cx, |w, _| share(w));
+    let start = std::time::Instant::now();
+    let is_refused = |w: &Workspace| {
+        let status = &w.session().sharing().status;
+        matches!(status, moss_project_session::SharingStatus::Refused(_))
+    };
+    while !r.document.read_with(r.cx, |w, _| is_refused(w)) {
+        assert!(start.elapsed() < support::LIMIT);
+        r.tick();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let shell = r.shell.clone();
+    (r.cx).update(|window, cx| shell.update(cx, |it, cx| it.open_share(window, cx)));
+    for can_share in [true, false] {
+        if !can_share {
+            let make = |w: &mut Workspace| w.session_mut().new_alternative("Slow").map(|_| ());
+            r.document.update(r.cx, |w, _| make(w)).unwrap();
+        }
+        r.tick();
+        assert_eq!(r.is_shown("cannot-share"), !can_share);
+        assert_eq!(r.is_shown("share"), can_share);
+    }
+}
+
 /// The menu shows New Alternative in grey, and cannot say why.
 #[gpui::test]
 fn the_list_of_a_shared_song_says_why_there_is_only_main(cx: &mut TestAppContext) {

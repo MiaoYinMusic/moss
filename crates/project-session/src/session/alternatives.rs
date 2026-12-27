@@ -155,9 +155,9 @@ impl Session {
         self.end_audition();
         self.core.end_preview();
         self.recording.audition(&mut self.core, None);
-        self.hold_region_gains(Default::default());
         self.sounds.end_parameter_rides(&mut self.core);
         self.automation.close(&mut self.core)?;
+        self.hold_region_gains(Default::default());
         self.sounds.leave_frozen(&mut self.core);
         Ok(())
     }

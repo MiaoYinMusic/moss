@@ -672,6 +672,7 @@ impl Running {
                         self.is_moved = false;
                         self.is_of_other_song = false;
                         self.curves_are_due = true;
+                        self.parameters.has_new_settings = true;
                         self.keeper = Some(PluginStateSaver::new(&*self.plugin, true, now));
                         return Ok(());
                     }

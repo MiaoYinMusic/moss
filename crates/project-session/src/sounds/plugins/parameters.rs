@@ -38,6 +38,8 @@ pub(in crate::sounds) struct Parameters {
     /// one before is in the project.
     rest: VecDeque<(u32, f64, crate::AgentEdit)>,
     pub hurry_when_set: bool,
+    /// Its settings have moved the knobs since the values were read.
+    pub has_new_settings: bool,
     pub(in crate::sounds) hands: PluginAutomation,
 }
 
@@ -126,6 +128,13 @@ impl Parameters {
 
     fn poll_values(&mut self, plugin: &dyn LoadedPlugin, core: &mut Core, slot: SlotId) {
         let now = core.engine.host_time();
+        if self.list.is_some() && std::mem::take(&mut self.has_new_settings) {
+            // The next ride goes back to them.
+            let until = now.saturating_add(host_time_from_nanos(1_000_000_000));
+            let known = self.values.keys().filter(|id| self.info(**id).is_some());
+            let known: Vec<_> = known.map(|id| (*id, until)).collect();
+            self.watching.get_mut().extend(known);
+        }
         self.watching.get_mut().retain(|_, until| *until >= now);
         if self.reading.is_none()
             && self.list.is_some()
