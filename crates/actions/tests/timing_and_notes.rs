@@ -317,6 +317,45 @@ fn one_looped_midi_region_joins_at_once() {
     assert!(clips.next().is_none());
 }
 
+/// Otherwise the request would need a new recording, which cannot have MIDI in it.
+#[test]
+fn joining_all_regions_leaves_out_a_loop_that_is_alone_on_its_track() {
+    let (mut d, mut r) = audio();
+    let line = |at| {
+        json!({"do":"add_region","track":"Keys","at":at,"length":"1 bar",
+            "notes":[[format!("{at}.2"),"1/8",60,80]]})
+    };
+    let done = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"set_region","regions":"r1","loop_until":"4"},
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Keys"},
+            line("1"),
+            line("2"),
+            {"do":"join_regions","regions":"all"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(done[4]["regions"].as_array().unwrap().len(), 1, "{done}");
+    assert_eq!(done[4]["left_out"].as_array().unwrap().len(), 1, "{done}");
+    assert_eq!(done[4]["left_out"][0]["region"], "r1");
+    // It is meant if nothing else is there.
+    let done = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"set_region","regions":{"track":"Keys"},"loop_until":"5"},
+            {"do":"join_regions","regions":{"track":"Keys"}}
+        ]),
+    )
+    .unwrap();
+    assert!(done[1]["left_out"].is_null(), "{done}");
+    let mut clips = r.project().clips();
+    let keys = clips.find(|c| c.kind == TrackKind::Instrument).unwrap();
+    assert_eq!(keys.end(), 16 * BEAT);
+}
+
 #[test]
 fn one_looped_recording_joins_in_a_job() {
     let (mut d, mut r) = audio();

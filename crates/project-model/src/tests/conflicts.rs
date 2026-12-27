@@ -2163,6 +2163,31 @@ fn a_loop_that_both_have_joined_is_one_region() {
     });
 }
 
+/// Anna has also moved the end of the loop or of its passes.
+#[test]
+fn of_two_joins_of_a_loop_with_other_ends_one_is_taken_back() {
+    for is_longer in [true, false] {
+        every_way(2, |band, way| {
+            let (track, clip) = looped_song(band);
+            way.part(band);
+            let anna = &mut band.editors[0];
+            match is_longer {
+                true => anna.loop_clips(&[clip], Loop::Until(3 * PART + 8 * BAR)),
+                false => anna.trim_right(&[(clip, 3 * PART + 2 * BAR)]),
+            }
+            .unwrap();
+            for e in &mut band.editors {
+                e.join_clips(&[clip]).unwrap();
+            }
+            let expected = heard(&band.editors[0], track);
+            let told = way.settle(band);
+            assert_eq!(heard(&band.editors[0], track), expected);
+            assert!(told[0].is_empty(), "{told:?}");
+            assert_eq!(outcomes(&told[1]), [Outcome::TakenBack], "{told:?}");
+        });
+    }
+}
+
 /// Both know that it was Anna, but only the one where she has made the edit may make it
 /// again.
 #[test]

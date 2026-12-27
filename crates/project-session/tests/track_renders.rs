@@ -1186,6 +1186,7 @@ fn a_join_of_one_looped_recording_sounds_the_same() {
             let clip = e.split_clips(&[before], BAR)?[0];
             let after = e.split_clips(&[clip], 2 * BAR)?[0];
             e.move_clips(&[to(after, track, end)])?;
+            e.rename_clips(&[clip], "Take 3")?;
             e.loop_clips(&[clip], Loop::UntilNext)?;
             let slower = Bpm::new(100.).unwrap();
             match case {
@@ -1222,7 +1223,7 @@ fn a_join_of_one_looped_recording_sounds_the_same() {
         let joined = in_order(rig.project(), track)[1];
         let joined = rig.project().clip(joined).unwrap();
         assert_eq!((joined.start, joined.end()), (BAR, end));
-        assert_eq!(joined.looped, Loop::Off);
+        assert_eq!((&*joined.name, joined.looped), ("Take 3", Loop::Off));
         assert_eq!(rig.project().clips().count(), 3);
     }
 }
@@ -1235,6 +1236,26 @@ fn a_looped_comp_joins_with_all_its_repetitions() {
     let end = moss_project_model::Loop::Until(2 * BAR + BEAT / 2);
     rig.edit(|e| e.loop_clips(&[voice], end)).unwrap();
     compare_join(&mut rig, &[voice]);
+}
+
+/// The short crossfade there would need sound behind the end of the new region.
+#[test]
+fn a_loop_that_ends_on_a_seam_of_its_comp_asks_for_another_end() {
+    let mut rig = Rig::new("A");
+    let voice = take_folder(&mut rig);
+    comp(&mut rig, voice, &[(BEAT, 2 * BEAT, Some(0))]);
+    let seam = moss_project_model::Loop::Until(BAR + 2 * BEAT);
+    rig.edit(|e| e.loop_clips(&[voice], seam)).unwrap();
+    for result in [
+        rig.join_regions(&[voice], None),
+        rig.flatten_and_merge(&[voice], None),
+    ] {
+        let why = result.unwrap_err().to_string();
+        assert!(
+            why.starts_with("The loop ends where the comp changes takes."),
+            "{why}"
+        );
+    }
 }
 
 /// Another region shows the same recording. It keeps its loop.

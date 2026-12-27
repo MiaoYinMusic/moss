@@ -416,6 +416,25 @@ fn joining_one_region_needs_a_loop_that_repeats_it() {
     }
 }
 
+/// It plays an earlier sound, not its notes.
+#[test]
+fn a_region_that_is_pinned_to_a_version_does_not_join() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    let next = e.chords(track, 4 * BAR, BAR);
+    let version = e.render(clip);
+    e.loop_clips(&[clip], Loop::Until(3 * BAR)).unwrap();
+    e.pin_version(clip, version).unwrap();
+    for clips in [&[clip][..], &[clip, next]] {
+        let why = e.join_clips(clips).unwrap_err().to_string();
+        assert!(why.contains("Set its Version to Automatic"), "{why}");
+        assert_eq!(e.project().clip(clip).unwrap().pinned, version);
+    }
+    e.pin_version(clip, None).unwrap();
+    e.join_clips(&[clip]).unwrap();
+}
+
 #[test]
 fn a_looped_recording_needs_a_new_one_to_join() {
     let mut e = editor(0);
