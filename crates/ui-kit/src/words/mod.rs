@@ -109,11 +109,14 @@ pub fn filled(english: &str, values: &[(&str, &dyn Display)]) -> Option<String> 
     Some(table.fill(entry, &values, false))
 }
 
-/// Whether a file has it, with any context. A driven Moss asks that about English that it shows.
+/// Whether a file has it. A driven Moss asks that about English that it shows. An entry with a
+/// context does not count, as the text can be right in another place, such as the name of an
+/// automation mode.
 #[cfg(feature = "drive")]
 pub fn is_known(english: &str) -> bool {
-    let mut texts = CHOSEN.get().into_iter().flat_map(|it| it.texts.keys());
-    texts.any(|(_, it)| *it == english)
+    CHOSEN
+        .get()
+        .is_some_and(|it| it.find("", english).is_some())
 }
 
 /// For a text that comes as finished English, from below the window or from another computer.
