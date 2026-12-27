@@ -1406,6 +1406,7 @@ pub fn explain(problem: String) {
                 .flex_col()
                 .justify_between()
                 .bg(theme::panel())
+                .font(widgets::font())
                 .text_color(theme::text())
                 .text_size(px(13.0))
                 .child(self.0.clone())

@@ -1,7 +1,7 @@
 //! The same window before and after installation.
 
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, Font, FontStyle, FontWeight, Global, HighlightStyle,
+    App, Bounds, Context, Div, FocusHandle, FontStyle, FontWeight, Global, HighlightStyle,
     InteractiveText, KeyDownEvent, LineFragment, Render, StyledText, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
@@ -176,7 +176,7 @@ fn height(blocks: &[Block], cx: &App) -> gpui::Pixels {
         };
         let mut wrapper = cx
             .text_system()
-            .line_wrapper(Font::default(), px(font_size));
+            .line_wrapper(widgets::font(), px(font_size));
         let text: String = block.spans.iter().map(|s| s.text.as_str()).collect();
         let width = px(WIDTH - 48. - indent(block));
         height += px(spacing(block));
@@ -311,6 +311,7 @@ impl Render for NotesWindow {
             .flex()
             .flex_col()
             .bg(theme::window())
+            .font(widgets::font())
             .text_color(theme::text())
             .text_size(px(BODY))
             .child(

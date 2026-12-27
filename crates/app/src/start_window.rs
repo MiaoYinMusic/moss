@@ -1576,6 +1576,7 @@ impl Render for StartWindow {
             .when(self.has_footer(cx), |it| it.child(self.footer(cx)));
         div()
             .size_full()
+            .font(widgets::font())
             .text_size(px(13.0))
             .text_color(theme::text())
             .child(chooser)

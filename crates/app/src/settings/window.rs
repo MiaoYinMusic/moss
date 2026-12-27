@@ -1252,6 +1252,7 @@ impl Render for SettingsWindow {
             .flex()
             .flex_col()
             .bg(theme::panel())
+            .font(widgets::font())
             .text_size(px(13.0))
             .text_color(theme::text())
             .child(
