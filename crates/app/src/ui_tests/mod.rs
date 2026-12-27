@@ -33,7 +33,7 @@ use moss_project_model::{
     ClipId, ClipTarget, Project, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
     TimeSignature, TrackId, TrackKind, demo,
 };
-use moss_project_session::{Job, JobKind, Session, Transport};
+use moss_project_session::{Job, JobKind, Session, SharingStatus, Transport};
 
 use crate::commands::{TogglePianoRoll, bind_keys, listen};
 use crate::menus::Popup;
@@ -72,6 +72,12 @@ impl<'a> Rig<'a> {
 
     fn with(session: Session, parts: support::Rig, cx: &'a mut TestAppContext) -> Self {
         Self::with_window(session, parts, None, cx)
+    }
+
+    /// The window of a person whose project is closed.
+    fn open(parts: support::Rig, cx: &'a mut TestAppContext) -> Self {
+        let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
+        Self::with(session, parts, cx)
     }
 
     fn with_punch(range: (Ticks, Ticks), cx: &'a mut TestAppContext) -> Self {

@@ -2059,6 +2059,31 @@ fn a_choice_during_a_recording_counts_afterwards() {
     assert_eq!(callers(&a), [ben]);
 }
 
+/// Otherwise Cleo hears that it was Anna, who has only been brought in herself.
+#[test]
+fn who_chooses_alone_during_a_recording_calls_nobody_any_more() {
+    let (mut a, mut b) = together();
+    let (track, _) = a.add_instrument("Keys");
+    agree(&mut a, &mut b);
+    a.select_track(Some(track));
+    a.follow(true);
+    until([&mut a, &mut b], "Ben is in", |[_, b]| is_in(b));
+    a.record().unwrap();
+    a.follow(false);
+    a.cancel_recording();
+    b.follow(false);
+    pass_time([&mut a, &mut b]);
+    b.follow(true);
+    until([&mut a, &mut b], "Anna is in", |[a, b]| {
+        is_in(a) && person(b, "Anna").is_following
+    });
+
+    let mut c = Rig::without_project("Cleo");
+    c.join(&invite(&a));
+    until([&mut a, &mut b, &mut c], "Cleo is in", |[_, _, c]| is_in(c));
+    assert_eq!(callers(&c), [b.editor().me()]);
+}
+
 #[test]
 fn without_a_connection_everybody_plays_alone() {
     let (mut a, mut b) = together();

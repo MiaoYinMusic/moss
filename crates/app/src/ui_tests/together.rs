@@ -144,8 +144,8 @@ fn the_share_button_always_opens_the_dialog(cx: &mut TestAppContext) {
 
 // ---- with Anna --------------------------------------------------------------
 
-/// The window of Ben, and Anna, who has shared the project on the same Mac.
-pub(super) fn with_anna(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
+/// Anna has shared a project on this Mac, and Ben has a copy of it.
+fn anna_and_ben() -> [support::Rig; 2] {
     let mut anna = support::Rig::new("Anna");
     anna.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
         .unwrap();
@@ -154,8 +154,13 @@ pub(super) fn with_anna(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
     let mut ben = support::Rig::without_project("Ben");
     ben.join(&anna.sharing().invite.clone().unwrap());
     ben.close();
-    let (session, _) = Session::open(&ben.song(), ben.setup()).unwrap();
-    let mut rig = Rig::with(session, ben, cx);
+    [anna, ben]
+}
+
+/// The window of Ben, with Anna there.
+fn with_anna(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
+    let [mut anna, ben] = anna_and_ben();
+    let mut rig = Rig::open(ben, cx);
     until(&mut anna, &mut rig, "both are there", |_, ben| {
         ben.session(|s| s.people().iter().filter(|p| p.is_online).count()) == 2
     });
@@ -412,27 +417,86 @@ fn the_bubble_goes_with_what_it_says(cx: &mut TestAppContext) {
     assert!(ben.is_in());
 }
 
-/// That is for oneself, so the press of Anna counts when it is over.
+/// That is for oneself, so the press of Anna counts when it is over. If she plays already,
+/// Space would take her away from where she is.
 #[gpui::test]
 fn the_bubble_comes_after_a_recording(cx: &mut TestAppContext) {
+    for plays in [false, true] {
+        let (mut anna, mut ben) = with_anna(cx);
+        let document = ben.document.clone();
+        let _microphone = document.update(ben.cx, |w, cx| {
+            let voice = w.project().tracks_in_order()[0].id;
+            w.select_track(voice, cx);
+            w.session_mut().use_offline_input(1)
+        });
+        ben.press("r", false);
+        ben.tick();
+        assert!(ben.transport().recording);
+        anna.follow(true);
+        if plays {
+            anna.play();
+        }
+        until(&mut anna, &mut ben, "her press is there", |_, ben| {
+            let her = ben.session(|s| s.people()[1].clone());
+            ben.session(|s| s.follow_state().comes_back) && her.is_playing == plays
+        });
+        assert!(!ben.is_shown(BUBBLE));
+        ben.click_widget("stop");
+        until(&mut anna, &mut ben, "it is over", |_, ben| ben.is_in());
+        assert!(ben.is_shown("Anna turned on Play Together."));
+        assert_eq!(ben.is_shown("to play for both of you."), !plays);
+        assert_eq!(ben.is_shown("You join Anna at the next start."), plays);
+        if plays {
+            open_help(&mut ben);
+            assert!(ben.is_shown("Anna is playing. You join at the next start."));
+            anna.stop();
+            let status = "You and Anna play together.";
+            until(&mut anna, &mut ben, status, |_, ben| ben.is_shown(status));
+        }
+    }
+}
+
+/// The list of the people comes first, and only then the history that has their names.
+#[gpui::test]
+fn the_bubble_names_who_is_new_in_the_project(cx: &mut TestAppContext) {
+    let [mut anna, ben] = anna_and_ben();
+    // With so many changes, the editor waits for more.
+    for _ in 0..40 {
+        anna.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+    }
+    let mut cleo = support::Rig::without_project("Cleo");
+    cleo.join(&anna.sharing().invite.clone().unwrap());
+    let is_in = |rig: &support::Rig| rig.follow_state().is_following;
+    cleo.until("Cleo is there", |s| {
+        s.sharing().status == SharingStatus::Connected && s.sharing().unsent == 0
+    });
+    cleo.follow(true);
+    support::until([&mut anna, &mut cleo], "Anna is in", |[anna, _]| {
+        is_in(anna)
+    });
+    let mut ben = Rig::open(ben, cx);
+    until(&mut anna, &mut ben, "the bubble", |_, ben| {
+        ben.is_shown(BUBBLE)
+    });
+    assert!(ben.is_shown("Cleo turned on Play Together."));
+}
+
+/// It says less than the bubble, which begins just below the half.
+#[gpui::test]
+fn no_tooltip_lies_over_the_bubble(cx: &mut TestAppContext) {
     let (mut anna, mut ben) = with_anna(cx);
-    let document = ben.document.clone();
-    let _microphone = document.update(ben.cx, |w, cx| {
-        let voice = w.project().tracks_in_order()[0].id;
-        w.select_track(voice, cx);
-        w.session_mut().use_offline_input(1)
-    });
-    ben.press("r", false);
-    ben.tick();
-    assert!(ben.transport().recording);
-    anna.follow(true);
-    until(&mut anna, &mut ben, "her press is there", |_, ben| {
-        ben.session(|s| s.follow_state().comes_back)
-    });
-    assert!(!ben.is_shown(BUBBLE));
-    ben.click_widget("stop");
-    until(&mut anna, &mut ben, "it is over", |_, ben| ben.is_in());
-    assert!(ben.is_shown("Anna turned on Play Together."));
+    let half = ben.center("play-together");
+    (ben.cx).simulate_mouse_move(half, None, Modifiers::default());
+    anna_brings_him_in(&mut anna, &mut ben);
+    ben.cx.executor().advance_clock(Duration::from_secs(1));
+    ben.frames();
+    assert!(ben.is_shown(BUBBLE) && !ben.is_shown("You and Anna play together."));
+    ben.click_and_draw("close-bubble");
+    (ben.cx).simulate_mouse_move(half, None, Modifiers::default());
+    ben.cx.executor().advance_clock(Duration::from_secs(1));
+    ben.frames();
+    assert!(ben.is_shown("You and Anna play together."));
 }
 
 /// Who has just shared a project often still has the dialog open.

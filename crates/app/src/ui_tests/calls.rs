@@ -11,8 +11,7 @@ use crate::presenters::people::in_a_call;
 fn window(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>, OfflineInput) {
     let [anna, mut ben] = in_a_call();
     ben.close();
-    let (session, _) = Session::open(&ben.song(), ben.setup()).unwrap();
-    let mut rig = Rig::with(session, ben, cx);
+    let mut rig = Rig::open(ben, cx);
     let started = std::time::Instant::now();
     // The others come in a message after the one that opens the call.
     while rig.call().status != CallStatus::Ready || rig.call().callers.is_empty() {
@@ -94,8 +93,7 @@ fn whoever_joins_on_the_same_mac_has_no_microphone_either(cx: &mut TestAppContex
     let mut ben = support::Rig::without_project("Ben");
     ben.join(&anna.sharing().invite.clone().unwrap());
     ben.close();
-    let (session, _) = Session::open(&ben.song(), ben.setup()).unwrap();
-    let mut rig = Rig::with(session, ben, cx);
+    let mut rig = Rig::open(ben, cx);
     let _microphone = rig.microphone();
     let online = |rig: &Rig| {
         rig.cx.read(|cx| {
