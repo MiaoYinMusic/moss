@@ -851,14 +851,18 @@ impl Driver {
             Action::State(count, text, timeout) => {
                 let start = Instant::now();
                 loop {
-                    let found = cx.update(state).matches(text).count();
+                    let now = cx.update(state);
+                    let found = now.matches(text).count();
                     if is_enough(found, count) {
                         break;
                     }
-                    ensure!(
-                        start.elapsed() < timeout,
-                        "State contains {text:?} {found} times instead of {count}."
-                    );
+                    if start.elapsed() >= timeout {
+                        fs::write("last-state.txt", now)?;
+                        bail!(
+                            "State contains {text:?} {found} times instead of {count}. \
+                             See last-state.txt."
+                        );
+                    }
                     pause(FRAME, cx).await;
                 }
             }
