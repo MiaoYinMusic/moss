@@ -123,7 +123,7 @@ impl ProjectStore {
             .map_err(|_| "Reopen Moss to update recent projects.")?;
         let mut list = self.list()?;
         change(&mut list);
-        // The Finder may have given a folder a new name in capitals, and the old one finds it, too.
+        // If a new name differs only in upper and lower case, both lead to the same folder.
         let mut places = HashSet::new();
         let place = |path: &Path| path.canonicalize().unwrap_or(path.to_owned());
         list.entries.retain(|it| places.insert(place(&it.path)));
