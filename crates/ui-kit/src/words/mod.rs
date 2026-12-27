@@ -109,11 +109,11 @@ pub fn filled(english: &str, values: &[(&str, &dyn Display)]) -> Option<String> 
     Some(table.fill(entry, &values, false))
 }
 
-/// Whether a file has it, with any context. A driven Moss asks that about English that it shows.
+/// Whether a file has it, with any context or with its values filled in. A driven Moss asks that
+/// about English that it shows.
 #[cfg(feature = "drive")]
 pub fn is_known(english: &str) -> bool {
-    let mut texts = CHOSEN.get().into_iter().flat_map(|it| it.texts.keys());
-    texts.any(|(_, it)| *it == english)
+    CHOSEN.get().is_some_and(|table| table.has(english))
 }
 
 /// For a text that comes as finished English, from below the window or from another computer.
@@ -162,6 +162,11 @@ impl Table {
 
     fn find(&self, context: &str, english: &str) -> Option<&'static Entry> {
         self.texts.get(&(context, english)).copied()
+    }
+
+    #[cfg(any(test, feature = "drive"))]
+    fn has(&self, english: &str) -> bool {
+        self.texts.keys().any(|(_, it)| *it == english) || self.say(english) != english
     }
 
     fn fill(&self, entry: &Entry, values: &[(&str, String)], is_capital: bool) -> String {
@@ -707,6 +712,11 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             "\u{2063}the file \u{2064}a.wav\u{2063} is gone\u{2064}"
         );
         assert_eq!(test.say("Unknown"), "Unknown");
+        // What a driven Moss names if it is shown without marks.
+        for forgotten in ["Save", "the file a.wav is gone", "The file a.wav is gone."] {
+            assert!(test.has(forgotten), "{forgotten}");
+        }
+        assert!(!test.has("Unknown"));
         assert_eq!(longer("Save As… {name}, “OK”"), "Saveøø Asø… {name}, “OKø”");
         let sentence = "Projects that began with it stay as they are.";
         let letters = |text: &str| text.chars().filter(|c| c.is_alphabetic()).count();
