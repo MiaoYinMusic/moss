@@ -124,6 +124,9 @@ msgstr "频段 6"
 msgid "Band Pass"
 msgstr "带通"
 
+msgid "Bass"
+msgstr "低音"
+
 msgid "Beats"
 msgstr "节拍"
 
@@ -215,6 +218,9 @@ msgstr "类别"
 msgid "Ceiling"
 msgstr "上限"
 
+msgid "Channel Strip"
+msgstr "通道条"
+
 msgid "Character"
 msgstr "特性"
 
@@ -295,7 +301,7 @@ msgstr "合音踏钹"
 
 msgctxt "search"
 msgid "Compressor"
-msgstr "压缩器"
+msgstr "压缩器 压限"
 
 msgid "Configure Global Tracks…"
 msgstr "配置全局轨道…"
@@ -391,7 +397,7 @@ msgid "Delay"
 msgstr "延迟"
 
 msgid "Delay Ticks"
-msgstr "延迟音位"
+msgstr "延迟"
 
 msgid "Delay is in ticks, with 960 ticks per quarter note."
 msgstr "延迟以音位为单位，每个四分音符有 960 个音位。"
@@ -469,6 +475,9 @@ msgstr "将音频文件或片段拖到这里来载入采样"
 msgid "Drum"
 msgstr "鼓"
 
+msgid "Drums"
+msgstr "鼓"
+
 msgctxt "search"
 msgid "Drums"
 msgstr "鼓机"
@@ -526,6 +535,9 @@ msgstr "向下扩展轨道选择"
 
 msgid "Extend Track Selection Up"
 msgstr "向上扩展轨道选择"
+
+msgid "External"
+msgstr "外部"
 
 msgid "Fade"
 msgstr "渐变"
@@ -665,6 +677,9 @@ msgstr "跳到上一个标记并设定定位符"
 msgid "Group"
 msgstr "组"
 
+msgid "Guitar"
+msgstr "吉他"
+
 msgid "Hall"
 msgstr "礼堂"
 
@@ -798,8 +813,9 @@ msgstr "左右偏移"
 msgid "LFO To"
 msgstr "LFO 目标"
 
+msgctxt "arpeggiator"
 msgid "Latch"
-msgstr "Latch"
+msgstr "保持"
 
 msgid "Later"
 msgstr "稍后"
@@ -815,7 +831,7 @@ msgstr "电平"
 
 msgctxt "search"
 msgid "Limiter"
-msgstr "限制器"
+msgstr "限制器 限幅器 压限"
 
 msgid "Listen"
 msgstr "监听"
@@ -904,6 +920,9 @@ msgstr "消息"
 
 msgid "Metronome Click"
 msgstr "节拍器咔哒声"
+
+msgid "Microphone"
+msgstr "麦克风"
 
 msgid "Microphone On/Off in Call"
 msgstr "开/关通话麦克风"
@@ -1018,6 +1037,9 @@ msgstr "窄脉冲主音"
 
 msgid "Navigate"
 msgstr "浏览"
+
+msgid "Network"
+msgstr "网络"
 
 msgid "New Audio Track"
 msgstr "新建音频轨道"
@@ -1323,7 +1345,7 @@ msgstr "增益降低"
 
 msgctxt "preset"
 msgid "Reed Piano"
-msgstr "簧片钢琴"
+msgstr "簧片电钢琴"
 
 msgid "Regions as Audio Files…"
 msgstr "片段为音频文件…"
@@ -1431,7 +1453,7 @@ msgstr "根音"
 
 msgctxt "preset"
 msgid "Round Sub Bass"
-msgstr "圆润超低贝斯"
+msgstr "圆润超低音"
 
 msgctxt "preset"
 msgid "Rubber Bass"
@@ -1479,7 +1501,7 @@ msgid "Scale"
 msgstr "缩放"
 
 msgid "Scan interrupted. Choose Scan Again to retry."
-msgstr "扫描已中断。请选取“重新扫描”来重试。"
+msgstr "扫描已中断。请选取“重新扫描”再试一次。"
 
 msgid "Scanning {done} of {total}"
 msgstr "正在扫描 {done} / {total}"
@@ -1564,11 +1586,11 @@ msgid "Share…"
 msgstr "共享…"
 
 msgid "Shift first, then round to the nearest scale tone."
-msgstr "先移调，再取整到最近的音阶音。"
+msgstr "先移调，再对齐到音阶中最近的音。"
 
 msgctxt "preset"
 msgid "Short Wire"
-msgstr "短促钢丝"
+msgstr "短钢弦"
 
 msgid "Show Templates in Files"
 msgstr "在“文件”中显示模板"
@@ -1663,7 +1685,7 @@ msgstr "斜率"
 
 msgctxt "preset"
 msgid "Slow Air Pad"
-msgstr "缓慢空气背景音"
+msgstr "舒缓气息背景音"
 
 msgid "Snap to Grid"
 msgstr "吸附到网格"
@@ -1828,7 +1850,7 @@ msgid "The plug-in was inserted. Check permissions for the recent plug-ins list.
 msgstr "插件已插入。请检查最近使用的插件列表的权限。{error}"
 
 msgid "The processor refused the edit. Check the parameter value and try again."
-msgstr "处理器拒绝了这次编辑。请检查参数值，然后再试一次。"
+msgstr "插件没有接受这次更改。请检查参数值，然后再试一次。"
 
 msgid "The project was closed before all files of the others were here."
 msgstr "其他人的文件还没有全部传到，项目就关闭了。"
@@ -1855,7 +1877,7 @@ msgid "This plug-in has no parameter controller."
 msgstr "这个插件没有参数控制器。"
 
 msgid "This plug-in is unavailable. Check Plug-ins in Settings and try again."
-msgstr "这个插件不可用。请查看设置中的“插件”，然后重试。"
+msgstr "这个插件不可用。请查看设置中的“插件”，然后再试一次。"
 
 msgid "This project connects to {server}. Connect?"
 msgstr "这个项目通过 {server} 共享。要连接吗？"
@@ -1896,7 +1918,7 @@ msgid "Toggle Track Record Enable"
 msgstr "开关轨道录音启用"
 
 msgid "Tone"
-msgstr "音调"
+msgstr "音色"
 
 msgid "Too many files are open. Close other apps and try again."
 msgstr "打开的文件过多。请关闭其他 App，然后再试一次。"
@@ -1977,6 +1999,9 @@ msgstr "向上"
 
 msgid "Up & Down"
 msgstr "向上与向下"
+
+msgid "Up-Downmix"
+msgstr "上混与下混"
 
 msgid "Update to Moss {version}…"
 msgstr "更新到 Moss {version}…"
@@ -2120,7 +2145,7 @@ msgstr "无法载入 CLAP 设置"
 
 msgctxt "why"
 msgid "could not save CLAP state"
-msgstr "无法存储 CLAP 设置"
+msgstr "无法保存 CLAP 设置"
 
 msgctxt "how"
 msgid "crashed ({status})"
@@ -2221,7 +2246,7 @@ msgstr "设定最大块大小"
 
 msgctxt "what"
 msgid "settings to save"
-msgstr "可以存储的设置"
+msgstr "可以保存的设置"
 
 msgctxt "what"
 msgid "such class"
@@ -2260,11 +2285,11 @@ msgid "the plugin has no {what}"
 msgstr "插件没有 {what}"
 
 msgid "the saved plugin state is invalid: {why}"
-msgstr "存储的插件设置无效：{why}"
+msgstr "已保存的插件设置无效：{why}"
 
 msgctxt "why"
 msgid "the saved plugin state is invalid: {why}"
-msgstr "存储的插件设置无效：{why}"
+msgstr "已保存的插件设置无效：{why}"
 
 msgid "the scan could not run: {error}"
 msgstr "无法扫描：{error}"

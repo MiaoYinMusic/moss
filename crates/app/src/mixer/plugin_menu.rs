@@ -247,22 +247,29 @@ impl Row {
 }
 
 /// What makers of plug-ins write themselves is not among them.
-const CATEGORIES: [Text; 25] = [
+const CATEGORIES: [Text; 33] = [
     n!("Analyzer"),
     n!("Audio FX"),
     n!("Audio Units"),
+    n!("Bass"),
+    n!("Channel Strip"),
     n!("Delay"),
     n!("Distortion"),
     n!("Drum"),
+    n!("Drums"),
     n!("Dynamics"),
     n!("EQ"),
+    n!("External"),
     n!("Filter"),
     n!("Generator"),
+    n!("Guitar"),
     n!("Instrument"),
     n!("MIDI FX"),
     n!("Mastering"),
+    n!("Microphone"),
     n!("Modulation"),
     n!("Multi"),
+    n!("Network"),
     n!("Other"),
     n!("Piano"),
     n!("Pitch Shift"),
@@ -272,6 +279,7 @@ const CATEGORIES: [Text; 25] = [
     n!("Spatial"),
     n!("Synth"),
     n!("Tools"),
+    n!("Up-Downmix"),
     n!("Vocals"),
 ];
 
