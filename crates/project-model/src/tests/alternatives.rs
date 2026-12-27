@@ -891,6 +891,7 @@ fn what_was_done_again_before_they_went_apart_is_not_done_twice() {
 /// meanwhile where that is decided, also after a step that nobody else gets.
 #[test]
 fn what_i_expect_to_go_can_still_stay_where_i_go() {
+    type Way = fn(&mut Band, TrackId) -> ChangeId;
     let stay = |_: &mut Band, _| ChangeId::MAIN;
     let go = |band: &mut Band, _| band.editors[0].new_alternative("Slow").unwrap();
     let come_back = |band: &mut Band, _| {
@@ -906,7 +907,7 @@ fn what_i_expect_to_go_can_still_stay_where_i_go() {
         band.editors[0].open_alternative(slow).unwrap();
         slow
     };
-    let ways: [(&str, fn(&mut Band, TrackId) -> ChangeId); 4] = [
+    let ways: [(&str, Way); 4] = [
         ("stay", stay),
         ("go", go),
         ("come back", come_back),
