@@ -323,6 +323,8 @@ If you have already received a collaborator’s move into a stack, undoing stack
 
 Versions 0.2.3 and earlier never initiate a take-back but understand one from a newer version. If the older client’s change arrives later, it stays. The newer version tells the first editor what to check. Rarely, Moss takes back or keeps a conflicting join only when someone reopens the project.
 
+Until an author’s computer has decided, the others work out whether it will take its step back. If so, they do not reapply their person’s edits in it, because those would go with it. If the step stays after all, they do so then. The log does not store what they expect. After opening a project or an alternative, Moss works it out again from the steps, one by one. Versions up to 0.2.13 forget it at that moment. Then a note, a bend or a deletion can be missing in a joined region, with a general notice or none.
+
 When a computer repeats an edit by itself, its author still knew only what they knew the first time. For example, A records into a region and splits it while B trims that part off. By the time B’s computer repeats the trim on the parts, it has received the recording, but B had not heard it. So the recording gets a region of its own and Moss tells A. If B had received the recording before trimming it away, it stays hidden. It also stays hidden if it had already got a region of its own that someone then deleted, or if someone who had received it had hidden it before.
 
 The repeated step stores which edit each of its values comes from. B’s computer writes this and A’s computer reads it, so both need a version newer than 0.2.8. With 0.2.8 on either side, the recording can still fall silent without a notice. Drawing out the edge of the region brings it back.
