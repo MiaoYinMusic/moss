@@ -424,24 +424,26 @@ impl Dialog {
         }
     }
 
+    /// Peaks and loudness have different levels.
+    fn set_method(&mut self, method: usize, cx: &mut Context<Self>) {
+        self.method = method;
+        let level = if method == 0 { "-1" } else { "-23" };
+        (self.name).update(cx, |field, cx| field.set_value(level.into(), true, cx));
+    }
+
     fn choices(
         &self,
         label: &'static str,
         options: &[&'static str],
         current: usize,
-        set: fn(&mut Self, usize),
+        set: fn(&mut Self, usize, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Div {
         let buttons = options.iter().enumerate().map(|(i, &option)| {
             widgets::toggle(format!("audio-{label}-{i}"), option, current == i)
                 .px_2()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    set(this, i);
-                    if this.action == Action::Normalize && label == "Method" {
-                        this.name.update(cx, |field, cx| {
-                            field.set_value(if i == 0 { "-1" } else { "-23" }.into(), true, cx)
-                        });
-                    }
+                    set(this, i, cx);
                     this.problem = None;
                     cx.notify();
                 }))
@@ -522,14 +524,14 @@ impl Render for Dialog {
                     "Process",
                     &["All Equally", "Per Track Equally", "Regions Individually"],
                     self.process,
-                    |d, i| d.process = i,
+                    |d, i, _| d.process = i,
                     cx,
                 ))
                 .child(self.choices(
                     "Method",
                     &["Peak", "Loudness"],
                     self.method,
-                    |d, i| d.method = i,
+                    Self::set_method,
                     cx,
                 ))
                 .child(row(
@@ -548,14 +550,14 @@ impl Render for Dialog {
                     "Destination",
                     &["New Track", "Replace"],
                     c.replace as usize,
-                    |d, i| d.choices.replace = i == 1,
+                    |d, i, _| d.choices.replace = i == 1,
                     cx,
                 ))
                 .child(self.choices(
                     "Files",
                     &["One File", "Per Track", "Per Region"],
                     c.files,
-                    |d, i| d.choices.files = i,
+                    |d, i, _| d.choices.files = i,
                     cx,
                 ))
                 .when(!c.replace, |p| {
@@ -563,7 +565,7 @@ impl Render for Dialog {
                         "Source",
                         &["Leave", "Mute", "Delete"],
                         c.source,
-                        |d, i| d.choices.source = i,
+                        |d, i, _| d.choices.source = i,
                         cx,
                     ))
                 });
@@ -573,14 +575,14 @@ impl Render for Dialog {
                     "Range",
                     if cycle { &["Song", "Cycle"] } else { &["Song"] },
                     self.cycle as usize,
-                    |d, i| d.cycle = i == 1,
+                    |d, i, _| d.cycle = i == 1,
                     cx,
                 ))
                 .child(self.choices(
                     "WAV file",
                     &["24-bit", "32-bit float"],
                     self.float as usize,
-                    |d, i| d.float = i == 1,
+                    |d, i, _| d.float = i == 1,
                     cx,
                 ));
         }
@@ -628,7 +630,7 @@ impl Render for Dialog {
                         "Normalize",
                         &["Off", "Overload Protection Only", "On"],
                         c.normalize,
-                        |d, i| d.choices.normalize = i,
+                        |d, i, _| d.choices.normalize = i,
                         cx,
                     ))
                     .when(!place, |p| {
@@ -796,4 +798,27 @@ fn an_empty_stack_does_not_stop_the_other_tracks(cx: &mut gpui::TestAppContext) 
         let source = dialog.read(cx).source(document.read(cx).project());
         assert!(matches!(source, Ok(BounceSource::Tracks(left)) if left == [full]));
     });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn each_method_proposes_its_own_level(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support;
+    let parts = support::Rig::without_project("levels");
+    let session = moss_project_session::Session::with_editor(
+        moss_project_model::demo::editor(1, 7),
+        parts.setup(),
+    )
+    .unwrap();
+    let document = cx.new(|_| Workspace::new(session));
+    let (dialog, cx) = cx
+        .add_window_view(|window, cx| Dialog::new(document.clone(), Action::Normalize, window, cx));
+    let level = |cx: &gpui::VisualTestContext| {
+        cx.read(|cx| dialog.read(cx).name.read(cx).text().to_owned())
+    };
+    for (button, proposed) in [("audio-Method-1", "-23"), ("audio-Method-0", "-1")] {
+        let at = cx.debug_bounds(button).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        assert_eq!(level(cx), proposed);
+    }
 }
