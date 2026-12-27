@@ -1,4 +1,4 @@
-# 读取工程
+# 读取项目
 
 [English](../../en/agents/reading.md)
 
@@ -6,10 +6,10 @@
 
 | 工具给的 | 内容 |
 | --- | --- |
-| 工程 | 名字、速度、拍号、调号（定过才有）、和弦数、段落、标记、轨道（谁的、什么乐器、推子）、每条轨道有哪些片段 |
-| 片段 | 音符、弯音、踏板、修剪、增益和渐变。录音按实际播放顺序列出起音的位置和强弱。倒放时位置也跟着变。关闭 Flex 后显示原来的位置。只固定边缘的标记不算起音 |
+| 项目 | 名字、速度、拍号、调号（定过才有）、和弦数、段落、标记、轨道（谁的、什么乐器、推子）、每条轨道有哪些片段 |
+| 片段 | 音符、弯音、踏板、修剪、增益和渐变。录音按实际播放顺序列出起音的位置和强弱。倒转时位置也跟着变。关闭 Flex 后显示原来的位置。只固定边缘的标记不算起音 |
 | 混音 | 通道条、发送、效果器和每个旋钮现在的值、范围、单位。自动化曲线 |
-| 工程里的音频文件 | 录音和采样，也包括歌里已经不用的文件 |
+| 项目里的音频文件 | 录音和采样，也包括歌里已经不用的文件 |
 | 听 | 某条轨道或整首歌某一段的峰值、响度、频谱，改之前和改之后可以比 |
 | 选择 | 当前选中的内容、播放头的位置，以及循环和自动穿插录音各自的范围。你可以在 Moss 里选好位置，再对智能体说“这里” |
 | 历史 | 最近谁改了什么 |
@@ -21,28 +21,28 @@
 | `pointing` | 无需参数。返回当前选择、播放头位置、循环范围 `cycle` 和自动穿插录音范围 `punch_range`。范围用两个位置表示，如 `["3","5"]`，没设时是 `null`。关掉后范围还在，开关分别看 `cycle_is_on` 和 `punch_is_on`。按住琴键时，`held_keys` 按从低到高的顺序列出响的音。[Keyboard Transpose](../features/instruments-and-routing.md#换一个调弹) 不是 0 时，`keyboard_transpose` 给出半音数。 |
 | `project`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 是 AU、VST3 或 CLAP。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects`。`starred` 和 `group` 见[收藏和插件分组](#收藏和插件分组) |
 | `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。没人定过调时是空的，从某处起又没有调时写 `not set`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
-| `templates` | 不用参数。`items` 是各个[模板](editing.md#模板)的名字。模板属于用户，不属于工程 |
+| `templates` | 不用参数。`items` 是各个[模板](editing.md#模板)的名字。模板属于用户，不属于项目 |
 | `markers`、`sections` | 无。选过颜色的给出 `colour`。段落里有和弦时给出 `chords`，每小节一格，用 `\|` 隔开。写这一小节开始的和弦，第一格也写从前面延续过来的和弦。只有延续的和弦写 `%`，整小节没有和弦写 `N.C.`。超过 64 小节，后面用 `…` 代替 |
 | `check` | 可选 `from` 和 `to`。交出整首歌之前的检查，见下文 |
 | `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
 | `automation` | 不给 `track` 时按曲线分页，每项有通道条 `track`、控件（`control`、`send` 或插槽和旋钮、参数）、点数 `points`、首尾位置 `from` 和 `to`。给了 `track` 就逐点列出，[通往下一点的线弯曲](editing.md#自动化)时带 `bend`，下一点删掉后仍保留。速度另读 `tempo` |
 | `strip` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。在本机运行的插件有音符输入时给 `takes_notes`，有音符输出时给 `sends_notes`，见[给第三方效果器的音符](../features/instruments-and-routing.md#给第三方效果器的音符)。Drums 的 `pads` 把鼓名映射到音名 |
 | `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。`knobs` 和 `presets` 也可在插入前给自带效果器或乐器名，例如 `{"kind":"knobs","slot":"EQ"}`。每行依次是旋钮名、范围或选项、默认值、数值的单位。Limiter 另有 `ceiling` 说明真峰值余量。Chord 的 `voice_off` 说明 `25 st` 关闭该声部，已插入的 Chord 另列逐键和弦。AU、VST3 和 CLAP 的参数值来自运行中的实例。只有共享的自动化参数名可用时，列出编号和名字。`knobs` 和 `parameters` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文 |
-| `audio` | [工程里的音频文件](#工程里的音频文件)，每个文件一行，新的在前。只看没用到的文件，给 `{"kind":"audio","unused":true}` |
-| `zones` | Sampler 的 `slot`。列出源录音的编号 `recording`、文件名（无原文件名时用片段名或 `recording`）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、互斥组和倒放 |
+| `audio` | [项目里的音频文件](#项目里的音频文件)，每个文件一行，新的在前。只看没用到的文件，给 `{"kind":"audio","unused":true}` |
+| `zones` | Sampler 的 `slot`。列出源录音的编号 `recording`、文件名（无原文件名时用片段名或 `recording`）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、互斥组和倒转 |
 | `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，片段移调前的值。给 `take` 只看那一遍，不切换播放。合成省略 `take` 按听到的顺序列，位置和长度截在合成的切口。每行的 `take` 和该遍里的 `number` 可一起用来改音 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"`。`details` 也能用和 `region` 一样的 `regions`，每页最多 100 个片段，按 `more` 和 `skip` 续读，省略的字段同样列在 `defaults`。把 `read takes` 里的序号交给 [`audition_take`](mcp.md#本机走带)，让用户试听这个分段 |
 
-[轨道文件夹](editing.md#同时改几条通道条)的主轨和子轨可用 `read project` 查看。每条轨道有 `stack`，主轨有 `stack_kind` 和 `subtracks`，Folder 里的轨道另给 `effective_volume_db`。
+[轨道文件夹](editing.md#同时改几条通道条)的主轨道和子轨道可用 `read project` 查看。每条轨道有 `stack`，主轨道有 `stack_kind` 和 `subtracks`，Folder 里的轨道另给 `effective_volume_db`。
 
 轨道带 `freeze` 时，说明它在这台 Mac 上[冻结](editing.md#冻结轨道)了（`frozen`）、正在冻结（`freezing`），或者冻结以后变过、又由插件播放（`changed`）。`read strip` 也给出这一项。
 
-## 工程里的音频文件
+## 项目里的音频文件
 
 `read audio` 的 `items` 每页最多 100 个文件。`more` 大于 0 时，用返回的 `skip` 续读。每行有和 `details`、`zones` 一样的录音编号 `recording`、名字 `name`，还有和历史里一样的 `person` 和 `unix_ms`。
 
 - `uses` 是用到这个文件的片段 `regions` 和 Sampler 采样区 `zones` 的总数。这两项和轨道 `tracks` 都列短编号。一个分段文件夹里，同一文件只算一次。没选来听的那一遍也算。
-- `uses` 是 0，而其他[备选项](mcp.md#用户打开另一个备选项时)用到这个文件时，`used_in` 列出它们，删掉的也算。有人用更新版本的 Moss 改过的备选项也会列出，因为这个版本看不出它们用到什么。这样的文件不算 `unused`。
+- `uses` 是 0，而其他[备选](mcp.md#用户打开另一个备选时)用到这个文件时，`used_in` 列出它们，删掉的也算。有人用更新版本的 Moss 改过的备选也会列出，因为这个版本看不出它们用到什么。这样的文件不算 `unused`。
 - `seconds` 是整个文件的秒数。只知道采样区的起止位置时为 `null`。Moss 读过文件概况后，还列出格式 `format`、采样率 `sample_rate`（Hz）、位深 `bits`（已知时）、声道数 `channels` 和字节数 `bytes`。
 - 没用到的文件在本机磁盘上，`state` 也是 `ready`。其他状态有 `loading`、`downloading`（这两种都给进度 `percent`）、`damaged`、`missing` 和 `with others`。最后一种表示别人可能有这个文件。读清单不会下载。用 [`add_audio`](editing.md#写入片段) 把它加到歌里就会取回来。
 
@@ -84,7 +84,7 @@
 
 同一片段可能跨页。批量读时，各片段省略的字段和值列在 `defaults`，单读时给全。`shares_notes_with` 列出共用音符的其他片段。单读片段时可分页读全，其他地方只列前四个，余数在 `more_aliases`。
 
-大工程的 `look` 标有 `compact:true`，片段只保留编号、位置、长度和共用音符的关系，插件和发送可能只给数量。用 `read strip` 和 `read region` 取详情。
+大项目的 `look` 标有 `compact:true`，片段只保留编号、位置、长度和共用音符的关系，插件和发送可能只给数量。用 `read strip` 和 `read region` 取详情。
 
 除历史列表外，长列表每页 100 项，单读一个片段时，音符、控制器和起音各自每页 500 个。`skip` 从 0 开始。并列的列表共用一个 `skip`，`more` 是各列表剩余数的最大值。
 
@@ -110,7 +110,7 @@
 
 `read knobs` 给 `track` 或 `slots` 时，每个效果一项，有侧链时用 `side_chain` 列出来源。`knobs` 写成 `{"Threshold":"−30 dB"}`。
 
-`knobs` 只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。工程不记载入过哪个预置，只有比默认设置需要改的旋钮更少时才给出 `preset`，选的是要改的旋钮最少的那一个。有自动化曲线的旋钮只在 `automated` 里列名字。
+`knobs` 只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。项目不记载入过哪个预置，只有比默认设置需要改的旋钮更少时才给出 `preset`，选的是要改的旋钮最少的那一个。有自动化曲线的旋钮只在 `automated` 里列名字。
 
 自带乐器和效果器的 `preset` 和 `knobs` 可以原样交给 `set_effect`，数值按显示的精度取整。外部插件用 `set_parameter` 改参数。AU、VST3 和 CLAP 每个插槽最多列 100 个旋钮，余数在 `more_knobs`。没有在本机运行时，`unknown` 写明原因，属于别人时 `owner` 是主人。
 
@@ -122,7 +122,7 @@
 
 - `empty_regions`、`empty_muted_regions`：没有音符的 MIDI 片段。`controllers` 大于零时里面还有控制器或自动化，不要随手删掉。
 - `overlaps`：同一轨上叠在一起的片段。静音的片段不算。录音把听得到的那一个写在前面，和实际播放用同一条规则。
-- `out_of_step`：Quantize Locked 的轨道上，同一遍录音不再一致的两个片段。`what` 是 `take`（选的遍不同）、`markers`（Flex 标记不同）、`flex`（Flex 模式不同）、`timing`（位置、拉伸、循环或跟随速度不同，按量化时的容差判断）或 `crossfade`（交叉渐变不同）。
+- `out_of_step`：Quantize Locked 的轨道上，同一遍录音不再一致的两个片段。`what` 是 `take`（选的遍不同）、`markers`（Flex 标记不同）、`flex`（Flex 模式不同）、`timing`（位置、伸展、循环或跟随速度不同，按量化时的容差判断）或 `crossfade`（交叉渐变不同）。
 
   `at` 是出问题的那一截的开头或交叉渐变的接缝。`apart_ms` 是相差的毫秒数，越走越远时取这一截里最大的差，交叉渐变比长度，只有类型或曲线不同时是 0。长度只差不到 50 毫秒、类型和曲线又相同时不列。
 

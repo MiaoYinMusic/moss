@@ -6,12 +6,12 @@
 
 ## 使用 Moss
 
-- [快捷键和鼠标](guide/key-commands.md) 按区域查走带、录音、编辑和混音操作。
+- [键盘命令和鼠标](guide/key-commands.md) 按区域查走带、录音、编辑和混音操作。
 
 ## 设置共享
 
-- [架一台分享服务器](guide/sharing-server.md) 让搭档连到自己的 Mac，添加服务器并发出邀请。
-- [在 Linux 上分享](guide/sharing-server-linux.md) 安装、检查、更新和停用常开的服务器。
+- [设置共享服务器](guide/sharing-server.md) 让搭档连到自己的 Mac，添加服务器并发出邀请。
+- [在 Linux 上共享](guide/sharing-server-linux.md) 安装、检查、更新和停用常开的服务器。
 
 ## 了解功能
 
@@ -26,17 +26,17 @@
 ## 让智能体在 Moss 里工作
 
 - [连接 MCP](agents/mcp.md) 管理权限、调用工具、处理断线和冲突。
-- [读写工程](agents/actions.md) 指定对象和时间，组合编辑，跟踪后台任务。
-- [读取工程](agents/reading.md) 查询片段、历史和整首歌的问题。
-- [修改工程](agents/editing.md) 按主题查参数和例子。
+- [读写项目](agents/actions.md) 指定对象和时间，组合编辑，跟踪后台任务。
+- [读取项目](agents/reading.md) 查询片段、历史和整首歌的问题。
+- [修改项目](agents/editing.md) 按主题查参数和例子。
 - [操作清单](agents/action-list.md) 按用途查操作名。
 - [原生插件](agents/native-plug-ins.md) 了解构建、检查、安装和替换。
-- [扩展设计](agents/extensions.md) 讨论随工程分发的扩展，尚未实现。
+- [扩展设计](agents/extensions.md) 讨论随项目分发的扩展，尚未实现。
 
 ## 修改代码
 
-- [架构](development/architecture.md) 从工程模型追到音频线程、插件进程和网络。
-- [工程模型](development/project-model.md) 记录对象、合并修改和撤销。
+- [架构](development/architecture.md) 从项目模型追到音频线程、插件进程和网络。
+- [项目模型](development/project-model.md) 记录对象、合并修改和撤销。
 - [渲染](development/rendering.md) 从音符和录音算到混音、并轨和测量。
 - [录音](development/recording.md) 处理输入、监听、分段和恢复。
 - [共享](development/sharing.md) 连接服务器、传文件、同步播放和通话。

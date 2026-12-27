@@ -35,7 +35,7 @@ export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 ```
 
-第三个参数起是 Moss 自己的选项。没有选项时从启动窗口开始，`--demo` 直接打开演示工程，`某.moss` 打开一个工程。
+第三个参数起是 Moss 自己的选项。没有选项时从启动窗口开始，`--demo` 直接打开演示项目，`某.moss` 打开一个项目。
 
 脚本须已存在，可以是空文件。启动器离线编译 release，默认静音、隐藏、遇错退出。相对路径以输出目录为准，里面有 `stdout.log`、`stderr.log` 和独立的 `settings/`。
 
@@ -43,7 +43,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。`--language zh-Hans` 以中文启动 Moss。`--language test` 在每条查过译文的文字两端加上看不见的标记，`--language long` 把这些文字加长 40%。正式发布的 Moss 没有这个选项。
 
-直接运行时配置文件夹在临时目录，可用 `--profile` 或 `MOSS_DRIVE_SETTINGS` 指定。新工程的默认位置是配置文件夹里的 `Projects/`，不会碰 `~/Music`。
+直接运行时配置文件夹在临时目录，可用 `--profile` 或 `MOSS_DRIVE_SETTINGS` 指定。新项目的默认位置是配置文件夹里的 `Projects/`，不会碰 `~/Music`。
 
 默认看不到任何插件，要用的插件文件夹写在 `MOSS_DRIVE_PLUGINS` 里，多个用冒号隔开。Apple 的 Audio Units 要设 `MOSS_DRIVE_APPLE_AU=1` 才出现，故事 `au` 需要它。双人脚本里在这两个变量名后面加 `_ANNA` 或 `_BEN`。
 
@@ -63,7 +63,7 @@ MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 
 两个启动器都会用这个 `--language` 启动 Moss。设为 `test` 时，故事照英文的写法跑，因为脚本看到的文字、ID、菜单和窗口标题都已去掉标记。隐藏的 Moss 退出时会做两件事：
 
-- 标记进了必须保持英文的地方就算失败，包括 ID、文本框、工程、建议的新文件名、给智能体的回答，以及输出目录里的所有文件。`stderr.log` 写明每一处和它的文字。
+- 标记进了必须保持英文的地方就算失败，包括 ID、文本框、项目、建议的新文件名、给智能体的回答，以及输出目录里的所有文件。`stderr.log` 写明每一处和它的文字。
 - 窗口里没有标记的文字都列在 `unmarked.txt` 里，有标记的句子里填进去的英文也算。文件、插件和人的名字本来就该在里面，其余的是代码里还没标记或还没有译文的。光有这份清单不算失败。但如果其中某段文字已经有译文，就是忘了查，这次运行就算失败，`stderr.log` 会指出是哪段文字。歌曲里的名字不算，轨道后来删掉了也不算；脚本自己输入的文字也不算。M、S 这样只有一个字母的标签不会列出来。
 
 设为 `long` 时，看截图里有没有文字被截断。这时不查别的。
@@ -102,20 +102,20 @@ quit
 
 UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。写完一行即可等回复，再向**同一文件追加**。读到文件末尾会继续等。标准输出立即刷新，回复为 `ok 序号 原命令` 或 `failed 序号 原命令: 原因`，从 1 开始。`type` 的回复不重复文字，只写 `type [private]`。严格模式首次失败返回 1，否则继续。
 
-- `windows` 在同一行列出窗口，`window 2` 按列表编号选窗口，也可用标题片段或 `main`、`settings`、`start`。窗口还没出现时，`window` 最多等 15 秒。当前窗口关掉以后，例如从启动窗口打开了工程，会自动换到新的窗口，没有窗口时最多等 15 秒。
+- `windows` 在同一行列出窗口，`window 2` 按列表编号选窗口，也可用标题片段或 `main`、`settings`、`start`。窗口还没出现时，`window` 最多等 15 秒。当前窗口关掉以后，例如从启动窗口打开了项目，会自动换到新的窗口，没有窗口时最多等 15 秒。
 - `choose 路径或按钮` 回答 macOS 的下一个文件面板或提问，写在触发它的命令之前或之后都行。脚本看不到这些面板。每个提问的文字都写在 `stderr.log` 里。
 - `menu File > New from Template > Rock` 选屏幕顶部菜单栏里的一行，脚本看不到那里。名字照菜单上的写。这一行是灰的时会失败。
 - `size 1120,620` 改变窗口内容的大小。`full-screen` 进入或退出全屏，只能用在看得见的窗口。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
-- `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从 Finder 拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
+- `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从访达拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
 - `pinch 目标 0.25` 像在触控板上张开两指一样放大，负数缩小。
-- `project 文件` 写出完整的工程模型，包括 `state` 取整或省略的部分。
+- `project 文件` 写出完整的项目模型，包括 `state` 取整或省略的部分。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
 - 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
-- `wait 0.5` 等半秒。`wait-for` 和 `wait-gone` 等控件出现或消失，后面写 `"文字"`、`#编号` 或 `#编号 "文字"`，再写最多等几秒，默认 5 秒。文字只要是控件文字的一部分。写 `0` 就只看一次。`wait-state "文字" [秒]` 等 `state` 的输出里有这段文字，默认 15 秒。`wait-state 3 "文字"` 等它至少出现三次，`wait-state 0 "文字"` 等它完全消失。`wait-recorded` 等录音、收尾和恢复工作结束，最多等 15 秒。还要单独检查录下的片段有没有出现在工程里。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
-- `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前工程：前半部分是工程名、速度和拍号、调号、和弦、速度点、标记、段落、轨道（最后是总线和总输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、region、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、分享状态（仅在 `MOSS_DRIVE_INCLUDE_INVITE=1` 时包含邀请，双窗口脚本读完即移除）、通话（`call` 和 `caller`）、在线的人、正在做的事和最近的提示。
+- `wait 0.5` 等半秒。`wait-for` 和 `wait-gone` 等控件出现或消失，后面写 `"文字"`、`#编号` 或 `#编号 "文字"`，再写最多等几秒，默认 5 秒。文字只要是控件文字的一部分。写 `0` 就只看一次。`wait-state "文字" [秒]` 等 `state` 的输出里有这段文字，默认 15 秒。`wait-state 3 "文字"` 等它至少出现三次，`wait-state 0 "文字"` 等它完全消失。`wait-recorded` 等录音、收尾和恢复工作结束，最多等 15 秒。还要单独检查录下的片段有没有出现在项目里。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
+- `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前项目：前半部分是项目名、速度和拍号、调号、和弦、速度点、标记、段落、轨道（最后是总线和总输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、region、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、共享状态（仅在 `MOSS_DRIVE_INCLUDE_INVITE=1` 时包含邀请，双窗口脚本读完即移除）、通话（`call` 和 `caller`）、在线的人、正在做的事和最近的提示。
 
-  两个人打开同一个工程时，前半部分只有以 `here` 标出的内容可以不同。
+  两个人打开同一个项目时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 单独检查窄面板可用 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出 Project Audio 的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
 
@@ -127,11 +127,11 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 scripts/ui-tests/run-two-windows.sh target/mix scripts/ui-tests/mixing.py
 ```
 
-脚本编译发布版，再启动两个隐藏、静音的 Moss。跑 `regions.py` 时还会编译测试程序 `track_renders`。如果已用 `MOSS_REGION_OWNER` 指定它的路径，就省去这一步。除 `server.py` 自己安排连接外，甲（`anna`）把空的演示工程另存后分享，乙（`ben`）在本机加入。每次运行都会在输出目录中新建一个文件夹，路径印在第一行。里面的 `anna/` 和 `ben/` 各有自己的设置、命令、日志、截图和并轨文件。脚本结束或出错时两个进程都会退出。
+脚本编译发布版，再启动两个隐藏、静音的 Moss。跑 `regions.py` 时还会编译测试程序 `track_renders`。如果已用 `MOSS_REGION_OWNER` 指定它的路径，就省去这一步。除 `server.py` 自己安排连接外，甲（`anna`）把空的演示项目另存后共享，乙（`ben`）在本机加入。每次运行都会在输出目录中新建一个文件夹，路径印在第一行。里面的 `anna/` 和 `ben/` 各有自己的设置、命令、日志、截图和并轨文件。脚本结束或出错时两个进程都会退出。
 
-自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），45 秒后仍不一致就列出差异。
+自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边项目一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），45 秒后仍不一致就列出差异。
 
-`expect(文字)` 还会检查两边的工程都含有这段文字。导入或录音后用 `player.files(2)` 等状态里至少有两条 `file` 记录且所有这些文件都已传到这台电脑，用 `player.sounds()` 等所有片段都按现在的样子发声。
+`expect(文字)` 还会检查两边的项目都含有这段文字。导入或录音后用 `player.files(2)` 等状态里至少有两条 `file` 记录且所有这些文件都已传到这台电脑，用 `player.sounds()` 等所有片段都按现在的样子发声。
 
 只等 `here Ready` 这样的文字，第一个到达时就会往下走。`anna.slot(1, "output-slot")` 给出调音台第二条通道上这个控件的位置，通道条多一行少一行都不用改脚本。
 
@@ -149,7 +149,7 @@ scripts/ui-tests/run-two-windows.sh target/mix scripts/ui-tests/mixing.py
 
 等 `here pitch notes 8` 后用 `#pitch-note-2` 和 `#pitch-2-Gain` 操作第 3 个音。
 
-在仓库根目录运行 `scripts/ui-tests/run-two-windows.sh target/groups scripts/ui-tests/groups.py`。两份隐藏静音的 Moss 使用 1440×900 的工程窗口。
+在仓库根目录运行 `scripts/ui-tests/run-two-windows.sh target/groups scripts/ui-tests/groups.py`。两份隐藏静音的 Moss 使用 1440×900 的项目窗口。
 
 用 `text strips.txt` 查每个 `#group-slot` 的文字和位置。菜单里有 `#new-group`、`#group-settings` 和 `#groups-active`。设置面板中 `#group-member-0` 是第一条通道条，`#group-send-0` 是发送 1，`#close-groups` 关闭面板。
 
@@ -161,9 +161,9 @@ scripts/ui-tests/run-two-windows.sh target/mix scripts/ui-tests/mixing.py
 scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/instruments.py
 ```
 
-状态里 `slot` 的主人是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒放开关。`here sample Ready` 表示这台电脑已经拿到文件。
+状态里 `slot` 的主人是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒转开关。`here sample Ready` 表示这台电脑已经拿到文件。
 
-- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预设，`#preset-0` 是第一项。
+- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置，`#preset-0` 是第一项。
 - `#pad-38` 选军鼓并试听。拖 `#knob-2001` 改截止频率。
 - `#zone-0` 选第一个分区，`#sample-0` 到 `#sample-4` 依次为头、尾、循环头、循环尾、交叉长度。后三项要先点 `#sampler-Loop`。上下拖 `#zone-field-0` 到 `#zone-field-8` 调整分区下方从左到右的各项。
 
@@ -254,10 +254,10 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | 故事名 | 检查什么 | 看哪些图 |
 | --- | --- | --- |
 | `agent` | MCP 消息长度和错误、默认关闭、拒绝、允许、取消、同名连接撤销、编曲、测量、两份并轨和断开 | anna/agents.png、question.png、connected.png、working.png、clients.png |
-| `alternatives` | 建两个备选项，播放时切换，在各自里面撤销，在列表里改名、删除和恢复。停在标签上看卡片。用标签再做一遍，窄窗口里也试。最后按上次的样子打开工程 | new.png、slow.png、main.png、second.png、list.png、rename.png、deleted.png、card.png、tab-menu.png、tab-rename.png、tabs-narrow.png、tabs-more.png、start.png、again.png |
+| `alternatives` | 建两个备选，播放时切换，在各自里面撤销，在列表里改名、删除和恢复。停在标签上看卡片。用标签再做一遍，窄窗口里也试。最后按上次的样子打开项目 | new.png、slow.png、main.png、second.png、list.png、rename.png、deleted.png、card.png、tab-menu.png、tab-rename.png、tabs-narrow.png、tabs-more.png、start.png、again.png |
 | `arrangement` | 甲录音、选分段，乙画速度渐变、设标记和移动段落，比较导出 | ramp.png、moved.png |
 | `audition-takes` | 按住分段的扬声器试听，停着和播放时各一次。对比 before.txt 和 after.txt。再试静音的轨道和 MIDI 分段 | from-rest.png、released.png、while-playing.png、comp-again.png、muted.png、notes.png |
-| `au` | DLSMusicDevice 的搜索、隐藏编辑器和播放，以及重新打开工程 | search.png、playing.png、reopened.png |
+| `au` | DLSMusicDevice 的搜索、隐藏编辑器和播放，以及重新打开项目 | search.png、playing.png、reopened.png |
 | `automation-bend` | 用小圆点和 ⌃⇧ 拖弯一段渐强和一段渐弱。在弯的线上加点、移动点，拷贝一条弯的线，再把一条变直。点和弯度由脚本自己核对。比较矮的和高的轨道 | dots.png、bending.png、bent.png、cut.png、copied.png、low.png、high.png |
 | `automation-regions` | 拖动、粘贴、重复一个下面有音量曲线的片段。回答提问，记住回答，再移到没有这个发送的轨道。带走的点和片段的位置由脚本自己核对 | question.png、moved.png、pasted.png、remember.png、repeated.png、menu.png、left-behind.png、settings.png |
 | `autopunch` | 用假的麦克风在一段音里穿插录音，没到范围就停，从范围后面开始，录按住的键，把范围之前弹的也留下来，再重新打开这首歌。punched.wav 里只有第 2 到 6 秒是新的音 | strip.png、inside.png、punched.png、nothing.png、refused.png、notes.png、captured.png、reopened.png |
@@ -269,10 +269,10 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `freeze` | 从菜单冻结轨道，拖动被拒绝，在提示里解冻，移动片段，撤销后重新冻结 | frozen.png、menu.png、refused.png、plug-in.png、moved.png、changed.png、again.png |
 | `groups` | 甲连选、建组、改名，在乙拖推子时加成员。核对片段联选和 ⇧G，再逐采样比较合成测试音 | settings.png、membership.png、drag.png、suspended.png |
 | `instruments` | 甲导入 MIDI，打开三件乐器，拖片段到轨道头。乙改滤波器、加音符。shared.wav 非静音且逐采样相等 | anna/Synth.png、anna/Drums.png、anna/Sampler.png、ben/notes.png |
-| `join` | 录几遍，拼合成，展平后接合，再用展平并合并。每次都得到一个用新文件的片段 Vocals，撤销后各段恢复。工程音频里新文件显示为已使用，原来的录音归入 Unused，撤销后两者互换。最后循环这个片段，再从右键菜单把每一遍接成一个 | menu.png、flat.png、joined.png、merged.png、files.png、unused.png、files-small.png、undone.png、looped.png、loops-joined.png |
-| `languages` | 甲的窗口是中文，乙的是英文。两人轮流编辑、撤销和重做，也在断开时各自编辑。两边的工程逐字节相同，历史各用各的语言，甲的撤销被拒时用中文说明原因 | 两人的 history.png |
+| `join` | 录几遍，拼合成，展平后接合，再用展平并合并。每次都得到一个用新文件的片段 Vocals，撤销后各段恢复。项目音频里新文件显示为已使用，原来的录音归入 Unused，撤销后两者互换。最后循环这个片段，再从右键菜单把每一遍接成一个 | menu.png、flat.png、joined.png、merged.png、files.png、unused.png、files-small.png、undone.png、looped.png、loops-joined.png |
+| `languages` | 甲的窗口是中文，乙的是英文。两人轮流编辑、撤销和重做，也在断开时各自编辑。两边的项目逐字节相同，历史各用各的语言，甲的撤销被拒时用中文说明原因 | 两人的 history.png |
 | `loops` | 拖片段边缘循环，搭档连续粘贴 | handle.png、looped.png、pasted.png |
-| `midifx` | 甲插琶音器并选预设，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
+| `midifx` | 甲插琶音器并选预置，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
 | `new-track` | 搜索乐器并一次建几条轨道、撤销、只在一台电脑上开的麦克风、选好的输出被别人删除、两人同时面对空歌的卡片、拖入文件，以及代理准备录音 | anna/search.png、details.png、microphones.png、no-output.png、empty.png、file.png |
@@ -280,13 +280,13 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `plugins` | 用指南的例子编译 CLAP，同意、检查、插入、换版、拒绝坏版本，比较双方导出 | agents.png、question.png、plugins.png |
 | `prints` | 只有甲装了效果器时，比较乙收到新声音前后的播放和并轨 | older.png、printed.png |
 | `project-audio` | 循环录音、统计使用次数、试听未使用的文件、添加和撤销、搜索、展开并拖入歌曲 | empty.png、files.png、takes.png、copies.png、unused.png、playing.png、added.png、undone.png、search.png、open.png、dragged.png、small.png |
-| `project-menu` | 在启动窗口右键点工程和它的画面，移到废纸篓前先问，移走一个，再把一个分享过的从列表中移除 | menu.png、picture.png、forgotten.png |
-| `regions` | 交叉渐变、曲线、倒放、拉伸和归一化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |
+| `project-menu` | 在启动窗口右键点项目和它的画面，移到废纸篓前先问，移走一个，再把一个共享过的从列表中移除 | menu.png、picture.png、forgotten.png |
+| `regions` | 交叉渐变、曲线、倒转、伸展和正常化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |
 | `server` | 本机服务器验证密钥、加入、通话、静音、重连和迁移 | settings-sharing.png、join.png、call.png、silenced.png、rejoin.png、moved.png |
 | `song` | 只有甲有乐器，导入 MIDI，检查弯音、踏板和同时录乐器与人声 | imported.png、bend.png、playing.png、watching.png |
 | `stack-dialog` | Create Track Stack 的两张卡片，名字里的字母，名字和颜色一步撤销，Musical Typing 打开时选十一条轨道，以及选择里有 Stereo Out | summing.png、folder.png、named.png、created.png、many.png、refused.png |
 | `stacks` | 创建、嵌套、收起、展开、混音器和智能体操作 | dialog.png、nested.png、closed.png、expanded.png、mixer.png、agent.png |
 | `takes` | 录音、分段菜单、文件夹遮挡、末圈波形和补录 | during.png、menu.png、overlap.png、loop.png、punched.png |
-| `templates` | 把歌曲存成模板、替换模板、从启动窗口开始工程、在那里改名、移到废纸篓前先问 | dialog.png、begun.png、start.png、menu.png、rename.png |
+| `templates` | 把歌曲存成模板、替换模板、从启动窗口开始项目、在那里改名、移到废纸篓前先问 | dialog.png、begun.png、start.png、menu.png、rename.png |
 | `tracks` | 多选、移动、推子联动、接线、录音启用和导出 | selected.png、moved.png、faders.png、routed.png、armed.png、export.png |
 | `zoom` | 用 ⌘+、⌘−、在标尺里拖动，以及用缩放工具在轨道区和钢琴卷帘里缩放，再退回来。故事自己按点到了什么检查画面 | hint.png、ruler.png、drag.png、zoomed.png、notes-drag.png、notes.png |
