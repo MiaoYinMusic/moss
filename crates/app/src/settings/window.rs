@@ -2137,6 +2137,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_language_promises_nothing_when_the_settings_could_not_be_read(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        // As after a start that could not read them. Then nothing is saved.
+        rig.cx
+            .update(|_, cx| cx.global_mut::<Preferences>().folder = None);
+        rig.click("language");
+        rig.click("language-2");
+        let chosen = rig
+            .cx
+            .read(|cx| rig.view.read(cx).current.read(cx).language.clone());
+        assert_eq!(chosen, None);
+        assert!(!rig.shows("language-later"));
+    }
+
+    #[gpui::test]
     fn the_language_of_another_moss_stays_until_there_is_a_choice(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
         rig.click("General");
