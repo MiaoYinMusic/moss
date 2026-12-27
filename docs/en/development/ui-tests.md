@@ -22,7 +22,7 @@ We call these scripts stories. A story’s name is its filename without the exte
 
 Find logs in `target/test-all/name.log` and screenshots and bounces in `target/test-all/name/`. Rerunning a check clears its previous output. If you set `CARGO_TARGET_DIR`, the runner uses that directory in place of `target`.
 
-For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300). It builds a release binary before running stories. If the build fails, it skips the stories.
+For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300) and `MOSS_DRIVE_LANGUAGE` ([below](#texts-in-other-languages)). It builds a release binary before running stories. If the build fails, it skips the stories.
 
 Interrupting the runner stops the current check too. Each check and build has a one-hour limit. Inspect screenshots and any state the story does not check.
 
@@ -54,6 +54,21 @@ Scripted Moss never opens the microphone. Its 8 inputs record silence until `mic
 Hidden mode uses no audio device. Moss renders offline in step with the clock. If the computer stalls, Moss catches up block by block, sound and microphone together, so a slow computer does not split a recording. With `MOSS_DRIVE_VISIBLE=1` Moss plays through the real device and a stall can interrupt the recording.
 
 Hidden mode creates no plug-in windows. `state` still reports `window open`. With `MOSS_TEST_HIDDEN_EDITOR=1`, Audio Units do create their editor, but it stays offscreen.
+
+## Texts in other languages
+
+```sh
+MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
+```
+
+Both launchers start Moss with this `--language`. With `test`, stories run as in English, because the driver takes the marks off before a script sees a text, an ID, a menu or a window title. When a hidden Moss quits, it does two things:
+
+- It fails if marks have reached a place that must stay English. These are IDs, text fields, the project, names proposed for new files, answers to agents and all files in the output directory. `stderr.log` names each place and text.
+- It lists every text that the window showed without marks in `unmarked.txt`. Names of files, plug-ins and people belong there. Anything else has not been marked in the code or has no translation yet. This list never fails a story.
+
+With `long`, look at the screenshots for texts that are cut off. This run looks for lost marks too, but not in files that are not plain text, such as the project.
+
+To add a text or a language, see [Languages of the window](../../../crates/ui-kit/languages/README.md).
 
 ## Example
 
@@ -187,7 +202,7 @@ A computer can stall for half a second at any moment, above all the virtual Macs
 
 ## On GitHub
 
-`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs and in one part on Linux. It also packages `Moss.app` with `scripts/bundle.sh` and builds the Linux program. Changes that touch only documents skip these parts, except changes to `README.md`, because the Linux part takes its package list from there. `docs.yml` checks the documents each time.
+`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs and in one part on Linux. It also packages `Moss.app` with `scripts/bundle.sh` and builds the Linux program. Changes that touch only documents skip these parts, except changes to `README.md`, because the Linux part takes its package list from there. `docs.yml` checks the documents and the texts of the window each time.
 
 Open the failed part in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. The workflows have no keys and may only read, because anybody can open a pull request.
 
@@ -222,9 +237,9 @@ Write one event per line in time order. Give milliseconds from the start, the st
 
 ## Maintaining both languages
 
-Update both editions together. `scripts/test-all.sh docs` runs `python3 scripts/check-docs.py --self-test` followed by `python3 scripts/check-docs.py`.
+Update both editions together. `scripts/test-all.sh docs` runs `python3 scripts/check-docs.py --self-test` followed by `python3 scripts/check-docs.py`. Then it does the same with `scripts/check-words.py`, which looks for texts of the window that are not marked or not translated.
 
-The checker compares files, heading levels, code block languages, table row counts, list item counts and image counts. It checks relative links, anchors, cross-language links, English body text, the action list and document paths in source code. It also checks for paired bold markers within paragraphs and blank lines before headings and code blocks.
+`check-docs.py` compares files, heading levels, code block languages, table row counts, list item counts and image counts. It checks relative links, anchors, cross-language links, English body text, the action list and document paths in source code. It also checks for paired bold markers within paragraphs and blank lines before headings and code blocks.
 
 ## Stories and screenshots
 

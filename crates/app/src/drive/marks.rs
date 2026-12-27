@@ -93,10 +93,8 @@ pub fn report(profile: &Path, code: ExitCode) -> ExitCode {
     let mut code = code;
     with(|found| {
         let here = std::env::current_dir().unwrap_or_default();
-        let folder = match profile.parent() {
-            Some(parent) if parent == here => parent,
-            _ => profile,
-        };
+        let is_story = |parent: &&Path| parent.canonicalize().is_ok_and(|it| it == here);
+        let folder = profile.parent().filter(is_story).unwrap_or(profile);
         found.look_into(folder);
         // The story can start Moss once more.
         let path = folder.join("unmarked.txt");
