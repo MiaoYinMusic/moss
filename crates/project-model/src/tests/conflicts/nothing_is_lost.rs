@@ -1358,6 +1358,48 @@ fn a_region_made_for_a_recording_stays_when_the_song_is_opened() {
     });
 }
 
+/// Ben deletes a region and brings it back at once, while Anna works on it. Later he deletes it
+/// again, and now he knows what she has done. If her Moss compared again what they did at the same
+/// moment when she opens the song, it would find the region gone, and blame the first time for it.
+fn stays_deleted(name: &str, work: impl Fn(&mut Editor, [ClipId; 2])) {
+    for order in [[0, 1], [1, 0]] {
+        let scratch = Scratch::new(name);
+        let mut band = Band::new(2);
+        on_disk(&mut band, 0, &scratch);
+        let way = Way {
+            order: order.to_vec(),
+            late: 0,
+        };
+        let (_, first, second) = halves(&mut band.editors[0], 0);
+        way.part(&mut band);
+        work(&mut band.editors[0], [first, second]);
+        band.editors[1].delete_clips(&[first]).unwrap();
+        band.editors[1].undo(UndoScope::Edits).unwrap();
+        way.settle(&mut band);
+        band.editors[1].delete_clips(&[first]).unwrap();
+        way.settle(&mut band);
+        let sent = band.server.len();
+        reopen(&mut band, 0, &scratch);
+        opens_in_silence(&mut band.editors[0]);
+        way.settle(&mut band);
+        assert_eq!(band.server.len(), sent);
+    }
+}
+
+#[test]
+fn a_join_is_not_taken_back_because_the_song_is_opened() {
+    stays_deleted("opened-join", |anna, halves| {
+        anna.join_clips(&halves).unwrap();
+    });
+}
+
+#[test]
+fn nothing_is_told_because_the_song_is_opened() {
+    stays_deleted("opened-gain", |anna, [region, _]| {
+        anna.set_clip_gain(&[region], -3.0).unwrap();
+    });
+}
+
 /// Carla's Moss takes back a move of a section. She had got Anna's recording before that, but
 /// not when she moved the section. Anna knows where it is already.
 #[test]
