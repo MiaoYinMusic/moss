@@ -55,7 +55,11 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | people in the project | `成员` |
 | invitation, sharing server | `邀请`, `共享服务器` |
 | call | `通话` |
+| Join, Rejoin a shared project | `加入`, `重新加入` |
 | Leave a shared project | `离开` |
+| server key | `服务器密钥` |
+| Recent Projects | `最近使用的项目` |
+| Empty, in the list of templates | `空项目` |
 | Autopunch | `自动插入` |
 | reverse | `倒转` |
 | normalize | `正常化` |
