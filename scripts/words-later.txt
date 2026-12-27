@@ -38,6 +38,7 @@ crates/app/src/timeline/track_header.rs
 
 # Project window, sharing, people and history.
 crates/app/src/presenters/people.rs
+crates/app/src/presenters/together.rs
 crates/app/src/project_window/audio_panel/draw.rs
 crates/app/src/project_window/audio_panel/mod.rs
 crates/app/src/project_window/audio_panel/wave.rs
@@ -60,6 +61,7 @@ crates/app/src/project_window/people_panel.rs
 crates/app/src/project_window/share_dialog.rs
 crates/app/src/project_window/side_panel.rs
 crates/app/src/project_window/template_dialog.rs
+crates/app/src/project_window/together_popup.rs
 crates/app/src/project_window/track_dialogs.rs
 crates/app/src/project_window/workspace.rs
 
