@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Entity, Global, Pixels, Size, Task, TitlebarOptions,
+    AnyWindowHandle, App, Bounds, Entity, Global, Menu, Pixels, Size, Task, TitlebarOptions,
     WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
 use moss_project_model::demo;
@@ -168,7 +168,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
     let mut overlapping = commands::Overlapping::of(settings.read(cx));
-    cx.set_menus(commands::app_menus(&[], &[], None, overlapping));
+    set_menus(commands::app_menus(&[], &[], None, overlapping), cx);
     cx.observe(&settings, move |settings, cx| {
         let now = commands::Overlapping::of(settings.read(cx));
         if std::mem::replace(&mut overlapping, now) != now {
@@ -605,6 +605,14 @@ fn change_start(event: StartEvent, cx: &mut App) {
     .detach();
 }
 
+fn set_menus(menus: Vec<Menu>, cx: &App) {
+    cx.set_menus(menus);
+    let windows = t!("Window");
+    if windows != "Window" {
+        macos::list_windows_in(windows);
+    }
+}
+
 /// The menus, with File > Open Recent and New from Template.
 pub fn refresh_recent(cx: &mut App) {
     let store = cx.global::<Application>().store.clone();
@@ -630,7 +638,7 @@ pub fn refresh_recent(cx: &mut App) {
                 updates::ready(cx),
                 commands::Overlapping::of(program.settings.read(cx)),
             );
-            cx.set_menus(menus);
+            set_menus(menus, cx);
             if let Some(start) = start {
                 start.update(cx, |start, cx| start.set_templates(templates, cx));
             }
