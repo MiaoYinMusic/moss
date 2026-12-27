@@ -12,7 +12,7 @@ use std::time::Duration;
 use moss_media_files::{Store, write_wav};
 use moss_midi_input::Message;
 use moss_project_model::{
-    Alternative, Automated, ChangeId, ControlKind, FileHash, NewControl, NewNote, NewTake,
+    Alternative, Automated, ChangeId, ControlKind, Field, FileHash, NewControl, NewNote, NewTake,
     NewTakes, Project, ProjectFolder, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TimeSignature,
     TrackId, TrackKind, UndoScope,
 };
@@ -338,6 +338,30 @@ fn rides_are_written_where_they_were_made() {
     assert!(!rig.project().points(of).is_empty());
     assert!(!rig.project().points(knob).is_empty());
     assert_eq!(rig.automation_mode(keys), AutomationMode::Read);
+}
+
+/// The hand is still on the fader, but the group is not in this song.
+#[test]
+fn a_held_fader_takes_no_group_along_from_the_song_that_is_left() {
+    let (mut rig, keys, _) = song();
+    let voice = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    rig.new_alternative("Slow").unwrap();
+    rig.edit(|e| {
+        let pair = e.add_group("Pair", 1, &[keys, voice])?;
+        e.set_group_setting(pair, Field::GROUP_VOLUME, true)
+    })
+    .unwrap();
+    rig.set_groups_active(true);
+    let volumes = |rig: &Rig| [keys, voice].map(|it| rig.value_of(Automated::Volume(it)).unwrap());
+    rig.hold(Automated::Volume(keys), -10.0);
+    assert_eq!(volumes(&rig), [-10.0, -10.0]);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(volumes(&rig), [0.0, 0.0]);
+    rig.hold(Automated::Volume(keys), -20.0);
+    rig.release(Automated::Volume(keys)).unwrap();
+    assert_eq!(volumes(&rig), [-20.0, 0.0]);
 }
 
 #[test]
