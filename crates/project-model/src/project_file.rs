@@ -196,6 +196,14 @@ pub fn sync_folder(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
+/// Not every kind of disk can do this for a folder. That is no error of the disk.
+pub fn if_possible(synced: io::Result<()>) -> io::Result<()> {
+    synced.or_else(|error| match error.kind() {
+        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported => Ok(()),
+        _ => Err(error),
+    })
+}
+
 /// An exclusively owned scratch file or a new append-only journal.
 pub fn create_new(path: &Path) -> io::Result<File> {
     options().write(true).create_new(true).open(path)
@@ -482,4 +490,17 @@ fn copying_never_writes_through_a_link_at_the_temporary_name() {
         assert!(!dest.exists());
     }
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_disk_that_cannot_sync_folders_has_not_refused() {
+    // The system makes these up, and at least one of them has nothing to sync.
+    let synced = ["/dev", "/proc"].map(|folder| sync_folder(Path::new(folder)));
+    let strange = synced
+        .into_iter()
+        .filter(|it| (it.as_ref()).is_err_and(|error| error.kind() != io::ErrorKind::NotFound));
+    let strange: Vec<_> = strange.collect();
+    assert!(!strange.is_empty());
+    strange.into_iter().for_each(|it| if_possible(it).unwrap());
 }

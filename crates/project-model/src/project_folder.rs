@@ -90,11 +90,7 @@ impl Disk {
         }
         self.is_unsure = true;
         for folder in &self.folders {
-            match folder.sync_all() {
-                // Not every kind of disk can do this for a folder.
-                Err(error) if error.kind() != io::ErrorKind::InvalidInput => return Err(error),
-                _ => {}
-            }
+            project_file::if_possible(folder.sync_all())?;
         }
         self.log.sync_data()?;
         self.folders.clear();

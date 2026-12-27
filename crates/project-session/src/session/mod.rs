@@ -409,7 +409,7 @@ impl Session {
         let Some(folder) = self.core.editor.folder_mut() else {
             return Ok(());
         };
-        project_file::sync_folder(&folder.files())?;
+        project_file::if_possible(project_file::sync_folder(&folder.files()))?;
         folder.flush()
     }
 

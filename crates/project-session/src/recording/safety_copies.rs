@@ -185,7 +185,7 @@ fn flush_all(
         }
     }
     if !audio.is_empty() {
-        project_file::sync_folder(files)?;
+        project_file::if_possible(project_file::sync_folder(files))?;
     }
     flush.run()?;
     Ok(found)
