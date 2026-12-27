@@ -410,6 +410,14 @@ unsafe fn string(text: *const c_char) -> Object {
 mod tests {
     use super::*;
 
+    /// Nothing is there, so nothing reaches the Trash of whoever runs this.
+    #[test]
+    fn the_trash_says_why_it_refuses() {
+        let name = format!("moss-not-there-{}", std::process::id());
+        let why = trash(&std::env::temp_dir().join(&name)).unwrap_err();
+        assert!(why.contains(&name), "{why}");
+    }
+
     #[test]
     fn a_program_that_does_not_say_what_for_never_asks() {
         assert!(!must_ask_for_microphone());
