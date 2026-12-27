@@ -3217,9 +3217,6 @@ msgstr "Moss 没有使用麦克风的权限。请在“系统设置 > 隐私与�
 msgid "Moss opened Main instead of “{name}”: {error}"
 msgstr "Moss 没有打开“{name}”，而是打开了主版本：{error}"
 
-msgid "Moss opened Main instead of “{name}”: {why}"
-msgstr "Moss 打开了“主版本”，没有打开“{name}”：{why}"
-
 msgid "Moss restored the defaults. The damaged settings are in {file}."
 msgstr "Moss 已恢复默认设置。损坏的设置保存在 {file}。"
 
@@ -7169,10 +7166,6 @@ msgstr "项目的一项更改已损坏"
 msgid "a change of this alternative is damaged; work in another one"
 msgstr "这个备选中有一项更改已损坏，请在其他备选中工作"
 
-msgctxt "why"
-msgid "a change of this alternative is damaged; work in another one"
-msgstr "这个备选中有一项更改已损坏，请在其他备选中工作"
-
 msgid "a comp is made of several takes; select one take, or flatten the take folder, to edit the audio"
 msgstr "合成由多个分段组成。要编辑音频，请选择一个分段，或展平分段文件夹"
 
@@ -8254,10 +8247,6 @@ msgstr "它们的伸展、倒转或跟随速度的设置不同"
 msgid "this alternative is not in the project"
 msgstr "项目中没有这个备选"
 
-msgid "this alternative was edited with a newer version of Moss; update Moss to work on it"
-msgstr "这个备选用更高版本的 Moss 编辑过，请更新 Moss 再编辑它"
-
-msgctxt "why"
 msgid "this alternative was edited with a newer version of Moss; update Moss to work on it"
 msgstr "这个备选用更高版本的 Moss 编辑过，请更新 Moss 再编辑它"
 
