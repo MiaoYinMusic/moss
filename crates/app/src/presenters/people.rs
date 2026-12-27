@@ -407,7 +407,11 @@ pub fn labels_in(session: &Session, message: &str) -> Vec<String> {
     if words::is_english() || !message.contains('”') {
         return Vec::new();
     }
-    let labels = labels_of_agents(&session.history()).into_values();
+    labels_among(&session.history(), message)
+}
+
+fn labels_among(history: &[HistoryEntry], message: &str) -> Vec<String> {
+    let labels = labels_of_agents(history).into_values();
     let labels: BTreeSet<_> = labels
         .filter(|label| message.contains(&format!("{label}”")))
         .collect();
@@ -1072,6 +1076,45 @@ mod tests {
             ("New Audio Track", false),
         ];
         assert_eq!(lines.take(3).collect::<Vec<_>>(), expected);
+    }
+
+    /// An agent can call its change by the last word of what a person did, or as Moss calls that.
+    #[test]
+    fn what_a_person_did_is_not_taken_for_the_words_of_an_agent() {
+        let person = PersonId::generate();
+        let agent = Agent {
+            task: 1,
+            name: "Claude".into(),
+        };
+        let id = |n: u128| ChangeId::from_bytes(n.to_be_bytes());
+        let entry = |n, kind, label: &str, agent: Option<&Agent>| HistoryEntry {
+            id: id(n),
+            author: Author {
+                person,
+                agent: agent.cloned(),
+            },
+            kind,
+            label: label.into(),
+            is_undone: false,
+            unix_ms: 0,
+        };
+        let history = [
+            entry(1, ChangeKind::Edit, "Rename Track", None),
+            entry(2, ChangeKind::Edit, "Track", Some(&agent)),
+            entry(
+                3,
+                ChangeKind::Kept(vec![id(1), id(2)]),
+                "Keep Rename Track",
+                None,
+            ),
+            entry(4, ChangeKind::Kept(vec![id(2), id(1)]), "Keep Track", None),
+            entry(5, ChangeKind::Edit, "Rename Track", Some(&agent)),
+        ];
+        let given = [(2, "Track"), (4, "Track"), (5, "Rename Track")];
+        let given = given.map(|(n, label)| (id(n), label.to_owned()));
+        assert_eq!(labels_of_agents(&history), HashMap::from(given));
+        let message = "“Undo Track” is not possible: Ann did “Rename Track”.";
+        assert_eq!(labels_among(&history, message), ["Track"]);
     }
 
     #[test]

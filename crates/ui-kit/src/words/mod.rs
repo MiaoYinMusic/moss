@@ -1384,7 +1384,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
     fn a_message_keeps_what_an_agent_called_its_change() {
         let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
         let table = Table::new(*chinese);
-        let labels = ["Add synth bass", "Move Region", "synth bass"].map(String::from);
+        let labels = ["Add synth bass", "synth bass", "Track", "Mix"].map(String::from);
         for (english, expected) in [
             (
                 "“Undo Add synth bass” is not possible: Ben has changed the track “Low” since.",
@@ -1393,6 +1393,20 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             (
                 "Codex, for Ann did “Add synth bass” at the same moment as your “Move Region”.",
                 "Ann 的 Codex 的“Add synth bass”与你的“移动片段”同时发生。",
+            ),
+            // This is a word of the window, too.
+            (
+                "“Undo Mix” is not possible: Ben has changed the track “Mix” since.",
+                "无法执行“撤销‘Mix’”：Ben 后来更改了轨道“Mix”。",
+            ),
+            (
+                "Ann did “Take Back Undo Mix” at the same moment as your “Move Region”.",
+                "Ann 的“收回‘撤销‘Mix’’”与你的“移动片段”同时发生。",
+            ),
+            // Only the end of this label is what the agent wrote.
+            (
+                "“Undo Rename Track” is not possible: Ben has changed the track “Low” since.",
+                "无法执行“撤销‘给轨道重新命名’”：Ben 后来更改了轨道“Low”。",
             ),
         ] {
             assert_eq!(table.say_except(english, &labels), expected);
