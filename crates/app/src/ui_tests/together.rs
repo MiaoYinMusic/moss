@@ -482,6 +482,27 @@ fn the_bubble_names_who_is_new_in_the_project(cx: &mut TestAppContext) {
     assert!(ben.is_shown("Cleo turned on Play Together."));
 }
 
+/// The longest that `short` leaves, in the widest letters.
+#[gpui::test]
+fn a_long_name_leaves_room_for_the_words_of_the_bubble(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    for by in ["Al", "BeatsByMarc…", "WWWWWWWWWWW…"] {
+        rig.shell.clone().update(rig.cx, |shell, cx| {
+            shell.people.pretend(Together::pretend(Me::Here, &[by], 1));
+            let by = by.to_owned();
+            shell.together_popup = Some(TogetherPopup::BroughtIn { by, until: None });
+            cx.notify();
+        });
+        rig.frames();
+        let mut place = |id| rig.cx.debug_bounds(id).unwrap();
+        let words = place("turned on Play Together.");
+        let [bubble, close] = [BUBBLE, "close-bubble"].map(place);
+        assert!(words.right() < close.left(), "{by}: {words:?}, {close:?}");
+        assert_eq!(bubble.right() - close.right(), px(12.));
+    }
+}
+
 /// It says less than the bubble, which begins just below the half.
 #[gpui::test]
 fn no_tooltip_lies_over_the_bubble(cx: &mut TestAppContext) {

@@ -332,7 +332,8 @@ impl ProjectWindow {
     fn render_halves(&self, together: &Together, shows: Shows, cx: &Context<Self>) -> Div {
         let halves = [false, true].map(|on| {
             let tip = together::tip(cx.entity(), on, |window| window.people.together());
-            let half = together.half(on, shows).tooltip(tip);
+            // The bubble hangs where the tooltip would be.
+            let half = (together.half(on, shows)).when(!self.shows_bubble(), |it| it.tooltip(tip));
             let half = half.when(on != together.is_on(), |half| {
                 half.on_click(cx.listener(move |this, _, _, cx| this.play_together(on, cx)))
             });

@@ -170,10 +170,8 @@ impl ProjectWindow {
             },
         ));
         let close = widgets::close("close-bubble")
-            .bg(theme::control_hover())
+            .bg(theme::control())
             .on_click(cx.listener(|this, _, _, cx| this.close_bubble(cx)));
-        let title = said("bubble-title", format!("{by} turned on Play Together."))
-            .font_weight(FontWeight::SEMIBOLD);
         let bubble = div()
             .debug_selector(|| "brought-in".to_owned())
             .occlude()
@@ -194,7 +192,8 @@ impl ProjectWindow {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(title)
+                    .gap(px(6.0))
+                    .child(title(by))
                     .child(close),
             )
             .child(what_comes_next(self.people.together()?))
@@ -232,6 +231,24 @@ fn beak() -> Div {
         .top(px(-10.0))
         .left(px(BUBBLE_WIDTH / 2.0 - 10.0))
         .child(picture.w(px(20.0)).h(px(12.0)))
+}
+
+/// If there is no room for all of it, the name gets shorter.
+fn title(by: &str) -> Div {
+    let turned_on = "turned on Play Together.";
+    let text = format!("{by} {turned_on}");
+    let words = div().debug_selector(|| turned_on.to_owned());
+    let selector = text.clone();
+    let title = div()
+        .debug_selector(|| selector)
+        .relative()
+        .min_w_0()
+        .flex()
+        .gap(px(4.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(div().min_w_0().truncate().child(by.to_owned()))
+        .child(words.flex_none().child(turned_on));
+    widgets::findable(title, "bubble-title", text)
 }
 
 /// What Space does now, and for whom.
