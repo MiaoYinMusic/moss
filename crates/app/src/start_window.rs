@@ -1908,6 +1908,7 @@ pub(crate) mod preview {
                             by_invitation: false,
                             listing_error: None,
                             target,
+                            cannot_share: None,
                             from_here: is_host || name == "share-moving-new",
                             moving: name == "share-on-its-way",
                             missing: if name == "share-ask-files" { 2 } else { 0 },
