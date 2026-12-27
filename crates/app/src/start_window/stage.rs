@@ -136,7 +136,8 @@ impl StartWindow {
         }
         let is_damaged = picture.is_some_and(|it| it.as_ref().is_ok_and(|it| it.is_damaged));
         let damaged = t!(
-            "The end of this song is damaged. Opening it keeps the damaged part in a separate file."
+            "The end of this song is damaged, and the latest changes may be missing. Opening it \
+             keeps the damaged part in a separate file."
         );
         let damaged = widgets::text("stage-problem", damaged);
         let damaged = damaged.flex_none().pl(px(SIGNS)).pt(px(9.));

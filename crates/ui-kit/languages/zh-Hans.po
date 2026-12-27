@@ -2474,7 +2474,7 @@ msgstr "它不接受它的设置：{why}"
 msgid "It has everything that the project has now, and none of its history. Find it in File > New from Template."
 msgstr "模板包含项目现在的全部内容，但不包含历史记录。可在“文件 > 从模板新建”中找到它。"
 
-msgid "It is kept as an interrupted recording, so you can try again."
+msgid "It is kept as an interrupted recording. You can try again the next time you open the project."
 msgstr "它已作为未完成的录音保留。下次打开项目时，你可以再试一次。"
 
 msgid "It is not installed on this Mac, so you hear the bus without it."
@@ -5646,6 +5646,9 @@ msgctxt "search"
 msgid "Synth"
 msgstr "合成器"
 
+msgid "System ({language})"
+msgstr "跟随系统（{language}）"
+
 msgid "System Setting"
 msgstr "系统设置"
 
@@ -5654,9 +5657,6 @@ msgstr "系统设置（{name}）"
 
 msgid "Tab  Sustain"
 msgstr "Tab  延音"
-
-msgid "System ({language})"
-msgstr "跟随系统（{language}）"
 
 msgid "Tab for the next chord, Shift-Tab for the previous one."
 msgstr "按 Tab 键到下一个和弦，按 Shift-Tab 到上一个。"
@@ -5802,10 +5802,10 @@ msgstr "“{name}”的乐器录音中已经包含效果，无法旁通。"
 msgid "The end must come after the start."
 msgstr "结束位置必须在开始位置之后。"
 
-msgid "The end of the project was damaged, {size} bytes. Moss opened what comes before it and put the rest into {file}"
+msgid "The end of the project was damaged, {size} bytes. The latest changes may be missing, so check the song. Moss opened what comes before the damage and put the rest into {file}"
 msgstr "项目文件的末尾已损坏（{size} 字节），最近的一些更改可能丢失。请检查歌曲是否完整。Moss 打开了损坏处之前的内容，并把其余部分放进了 {file}"
 
-msgid "The end of this song is damaged. Opening it keeps the damaged part in a separate file."
+msgid "The end of this song is damaged, and the latest changes may be missing. Opening it keeps the damaged part in a separate file."
 msgstr "这首歌曲的项目文件末尾已损坏，最近的一些更改可能丢失。打开后，损坏的部分会保存在单独的文件里。"
 
 msgid "The export could not be finished."
@@ -6048,19 +6048,19 @@ msgstr "录音无法放进项目。{error}Moss 会保留它并再次尝试。请
 msgid "The recording could not be recovered"
 msgstr "录音无法恢复"
 
-msgid "The recording could not be written"
+msgid "The recording could not be written, so check the disk"
 msgstr "录音无法写入，请检查磁盘"
 
 msgid "The recording does not fit. Check the region ends."
 msgstr "录音长度不符。请检查片段的结尾。"
 
-msgid "The recording file changed. Recover the unfinished take before recording again."
+msgid "The recording file changed. Open the project again and recover the unfinished recording before you record again."
 msgstr "录音文件被改动过。再次录音之前，请重新打开项目，恢复未完成的录音。"
 
 msgid "The recording file disappeared. Check the project folder before recording again."
 msgstr "录音文件不见了。再次录音之前，请检查项目文件夹。"
 
-msgid "The recording writer stopped unexpectedly. Check the unfinished recordings."
+msgid "The recording writer stopped unexpectedly. Open the project again and check the unfinished recordings."
 msgstr "写入录音的过程意外停止。请重新打开项目，检查未完成的录音。"
 
 msgid "The region changed. Measure it again."
