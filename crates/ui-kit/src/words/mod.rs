@@ -148,10 +148,12 @@ pub fn running() -> &'static str {
     CHOSEN.get().map_or(ENGLISH.0, |table| table.language.code)
 }
 
-/// Where macOS looks first for the letters that its own font does not have. English has none, so
-/// a Chinese name looks there as macOS wants it.
+/// Where macOS looks first for the letters that its own font does not have. None if the computer
+/// speaks this language itself: macOS has a font for small Chinese texts then, without a name. And
+/// none in English, so a Chinese name looks there as macOS wants it.
 pub fn fonts() -> &'static [&'static str] {
-    CHOSEN.get().map_or(&[], |table| table.language.fonts)
+    let language = CHOSEN.get().map(|table| table.language);
+    language.map_or(&[], |it| if it.code == system() { &[] } else { it.fonts })
 }
 
 /// Before anything is shown, and only once. Returns false if there is no such language.
