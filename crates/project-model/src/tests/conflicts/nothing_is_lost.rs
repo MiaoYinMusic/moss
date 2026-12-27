@@ -1650,6 +1650,84 @@ fn removing_intro_does_not_move_a_join_again_on_opening() {
     stays_when_it_is_opened(&mut band, &way, 0, &scratch, "removed-intro");
 }
 
+/// Ben has joined two regions, and Anna one of them with another one, which the server got
+/// first. She expects his join to go, so what she has done to the notes is not made again in it.
+/// But he has worked on the joined region, and it stays. Anna has started Moss again meanwhile.
+#[test]
+fn what_i_expect_to_go_can_still_stay_after_a_restart() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Restart {
+        Never,
+        BeforeHisDecision,
+        BeforeLookingAtIt,
+    }
+    use Restart::*;
+    let run = |restart| {
+        let scratch = Scratch::new("expected-to-go");
+        let mut band = Band::new(2);
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, BAR, 2 * BAR].map(|start| anna.chords(keys, start, BAR));
+        let source = anna.project().clip(clips[2]).unwrap().source;
+        let way = Way {
+            order: vec![0, 1],
+            late: 0,
+        };
+        way.part(&mut band);
+        let anna = &mut band.editors[0];
+        anna.join_clips(&clips[..2]).unwrap();
+        let bend = NewControl::new(BEAT, ControlKind::PitchBend, 0.5);
+        anna.add_controls(source, &[bend]).unwrap();
+        let first = anna.project().notes(source)[0].id;
+        anna.delete_notes(source, &[first]).unwrap();
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        let ben = &mut band.editors[1];
+        let joined = ben.join_clips(&clips[1..]).unwrap();
+        ben.rename_clips(&[joined], "Mine").unwrap();
+        for who in [0, 1, 0] {
+            band.sync(who);
+        }
+        assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        band.editors[0].rename_track(keys, "Piano").unwrap();
+        band.sync(0);
+        if restart == BeforeHisDecision {
+            reopen(&mut band, 0, &scratch);
+            assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        }
+        let is_awaited = band.editors[0].awaited().contains(&person(1).id);
+        band.sync(1);
+        let told = band.editors[1].settle_crossings().unwrap();
+        assert_eq!(outcomes(&told), [Outcome::Both]);
+        band.sync(1);
+        band.sync(0);
+        if restart == BeforeLookingAtIt {
+            reopen(&mut band, 0, &scratch);
+        }
+        way.settle(&mut band);
+        let anna = &band.editors[0];
+        assert!(anna.awaited().is_empty());
+        let source = anna.project().clip(joined).unwrap().source;
+        let (notes, controls) = (
+            anna.project().notes(source),
+            anna.project().controls(source),
+        );
+        let notes: Vec<_> = notes.iter().map(|n| (n.start, n.key)).collect();
+        let controls = controls.iter().map(|c| (c.tick, c.kind, c.amount));
+        (notes, controls.collect::<Vec<_>>(), is_awaited)
+    };
+    let (notes, controls, is_awaited) = run(Never);
+    assert!(is_awaited);
+    assert_eq!(notes.iter().filter(|(_, key)| *key == 99).count(), 1);
+    assert_eq!(controls[0], (BAR + BEAT, ControlKind::PitchBend, 0.5));
+    for restart in [BeforeHisDecision, BeforeLookingAtIt] {
+        let (again, again_controls, is_awaited) = run(restart);
+        assert_eq!((again, again_controls), (notes.clone(), controls.clone()));
+        assert!(is_awaited || restart == BeforeLookingAtIt);
+    }
+}
+
 #[test]
 fn a_join_after_reopening_keeps_the_notes_of_both_regions() {
     for remove in [true, false] {
