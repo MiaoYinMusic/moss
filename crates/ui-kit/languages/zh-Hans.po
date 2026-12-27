@@ -56,6 +56,9 @@ msgstr "48 kHz，立体声。电平保持不变，并保留结束位置之后的
 msgid "A change of somebody else is damaged, so this copy gets nothing more from the others. Whoever has the complete project can choose Save As, and share the new copy."
 msgstr "其他人的一项更改已损坏，所以这个副本不会再收到其他人的内容。请让有完整项目的人选取“保存为…”，然后共享新的副本。"
 
+msgid "A connection attempt failed because the connected party did not properly respond after a period of time, or established connection failed because connected host has failed to respond. (os error {n})"
+msgstr "连接超时（错误 {n}）"
+
 msgid "A control"
 msgstr "一个控制项"
 
@@ -100,6 +103,15 @@ msgstr "用服务器链接可以看到服务器上列出的所有歌曲。服务
 msgid "A sharing server keeps a copy of the projects that you share, so that people on other computers can work on them with you."
 msgstr "共享服务器会保存一份你共享的项目，让其他电脑上的人能和你一起制作。"
 
+msgid "A socket operation encountered a dead network. (os error {n})"
+msgstr "网络已断开（错误 {n}）"
+
+msgid "A socket operation was attempted to an unreachable host. (os error {n})"
+msgstr "无法到达对方的电脑（错误 {n}）"
+
+msgid "A socket operation was attempted to an unreachable network. (os error {n})"
+msgstr "无法连接到网络（错误 {n}）"
+
 msgid "A subtrack feeds “{name}” outside the stack. Bounce the subtracks separately, export the stack, or leave the sources for a muted print."
 msgstr "有一个子轨道把声音送到堆栈之外的“{name}”。请单独并轨各个子轨道、导出堆栈，或保留来源（并轨结果会静音）。"
 
@@ -108,6 +120,9 @@ msgstr "现在有一个子轨道把声音送到堆栈之外。请检查路由，
 
 msgid "A track has room for 8 effects. Remove one, or use another track."
 msgstr "一个轨道最多放 8 个效果。请移除一个，或使用其他轨道。"
+
+msgid "Access is denied. (os error {n})"
+msgstr "没有权限（错误 {n}）"
 
 msgid "Acknowledgement disagrees with project history."
 msgstr "收到的确认与项目的历史记录不一致。"
@@ -266,6 +281,12 @@ msgstr "振幅释音"
 
 msgid "Amp Sustain"
 msgstr "振幅延音"
+
+msgid "An established connection was aborted by the software in your host machine. (os error {n})"
+msgstr "连接中断了（错误 {n}）"
+
+msgid "An existing connection was forcibly closed by the remote host. (os error {n})"
+msgstr "对方中断了连接（错误 {n}）"
 
 msgid "An invitation opens one song."
 msgstr "一个邀请对应一首歌曲。"
@@ -3572,6 +3593,9 @@ msgstr "没有找到音频插件。"
 msgid "No changes yet."
 msgstr "还没有更改。"
 
+msgid "No connection could be made because the target machine actively refused it. (os error {n})"
+msgstr "连接被拒绝（错误 {n}）"
+
 msgid "No favorites."
 msgstr "没有个人收藏。"
 
@@ -5732,11 +5756,20 @@ msgstr "GitHub 上已经没有 Moss {version} 的文件。请稍后再试一次�
 msgid "The file panel was closed. Try again."
 msgstr "文件面板已关闭。请再试一次。"
 
+msgid "The file size exceeds the limit allowed and cannot be saved. (os error {n})"
+msgstr "文件太大（错误 {n}）"
+
 msgid "The file that should be Moss {version} was not signed by the makers of Moss, so it is not installed."
 msgstr "下载的 Moss {version} 没有 Moss 开发者的签名，因此没有安装。"
 
 msgid "The file would be too large. Join fewer regions."
 msgstr "文件会太大。请减少接合的片段。"
+
+msgid "The filename or extension is too long. (os error {n})"
+msgstr "文件名太长（错误 {n}）"
+
+msgid "The filename, directory name, or volume label syntax is incorrect. (os error {n})"
+msgstr "文件或文件夹的名称无效（错误 {n}）"
 
 msgid "The folder for the bounce does not exist. Choose another one."
 msgstr "用于并轨的文件夹不存在。请选择其他文件夹。"
@@ -5804,6 +5837,9 @@ msgstr "循环的结尾正好在合成切换分段的位置。请稍微移动循
 msgid "The media folder is a symbolic link. Replace it with a real files folder and reopen the project."
 msgstr "媒体文件夹是一个符号链接。请换成真正的 files 文件夹，然后重新打开项目。"
 
+msgid "The media is write protected. (os error {n})"
+msgstr "磁盘是只读的（错误 {n}）"
+
 msgid "The new Sampler strip starts at 0 dB, centered, with Stereo Out and no sends. It does not copy the original volume, pan, mute, output, sends or effects. The samples include the rendered effects."
 msgstr "新的采样器通道条从 0 dB 开始，声像居中，输出为 Stereo Out，没有发送。它不会拷贝原来的音量、声像、静音、输出、发送或效果。采样中已包含渲染好的效果。"
 
@@ -5866,6 +5902,9 @@ msgstr "插件已插入。请检查最近使用的插件列表的权限。{error
 
 msgid "The plug-ins on “{name}” made no sound when its notes were rendered, so others hear nothing there. Check the instrument, and then choose Track > Render Track for Others."
 msgstr "渲染“{name}”的音符时，插件没有发出声音，所以其他人在那里什么也听不到。请检查乐器，然后选取“轨道 > 为其他人渲染轨道”。"
+
+msgid "The process cannot access the file because it is being used by another process. (os error {n})"
+msgstr "另一个程序正在使用这个文件（错误 {n}）"
 
 msgid "The processor refused the edit. Check the parameter value and try again."
 msgstr "插件没有接受这次更改。请检查参数值，然后再试一次。"
@@ -6014,6 +6053,12 @@ msgstr "这个录音的声音文件还不在这台 Mac 上，所以 Moss 无法�
 msgid "The sources or mix changed. Check the tracks and bounce again."
 msgstr "来源或混音已更改。请检查轨道，然后重新并轨。"
 
+msgid "The system cannot find the file specified. (os error {n})"
+msgstr "找不到文件（错误 {n}）"
+
+msgid "The system cannot find the path specified. (os error {n})"
+msgstr "找不到文件所在的文件夹（错误 {n}）"
+
 msgid "The take is not in this range. Choose a range inside the take."
 msgstr "分段不在这个范围内。请选择分段之内的范围。"
 
@@ -6100,6 +6145,9 @@ msgstr "没有这个旋钮。"
 
 msgid "There is not enough memory. Join fewer regions."
 msgstr "内存不足。请减少接合的片段。"
+
+msgid "There is not enough space on the disk. (os error {n})"
+msgstr "磁盘空间不足（错误 {n}）"
 
 msgid "There is nothing to bounce. Add a region, or choose a valid range."
 msgstr "没有可以并轨的内容。请添加片段，或选择有效的范围。"
