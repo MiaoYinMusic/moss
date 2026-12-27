@@ -830,11 +830,37 @@ impl PianoRoll {
         )
     }
 
+    /// The notes between two times, the highest one last. Later ones lie above earlier ones, and
+    /// selected ones above the others, so that both of their ends can be dragged. What lies
+    /// inside a selected note stays above it, or it would seem to be gone.
+    fn stacked(&self, from: f64, to: f64) -> impl DoubleEndedIterator<Item = &Indexed> {
+        let notes: Vec<_> = self.notes.between(from, to).collect();
+        let mut stacked = Vec::with_capacity(notes.len());
+        // How far the selected notes of each key go on.
+        let mut until = [0; 128];
+        for chord in notes.chunk_by(|a, b| a.note.start == b.note.start) {
+            for n in chord.iter().filter(|n| self.selected(n.note.id)) {
+                let until = &mut until[usize::from(n.note.key)];
+                *until = (*until).max(n.note.start + n.note.length);
+            }
+            for n in chord {
+                let is_inside = n.note.start + n.note.length < until[usize::from(n.note.key)];
+                let height = match (self.selected(n.note.id), is_inside) {
+                    (true, _) => 1,
+                    (false, true) => 2,
+                    (false, false) => 0,
+                };
+                stacked.push((height, *n));
+            }
+        }
+        stacked.sort_by_key(|(height, _)| *height);
+        stacked.into_iter().map(|(_, n)| n)
+    }
+
     fn hit(&self, p: Pt) -> Option<(RollNote, Part)> {
         let key = self.key_at(p)?;
         let tick = self.tick(p.x) - self.offset() as f64;
-        self.notes
-            .between(tick - 3.0 * self.viewport.ticks_per_px(), tick + 1.0)
+        self.stacked(tick - 3.0 * self.viewport.ticks_per_px(), tick + 1.0)
             .rev()
             .find_map(|n| {
                 let bounds = self.bounds(n.note);
