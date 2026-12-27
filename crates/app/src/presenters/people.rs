@@ -1,5 +1,5 @@
 //! Presence changes often. Only read the log when history is open and stale.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*, px};
@@ -390,9 +390,9 @@ fn labels_of_agents(history: &[HistoryEntry]) -> HashMap<ChangeId, String> {
     let mut labels: HashMap<ChangeId, String> = HashMap::new();
     for entry in history {
         let label = match &entry.kind {
-            ChangeKind::Undo(ids) | ChangeKind::Kept(ids) => {
-                ids.iter().find_map(|id| labels.get(id)).cloned()
-            }
+            ChangeKind::Undo(ids) => ids.iter().find_map(|id| labels.get(id)).cloned(),
+            // The others are what it has crossed.
+            ChangeKind::Kept(ids) => ids.first().and_then(|id| labels.get(id)).cloned(),
             ChangeKind::Redo(id) => labels.get(id).cloned(),
             ChangeKind::GoBack(_) | ChangeKind::Save | ChangeKind::Automatic => None,
             _ => entry.author.agent.is_some().then(|| entry.label.clone()),
@@ -402,7 +402,8 @@ fn labels_of_agents(history: &[HistoryEntry]) -> HashMap<ChangeId, String> {
     labels
 }
 
-/// Those of [`labels_of_agents`] that stand in this message, the longest first.
+/// Those of [`labels_of_agents`] that stand in this message, the longest first. Not if a person
+/// has done something with that label, as the message can be about this one.
 pub fn labels_in(session: &Session, message: &str) -> Vec<String> {
     if words::is_english() || !message.contains('”') {
         return Vec::new();
@@ -411,10 +412,12 @@ pub fn labels_in(session: &Session, message: &str) -> Vec<String> {
 }
 
 fn labels_among(history: &[HistoryEntry], message: &str) -> Vec<String> {
-    let labels = labels_of_agents(history).into_values();
-    let labels: BTreeSet<_> = labels
-        .filter(|label| message.contains(&format!("{label}”")))
-        .collect();
+    let given = labels_of_agents(history);
+    let others = history.iter().filter(|it| !given.contains_key(&it.id));
+    let others: HashSet<_> = others.map(|it| it.label.as_str()).collect();
+    let labels = (given.values())
+        .filter(|it| message.contains(&format!("{it}”")) && !others.contains(it.as_str()));
+    let labels: BTreeSet<_> = labels.cloned().collect();
     let mut labels: Vec<_> = labels.into_iter().collect();
     labels.sort_by_key(|label| std::cmp::Reverse(label.len()));
     labels

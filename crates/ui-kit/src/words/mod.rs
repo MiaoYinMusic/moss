@@ -397,18 +397,31 @@ impl Table {
     }
 
     fn say_except(&self, english: &str, labels: &[String]) -> String {
-        // If Moss calls a change that as well, this one is probably no agent's.
-        let labels = labels.iter().filter(|it| self.find(LABEL, it).is_none());
-        let labels = labels.zip('\u{f0000}'..='\u{ffffd}');
+        let labels = labels.iter().zip('\u{f0000}'..='\u{ffffd}');
         let mut text = english.to_owned();
         for (label, sign) in labels.clone() {
-            for before in ["“", " "] {
-                let sign = format!("{before}{sign}”");
-                text = text.replace(&format!("{before}{label}”"), &sign);
+            let end = format!("{label}”");
+            let places: Vec<_> = text.match_indices(&end).map(|(at, _)| at).collect();
+            for at in places.into_iter().rev() {
+                if self.is_before_label(&text[..at]) {
+                    text.replace_range(at..at + label.len(), sign.encode_utf8(&mut [0; 4]));
+                }
             }
         }
         let said = self.say("", &text);
         labels.fold(said, |said, (label, sign)| said.replace(sign, label))
+    }
+
+    /// Whether a quotation begins there, or Moss names what was done to a change, as in “Undo ”.
+    /// “Rename Track” does not end in a label “Track”.
+    fn is_before_label(&self, text: &str) -> bool {
+        let around = self.patterns[LABEL].iter();
+        let mut around = around.filter(|it| it.names == [LABEL] && it.parts[1].is_empty());
+        text.ends_with('“')
+            || around.any(|it| {
+                let text = text.strip_suffix(it.parts[0]);
+                text.is_some_and(|text| self.is_before_label(text))
+            })
     }
 
     fn say(&self, context: &str, english: &str) -> String {
