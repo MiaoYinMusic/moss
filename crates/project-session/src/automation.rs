@@ -266,6 +266,7 @@ impl Automation {
             Ok(()) => {}
         }
         self.rides.clear();
+        self.gestures.clear();
         Ok(())
     }
 
