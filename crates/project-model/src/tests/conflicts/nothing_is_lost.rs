@@ -1728,6 +1728,49 @@ fn what_i_expect_to_go_can_still_stay_after_a_restart() {
     }
 }
 
+/// Carla has joined regions, started Moss again and joined the result with another one, all
+/// without a connection. Those are not two people at the same moment, and both joins stay.
+#[test]
+fn joins_before_and_after_a_restart_do_not_cross() {
+    let of_carla = Scratch::new("joined-before-and-after");
+    let of_anna = Scratch::new("told-of-both-joins");
+    let mut band = Band::new(3);
+    on_disk(&mut band, 0, &of_anna);
+    on_disk(&mut band, 2, &of_carla);
+    let anna = &mut band.editors[0];
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+    let keys = keys.unwrap();
+    let clips = [0, BAR, 2 * BAR, 3 * BAR].map(|start| anna.chords(keys, start, BAR));
+    band.sync_all();
+    let joined = band.editors[2].join_clips(&clips[..2]).unwrap();
+    band.editors[2] = editor(2);
+    let clock = Clock::fixed(1_000_000);
+    let opened = Editor::open_with(&of_carla.project(), person(2), 900 << 40, clock);
+    let mut carla = opened.unwrap().0;
+    let joined = carla.join_clips(&[joined, clips[2]]).unwrap();
+    band.server.extend(carla.unsent().cloned());
+    carla.take_outgoing();
+    band.editors[2] = carla;
+    for who in [2, 0, 1] {
+        band.sync(who);
+        assert_eq!(band.editors[who].settle_crossings().unwrap(), []);
+    }
+    let anna = &mut band.editors[0];
+    let source = anna.project().clip(joined).unwrap().source;
+    anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+    reopen(&mut band, 0, &of_anna);
+    let ben = &mut band.editors[1];
+    let joined = ben.join_clips(&[joined, clips[3]]).unwrap();
+    band.sync(1);
+    band.sync(0);
+    let told = band.editors[0].settle_crossings().unwrap();
+    let anna = &band.editors[0];
+    let source = anna.project().clip(joined).unwrap().source;
+    let notes = anna.project().notes(source);
+    assert_eq!(notes.iter().filter(|n| n.key == 99).count(), 1);
+    assert_eq!(outcomes(&told), []);
+}
+
 #[test]
 fn a_join_after_reopening_keeps_the_notes_of_both_regions() {
     for remove in [true, false] {
