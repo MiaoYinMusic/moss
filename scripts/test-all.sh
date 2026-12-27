@@ -5,6 +5,7 @@
 # and muted. Names choose some of it, for example "tests", "stories" or "prints song".
 # Returns 1 if anything fails. No agent, microphone or plug-in of others takes part.
 # On Linux it leaves out what scripts/linux-skips.txt names.
+# With MOSS_DRIVE_LANGUAGE=test the stories also look for forgotten and lost translations.
 set -uo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 unset CDPATH
@@ -16,8 +17,10 @@ mkdir -p "$out" || exit
 out=$(cd "$out" && pwd) || exit
 # Settings of a trial by hand must not change what is tested here.
 timeout=${MOSS_DRIVE_TIMEOUT:-300}
+language=${MOSS_DRIVE_LANGUAGE:-}
 unset "${!MOSS_@}"
 export MOSS_TEST_HIDDEN_EDITOR=1 MOSS_DRIVE_BUILD=0 MOSS_DRIVE_TIMEOUT=$timeout
+export MOSS_DRIVE_LANGUAGE=$language
 
 # Each check has a process group of its own, which ends with this script.
 stop() {

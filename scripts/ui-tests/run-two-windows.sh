@@ -132,6 +132,8 @@ class Player:
             env["MOSS_DRIVE_APPLE_AU"] = env["MOSS_DRIVE_APPLE_AU"] or "1"
         if server_story or Path(story).name == "everything.py":
             env.update(MOSS_DRIVE_PLUGINS="", MOSS_DRIVE_APPLE_AU="0")
+        if language := os.getenv("MOSS_DRIVE_LANGUAGE"):
+            options += "--language", language
         args = [os.path.abspath(binary), "--mute", "--drive-hidden", "--drive-strict",
                 "--drive", self.script, *options]
         with (self.folder / "stderr.log").open("ab") as err:
