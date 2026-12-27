@@ -423,10 +423,11 @@ fn open_start(
     let options = WindowOptions {
         window_bounds: Some(centered(START_WINDOW, cx)),
         window_min_size: Some(MIN_START_WINDOW),
-        // Its toolbar is in the title bar of a Mac.
+        // Its toolbar is in the title bar of a Mac. On Windows it would replace the title bar
+        // together with the button that closes the window.
         titlebar: Some(TitlebarOptions {
             title: Some(start_title(cx).into()),
-            appears_transparent: true,
+            appears_transparent: cfg!(target_os = "macos"),
             traffic_light_position: Some(point(px(BUTTONS.0), px(BUTTONS.1))),
         }),
         // Otherwise macOS 27 waits for a second click before it passes one on.
