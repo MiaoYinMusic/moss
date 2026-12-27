@@ -314,6 +314,120 @@ fn joining_different_regions_makes_one_with_all_their_notes() {
     assert!(e.join_clips(&[a]).is_err());
 }
 
+/// Two bars from the second one on, cut out of longer music with a pedal.
+fn cut_out_chords(e: &mut Editor, track: TrackId) -> ClipId {
+    let clip = e.chords(track, BAR / 2, 4 * BAR);
+    let source = e.project().clip(clip).unwrap().source;
+    let pedal = |tick, amount| NewControl::new(tick, ControlKind::Controller(64), amount);
+    let over_the_edges = [note(BEAT, 2 * BEAT, 41), note(2 * BAR, 2 * BAR, 40)];
+    e.add_notes(source, &over_the_edges).unwrap();
+    e.add_controls(
+        source,
+        &[
+            pedal(BEAT, 1.),
+            pedal(2 * BAR, 0.),
+            pedal(2 * BAR + BEAT, 1.),
+        ],
+    )
+    .unwrap();
+    e.trim_left(&[(clip, BAR)]).unwrap();
+    e.trim_right(&[(clip, 3 * BAR)]).unwrap();
+    clip
+}
+
+#[test]
+fn joining_one_looped_region_writes_its_repetitions_out() {
+    // One repetition, three, and one and a bit.
+    for until in [5 * BAR, 9 * BAR, 5 * BAR + BEAT / 2] {
+        let mut e = editor(0);
+        let track = e.synth_track("Serum");
+        let clip = cut_out_chords(&mut e, track);
+        e.set_clip_colour(&[clip], Some(0xdeadbe)).unwrap();
+        e.loop_clips(&[clip], Loop::Until(until)).unwrap();
+        let (before, played) = (e.project().clone(), e.project().performance(track));
+        assert!(e.joins_at_once(&[clip]).unwrap());
+        let joined = e.join_clips(&[clip]).unwrap();
+        let new = e.project().clip(joined).unwrap();
+        assert_eq!((new.start, new.end()), (BAR, until));
+        assert_eq!((new.looped, new.repeats_until), (Loop::Off, until));
+        assert_eq!((&*new.name, new.colour), ("Chords", Some(0xdeadbe)));
+        assert_eq!(e.project().performance(track), played);
+        assert_eq!(e.project().clips().count(), 1);
+        check(&e);
+        assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Join Regions");
+        assert!(e.project().clips().eq(before.clips()));
+    }
+}
+
+#[test]
+fn joining_a_loop_until_the_next_region_ends_there() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, 2 * BAR);
+    let next = e.chords(track, 5 * BAR, BAR);
+    e.loop_clips(&[clip], Loop::UntilNext).unwrap();
+    let played = e.project().performance(track);
+    let joined = e.join_clips(&[clip]).unwrap();
+    assert_eq!(e.project().performance(track), played);
+    e.delete_clips(&[next]).unwrap();
+    assert_eq!(e.span(joined), (0, 5 * BAR));
+}
+
+#[test]
+fn joining_the_loop_of_an_alias_leaves_the_other_regions_as_they_are() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    e.loop_clips(&[clip], Loop::Until(3 * BAR)).unwrap();
+    let start = 4 * BAR;
+    let alias = e
+        .copy_clips(&[ClipTarget { clip, track, start }], true)
+        .unwrap()[0];
+    e.loop_clips(&[alias], Loop::Until(6 * BAR)).unwrap();
+    let (old, played) = (
+        e.project().clip(clip).unwrap().clone(),
+        e.project().performance(track),
+    );
+    let joined = e.join_clips(&[alias]).unwrap();
+    let source = e.project().clip(joined).unwrap().source;
+    assert_eq!(e.project().performance(track), played);
+    e.add_notes(source, &[note(0, BEAT, 99)]).unwrap();
+    assert_eq!(*e.project().clip(clip).unwrap(), old);
+    assert_eq!(notes(&e, clip).len(), 4);
+}
+
+#[test]
+fn joining_one_region_needs_a_loop_that_repeats_it() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    e.chords(track, BAR, BAR);
+    for looped in [Loop::Off, Loop::UntilNext] {
+        e.loop_clips(&[clip], looped).unwrap();
+        let before = e.project().clone();
+        for result in [
+            e.joins_at_once(&[clip]).map(drop),
+            e.join_clips(&[clip]).map(drop),
+        ] {
+            let why = result.unwrap_err().to_string();
+            assert!(why.contains("or one that repeats with Loop"), "{why}");
+        }
+        assert_eq!(*e.project(), before);
+    }
+}
+
+#[test]
+fn a_looped_recording_needs_a_new_one_to_join() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    e.loop_clips(&[clip], Loop::Until(6 * BAR)).unwrap();
+    assert!(!e.joins_at_once(&[clip]).unwrap());
+    e.mute_clips(&[clip], true).unwrap();
+    let why = e.joins_at_once(&[clip]).unwrap_err().to_string();
+    assert!(why.starts_with("Unmute"), "{why}");
+}
+
 #[test]
 fn joining_audible_fades_needs_a_recording() {
     let mut e = editor(0);

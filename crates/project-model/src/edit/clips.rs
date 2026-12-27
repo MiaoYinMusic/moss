@@ -1066,13 +1066,15 @@ impl Editor {
         right
     }
 
-    /// At least two on one track, in the order of time.
+    /// At least two on one track, in the order of time, or one that repeats.
     fn clips_to_join(&self, ids: &[ClipId]) -> Result<Vec<Clip>, EditError> {
         let mut clips = self.find_clips(ids)?;
         clips.sort_by_key(|c| (c.start, c.id));
         clips.dedup_by_key(|c| c.id);
-        let [first, .., _] = clips.as_slice() else {
-            return Err(EditError::Impossible("select at least two regions to join"));
+        let first = match clips.as_slice() {
+            [first, _, ..] => first,
+            [one] if one.repeats_until > one.end() => one,
+            _ => return Err(EditError::Impossible(SELECT)),
         };
         if clips.iter().any(|c| c.track != first.track) {
             return Err(EditError::Impossible(
@@ -1119,14 +1121,15 @@ impl Editor {
         Err(needs_recording(muted))
     }
 
-    /// Makes one region of several on the same track. Notes that were cut off at
-    /// an edge stay cut off, and loops become real notes. Audio needs a new recording if
-    /// one could hear the difference.
+    /// Makes one region of several on the same track, or of one with its repetitions. Notes
+    /// that were cut off at an edge stay cut off, and loops become real notes. Audio needs a
+    /// new recording if one could hear the difference.
     pub fn join_clips(&mut self, clips: &[ClipId]) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Join Regions", |editor| {
             let clips = editor.clips_to_join(clips)?;
             let (first, others) = (&clips[0], &clips[1..]);
-            if clips.windows(2).all(|pair| continues(&pair[0], &pair[1])) {
+            let mut pairs = clips.windows(2);
+            if !others.is_empty() && pairs.all(|pair| continues(&pair[0], &pair[1])) {
                 return editor.unheard(&clips, |e| Ok(e.reunite(&clips)));
             }
             if first.kind == TrackKind::Audio {
@@ -1845,6 +1848,7 @@ fn written_value(editor: &Editor, clip: ClipId, field: Field) -> Value {
     editor.document.value(ObjectId::from(clip), field).clone()
 }
 
+const SELECT: &str = "Select at least two regions on each track, or one that repeats with Loop.";
 const AMONG: &str = "Another region lies among these. Select it too, or move it away.";
 const NEXT: &str = "Another region would sound different. Select it too, or move it away.";
 const UNMUTE: &str = "Unmute the muted regions or leave them out before joining.";

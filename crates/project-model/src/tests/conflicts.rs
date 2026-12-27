@@ -2084,6 +2084,85 @@ fn edits_that_cannot_be_made_again_are_lost_and_their_author_is_told() {
     }
 }
 
+/// The loop of a region of its own, which plays its two bars two and a half times.
+fn looped_song(band: &mut Band) -> (TrackId, ClipId) {
+    let song = song(&mut band.editors[0]);
+    let clip = song.clips[3];
+    let end = 3 * PART + 6 * BAR;
+    band.editors[0]
+        .loop_clips(&[clip], Loop::Until(end))
+        .unwrap();
+    (song.track, clip)
+}
+
+#[test]
+fn an_edit_of_notes_in_a_loop_that_somebody_else_joins_is_in_every_repetition() {
+    for case in 0..5 {
+        every_way(2, |band, way| {
+            let (track, clip) = looped_song(band);
+            way.part(band);
+            let [anna, ben] = band.editors.as_mut_slice() else {
+                unreachable!()
+            };
+            let source = anna.project().clip(clip).unwrap().source;
+            let first = anna.project().notes(source)[0].id;
+            match case {
+                0 => drop(anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap()),
+                // Over the end of the pass.
+                1 => drop(anna.add_notes(source, &[note(BAR, 2 * BAR, 99)]).unwrap()),
+                2 => anna.delete_notes(source, &[first]).unwrap(),
+                3 => anna.set_velocity(source, &[first], 5).unwrap(),
+                _ => {
+                    let bend = NewControl::new(BEAT, ControlKind::PitchBend, 0.5);
+                    drop(anna.add_controls(source, &[bend]).unwrap());
+                }
+            }
+            let expected = anna.project().performance(track);
+            assert_ne!(expected, ben.project().performance(track));
+            ben.join_clips(&[clip]).unwrap();
+            let told = way.settle(band);
+            assert!(told.iter().all(Vec::is_empty), "case {case}: {told:?}");
+            let heard = band.editors[0].project().performance(track);
+            assert_eq!(heard, expected, "case {case}");
+            assert_eq!(regions(&band.editors[0]).len(), 4);
+        });
+    }
+}
+
+#[test]
+fn who_changes_a_loop_that_somebody_else_joins_is_told() {
+    for looped in [Loop::Off, Loop::UntilNext, Loop::Until(5 * PART)] {
+        every_way(2, |band, way| {
+            let (track, clip) = looped_song(band);
+            way.part(band);
+            let before = heard(&band.editors[0], track);
+            band.editors[0].loop_clips(&[clip], looped).unwrap();
+            band.editors[1].join_clips(&[clip]).unwrap();
+            let told = way.settle(band);
+            assert_eq!(heard(&band.editors[0], track), before);
+            assert!(told[1].is_empty(), "{told:?}");
+            assert_eq!(outcomes(&told[0]), [Outcome::Lost], "{told:?}");
+            assert!(told[0][0].text.contains("Join Regions"), "{told:?}");
+        });
+    }
+}
+
+#[test]
+fn a_loop_that_both_have_joined_is_one_region() {
+    every_way(2, |band, way| {
+        let (track, clip) = looped_song(band);
+        way.part(band);
+        let before = heard(&band.editors[0], track);
+        for e in &mut band.editors {
+            e.join_clips(&[clip]).unwrap();
+        }
+        let told = way.settle(band);
+        assert!(told.iter().all(Vec::is_empty), "{told:?}");
+        assert_eq!(regions(&band.editors[0]).len(), 4);
+        assert_eq!(heard(&band.editors[0], track), before);
+    });
+}
+
 /// Both know that it was Anna, but only the one where she has made the edit may make it
 /// again.
 #[test]
