@@ -1957,6 +1957,7 @@ fn a_recording_leaves_the_room() {
     // She has pressed stop, so what Ben plays does not begin here now. Going to the
     // beginning does not stop him either.
     assert!(!a.transport().playing && a.follow_state().is_following);
+    assert!(a.follow_state().waits && !b.follow_state().waits);
     a.stop();
     let start = Instant::now();
     until([&mut a, &mut b], "some time passes", |_| {
@@ -1965,6 +1966,7 @@ fn a_recording_leaves_the_room() {
     assert!(!a.transport().playing && b.transport().playing);
     b.play_from(30 * BAR);
     play_together(&mut a, &mut b, 30 * BAR, 31 * BAR);
+    assert!(!a.follow_state().waits);
 
     // Anna records, and plays it to both.
     a.seek(0);

@@ -117,6 +117,9 @@ pub struct FollowState {
     pub is_following: bool,
     /// A recording is for oneself. This one goes back into the room afterwards.
     pub comes_back: bool,
+    /// The others play already. This computer begins with the next command, for example
+    /// after a recording.
+    pub waits: bool,
     /// Who has started or stopped it last.
     pub leader: Option<PersonId>,
 }

@@ -61,7 +61,7 @@ anna.do('wait-for #together-status "Nobody else plays together right now." 15',
         "shot help-waits.png", "click #play-together-help", "wait-gone #together-status")
 listens(anna, True)
 ben.do("click #play-together-help",
-       'wait-for #together-status "Demo chose Together. You listen alone." 15',
+       'wait-for #together-status "Demo has Together on. You listen alone." 15',
        "shot help-invited.png", "key escape", "move 700,500", "shot invited.png")
 
 print("4  Both click at the same time, and both are in")

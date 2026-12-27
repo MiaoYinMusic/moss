@@ -90,6 +90,11 @@ impl SharedPlayback {
         self.is_following
     }
 
+    /// The room plays, and this computer does not do that.
+    pub fn plays_without_me(&self) -> bool {
+        self.command.is_some_and(|it| it.playing) && !self.is_in_step
+    }
+
     /// Who has given the last command.
     pub fn leader(&self) -> Option<PersonId> {
         let command = self.command.as_ref()?;
@@ -182,9 +187,8 @@ impl SharedPlayback {
 
     pub fn seek(&mut self, core: &mut Core, client: Option<&Client>, tick: Ticks) -> bool {
         let playing = core.transport.playing;
-        // The others play, and I have not begun yet. They do not have to stop.
-        let others_play = self.command.is_some_and(|it| it.playing) && !self.is_in_step;
-        if !playing && others_play {
+        // I have not begun yet, and the others do not have to stop.
+        if !playing && self.plays_without_me() {
             return false;
         }
         let is_told = self.tell(core, client, playing, tick);

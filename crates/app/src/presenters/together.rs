@@ -109,6 +109,8 @@ pub struct Together {
     is_connected: bool,
     /// The project plays here, for me alone or for everyone in the room.
     pub is_playing: bool,
+    /// The others play, and I begin with them the next time.
+    pub waits: bool,
     pub myself: PersonData,
     /// Who is online. First those who play together, then the rest, each by name.
     pub others: Vec<PersonData>,
@@ -146,6 +148,7 @@ impl Together {
             me,
             is_connected: session.sharing().status == SharingStatus::Connected,
             is_playing: session.transport().playing,
+            waits: follow.waits,
             myself: myself.into_iter().next()?,
             others,
         })
@@ -154,6 +157,10 @@ impl Together {
     /// What I have chosen, also if it has to wait for the end of a recording.
     pub fn is_on(&self) -> bool {
         !matches!(self.me, Me::Alone | Me::Recording { comes_back: false })
+    }
+
+    fn is_recording(&self) -> bool {
+        matches!(self.me, Me::Recording { .. })
     }
 
     /// Those who play together, without me, and those who are there but play alone.
@@ -175,8 +182,14 @@ impl Together {
             _ if is_empty => "Nobody else is here right now.".into(),
             (Me::Alone, 0) => "Nobody plays together right now.".into(),
             (Me::Here, 0) => "Nobody else plays together right now.".into(),
-            (Me::Alone, 1) => format!("{names} chose Together. You listen alone."),
+            (Me::Alone, 1) => format!("{names} has Together on. You listen alone."),
             (Me::Alone, _) => format!("{names} play together without you."),
+            (Me::Here, 1) if self.waits => {
+                format!("{names} is playing. You join at the next start.")
+            }
+            (Me::Here, _) if self.waits => {
+                "The others are playing. You join at the next start.".into()
+            }
             (Me::Here, 1) => format!("You and {names} play together."),
             (Me::Here, _) => format!("You, {names} play together."),
         }
@@ -187,10 +200,9 @@ impl Together {
         let (together, _) = self.parted();
         match on {
             _ if on == self.is_on() => self.status(),
+            false if self.is_recording() => "Stay alone after this recording".into(),
             false => "Listen on your own".into(),
-            true if matches!(self.me, Me::Recording { .. }) => {
-                "Play together after this recording".into()
-            }
+            true if self.is_recording() => "Play together after this recording".into(),
             true if self.others.is_empty() => "Wait for the others".into(),
             true if together.is_empty() => "Bring the others in".into(),
             true => format!("Play together with {}", names(together)),
@@ -409,6 +421,7 @@ impl Together {
             me,
             is_connected: true,
             is_playing: false,
+            waits: false,
             myself: crate::project_window::people_panel::person(0),
             others: others.iter().enumerate().map(person).collect(),
         }
@@ -434,7 +447,7 @@ mod tests {
         check(Me::Alone, &[], 0, nobody, "Wait for the others");
         let status = "Nobody plays together right now.";
         check(Me::Alone, anna, 0, status, "Bring the others in");
-        let status = "Anna chose Together. You listen alone.";
+        let status = "Anna has Together on. You listen alone.";
         check(Me::Alone, mei, 1, status, "Play together with Anna");
         let (status, click) = (
             "Anna and Mei play together without you.",
@@ -457,7 +470,8 @@ mod tests {
         check(Me::Here, &[], 0, nobody, alone);
 
         let status = "You are recording. Play Together is on afterwards.";
-        check(COMES_BACK, all, 1, status, alone);
+        let click = "Stay alone after this recording";
+        check(COMES_BACK, all, 1, status, click);
         let click = "Play together after this recording";
         check(STAYS_OUT, all, 1, "You are recording.", click);
 
@@ -471,6 +485,16 @@ mod tests {
             "You and Somebody play together.",
             alone,
         );
+
+        // After a recording, the others may play already.
+        for (together, status) in [
+            (1, "Anna is playing. You join at the next start."),
+            (2, "The others are playing. You join at the next start."),
+        ] {
+            let mut waits = Together::pretend(Me::Here, all, together);
+            waits.waits = true;
+            assert_eq!(waits.status(), status);
+        }
 
         for me in [Me::Alone, Me::Here, COMES_BACK, STAYS_OUT] {
             let offline = Together {

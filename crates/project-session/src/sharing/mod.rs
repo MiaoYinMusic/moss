@@ -1309,9 +1309,13 @@ impl Sharing {
     }
 
     pub fn follow_state(&self) -> FollowState {
+        let is_following = self.room.is_following();
+        // The last command stays when everybody who played is gone.
+        let others_play = self.people.somebody_follows() && self.room.plays_without_me();
         FollowState {
-            is_following: self.room.is_following(),
+            is_following,
             comes_back: self.room.after_recording != AfterRecording::StaysOut,
+            waits: is_following && others_play,
             leader: self.room.leader(),
         }
     }
