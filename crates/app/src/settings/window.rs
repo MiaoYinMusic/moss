@@ -734,7 +734,7 @@ impl SettingsWindow {
             }));
         section(t!("My Info"))
             .child(
-                row(t!("Name"))
+                row(t!("Name" as my_info))
                     .mt_2()
                     .child(div().w(px(272.0)).child(self.name.clone())),
             )

@@ -576,16 +576,20 @@ impl Language {
 }
 
 /// A translation writes a space between Chinese and a value, for a name such as “Ann”. Between
-/// two Chinese words it goes away. Behind an English sentence, such as an error of the system,
-/// there is always one.
+/// two Chinese words it goes away, and between one and a quotation mark. Behind an English
+/// sentence, such as an error of the system, there is always one.
 fn add(text: &mut String, more: &str) {
     let is_chinese = |c: char| matches!(c, '\u{3400}'..='\u{9fff}');
+    let is_quote = |c: char| matches!(c, '“' | '”');
     let is_start = |c: char| c.is_alphabetic() && !c.is_lowercase();
     if text.ends_with('.') && more.starts_with(is_start) {
         text.push(' ');
     }
     let (before, after) = (text.trim_end_matches(' '), more.trim_start_matches(' '));
-    if before.ends_with(is_chinese) && after.starts_with(is_chinese) {
+    let [is_end, is_beginning] = [before.ends_with(is_chinese), after.starts_with(is_chinese)];
+    if is_end && (is_beginning || after.starts_with(is_quote))
+        || is_beginning && before.ends_with(is_quote)
+    {
         text.truncate(before.len());
         text.push_str(after);
     } else {
@@ -1028,7 +1032,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ),
             (
                 "For Codex: Check the disk.",
-                "Codex：请检查磁盘。",
+                "给 Codex 的消息：请检查磁盘。",
             ),
         ] {
             assert_eq!(table.say("", english), expected);
@@ -1514,7 +1518,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                      arrangement now. So it is for one other thing. Move it if it belongs \
                      somewhere else."
                 ),
-                "Codex：Ann 的“更改输出”与你的“移动片段”同时发生。你的编辑没有改变，但它周围的歌曲变了：片段“Kit”在第 5 小节，这里以前在“Verse”里，现在在编配之外。另外 1 处也是这样。如果它应该在别的位置，请移动它。",
+                "给 Codex 的消息：Ann 的“更改输出”与你的“移动片段”同时发生。你的编辑没有改变，但它周围的歌曲变了：片段“Kit”在第 5 小节，这里以前在“Verse”里，现在在编配之外。另外 1 处也是这样。如果它应该在别的位置，请移动它。",
             ),
         ] {
             assert_eq!(table.say("", english), expected);
@@ -1644,7 +1648,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             (
                 "“Kit” was not bounced. Nothing was changed. “Dr. Bass” crashed (signal 11). Try \
                  again. If that does not help, bypass the plug-in.",
-                "“Kit”未并轨。没有更改任何内容。“Dr. Bass”已崩溃（signal 11）。请再试一次。如果还不\
+                "“Kit”未并轨。没有更改任何内容。“Dr. Bass”崩溃了（signal 11）。请再试一次。如果还不\
                  行，请将这个插件旁通。",
             ),
             (

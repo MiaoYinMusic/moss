@@ -59,7 +59,7 @@ A `# comment` above an entry is for the next translator. The build reads every f
 
 ## Chinese
 
-Write as a musician would say it, short, and not word by word. Say `你`, not `您`. Put a space between Chinese and Latin letters or numbers, and also around a value: `{who} 还在编辑`. It goes away if the value is Chinese. Quote names with `“”`. A sentence ends with `。`, a label without it. The same English with the same meaning gets the same Chinese, so look into the file first.
+Write as a musician would say it, short, and not word by word. Say `你`, not `您`. Put a space between Chinese and Latin letters or numbers, and also around a value: `{who} 还在编辑`. It goes away if the value is Chinese or begins with a quotation mark. Quote names with `“”`. A sentence ends with `。`, a label without it. The same English with the same meaning gets the same Chinese, so look into the file first.
 
 Where Apple’s Logic Pro has a word, use it. These have been decided:
 
@@ -101,6 +101,7 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | key command | `键盘命令` |
 | Smart, as a snap value | `敏捷` |
 | Folder Stack, Summing Stack | `文件夹堆栈`, `总和堆栈` |
+| Choose a file, menu, button or option; select what is in the song | `选取`; `选择` |
 | Save, Copy, Discard | `保存`, `拷贝`, `放弃` |
 | Go to, Toggle | `跳到`, `开关` |
 | Rename Track… | `给轨道重新命名…` |
@@ -113,6 +114,8 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Filter, Cutoff, Resonance | `滤音器`, `截频`, `共振` |
 | Amp, the envelope of the volume | `振幅` |
 | Threshold | `阈值` |
+| Sampler, as a category of plug-ins only | `采样器` |
+| Bass, of a chord and as a category | `低音`, `贝斯` |
 | Voice, of a synthesizer or a chord | `声部` |
 | slice (also Slicing), transient | `切片`, `瞬变` |
 | tick | `音位` |
