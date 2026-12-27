@@ -57,7 +57,7 @@ impl Editor {
     }
 
     /// Objects by the track or the region that they are in, or else by themselves.
-    pub(super) fn things(
+    pub(crate) fn things(
         &self,
         written: impl IntoIterator<Item = (ObjectId, Field)>,
     ) -> BTreeSet<HistoryObject> {
@@ -109,9 +109,15 @@ impl Editor {
         }
         if !played.is_empty() {
             let folder = |clip: &crate::Clip| clip.chosen.map(|chosen| chosen.folder.0);
+            // Each part of a comp has a recording of its own.
+            let takes = |clip: &crate::Clip| {
+                let folder = self.project.takes_of(clip);
+                folder.is_some_and(|it| it.takes.iter().any(|t| played.contains(&t.source.0)))
+            };
             let plays = |clip: &&crate::Clip| {
                 played.contains(&clip.source.0)
                     || folder(clip).is_some_and(|folder| played.contains(&folder))
+                    || takes(clip)
             };
             things.extend(self.project.clips().filter(plays).map(|c| H::Region(c.id)));
         }

@@ -15,6 +15,7 @@ use gpui::{
     ContentMask, Div, FontWeight, HitboxBehavior, MouseUpEvent, PinchEvent, Render, canvas, div,
     fill, hsla,
 };
+use moss_ui_kit::words;
 
 /// As Logic Pro shows it: the middle C is C3.
 pub fn key_name(key: u8) -> String {
@@ -162,7 +163,7 @@ impl Render for PianoRoll {
                                 .items_center()
                                 .justify_center()
                                 .text_color(theme::text_dim())
-                                .child("Select a MIDI region to edit its notes."),
+                                .child(t!("Select a MIDI region to edit its notes.")),
                         )
                     })
                     .children(self.strip_header(cx))
@@ -267,13 +268,13 @@ impl PianoRoll {
 
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let c = self.content.as_ref();
-        let title = c.map_or_else(|| "No Region Selected".to_owned(), |c| c.name.clone());
+        let title = c.map_or_else(|| t!("No Region Selected").to_owned(), |c| c.name.clone());
         let locked = c.and_then(|c| c.locked_by.as_ref());
         let caption = locked.map_or_else(
             || title.clone(),
-            |owner| format!("Locked by {owner} · {title}"),
+            |who| t!("Locked by {who} · {title}", who, title),
         );
-        let snap = self.grid.snap.label();
+        let snap = self.grid.snap.label().look_up();
         let chosen = self.selected.len() + self.selected_in_strip();
         let tool = |id, label, shape, tip, pencil| {
             widgets::icon_button(id, label, shape, self.pencil == pencil)
@@ -298,7 +299,7 @@ impl PianoRoll {
                 div()
                     .flex_none()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Piano Roll"),
+                    .child(t!("Piano Roll")),
             )
             .child(
                 div()
@@ -328,7 +329,7 @@ impl PianoRoll {
             )
             .when(locked.is_some(), |bar| {
                 bar.child(
-                    widgets::primary("roll-take-over", "Take Over")
+                    widgets::primary("roll-take-over", t!("Take Over"))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(commands::TakeOver), cx);
@@ -338,8 +339,11 @@ impl PianoRoll {
             .when(chosen > 0 && locked.is_none(), |bar| {
                 bar.child(
                     div()
+                        .debug_selector(|| "roll-chosen".into())
+                        // Other languages can need more room than there is.
+                        .when(!words::is_english(), |label| label.min_w_0().truncate())
                         .text_color(theme::text_dim())
-                        .child(format!("{chosen} selected")),
+                        .child(t!("{chosen} selected", chosen)),
                 )
             })
             .when(locked.is_none(), |bar| bar.child(self.quantize_button(cx)))
@@ -347,16 +351,16 @@ impl PianoRoll {
                 widgets::group()
                     .child(tool(
                         "roll-pointer",
-                        "Pointer",
+                        t!("Pointer"),
                         Icon::Pointer,
-                        "Pointer tool. ⌘ gives the Pencil",
+                        t!("Pointer tool. ⌘ gives the Pencil"),
                         false,
                     ))
                     .child(tool(
                         "roll-pencil",
-                        "Pencil",
+                        t!("Pencil"),
                         Icon::Pencil,
-                        "Pencil tool. Adds notes and draws controllers",
+                        t!("Pencil tool. Adds notes and draws controllers"),
                         true,
                     )),
             )
@@ -364,19 +368,19 @@ impl PianoRoll {
                 widgets::group().child(
                     widgets::icon_button(
                         "roll-velocity",
-                        "Velocity and Controllers",
+                        t!("Velocity and Controllers"),
                         Icon::Velocity,
                         self.strip.is_open,
                     )
-                    .tooltip(widgets::tip("Show/Hide Velocity and Controllers"))
+                    .tooltip(widgets::tip(t!("Show/Hide Velocity and Controllers")))
                     .on_click(cx.listener(|r, _, _, cx| r.toggle_strip(cx))),
                 ),
             )
             .child(
                 widgets::group()
                     .child(
-                        widgets::icon_button("roll-snap", "Snap", Icon::Snap, self.grid.is_on)
-                            .tooltip(widgets::tip("Snap notes to the grid"))
+                        widgets::icon_button("roll-snap", t!("Snap"), Icon::Snap, self.grid.is_on)
+                            .tooltip(widgets::tip(t!("Snap notes to the grid")))
                             .on_click(cx.listener(|r, _, _, cx| {
                                 r.grid.is_on = !r.grid.is_on;
                                 cx.notify();
@@ -388,7 +392,11 @@ impl PianoRoll {
 
     fn quantize_button(&self, cx: &Context<Self>) -> Div {
         let options = QField::ALL.map(|field| {
-            let mut row = div().flex().items_center().gap_1().child(field.label());
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(words::text("", field.label()));
             if let Some((subject, editor)) = &self.q_edit
                 && *subject == field
             {
@@ -428,7 +436,7 @@ impl PianoRoll {
             );
             row
         });
-        let menu = widgets::menu_button("roll-quantize", "Quantize", self.q_menu).on_click(
+        let menu = widgets::menu_button("roll-quantize", t!("Quantize"), self.q_menu).on_click(
             cx.listener(|p, _, _, cx| {
                 p.q_menu = !p.q_menu;
                 cx.notify();
@@ -451,30 +459,40 @@ impl PianoRoll {
         let values = Quantize::ALL.into_iter().skip(1).map(|q| {
             let grid = crate::presenters::mixing::grid(q);
             let id = format!("roll-q-{}", q.label());
-            MenuLine::new(id, q.label(), now == grid, move |p: &mut Self, _, cx| {
-                p.q_grid = Some(grid);
-                p.q_menu = false;
-                if p.editable() && !p.selected.is_empty() {
-                    cx.emit(RollEvent::Quantize {
-                        ids: p.selected.clone(),
-                        grid,
-                        options: p.q,
-                    });
-                }
-            })
+            MenuLine::new(
+                id,
+                words::text("", q.label()),
+                now == grid,
+                move |p: &mut Self, _, cx| {
+                    p.q_grid = Some(grid);
+                    p.q_menu = false;
+                    if p.editable() && !p.selected.is_empty() {
+                        cx.emit(RollEvent::Quantize {
+                            ids: p.selected.clone(),
+                            grid,
+                            options: p.q,
+                        });
+                    }
+                },
+            )
         });
         values.collect()
     }
 
     fn snap_lines(&self) -> Vec<MenuLine<Self>> {
         let lines = Snap::ALL.map(|snap| {
-            let id = format!("roll-{}", snap.label());
+            let id = format!("roll-{}", snap.label().0);
             let is_used = self.grid.snap == snap;
-            MenuLine::new(id, snap.label(), is_used, move |r: &mut Self, _, _| {
-                r.grid.snap = snap;
-                r.grid.is_on = true;
-                r.snap_menu = false;
-            })
+            MenuLine::new(
+                id,
+                snap.label().look_up(),
+                is_used,
+                move |r: &mut Self, _, _| {
+                    r.grid.snap = snap;
+                    r.grid.is_on = true;
+                    r.snap_menu = false;
+                },
+            )
         });
         lines.into()
     }
@@ -770,7 +788,7 @@ impl PianoRoll {
                 );
             }
         };
-        for item in self.notes.between(first, last) {
+        for item in self.stacked(first, last) {
             let mut n = item.note;
             let selected = self.selected(n.id);
             if selected && edit.is_some_and(|e| !e.copy) {
@@ -840,12 +858,12 @@ impl PianoRoll {
         let Some(g) = &self.gesture else { return };
         let position = |tick| Position::of(tick, &c.bars, self.grid.division_length());
         let note = |n: RollNote| {
-            format!(
-                "{}    {}    Length {} ticks    Vel {}",
-                key_name(n.key),
-                position(n.start + c.offset),
-                n.length / TICKS_PER_SHOWN_TICK,
-                n.velocity
+            t!(
+                "{key}    {position}    Length {length} ticks    Vel {velocity}",
+                key = key_name(n.key),
+                position = position(n.start + c.offset),
+                length = n.length / TICKS_PER_SHOWN_TICK,
+                velocity = n.velocity
             )
         };
         let text = match &g.drag {
@@ -854,10 +872,10 @@ impl PianoRoll {
             Drag::Notes(e) => note(e.apply(e.anchor)),
             Drag::Velocity(values) if !values.is_empty() => {
                 let area = self.areas.strip;
-                let v = ((area.bottom() - g.now.y) / area.size.height * 127.0)
+                let velocity = ((area.bottom() - g.now.y) / area.size.height * 127.0)
                     .round()
                     .clamp(1.0, 127.0);
-                format!("Velocity  {v}")
+                t!("Velocity  {velocity}", velocity)
             }
             Drag::Strip(drag) => match self.strip_tag(drag, c) {
                 Some(text) => text,

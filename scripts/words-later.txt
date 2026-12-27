@@ -1,0 +1,34 @@
+# Files whose texts are not marked or translated yet, by the parts of Moss. scripts/check-words.py
+# reads all others. This list may only get shorter: it says when a line is done.
+
+# Start window, Settings, updates and the questions of agents.
+crates/app/src/agents/mod.rs
+crates/app/src/agents/plugins/mod.rs
+crates/app/src/file_dialogs.rs
+crates/app/src/macos.rs
+crates/app/src/macos_linux.rs
+crates/app/src/presenters/projects.rs
+crates/app/src/settings/mod.rs
+crates/app/src/settings/plugins_tab.rs
+crates/app/src/settings/window.rs
+crates/app/src/start_window.rs
+crates/app/src/start_window/frame.rs
+crates/app/src/start_window/join.rs
+crates/app/src/start_window/new_project.rs
+crates/app/src/start_window/recents.rs
+crates/app/src/start_window/stage.rs
+crates/app/src/start_window/welcome.rs
+crates/app/src/updates/bundle.rs
+crates/app/src/updates/mod.rs
+crates/app/src/updates/release.rs
+crates/app/src/updates/window.rs
+
+# What the window says for the crates below it.
+crates/audio-engine/src/
+crates/media-files/src/
+crates/midi-input/src/
+crates/project-model/src/
+crates/project-session/src/
+crates/sharing/src/
+crates/sharing-network/src/
+crates/voice-chat/src/

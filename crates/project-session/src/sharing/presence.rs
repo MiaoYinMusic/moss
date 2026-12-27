@@ -23,7 +23,7 @@ pub(super) struct People {
     told: Option<(Instant, Status)>,
     /// The tracks on which I am recording notes and audio.
     pub recording: [Option<TrackId>; 2],
-    /// When I switched on Play together. 0 if somebody else has brought me in.
+    /// When I switched on Play Together. 0 if somebody else has brought me in.
     called_at: i64,
     /// The same of the others, as far as I have reacted to it.
     answered: BTreeMap<PersonId, i64>,
@@ -121,7 +121,7 @@ impl People {
         others.any(|other| other.status.is_following && other.status.is_playing)
     }
 
-    /// I have switched Play together on or off.
+    /// I have switched Play Together on or off.
     pub fn call(&mut self, on: bool) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         self.called_at = now
@@ -130,18 +130,18 @@ impl People {
             .map_or(0, |now| now.as_micros() as i64);
     }
 
-    /// Somebody has switched on Play together since the last call of this. Only who
-    /// pressed the button counts. Otherwise two people could bring each other back
-    /// for ever.
-    pub fn is_called(&mut self) -> bool {
-        let mut is_called = false;
+    /// Who has switched on Play Together since the last call of this. Of several, who was
+    /// first. Only who pressed the button counts. Otherwise two people could bring each
+    /// other back for ever.
+    pub fn called_by(&mut self) -> Option<PersonId> {
+        let mut calls = Vec::new();
         for (id, Other { status, .. }) in &self.others {
-            if status.is_following && status.called_at != 0 {
-                let last = self.answered.insert(*id, status.called_at);
-                is_called |= last != Some(status.called_at);
+            let at = status.called_at;
+            if status.is_following && at != 0 && self.answered.insert(*id, at) != Some(at) {
+                calls.push((at, *id));
             }
         }
-        is_called
+        calls.into_iter().min().map(|(_, id)| id)
     }
 
     /// Tells the others what I am doing, if it is different.
@@ -256,6 +256,36 @@ mod tests {
         assert!(!people.set(vec![], me));
         other.status.push(newest);
         assert!(!people.set(vec![other], me));
+    }
+
+    #[test]
+    fn each_press_counts_once_and_of_several_the_first() {
+        let [me, anna, cleo] = [1, 2, 3].map(PersonId::from_raw);
+        let mut people = People::default();
+        let mut called_by = |presses: &[(PersonId, i64)]| {
+            let others = presses.iter().map(|&(id, called_at)| {
+                let status = Status {
+                    is_following: true,
+                    called_at,
+                    ..Status::default()
+                };
+                moss_sharing::Person {
+                    id: id.to_bytes(),
+                    name: String::new(),
+                    colour: 0,
+                    status: postcard::to_stdvec(&status).unwrap(),
+                }
+            });
+            people.set(others.collect(), me);
+            people.called_by()
+        };
+        assert_eq!(called_by(&[(anna, 9), (cleo, 7)]), Some(cleo));
+        assert_eq!(called_by(&[(anna, 9), (cleo, 7)]), None);
+        // Anna was away. Cleo has pressed again.
+        assert_eq!(called_by(&[(cleo, 7)]), None);
+        assert_eq!(called_by(&[(anna, 9), (cleo, 12)]), Some(cleo));
+        // 0 is somebody whom others have brought in.
+        assert_eq!(called_by(&[(anna, 0), (cleo, 12)]), None);
     }
 
     #[test]

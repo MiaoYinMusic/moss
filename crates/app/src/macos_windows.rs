@@ -5,7 +5,7 @@ use gpui::{App, CursorStyle, Hsla, Task, Window};
 
 /// Never deletes: the Recycle Bin can refuse a folder, and then Windows would delete it.
 pub(crate) fn trash(_path: &std::path::Path) -> Result<(), String> {
-    Err("Moving to the Recycle Bin is not available on Windows yet.".into())
+    Err(t!("Moving to the Recycle Bin is not available on Windows yet.").into())
 }
 
 pub fn colour_title_bar(_window: &Window, _color: Hsla) {}

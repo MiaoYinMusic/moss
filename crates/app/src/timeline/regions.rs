@@ -21,11 +21,12 @@ use moss_project_model::{
     TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, gain_of,
 };
 use moss_project_session::Joined;
+use moss_ui_kit::words::Text;
 
 type Pt = Point<Pixels>;
 
-const NO_REGIONS: &str =
-    "This channel cannot hold regions. Choose an audio or software instrument track.";
+const NO_REGIONS: Text =
+    n!("This channel cannot hold regions. Choose an audio or software instrument track.");
 
 pub(crate) struct RegionFade {
     owner: ClipId,
@@ -170,6 +171,10 @@ impl Pasted {
 }
 
 impl RegionDrag {
+    pub fn moves_pitch(self) -> bool {
+        matches!(self.part, Part::Pitch(_)) && self.now != self.pressed
+    }
+
     /// Selection follows the press. A crossing on either side edits
     /// the outgoing region, which need not be selected.
     pub fn target(self) -> ClipId {
@@ -208,17 +213,17 @@ impl RegionDrag {
 
     pub fn label(self) -> &'static str {
         match self.part {
-            Part::Pitch(_) => "Pitch",
-            Part::Move if self.alias => "Alias",
-            Part::Move if self.copy => "Copy",
-            Part::Move => "Move",
-            Part::Curve { .. } => "Fade Curve",
-            Part::Left | Part::Right if self.stretch.is_some() => "Stretch",
-            Part::Left | Part::Right => "Trim",
-            Part::Loop => "Loop",
-            Part::Fade { cross: true, .. } => "Crossfade",
-            Part::Fade { incoming: true, .. } => "Fade In",
-            Part::Fade { .. } => "Fade Out",
+            Part::Pitch(_) => t!("Pitch"),
+            Part::Move if self.alias => t!("Alias"),
+            Part::Move if self.copy => t!("Copy"),
+            Part::Move => t!("Move"),
+            Part::Curve { .. } => t!("Fade Curve"),
+            Part::Left | Part::Right if self.stretch.is_some() => t!("Stretch"),
+            Part::Left | Part::Right => t!("Trim"),
+            Part::Loop => t!("Loop"),
+            Part::Fade { cross: true, .. } => t!("Crossfade"),
+            Part::Fade { incoming: true, .. } => t!("Fade In"),
+            Part::Fade { .. } => t!("Fade Out"),
         }
     }
 }
@@ -437,6 +442,9 @@ impl Timeline {
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if cut && self.cut_points(cx) {
+            return cx.notify();
+        }
         if self.copy_chords(cx) || self.copy_tempo(cx) || self.copy_points(cx) {
             if cut {
                 self.delete_selected(cx);
@@ -511,7 +519,9 @@ impl Timeline {
         if !w.session().closed(track, false)
             && project.track(track).is_some_and(|t| !t.kind.has_clips())
         {
-            return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
+            return self
+                .document
+                .update(cx, |w, cx| w.complain(NO_REGIONS.look_up(), cx));
         }
         let targets = match self.clipboard.targets(project, track, at) {
             Ok(targets) => targets,
@@ -521,8 +531,7 @@ impl Timeline {
     }
 
     pub(super) fn complain(&self, error: EditError, cx: &mut Context<Self>) {
-        let message = moss_project_session::SessionError::from(error).to_string();
-        self.document.update(cx, |w, cx| w.complain(message, cx));
+        self.document.update(cx, |w, cx| w.complain(error, cx));
     }
 
     pub(super) fn pasted(&mut self, ids: Vec<ClipId>, at: Ticks, cx: &mut Context<Self>) {
@@ -758,7 +767,7 @@ impl Timeline {
                 match session.audition_take(button.clip, button.take, None, true) {
                     Ok(()) => Some(Gesture::Listen(button.clip)),
                     Err(error) => {
-                        w.complain(error.to_string(), cx);
+                        w.complain(error, cx);
                         None
                     }
                 }
@@ -825,7 +834,9 @@ impl Timeline {
             && kind != TrackKind::Audio
         {
             if !kind.has_clips() {
-                return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
+                return self
+                    .document
+                    .update(cx, |w, cx| w.complain(NO_REGIONS.look_up(), cx));
             }
             let start = self.snapped_tick_under(p, m, cx);
             self.add_region(id, start, cx);
@@ -1198,7 +1209,9 @@ impl Timeline {
             && let Some(id) = self.track_under(drag.now, cx)
             && w.project().track(id).is_some_and(|t| !t.kind.has_clips())
         {
-            return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
+            return self
+                .document
+                .update(cx, |w, cx| w.complain(NO_REGIONS.look_up(), cx));
         }
         if drag.part == Part::Move && !preview.is_empty() {
             let Some(anchor) = preview.iter().find(|c| c.id == drag.target()) else {
@@ -1283,8 +1296,8 @@ impl Timeline {
                 }
                 Part::Loop => {
                     let label = match anchor.looped {
-                        Loop::Off => "Turn Off Loop",
-                        _ => "Loop Region",
+                        Loop::Off => n!("Turn Off Loop"),
+                        _ => n!("Loop Region"),
                     };
                     let changed = preview.iter().filter(|c| {
                         (w.project().clip(c.id)).is_some_and(|old| old.looped != c.looped)
@@ -1292,7 +1305,7 @@ impl Timeline {
                     let changed: Vec<_> = changed.map(|c| (c.id, c.looped)).collect();
                     if !changed.is_empty() {
                         w.edit(cx, |e| {
-                            e.group(label, |e| {
+                            e.group(label.0, |e| {
                                 (changed.iter())
                                     .try_for_each(|(id, looped)| e.loop_clips(&[*id], *looped))
                             })

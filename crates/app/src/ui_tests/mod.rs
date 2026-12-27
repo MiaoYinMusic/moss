@@ -7,6 +7,7 @@ mod calls;
 mod favorites;
 mod fields;
 mod file_drag;
+mod freeze;
 mod gain;
 mod global_tracks;
 mod loops;
@@ -14,8 +15,10 @@ mod menus;
 mod new_track;
 mod project_audio;
 mod ruler_zoom;
+mod stack_dialog;
 mod stacks;
 mod takes;
+mod together;
 pub(crate) mod zoom;
 
 use std::rc::Rc;
@@ -30,13 +33,14 @@ use moss_project_model::{
     ClipId, ClipTarget, Project, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
     TimeSignature, TrackId, TrackKind, demo,
 };
-use moss_project_session::{Job, JobKind, Session, Transport};
+use moss_project_session::{Job, JobKind, Session, SharingStatus, Transport};
 
 use crate::commands::{TogglePianoRoll, bind_keys, listen};
 use crate::menus::Popup;
 use crate::presenters::devices::SessionDevices;
 use crate::presenters::library::Library;
 use crate::presenters::support;
+use crate::presenters::together::{Me, Together};
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar_input::Subject;
 use crate::project_window::layout::{SIDE_WIDTH, Side};
@@ -68,6 +72,12 @@ impl<'a> Rig<'a> {
 
     fn with(session: Session, parts: support::Rig, cx: &'a mut TestAppContext) -> Self {
         Self::with_window(session, parts, None, cx)
+    }
+
+    /// The window of a person whose project is closed.
+    fn open(parts: support::Rig, cx: &'a mut TestAppContext) -> Self {
+        let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
+        Self::with(session, parts, cx)
     }
 
     fn with_punch(range: (Ticks, Ticks), cx: &'a mut TestAppContext) -> Self {
@@ -2871,28 +2881,6 @@ fn the_settings_open_once_and_playback_goes_on(cx: &mut TestAppContext) {
     assert!(r.is_playing());
 }
 
-/// It is there as soon as the project is shared, without opening a panel.
-#[gpui::test]
-fn play_together_is_beside_share(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    assert!(rig.cx.debug_bounds("play-together").is_none());
-    let document = rig.document.clone();
-    let path = rig.parts.folder().join("Song.moss");
-    document.update(rig.cx, |w, cx| {
-        w.with_session(cx, |session| {
-            session.save_as(&path).unwrap();
-            session.share().unwrap();
-        });
-    });
-    rig.tick();
-    let is_following =
-        |rig: &mut Rig| document.read_with(rig.cx, |w, _| w.session().follow_state().is_following);
-    rig.click_widget("play-together");
-    assert!(is_following(&mut rig));
-    rig.click_widget("play-together");
-    assert!(!is_following(&mut rig));
-}
-
 /// No two of these lie on each other, and all are within `width`.
 fn lie_apart(rig: &mut Rig, width: f32, selectors: &[&'static str]) {
     let bounds: Vec<_> = (selectors.iter())
@@ -2934,10 +2922,13 @@ const CONTROL_BAR: [&str; 16] = [
     "side-messages",
 ];
 
-/// Shows `people` in the share button, and what the engine might say.
-fn pretend(rig: &mut Rig, people: &[&str], job: Option<JobKind>, has_dropouts: bool) {
+/// As if these others were online in a shared project, and what the engine might say.
+fn pretend(rig: &mut Rig, others: &[&str], job: Option<JobKind>, has_dropouts: bool) {
     rig.shell.clone().update(rig.cx, |shell, cx| {
-        shell.people.pretend_online(people);
+        if shell.people.together().is_some() {
+            let together = Together::pretend(Me::Alone, others, 0);
+            shell.people.pretend(together);
+        }
         shell.has_dropouts = has_dropouts;
         shell.meters.underruns = 128;
         let name = "A song with a long name".to_owned();
@@ -2966,14 +2957,7 @@ fn the_control_bar_keeps_its_spacing_when_autopunch_fits(cx: &mut TestAppContext
 #[gpui::test]
 fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    let path = rig.parts.folder().join("Song.moss");
-    rig.document.clone().update(rig.cx, |w, cx| {
-        w.with_session(cx, |session| {
-            session.save_as(&path).unwrap();
-            session.share().unwrap();
-        });
-    });
-    rig.tick();
+    together::share(&mut rig);
     calls::check_bar(&mut rig, false);
 }
 

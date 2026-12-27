@@ -758,6 +758,15 @@ struct Scan {
     hard_links: Vec<FileHash>,
 }
 
+/// Those that the server should have, also if they cannot be sent.
+pub(super) fn all_in(folder: &Path) -> io::Result<Vec<FileHash>> {
+    let scan = files_in(folder)?;
+    let files = scan.files.into_iter().map(|it| it.0);
+    Ok(files
+        .chain(scan.skipped.into_iter().map(|it| it.0))
+        .collect())
+}
+
 /// Never mistake a partial listing for a complete one. DirEntry::metadata
 /// inspects a link itself, even when its target is outside the project.
 fn files_in(folder: &Path) -> io::Result<Scan> {

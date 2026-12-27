@@ -88,14 +88,14 @@ impl Render for Monitor {
                 let rows = match effect {
                     Face::Fx(Effect::Compressor) => {
                         compressor(b, &values, r.input, w, cx);
-                        vec![("Reduction", r.reduction)]
+                        vec![(t!("Reduction"), r.reduction, true)]
                     }
                     Face::Fx(Effect::Gate | Effect::Limiter) => vec![
-                        ("Input", r.input),
-                        ("Reduction", r.reduction),
-                        ("Output", r.output),
+                        (t!("Input"), r.input, false),
+                        (t!("Reduction"), r.reduction, true),
+                        (t!("Output"), r.output, false),
                     ],
-                    _ => vec![("Output", r.output)],
+                    _ => vec![(t!("Output"), r.output, false)],
                 };
                 let height = if matches!(effect, Face::Fx(Effect::Gate | Effect::Limiter)) {
                     46.
@@ -103,11 +103,10 @@ impl Render for Monitor {
                     36.
                 };
                 let top = b.bottom() - px(height * rows.len() as f32);
-                for (index, (name, db)) in rows.into_iter().enumerate() {
+                for (index, (name, db, reduction)) in rows.into_iter().enumerate() {
                     let y = top + px(height * (index as f32 + 0.5));
                     let left = b.left() + px(75.);
                     let right = b.right() - px(72.);
-                    let reduction = name == "Reduction";
                     let fraction = if reduction {
                         db / if effect == Face::Fx(Effect::Gate) {
                             96.
@@ -126,9 +125,9 @@ impl Render for Monitor {
                     };
                     label(w, cx, name.into(), b.left() + px(10.), y, theme::text());
                     let value = if db <= -90. {
-                        "−∞ dB".into()
+                        t!("−∞ dB").into()
                     } else {
-                        format!("{db:.1} dB")
+                        t!("{db} dB", db = format_args!("{db:.1}"))
                     };
                     label(w, cx, value, right + px(10.), y, color);
                     let half = px(if effect == Face::Fx(Effect::Limiter) {
@@ -210,7 +209,7 @@ fn compressor(b: Rect, v: &BTreeMap<u16, f64>, input: f32, w: &mut Window, cx: &
     label(
         w,
         cx,
-        "In".into(),
+        t!("In" as meter).into(),
         x,
         origin.y + px(199.),
         theme::text_dim(),
@@ -218,7 +217,7 @@ fn compressor(b: Rect, v: &BTreeMap<u16, f64>, input: f32, w: &mut Window, cx: &
     label(
         w,
         cx,
-        "Input (dB)".into(),
+        t!("Input (dB)").into(),
         origin.x + px(68.),
         origin.y + px(218.),
         theme::text_dim(),

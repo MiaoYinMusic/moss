@@ -16,6 +16,7 @@ use gpui::{
 };
 use moss_project_model::{AudioFile, Choice, ClipId, FileHash, Project, TakeFolder, TrackId};
 use moss_project_session::{Changed, Listening, Session};
+use moss_ui_kit::words::Text;
 
 use super::workspace::Workspace;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
@@ -38,10 +39,10 @@ enum Order {
 }
 
 impl Order {
-    const ALL: [(Self, &'static str); 3] = [
-        (Self::Newest, "Newest First"),
-        (Self::Name, "Name"),
-        (Self::Length, "Length"),
+    const ALL: [(Self, Text); 3] = [
+        (Self::Newest, n!("Newest First")),
+        (Self::Name, n!("Name")),
+        (Self::Length, n!("Length")),
     ];
 }
 
@@ -99,7 +100,7 @@ impl AudioPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| TextField::new("Search", cx));
+        let search = cx.new(|cx| TextField::new(t!("Search"), cx));
         cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
             TextFieldEvent::Changed => {
                 this.filter(cx);
@@ -518,11 +519,11 @@ fn parts(project: &Project, audio: &AudioFile) -> Vec<Part> {
             // Another comp can play one of the others.
             [comp @ Choice::Comp(_)] => {
                 let name = folder.name_of(comp);
-                [format!("In {name}"), format!("Not in {name}")]
+                [t!("In {name}", name), t!("Not in {name}", name)]
             }
-            [Choice::Take(_)] => ["Selected take".into(), "Other takes".into()],
+            [Choice::Take(_)] => [t!("Selected take").into(), t!("Other takes").into()],
             // Copies of a folder can play different takes.
-            _ => ["Selected takes".into(), "Other takes".into()],
+            _ => [t!("Selected takes").into(), t!("Other takes").into()],
         };
         for (label, takes) in labels.into_iter().zip([used, others]) {
             if !takes.is_empty() {

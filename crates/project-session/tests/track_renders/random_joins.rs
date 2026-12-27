@@ -21,19 +21,19 @@ const SHORTEST: f64 = 480.;
 /// regions and in them.
 type Tried = (String, [f32; 2]);
 
-fn one_of<T: Copy>(random: &mut SplitMix64, from: &[T]) -> T {
+pub fn one_of<T: Copy>(random: &mut SplitMix64, from: &[T]) -> T {
     from[random.below(from.len() as u64) as usize]
 }
 
 /// In an order that does not depend on their random ids.
-fn sorted<'a>(clips: impl Iterator<Item = &'a Clip>) -> Vec<&'a Clip> {
+pub fn sorted<'a>(clips: impl Iterator<Item = &'a Clip>) -> Vec<&'a Clip> {
     let mut clips: Vec<_> = clips.collect();
     clips.sort_by_key(|c| (c.start, c.end(), c.source_start, c.height(), c.name.clone()));
     clips
 }
 
 /// Often at the edge of a region or on a beat.
-fn place(random: &mut SplitMix64, project: &Project, track: TrackId) -> Ticks {
+pub fn place(random: &mut SplitMix64, project: &Project, track: TrackId) -> Ticks {
     let clips = sorted(project.clips_on(track));
     match random.below(4) {
         0 if !clips.is_empty() => one_of(random, &clips).start,
@@ -44,7 +44,7 @@ fn place(random: &mut SplitMix64, project: &Project, track: TrackId) -> Ticks {
 }
 
 /// One of the things that people do with regions. If it is not possible, nothing changes.
-fn change(
+pub fn change(
     e: &mut Editor,
     random: &mut SplitMix64,
     track: TrackId,

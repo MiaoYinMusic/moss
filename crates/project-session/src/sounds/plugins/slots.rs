@@ -36,6 +36,8 @@ pub(in crate::sounds) struct Slots {
     pub revision: u64,
     stats: RefCell<BTreeMap<moss_plugin_host::PluginId, Stats>>,
     pub(in crate::sounds) unset_at_open: BTreeSet<SlotId>,
+    /// These tracks play a file, so nothing of them runs here.
+    frozen: BTreeSet<TrackId>,
     /// One for each slot whose plugin runs here, in the order of the project.
     pub(in crate::sounds) live: Vec<Live>,
     leaving: Vec<Leaving>,
@@ -66,6 +68,14 @@ pub(in crate::sounds) struct NeedFirst<'a> {
 }
 
 impl Slots {
+    /// The plug-ins of these tracks close, and all others are there again.
+    pub fn set_frozen(&mut self, tracks: BTreeSet<TrackId>) {
+        if self.frozen != tracks {
+            self.frozen = tracks;
+            self.look_at = Some(Instant::now());
+        }
+    }
+
     /// Makes plugins fit the project. Returns the tracks on which one has begun or
     /// ceased to play, or the user has taken one in hand or let go of it.
     pub fn tick(
@@ -81,6 +91,7 @@ impl Slots {
         if has_edits || self.look_at.is_some_and(|at| now >= at) {
             self.look_at = None;
             self.follow(core, now);
+            self.enter_frozen_builds(core);
             for live in &mut self.live {
                 if crate::effects::instrument_of(&live.device) != Some(crate::Instrument::Sampler) {
                     continue;
@@ -213,6 +224,9 @@ impl Slots {
         let mut old: BTreeMap<_, _> = old.collect();
         self.to_open.retain(|slot| project.slot(*slot).is_some());
         for track in project.strips_in_order() {
+            if self.frozen.contains(&track.id) {
+                continue;
+            }
             let first = self.live.len();
             let segment = project.first_segment(track.id);
             // Use the instrument file when a later insert in it cannot run here.
@@ -284,6 +298,21 @@ impl Slots {
                 // The engine lets go of the whole track.
                 self.gone.insert(live.track);
             }
+        }
+    }
+
+    /// The renders for the others go on, and trust what the project says about the builds.
+    fn enter_frozen_builds(&self, core: &mut Core) {
+        let (project, me) = (core.editor.project(), core.editor.me());
+        let slots = self.frozen.iter().flat_map(|&track| project.slots(track));
+        let mine = slots.filter(|slot| slot.owner.is_none_or(|owner| owner == me));
+        let new = mine.filter_map(|slot| {
+            let (build, _) = core.plugins.build(&slot.device)?;
+            (slot.plugin_build != Some(build)).then_some((slot.id, build))
+        });
+        for (slot, build) in new.collect::<Vec<_>>() {
+            // The next look tries it again.
+            let _ = core.editor.set_plugin_build(slot, Some(build));
         }
     }
 
@@ -417,6 +446,8 @@ impl Slots {
         let is_new = |(slot, state): &(&SlotId, &SlotState)| self.shown.get(slot) != Some(state);
         let changed = shown.iter().filter(is_new).map(|(slot, _)| *slot);
         core.changed.slots.extend(changed);
+        let gone = self.shown.keys().filter(|slot| !shown.contains_key(slot));
+        core.changed.slots.extend(gone);
         self.shown = shown;
     }
 
@@ -430,12 +461,18 @@ impl Slots {
             Some(WhyNot::SomebodyElses { owner, .. }) => SlotStatus::SomebodyElses(owner),
             Some(WhyNot::NotInstalled { .. }) => SlotStatus::NotInstalled,
             Some(WhyNot::NeedsUpdate) => SlotStatus::NeedsUpdate,
+            None if self.is_frozen(core, slot) => SlotStatus::Frozen,
             Some(WhyNot::Removed) | None => SlotStatus::Loading,
         };
         SlotState {
             status,
             ..SlotState::default()
         }
+    }
+
+    fn is_frozen(&self, core: &Core, slot: SlotId) -> bool {
+        let slot = core.editor.project().slot(slot);
+        slot.is_some_and(|slot| self.frozen.contains(&slot.track))
     }
 
     pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
@@ -462,12 +499,14 @@ impl Slots {
 
     /// See [`Material::has_note_effect`](crate::playback_plan::Material).
     pub fn has_note_effect(&self, track: TrackId) -> bool {
-        self.live.iter().any(|live| {
-            live.track == track
-                && !live.device.is_instrument()
-                && !live.bypassed
-                && live.running().is_some_and(|r| r.plugin.takes_notes())
-        })
+        // Only one that runs tells it.
+        self.frozen.contains(&track)
+            || self.live.iter().any(|live| {
+                live.track == track
+                    && !live.device.is_instrument()
+                    && !live.bypassed
+                    && live.running().is_some_and(|r| r.plugin.takes_notes())
+            })
     }
 
     /// Settings that the project has and the store has not.
@@ -513,6 +552,13 @@ impl Slots {
         self.live.iter_mut().for_each(|live| live.hurry(now));
     }
 
+    /// Like [`Self::hurry`], for the plugins of one track.
+    pub fn hurry_on(&mut self, track: TrackId) {
+        let now = Instant::now();
+        let live = self.live.iter_mut().filter(|live| live.track == track);
+        live.for_each(|live| live.hurry(now));
+    }
+
     pub fn store_changed(&mut self) {
         self.live.iter_mut().for_each(Live::store_changed);
     }
@@ -536,6 +582,38 @@ impl Slots {
     /// Whether every plugin plays with the settings of the project, or never will.
     pub fn is_settled(&self) -> bool {
         self.knows_all() && self.live.iter().all(Live::is_settled)
+    }
+
+    /// Whether all plugins of this track play or have failed.
+    pub fn has_started_on(&self, track: TrackId) -> bool {
+        let mut live = self.live.iter().filter(|live| live.track == track);
+        live.all(Live::is_settled)
+    }
+
+    /// Like [`Self::is_settled`], for the plugins of one track.
+    pub fn is_settled_on(&self, track: TrackId) -> bool {
+        let mut live = self.live.iter().filter(|live| live.track == track);
+        live.all(|live| {
+            live.is_settled()
+                && !live.waits_for_first()
+                && live.keeper().is_none_or(PluginStateSaver::is_settled)
+                && !live.running().is_some_and(|r| r.parameters.is_setting())
+        })
+    }
+
+    /// A plugin on this track that runs here with settings that the project does not have.
+    pub fn unknown_on(&self, track: TrackId) -> Option<&str> {
+        let mut live = self.live.iter().filter(|live| live.track == track);
+        let unknown = live.find(|live| {
+            let is_running = live.place.is_some() && !matches!(live.phase, Phase::Failed(_));
+            let is_known = live.settings.is_some()
+                && live.is_settled()
+                && live
+                    .keeper()
+                    .is_none_or(|keeper| keeper.is_settled() && !keeper.has_failed());
+            is_running && live.device.plugin().is_some() && !is_known
+        });
+        unknown.map(|live| live.device.name())
     }
 
     /// Report a new snapshot or a save failure. Some plug-ins signal a
@@ -631,7 +709,9 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             match result {
                 Ok(()) => live.saved(settings),
                 Err(error @ EditError::Disk(_)) => {
-                    core.notice(SessionError::from(error).to_string())
+                    if live.not_saved(Instant::now()) {
+                        core.notice(SessionError::from(error).to_string());
+                    }
                 }
                 // It was removed, or is not mine any more.
                 Err(_) => {}
@@ -693,6 +773,8 @@ fn why_not_mine(core: &Core, slot: SlotId) -> Option<WhyNot> {
 }
 
 fn check_runs_here(core: &Core, slot: SlotId) -> Result<(), SessionError> {
+    let track = core.editor.project().slot(slot).map(|slot| slot.track);
+    core.editor.check_not_frozen(track)?;
     why_not_here(core, slot).map_or(Ok(()), |why| Err(why.into()))
 }
 

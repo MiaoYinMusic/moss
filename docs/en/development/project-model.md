@@ -4,7 +4,7 @@
 
 [Measured] marks results from an M1 Max. [Source] marks information from documentation or source code.
 
-A project is a folder such as `Song.moss`. Moss only appends to `changes.log`. The `files/` directory stores recordings, renders and plug-in settings by content hash. `local` holds the local identity and window information. `local-extra` holds input channels and other window options. Moss holds `lock` while the project is open. It writes changes to disk immediately. Cmd-S adds a marker in History.
+A project is a folder such as `Song.moss`. Moss only appends to `changes.log`. The `files/` directory stores recordings, renders and plug-in settings by content hash. `local` holds the local identity and window information. `local-extra` holds input channels and other window options. `freeze/` holds the [sound of frozen tracks](rendering.md#frozen-tracks), also for this copy only. Moss holds `lock` while the project is open. It writes changes to disk immediately. Cmd-S adds a marker in History.
 
 - **Audio files** never change after the writer finishes. Rewriting audio, recording again or changing a sound creates a new file.
 - **The project document** stores only the arrangement and references. Audio stays outside it. Only the document uses a CRDT to merge changes.
@@ -344,6 +344,14 @@ Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second p
 - See [what users can undo](../features/collaboration.md#undo-and-history).
 - History contains every group of changes, with author, time and contents. It uses server arrival order for shared projects and local log order otherwise. It flags values both people changed while disconnected, even if they later undid those changes.
 - Go Back to Here restores the state after group n, including other people’s notes and plug-in settings. Moss writes the difference as one **new** group without erasing any history. You can undo the return itself. Matching recipes bring back the audio files from that point too.
+
+### Frozen tracks
+
+The session [freezes a track, plays its file and unfreezes it](rendering.md#frozen-tracks). The model has these parts of it. Nothing about them is in `changes.log` or shared.
+
+- `Project::freeze_key` says whether the file of a frozen track still sounds like the track. Its `own` half stands for what the track plays in front of its fader: recordings and rendered files as they are heard, notes after the MIDI effects, active plug-ins with their settings and automation. Its `around` half stands for the tempo, the time signatures and everything that the side chains hear: each strip of `Project::steering` with its regions, notes, plug-ins, mute and ways to the detector, and the levels on these ways. Of these strips, only what begins before `Project::freeze_end` counts, where the file ends at the latest. The fader, pan, mute, sends, names and stacks of the track itself change neither. A track has no key, and cannot be frozen, if it has no regions, uses more than one output of its instrument, or if it or something that steers it needs a newer Moss.
+- `Editor::set_frozen` says which tracks play such a file. The editor then refuses an edit of your own that writes to one of them and leaves it with another `own` half (`EditError::Frozen`). It judges the whole gesture at its end, so an edit that ends where it began passes. Tempo changes pass, and so do undo, edits of others and what Moss writes by itself. A recording lands with `Editor::land`, because it must not get lost. `Editor::check_not_frozen` refuses in the same words what is more than one edit.
+- `Editor::set_changed_since_freeze` says which tracks have a file and play live again. `Editor::take_edited` then returns those that an edit of your own has changed further, so that their files can go.
 
 ## Project alternatives
 

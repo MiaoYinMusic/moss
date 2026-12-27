@@ -410,7 +410,7 @@ impl Profile {
 
     /// Where the server inside Moss keeps the projects that are shared from here.
     pub(crate) fn server_folder(&self) -> PathBuf {
-        self.folder.join("server")
+        server_folder(&self.folder)
     }
 
     /// The port that the server had the last time. Invitations contain it, so it
@@ -453,6 +453,11 @@ impl Profile {
         };
         write().map_err(|error| SessionError::Io("The profile could not be saved", error))
     }
+}
+
+/// The same of a profile that is only known by its folder.
+pub(crate) fn server_folder(profile: &Path) -> PathBuf {
+    profile.join("server")
 }
 
 fn connection_id(server: &Address, project: moss_sharing::Id) -> (u128, String) {

@@ -434,6 +434,17 @@ impl Live {
         }
     }
 
+    /// They are in the store, but the project could not write them down. Returns whether the
+    /// user has to know.
+    pub fn not_saved(&mut self, now: Instant) -> bool {
+        match &mut self.phase {
+            Phase::Running(running) => {
+                (running.keeper.as_mut()).is_some_and(|keeper| keeper.not_saved(now))
+            }
+            _ => false,
+        }
+    }
+
     /// `None` if nothing has to be saved.
     pub fn keeper(&self) -> Option<&PluginStateSaver> {
         let running = self.running().filter(|_| self.is_mine)?;

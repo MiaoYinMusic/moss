@@ -575,7 +575,7 @@ impl Session {
                 }
             });
             if let Err(why) = turned {
-                self.core.notice(why.to_string());
+                self.core.notice(why);
             }
             if let Some(running) = self.sounds.running_mut(slot) {
                 running.parameters.rest = rest;

@@ -84,11 +84,11 @@ impl Rig<'_> {
         new
     }
 
-    fn makes_one(&mut self, act: impl FnOnce(&mut Self)) -> TrackId {
+    pub(super) fn makes_one(&mut self, act: impl FnOnce(&mut Self)) -> TrackId {
         self.makes(1, act)[0]
     }
 
-    fn makes_none(&mut self, act: impl FnOnce(&mut Self)) {
+    pub(super) fn makes_none(&mut self, act: impl FnOnce(&mut Self)) {
         let before = self.all_tracks();
         act(self);
         self.frames();
@@ -392,7 +392,7 @@ fn the_dialog_goes_on_with_the_cards_of_an_empty_song(cx: &mut TestAppContext) {
 }
 
 /// Without the frame that usually follows.
-fn click_at_once(
+pub(super) fn click_at_once(
     position: Point<Pixels>,
     click_count: usize,
     window: &mut gpui::Window,
@@ -481,7 +481,7 @@ fn a_new_track_in_a_closed_stack_opens_it(cx: &mut TestAppContext) {
     let first = r.all_tracks()[0];
     r.document.update(r.cx, |w, cx| {
         let stack = w.change(cx, |s| {
-            s.create_track_stack(&[first], StackKind::Folder, "Band")
+            s.create_track_stack(&[first], StackKind::Folder, "Band", None)
         });
         let stack = stack.unwrap();
         w.session_mut().follow_stacks(false);
@@ -598,7 +598,7 @@ fn a_bus_goes_to_the_chosen_output_as_long_as_that_exists(cx: &mut TestAppContex
     // By itself it goes where its stack goes.
     let stack = r.document.update(r.cx, |w, cx| {
         let stack = w.change(cx, |s| {
-            s.create_track_stack(&[first], StackKind::Summing, "Sum")
+            s.create_track_stack(&[first], StackKind::Summing, "Sum", None)
         });
         w.select_track(first, cx);
         stack.unwrap()

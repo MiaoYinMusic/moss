@@ -121,13 +121,16 @@ impl Waves {
                 return area
                     .flex()
                     .items_center()
-                    .child(label(format!("With {}", row.who)));
+                    .child(label(t!("With {who}", who = row.who)));
             }
             FileState::Missing | FileState::Damaged => {
                 return area.child(canvas(|_, _, _| (), |b, _, w, _| dashed(b, w)).size_full());
             }
             FileState::Downloading(done) => {
-                let text = format!("Receiving {:.0}%", done * 100.);
+                let text = t!(
+                    "Receiving {percent}%",
+                    percent = format_args!("{:.0}", done * 100.)
+                );
                 return area
                     .flex()
                     .flex_col()

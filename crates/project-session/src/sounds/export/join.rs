@@ -132,6 +132,8 @@ impl Session {
         label: &'static str,
         by: Option<AgentEdit>,
     ) -> Result<Joined, SessionError> {
+        let tracks = groups.iter().map(|group| group.track);
+        self.core.editor.check_not_frozen(tracks)?;
         let queued = self.sounds.joins.queue.iter().flat_map(|r| &r.groups);
         let busy: BTreeSet<_> = queued.flat_map(|g| g.ids.iter().copied()).collect();
         if groups

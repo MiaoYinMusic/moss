@@ -38,6 +38,9 @@ pub struct Args {
     pub capture: Option<(PathBuf, std::time::Duration)>,
     #[cfg(feature = "capture")]
     pub show: Option<String>,
+    /// The name of a file in `ui-kit/languages`, `test` or `long`.
+    #[cfg(feature = "drive")]
+    pub language: Option<String>,
 }
 
 impl Args {
@@ -59,6 +62,8 @@ impl Args {
             capture: None,
             #[cfg(feature = "capture")]
             show: None,
+            #[cfg(feature = "drive")]
+            language: None,
         };
         while let Some(arg) = args.next() {
             let name = arg.to_string_lossy().into_owned();
@@ -96,6 +101,8 @@ impl Args {
                 "--bench-offscreen" => parsed.bench_offscreen = true,
                 #[cfg(feature = "capture")]
                 "--show" => parsed.show = Some(value()?.to_string_lossy().into_owned()),
+                #[cfg(feature = "drive")]
+                "--language" => parsed.language = Some(value()?.to_string_lossy().into_owned()),
                 #[cfg(feature = "capture")]
                 "--capture" => {
                     let path = value()?.into();
@@ -226,6 +233,16 @@ mod tests {
         assert!(parse(&["--clips", "100000"]).is_ok());
         assert!(parse(&["--clips", "100001"]).is_err());
         assert!(parse(&["--nonsense"]).is_err());
+    }
+
+    /// Until every window has its translation, only a driven Moss can start in another language.
+    #[test]
+    fn a_released_moss_knows_no_languages() {
+        let args = parse(&["--language", "zh-Hans"]);
+        #[cfg(feature = "drive")]
+        assert_eq!(args.unwrap().language.as_deref(), Some("zh-Hans"));
+        #[cfg(not(feature = "drive"))]
+        assert_eq!(args, Err(USAGE.to_owned()));
     }
 
     #[cfg(target_os = "linux")]

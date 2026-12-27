@@ -282,6 +282,16 @@ fn selection_band_shift_click_and_navigation_follow_time(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_number_of_selected_notes_stays_in_a_narrow_window(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    r.cx.simulate_click(r.at(1200 * T, 60), NONE);
+    let wide = r.cx.debug_bounds("roll-chosen").unwrap().size.width;
+    r.cx.simulate_resize(size(px(400.0), px(320.0)));
+    let narrow = r.cx.debug_bounds("roll-chosen").unwrap().size.width;
+    assert_eq!(narrow, wide);
+}
+
+#[gpui::test]
 fn move_copy_and_resize_apply_one_delta_to_the_chord(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let a = r.at(1200 * T, 60);
@@ -741,6 +751,72 @@ fn escape_restores_the_band_and_abandons_ruler_and_resize(cx: &mut TestAppContex
         r.cx.simulate_mouse_up(b, MouseButton::Left, NONE);
         assert!(r.edits().is_empty());
         assert_eq!(r.selected(), [1]);
+    }
+}
+
+#[gpui::test]
+fn a_selected_note_lies_above_the_one_that_covers_its_end(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    let notes = Arc::make_mut(&mut c.notes);
+    (notes[2].start, notes[2].key) = (1200 * T, 60);
+    r.set(Some(c));
+    let end = r.at(1430 * T, 60);
+    r.cx.simulate_click(end, NONE);
+    assert_eq!(r.selected(), [2], "the later one is above");
+    r.cx.simulate_click(r.at(1000 * T, 60), NONE);
+    assert_eq!(r.selected(), [1]);
+    r.take();
+    r.drag(end, r.at(1190 * T, 60), NONE);
+    assert_eq!(
+        r.edits(),
+        [RollEvent::Resize {
+            ids: vec![1],
+            left: false,
+            ticks: -240 * T
+        }]
+    );
+    assert_eq!(r.selected(), [1]);
+}
+
+#[gpui::test]
+fn a_selected_note_hides_none_inside_it_and_keeps_both_ends(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    let note = |id, start, length| RollNote {
+        id,
+        start: start * T,
+        length: length * T,
+        key: 60,
+        ..c.notes[0]
+    };
+    // One begins with the long one, one ends with it.
+    c.notes = Arc::from([
+        note(9, 960, 1440),
+        note(1, 960, 240),
+        note(2, 1440, 240),
+        note(3, 2160, 240),
+    ]);
+    r.set(Some(c));
+    let long = r.at(1320 * T, 60);
+    for (inside, id) in [(1080, 1), (1560, 2), (2280, 3)] {
+        r.cx.simulate_click(long, NONE);
+        assert_eq!(r.selected(), [9]);
+        r.cx.simulate_click(r.at(inside * T, 60), NONE);
+        assert_eq!(r.selected(), [id]);
+    }
+    r.cx.simulate_click(long, NONE);
+    r.take();
+    for (from, to, left) in [(970, 730, true), (2390, 2150, false)] {
+        r.drag(r.at(from * T, 60), r.at(to * T, 60), NONE);
+        assert_eq!(
+            r.edits(),
+            [RollEvent::Resize {
+                ids: vec![9],
+                left,
+                ticks: -240 * T
+            }]
+        );
     }
 }
 

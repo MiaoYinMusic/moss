@@ -4403,7 +4403,7 @@ dependencies = [
 
 [[package]]
 name = "moss"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "anyhow",
  "dunce",
@@ -4434,7 +4434,7 @@ dependencies = [
 
 [[package]]
 name = "moss-actions"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "moss-audio-engine",
  "moss-effects",
@@ -4449,7 +4449,7 @@ dependencies = [
 
 [[package]]
 name = "moss-audio-engine"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "cpal",
  "libc",
@@ -4461,7 +4461,7 @@ dependencies = [
 
 [[package]]
 name = "moss-effects"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "moss-audio-engine",
  "moss-sound-kit",
@@ -4469,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "moss-instruments"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "moss-audio-engine",
  "moss-media-files",
@@ -4479,7 +4479,7 @@ dependencies = [
 
 [[package]]
 name = "moss-media-files"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "objc2-audio-toolbox",
  "objc2-core-audio-types",
@@ -4490,7 +4490,7 @@ dependencies = [
 
 [[package]]
 name = "moss-midi-input"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "libc",
  "objc2-core-foundation",
@@ -4499,7 +4499,7 @@ dependencies = [
 
 [[package]]
 name = "moss-plugin-host"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "futures-channel",
  "libc",
@@ -4517,7 +4517,7 @@ dependencies = [
 
 [[package]]
 name = "moss-project-model"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "postcard",
  "serde",
@@ -4529,7 +4529,7 @@ dependencies = [
 
 [[package]]
 name = "moss-project-session"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "moss-audio-engine",
  "moss-effects",
@@ -4547,7 +4547,7 @@ dependencies = [
 
 [[package]]
 name = "moss-sharing"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -4565,7 +4565,7 @@ dependencies = [
 
 [[package]]
 name = "moss-sharing-network"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "iroh",
  "iroh-relay",
@@ -4579,18 +4579,18 @@ dependencies = [
 
 [[package]]
 name = "moss-sound-kit"
-version = "0.2.11"
+version = "0.2.12"
 
 [[package]]
 name = "moss-time-stretch"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "moss-ui-kit"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "gpui",
  "moss-sound-kit",
@@ -4599,7 +4599,7 @@ dependencies = [
 
 [[package]]
 name = "moss-voice-chat"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "objc2-audio-toolbox",
  "objc2-core-audio-types",

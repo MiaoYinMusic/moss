@@ -784,6 +784,16 @@ fn a_bounce_does_not_take_the_file_of_a_moss_whose_effects_heard_no_notes() {
     assert_eq!(peak(&live), 69.0 / 128.0);
     let file = bounce(&mut rig, "Bounce.wav", Format::Float32);
     assert_eq!(difference(&live, &file[..live.len()]), 0.0);
+
+    // Frozen, no effect runs that could say it. A range that cuts the file off needs them.
+    rig.freeze_track(track).unwrap();
+    rig.until("it is frozen", |session| !has_job(session));
+    let path = rig.folder().join("Part.wav");
+    let part = BounceRange::Ticks(0, BEAT);
+    rig.bounce(&path, part, Format::Float32).unwrap();
+    rig.until("the bounce is done", |session| !has_job(session));
+    let file = read(&path);
+    assert_eq!(difference(&live[..file.len()], &file), 0.0);
 }
 
 #[test]

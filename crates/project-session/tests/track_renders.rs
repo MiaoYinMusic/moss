@@ -1,6 +1,8 @@
 //! Two people put their own plug-ins on the same tracks. Both hear everything,
 //! although each of them has only half of it.
 
+#[path = "track_renders/random_freezes.rs"]
+mod random_freezes;
 #[path = "track_renders/random_joins.rs"]
 mod random_joins;
 mod support;
@@ -746,6 +748,32 @@ fn an_absent_owner_stops_neither_the_music_nor_a_bounce() {
     assert_loud(&bounce(&mut ben), 2, 4, 0.4 * left(128));
 }
 
+#[test]
+fn who_has_no_plug_in_freezes_only_its_newest_sound() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = sing(&mut anna, 1);
+    let slot = add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let heard = hear_the_same(&mut anna, &mut ben);
+    let freeze = |ben: &mut Rig| {
+        let job = ben.freeze_track(track).unwrap();
+        done(ben);
+        ben.take_finished_job(job).unwrap()
+    };
+    let result = freeze(&mut ben).unwrap();
+    assert_same_sound(&read(&result.files[0]), &heard);
+
+    turn(&mut anna, slot, 200);
+    agree(&mut anna, &mut ben);
+    anna.close();
+    ben.until("he is alone", |ben| {
+        ben.sharing().status != SharingStatus::Connected
+    });
+    let why = freeze(&mut ben).unwrap_err();
+    assert!(why.contains("Anna, who is not connected"), "{why}");
+}
+
 /// Anna is there, but the Mac that she works at today does not have her plug-in.
 #[test]
 fn an_owner_who_cannot_print_does_not_stop_a_bounce_for_ever() {
@@ -767,12 +795,20 @@ fn an_owner_who_cannot_print_does_not_stop_a_bounce_for_ever() {
                 && ben.people().iter().all(|p| p.is_online)
         },
     );
+    // A file that lacks something does not count, however often he asks.
+    let not_frozen = |ben: &mut Rig| {
+        let job = ben.freeze_track(track).unwrap();
+        done(ben);
+        assert!(ben.take_finished_job(job).unwrap().is_err());
+    };
     for _ in 0..2 {
+        not_frozen(&mut ben);
         let path = ben.folder().join("Song.wav");
         let job = ben.bounce(&path, BounceRange::Song, Format::Float32);
         done(&mut ben);
         let why = ben.take_finished_job(job.unwrap()).unwrap().unwrap_err();
         assert!(why.contains("try again"), "{why}");
+        not_frozen(&mut ben);
         // The volume of a region needs no new print.
         let level = 0.4 * 10f32.powf(-6. / 20.) * left(128);
         assert_loud(&bounce(&mut ben), 0, 4, level);
@@ -787,7 +823,12 @@ fn a_stack_outlives_a_print_without_its_effect() {
     let mut anna = Rig::new("Anna");
     let (track, clip) = sing(&mut anna, 1);
     let stack = anna
-        .create_track_stack(&[track], moss_project_model::StackKind::Summing, "Pair")
+        .create_track_stack(
+            &[track],
+            moss_project_model::StackKind::Summing,
+            "Pair",
+            None,
+        )
         .unwrap();
     add_effect(&mut anna, stack, effect(), 128);
     let mut ben = share(&mut anna);
@@ -1799,7 +1840,9 @@ fn a_join_refused_at_the_last_moment_leaves_no_row_in_the_list() {
     assert_eq!(list(&rig)[0].0, done.recordings[0]);
 }
 
-/// Ben comes after the join, so he has never had the old recording.
+/// Others get a recording that no region uses only when they select it. Ben comes after the
+/// join, but the song can reach him in parts. If the first one still plays the old recording,
+/// he gets that, too.
 #[test]
 fn the_files_of_a_join_and_of_its_undo_reach_somebody_who_comes_later() {
     let mut anna = Rig::new("Anna");
@@ -1811,6 +1854,20 @@ fn the_files_of_a_join_and_of_its_undo_reach_somebody_who_comes_later() {
     let mut ben = share(&mut anna);
     let after = hear_the_same(&mut anna, &mut ben);
     assert_every_sample(&before, &after);
+    ben.until("the old recording is here, or it does not come", |s| {
+        !matches!(s.file_state(old), FileState::Downloading(_))
+    });
+    // From now on he has the whole song, and not the old recording.
+    ben.close();
+    let store = Store::open(ben.song().join("files")).unwrap();
+    if let Some(path) = store.path(&moss_media_files::Hash(old.0)) {
+        std::fs::remove_file(path).unwrap();
+    }
+    ben.open();
+    agree(&mut anna, &mut ben);
+    ben.until("he knows which files he needs", |s| {
+        s.sharing().uploads == Some(0)
+    });
     assert_eq!(list(&ben), list(&anna));
     let row = |file, name: &str, uses| (file, name.to_owned(), "Anna".to_owned(), uses);
     let new = done.recordings[0];
@@ -4054,7 +4111,7 @@ fn stack_exports_follow_remote_faders_and_capture_a_single_bus() {
     let (a, _) = sing(&mut rig, 1);
     let (b, _) = sing(&mut rig, 1);
     let f = rig
-        .create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "Pair")
+        .create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "Pair", None)
         .unwrap();
     rig.edit(|e| e.set_volume(f, -9.)).unwrap();
     let reference = bounce(&mut rig);
@@ -4084,7 +4141,7 @@ fn stack_exports_follow_remote_faders_and_capture_a_single_bus() {
     assert_eq!(files.len(), 1);
     assert_same_sound(&reference, &read(&files[0]));
     let outer = rig
-        .create_track_stack(&[bus], moss_project_model::StackKind::Folder, "Outer")
+        .create_track_stack(&[bus], moss_project_model::StackKind::Folder, "Outer", None)
         .unwrap();
     rig.edit(|e| e.set_volume(outer, -3.)).unwrap();
     let before = bounce(&mut rig);
@@ -4106,10 +4163,10 @@ fn stack_flatten_keeps_one_folder_gain_on_each_output_and_send() {
     let mut rig = Rig::new("Anna");
     let (a, _) = sing(&mut rig, 1);
     let sum = rig
-        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Sum")
+        .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Sum", None)
         .unwrap();
     let f = rig
-        .create_track_stack(&[sum], moss_project_model::StackKind::Folder, "F")
+        .create_track_stack(&[sum], moss_project_model::StackKind::Folder, "F", None)
         .unwrap();
     rig.edit(|e| {
         e.set_volume(sum, -1.)?;
@@ -4151,6 +4208,7 @@ fn stack_combined_bounce_prints_only_unshared_folder_controls() {
                 &[if first_inside { a } else { b }],
                 moss_project_model::StackKind::Folder,
                 "G",
+                None,
             )
             .unwrap();
         let f = rig
@@ -4158,6 +4216,7 @@ fn stack_combined_bounce_prints_only_unshared_folder_controls() {
                 &[if first_inside { b } else { a }, g],
                 moss_project_model::StackKind::Folder,
                 "F",
+                None,
             )
             .unwrap();
         rig.edit(|e| {
@@ -4194,7 +4253,7 @@ fn converting_a_folder_keeps_dry_and_wet_levels() {
         let mut rig = Rig::new("Anna");
         let (a, _) = sing(&mut rig, 1);
         let f = rig
-            .create_track_stack(&[a], moss_project_model::StackKind::Folder, "Vox")
+            .create_track_stack(&[a], moss_project_model::StackKind::Folder, "Vox", None)
             .unwrap();
         let room = rig
             .edit(|e| {
@@ -4221,7 +4280,12 @@ fn a_send_that_nobody_has_opened_does_not_stop_a_stack_bounce() {
     let mut rig = Rig::new("Anna");
     let (voice, clip) = sing(&mut rig, 1);
     let choir = rig
-        .create_track_stack(&[voice], moss_project_model::StackKind::Summing, "Choir")
+        .create_track_stack(
+            &[voice],
+            moss_project_model::StackKind::Summing,
+            "Choir",
+            None,
+        )
         .unwrap();
     rig.edit(|e| {
         let hall = e.add_track(TrackKind::Bus, "Hall", None)?;
@@ -4256,7 +4320,12 @@ fn two_bounces_of_one_sound_at_the_same_moment_leave_one() {
         let mut anna = Rig::new("Anna");
         let (voice, clip) = sing(&mut anna, 2);
         let choir = anna
-            .create_track_stack(&[voice], moss_project_model::StackKind::Summing, "Choir")
+            .create_track_stack(
+                &[voice],
+                moss_project_model::StackKind::Summing,
+                "Choir",
+                None,
+            )
             .unwrap();
         let mut ben = share(&mut anna);
         agree(&mut anna, &mut ben);
@@ -4307,7 +4376,7 @@ fn stack_bounce_never_doubles_sources_with_outside_sends() {
         let mut rig = Rig::new("Anna");
         let (a, clip) = sing(&mut rig, 1);
         let choir = rig
-            .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Choir")
+            .create_track_stack(&[a], moss_project_model::StackKind::Summing, "Choir", None)
             .unwrap();
         rig.edit(|e| {
             let hall = e.add_track(TrackKind::Bus, "Hall", None)?;

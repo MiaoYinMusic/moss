@@ -1080,7 +1080,7 @@ impl SettingsWindow {
 
     fn automation(&self, cx: &Context<Self>) -> Div {
         let selected = self.current.read(cx).move_automation;
-        let choices = MoveAutomation::ALL.map(|it| (it, it.label().to_owned()));
+        let choices = MoveAutomation::ALL.map(|it| (it, it.label().look_up().to_owned()));
         let menu = self.menu(
             "move-automation",
             choices.into(),
@@ -1097,7 +1097,7 @@ impl SettingsWindow {
             .child(
                 div()
                     .id("automation-choice")
-                    .debug_selector(|| format!("move-automation-{}", selected.label()))
+                    .debug_selector(|| format!("move-automation-{}", selected.label().0))
                     .w(px(150.))
                     .child(menu),
             )

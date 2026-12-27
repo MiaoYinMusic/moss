@@ -147,9 +147,20 @@ impl StartWindow {
                         false => it.children(people),
                     }),
             )
-            .child(dim(when).flex_none().w(px(when_room)).text_right())
+            .child(
+                // A date is longer in other languages.
+                dim(when)
+                    .debug_selector(move || format!("recent-when-{i}"))
+                    .flex_none()
+                    .min_w(px(when_room))
+                    .text_right(),
+            )
             .cursor_pointer()
             .hover(|style| style.bg(theme::card()))
+            .on_any_mouse_down(cx.listener({
+                let subject = super::Subject::Project(recent.path.clone());
+                move |this, event, window, cx| this.open_menu_of(&subject, event, window, cx)
+            }))
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.stage = Some(chosen.clone());
                 this.give_keys(true, window, cx);

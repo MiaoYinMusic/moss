@@ -116,6 +116,8 @@ pub fn send(writer: &mut impl Write, v: &impl Serialize) -> io::Result<()> {
 // other calls. Edits check their reports before committing.
 fn send_reply(writer: &mut impl Write, answer: &Reply) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(answer)?;
+    #[cfg(feature = "drive")]
+    crate::drive::marks::keep_out("An agent", &String::from_utf8_lossy(&bytes));
     if bytes.len() > moss_actions::MAX_ANSWER_BYTES {
         match answer {
             Reply::Answer(key, Ok(body) | Err(body)) => {
@@ -453,6 +455,17 @@ mod tests {
         assert_eq!(error["offline"], true);
         assert_eq!(error["unsent"], 12);
     }
+    #[cfg(feature = "drive")]
+    #[test]
+    fn a_translation_in_an_answer_is_a_mistake() {
+        use crate::drive::marks;
+        marks::start(Some("test"));
+        let body = serde_json::json!({"undone": "\u{2063}Move Region\u{2064}"});
+        send_reply(&mut Vec::new(), &Reply::Answer(1, Ok(body))).unwrap();
+        let mistakes = marks::mistakes().join("\n");
+        assert!(mistakes.contains("Move Region"), "{mistakes}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn both_ends_check_the_user_and_private_modes() {

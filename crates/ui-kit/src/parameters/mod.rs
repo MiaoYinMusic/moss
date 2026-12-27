@@ -1,5 +1,5 @@
 //! Plain values and gestures shared by parameter panels.
-use crate::{self as widgets, MenuKey, MenuKeys, theme};
+use crate::{self as widgets, MenuKey, MenuKeys, theme, words};
 use gpui::{
     App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
@@ -64,6 +64,39 @@ pub struct Parameters {
 }
 
 impl EventEmitter<Edit> for Parameters {}
+
+/// The name of a parameter of Moss in the language of the window. A plug-in of another maker
+/// can have the same one, but keeps its own words.
+pub fn name_of(p: &Parameter) -> &'static str {
+    match p.kind {
+        // The keys of a song, or how much stronger notes get.
+        Kind::Range { .. } if p.name == "Scale" => crate::t!("Scale" as amount),
+        // The menu of the Mixer, or how much of an effect one hears.
+        Kind::Range { .. } if p.name == "Mix" => crate::t!("Mix" as amount),
+        // An automation mode, or that the Arpeggiator holds its notes.
+        Kind::Switch if p.name == "Latch" => crate::t!("Latch" as arpeggiator),
+        _ => words::text("", p.name),
+    }
+}
+
+/// The same for a value.
+pub fn value_of(p: &Parameter, value: f64) -> String {
+    match p.kind {
+        Kind::Range { .. } => p.text(value),
+        Kind::Choice(items) => words::text("", items[p.clamp(value) as usize]).into(),
+        Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
+        Kind::Switch => crate::t!("On").into(),
+    }
+}
+
+/// What somebody types for a value, in English or as `value_of` says it.
+fn typed(p: &Parameter, text: &str) -> Option<f64> {
+    let shown = || match p.kind {
+        Kind::Choice(items) => items.iter().position(|item| words::text("", item) == text),
+        _ => None,
+    };
+    p.parse(text).or_else(|| Some(shown()? as f64))
+}
 
 /// A long list of choices stands in columns.
 fn columns(items: usize) -> usize {
@@ -297,9 +330,7 @@ impl Parameters {
             return None;
         }
         let e = self.edit.take()?;
-        let value = self
-            .parameter(id)
-            .parse(e.editor.field.read(cx).text().trim());
+        let value = typed(self.parameter(id), e.editor.field.read(cx).text().trim());
         cx.notify();
         let value = value?;
         self.put(id, value);

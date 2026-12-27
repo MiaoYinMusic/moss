@@ -481,6 +481,16 @@ impl Track {
 }
 
 impl Project {
+    /// Where a span begins in its file, before that is rounded to [`AudioSpan::first_frame`].
+    /// A span can start midway through a repeat if another region covered the start of that
+    /// pass.
+    pub fn exact_frame(&self, span: &AudioSpan) -> Option<f64> {
+        let clip = self.clip(span.clip)?;
+        let recording = self.recording(span.source)?;
+        let pass = span.start - (span.start - clip.start) % clip.length;
+        Some(clip.frame_in_pass(recording, pass, span.start as f64))
+    }
+
     /// The flex markers of a recording, also if the track has Flex switched off.
     pub fn flex(&self, source: SourceId) -> FlexMap {
         self.flexes.get(&source).cloned().unwrap_or_default()

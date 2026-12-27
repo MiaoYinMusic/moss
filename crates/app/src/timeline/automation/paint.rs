@@ -4,7 +4,7 @@ use gpui::{Bounds, Context, Hsla, Pixels, Point, point, px, size};
 use moss_project_model::{Automated, Track};
 
 use crate::timeline::Timeline;
-use crate::timeline::automation::{Lane, course};
+use crate::timeline::automation::{Lane, control_text, course};
 use crate::timeline::paint::Painter;
 use crate::widgets::theme;
 
@@ -137,7 +137,7 @@ fn curve(t: &Timeline, lane: &Lane, track: &Track, p: &mut Painter, cx: &Context
         tag(t, lane, at.x, at.y, text, p);
     }
     if let Some(grabbed) = shown.grabbed {
-        let text = session.text_of(of, grabbed.value);
+        let text = control_text(session, of, grabbed.value);
         tag(
             t,
             lane,
@@ -151,7 +151,8 @@ fn curve(t: &Timeline, lane: &Lane, track: &Track, p: &mut Painter, cx: &Context
 
 /// The value of what is dragged, next to it.
 fn tag(t: &Timeline, lane: &Lane, x: Pixels, y: Pixels, text: String, p: &mut Painter) {
-    let width = px(12.0 + 6.4 * text.chars().count() as f32);
+    let guess = 12.0 + 6.4 * text.chars().count() as f32;
+    let width = p.tag_width(&text, guess, 12.0);
     let height = px(17.0);
     let lanes = t.areas.lanes;
     let left = match x + px(10.0) + width < lanes.right() {

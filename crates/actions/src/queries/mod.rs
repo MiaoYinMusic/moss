@@ -10,9 +10,9 @@ use crate::actions::{
 };
 use moss_project_model::{
     Automated, Bars, Choice, Chord, Clip, ControlKind, KeySignature, Loop, NoteName, Project,
-    SlotId, Tap, Ticks, Track, TrackKind,
+    SlotId, Tap, Ticks, Track, TrackId, TrackKind,
 };
-use moss_project_session::Session;
+use moss_project_session::{FreezeState, Session};
 use serde_json::{Value, json};
 
 use crate::action_context::{Pointing, Regions};
@@ -727,6 +727,18 @@ fn global_selection(
     fields
 }
 
+/// Nothing for a track that plays live.
+fn freeze(session: &Session, track: TrackId) -> Option<&'static str> {
+    if session.freeze_job(track).is_some() {
+        return Some("freezing");
+    }
+    match session.freeze_state(track) {
+        FreezeState::Live => None,
+        FreezeState::Frozen => Some("frozen"),
+        FreezeState::Changed => Some("changed"),
+    }
+}
+
 fn strip(
     session: &Session,
     names: &mut ShortIds,
@@ -763,6 +775,9 @@ fn strip(
                 })
                 .collect();
         }
+    }
+    if let Some(state) = freeze(session, track.id) {
+        about["freeze"] = json!(state);
     }
     if let Some(kind) = project.stack_kind(track.id) {
         about["stack_kind"] = json!(match kind {
@@ -1815,6 +1830,9 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 ));
             }
             moss_project_session::SlotStatus::Crashed(why) => return Err(Problem::new(why)),
+            moss_project_session::SlotStatus::Frozen => {
+                return Err(Problem::new("Its track is frozen. Unfreeze it first."));
+            }
             _ => {}
         }
         return Err(Problem::early(
