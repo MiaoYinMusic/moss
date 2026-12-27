@@ -759,7 +759,7 @@ impl Panel {
                 .child(count)
                 .when(!state.notice.is_empty(), |d| {
                     let text = state.notice.split(". ").next().unwrap_or_default();
-                    let text = text.split('。').next().unwrap_or_default();
+                    let text = text.split_inclusive('。').next().unwrap_or_default();
                     d.child(
                         div()
                             .id("slice-notice")
