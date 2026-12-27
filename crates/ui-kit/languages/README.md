@@ -63,5 +63,14 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Play Surface | `弹奏表面` |
 | Key and Time in the control bar | `调`, `拍号` |
 | Div and Division in the control bar | `等份` for both |
+| section of the Arrangement track | `段落` |
+| slice, Slicing | `切片` |
+| tempo point, ramp | `速度点`, `渐变` |
+| tick | `音位` |
+| Expression, Channel Pressure | `表达式`, `通道压力` |
+| Vibrato, Formant | `颤音`, `共振峰` |
+| Scale Quantize, Pitch Correction | `音阶量化`, `音高修正` |
+| Bypassed, Frozen, Late | `已旁通`, `已冻结`, `超时` |
+| Thin Out | `精简` |
 
 These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor.

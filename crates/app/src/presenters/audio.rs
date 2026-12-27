@@ -7,15 +7,18 @@ use moss_project_model::{
     Clip, ClipId, EditError, Editor, FlexMode, Project, Take, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{Analysis, Changed, FileState, Session, SessionError};
+use moss_ui_kit::words::Text;
 
 use crate::audio_editor::{AudioContent, AudioEditor, AudioEvent, AudioRegion};
 use crate::project_window::workspace::Workspace;
 use crate::timeline::paint::colors;
 use crate::timeline::takes::piece;
 
-const STILL_LISTENING: &str =
-    "Moss is still looking for the hits in this recording. Try again in a moment.";
-const NOT_HERE: &str = "The sound file of this recording is not on this Mac yet, so Moss cannot look for the hits in it.";
+const STILL_LISTENING: Text =
+    n!("Moss is still looking for the hits in this recording. Try again in a moment.");
+const NOT_HERE: Text = n!(
+    "The sound file of this recording is not on this Mac yet, so Moss cannot look for the hits in it."
+);
 
 /// Where a region can be cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,8 +274,8 @@ fn suggested(
     // The others would hear a guess, too.
     match clips.iter().any(|clip| is_listening(session, clip)) {
         _ if clips.is_empty() => Ok(FlexMode::Polyphonic),
-        true => Err(SessionError::Say(STILL_LISTENING.into())),
-        false => Err(SessionError::Say(NOT_HERE.into())),
+        true => Err(SessionError::Say(STILL_LISTENING.0.into())),
+        false => Err(SessionError::Say(NOT_HERE.0.into())),
     }
 }
 
@@ -288,14 +291,14 @@ fn struck(session: &Session, clips: &[ClipId]) -> Result<Vec<(Clip, Arc<Analysis
     let clips = clips.iter().filter_map(|id| project.clip(*id));
     let audio: Vec<_> = (clips.filter(|clip| clip.kind == TrackKind::Audio)).collect();
     if audio.iter().any(|clip| is_listening(session, clip)) {
-        return Err(SessionError::Say(STILL_LISTENING.into()));
+        return Err(SessionError::Say(STILL_LISTENING.0.into()));
     }
     let known = audio.iter();
     let known: Vec<_> = known
         .filter_map(|clip| Some(((*clip).clone(), analysis(session, clip)?)))
         .collect();
     match known.is_empty() && !audio.is_empty() {
-        true => Err(SessionError::Edit(EditError::Impossible(NOT_HERE))),
+        true => Err(SessionError::Edit(EditError::Impossible(NOT_HERE.0))),
         false => Ok(known),
     }
 }
@@ -331,7 +334,7 @@ pub fn slice(
     };
     let mut pieces = Vec::new();
     session.edit(|e| {
-        e.group("Slice Regions", |e| {
+        e.group(n!("Slice Regions").0, |e| {
             at_least_one(&struck, |(clip, frames)| {
                 pieces.extend(e.slice_clip(*clip, frames)?);
                 Ok(())

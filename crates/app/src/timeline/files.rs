@@ -288,9 +288,11 @@ impl Region<'_> {
                 )
             },
         );
-        format!(
-            "{}   Position  {position}    Length  {length}",
-            self.file.name
+        t!(
+            "{name}   Position  {position}    Length  {length}",
+            name = self.file.name,
+            position,
+            length
         )
     }
 }
@@ -325,18 +327,18 @@ impl Timeline {
                 .files
                 .iter()
                 .find(|f| matches!(f.data, Data::Invalid))
-                .map(|f| format!("Cannot import {}", f.name)),
+                .map(|f| t!("Cannot import {name}", name = f.name)),
         };
         if self.areas.headers.contains(&pos) {
             if drag.samples && drag.files.iter().any(|f| !matches!(f.data, Data::Invalid)) {
                 plan.header = match self.sample_target(pos, cx)? {
-                    SampleTarget::New => Some((next, "New Sampler track")),
+                    SampleTarget::New => Some((next, t!("New Sampler track"))),
                     SampleTarget::Track(id) => {
                         let row = self.row_of(id, cx)?;
                         match project.instrument(id).map(|s| &s.device) {
-                            None => Some((row, "Create Sampler")),
+                            None => Some((row, t!("Create Sampler"))),
                             Some(moss_project_model::Device::Instrument { number: 2, .. }) => {
-                                Some((row, "Add to Sampler"))
+                                Some((row, t!("Add to Sampler")))
                             }
                             _ => None,
                         }
@@ -362,8 +364,9 @@ impl Timeline {
                     } else {
                         let Some(ends) = song.place(midi, empty, &mut plan.bars, &mut plan.tempo)
                         else {
-                            plan.error
-                                .get_or_insert_with(|| format!("Cannot import {}", file.name));
+                            plan.error.get_or_insert_with(|| {
+                                t!("Cannot import {name}", name = file.name)
+                            });
                             continue;
                         };
                         Some(ends)

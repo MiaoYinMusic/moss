@@ -35,7 +35,7 @@ pub fn read(cx: &mut App) -> String {
         );
         let _ = writeln!(out, "dropouts {}", shell.meters.underruns);
         for (track, _) in shell.timeline.read(cx).global_rows() {
-            let _ = writeln!(out, "global {}", track.name());
+            let _ = writeln!(out, "global {}", track.name().0);
         }
         if shell.timeline.read(cx).files.is_some() {
             let _ = window.update(cx, |shell, window, cx| {

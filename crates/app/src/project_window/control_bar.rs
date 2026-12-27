@@ -168,10 +168,10 @@ impl Display {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::BeatsAndProject => "Beats & Project",
-            Self::BeatsAndTime => "Beats & Time",
-            Self::Beats => "Beats",
-            Self::Time => "Time",
+            Self::BeatsAndProject => t!("Beats & Project"),
+            Self::BeatsAndTime => t!("Beats & Time"),
+            Self::Beats => t!("Beats"),
+            Self::Time => t!("Time"),
         }
     }
 }

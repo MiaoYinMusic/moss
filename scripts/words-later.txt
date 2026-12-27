@@ -1,41 +1,6 @@
 # Files whose texts are not marked or translated yet, by the parts of Moss. scripts/check-words.py
 # reads all others. This list may only get shorter: it says when a line is done.
 
-# Tracks area, Mixer, Piano Roll and audio editor.
-crates/app/src/audio_editor/mod.rs
-crates/app/src/audio_editor/paint.rs
-crates/app/src/audio_editor/pitch.rs
-crates/app/src/menus/global_tracks.rs
-crates/app/src/menus/mixing.rs
-crates/app/src/menus/mod.rs
-crates/app/src/mixer/channel_strip.rs
-crates/app/src/mixer/mod.rs
-crates/app/src/musical_typing.rs
-crates/app/src/piano_roll/controller_lane.rs
-crates/app/src/piano_roll/controller_lane_paint.rs
-crates/app/src/piano_roll/controllers.rs
-crates/app/src/piano_roll/mod.rs
-crates/app/src/piano_roll/paint.rs
-crates/app/src/presenters/audio.rs
-crates/app/src/presenters/controllers.rs
-crates/app/src/presenters/devices.rs
-crates/app/src/presenters/mixing.rs
-crates/app/src/presenters/notes.rs
-crates/app/src/timeline/automation/mod.rs
-crates/app/src/timeline/files.rs
-crates/app/src/timeline/gain.rs
-crates/app/src/timeline/global_tracks/chords.rs
-crates/app/src/timeline/global_tracks/mod.rs
-crates/app/src/timeline/global_tracks/sections_and_markers.rs
-crates/app/src/timeline/global_tracks/tempo.rs
-crates/app/src/timeline/grid.rs
-crates/app/src/timeline/paint.rs
-crates/app/src/timeline/region_automation.rs
-crates/app/src/timeline/region_clipboard.rs
-crates/app/src/timeline/regions.rs
-crates/app/src/timeline/takes/mod.rs
-crates/app/src/timeline/track_header.rs
-
 # Effects, instruments and the lists of plug-ins.
 crates/app/src/effect_panel/controls.rs
 crates/app/src/effect_panel/eq.rs

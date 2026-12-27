@@ -110,7 +110,7 @@ impl Clipboard {
         let mut targets = Vec::new();
         for (saved, destination) in self.saved.iter().zip(destinations) {
             let destination = destination.ok_or(EditError::Impossible(
-                "Select a track with enough tracks below it to paste these regions.",
+                n!("Select a track with enough tracks below it to paste these regions.").0,
             ))?;
             targets.push(ClipTarget {
                 clip: saved.clip.id,
@@ -145,7 +145,7 @@ impl Clipboard {
                 && take_edits(editor.project(), &saved.clip) != saved.take_edits
             {
                 return Err(EditError::Impossible(
-                    "the takes changed or are missing here. Copy the folder again or flatten it before copying",
+                    n!("the takes changed or are missing here. Copy the folder again or flatten it before copying").0,
                 ));
             }
         }
@@ -157,7 +157,7 @@ impl Clipboard {
         {
             return editor.copy_clips(targets, false);
         }
-        editor.group("Paste Regions", |editor| {
+        editor.group(n!("Paste Regions").0, |editor| {
             let mut copies = NoteCopies::default();
             self.saved
                 .iter()
