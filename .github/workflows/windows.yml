@@ -1,4 +1,4 @@
-# Tests Moss on Windows for every pull request, as tests.yml does on macOS and Linux.
+# Tests Moss on Windows for every pull request, as tests.yml does on Linux.
 # It has no secrets and may only read, because anybody can open a pull request.
 name: Windows
 

@@ -202,11 +202,17 @@ A computer can stall for half a second at any moment, above all the virtual Macs
 
 ## On GitHub
 
-`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs and in one part on Linux, where the stories run with `MOSS_DRIVE_LANGUAGE=test`. It also packages `Moss.app` with `scripts/bundle.sh` and builds the Linux program. Changes that touch only documents skip these parts, except changes to `README.md`, because the Linux part takes its package list from there. `windows.yml` runs `scripts/test-all.sh` on Windows, in three parts on three machines. There, the tests of the crates have the names `app`, `songs`, `sharing` and `sound`, and there are no stories yet. It leaves out what `scripts/linux-skips.txt` and `scripts/windows-skips.txt` name, and the summary of each part lists these tests. `docs.yml` checks the documents and the texts of the window each time.
+Three workflows in `.github/workflows` run `scripts/test-all.sh`. Changes that touch only documents skip them, and `docs.yml` checks the documents and the texts of the window each time.
 
-Open the failed part in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. The workflows have no keys and may only read, because anybody can open a pull request.
+- `tests.yml` tests every pull request and every change on `main` on Linux, where the stories run with `MOSS_DRIVE_LANGUAGE=test`. It also builds the Linux program. It does not skip changes to `README.md`, because it takes its package list from there.
+- `windows.yml` tests the same changes on Windows, in three parts on three machines. There, the tests of the crates have the names `app`, `songs`, `sharing` and `sound`, and there are no stories yet. It leaves out what `scripts/linux-skips.txt` and `scripts/windows-skips.txt` name, and the summary of each part lists these tests.
+- `mac.yml` tests the pull requests of contributors on macOS, in four parts on four Macs, and packages `Moss.app` with `scripts/bundle.sh`. If GitHub has no Mac, a part is cancelled after up to an hour, which says nothing about the change.
 
-The first run after a change to `Cargo.lock` takes about 40 minutes. Later runs use what `main` has built.
+The maintainer’s own pull requests do not wait for GitHub’s Macs. A Mac mini runs the same checks for them, and the stories in a virtual Mac. The pull request shows the result as **Mac mini**. The maintainer starts each of these runs. The Mac mini takes no work from GitHub, because in a public repository anybody could then run code on it.
+
+If a part on GitHub fails, open it in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. For **Mac mini**, the pull request names only the failed checks and stories, and the maintainer has the logs. The workflows have no keys and may only read, because anybody can open a pull request.
+
+The first run after a change to `Cargo.lock` takes about 40 minutes. Later runs use what `main` has built. On macOS, `main` builds only after a change to `Cargo.lock`, `rust-toolchain.toml` or `mac.yml`, or when a maintainer starts `mac.yml` by hand on the **Actions** page.
 
 ## Arranging through MCP
 
