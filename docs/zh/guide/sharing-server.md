@@ -127,7 +127,7 @@ macOS 可能会提示添加了一个后台项目，那就是这个服务器。
 echo "127.0.0.1 studio.moss.test" | sudo tee -a /etc/hosts
 ```
 
-用 Caddy 时，每个人的 Moss 都要是 0.2.3 或更新的版本。
+用 Caddy 时，每个人的 Moss 都要是 0.2.3 或更高的版本。
 
 ## 从外面检查
 

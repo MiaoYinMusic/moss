@@ -18,16 +18,16 @@
 - [Logic Pro 惯例](features/logic-pro.md) 对照窗口布局、用词和有意保留的差异。
 - [两个人一起做一首歌](features/collaboration.md) 了解插件归属、同时编辑、撤销、一起听和录音。
 - [全局轨道](features/global-tracks.md) 编排段落、标记、速度、拍号、调号和和弦。
-- [轨道文件夹](features/track-stacks.md) 选择 Folder Stack 或 Summing Stack。
+- [Track Stack](features/track-stacks.md) 选择文件夹堆栈或总和堆栈。
 - [混音](features/mixing.md) 追踪自动化、发送、总线和并轨的信号路径。
 - [Flex Pitch](features/flex-pitch.md) 调整录音里单个音的音高、时间和音量。
-- [乐器和路由](features/instruments-and-routing.md) 设置采样、MIDI 效果、侧链、多路输出和编组。
+- [乐器和路由](features/instruments-and-routing.md) 设置采样、MIDI 效果、侧链、多路输出和组。
 
 ## 让智能体在 Moss 里工作
 
 - [连接 MCP](agents/mcp.md) 管理权限、调用工具、处理断线和冲突。
 - [读写项目](agents/actions.md) 指定对象和时间，组合编辑，跟踪后台任务。
-- [读取项目](agents/reading.md) 查询片段、历史和整首歌的问题。
+- [读取项目](agents/reading.md) 查询片段、历史记录和整首歌的问题。
 - [修改项目](agents/editing.md) 按主题查参数和例子。
 - [操作清单](agents/action-list.md) 按用途查操作名。
 - [原生插件](agents/native-plug-ins.md) 了解构建、检查、安装和替换。
