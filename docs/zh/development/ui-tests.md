@@ -210,9 +210,9 @@ MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 
 维护者自己的 pull request 不等 GitHub 的 Mac，而是在一台 Mac mini 上跑同样的检查，故事在虚拟 Mac 里跑。结果在 pull request 里显示为 **Mac mini**。每次都由维护者启动。Mac mini 不从 GitHub 接任务，因为在公开的仓库里，那样谁都能在它上面运行代码。
 
-在 pull request 里打开失败的那一份，能看到同样的 `PASS` 和 `FAIL`。日志和截图在这次运行的页面下方 **Artifacts** 里，保留 7 天。谁都能开 pull request，所以这里没有任何密钥，权限也只有读取。
+GitHub 上有一份失败时，在 pull request 里打开它，能看到同样的 `PASS` 和 `FAIL`。日志和截图在这次运行的页面下方 **Artifacts** 里，保留 7 天。**Mac mini** 失败时，pull request 里只写失败的检查和故事的名字，日志在维护者那里。谁都能开 pull request，所以这里没有任何密钥，权限也只有读取。
 
-改过 `Cargo.lock` 以后第一次跑大约要 40 分钟，之后会用 `main` 上编译好的部分。在 macOS 上，`main` 只在这样的修改之后才编译。
+改过 `Cargo.lock` 以后第一次跑大约要 40 分钟，之后会用 `main` 上编译好的部分。在 macOS 上，`main` 只在改过 `Cargo.lock`、`rust-toolchain.toml` 或 `mac.yml` 之后才编译，或者由维护者在 **Actions** 页面上手动启动 `mac.yml`。
 
 ## 通过 MCP 编曲
 

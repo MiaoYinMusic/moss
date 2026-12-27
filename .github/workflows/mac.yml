@@ -10,6 +10,8 @@ on:
   push:
     branches: [main]
     paths: [Cargo.lock, rust-toolchain.toml, .github/workflows/mac.yml]
+  # By hand: when GitHub has thrown that build away, or to test a branch on GitHub's newer macOS.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -62,7 +64,7 @@ jobs:
           codesign --verify --deep --strict target/Moss.app
           du -sh target/Moss.app
       - name: Keep the build for the next runs
-        if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && steps.built.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

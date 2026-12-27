@@ -210,9 +210,9 @@ Three workflows in `.github/workflows` run `scripts/test-all.sh`. Changes that t
 
 The maintainer’s own pull requests do not wait for GitHub’s Macs. A Mac mini runs the same checks for them, and the stories in a virtual Mac. The pull request shows the result as **Mac mini**. The maintainer starts each of these runs. The Mac mini takes no work from GitHub, because in a public repository anybody could then run code on it.
 
-Open the failed part in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. The workflows have no keys and may only read, because anybody can open a pull request.
+If a part on GitHub fails, open it in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. For **Mac mini**, the pull request names only the failed checks and stories, and the maintainer has the logs. The workflows have no keys and may only read, because anybody can open a pull request.
 
-The first run after a change to `Cargo.lock` takes about 40 minutes. Later runs use what `main` has built. On macOS, `main` builds only after such a change.
+The first run after a change to `Cargo.lock` takes about 40 minutes. Later runs use what `main` has built. On macOS, `main` builds only after a change to `Cargo.lock`, `rust-toolchain.toml` or `mac.yml`, or when a maintainer starts `mac.yml` by hand on the **Actions** page.
 
 ## Arranging through MCP
 
