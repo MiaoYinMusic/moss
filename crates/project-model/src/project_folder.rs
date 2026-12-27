@@ -61,7 +61,8 @@ struct Disk {
     /// The last flush may have failed. Then the system can have thrown away what it had not
     /// written, and the next flush says nothing about that.
     is_unsure: bool,
-    /// Of a new project: the folder and the one around it, until their names are on the disk.
+    /// Of a new project: the folder and, except on macOS, the one around it, until their names
+    /// are on the disk.
     folders: Vec<File>,
 }
 
@@ -376,11 +377,11 @@ impl ProjectFolder {
         log.write_all(LOG_HEADER).map_err(error)?;
         let disk = Disk::open(path, &log).map_err(error)?;
         if cfg!(unix) {
-            let around = path.parent().filter(|it| !it.as_os_str().is_empty());
-            let folders = [path, around.unwrap_or(Path::new("."))];
-            // Without the right to read the one around it, nobody can sync that.
-            let folders = folders.iter().filter_map(|it| File::open(it).ok());
-            lock_disk(&disk).folders = folders.collect();
+            // macOS could ask the person whether Moss may look into Documents, only for that.
+            let around = (!cfg!(target_os = "macos")).then(|| path.join(".."));
+            // Without the right to read that, nobody can sync it.
+            let folders = [Some(path.to_owned()), around].into_iter().flatten();
+            lock_disk(&disk).folders = folders.filter_map(|it| File::open(it).ok()).collect();
         }
         let mut folder = Self {
             path: path.to_owned(),
