@@ -64,7 +64,7 @@ struct Restart {
     bundle: Bundle,
     /// The options for the next Moss, if it is to be opened at once.
     options: Option<Vec<OsString>>,
-    /// The next one is of the same version, and an update goes on waiting.
+    /// The next one is of the same version, unless somebody wants the update that is ready.
     is_same: bool,
 }
 
@@ -388,10 +388,11 @@ pub fn restart_with(options: Vec<OsString>, is_update: bool, cx: &mut App) {
 /// The last thing that Moss does, when no plug-in runs any more.
 pub fn at_quit(cx: &App) {
     let restart = cx.try_global::<Restart>();
+    let is_same = restart.is_some_and(|it| it.is_same);
     if let Some(updates) = cx.try_global::<Updates>()
-        && !restart.is_some_and(|it| it.is_same)
+        && (updates.is_wanted || !is_same && application::updates_by_itself(cx))
     {
-        install_what_is_ready(updates, cx);
+        install_what_is_ready(updates);
     }
     if let Some(restart) = restart
         && let Some(options) = &restart.options
@@ -401,9 +402,8 @@ pub fn at_quit(cx: &App) {
     }
 }
 
-fn install_what_is_ready(updates: &Updates, cx: &App) {
+fn install_what_is_ready(updates: &Updates) {
     if let Some(staged) = &updates.ready
-        && (updates.is_wanted || application::updates_by_itself(cx))
         && let Err(problem) = updates.change_places(staged)
     {
         // In English, as the next Moss can have another language.
