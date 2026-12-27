@@ -272,7 +272,6 @@ msgstr "音频单元"
 msgid "Audio Units · Updated automatically by macOS"
 msgstr "音频单元 · 由 macOS 自动更新"
 
-msgctxt "reason"
 msgid "AudioComponentRegister failed. Check the Audio Unit codes and access to AudioToolbox."
 msgstr "AudioComponentRegister 失败。请检查音频单元的代码和对 AudioToolbox 的访问。"
 
@@ -499,9 +498,6 @@ msgstr "取消"
 msgid "Cannot import {file}"
 msgstr "无法导入“{file}”"
 
-msgid "Cannot import {name}"
-msgstr "无法导入 {name}"
-
 msgid "Cannot join. Check the invite and try again."
 msgstr "无法加入。请检查邀请，然后再试。"
 
@@ -580,7 +576,6 @@ msgstr "检查"
 msgid "Check & Add"
 msgstr "检查并添加"
 
-msgctxt "reason"
 msgid "Check AudioComponents and factoryFunction in Info.plist."
 msgstr "请检查 Info.plist 中的 AudioComponents 和 factoryFunction。"
 
@@ -593,14 +588,12 @@ msgstr "请检查“{file}”的权限。{error}"
 msgid "Check permissions to move this to the Trash."
 msgstr "无法移到废纸篓。请检查权限。"
 
-msgctxt "reason"
 msgid "Check that this Audio Unit is installed and available on this Mac."
 msgstr "请检查这个音频单元是否已安装并能在这台 Mac 上使用。"
 
 msgid "Check the Agents folder in this profile, then switch agents off and on. {error}"
 msgstr "请检查这个配置文件夹中的“Agents”文件夹，然后关闭智能体再打开。{error}"
 
-msgctxt "reason"
 msgid "Check the Audio Unit codes."
 msgstr "请检查音频单元的代码。"
 
@@ -779,10 +772,6 @@ msgstr "正在连接…"
 msgid "Connection closed. Check the invite and reconnect."
 msgstr "连接已关闭。请检查邀请并重新连接。"
 
-msgctxt "reason"
-msgid "Connection closed. Check the invite and reconnect."
-msgstr "连接已关闭。请检查邀请并重新连接。"
-
 msgid "Continue"
 msgstr "继续"
 
@@ -848,10 +837,6 @@ msgstr "珊瑚色"
 msgid "Could not establish TLS with {host}. The local network may be blocking the connection. Check the network and server address."
 msgstr "无法与 {host} 建立 TLS 连接。本地网络可能阻止了连接。请检查网络和服务器地址。"
 
-msgid "Could not reach the sharing server {self}. Check the internet connection, or ask the owner whether the server is running."
-msgstr "无法连接到共享服务器 {self}。请检查网络连接，或者问问服务器的所有者它是否在运行。"
-
-msgctxt "reason"
 msgid "Could not reach the sharing server {self}. Check the internet connection, or ask the owner whether the server is running."
 msgstr "无法连接到共享服务器 {self}。请检查网络连接，或者问问服务器的所有者它是否在运行。"
 
@@ -1309,7 +1294,6 @@ msgid "Export Track as Audio File"
 msgid_plural "Export {n} Tracks as Audio Files"
 msgstr[0] "将 {n} 个轨道导出为音频文件"
 
-msgctxt "reason"
 msgid "Export the factoryFunction named in Info.plist."
 msgstr "请导出 Info.plist 中指定的 factoryFunction。"
 
@@ -1752,17 +1736,12 @@ msgstr "邀请或服务器链接"
 msgid "It did not start: {why}."
 msgstr "未能启动：{why}。"
 
-msgctxt "failure"
-msgid "It did not start: {why}."
-msgstr "未能启动：{why}。"
-
 msgid "It has everything that the project has now, and none of its history. Find it in File > New from Template."
 msgstr "模板包含项目现在的全部内容，但不包含历史记录。可在“文件 > 从模板新建”中找到它。"
 
 msgid "It is not installed on this Mac, so you hear the bus without it."
 msgstr "这台 Mac 上没有安装它，所以你听到的总线不含它的效果。"
 
-msgctxt "reason"
 msgid "It stopped answering."
 msgstr "对方没有响应。"
 
@@ -2250,10 +2229,6 @@ msgstr "无法在这台 Mac 上开始共享。请再试一次。"
 msgid "Moss could not start the call. Close the project and open it again."
 msgstr "无法开始通话。请关闭项目再重新打开。"
 
-msgid "Moss could not verify the certificate of {host}. The local network may be interfering. Check the network or ask the owner to check the server certificate."
-msgstr "Moss 无法验证 {host} 的证书。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
-
-msgctxt "reason"
 msgid "Moss could not verify the certificate of {host}. The local network may be interfering. Check the network or ask the owner to check the server certificate."
 msgstr "Moss 无法验证 {host} 的证书。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
 
@@ -3159,7 +3134,6 @@ msgstr "用它创建的项目不受影响。"
 msgid "Projects that began with the old one stay as they are."
 msgstr "用旧模板创建的项目不受影响。"
 
-msgctxt "reason"
 msgid "Provide an AudioComponents array in Contents/Info.plist."
 msgstr "请在 Contents/Info.plist 中提供 AudioComponents 数组。"
 
@@ -4209,11 +4183,9 @@ msgstr "这个 MIDI 文件已经存在。要替换它，请选取它的完整名
 msgid "The Audio Unit cannot read this value. Refresh the parameters."
 msgstr "音频单元无法读取这个值。请刷新参数。"
 
-msgctxt "reason"
 msgid "The Audio Unit could not start. Try again."
 msgstr "音频单元无法启动。请再试一次。"
 
-msgctxt "reason"
 msgid "The Audio Unit did not start in time. Try again."
 msgstr "音频单元没有及时启动。请再试一次。"
 
@@ -4223,10 +4195,6 @@ msgstr "音频单元拒绝了这个值（{status}）。请选择其他值。"
 msgid "The app that should be {name} is another version."
 msgstr "下载的 app 不是 {name}，而是另一个版本。"
 
-msgid "The certificate of {host} is not valid for that name. The local network may be interfering. Check the network or ask the owner to check the server certificate."
-msgstr "{host} 的证书与这个名称不符。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
-
-msgctxt "reason"
 msgid "The certificate of {host} is not valid for that name. The local network may be interfering. Check the network or ask the owner to check the server certificate."
 msgstr "{host} 的证书与这个名称不符。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
 
@@ -4389,14 +4357,6 @@ msgstr "共享服务器正忙于列出共享项目。请稍后再试。"
 msgid "The sharing server is full. Ask its owner to make room."
 msgstr "共享服务器已满。请让服务器的所有者腾出空间。"
 
-msgctxt "reason"
-msgid "The sharing server is full. Ask its owner to make room."
-msgstr "共享服务器已满。请让服务器的所有者腾出空间。"
-
-msgid "The sharing server stopped answering. Check the connection."
-msgstr "共享服务器没有响应。请检查网络连接。"
-
-msgctxt "reason"
 msgid "The sharing server stopped answering. Check the connection."
 msgstr "共享服务器没有响应。请检查网络连接。"
 
@@ -4508,14 +4468,6 @@ msgstr "这个项目在共享服务器上的更改数量已达上限。请让服
 msgid "This project has reached its space on the sharing server. Ask the server's owner."
 msgstr "这个项目在共享服务器上的空间已用完。请联系服务器的所有者。"
 
-msgctxt "reason"
-msgid "This project has reached its space on the sharing server. Ask the server's owner."
-msgstr "这个项目在共享服务器上的空间已用完。请联系服务器的所有者。"
-
-msgid "This project has too many open connections on the sharing server."
-msgstr "这个项目在共享服务器上的连接太多。"
-
-msgctxt "reason"
 msgid "This project has too many open connections on the sharing server."
 msgstr "这个项目在共享服务器上的连接太多。"
 
@@ -5182,10 +5134,6 @@ msgstr "Linux 上还不能使用插件"
 msgid "plugins must be used from the main thread"
 msgstr "插件只能在主线程上使用"
 
-msgctxt "why"
-msgid "plugins must be used from the main thread"
-msgstr "插件只能在主线程上使用"
-
 msgctxt "function"
 msgid "restoring Audio Unit settings"
 msgstr "恢复音频单元设置"
@@ -5226,35 +5174,15 @@ msgstr "App 在运行时已重新构建"
 msgid "the plugin could not be loaded: {reason}"
 msgstr "插件无法载入：{reason}"
 
-msgctxt "why"
-msgid "the plugin could not be loaded: {reason}"
-msgstr "插件无法载入：{reason}"
-
-msgid "the plugin failed in {function} (code {result})"
-msgstr "插件在 {function} 时出错（代码 {result}）"
-
-msgctxt "why"
 msgid "the plugin failed in {function} (code {result})"
 msgstr "插件在 {function} 时出错（代码 {result}）"
 
 msgid "the plugin has no editor"
 msgstr "插件没有自己的窗口"
 
-msgctxt "why"
-msgid "the plugin has no editor"
-msgstr "插件没有自己的窗口"
-
 msgid "the plugin has no {what}"
 msgstr "插件没有 {what}"
 
-msgctxt "why"
-msgid "the plugin has no {what}"
-msgstr "插件没有 {what}"
-
-msgid "the saved plugin state is invalid: {why}"
-msgstr "已保存的插件设置无效：{why}"
-
-msgctxt "why"
 msgid "the saved plugin state is invalid: {why}"
 msgstr "已保存的插件设置无效：{why}"
 
@@ -5345,9 +5273,6 @@ msgstr "{cents} ct"
 
 msgid "{choice} selected"
 msgstr "已选择 {choice}"
-
-msgid "{chosen} selected"
-msgstr "已选择 {chosen} 个"
 
 msgid "{command}: {way}"
 msgstr "{command}：{way}"
@@ -5517,6 +5442,9 @@ msgid "{n} region"
 msgid_plural "{n} regions"
 msgstr[0] "{n} 个片段"
 
+msgid "{n} selected"
+msgstr "已选择 {n} 个"
+
 msgid "{n} slice"
 msgid_plural "{n} slices"
 msgstr[0] "{n} 个切片"
@@ -5563,7 +5491,7 @@ msgid "{tonic}min"
 msgstr "{tonic}小调"
 
 msgid "{track} selected"
-msgstr "已选 {track}"
+msgstr "已选择 {track}"
 
 msgid "{who} and {n} other"
 msgid_plural "{who} and {n} others"
@@ -5617,8 +5545,8 @@ msgstr "“{name}”还在原处。{error}"
 msgid "“{name}” was not imported. {error}"
 msgstr "“{name}”未导入。{error}"
 
-msgid "“{plugin}” on “{track}” does not run. {failure}"
-msgstr "“{track}”上的“{plugin}”没有运行。{failure}"
+msgid "“{plugin}” on “{track}” does not run. {why}"
+msgstr "“{track}”上的“{plugin}”没有运行。{why}"
 
 msgid "⚠ Licence window?"
 msgstr "⚠ 授权窗口？"

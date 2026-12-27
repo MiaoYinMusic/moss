@@ -9,7 +9,7 @@ mod plural;
 mod po;
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display};
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -25,7 +25,15 @@ const LETTERS: usize = 6;
 
 /// No text has more sentences, not even with a value that has some. Unknown messages can have
 /// dozens, and each piece of them is compared with every pattern.
-const SENTENCES: usize = 8;
+const SENTENCES: usize = 10;
+
+/// The label of a change in the history, also as a value: “Undo {label}”.
+const LABEL: &str = "label";
+
+/// A value with one of these names is a text of Moss itself and no name that somebody gave. So
+/// it is looked up like any other text, and in the context of its name only if it needs another
+/// translation there or has too few letters.
+const TEXTS: [&str; 4] = ["error", LABEL, "reason", "why"];
 
 /// What `build.rs` writes for a file.
 #[derive(Clone, Copy)]
@@ -58,6 +66,7 @@ struct Table {
 }
 
 /// Finds a text again after its values were filled in.
+#[derive(Clone)]
 struct Pattern {
     entry: &'static Entry,
     /// How many it is about, if it does not say the number itself.
@@ -127,7 +136,17 @@ pub fn is_known(english: &str) -> bool {
 pub fn say(english: &str) -> String {
     match CHOSEN.get() {
         None => english.to_owned(),
-        Some(table) => table.say(english),
+        Some(table) => table.say("", english),
+    }
+}
+
+/// The same for what a change is called in the history. Only the window translates it, as
+/// everybody in a shared project gets it in English, and merging compares it. Nobody translates
+/// `given`, the end of it that an agent wrote.
+pub fn label(english: &str, given: &str) -> String {
+    match CHOSEN.get() {
+        None => english.to_owned(),
+        Some(table) => table.label(english, given),
     }
 }
 
@@ -145,22 +164,39 @@ pub fn listed(names: &[impl Borrow<str>]) -> String {
 
 impl Table {
     fn new(language: Language) -> Self {
-        let mut patterns: HashMap<_, Vec<_>> = HashMap::new();
+        let texts = language.entries.iter();
+        let texts = texts.map(|entry| ((entry.context, entry.english), entry));
+        let mut texts: HashMap<_, _> = texts.collect();
+        let mut patterns: HashMap<_, Vec<Pattern>> = HashMap::new();
         for entry in language.entries {
             let patterns = patterns.entry(entry.context).or_default();
             for (english, n) in [(entry.english, 1), (entry.many, 2)] {
                 patterns.extend(Pattern::new(entry, english, n));
             }
         }
-        for patterns in patterns.values_mut() {
-            // The one that says most is asked first.
-            patterns.sort_by_key(|it| std::cmp::Reverse(it.letters()));
+        let general = patterns.get("").cloned().unwrap_or_default();
+        for name in TEXTS {
+            for entry in language.entries.iter().filter(|it| it.context.is_empty()) {
+                texts.entry((name, entry.english)).or_insert(entry);
+            }
+            // A label begins with a verb, so “{name} of {n} files” does not find “Undo …”.
+            let fits = |it: &&Pattern| name != LABEL || !it.parts[0].is_empty();
+            let general = general.iter().filter(fits).cloned();
+            patterns.entry(name).or_default().extend(general);
         }
-        let texts = language.entries.iter();
-        let texts = texts.map(|entry| ((entry.context, entry.english), entry));
+        let contexts: HashSet<_> = language.entries.iter().map(|it| it.context).collect();
+        for patterns in patterns.values_mut() {
+            // The one that says most is asked first, and of two with the same words the one that
+            // takes fewer values, such as “Add {controller}” before “Add {name}”.
+            patterns.sort_by_key(|it| {
+                let is_choosy = |name: &&&str| **name == "n" || contexts.contains(**name);
+                let choosy = it.names.iter().filter(is_choosy).count();
+                std::cmp::Reverse((it.letters(), it.parts.concat().len(), choosy))
+            });
+        }
         Self {
             language,
-            texts: texts.collect(),
+            texts,
             patterns,
         }
     }
@@ -171,7 +207,7 @@ impl Table {
 
     #[cfg(any(test, feature = "drive"))]
     fn has(&self, english: &str) -> bool {
-        self.find("", english).is_some() || self.say(english) != english
+        self.find("", english).is_some() || self.say("", english) != english
     }
 
     fn fill(&self, entry: &Entry, values: &[(&str, String)], is_capital: bool) -> String {
@@ -189,7 +225,9 @@ impl Table {
         let mut pieces = capital.as_deref().unwrap_or(form).split(['{', '}']);
         let mut text = pieces.next().unwrap_or_default().to_owned();
         while let (Some(name), Some(part)) = (pieces.next(), pieces.next()) {
-            add(&mut text, &self.value(name, values));
+            let value = self.value(name, values);
+            let value = self.language.quoted(name, value, &text);
+            add(&mut text, &value);
             add(&mut text, part);
         }
         text
@@ -201,66 +239,121 @@ impl Table {
         let (name, case) = field.split_once(':').unwrap_or((field, field));
         let value = values.iter().find(|(it, _)| *it == name);
         let value = value.map_or("", |(_, value)| value);
+        if TEXTS.contains(&name) {
+            return self.say(name, value);
+        }
         let known = [case, name].iter().find_map(|it| self.known(it, value));
-        known.unwrap_or_else(|| value.to_owned())
+        known.map_or_else(|| value.to_owned(), |(_, said)| said)
     }
 
-    /// `SessionError` gives a text without them a capital letter and a full stop, and a text loses
-    /// its full stop for a place in another one.
-    fn known(&self, context: &str, english: &str) -> Option<String> {
+    /// Also returns how many stops there are in its names. `SessionError` gives a text without
+    /// them a capital letter and a full stop, and a text loses its full stop for a place in
+    /// another one.
+    fn known(&self, context: &str, english: &str) -> Option<(usize, String)> {
         let patterns = self.patterns.get(context)?;
         let find = |english: &str, is_capital, is_exact| {
             let bare = english.strip_suffix('.');
             let other = bare.map_or_else(|| format!("{english}."), str::to_owned);
-            let ends = [english, &other];
-            let (end, entry, values) = if is_exact {
-                ends.iter().find_map(|end| {
-                    let entry = self.find(context, end)?;
-                    Some((end, entry, vec![("n", "1".into())]))
-                })
+            let mut best = None;
+            if is_exact {
+                best = [english, &other].iter().find_map(|end| {
+                    let values = vec![("n", "1".into())];
+                    Some((0, *end, self.find(context, end)?, values))
+                });
             } else {
-                let of = |it: &Pattern| {
-                    (ends.iter()).find_map(|end| Some((end, it.entry, it.values(end)?)))
-                };
-                patterns.iter().find_map(of)
-            }?;
+                for pattern in patterns {
+                    // A message ends with the stop, and not its last name. A label has none.
+                    let ends = match pattern.ends_with_name() && context != LABEL {
+                        true if bare.is_some() => [&other, english],
+                        _ => [english, &other],
+                    };
+                    let found = ends
+                        .iter()
+                        .find_map(|end| Some((*end, pattern.values(end)?)));
+                    let Some((end, values)) = found else {
+                        continue;
+                    };
+                    // The words of a label are so few that its values have to fit.
+                    let is_unknown = |(name, value): &(&str, String)| {
+                        let is_text = TEXTS.contains(name) || !self.patterns.contains_key(name);
+                        !is_text && self.known(name, value).is_none()
+                    };
+                    if context == LABEL && values.iter().any(is_unknown) {
+                        continue;
+                    }
+                    let stops = stops_in_names(&values);
+                    if best.as_ref().is_none_or(|(least, ..)| stops < *least) {
+                        best = Some((stops, end, pattern.entry, values));
+                    }
+                    if stops == 0 {
+                        break;
+                    }
+                }
+            }
+            let (stops, end, entry, values) = best?;
             let said = self.fill(entry, &values, is_capital);
-            if *end == english {
-                return Some(said);
+            if end == english {
+                return Some((stops, said));
             }
             let stop = self.language.stop;
-            Some(match bare {
+            let said = match bare {
                 Some(_) => said + stop,
                 None => said.strip_suffix(stop).unwrap_or(&said).to_owned(),
-            })
+            };
+            Some((stops, said))
         };
         let small = with_first(english, |c| c.to_lowercase().collect());
         // Exact ones first, as a pattern with a value at one end takes in what stands there.
         [true, false].into_iter().find_map(|is_exact| {
-            find(english, false, is_exact).or_else(|| find(&small, true, is_exact))
+            let found = find(english, false, is_exact);
+            if let Some((0, _)) = found {
+                return found;
+            }
+            let found = found.into_iter().chain(find(&small, true, is_exact));
+            found.min_by_key(|(stops, _)| *stops)
         })
     }
 
-    /// Several messages can come joined. As few sentences as possible stay English, and the
-    /// others become as many pieces as possible, so that no value takes the next message in.
-    fn say(&self, english: &str) -> String {
+    fn label(&self, english: &str, given: &str) -> String {
+        const GIVEN: &str = "\u{fffc}";
+        match english.strip_suffix(given) {
+            Some("") => english.to_owned(),
+            Some(before) if !given.is_empty() => {
+                let said = self.say(LABEL, &format!("{before}{GIVEN}"));
+                said.replace(GIVEN, given)
+            }
+            _ => self.say(LABEL, english),
+        }
+    }
+
+    /// Several messages can come joined. As few sentences as possible stay English or go into a
+    /// name, and the others become as many pieces as possible, so that no value takes the next
+    /// message in.
+    fn say(&self, context: &str, english: &str) -> String {
+        if context == LABEL {
+            // It is always a single one, and its names can have stops.
+            let said = self.known(context, english);
+            return said.map_or_else(|| english.to_owned(), |(_, said)| said);
+        }
         let sentences = sentences(english);
-        // From each sentence on: what stays English and minus the pieces, the first piece in the
-        // other language, and the sentence after it.
+        // From each sentence on: what is wrong and minus the pieces, the first piece in the other
+        // language, and the sentence after it. A name with a stop, such as “Dr. Bass”, is still
+        // better than a sentence in English.
         let mut best = vec![((0, 0), None, 0); sentences.len() + 1];
         for at in (0..sentences.len()).rev() {
-            let ((unknown, pieces), ..) = best[at + 1];
-            best[at] = ((unknown + 1, pieces), None, at + 1);
+            let ((wrong, pieces), ..) = best[at + 1];
+            best[at] = ((wrong + 2, pieces), None, at + 1);
             for next in at + 1..=sentences.len().min(at + SENTENCES) {
-                let ((unknown, pieces), ..) = best[next];
+                let ((wrong, pieces), ..) = best[next];
                 let piece = &english[sentences[at].start..sentences[next - 1].end];
                 // One word can be the end of a name, such as “Vol. Record”.
                 let is_message = sentences.len() == 1 || piece.contains(' ');
                 if is_message
-                    && (unknown, pieces - 1) < best[at].0
-                    && let Some(said) = self.known("", piece)
+                    && (wrong, pieces - 1) < best[at].0
+                    && let Some((stops, said)) = self.known(context, piece)
+                    && (wrong + stops, pieces - 1) < best[at].0
                 {
-                    best[at] = ((unknown, pieces - 1), Some(said), next);
+                    best[at] = ((wrong + stops, pieces - 1), Some(said), next);
                 }
             }
         }
@@ -280,6 +373,17 @@ impl Table {
             at = *next;
         }
         said
+    }
+}
+
+impl Language {
+    /// A text in quotation marks gets the other ones for its own: 撤销“删除‘Kit’”.
+    fn quoted(&self, name: &str, value: String, before: &str) -> String {
+        let is_quoted = before.rfind('“') > before.rfind('”');
+        match self.stop == "。" && TEXTS.contains(&name) && is_quoted {
+            true => value.replace('“', "‘").replace('”', "’"),
+            false => value,
+        }
     }
 }
 
@@ -310,6 +414,13 @@ fn sentences(text: &str) -> Vec<Range<usize>> {
     }
     sentences.push(start..text.len());
     sentences
+}
+
+/// As few as possible, as a name with one has probably taken in another message.
+fn stops_in_names(values: &[(&str, String)]) -> usize {
+    let names = values.iter().filter(|(name, _)| !TEXTS.contains(name));
+    let stops = |name: &str| sentences(name).len() - 1 + name.matches(": ").count();
+    names.map(|(_, value)| stops(value)).sum()
 }
 
 /// Changes the first letter, which can stand behind a quotation mark, but not in a value.
@@ -343,6 +454,11 @@ impl Pattern {
         let is_exact = pattern.names.is_empty() && english == entry.english;
         let is_rare = !entry.context.is_empty() || pattern.letters() >= LETTERS;
         (!is_exact && is_rare).then_some(pattern)
+    }
+
+    fn ends_with_name(&self) -> bool {
+        let last = self.names.last().filter(|name| !TEXTS.contains(name));
+        last.is_some() && self.parts.last().is_some_and(|part| part.is_empty())
     }
 
     fn letters(&self) -> usize {
@@ -503,7 +619,7 @@ macro_rules! t {
 /// - `n!("{name} is gone" as why, name = name)` is for a value `{why}` in another text.
 #[macro_export]
 macro_rules! n {
-    ($text:literal) => {
+    ($text:literal $(as $context:ident)?) => {
         $crate::words::Text($text)
     };
     ($text:literal $(as $context:ident)?, $($name:ident = $value:expr),+ $(,)?) => {
@@ -512,11 +628,14 @@ macro_rules! n {
 }
 
 #[cfg(test)]
+mod whole;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// As `build.rs` takes it in.
-    fn table(entries: &str) -> Table {
+    pub(super) fn table(entries: &str) -> Table {
         Table::new(language(&format!(
             "msgid \"\"\nmsgstr \"\"\n\"X-Stop: 。\\n\"\n\
              \"Plural-Forms: nplurals=1; plural=0;\\n\"\n\n{entries}"
@@ -597,7 +716,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("No idea.\n\nTry again.\n", "No idea.\n\n请再试一次。\n"),
             ("", ""),
         ] {
-            assert_eq!(table.say(english), expected);
+            assert_eq!(table.say("", english), expected);
         }
     }
 
@@ -607,8 +726,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             msgid \"the file {name} is gone\"\nmsgstr \"es gibt die Datei {name} nicht mehr\"\n";
         let german = Table::new(language(german));
         let error = "The file a.wav is gone.";
-        assert_eq!(german.say(error), "Es gibt die Datei a.wav nicht mehr.");
-        assert_eq!(table(CHINESE).say(error), "文件“a.wav”不见了。");
+        assert_eq!(german.say("", error), "Es gibt die Datei a.wav nicht mehr.");
+        assert_eq!(table(CHINESE).say("", error), "文件“a.wav”不见了。");
     }
 
     /// As the errors of the plug-in host come, whose last full stop is cut off for the place
@@ -656,7 +775,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("Parameter 7", "参数 7"),
             ("Parameter lists are long.", "Parameter lists are long."),
         ] {
-            assert_eq!(table.say(english), expected);
+            assert_eq!(table.say("", english), expected);
         }
     }
 
@@ -671,16 +790,16 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         let kit = "“Kit” has no regions. Muted ones do not count.";
         let bass = "“Dr. Bass” has no regions. Muted ones do not count.";
         let said = "“Kit”没有片段。静音的不算。“Dr. Bass”没有片段。静音的不算。";
-        assert_eq!(table.say(&format!("{kit} {bass}")), said);
+        assert_eq!(table.say("", &format!("{kit} {bass}")), said);
         // The value at the end takes what is not known, but not the next message.
         let import =
             "“a. b” was not imported. No space. Free some. The file is damaged. Replace it.";
         assert_eq!(
-            table.say(&format!("{import} {kit}")),
+            table.say("", &format!("{import} {kit}")),
             "未导入“a. b”。No space. Free some. 文件已损坏。请替换。“Kit”没有片段。静音的不算。"
         );
         let unknown = "Still looking… Try again later.";
-        assert_eq!(table.say(unknown), unknown);
+        assert_eq!(table.say("", unknown), unknown);
     }
 
     #[test]
@@ -689,8 +808,11 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             "msgid \"the scan result is damaged\"\nmsgstr \"扫描结果已损坏\"\n\n\
              msgid \"{name} is damaged\"\nmsgstr \"{name}已损坏\"\n",
         );
-        assert_eq!(table.say("The scan result is damaged."), "扫描结果已损坏。");
-        assert_eq!(table.say("“Kit” is damaged."), "“Kit”已损坏。");
+        assert_eq!(
+            table.say("", "The scan result is damaged."),
+            "扫描结果已损坏。"
+        );
+        assert_eq!(table.say("", "“Kit” is damaged."), "“Kit”已损坏。");
     }
 
     #[test]
@@ -712,7 +834,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("this track belongs to anna", "这个轨道属于 anna"),
             ("This track belongs to anna", "这个轨道属于 anna"),
         ] {
-            assert_eq!(table.say(english), expected);
+            assert_eq!(table.say("", english), expected);
         }
     }
 
@@ -724,7 +846,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("Anna deleted “Somebody”.", "Anna删除了“Somebody”。"),
             ("Codex, for Ben deleted “Kit”.", "Ben的 Codex删除了“Kit”。"),
         ] {
-            assert_eq!(table.say(english), expected);
+            assert_eq!(table.say("", english), expected);
         }
         let german = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
             msgid \"Nothing goes with {what}.\"\nmsgstr \"Mit {what:dative} geht nichts.\"\n\n\
@@ -732,7 +854,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             msgctxt \"dative\"\nmsgid \"the track\"\nmsgstr \"der Spur\"\n\n\
             msgctxt \"what\"\nmsgid \"the track\"\nmsgstr \"die Spur\"\n";
         let german = Table::new(language(german));
-        let say = |what| german.say(&format!("Nothing goes with {what}."));
+        let say = |what| german.say("", &format!("Nothing goes with {what}."));
         assert_eq!(say("the track"), "Mit der Spur geht nichts.");
         assert_eq!(say("the bus"), "Mit der Bus geht nichts.");
         assert_eq!(say("Kit"), "Mit Kit geht nichts.");
@@ -752,7 +874,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                 "Ann、小明向 2 要 2 个文件。",
             ),
         ] {
-            assert_eq!(table.say(english), expected);
+            assert_eq!(table.say("", english), expected);
         }
     }
 
@@ -769,7 +891,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             let values = [("name", "Kit".to_owned()), ("n", n.to_string())];
             assert_eq!(table.fill(entry, &values, false), expected);
             let files = if n == 1 { "file" } else { "files" };
-            assert_eq!(table.say(&format!("{n} {files} of Kit")), expected);
+            assert_eq!(table.say("", &format!("{n} {files} of Kit")), expected);
         }
     }
 
@@ -786,18 +908,18 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         let [test, long] = [marked, longer].map(|it| Table::new(language.instead(it)));
         for english in english {
             for table in [&test, &long] {
-                let said = table.say(english);
+                let said = table.say("", english);
                 assert_ne!(said, english);
                 assert_eq!(said.replace(MARKS, ""), english);
             }
         }
-        assert_eq!(test.say("Save"), "\u{2063}Save\u{2064}");
+        assert_eq!(test.say("", "Save"), "\u{2063}Save\u{2064}");
         // A value is outside, so that English in it is seen.
         assert_eq!(
-            test.say("the file a.wav is gone"),
+            test.say("", "the file a.wav is gone"),
             "\u{2063}the file \u{2064}a.wav\u{2063} is gone\u{2064}"
         );
-        assert_eq!(test.say("Unknown"), "Unknown");
+        assert_eq!(test.say("", "Unknown"), "Unknown");
         // What a driven Moss names if it is shown without marks.
         for forgotten in ["Save", "the file a.wav is gone", "The file a.wav is gone."] {
             assert!(test.has(forgotten), "{forgotten}");
@@ -868,7 +990,10 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             format!("{mac}(It stopped answering.)"),
             format!("{mac}(Connection closed. Check the invite and reconnect.)"),
         ] {
-            let said = table.say(&english).replace("Moss", "").replace("1.caf", "");
+            let said = table
+                .say("", &english)
+                .replace("Moss", "")
+                .replace("1.caf", "");
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
         }
@@ -887,7 +1012,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
              Sharing.",
             "Enter a server key with exactly 64 hexadecimal characters.",
         ] {
-            let said = table.say(english).replace("Moss", "");
+            let said = table.say("", english).replace("Moss", "");
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
         }
@@ -902,7 +1027,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             "The list of something new is damaged. Move it aside.",
             "Nothing new is a Moss project, and this is not a Moss project.",
         ] {
-            assert_eq!(table.say(english), english);
+            assert_eq!(table.say("", english), english);
         }
     }
 
@@ -910,9 +1035,9 @@ msgstr "这台 Mac 上没有安装“{name}”。"
     fn a_name_that_somebody_gave_stays_even_if_it_is_a_word_of_the_window() {
         let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
         let table = Table::new(*chinese);
-        let said = table.say("Making “Song” from the template “Empty”…");
+        let said = table.say("", "Making “Song” from the template “Empty”…");
         assert_eq!(said, "正在用模板“Empty”创建“Song”…");
-        let said = table.say("This project connects to Key. Connect?");
+        let said = table.say("", "This project connects to Key. Connect?");
         assert_eq!(said, "这个项目通过 Key 共享。要连接吗？");
     }
 
@@ -930,8 +1055,9 @@ msgstr "这台 Mac 上没有安装“{name}”。"
              open it there. Where it is now, it cannot be updated.",
             "Moss 0.3.0 could not be installed. The new version could not be copied",
             "Moss could not get the new version. It took too long",
+            "“1” on “2” does not run. It stopped answering.",
         ] {
-            let said = table.say(english).replace("Moss", "");
+            let said = table.say("", english).replace("Moss", "");
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
         }

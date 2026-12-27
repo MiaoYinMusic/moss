@@ -13,7 +13,11 @@ What Moss saves, shares, logs or tells an agent stays in English in every langua
 
 A value stays as it is, so a track with the name Record is never translated. Only if its name is also a context, such as `{who}`, is it looked up there. So hand it over in English, marked with `n!("{name} is gone" as why, name = name)` if it comes from the window itself. And give no context the name of a value that people name, such as `{template}`.
 
+`{error}`, `{label}`, `{reason}` and `{why}` are always texts of Moss, so any other entry is found there, too. A text with such a context needs a reason: it is no whole sentence, as `incomplete`, or it has too few letters of its own, as `Undo {label}`.
+
 Crates below the window know no languages. They return finished English, and the window passes it to `words::say`, which finds the entry again. A text there only needs its entry, with a name for each value: `{file} is gone`. `{n}` stands for a number only, so `Parameter {n}` takes no other sentence for a parameter. For a label without values, `words::text("", label)` is fast enough while drawing. If fewer than six letters stand beside the values, as in `Input {n}`, the window needs a `t!` of its own.
+
+`cargo test -p moss-ui-kit` fills in every entry, also as a value in another one, and fails if one of them does not find itself. Then two entries differ only in the names of their values, or one takes in the end of another.
 
 An id must not be a translated text. Whatever goes into the song, a file or an answer to an agent must not be one either.
 
