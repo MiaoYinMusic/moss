@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2_audio_toolbox::*;
 use objc2_core_audio_types::*;
 use objc2_core_foundation::{CFRetained, CFString};
-use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
+use objc2_foundation::{NSArray, NSDictionary, NSString};
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -300,8 +300,10 @@ unsafe extern "C" fn get(
             }
             kAudioUnitProperty_CocoaUI if (*unit).mode == VIEW => {
                 let (bundle, class) = view::factory();
-                out.cast::<(*mut NSURL, *mut NSString)>()
-                    .write((Retained::into_raw(bundle), Retained::into_raw(class)));
+                out.cast::<[*mut c_void; 2]>().write([
+                    Retained::into_raw(bundle).cast(),
+                    Retained::into_raw(class).cast(),
+                ]);
             }
             kAudioUnitProperty_ParameterStringFromValue if (*unit).mode == VIEW => {
                 let text = CFRetained::into_raw(CFString::from_str(&view::shown()));
