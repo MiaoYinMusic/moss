@@ -1,5 +1,8 @@
-# scripts/ui-tests/run-one-window.sh target/project-menu scripts/ui-tests/project-menu.txt
+# scripts/ui-tests/run-one-window.sh target/project-menu scripts/ui-tests/project-menu.txt --demo --clips 0
 # The questions are in stderr.log.
+window main
+wait-idle
+key cmd-w
 window start
 size 976,640
 wait-idle
