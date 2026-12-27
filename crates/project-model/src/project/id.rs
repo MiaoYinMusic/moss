@@ -1,9 +1,11 @@
 //! Identities. Nothing outside this crate refers to anything by position.
 
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use ulid::Ulid;
 
 /// Identity of anything in a project.
@@ -136,9 +138,46 @@ impl fmt::Debug for ObjectId {
 }
 
 /// Random bits for a session number. Zero and the largest six numbers have a
-/// meaning of their own.
+/// meaning of their own. The first bit is zero, so that there is room above, see
+/// [`RecordingId::sessions`].
 pub(crate) fn random_session() -> u64 {
-    (Ulid::generate().random() as u64).clamp(1, ObjectId::SAME_EDITS - 1)
+    (Ulid::generate().random() as u64 >> 1).max(1)
+}
+
+/// A recording, by the name of its safety copy. Everything that it creates in a project has
+/// these bits in its session. So whoever finds the copy after a power cut can tell whether the
+/// recording is in the project already: both are in the same record of the log.
+#[derive(Clone, Copy)]
+pub(crate) struct RecordingId(u64);
+
+impl RecordingId {
+    const BITS: u32 = 48;
+    const MASK: u64 = (1 << Self::BITS) - 1;
+
+    pub fn of(safety_copy: &Path) -> Self {
+        let name = safety_copy.file_name().unwrap_or_default();
+        let hash = Sha256::digest(name.as_encoded_bytes());
+        let bits = hash
+            .iter()
+            .take(8)
+            .fold(0, |bits, byte| bits << 8 | u64::from(*byte));
+        Self(bits & Self::MASK)
+    }
+
+    pub fn has_created(self, id: ObjectId) -> bool {
+        id.session & Self::MASK == self.0
+    }
+
+    /// The session of the objects that it creates, and that of those after it. Both are greater
+    /// than `now`, because of two controllers at the same tick the greater id counts. `None`
+    /// after some 16,000 recordings in one session.
+    pub fn sessions(self, now: u64) -> Option<[u64; 2]> {
+        let count = now >> Self::BITS;
+        let session = |count, bits| count << Self::BITS | bits & Self::MASK;
+        // All ones are for the ids that have a meaning of their own.
+        let has_room = count + 2 < u64::MAX >> Self::BITS;
+        has_room.then(|| [session(count + 1, self.0), session(count + 2, now)])
+    }
 }
 
 macro_rules! entity_id {

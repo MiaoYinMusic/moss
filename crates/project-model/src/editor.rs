@@ -18,6 +18,9 @@ use crate::project::id::random_session;
 use crate::project::value::Birth;
 use crate::project_folder::{FolderError, Logged, ProjectFolder, last_open};
 mod frozen;
+mod landing;
+
+pub use landing::Landed;
 
 use crate::{
     Agent, Author, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field, ObjectId, Person,
@@ -42,6 +45,8 @@ pub struct Editor {
     pub(crate) me: PersonId,
     pub(crate) agent: Option<Agent>,
     pub(crate) session: u64,
+    /// That of new objects. It grows with each recording, see [`Self::land_as`].
+    pub(crate) objects: u64,
     next_number: u64,
     clock: Clock,
     pub(crate) document: Document,
@@ -445,6 +450,7 @@ impl Editor {
             me,
             agent: None,
             session,
+            objects: session,
             next_number: 0,
             clock,
             document: Document::default(),
@@ -629,7 +635,7 @@ impl Editor {
         self.saved()?.append_open(id).map_err(EditError::Disk)?;
 
         let me = self.project.person(self.me).cloned();
-        other.next_number = self.next_number;
+        (other.objects, other.next_number) = (self.objects, self.next_number);
         other.combined_undo_limit = self.combined_undo_limit;
         other.frozen = std::mem::take(&mut self.frozen);
         let agent = self.agent.take();
@@ -763,7 +769,7 @@ impl Editor {
     ) -> Result<(Project, Dirty), EditError> {
         self.settle();
         let marked = self.draft.as_ref().map(|draft| draft.dirty.clone());
-        let before = (self.clock.last, self.next_number);
+        let before = (self.clock.last, self.objects, self.next_number);
         let mut after = None;
         let result = self.group("", |editor| {
             editor.keep_project();
@@ -774,7 +780,7 @@ impl Editor {
             // This takes all of it back, as if it had failed.
             Err::<(), _>(EditError::Impossible("this was only tried"))
         });
-        (self.clock.last, self.next_number) = before;
+        (self.clock.last, self.objects, self.next_number) = before;
         // An edit around this says only what it has changed itself.
         if let (Some(draft), Some(marked)) = (&mut self.draft, marked) {
             draft.dirty = marked;
@@ -1370,7 +1376,7 @@ impl Editor {
     pub fn new_id(&mut self) -> ObjectId {
         self.next_number += 1;
         ObjectId {
-            session: self.session,
+            session: self.objects,
             number: self.next_number,
         }
     }
