@@ -99,9 +99,13 @@ fn main() -> ExitCode {
             settings_wait_until_sounds_are_loaded,
         ),
     ];
-    let tests: [Test; 27] = [
+    let tests: [Test; 28] = [
         ("in-process AU registration", audio_units::fixture),
         ("Apple Audio Units", audio_units::apple),
+        (
+            "a wrapped view fills its window",
+            audio_units::a_wrapped_view_fills_its_window,
+        ),
         ("parameter requests and edits", parameter_requests),
         ("sample accurate automation", automation),
         ("window gestures", gestures),
