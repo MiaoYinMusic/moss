@@ -452,7 +452,7 @@ msgid_plural "{n} files are on their way."
 msgstr[0] "还有 {n} 个文件正在传输。"
 
 msgid "Save"
-msgstr "存储"
+msgstr "保存"
 
 msgctxt "who"
 msgid "Somebody"
@@ -482,7 +482,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
     fn finished_english_is_found_again() {
         let table = table(CHINESE);
         for (english, expected) in [
-            ("Save", "存储"),
+            ("Save", "保存"),
             ("A file is on its way.", "还有 1 个文件正在传输。"),
             ("3 files are on their way.", "还有 3 个文件正在传输。"),
             // It counts nothing.
@@ -536,6 +536,24 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         assert_eq!(say("the track"), "Mit der Spur geht nichts.");
         assert_eq!(say("the bus"), "Mit der Bus geht nichts.");
         assert_eq!(say("Kit"), "Mit Kit geht nichts.");
+    }
+
+    #[test]
+    fn a_space_beside_a_value_goes_away_between_chinese_words() {
+        let table = table(
+            "msgid \"{who} asks {other} for {n} files.\"\n\
+             msgstr \"{who} 向 {other} 要 {n} 个文件。\"\n",
+        );
+        for (english, expected) in [
+            ("Ann asks Ben for 2 files.", "Ann 向 Ben 要 2 个文件。"),
+            ("小明 asks 小红 for 2 files.", "小明向小红要 2 个文件。"),
+            (
+                "Ann、小明 asks 2 for 2 files.",
+                "Ann、小明向 2 要 2 个文件。",
+            ),
+        ] {
+            assert_eq!(table.say(english), expected);
+        }
     }
 
     #[test]

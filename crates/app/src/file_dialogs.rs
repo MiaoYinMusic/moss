@@ -105,7 +105,7 @@ mod tests {
     #[test]
     fn escape_cancels_in_every_language() {
         assert!(button("Cancel", "取消").is_cancel());
-        assert!(!button("Discard", "丢弃").is_cancel());
+        assert!(!button("Discard", "放弃").is_cancel());
         for english in ["OK", "Cancel", "Discard"] {
             assert_eq!(button(english, english), english.into());
         }
