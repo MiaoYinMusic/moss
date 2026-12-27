@@ -55,7 +55,7 @@ impl ProjectWindow {
         // The project does not know somebody new yet.
         let people = self.document.read(cx).session().people();
         let person = people.iter().find(|person| person.id == by);
-        let by = together::called(person.map_or("", |person| &person.name));
+        let by = together::name_in_words(person.map_or("", |person| &person.name));
         self.together_popup = Some(TogetherPopup::BroughtIn { by, until: None });
         cx.notify();
     }
@@ -267,7 +267,7 @@ fn what_comes_next(together: &Together) -> Div {
     }
     // Space would take the others away from where they are.
     let whom = match &together.room()[..] {
-        [_, other] => together::called(&other.name),
+        [_, other] => together::name_in_words(&other.name),
         _ => "the others".to_owned(),
     };
     said(

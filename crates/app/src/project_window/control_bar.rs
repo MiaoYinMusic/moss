@@ -51,7 +51,7 @@ const NARROW: f32 = 26.0;
 const PANELS: f32 = Side::ALL.len() as f32 * (widgets::BAR_BUTTON - NARROW);
 
 /// What there is room for, beyond what must be there.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Room {
     people: Shows,
     /// It is also in the toolbar over the tracks.
@@ -109,11 +109,9 @@ impl Room {
         };
         let Some(people) = people else { return room };
 
-        // Without the volume, what is urgent takes the place of what the LCD says about
-        // the project.
         let mut place = left + people.width(Shows::All);
         let mut division = DIVISION;
-        if is_urgent && !room.status && !room.volume {
+        if is_urgent && room.needs_lcd() {
             place += PROJECT - (STATUS - job_progress::RING);
             place -= if has_dropouts { DROPOUTS } else { 0.0 };
             division = 0.0;
@@ -140,6 +138,12 @@ impl Room {
             tight,
             ..room
         }
+    }
+
+    /// Without the volume, what is urgent takes the place of what the LCD says about the
+    /// project.
+    fn needs_lcd(&self) -> bool {
+        !self.status && !self.volume
     }
 }
 
@@ -223,7 +227,7 @@ impl ProjectWindow {
         let lcd = Lcd {
             key: room.key,
             load: room.load || self.has_dropouts,
-            only_first: needs_place && !room.volume || self.has_dropouts && !room.division,
+            only_first: is_urgent && room.needs_lcd() || self.has_dropouts && !room.division,
             no_division: !room.division || self.has_dropouts && !room.load,
         };
         let volume = has_volume.then(|| self.render_volume(window, cx));
@@ -327,17 +331,15 @@ impl ProjectWindow {
             )
     }
 
-    /// Whether I play alone or together with the others. What is lit is so already, so that
-    /// everybody can choose at any moment, and nobody switches it off for the other one.
+    /// Whether I play alone or together with the others.
     fn render_halves(&self, together: &Together, shows: Shows, cx: &Context<Self>) -> Div {
         let halves = [false, true].map(|on| {
             let tip = together::tip(cx.entity(), on, |window| window.people.together());
-            // The bubble hangs where the tooltip would be.
-            let half = (together.half(on, shows)).when(!self.shows_bubble(), |it| it.tooltip(tip));
-            let half = half.when(on != together.is_on(), |half| {
-                half.on_click(cx.listener(move |this, _, _, cx| this.play_together(on, cx)))
-            });
-            half.children(on.then(|| self.render_bubble(cx)).flatten())
+            let choose = cx.listener(move |this, _, _, cx| this.play_together(on, cx));
+            (together.half(on, shows, choose))
+                // The bubble hangs where the tooltip would be.
+                .when(!self.shows_bubble(), |half| half.tooltip(tip))
+                .children(on.then(|| self.render_bubble(cx)).flatten())
         });
         div()
             .flex_none()

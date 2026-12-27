@@ -505,8 +505,9 @@ pub fn access(cx: &mut App, id: u64, allow: bool) {
 }
 
 impl Status {
-    /// On the Share button. Where there is room for nothing else, a click on it is for sharing.
-    pub fn sign(&self, is_alone: bool) -> Option<gpui::Stateful<gpui::Div>> {
+    /// On the Share button. Where there is room for nothing but this, a click on it is for
+    /// sharing.
+    pub fn sign(&self, is_only_this: bool) -> Option<gpui::Stateful<gpui::Div>> {
         use gpui::{prelude::*, px};
         let (_, name) = self.connected.first()?;
         let text = if self.connected.len() == 1 {
@@ -519,7 +520,7 @@ impl Status {
             .text_xs()
             .text_color(crate::widgets::theme::accent())
             .px(px(6.));
-        if is_alone {
+        if is_only_this {
             return Some(sign.tooltip(crate::widgets::tip(format!("{text} · Share"))));
         }
         let tip = crate::widgets::tip(format!("{text} · Open Agents settings"));

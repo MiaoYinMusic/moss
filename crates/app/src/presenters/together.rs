@@ -1,7 +1,9 @@
 //! Play Together: who plays together right now, in one value for every view that shows it,
 //! and the two halves in the control bar.
 
-use gpui::{AnyView, App, Div, Entity, FontWeight, Hsla, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    AnyView, App, ClickEvent, Div, Entity, FontWeight, Hsla, Stateful, Window, div, prelude::*, px,
+};
 use moss_project_session::{Session, SharingStatus};
 
 use crate::presenters::people;
@@ -29,9 +31,8 @@ const SIGN: f32 = 28.0;
 
 /// How much the capsule of the people shows. Each leaves out one thing more than the one
 /// before. The halves always have their words.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shows {
-    #[default]
     All,
     /// Faces on the Share button for its word.
     ShareFaces,
@@ -163,6 +164,12 @@ impl Together {
         matches!(self.me, Me::Recording { .. })
     }
 
+    /// Everybody who is online, me first.
+    pub fn online(&self) -> Vec<PersonData> {
+        let me = self.is_connected.then_some(&self.myself);
+        me.into_iter().chain(&self.others).cloned().collect()
+    }
+
     /// Those who play together, without me, and those who are there but play alone.
     fn parted(&self) -> (&[PersonData], &[PersonData]) {
         let count = self.others.iter().filter(|other| other.together).count();
@@ -230,31 +237,46 @@ impl Together {
         })
     }
 
-    /// One of the two halves. What is lit is so now, and the views let only the other one
-    /// be clicked.
-    fn choice(&self, id: &'static str, on: bool) -> Stateful<Div> {
+    /// One of the two halves. What is lit is so already, so that everybody can choose at any
+    /// moment, and nobody switches it off for the other one.
+    fn choice(
+        &self,
+        id: &'static str,
+        on: bool,
+        choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
         let label = if on { "Together" } else { "Alone" };
         let lit = self.light(on);
-        widgets::bar_text(id, label, lit)
-            .px_0()
-            .justify_center()
-            .when(lit.is_some(), |half| half.cursor_default())
+        let half = widgets::bar_text(id, label, lit).px_0().justify_center();
+        match lit {
+            Some(_) => half.cursor_default(),
+            None => half.on_click(choose),
+        }
     }
 
     /// In the People panel, which has the faces in its list.
-    pub fn small_half(&self, on: bool) -> Stateful<Div> {
+    pub fn small_half(
+        &self,
+        on: bool,
+        choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
         let (id, width) = match on {
             false => ("people-alone", 48.0),
             true => ("people-together", 68.0),
         };
-        self.choice(id, on).h(px(24.0)).w(px(width))
+        self.choice(id, on, choose).h(px(24.0)).w(px(width))
     }
 
     /// In the control bar.
-    pub fn half(&self, on: bool, shows: Shows) -> Stateful<Div> {
+    pub fn half(
+        &self,
+        on: bool,
+        shows: Shows,
+        choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
         let id = if on { "play-together" } else { "play-alone" };
         let half = self
-            .choice(id, on)
+            .choice(id, on, choose)
             .w(px(half_width(on, self.others.len(), shows)));
         if !on || shows == Shows::Halves {
             return half;
@@ -389,8 +411,8 @@ fn dots() -> Div {
         .children([dot(), dot(), dot()])
 }
 
-/// Somebody with this name, in a sentence.
-pub fn called(name: &str) -> String {
+/// How a sentence speaks of somebody with this name.
+pub fn name_in_words(name: &str) -> String {
     match people::short(name) {
         name if name.is_empty() => "Somebody".to_owned(),
         name => name,
@@ -399,7 +421,7 @@ pub fn called(name: &str) -> String {
 
 /// "Anna", "Anna and Mei" or "Anna and 2 others".
 fn names(people: &[PersonData]) -> String {
-    let name = |person: &PersonData| called(&person.name);
+    let name = |person: &PersonData| name_in_words(&person.name);
     match people {
         [] => String::new(),
         [one] => name(one),

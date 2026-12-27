@@ -30,7 +30,6 @@ pub struct People {
     dialog: Option<EntityId>,
     history: Option<EntityId>,
     seen: u64,
-    online: Vec<PersonData>,
     together: Option<Together>,
     connection: String,
     target: ShareTarget,
@@ -114,21 +113,13 @@ impl People {
                 problem: call.status.problem(),
             });
         }
-        let online = share
-            .people
-            .iter()
-            .filter(|p| p.online && share.state != ShareState::NotShared)
-            .cloned()
-            .collect::<Vec<_>>();
         let together = Together::of(session);
         data.together.clone_from(&together);
         let redraw = agents_changed
-            || online != self.online
             || together != self.together
             || self.connection != data.connection
             || self.call.as_ref() != call;
         if redraw {
-            self.online = online;
             self.together = together;
             self.connection.clone_from(&data.connection);
             self.call = call.cloned();
@@ -192,8 +183,6 @@ impl People {
     /// The bar of a shared project, with whoever this says.
     #[cfg(test)]
     pub fn pretend(&mut self, together: Together) {
-        let me = crate::project_window::people_panel::person(0);
-        self.online = std::iter::once(me).chain(together.others.clone()).collect();
         self.together = Some(together);
     }
 
@@ -210,8 +199,9 @@ impl People {
     pub fn share_button(&self, capsule: Option<&Capsule>, shows: Shows) -> Stateful<Div> {
         let is_wide = matches!(shows, Shows::All | Shows::ShareFaces);
         let sign = self.agents.sign(!is_wide);
+        let online = self.together().map_or_else(Vec::new, Together::online);
         // Nobody can be here yet, so this is what to do about it.
-        let invite = match self.online.is_empty() {
+        let invite = match online.is_empty() {
             true => theme::accent(),
             false => theme::text(),
         };
@@ -221,7 +211,7 @@ impl People {
                 // The sign of the agents takes the place of the word, or of the icon.
                 let has_word = shows == Shows::All && sign.is_none();
                 let online = match shows {
-                    Shows::ShareFaces => &self.online[..],
+                    Shows::ShareFaces => &online[..],
                     _ => &[],
                 };
                 let has_icon = match shows {

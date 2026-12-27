@@ -1508,7 +1508,8 @@ pub(crate) mod preview {
 
     struct Preview {
         view: AnyView,
-        bar: Option<Vec<PersonData>>,
+        /// Whether the button for sharing invites somebody, if it is there.
+        invites: Option<bool>,
     }
 
     impl Render for Preview {
@@ -1519,8 +1520,8 @@ pub(crate) mod preview {
                 .bg(theme::window())
                 .text_color(theme::text())
                 .text_size(px(13.0))
-                .children(self.bar.as_ref().map(|people| {
-                    let invite = people.is_empty().then(theme::accent);
+                .children(self.invites.map(|invites| {
+                    let invite = invites.then(theme::accent);
                     div()
                         .flex()
                         .justify_end()
@@ -1624,7 +1625,7 @@ pub(crate) mod preview {
             status: status.into(),
         })
         .collect();
-        let mut bar = None;
+        let mut invites = None;
         let view: AnyView = match name {
             "field" | "field-selection" | "field-narrow" => {
                 crate::widgets::text_field::preview(name, window, cx)
@@ -1790,11 +1791,7 @@ pub(crate) mod preview {
                 } else {
                     invite
                 };
-                bar = Some(if state == ShareState::NotShared {
-                    vec![]
-                } else {
-                    people.clone()
-                });
+                invites = Some(state == ShareState::NotShared);
                 cx.new(|cx| {
                     let mut dialog = ShareDialog::new(window, cx);
                     let people = if is_new { vec![] } else { people };
@@ -1829,7 +1826,7 @@ pub(crate) mod preview {
                 .into()
             }
         };
-        Preview { view, bar }
+        Preview { view, invites }
     }
 }
 

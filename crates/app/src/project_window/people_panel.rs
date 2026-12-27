@@ -288,10 +288,8 @@ impl Transfer {
 fn halves(together: &Together, cx: &Context<PeoplePanel>) -> Div {
     let halves = [false, true].map(|on| {
         let tip = together::tip(cx.entity(), on, |panel| panel.data.together.as_ref());
-        let half = together.small_half(on).tooltip(tip);
-        half.when(on != together.is_on(), |half| {
-            half.on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::SetTogether(on))))
-        })
+        let choose = cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::SetTogether(on)));
+        together.small_half(on, choose).tooltip(tip)
     });
     div()
         .flex()
