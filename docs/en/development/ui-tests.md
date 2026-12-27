@@ -103,7 +103,7 @@ quit
 Use UTF-8 and end each command with a newline. Moss skips blank lines and comments starting with `#`. You can write one line, wait for a reply and **append to the same file**. Moss waits at end of file. It flushes standard output after each reply, either `ok number original-command` or `failed number original-command: reason`. For `type`, the reply shows `type [private]` instead of the text. Numbers start at 1. Strict mode exits with status 1 on the first failure. Otherwise the script continues.
 
 - `windows` lists windows on one line. `window 2` selects by list number. You can also use part of a title, `main`, `settings` or `start`. `window` waits up to 15 seconds for a match. When the current window closes, for example when opening a project from the start window, Moss switches to the new one automatically. It waits up to 15 seconds if none is available.
-- `choose path-or-button` answers the next macOS file dialog or prompt. Put it before or after the command that triggers the dialog. Scripts cannot see these dialogs.
+- `choose path-or-button` answers the next macOS file dialog or prompt. Put it before or after the command that triggers the dialog. Scripts cannot see these dialogs. `stderr.log` has the text of each question.
 - `menu File > New from Template > Rock` chooses a row of the menu bar at the top of the screen, which scripts cannot see. Write each name as it stands there. It fails if the row is gray.
 - `size 1120,620` resizes the content area.
 - `key cmd-t`, `keydown a` and `keyup a` use GPUI key names. Click a text field first, then use `type some text` to insert the whole string through the input method interface. Use `paste-file file` to paste a file’s contents without showing them in the script or reply. This works only in hidden mode.
@@ -272,6 +272,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `plugins` | Build the guide’s CLAP example, approve, check, insert, replace, reject a bad build and compare exports | agents.png, question.png, plugins.png |
 | `prints` | Only A has the effect. Compare playback and bounces before and after B receives the new sound | older.png, printed.png |
 | `project-audio` | Record cycle passes, count uses, preview an unused file, add and undo, search, expand and drag it into the song | empty.png, files.png, takes.png, copies.png, unused.png, playing.png, added.png, undone.png, search.png, open.png, dragged.png, small.png |
+| `project-menu` | Right-click a project in the start window and its picture, ask before the Trash, move one there and remove a shared one from the list | menu.png, picture.png, forgotten.png |
 | `regions` | Crossfades, curves, reverse, stretch and normalization | cross.png, curve.png, reverse.png, stretch.png, normalize.png |
 | `server` | Local server key validation, joining, calls, muting, reconnection and migration | settings-sharing.png, join.png, call.png, silenced.png, rejoin.png, moved.png |
 | `song` | Only A has the instrument. Import MIDI and check pitch bend, pedal and simultaneous instrument and vocal recording | imported.png, bend.png, playing.png, watching.png |

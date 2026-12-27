@@ -1,0 +1,79 @@
+# scripts/ui-tests/run-one-window.sh target/project-menu scripts/ui-tests/project-menu.txt
+# The questions are in stderr.log.
+window start
+size 976,640
+wait-idle
+type Verse
+key enter
+window main
+wait-state "Verse"
+wait-idle
+key cmd-w
+window start
+wait-for #recent "Verse"
+key cmd-a
+type Duet
+key enter
+window main
+size 1440,900
+wait-state "Duet"
+wait-idle
+# A shared project with a recording.
+key alt-cmd-a
+wait-idle
+state track.txt
+microphone 330
+key r
+wait 5
+key space
+wait-recorded
+wait-idle
+state recorded.txt
+click #show-share
+wait-for #share
+click #share
+wait-state "sharing connected"
+click #share-close
+wait-idle
+key cmd-w
+window start
+size 976,640
+wait-for #recent "Verse"
+wait-idle
+# The last one.
+right #recent
+wait-for #project-show
+wait-for #project-forget "Remove from List"
+wait-for #stage-name "Verse"
+shot menu.png
+key escape
+wait-gone #project-trash
+right #recent
+wait-for #project-trash
+choose Cancel
+click #project-trash
+wait-gone #project-trash
+wait-idle
+wait-for #recent "Verse"
+right #recent
+wait-for #project-trash
+choose Move to Trash
+click #project-trash
+wait-gone #recent "Verse"
+wait-for #stage-name "Duet"
+wait-idle
+# The picture has the same menu.
+right 640,150
+wait-for #project-trash
+shot picture.png
+choose Cancel
+click #project-trash
+wait-gone #project-trash
+wait-idle
+right 640,150
+wait-for #project-forget
+click #project-forget
+wait-gone #recent
+wait-for #start-note "“Duet” is still in"
+shot forgotten.png
+quit

@@ -78,6 +78,7 @@ pub fn ask(
         for text in labels.chain(detail).chain([message]) {
             crate::drive::marks::shown(text);
         }
+        eprintln!("Asked: {message}\n{}", detail.unwrap_or_default());
         return cx.spawn(async move |_| {
             let answer = answer.await;
             buttons.iter().position(|button| button.0 == answer)
