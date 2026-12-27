@@ -582,13 +582,13 @@ pub enum Recovery {
 }
 
 impl Recovery {
-    pub fn apply(self, session: &mut Session) -> Result<(), String> {
+    /// An error is in English, as the notice looks it up.
+    pub fn apply(self, session: &mut Session) -> Result<(), SessionError> {
         match self {
             Self::Recover(path) => session.recover_recording(&path),
             Self::Discard(path) => session.discard_recording(&path),
             Self::Later => Ok(()),
         }
-        .map_err(sentence)
     }
 }
 
