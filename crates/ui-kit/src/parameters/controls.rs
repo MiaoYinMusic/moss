@@ -77,8 +77,10 @@ impl Parameters {
         } else if p.kind == Kind::Switch {
             self.turn(vec![(id, 1. - value)], true, cx);
         } else if e.click_count == 2 {
-            self.open_field(id, p.text(value), w, cx, move |this, text, cx| {
-                let Some(v) = p.parse(text) else { return false };
+            self.open_field(id, value_of(p, value), w, cx, move |this, text, cx| {
+                let Some(v) = typed(p, text) else {
+                    return false;
+                };
                 this.turn(vec![(id, v)], true, cx);
                 true
             });

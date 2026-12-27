@@ -75,7 +75,7 @@ pub fn name_of(p: &Parameter) -> &'static str {
     }
 }
 
-/// The same for a value. A text field needs the English of `Parameter::text`, which `parse` reads.
+/// The same for a value.
 pub fn value_of(p: &Parameter, value: f64) -> String {
     match p.kind {
         Kind::Range { .. } => p.text(value),
@@ -83,6 +83,15 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
         Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
         Kind::Switch => crate::t!("On").into(),
     }
+}
+
+/// What somebody types for a value, in English or as `value_of` says it.
+fn typed(p: &Parameter, text: &str) -> Option<f64> {
+    let shown = || match p.kind {
+        Kind::Choice(items) => items.iter().position(|item| words::text("", item) == text),
+        _ => None,
+    };
+    p.parse(text).or_else(|| Some(shown()? as f64))
 }
 
 /// A long list of choices stands in columns.
@@ -317,9 +326,7 @@ impl Parameters {
             return None;
         }
         let e = self.edit.take()?;
-        let value = self
-            .parameter(id)
-            .parse(e.editor.field.read(cx).text().trim());
+        let value = typed(self.parameter(id), e.editor.field.read(cx).text().trim());
         cx.notify();
         let value = value?;
         self.put(id, value);
