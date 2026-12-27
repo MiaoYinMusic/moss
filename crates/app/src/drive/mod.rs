@@ -1539,6 +1539,31 @@ mod tests {
         assert!(finished.get());
     }
 
+    /// On a busy Mac all steps would otherwise be at the same moment of the song.
+    #[gpui::test]
+    fn a_late_drag_still_takes_one_step_after_the_other(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        let finished = Rc::new(Cell::new(false));
+        let done = finished.clone();
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                let action = parse("drag 300,560 340,560 0").unwrap();
+                driver.execute(action, cx).await.unwrap();
+                done.set(true);
+            })
+            .detach();
+        });
+        for _ in 0..4 {
+            cx.run_until_parked();
+            assert!(!finished.get());
+            cx.executor().advance_clock(FRAME);
+        }
+        cx.run_until_parked();
+        assert!(finished.get());
+    }
+
     #[gpui::test]
     fn dropping_a_file_releases_the_drag_modifiers(cx: &mut gpui::TestAppContext) {
         let cx = start_window(cx);
