@@ -1562,10 +1562,7 @@ fn one_switch_is_enough_for_both() {
     b.stop();
     a.stop();
     a.play_from(0);
-    let start = Instant::now();
-    until([&mut a, &mut b], "some time passes", |_| {
-        start.elapsed() > Duration::from_millis(400)
-    });
+    pass_time([&mut a, &mut b]);
     assert!(!b.follow_state().is_following && !b.transport().playing);
     assert!(!person(&b, "Ben").is_following && person(&b, "Anna").is_following);
 
@@ -1580,10 +1577,7 @@ fn one_switch_is_enough_for_both() {
     // Who was brought in does not bring the others in again.
     a.follow(false);
     a.stop();
-    let start = Instant::now();
-    until([&mut a, &mut b], "some time passes", |_| {
-        start.elapsed() > Duration::from_millis(400)
-    });
+    pass_time([&mut a, &mut b]);
     assert!(!a.follow_state().is_following && b.follow_state().is_following);
 }
 
@@ -1959,10 +1953,7 @@ fn a_recording_leaves_the_room() {
     assert!(!a.transport().playing && a.follow_state().is_following);
     assert!(a.follow_state().waits && !b.follow_state().waits);
     a.stop();
-    let start = Instant::now();
-    until([&mut a, &mut b], "some time passes", |_| {
-        start.elapsed() > Duration::from_millis(400)
-    });
+    pass_time([&mut a, &mut b]);
     assert!(!a.transport().playing && b.transport().playing);
     b.play_from(30 * BAR);
     play_together(&mut a, &mut b, 30 * BAR, 31 * BAR);

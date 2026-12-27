@@ -2957,14 +2957,7 @@ fn the_control_bar_keeps_its_spacing_when_autopunch_fits(cx: &mut TestAppContext
 #[gpui::test]
 fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    let path = rig.parts.folder().join("Song.moss");
-    rig.document.clone().update(rig.cx, |w, cx| {
-        w.with_session(cx, |session| {
-            session.save_as(&path).unwrap();
-            session.share().unwrap();
-        });
-    });
-    rig.tick();
+    together::share(&mut rig);
     calls::check_bar(&mut rig, false);
 }
 

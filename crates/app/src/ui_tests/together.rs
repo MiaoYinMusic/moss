@@ -158,7 +158,7 @@ fn anna_and_ben() -> [support::Rig; 2] {
 }
 
 /// The window of Ben, with Anna there.
-fn with_anna(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
+pub(super) fn with_anna(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
     let [mut anna, ben] = anna_and_ben();
     let mut rig = Rig::open(ben, cx);
     until(&mut anna, &mut rig, "both are there", |_, ben| {

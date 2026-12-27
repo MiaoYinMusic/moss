@@ -69,14 +69,7 @@ fn the_microphone_is_there_only_where_people_elsewhere_can_listen(cx: &mut TestA
     rig.document.clone().update(rig.cx, |w, cx| {
         w.with_session(cx, |session| session.set_hears_call(true));
     });
-    let path = rig.parts.folder().join("Song.moss");
-    rig.document.clone().update(rig.cx, |w, cx| {
-        w.with_session(cx, |session| {
-            session.save_as(&path).unwrap();
-            session.share().unwrap();
-        });
-    });
-    rig.tick();
+    together::share(&mut rig);
     assert_eq!(rig.call().status, CallStatus::OnlyHere);
     assert!(rig.cx.debug_bounds("call-microphone").is_none());
     rig.cx.dispatch_action(ToggleCallMicrophone);
@@ -87,27 +80,8 @@ fn the_microphone_is_there_only_where_people_elsewhere_can_listen(cx: &mut TestA
 
 #[gpui::test]
 fn whoever_joins_on_the_same_mac_has_no_microphone_either(cx: &mut TestAppContext) {
-    let mut anna = support::Rig::new("Anna");
-    anna.share().unwrap();
-    anna.until("the invitation", |s| s.sharing().unsent == 0);
-    let mut ben = support::Rig::without_project("Ben");
-    ben.join(&anna.sharing().invite.clone().unwrap());
-    ben.close();
-    let mut rig = Rig::open(ben, cx);
+    let (_anna, mut rig) = together::with_anna(cx);
     let _microphone = rig.microphone();
-    let online = |rig: &Rig| {
-        rig.cx.read(|cx| {
-            let people = rig.document.read(cx).session().people();
-            people.iter().filter(|person| person.is_online).count()
-        })
-    };
-    let started = std::time::Instant::now();
-    while online(&rig) < 2 {
-        assert!(started.elapsed() < support::LIMIT);
-        anna.tick();
-        rig.tick();
-        std::thread::sleep(support::TICK);
-    }
     assert_eq!(rig.call().status, CallStatus::OnlyHere);
     rig.click_widget("side-people");
     rig.frames();
