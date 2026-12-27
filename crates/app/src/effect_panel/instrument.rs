@@ -508,16 +508,16 @@ impl Panel {
                 );
             strip = strip.child(area(x, 17., width, 35.).child(field));
         }
-        for (x, width, label, on) in [
-            (509., 51., "Loop", z.sustain.is_some()),
-            (564., 64., "Reverse", z.reverse),
+        for (is_loop, x, width, label, on) in [
+            (true, 509., 51., "Loop", z.sustain.is_some()),
+            (false, 564., 64., "Reverse", z.reverse),
         ] {
             strip = strip.child(area(x, 14., width, 26.).child(
                 named(button(label, on), format!("sampler-{label}"), label).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |_, _, _, cx| {
                         let mut next = z;
-                        if label == "Loop" {
+                        if is_loop {
                             next.sustain = z.sustain.is_none().then_some((z.start, z.end));
                             next.crossfade = 0;
                         } else {

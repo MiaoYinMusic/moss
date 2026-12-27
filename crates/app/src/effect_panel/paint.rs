@@ -88,14 +88,14 @@ impl Render for Monitor {
                 let rows = match effect {
                     Face::Fx(Effect::Compressor) => {
                         compressor(b, &values, r.input, w, cx);
-                        vec![("Reduction", r.reduction)]
+                        vec![("Reduction", r.reduction, true)]
                     }
                     Face::Fx(Effect::Gate | Effect::Limiter) => vec![
-                        ("Input", r.input),
-                        ("Reduction", r.reduction),
-                        ("Output", r.output),
+                        ("Input", r.input, false),
+                        ("Reduction", r.reduction, true),
+                        ("Output", r.output, false),
                     ],
-                    _ => vec![("Output", r.output)],
+                    _ => vec![("Output", r.output, false)],
                 };
                 let height = if matches!(effect, Face::Fx(Effect::Gate | Effect::Limiter)) {
                     46.
@@ -103,11 +103,10 @@ impl Render for Monitor {
                     36.
                 };
                 let top = b.bottom() - px(height * rows.len() as f32);
-                for (index, (name, db)) in rows.into_iter().enumerate() {
+                for (index, (name, db, reduction)) in rows.into_iter().enumerate() {
                     let y = top + px(height * (index as f32 + 0.5));
                     let left = b.left() + px(75.);
                     let right = b.right() - px(72.);
-                    let reduction = name == "Reduction";
                     let fraction = if reduction {
                         db / if effect == Face::Fx(Effect::Gate) {
                             96.
