@@ -152,7 +152,7 @@ impl StartWindow {
                 dim(when)
                     .debug_selector(move || format!("recent-when-{i}"))
                     .flex_none()
-                    .w(px(when_room))
+                    .min_w(px(when_room))
                     .text_right(),
             )
             .cursor_pointer()
