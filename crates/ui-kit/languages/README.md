@@ -11,7 +11,7 @@ What Moss saves, shares, logs or tells an agent stays in English in every langua
 3. Run `python3 scripts/check-words.py --add`. It puts the missing entries into each file here.
 4. Translate them. An empty translation or a lost value ends the build with the line.
 
-A value stays as it is, so a track with the name Record is never translated. Only if its name is also a context, such as `{who}`, is it looked up there. So a context must not be called like a value that people name, such as `{template}`. So hand it over in English, marked with `n!("{name} is gone" as why, name = name)` if it comes from the window itself.
+A value stays as it is, so a track with the name Record is never translated. Only if its name is also a context, such as `{who}`, is it looked up there. So hand it over in English, marked with `n!("{name} is gone" as why, name = name)` if it comes from the window itself. And give no context the name of a value that people name, such as `{template}`.
 
 Crates below the window know no languages. They return finished English, and the window passes it to `words::say`, which finds the entry again. A text there only needs its entry, with a name for each value: `{file} is gone`. `{n}` stands for a number only, so `Parameter {n}` takes no other sentence for a parameter. For a label without values, `words::text("", label)` is fast enough while drawing. If fewer than six letters stand beside the values, as in `Input {n}`, the window needs a `t!` of its own.
 
