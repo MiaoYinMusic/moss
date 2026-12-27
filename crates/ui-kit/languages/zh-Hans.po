@@ -74,7 +74,7 @@ msgid "A plug-in is a program that can read and change everything you can."
 msgstr "插件是一种程序。凡是你能读取和更改的内容，它都能读取和更改。"
 
 msgid "A project that is on a server stays there, even if you remove the server here. One that is shared on this Mac can move: click Share in its window."
-msgstr "已经在服务器上的项目会留在那里，即使你在这里移除了这个服务器。在这台 Mac 上共享的项目可以移走：请在它的窗口中点按“共享”。"
+msgstr "已经在服务器上的项目会留在那里，即使你在这里移除了这台服务器。在这台 Mac 上共享的项目可以移到服务器上：请在它的窗口中点按“共享”。"
 
 msgid "A server link shows all listed songs of a server. Whoever has the server finds it in Settings › Sharing › Copy Link."
 msgstr "用服务器链接可以看到服务器上列出的所有歌曲。服务器的所有者可以在“设置 > 共享 > 拷贝链接”中找到它。"
@@ -167,7 +167,7 @@ msgid "Allow declined plug-in requests to ask again"
 msgstr "允许再次询问已拒绝的插件请求"
 
 msgid "Allow this agent to add builds from this path?"
-msgstr "要允许这个智能体从此路径添加各个构建版本吗？"
+msgstr "要允许这个智能体从这个路径添加插件吗？它以后添加的新版本也会直接安装，不再询问。"
 
 msgid "Alone"
 msgstr "单独"
@@ -194,7 +194,7 @@ msgid "Amp Sustain"
 msgstr "振幅延音"
 
 msgid "An invitation opens one song."
-msgstr "用邀请可以打开一首歌曲。"
+msgstr "一个邀请对应一首歌曲。"
 
 msgid "Analysing pitch…"
 msgstr "正在分析音高…"
@@ -1279,7 +1279,7 @@ msgid "Enter the server’s DNS name and port, such as relay.moss.test:8443."
 msgstr "请输入服务器的 DNS 名称和端口，例如 relay.moss.test:8443。"
 
 msgid "Enter −5000 to 5000."
-msgstr "请输入 −5000 到 5000。"
+msgstr "请输入 −5000 到 5000 之间的数值。"
 
 msgid "Env Depth"
 msgstr "包络深度"
@@ -1637,7 +1637,7 @@ msgid "Hollow Keys"
 msgstr "空洞键盘"
 
 msgid "How to set up a sharing server"
-msgstr "如何架设共享服务器"
+msgstr "如何设置共享服务器"
 
 msgid "Hr"
 msgstr "时"
@@ -2415,7 +2415,7 @@ msgid_plural "Move {n} Sections   to  {position}"
 msgstr[0] "将 {n} 个段落移到  {position}"
 
 msgid "Moves what you play on MIDI keyboards and with Musical Typing. You hear and record the new notes."
-msgstr "给你用 MIDI 键盘和音乐键入弹奏的音符移调。听到和录下的都是移调后的音符。"
+msgstr "为 MIDI 键盘和“音乐键入”弹奏的音符移调。你听到和录下的都是移调后的音符。"
 
 msgid "Moving to the Trash is not available on Linux yet."
 msgstr "在 Linux 上还不能移到废纸篓。"
@@ -3452,10 +3452,10 @@ msgid "Restart"
 msgstr "重启"
 
 msgid "Restart Now"
-msgstr "立即重启"
+msgstr "立即重启 Moss"
 
 msgid "Restart anyway?"
-msgstr "仍要重启吗？"
+msgstr "仍要重启 Moss 吗？"
 
 msgid "Restoration"
 msgstr "修复"
@@ -3994,7 +3994,7 @@ msgid "Somebody who is recording has made an edit that does not fit together wit
 msgstr "有人在录音时做的编辑和另一项编辑有冲突。请等对方录完再试。"
 
 msgid "Somebody works on this project with a newer version of Moss. Update Moss to go on together. Until then, you can work on your own copy."
-msgstr "有人用更新版本的 Moss 编辑了这个项目。请更新 Moss 再继续一起工作。在那之前，你可以在自己的副本上工作。"
+msgstr "有人用更高版本的 Moss 编辑了这个项目。请更新 Moss 再继续一起工作。在那之前，你可以在自己的副本上工作。"
 
 msgid "Someone is using an older version of Moss. Ask them to update before using new features, or their copy will stop syncing until they update."
 msgstr "有人在用旧版本的 Moss。使用新功能前，请让对方先更新，否则对方的副本会停止同步，直到更新为止。"
@@ -4221,7 +4221,7 @@ msgid "The Audio Unit refused the value ({status}). Choose another value."
 msgstr "音频单元拒绝了这个值（{status}）。请选择其他值。"
 
 msgid "The app that should be {name} is another version."
-msgstr "这个应为 {name} 的 app 是另一个版本。"
+msgstr "下载的 app 不是 {name}，而是另一个版本。"
 
 msgid "The certificate of {host} is not valid for that name. The local network may be interfering. Check the network or ask the owner to check the server certificate."
 msgstr "{host} 的证书与这个名称不符。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
@@ -4270,7 +4270,7 @@ msgid "The file panel was closed. Try again."
 msgstr "文件面板已关闭。请再试一次。"
 
 msgid "The file that should be Moss {version} was not signed by the makers of Moss, so it is not installed."
-msgstr "这个应为 Moss {version} 的文件没有 Moss 开发者的签名，因此没有安装。"
+msgstr "下载的 Moss {version} 没有 Moss 开发者的签名，因此没有安装。"
 
 msgid "The input device is not connected. Press Create again to go on without it."
 msgstr "输入设备没有连接。再按一次“创建”，可以不用它继续。"
@@ -4407,7 +4407,7 @@ msgid "The template could not be renamed"
 msgstr "无法给模板重新命名"
 
 msgid "The template “{name}” comes from a newer version of Moss. Update Moss and try again."
-msgstr "模板“{name}”来自更新版本的 Moss。请更新 Moss，然后再试一次。"
+msgstr "模板“{name}”来自更高版本的 Moss。请更新 Moss，然后再试一次。"
 
 msgid "The template “{name}” is damaged. Move it to the Trash and save a new one."
 msgstr "模板“{name}”已损坏。请将它移到废纸篓，然后保存一个新的。"
@@ -4467,7 +4467,7 @@ msgid "This input is no longer connected. Choose another one."
 msgstr "这个输入已经断开连接。请选取另一个。"
 
 msgid "This invitation is not complete. Copy the full moss:// or moss+tls:// link from Share Project."
-msgstr "这个邀请不完整。请从“共享项目”中拷贝完整的 moss:// 或 moss+tls:// 链接。"
+msgstr "这个邀请不完整。请让对方在“共享项目”窗口中重新拷贝完整的 moss:// 或 moss+tls:// 链接，再发给你。"
 
 msgid "This invitation is not valid, or not any more. Ask for a new one."
 msgstr "这个邀请无效或已失效。请向对方要一个新的邀请。"
@@ -5037,7 +5037,7 @@ msgid "a change of the project is damaged"
 msgstr "项目的一项更改已损坏"
 
 msgid "a newer Moss has added something to this project; update Moss and try again"
-msgstr "更新版本的 Moss 在这个项目中添加了内容，请更新 Moss 再试一次"
+msgstr "更高版本的 Moss 在这个项目中添加了内容，请更新 Moss 再试一次"
 
 msgid "a track"
 msgstr "某个轨道"
@@ -5271,7 +5271,7 @@ msgid "this is outside of the region. Move the playhead into it, or choose an ea
 msgstr "这个位置在片段之外。请将播放头移到片段内，或选择更靠前的位置"
 
 msgid "this project was edited with a newer version of Moss; update Moss to open it"
-msgstr "这个项目用更新版本的 Moss 编辑过，请更新 Moss 再打开"
+msgstr "这个项目用更高版本的 Moss 编辑过，请更新 Moss 再打开"
 
 msgctxt "reason"
 msgid "too many CLAP descriptors"
@@ -5326,7 +5326,7 @@ msgid "{agents} · Share"
 msgstr "{agents} · 共享"
 
 msgid "{agent} added it. Its files are no longer those that you allowed. Allow Moss to load them?"
-msgstr "它是 {agent} 添加的。它的文件已经不是你当时允许的那些文件。要允许 Moss 载入这些文件吗？"
+msgstr "它是 {agent} 添加的，但文件在你允许之后被改动过。要允许 Moss 载入改动后的文件吗？"
 
 msgid "{agent} saved the template “{name}”."
 msgstr "{agent} 保存了模板“{name}”。"
