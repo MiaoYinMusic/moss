@@ -17,8 +17,8 @@ use moss_midi_input::Message;
 use moss_project_model::demo::SplitMix64;
 use moss_project_model::{
     Bpm, Choice, Chord, Clip, ClipId, Control, ControlKind, Device, FileHash, KeySignature,
-    NewControl, NewNote, NewRecording, NewTake, NewTakes, Section, SongSectionId, StackKind,
-    Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
+    NewControl, NewNote, NewRecording, NewTake, NewTakes, PersonId, Section, SongSectionId,
+    StackKind, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     FileState, Format, JobKind, MidiEvent, PersonState, Preferences, RegionSound, Session,
@@ -166,6 +166,24 @@ fn play_together(a: &mut Rig, b: &mut Rig, from: i64, to: i64) {
         assert!(distance(rigs) < 50.0, "{} ms apart", distance(rigs));
         start.elapsed() > Duration::from_millis(400)
     });
+}
+
+/// Enough for whatever is on its way to arrive.
+fn pass_time<const N: usize>(rigs: [&mut Rig; N]) {
+    let start = Instant::now();
+    until(rigs, "some time passes", |_| {
+        start.elapsed() > Duration::from_millis(400)
+    });
+}
+
+/// Whose press on Play Together has brought this person in, each time the window was told.
+fn callers(rig: &Rig) -> Vec<PersonId> {
+    let changes = rig.changes.iter();
+    changes.filter_map(|changed| changed.brought_in).collect()
+}
+
+fn is_in(rig: &Rig) -> bool {
+    rig.follow_state().is_following
 }
 
 // ---- one project ----------------------------------------------------------------
@@ -1544,10 +1562,7 @@ fn one_switch_is_enough_for_both() {
     b.stop();
     a.stop();
     a.play_from(0);
-    let start = Instant::now();
-    until([&mut a, &mut b], "some time passes", |_| {
-        start.elapsed() > Duration::from_millis(400)
-    });
+    pass_time([&mut a, &mut b]);
     assert!(!b.follow_state().is_following && !b.transport().playing);
     assert!(!person(&b, "Ben").is_following && person(&b, "Anna").is_following);
 
@@ -1562,11 +1577,93 @@ fn one_switch_is_enough_for_both() {
     // Who was brought in does not bring the others in again.
     a.follow(false);
     a.stop();
-    let start = Instant::now();
-    until([&mut a, &mut b], "some time passes", |_| {
-        start.elapsed() > Duration::from_millis(400)
-    });
+    pass_time([&mut a, &mut b]);
     assert!(!a.follow_state().is_following && b.follow_state().is_following);
+}
+
+/// Whoever clicks when, a click on what is on already changes nothing.
+#[test]
+fn both_choose_together_in_any_order() {
+    fn one_after_the_other(first: &mut Rig, second: &mut Rig) {
+        first.follow(true);
+        until(
+            [&mut *first, &mut *second],
+            "the other one is in",
+            |[_, second]| is_in(second),
+        );
+        second.follow(true);
+        first.follow(true);
+        pass_time([&mut *first, &mut *second]);
+        assert!(is_in(first) && is_in(second));
+        assert_eq!(callers(first), []);
+        assert_eq!(callers(second), [first.editor().me()]);
+    }
+    let (mut a, mut b) = together();
+    one_after_the_other(&mut a, &mut b);
+    let (mut a, mut b) = together();
+    one_after_the_other(&mut b, &mut a);
+
+    // Neither has heard of the other one yet.
+    let (mut a, mut b) = together();
+    a.follow(true);
+    b.follow(true);
+    pass_time([&mut a, &mut b]);
+    for rig in [&a, &b] {
+        assert!(is_in(rig));
+        assert_eq!(callers(rig), [], "it was their own click");
+    }
+}
+
+#[test]
+fn each_press_tells_once_who_has_brought_me_in() {
+    let (mut a, mut b) = together();
+    let anna = a.editor().me();
+    let press = |a: &mut Rig| {
+        a.follow(false);
+        a.follow(true);
+    };
+    for times in 1..=2 {
+        press(&mut a);
+        until([&mut a, &mut b], "Ben is in", |[_, b]| is_in(b));
+        assert_eq!(b.changes.last().unwrap().brought_in, Some(anna));
+        pass_time([&mut a, &mut b]);
+        assert_eq!(callers(&b), vec![anna; times]);
+        b.follow(false);
+    }
+
+    // Ben plays alone, so she does not reach him, also not when he has stopped.
+    b.play_from(4 * BAR);
+    press(&mut a);
+    pass_time([&mut a, &mut b]);
+    b.stop();
+    pass_time([&mut a, &mut b]);
+    assert!(!is_in(&b) && person(&b, "Anna").is_following);
+    assert_eq!(callers(&b), [anna; 2]);
+    assert_eq!(callers(&a), []);
+}
+
+/// Everybody tells who comes back all that they have told before.
+#[test]
+fn a_new_connection_is_no_new_press() {
+    let (mut a, mut b) = together();
+    let mut c = Rig::without_project("Cleo");
+    c.join(&invite(&a));
+    c.until("Cleo is there", is_connected);
+    c.follow(true);
+    let cleo = c.editor().me();
+    until([&mut a, &mut b, &mut c], "Ben is in", |[_, b, _]| is_in(b));
+    b.follow(false);
+    a.close();
+    until([&mut b, &mut c], "the server is gone", |rigs| {
+        rigs.iter().all(|rig| is_offline(rig))
+    });
+    a.open();
+    until([&mut a, &mut b, &mut c], "all are back", |[_, b, _]| {
+        is_connected(b) && person(b, "Cleo").is_following
+    });
+    pass_time([&mut a, &mut b, &mut c]);
+    assert!(!is_in(&b) && is_in(&c));
+    assert_eq!(callers(&b), [cleo]);
 }
 
 #[test]
@@ -1580,6 +1677,7 @@ fn who_opens_the_project_later_is_brought_in() {
         b.follow_state().is_following
     });
     play_together(&mut a, &mut b, 0, 16 * BAR);
+    assert_eq!(callers(&b), [a.editor().me()]);
 }
 
 /// The server keeps the last command also when the one who gave it is gone.
@@ -1853,14 +1951,13 @@ fn a_recording_leaves_the_room() {
     // She has pressed stop, so what Ben plays does not begin here now. Going to the
     // beginning does not stop him either.
     assert!(!a.transport().playing && a.follow_state().is_following);
+    assert!(a.follow_state().waits && !b.follow_state().waits);
     a.stop();
-    let start = Instant::now();
-    until([&mut a, &mut b], "some time passes", |_| {
-        start.elapsed() > Duration::from_millis(400)
-    });
+    pass_time([&mut a, &mut b]);
     assert!(!a.transport().playing && b.transport().playing);
     b.play_from(30 * BAR);
     play_together(&mut a, &mut b, 30 * BAR, 31 * BAR);
+    assert!(!a.follow_state().waits);
 
     // Anna records, and plays it to both.
     a.seek(0);
@@ -1874,7 +1971,7 @@ fn a_recording_leaves_the_room() {
     play_together(&mut a, &mut b, BAR, 2 * BAR);
 }
 
-/// Play together was switched on by somebody else while she recorded.
+/// Play Together was switched on by somebody else while she recorded.
 #[test]
 fn after_a_recording_it_is_not_too_late() {
     let (mut a, mut b) = together();
@@ -1887,10 +1984,97 @@ fn after_a_recording_it_is_not_too_late() {
         person(a, "Ben").is_following
     });
     assert!(a.transport().recording && !a.follow_state().is_following);
+    assert_eq!(callers(&a), [], "she is not in yet");
     a.cancel_recording();
     a.until("Anna is there too", |a| a.follow_state().is_following);
+    assert_eq!(callers(&a), [b.editor().me()]);
     b.play_from(BAR);
     play_together(&mut a, &mut b, BAR, 2 * BAR);
+    assert_eq!(callers(&a), [b.editor().me()]);
+}
+
+#[test]
+fn a_choice_during_a_recording_counts_afterwards() {
+    let (mut a, mut b) = together();
+    let ben = b.editor().me();
+    let (track, _) = a.add_instrument("Keys");
+    agree(&mut a, &mut b);
+    a.select_track(Some(track));
+    let press = |a: &mut Rig, b: &mut Rig| {
+        b.follow(false);
+        b.follow(true);
+        pass_time([a, b]);
+    };
+    let choose = |a: &mut Rig, on| {
+        a.follow(on);
+        assert!(a.tick().sharing, "the window has to show it");
+        assert_eq!(a.follow_state().comes_back, on);
+    };
+    a.follow(true);
+    pass_time([&mut a, &mut b]);
+
+    // She was in before, so nobody brings her in.
+    a.record().unwrap();
+    assert!(!is_in(&a) && a.follow_state().comes_back);
+    press(&mut a, &mut b);
+    a.cancel_recording();
+    a.tick();
+    assert!(is_in(&a) && !a.follow_state().comes_back);
+    assert_eq!(callers(&a), []);
+
+    // She chooses Alone and is out afterwards, unless Ben presses once more.
+    for is_called in [false, true] {
+        a.follow(true);
+        a.record().unwrap();
+        choose(&mut a, false);
+        if is_called {
+            press(&mut a, &mut b);
+        }
+        assert_eq!(a.follow_state().comes_back, is_called);
+        a.cancel_recording();
+        pass_time([&mut a, &mut b]);
+        assert_eq!(is_in(&a), is_called);
+        assert_eq!(callers(&a), vec![ben; usize::from(is_called)]);
+    }
+
+    // Her own choice is the last word.
+    for on in [true, false] {
+        a.follow(false);
+        a.record().unwrap();
+        press(&mut a, &mut b);
+        assert!(a.follow_state().comes_back);
+        choose(&mut a, !on);
+        choose(&mut a, on);
+        a.cancel_recording();
+        pass_time([&mut a, &mut b]);
+        assert_eq!(is_in(&a), on);
+    }
+    assert_eq!(callers(&a), [ben]);
+}
+
+/// Otherwise Cleo hears that it was Anna, who has only been brought in herself.
+#[test]
+fn who_chooses_alone_during_a_recording_calls_nobody_any_more() {
+    let (mut a, mut b) = together();
+    let (track, _) = a.add_instrument("Keys");
+    agree(&mut a, &mut b);
+    a.select_track(Some(track));
+    a.follow(true);
+    until([&mut a, &mut b], "Ben is in", |[_, b]| is_in(b));
+    a.record().unwrap();
+    a.follow(false);
+    a.cancel_recording();
+    b.follow(false);
+    pass_time([&mut a, &mut b]);
+    b.follow(true);
+    until([&mut a, &mut b], "Anna is in", |[a, b]| {
+        is_in(a) && person(b, "Anna").is_following
+    });
+
+    let mut c = Rig::without_project("Cleo");
+    c.join(&invite(&a));
+    until([&mut a, &mut b, &mut c], "Cleo is in", |[_, _, c]| is_in(c));
+    assert_eq!(callers(&c), [b.editor().me()]);
 }
 
 #[test]

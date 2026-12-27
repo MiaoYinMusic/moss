@@ -64,7 +64,7 @@ MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 两个启动器都会用这个 `--language` 启动 Moss。设为 `test` 时，故事照英文的写法跑，因为脚本看到的文字、ID、菜单和窗口标题都已去掉标记。隐藏的 Moss 退出时会做两件事：
 
 - 标记进了必须保持英文的地方就算失败，包括 ID、文本框、工程、建议的新文件名、给智能体的回答，以及输出目录里的所有文件。`stderr.log` 写明每一处和它的文字。
-- 窗口里没有标记的文字都列在 `unmarked.txt` 里，有标记的句子里填进去的英文也算。文件、插件和人的名字本来就该在里面，其余的是代码里还没标记或还没有译文的。有这份清单不算失败。但如果其中某段文字已经有译文，就是忘了查，`stderr.log` 会指出来。等 `scripts/words-later.txt` 里不再有应用的文件，这也算失败。
+- 窗口里没有标记的文字都列在 `unmarked.txt` 里，有标记的句子里填进去的英文也算。文件、插件和人的名字本来就该在里面，其余的是代码里还没标记或还没有译文的。有这份清单不算失败。但如果其中某段文字已经有译文，就是忘了查，`stderr.log` 会指出来。等 `scripts/words-later.txt` 里不再有应用的文件，这也算失败。M、S 这样只有一个字母的标签不会列出来。
 
 设为 `long` 时，看截图里有没有文字被截断。这时不查别的。
 
@@ -268,6 +268,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
 | `new-track` | 搜索乐器并一次建几条轨道、撤销、只在一台电脑上开的麦克风、选好的输出被别人删除、两人同时面对空歌的卡片、拖入文件，以及代理准备录音 | anna/search.png、details.png、microphones.png、no-output.png、empty.png、file.png |
+| `play-together` | 每个人都选一次 Together 把对方带进来，再两个人同时选。气泡或说明打开时，空格仍为两个人播放。有人离开时说明会跟着变。谁在一起听由故事自己检查 | ben/alone.png、together.png、invited.png、help-alone.png、anna/brought-in.png、help-together.png、narrow-brought-in.png、narrow-help.png、people.png |
 | `plugins` | 用指南的例子编译 CLAP，同意、检查、插入、换版、拒绝坏版本，比较双方导出 | agents.png、question.png、plugins.png |
 | `prints` | 只有甲装了效果器时，比较乙收到新声音前后的播放和并轨 | older.png、printed.png |
 | `project-audio` | 循环录音、统计使用次数、试听未使用的文件、添加和撤销、搜索、展开并拖入歌曲 | empty.png、files.png、takes.png、copies.png、unused.png、playing.png、added.png、undone.png、search.png、open.png、dragged.png、small.png |

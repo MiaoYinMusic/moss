@@ -301,7 +301,7 @@ def is_short(text):
 def read_language(path):
     """The number of forms, and the line of each key."""
     text = path.read_text(encoding='utf8')
-    return int(re.search(r'nplurals=(\d+)', text)[1]), read_keys(text)
+    return int(re.search(r'nplurals=\s*(\d+)', text)[1]), read_keys(text)
 
 
 def read_keys(text):

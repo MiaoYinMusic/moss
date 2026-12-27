@@ -145,6 +145,8 @@ pub struct Changed {
     pub jobs: bool,
     /// The connection, the people, or who leads when listening together.
     pub sharing: bool,
+    /// Whose press on Play Together has just brought me in. Never my own.
+    pub brought_in: Option<PersonId>,
     /// The output or the input, after a device was lost or came back.
     pub devices: bool,
     /// For the user, about things that nobody asked for just now.

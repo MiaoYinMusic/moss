@@ -2,7 +2,7 @@
 //! and the fields below.
 
 use gpui::{
-    App, Bounds, BoxShadow, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    App, Bounds, BoxShadow, Canvas, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     KeyDownEvent, PathBuilder, Pixels, SharedString, Stateful, Window, canvas, div, fill,
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba, size,
 };
@@ -187,18 +187,10 @@ pub fn region(
     const TITLE: f32 = 12.0;
     let [width, height] = grid;
     let line = Hsla::from(rgba(0xffffff1c));
-    let picture = canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let mut drawing = Drawing {
-                bounds,
-                width,
-                window,
-            };
-            drawing.paint_bars(height);
-            paint(&mut drawing, colours.wave);
-        },
-    );
+    let picture = drawing(width, move |drawing| {
+        drawing.paint_bars(height);
+        paint(drawing, colours.wave);
+    });
     div()
         .h(px(TITLE + height))
         .rounded(px(6.0))
@@ -217,7 +209,18 @@ pub fn region(
         .child(picture.w_full().h(px(height)))
 }
 
-/// Its grid gets as wide as the card.
+/// It gets as wide as its place, and is drawn as if that were `width`.
+pub fn drawing(width: f32, paint: impl FnOnce(&mut Drawing) + 'static) -> Canvas<()> {
+    let paint = move |bounds, (), window: &mut Window, _: &mut App| {
+        paint(&mut Drawing {
+            bounds,
+            width,
+            window,
+        });
+    };
+    canvas(|_, _, _| (), paint)
+}
+
 pub struct Drawing<'a> {
     bounds: Bounds<Pixels>,
     width: f32,

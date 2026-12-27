@@ -1,5 +1,5 @@
-# Both languages have the same documents and headings, and every link leads somewhere. Each text
-# of the window is in every language file.
+# Both languages have the same documents and headings, and every link leads somewhere. Each marked
+# text of the window is in every language file.
 name: Documents
 
 on:

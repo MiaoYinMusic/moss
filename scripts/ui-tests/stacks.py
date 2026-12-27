@@ -132,14 +132,14 @@ with mcp() as client:
     # Neither side can see the other edit until both gestures finish.
     anna.until("sharing Connected host true unsent 0")
     ben.until("sharing Connected host false unsent 0")
-    anna.do("click #show-share", "click #stop-sharing", "click #confirm-stop")
+    # The sign of the agent is on the left half of the button.
+    anna.do("click #show-share+17,0", "click #stop-sharing", "click #confirm-stop")
     anna.until("sharing not shared")
     anna.do("click #share-close", "click 267,243")
     ben.until("sharing Offline")
     together("key cmd-shift-g", "drag 267,159 287,290 350")
     assert '  stack "Sum 1"' in anna.state()
     assert ben.state().count('  stack "Folder 1"') == 3
-    # The agent badge occupies the left half of the unshared button.
     anna.do("click #show-share+17,0", "click #share")
     anna.until("sharing Connected host true unsent 0")
     anna.do("click #share-close")

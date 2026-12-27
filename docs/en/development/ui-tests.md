@@ -64,7 +64,7 @@ MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 Both launchers start Moss with this `--language`. With `test`, stories run as in English, because the driver takes the marks off before a script sees a text, an ID, a menu or a window title. When a hidden Moss quits, it does two things:
 
 - It fails if marks have reached a place that must stay English. These are IDs, text fields, the project, names proposed for new files, answers to agents and all files in the output directory. `stderr.log` names each place and text.
-- It lists every text that the window showed without marks in `unmarked.txt`, also English values inside a marked sentence. Names of files, plug-ins and people belong there. Anything else has not been marked in the code or has no translation yet. This list never fails a story. But if one of its texts has a translation, the look-up was forgotten, and `stderr.log` says so. Once `scripts/words-later.txt` names no file of the app any more, that fails the story, too.
+- It lists every text that the window showed without marks in `unmarked.txt`, also English values inside a marked sentence. Names of files, plug-ins and people belong there. Anything else has not been marked in the code or has no translation yet. This list never fails a story. But if one of its texts has a translation, the look-up was forgotten, and `stderr.log` says so. Once `scripts/words-later.txt` names no file of the app any more, that fails the story, too. Labels of a single letter, such as M and S, are not listed.
 
 With `long`, look at the screenshots for texts that are cut off. This run checks nothing else.
 
@@ -268,6 +268,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `mixing` | Buses, sends, effects, solo and automation curves | eq.png, reverb.png, solo.png, curve.png |
 | `monitor` | Simulate input and check monitoring in the track header, strip and settings | header.png, strip.png, settings.png |
 | `new-track` | Several tracks with a searched instrument, undo, microphones on one computer only, an output that somebody else deletes, both at the cards of an empty song, a dropped file and an agent that prepares a recording | anna/search.png, details.png, microphones.png, no-output.png, empty.png, file.png |
+| `play-together` | Each chooses Together and brings in the other one, and both choose it at the same moment. Space plays for both while the bubble or the help is open. The help changes when somebody leaves. The story checks itself who listens together | ben/alone.png, together.png, invited.png, help-alone.png, anna/brought-in.png, help-together.png, narrow-brought-in.png, narrow-help.png, people.png |
 | `plugins` | Build the guide’s CLAP example, approve, check, insert, replace, reject a bad build and compare exports | agents.png, question.png, plugins.png |
 | `prints` | Only A has the effect. Compare playback and bounces before and after B receives the new sound | older.png, printed.png |
 | `project-audio` | Record cycle passes, count uses, preview an unused file, add and undo, search, expand and drag it into the song | empty.png, files.png, takes.png, copies.png, unused.png, playing.png, added.png, undone.png, search.png, open.png, dragged.png, small.png |

@@ -39,11 +39,20 @@ fn lead_time(client: &Client) -> i64 {
 
 type Cycle = Option<(Ticks, Ticks)>;
 
+/// Who records is out of the room until the recording ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum AfterRecording {
+    #[default]
+    StaysOut,
+    ComesBack,
+    /// Was out before, and somebody has pressed Play Together meanwhile.
+    BroughtInBy(PersonId),
+}
+
 #[derive(Default)]
 pub(super) struct SharedPlayback {
     is_following: bool,
-    /// When the recording ends.
-    pub comes_back: bool,
+    pub after_recording: AfterRecording,
     /// The last one, also if nobody follows it here.
     pub command: Option<Command>,
     /// This computer does what the command says.
@@ -79,6 +88,11 @@ struct Start {
 impl SharedPlayback {
     pub fn is_following(&self) -> bool {
         self.is_following
+    }
+
+    /// The room plays, and this computer does not do that.
+    pub fn plays_without_me(&self) -> bool {
+        self.command.is_some_and(|it| it.playing) && !self.is_in_step
     }
 
     /// Who has given the last command.
@@ -173,9 +187,8 @@ impl SharedPlayback {
 
     pub fn seek(&mut self, core: &mut Core, client: Option<&Client>, tick: Ticks) -> bool {
         let playing = core.transport.playing;
-        // The others play, and I have not begun yet. They do not have to stop.
-        let others_play = self.command.is_some_and(|it| it.playing) && !self.is_in_step;
-        if !playing && others_play {
+        // I have not begun yet, and the others do not have to stop.
+        if !playing && self.plays_without_me() {
             return false;
         }
         let is_told = self.tell(core, client, playing, tick);
