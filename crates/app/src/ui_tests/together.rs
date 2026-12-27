@@ -104,7 +104,7 @@ fn who_plays_together_moves_nothing(cx: &mut TestAppContext) {
     ];
     let names = ["Anna", "Mei", "Ben", "Cleo", "Dora"];
     for width in [1120., 1300., 1440.] {
-        rig.cx.simulate_resize(size(px(width), px(860.)));
+        rig.cx.simulate_resize(size(px(width), WINDOW.height));
         for job in [None, Some(JobKind::Bouncing)] {
             for online in 0..=names.len() {
                 pretend(&mut rig, &names[..online], job, false);
@@ -135,7 +135,7 @@ fn who_plays_together_moves_nothing(cx: &mut TestAppContext) {
 fn the_share_button_always_opens_the_dialog(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     share(&mut rig);
-    rig.cx.simulate_resize(size(px(1120.), px(860.)));
+    rig.cx.simulate_resize(size(px(1120.), WINDOW.height));
     let shell = rig.shell.clone();
     shell.update(rig.cx, |shell, _| shell.people.pretend_agent());
     pretend(&mut rig, &["Anna", "Mei", "Ben"], None, false);
@@ -348,7 +348,7 @@ fn a_bubble_says_who_has_brought_me_in(cx: &mut TestAppContext) {
 
     // It hangs from the half Together, inside of the window.
     for width in [1120., 1440.] {
-        ben.cx.simulate_resize(size(px(width), px(860.)));
+        ben.cx.simulate_resize(size(px(width), WINDOW.height));
         choose(&mut ben, "play-alone");
         anna_brings_him_in(&mut anna, &mut ben);
         let bubble = ben.cx.debug_bounds(BUBBLE).unwrap();
