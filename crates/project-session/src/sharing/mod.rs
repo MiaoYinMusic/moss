@@ -36,7 +36,7 @@ use moss_project_model::{
 use moss_sharing::{Address, Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
 pub use controls::{
-    FollowState, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
+    FollowState, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
     SharingStatus,
 };
 
@@ -294,7 +294,7 @@ impl Sharing {
             return Ok(());
         };
         if matches!(invite.address, Address::Local(_))
-            && local_server::is_host_of(&core.profile, &invite.project)
+            && local_server::is_host_of(core.profile.folder(), &invite.project)
         {
             let host = LocalServer::start(&core.profile)?;
             if Address::Local(host.address()) != invite.address {
@@ -1393,7 +1393,7 @@ fn is_only_here(core: &Core, invite: &Invite) -> bool {
 
 fn is_from_here(core: &Core, invite: &Invite) -> bool {
     matches!(invite.address, Address::Local(_))
-        && local_server::is_host_of(&core.profile, &invite.project)
+        && local_server::is_host_of(core.profile.folder(), &invite.project)
 }
 
 /// Closes the project on this Mac, if everything that the others have sent is in this copy.

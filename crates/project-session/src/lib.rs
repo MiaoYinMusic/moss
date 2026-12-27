@@ -51,7 +51,7 @@ pub use profile::{Profile, SavedServer};
 pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
 pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
-    FollowState, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
+    FollowState, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
     SharingStatus,
 };
 pub use sounds::{

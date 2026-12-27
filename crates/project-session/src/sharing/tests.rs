@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use moss_project_model::{Agent, Change, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope};
 use moss_sharing::{ClockCorrection, Event};
 
-use super::{Sent, SharingStatus};
+use super::{Others, Sent, SharingStatus};
 use crate::Session;
 use crate::support::Rig;
 
@@ -63,7 +63,8 @@ fn what_the_server_confirms_at_the_end_is_written_down() {
 
 #[test]
 fn a_closed_copy_says_whether_the_others_have_all_of_it() {
-    let sent = |rig: &Rig| Session::sent(&rig.song(), rig.profile.folder());
+    let others = |rig: &Rig| Session::others(&rig.song(), rig.profile.folder());
+    let sent = |rig: &Rig| others(rig).map(|it| it.sent);
     let voice = |rig: &mut Rig| {
         rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
             .unwrap();
@@ -71,16 +72,32 @@ fn a_closed_copy_says_whether_the_others_have_all_of_it() {
     let mut alone = Rig::new("Sam");
     voice(&mut alone);
     alone.close();
-    assert_eq!(sent(&alone), None);
+    assert_eq!(others(&alone), None);
 
-    // Nobody writes down what the server on this Mac has got.
+    // Nobody writes down what the others have fetched from the server on this Mac.
     let mut here = shared();
+    let invite = here.sharing().invite.clone().unwrap();
     here.close();
-    assert_eq!(sent(&here), Some(Sent::All), "there are no files");
+    let mut expected = Others {
+        sent: Sent::Unknown,
+        is_alone: true,
+        is_host: true,
+    };
+    assert_eq!(others(&here), Some(expected));
     here.open();
-    here.core.store.put_bytes(b"voice", "wav").unwrap();
+    let mut ben = Rig::without_project("Ben");
+    ben.join(&invite);
+    crate::support::until([&mut here, &mut ben], "both know Ben", |[here, ben]| {
+        here.project().people().len() == 2 && ben.sharing().unsent == 0
+    });
+    ben.close();
     here.close();
-    assert_eq!(sent(&here), Some(Sent::Unknown));
+    expected.is_alone = false;
+    assert_eq!(others(&here), Some(expected));
+    // That server is not his.
+    expected.is_host = false;
+    expected.sent = Sent::All;
+    assert_eq!(others(&ben), Some(expected));
 
     if !moss_sharing::test_relay::available() {
         return;
@@ -95,6 +112,8 @@ fn a_closed_copy_says_whether_the_others_have_all_of_it() {
     // The receipts are written by a thread of their own.
     let is_all = |rig: &Rig| sent(rig) == Some(Sent::All);
     assert!(crate::support::attempts().any(|()| is_all(&rig)));
+    let known = others(&rig).unwrap();
+    assert!(known.is_alone && !known.is_host);
 
     let unfinished = rig.song().join("unfinished");
     fs::create_dir_all(&unfinished).unwrap();
@@ -1099,7 +1118,7 @@ fn the_place_that_the_project_has_left_is_closed_at_the_next_start() {
         other.sharing().invite.clone().unwrap().parse().unwrap()
     };
     super::invite::keep_former(rig.core.editor.folder().unwrap(), &local).unwrap();
-    let place = super::local_server::folder_of(&rig.profile, &local.project);
+    let place = super::local_server::folder_of(rig.profile.folder(), &local.project);
     assert!(place.join("key").exists());
     let invite = rig.sharing().invite.clone();
     rig.open();
@@ -1219,7 +1238,7 @@ fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac()
         .unwrap();
     // It is damaged, so it never arrives. She goes without it.
     let project = rig.sharing.invite.as_ref().unwrap().project;
-    let place = super::local_server::folder_of(&rig.profile, &project);
+    let place = super::local_server::folder_of(rig.profile.folder(), &project);
     fs::write(place.join("ab".repeat(32)), "not this").unwrap();
     rig.move_to_server(false, 1).unwrap();
     let session: &mut Session = &mut rig;

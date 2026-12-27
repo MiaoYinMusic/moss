@@ -84,9 +84,6 @@ msgstr "将替身转换为片段拷贝"
 msgid "Convert Folder Stack to Summing Stack"
 msgstr "将文件夹堆栈转换为总和堆栈"
 
-msgid "Copies that the others or the server have stay as they are."
-msgstr "其他人和服务器上的副本不受影响。"
-
 msgid "Copy"
 msgstr "拷贝"
 
@@ -325,6 +322,9 @@ msgstr "Moss 还在拷贝模板，或者在等其他人的文件。保存好以�
 msgid "Moss is still starting the share."
 msgstr "共享还没有准备好。"
 
+msgid "Moss knows of nobody else who has this project. The server keeps a copy. Unless that is in the session list, only the invitation opens it, so copy the invitation first."
+msgstr "据 Moss 所知，还没有其他人加入这个项目。服务器会保留一份副本，但如果它不在共享项目列表里，就只有用邀请才能打开，所以请先拷贝邀请。"
+
 msgid "Moss still needs to check or upload {n} file."
 msgid_plural "Moss still needs to check or upload {n} files."
 msgstr[0] "Moss 还需要检查或上传 {n} 个文件。"
@@ -388,6 +388,9 @@ msgstr "新建…"
 
 msgid "No Templates"
 msgstr "没有模板"
+
+msgid "Nobody else has joined this project. Only you have it."
+msgstr "还没有其他人加入这个项目，只有你这里有。"
 
 msgid "Normalize Region Gain…"
 msgstr "正常化片段增益…"
@@ -621,7 +624,7 @@ msgid "Show Templates in Finder"
 msgstr "在访达中显示模板"
 
 msgid "Show in Files"
-msgstr "在文件管理器中显示"
+msgstr "在“文件”中显示"
 
 msgid "Show in Finder"
 msgstr "在访达中显示"
@@ -683,8 +686,8 @@ msgstr "吸附到网格"
 msgid "Some changes haven’t reached the server."
 msgstr "有些更改还没有传到服务器。"
 
-msgid "Some changes or files in this copy may not have reached the others. If so, only you have them."
-msgstr "这个副本里可能有些更改或文件还没有传给其他人，只有你这里有。"
+msgid "Some changes or files in this copy may not have been sent yet. If so, only you have them."
+msgstr "这个副本里可能有些更改或文件还没有传出去，只有你这里有。"
 
 msgctxt "who"
 msgid "Somebody"
@@ -709,11 +712,17 @@ msgstr "接手乐器"
 msgid "Takes"
 msgstr "分段"
 
+msgid "The copies of the others and the one on the server stay as they are."
+msgstr "其他人和服务器上的副本不受影响。"
+
 msgid "The current recording hasn’t reached the server."
 msgstr "当前的录音还没有传到服务器。"
 
 msgid "The latest plug-in settings files and their edits may not reach the server."
 msgstr "最新的插件设置文件和相关更改可能来不及传到服务器。"
+
+msgid "The others keep their copies. Without yours, their changes no longer come together."
+msgstr "其他人的副本还在，但没有你这份副本，他们的更改就不能再合并到一起了。"
 
 msgid "The project was closed before all files of the others were here."
 msgstr "其他人的文件还没有全部传到，项目就关闭了。"
@@ -848,11 +857,14 @@ msgstr "{pending}{anyway}"
 msgid "“{name}” has been moved or replaced. Moss has left everything as it is."
 msgstr "“{name}”已被移走或替换。Moss 没有改动任何文件。"
 
+msgid "“{name}” is damaged or not a Moss project. Moss has left the folder as it is."
+msgstr "“{name}”已损坏，或者不是 Moss 项目。Moss 没有改动这个文件夹。"
+
+msgid "“{name}” is in the Trash. {error}"
+msgstr "“{name}”已移到废纸篓。{error}"
+
 msgid "“{name}” is not a Moss project. Choose a folder that ends in .moss."
 msgstr "“{name}”不是 Moss 项目。请选择以 .moss 结尾的文件夹。"
-
-msgid "“{name}” is not a Moss project. Moss has left the folder as it is."
-msgstr "“{name}”不是 Moss 项目。Moss 没有改动这个文件夹。"
 
 msgid "“{name}” is off the list, but not deleted. Open it again from {folder}."
 msgstr "“{name}”已从列表中移除，但没有删除。可以从 {folder} 重新打开。"

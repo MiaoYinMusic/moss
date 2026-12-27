@@ -14,8 +14,8 @@ use gpui::{
 };
 use moss_project_model::demo;
 use moss_project_session::{
-    Keyboards, Output, PersonState, PluginHost, Profile, Sent, Session, Setup, SystemPlugins,
-    Template, TemplateCopy,
+    Keyboards, Others, Output, PersonState, PluginHost, Profile, Sent, Session, Setup,
+    SystemPlugins, Template, TemplateCopy,
 };
 use moss_ui_kit::words::{self, Text};
 
@@ -527,16 +527,27 @@ pub fn perform(event: StartEvent, cx: &mut App) {
         }
         StartEvent::TrashProject { ref path, ref id } => {
             let store = cx.global::<Application>().store.clone();
-            let (path, id) = (path.clone(), id.clone());
-            let name = projects::name_of(&path);
-            let sent = cx.background_spawn(async move { store.before_trash(&path, id.as_deref()) });
+            let (name, path, id) = (projects::name_of(path), path.clone(), id.clone());
+            let look = move || {
+                let (store, path, id) = (store.clone(), path.clone(), id.clone());
+                async move { store.before_trash(&path, id.as_deref()) }
+            };
             cx.spawn(async move |cx| {
-                let answer = match sent.await {
-                    Ok(sent) => cx.update(|cx| ask_before_trash(&name, sent, cx)),
-                    Err(problem) => return cx.update(|cx| tell_about_list(problem, cx)),
-                };
-                if answer.await == Some(0) {
-                    cx.update(|cx| change_start(event, cx));
+                let mut told = None;
+                loop {
+                    let others = match cx.background_spawn(look()).await {
+                        Ok(others) => others,
+                        Err(problem) => return cx.update(|cx| tell_about_list(problem, cx)),
+                    };
+                    // Another Moss can have worked on it while the question waited.
+                    if told == Some(others) {
+                        return cx.update(|cx| change_start(event, cx));
+                    }
+                    let answer = cx.update(|cx| ask_before_trash(&name, others, cx));
+                    if answer.await != Some(0) {
+                        return;
+                    }
+                    told = Some(others);
                 }
             })
             .detach();
@@ -548,30 +559,43 @@ pub fn perform(event: StartEvent, cx: &mut App) {
     }
 }
 
-/// What could be lost comes first.
-fn ask_before_trash(name: &str, sent: Option<Sent>, cx: &mut App) -> Task<Option<usize>> {
+fn ask_before_trash(name: &str, others: Option<Others>, cx: &mut App) -> Task<Option<usize>> {
     let question = t!("Move the project “{name}” to the Trash?", name);
-    let warning = match sent {
-        Some(Sent::NotAll) => Some(t!(
-            "Some changes or files in this copy may not have reached the others. If so, only you \
-             have them."
+    let buttons = &[n!("Move to Trash"), n!("Cancel")];
+    ask(&question, &detail_before_trash(others), buttons, cx)
+}
+
+/// What could be lost comes first.
+fn detail_before_trash(others: Option<Others>) -> String {
+    let warning = others.and_then(|it| match it.sent {
+        _ if it.is_alone && it.is_host => None,
+        Sent::NotAll => Some(t!(
+            "Some changes or files in this copy may not have been sent yet. If so, only you have \
+             them."
         )),
-        Some(Sent::Unknown) => Some(t!(
+        Sent::Unknown => Some(t!(
             "Moss cannot tell whether the others have all changes and files of this copy."
         )),
-        Some(Sent::All) | None => None,
-    };
-    let others = t!("Copies that the others or the server have stay as they are.");
-    let detail = [
-        warning,
-        Some(t!(
-            "All its recordings go with it. Until you empty the Trash, you can put it back."
-        )),
-        sent.map(|_| others),
-    ];
-    let detail: Vec<_> = detail.into_iter().flatten().collect();
-    let buttons = &[n!("Move to Trash"), n!("Cancel")];
-    ask(&question, &detail.join("\n\n"), buttons, cx)
+        Sent::All => None,
+    });
+    let alone = others.filter(|it| it.is_alone).map(|it| match it.is_host {
+        true => t!("Nobody else has joined this project. Only you have it."),
+        false => t!(
+            "Moss knows of nobody else who has this project. The server keeps a copy. Unless that \
+             is in the session list, only the invitation opens it, so copy the invitation first."
+        ),
+    });
+    let recordings =
+        t!("All its recordings go with it. Until you empty the Trash, you can put it back.");
+    let copies = others.filter(|it| !it.is_alone).map(|it| match it.is_host {
+        true => t!(
+            "The others keep their copies. Without yours, their changes no longer come together."
+        ),
+        false => t!("The copies of the others and the one on the server stay as they are."),
+    });
+    let lines = [warning, alone, Some(recordings), copies];
+    let lines: Vec<_> = lines.into_iter().flatten().collect();
+    lines.join("\n\n")
 }
 
 /// The list may be older than what is wrong.
@@ -639,13 +663,16 @@ fn check(event: &StartEvent) -> Result<(), String> {
 }
 
 /// Where a project is that has left the list. Join does not find each shared one without it.
-fn place_of_forgotten(event: &StartEvent) -> Option<String> {
+fn place_of_forgotten(event: &StartEvent, cx: &App) -> Option<String> {
     let StartEvent::Forget { path } = event else {
         return None;
     };
-    let is_there = path.join("changes.log").is_file();
+    let open = project(cx).and_then(|it| it.read(cx).session().path());
+    let is_open = open.is_some_and(|it| it.canonicalize().is_ok_and(|it| it == *path));
+    let is_there = !is_open && path.join("changes.log").is_file();
     let folder = path.parent().filter(|_| is_there)?;
-    let (name, folder) = (projects::name_of(path), start_window::shown(folder));
+    let name = projects::short(&projects::name_of(path));
+    let folder = start_window::shown(folder);
     Some(t!(
         "“{name}” is off the list, but not deleted. Open it again from {folder}.",
         name,
@@ -671,7 +698,7 @@ fn change_start(event: StartEvent, cx: &mut App) {
             let _ = window.update(cx, |_, window, cx| match outcome {
                 Ok(outcome) => {
                     outcome.apply(&view, window, cx);
-                    if let Some(place) = place_of_forgotten(&event) {
+                    if let Some(place) = place_of_forgotten(&event, cx) {
                         view.update(cx, |view, cx| view.set_note(place, cx));
                     }
                 }
@@ -3050,7 +3077,7 @@ mod tests {
     }
 
     /// What stands below the question whether the song of the rig goes to the Trash.
-    fn detail_before_trash(rig: &Rig, cx: &mut TestAppContext) -> String {
+    fn asked_before_trash(rig: &Rig, cx: &mut TestAppContext) -> String {
         let path = rig.song();
         let id = moss_project_model::ProjectFolder::local_id_at(&path).ok();
         perform_and_wait(StartEvent::TrashProject { path, id }, cx);
@@ -3068,7 +3095,7 @@ mod tests {
         rig.close();
         begin(&rig, &[], cx);
         let ask = |rig: &Rig, cx: &mut TestAppContext| {
-            let detail = detail_before_trash(rig, cx);
+            let detail = asked_before_trash(rig, cx);
             cx.simulate_prompt_answer("Cancel");
             cx.run_until_parked();
             detail
@@ -3098,7 +3125,7 @@ mod tests {
         assert_eq!(ask(&rig, cx), format!("{unknown}\n\n{rest}"));
 
         // Something new is there when the answer comes, so the question comes again.
-        detail_before_trash(&rig, cx);
+        asked_before_trash(&rig, cx);
         let unfinished = rig.song().join("unfinished");
         std::fs::create_dir_all(&unfinished).unwrap();
         std::fs::write(unfinished.join("take.caf"), b"cut off").unwrap();
@@ -3134,10 +3161,11 @@ mod tests {
         cx.update(close_project);
         cx.run_until_parked();
         // Nobody could reach the copy on the server any more.
-        let alone = "Moss knows of nobody else who has this project. The server keeps a copy, but \
-                     unless it is in the list there, only the invitation opens it. Copy that first.";
+        let alone = "Moss knows of nobody else who has this project. The server keeps a copy. \
+                     Unless that is in the session list, only the invitation opens it, so copy \
+                     the invitation first.";
         assert_eq!(
-            detail_before_trash(&rig, cx),
+            asked_before_trash(&rig, cx),
             format!("{alone}\n\n{RECORDINGS}")
         );
         cx.simulate_prompt_answer("Cancel");
@@ -3163,7 +3191,7 @@ mod tests {
         cx.run_until_parked();
         let others = "The copies of the others and the one on the server stay as they are.";
         assert_eq!(
-            detail_before_trash(&rig, cx),
+            asked_before_trash(&rig, cx),
             format!("{RECORDINGS}\n\n{others}")
         );
     }
