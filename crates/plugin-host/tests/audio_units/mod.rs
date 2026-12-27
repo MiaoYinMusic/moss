@@ -257,6 +257,13 @@ pub(super) fn fixture(_: &Plugins) {
     hung.wait_for_health(|h| matches!(h, Health::Ended(_)));
 }
 
+pub(super) fn a_wrapped_view_fills_its_window(_: &Plugins) {
+    let rig = load(&fixture_unit(*b"view"), false);
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    let shown = wait_for(rig.process.text_of(component::LEVEL, 0.), LONG);
+    assert_eq!(shown.unwrap().unwrap(), "1014 x 804 at 0, 0");
+}
+
 fn busy_octave(code: [u8; 4]) {
     for offline in [true, false] {
         for split in [false, true] {

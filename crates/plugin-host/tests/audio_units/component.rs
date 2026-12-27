@@ -7,11 +7,15 @@
 use objc2::rc::Retained;
 use objc2_audio_toolbox::*;
 use objc2_core_audio_types::*;
-use objc2_core_foundation::CFString;
-use objc2_foundation::{NSArray, NSDictionary, NSString};
+use objc2_core_foundation::{CFRetained, CFString};
+use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+// Named, because an example includes this file from another folder.
+#[path = "view.rs"]
+mod view;
 
 pub const LEVEL: u32 = 0x9000_0001;
 const GAIN: u32 = u32::from_be_bytes(*b"gain");
@@ -30,7 +34,9 @@ const OCTAVE: u32 = u32::from_be_bytes(*b"octv");
 const BUSY_OCTAVE: u32 = u32::from_be_bytes(*b"boct");
 /// Like BUSY_OCTAVE, but sends each note as soon as it gets it.
 const FORWARD: u32 = u32::from_be_bytes(*b"fwrd");
-const MODES: [u32; 11] = [
+/// Has a view, and tells its size as the text of the parameter.
+const VIEW: u32 = u32::from_be_bytes(*b"view");
+const MODES: [u32; 12] = [
     GAIN,
     TONE,
     CRASH,
@@ -42,6 +48,7 @@ const MODES: [u32; 11] = [
     OCTAVE,
     BUSY_OCTAVE,
     FORWARD,
+    VIEW,
 ];
 
 pub fn id(code: [u8; 4]) -> [u8; 16] {
@@ -226,20 +233,22 @@ unsafe extern "C" fn remove(
 }
 
 unsafe extern "C" fn info(
-    _: Unit,
+    unit: Unit,
     property: u32,
     _: u32,
     _: u32,
     size: *mut u32,
     writable: *mut u8,
 ) -> i32 {
-    if property != kAudioUnitProperty_ParameterList {
-        return -10879;
-    }
-    // SAFETY: optional writable property metadata.
+    // SAFETY: the live instance, and optional writable property metadata.
     unsafe {
+        let bytes = match property {
+            kAudioUnitProperty_ParameterList => 4,
+            kAudioUnitProperty_CocoaUI if (*unit).mode == VIEW => 16,
+            _ => return -10879,
+        };
         if !size.is_null() {
-            *size = 4
+            *size = bytes
         }
         if !writable.is_null() {
             *writable = 0
@@ -287,6 +296,15 @@ unsafe extern "C" fn get(
                 let names = NSArray::from_retained_slice(&[NSString::from_str("Octave")]);
                 out.cast::<*mut NSArray<NSString>>()
                     .write(Retained::into_raw(names));
+            }
+            kAudioUnitProperty_CocoaUI if (*unit).mode == VIEW => {
+                let (bundle, class) = view::factory();
+                out.cast::<(*mut NSURL, *mut NSString)>()
+                    .write((Retained::into_raw(bundle), Retained::into_raw(class)));
+            }
+            kAudioUnitProperty_ParameterStringFromValue if (*unit).mode == VIEW => {
+                let text = CFRetained::into_raw(CFString::from_str(&view::shown()));
+                (*out.cast::<AudioUnitParameterStringFromValue>()).outString = text.as_ptr();
             }
             kAudioUnitProperty_ClassInfo => out
                 .cast::<*mut NSDictionary>()
