@@ -2144,6 +2144,10 @@ msgctxt "why"
 msgid "expected an Audio Unit settings dictionary"
 msgstr "不是音频单元的设置词典"
 
+msgctxt "why"
+msgid "incomplete"
+msgstr "不完整"
+
 msgctxt "reason"
 msgid "invalid CLAP id"
 msgstr "CLAP ID 无效"
@@ -2159,10 +2163,6 @@ msgstr "无法访问（{error}）"
 msgctxt "reason"
 msgid "it has no plugin factory"
 msgstr "它没有插件工厂"
-
-msgctxt "why"
-msgid "it is incomplete"
-msgstr "它不完整"
 
 msgctxt "reason"
 msgid "it is not a bundle"
