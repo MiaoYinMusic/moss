@@ -99,8 +99,11 @@ impl Editor {
             && let Some(requested) = requested
             && requested != self.previous.get()
         {
+            // The container can shrink or stretch the view on the way. Some views
+            // notice their final size only in setFrame:.
             self.window.resize(requested);
-            self.view.setFrameSize(requested.into());
+            self.view
+                .setFrame(NSRect::new(NSPoint::ZERO, requested.into()));
         } else if window != self.previous.get() {
             self.window.resize_container(window);
             self.view.setFrameSize(window.into());
