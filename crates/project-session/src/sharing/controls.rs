@@ -256,6 +256,11 @@ impl Session {
         self.sharing.is_by_invitation()
     }
 
+    /// Why this song cannot be shared, wherever it would go.
+    pub fn check_sharing(&self) -> Result<(), SessionError> {
+        super::check_alternatives(&self.core.editor)
+    }
+
     pub fn share_target(&self) -> ShareTarget {
         match self.sharing.belongs_to(&self.core) {
             Some(moss_sharing::Address::Local(_)) => return ShareTarget::AgainHere,
