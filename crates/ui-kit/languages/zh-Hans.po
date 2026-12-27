@@ -6,6 +6,10 @@ msgstr ""
 "X-Stop: 。\n"
 
 msgctxt "list"
+msgid " and "
+msgstr "、"
+
+msgctxt "list"
 msgid ", "
 msgstr "、"
 
@@ -357,7 +361,7 @@ msgid "Delete Visible Automation on Selected Track"
 msgstr "删除所选轨道上可见的自动化"
 
 msgid "Delete {name} Automation"
-msgstr "删除 {name} 自动化"
+msgstr "删除“{name}”的自动化"
 
 msgid "Delete {n} Track"
 msgid_plural "Delete {n} Tracks"
@@ -416,7 +420,7 @@ msgid "Export"
 msgstr "导出"
 
 msgid "Expression"
-msgstr "表达"
+msgstr "表达式"
 
 msgid "Extend Track Selection Down"
 msgstr "向下扩展轨道选择"
@@ -1071,7 +1075,7 @@ msgid "Quantize Selected Regions"
 msgstr "量化所选片段"
 
 msgid "Quantize Time"
-msgstr "量化时间"
+msgstr "时间量化"
 
 msgid "Quick Swipe Comping"
 msgstr "快速扫动合成"
@@ -1674,10 +1678,10 @@ msgid "Window"
 msgstr "窗口"
 
 msgid "Without Effects"
-msgstr "无效果"
+msgstr "不含效果"
 
 msgid "Without effects · "
-msgstr "无效果 · "
+msgstr "不含效果 · "
 
 msgid "Without them, their regions stay silent in the copy for good. Moss can wait, and then save the copy by itself."
 msgstr "缺少这些文件，副本里对应的片段会一直没有声音。Moss 可以等文件传齐，再自动保存副本。"
@@ -1754,7 +1758,7 @@ msgid_plural "{action}  ·  {n} samples"
 msgstr[0] "{action}  ·  {n} 个采样"
 
 msgid "{bpm} BPM   at  {position}"
-msgstr "{bpm} BPM   位于  {position}"
+msgstr "{bpm} BPM  ·  位于  {position}"
 
 msgid "{chosen} selected"
 msgstr "已选择 {chosen} 个"
@@ -1769,7 +1773,7 @@ msgid "{day} at {time} · {seconds} seconds. Recover this recording where it sta
 msgstr "{day} {time} · {seconds} 秒。要把这段录音恢复到原来的位置吗？"
 
 msgid "{input} and following"
-msgstr "从 {input} 起依次"
+msgstr "从 {input} 起依次分配"
 
 msgid "{key}    {position}    Length {length} ticks    Vel {velocity}"
 msgstr "{key}    {position}    长度 {length} 音位    力度 {velocity}"

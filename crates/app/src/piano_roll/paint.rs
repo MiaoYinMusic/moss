@@ -340,8 +340,8 @@ impl PianoRoll {
                 bar.child(
                     div()
                         .debug_selector(|| "roll-chosen".into())
-                        .min_w_0()
-                        .truncate()
+                        // Other languages can need more room than there is.
+                        .when(!words::is_english(), |label| label.min_w_0().truncate())
                         .text_color(theme::text_dim())
                         .child(t!("{chosen} selected", chosen)),
                 )

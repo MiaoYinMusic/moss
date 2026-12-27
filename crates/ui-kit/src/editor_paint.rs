@@ -90,15 +90,18 @@ pub fn label_width(text: &str, window: &Window) -> Pixels {
     shaped(text.into(), theme::text(), window).width
 }
 
-/// Of a box with such a label and `margins` on both sides together. In English the guess is wide
-/// enough. In other languages the box grows in steps, so that it is still while numbers change.
+/// Of a box with such a label and `margins` on both sides together. The guess is only for English.
 pub fn tag_width(text: &str, guess: f32, margins: f32, window: &Window) -> Pixels {
-    const STEP: Pixels = px(12.0);
-    let needed = label_width(text, window) + px(margins);
     match words::is_english() {
-        true => needed.max(px(guess)),
-        false => STEP * (needed / STEP).ceil(),
+        true => px(guess),
+        false => in_steps(label_width(text, window) + px(margins)),
     }
+}
+
+/// So that a box is still while the numbers in it change.
+fn in_steps(needed: Pixels) -> Pixels {
+    const STEP: Pixels = px(12.0);
+    STEP * (needed / STEP).ceil()
 }
 
 /// What is being dragged, in words next to the pointer.
@@ -133,5 +136,12 @@ mod tests {
                 assert_eq!(tag_width(text, 40.0, 8.0, window), px(40.0));
             }
         });
+    }
+
+    #[test]
+    fn a_measured_tag_has_room_and_is_still_while_numbers_change() {
+        assert_eq!(in_steps(px(60.0)), px(60.0));
+        assert_eq!(in_steps(px(61.0)), px(72.0));
+        assert_eq!(in_steps(px(70.0)), px(72.0));
     }
 }

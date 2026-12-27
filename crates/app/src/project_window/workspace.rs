@@ -20,7 +20,6 @@ use crate::macos::{self, MicrophoneAccess};
 use crate::presenters::people::call_problem;
 use crate::project_window::notifications::Notices;
 use crate::widgets::theme;
-use moss_ui_kit::words;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Selection {
@@ -1101,7 +1100,7 @@ impl Workspace {
                 let names = missing.map(|slot| format!("“{}”", slot.device.name()));
                 t!(
                     "You hear it without {names} until its owner’s Mac has sent the sound.",
-                    names = words::listed(&names.collect::<Vec<_>>())
+                    names = names.collect::<Vec<_>>().join(t!(" and " as list))
                 )
             }
         })

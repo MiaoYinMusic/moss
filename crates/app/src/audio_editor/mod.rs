@@ -790,13 +790,14 @@ impl AudioEditor {
                 let before = region.map(|r| r.flex.heard_at(held.frame as f64).round() as i64);
                 let is_moved = before != Some(held.heard_at());
                 if is_moved || held.is_new {
+                    let label = match (is_moved, held.points.len()) {
+                        (true, _) => n!("Move Flex Marker"),
+                        (false, 1) => n!("Add Flex Marker"),
+                        (false, _) => n!("Add Flex Markers"),
+                    };
                     cx.emit(AudioEvent::Flex {
                         clip: held.clip,
-                        label: match (is_moved, held.points.len()) {
-                            (true, _) => n!("Move Flex Marker").0,
-                            (false, 1) => n!("Add Flex Marker").0,
-                            (false, _) => n!("Add Flex Markers").0,
-                        },
+                        label: label.0,
                         points: held.points,
                     });
                 }

@@ -415,25 +415,25 @@ fn edit(
     event: &RollEvent,
 ) -> Result<Vec<u128>, EditError> {
     let label = match event {
-        RollEvent::Add { .. } => n!("Add Note").0,
-        RollEvent::Move { .. } => n!("Move Notes").0,
-        RollEvent::Copy { .. } => n!("Copy Notes").0,
-        RollEvent::Cut { .. } => n!("Cut Notes").0,
-        RollEvent::Paste { .. } => n!("Paste Notes").0,
-        RollEvent::Repeat { .. } => n!("Repeat Notes").0,
-        RollEvent::MoveToPlayhead { .. } => n!("Move Notes to Playhead").0,
-        RollEvent::Split { .. } => n!("Split Notes").0,
-        RollEvent::Join { .. } => n!("Join Notes").0,
-        RollEvent::ForceLegato { .. } => n!("Force Legato").0,
-        RollEvent::RemoveOverlaps { .. } => n!("Remove Overlaps").0,
-        RollEvent::Resize { .. } => n!("Resize Notes").0,
-        RollEvent::Delete { .. } => n!("Delete Notes").0,
-        RollEvent::SetVelocity { .. } => n!("Change Velocity").0,
-        RollEvent::Quantize { .. } => n!("Quantize Notes").0,
-        RollEvent::Transpose { .. } => n!("Transpose Notes").0,
+        RollEvent::Add { .. } => n!("Add Note"),
+        RollEvent::Move { .. } => n!("Move Notes"),
+        RollEvent::Copy { .. } => n!("Copy Notes"),
+        RollEvent::Cut { .. } => n!("Cut Notes"),
+        RollEvent::Paste { .. } => n!("Paste Notes"),
+        RollEvent::Repeat { .. } => n!("Repeat Notes"),
+        RollEvent::MoveToPlayhead { .. } => n!("Move Notes to Playhead"),
+        RollEvent::Split { .. } => n!("Split Notes"),
+        RollEvent::Join { .. } => n!("Join Notes"),
+        RollEvent::ForceLegato { .. } => n!("Force Legato"),
+        RollEvent::RemoveOverlaps { .. } => n!("Remove Overlaps"),
+        RollEvent::Resize { .. } => n!("Resize Notes"),
+        RollEvent::Delete { .. } => n!("Delete Notes"),
+        RollEvent::SetVelocity { .. } => n!("Change Velocity"),
+        RollEvent::Quantize { .. } => n!("Quantize Notes"),
+        RollEvent::Transpose { .. } => n!("Transpose Notes"),
         _ => return Err(EditError::Impossible(n!("Select notes to edit.").0)),
     };
-    editor.group(label, |e| {
+    editor.group(label.0, |e| {
         let ids = apply_event(e, clip, head, event)?;
         // Drawing and dragging use source positions directly. A start
         // dropped beyond the pass asks for more room, just like a paste.
@@ -566,15 +566,11 @@ fn apply_event(
             let legato = matches!(event, RollEvent::ForceLegato { .. });
             let mut notes = selected(editor, source, ids);
             Note::connect(&mut notes, legato, None);
-            editor.change_notes(
-                source,
-                &notes,
-                if legato {
-                    n!("Force Legato").0
-                } else {
-                    n!("Remove Overlaps").0
-                },
-            )?;
+            let label = match legato {
+                true => n!("Force Legato"),
+                false => n!("Remove Overlaps"),
+            };
+            editor.change_notes(source, &notes, label.0)?;
             ids
         }
         RollEvent::SetVelocity { values } => {

@@ -273,16 +273,13 @@ impl Timeline {
         let Some(Gesture::Chord(d)) = &self.gesture else {
             return None;
         };
+        let name = d.grabbed.chord.symbol();
         let position = self.position_text(d.anchor() + d.by?, cx);
-        let word = if matches!(d.part, Part::Right) {
-            "until"
-        } else {
-            "at"
+        let text = match d.part {
+            Part::Right => t!("{name}   until  {position}", name, position),
+            _ => t!("{name}   at  {position}", name, position),
         };
-        Some((
-            d.now,
-            format!("{}   {word}  {position}", d.grabbed.chord.symbol()),
-        ))
+        Some((d.now, text))
     }
 
     /// Cut the visible destinations out of the old spans before drawing the drop.
