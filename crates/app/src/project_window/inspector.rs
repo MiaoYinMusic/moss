@@ -1006,12 +1006,13 @@ fn box_frame() -> Div {
 }
 
 fn header(label: &'static str) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .h(px(26.))
-        .gap_1()
-        .child(div().w(px(70.)).text_color(theme::text_dim()).child(label))
+    div().flex().items_center().h(px(26.)).gap_1().child(
+        div()
+            .w(px(70.))
+            .truncate()
+            .text_color(theme::text_dim())
+            .child(label),
+    )
 }
 
 impl Render for Inspector {

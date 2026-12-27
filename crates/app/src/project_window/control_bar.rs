@@ -1201,6 +1201,7 @@ fn caption(text: &'static str) -> Div {
     div()
         .text_size(px(9.0))
         .line_height(px(11.0))
+        .whitespace_nowrap()
         .text_color(theme::text_dim())
         .child(text)
 }

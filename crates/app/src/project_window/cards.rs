@@ -292,6 +292,7 @@ pub fn labelled(width: f32, label: &'static str, content: impl IntoElement) -> D
     let label = div()
         .flex_none()
         .w(px(width))
+        .truncate()
         .text_size(px(12.0))
         .text_color(rgb(LABEL))
         .child(label);

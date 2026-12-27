@@ -456,7 +456,10 @@ impl Dialog {
                 cx.notify();
             }))
         });
-        row(label.look_up(), div().flex().gap_1().children(buttons))
+        row(
+            label.look_up(),
+            div().flex().flex_wrap().gap_1().children(buttons),
+        )
     }
 
     fn check(
