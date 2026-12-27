@@ -2098,6 +2098,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_language_that_is_not_saved_promises_nothing(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        let size = size(px(WIDTH), px(Tab::General.height()));
+        rig.cx.simulate_resize(size);
+        let file = rig.folder.join("settings.txt");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        rig.click("language");
+        rig.click("language-2");
+        assert_eq!(
+            rig.cx
+                .read(|cx| rig.view.read(cx).current.read(cx).language.clone()),
+            None
+        );
+        assert!(!rig.shows("language-later"));
+        let problem = rig.cx.debug_bounds("settings-problem").unwrap();
+        assert!(problem.bottom() <= size.height, "{problem:?}");
+        std::fs::remove_dir(&file).unwrap();
+        rig.click("language");
+        rig.click("language-2");
+        assert_eq!(rig.saved().language.as_deref(), Some("zh-Hans"));
+        assert!(rig.shows("language-later") && !rig.shows("settings-problem"));
+    }
+
+    #[gpui::test]
     fn the_language_of_another_moss_stays_until_there_is_a_choice(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
         rig.click("General");

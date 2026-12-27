@@ -2346,6 +2346,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_restart_for_the_language_keeps_the_promise_of_an_update(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        cx.update(|cx| {
+            settings_window::change_settings(cx, |s| s.update_by_itself = false).unwrap();
+            place.stage_with_notes("Louder.", cx);
+            updates::check(cx);
+        });
+        cx.run_until_parked();
+        updates::tests::click(cx, "later");
+        cx.run_until_parked();
+        cx.update(restart);
+        cx.run_until_parked();
+        assert!(cx.update(Place::take_restart).is_some());
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 99.1.0 (abc1234)");
+    }
+
+    #[gpui::test]
     fn what_nobody_can_open_again_only_quits(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Ann");
         begin(&rig, &[], cx);

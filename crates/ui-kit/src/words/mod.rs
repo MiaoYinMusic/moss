@@ -1343,6 +1343,37 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         }
     }
 
+    /// Only `Flex` needs a space there, and no quotation mark does.
+    #[test]
+    fn what_has_changed_stands_well_in_a_sentence() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (english, expected) in [
+            (
+                "Ann has changed the flex markers since",
+                "Ann 后来更改了 Flex 标记",
+            ),
+            (
+                "You have deleted the track of the pitch note",
+                "你后来删除了 Flex Pitch 音符所在的轨道",
+            ),
+            (
+                "You have changed the marker “Verse” since",
+                "你后来更改了标记“Verse”",
+            ),
+            (
+                "Ann uses an output of “Synth” on “Bass”",
+                "Ann 使用了“Bass”上的“Synth”的输出",
+            ),
+            (
+                "Ann uses an output of the plug-in “Synth”",
+                "Ann 使用了插件“Synth”的输出",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
     #[test]
     fn a_name_that_somebody_gave_stays_even_if_it_is_a_word_of_the_window() {
         let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
