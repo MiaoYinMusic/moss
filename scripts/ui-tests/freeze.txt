@@ -1,6 +1,6 @@
 # scripts/ui-tests/run-one-window.sh target/freeze scripts/ui-tests/freeze.txt --demo --clips 8
 window main
-size 1440,900
+size 1440,928
 wait-idle
 
 # The notes on the first track get a synth.
@@ -17,19 +17,19 @@ wait-gone #effect-close
 wait-idle
 state frozen.txt
 shot frozen.png
-right 300,160
+right 300,188
 wait-for "Unfreeze Track"
 shot menu.png
 key escape
 wait-gone "Unfreeze Track"
 
 # The region stays, although the button is still down.
-down 535,150
-move 545,150
-move 595,150
+down 535,178
+move 545,178
+move 595,178
 wait-for #unfreeze
 shot refused.png
-up 655,150
+up 655,178
 wait-state "start 0 length 245760"
 click #instrument-slot
 wait-gone #effect-close 0
@@ -39,7 +39,7 @@ shot plug-in.png
 click #unfreeze
 wait-state "here Ready"
 wait-gone #unfreeze
-drag 535,150 655,150
+drag 535,178 655,178
 wait-state "start 61440 length 245760"
 shot moved.png
 

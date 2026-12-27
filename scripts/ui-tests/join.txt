@@ -72,9 +72,9 @@ key f
 key cmd-shift-z
 wait-state 0 "Comp A"
 wait-idle
-drag 712,655 1195,655
+drag 712,683 1195,683
 wait-state "loops until 368640"
-right 540,675
+right 540,703
 wait-for "Join Loops into One Region"
 shot looped.png
 click "Join Loops into One Region"

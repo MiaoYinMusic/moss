@@ -1,17 +1,17 @@
 # scripts/ui-tests/run-one-window.sh target/stack-dialog scripts/ui-tests/stack-dialog.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
 
 # One track. A click only chooses, and Escape changes nothing.
-click 267,243
+click 267,271
 key cmd-shift-d
 wait-for #stack-tracks "Drums"
-move 20,860
+move 20,888
 wait-idle
 shot summing.png
 click #folder-stack
-move 20,860
+move 20,888
 wait-idle
 shot folder.png
 key escape
@@ -19,7 +19,7 @@ wait-gone #create-stack
 wait-state 0 "  stack "
 
 # Three tracks. F, S and the arrow are for the name. It is one step with the color.
-click 267,411 shift
+click 267,439 shift
 key cmd-shift-d
 wait-for #stack-tracks "Drums, Bass, Guitar"
 key tab
@@ -41,7 +41,7 @@ wait-gone #create-stack
 wait-state 3 "  stack "
 wait-state 4 "First Songs"
 wait-idle
-move 20,860
+move 20,888
 shot created.png
 key cmd-z
 wait-state 0 "First Songs"
@@ -52,27 +52,27 @@ wait-state 0 "First Songs"
 
 # Eleven tracks, the first ones with long names. S is for the dialog while Musical Typing
 # is open.
-click 267,159
+click 267,187
 key alt-cmd-a
 key alt-cmd-a
 key alt-cmd-a
 wait-idle
-click 267,243
-click 267,411 shift
+click 267,271
+click 267,439 shift
 key shift-enter
 key cmd-a
 type Background Vocals, Doubled in the Chorus
 key enter
 wait-idle
 key cmd-k
-click 267,159
-click 267,747 shift
+click 267,187
+click 267,775 shift
 key shift-down
 key shift-down
 key shift-down
 key cmd-shift-d
 wait-for #stack-tracks "11 Tracks: Synth, Background Vocals"
-move 20,860
+move 20,888
 wait-idle
 shot many.png
 key s
@@ -83,15 +83,15 @@ wait-state 0 "  stack "
 key cmd-k
 
 # Stereo Out can't go in.
-click 267,159
-click 167,882 cmd
+click 267,187
+click 167,910 cmd
 key cmd-shift-d
 wait-for #stack-problem "Stereo Out"
 click #create-stack
 key enter
 wait-for #stack-problem
 wait-state 0 "  stack "
-move 20,860
+move 20,888
 wait-idle
 shot refused.png
 click #cancel-track
