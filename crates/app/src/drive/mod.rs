@@ -28,7 +28,7 @@ use moss_project_session::{OfflineInput, Session};
 
 use crate::application::{self, OpenRequests, Parts};
 use crate::drive::plugins::WithoutWindows;
-use crate::{Args, widgets};
+use crate::{Args, settings, widgets};
 
 const FRAME: Duration = Duration::from_millis(16);
 /// How long a command waits for a window, for example while a project opens.
@@ -36,6 +36,9 @@ const WINDOW_LIMIT: Duration = Duration::from_secs(15);
 /// How long it looks for what a command should click.
 const TARGET_LIMIT: Duration = Duration::from_secs(3);
 type Position = Point<Pixels>;
+/// With `--language settings`, Moss starts in the language that its profile names. It takes the
+/// computer for an English one.
+pub const AS_SET: &str = "settings";
 
 #[derive(Default)]
 pub struct Options {
@@ -263,6 +266,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
     };
     marks::start(args.language.as_deref());
     let folder = args.profile.clone().unwrap_or_else(settings_folder);
+    if args.language.as_deref() == Some(AS_SET) {
+        settings::start_language("en", Some(&folder));
+    }
     let (mut parts, notice) = match Parts::open(&args, &folder) {
         Ok(parts) => parts,
         Err(error) => {

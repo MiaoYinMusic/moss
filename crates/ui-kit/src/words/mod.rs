@@ -16,8 +16,14 @@ use std::sync::OnceLock;
 
 const LANGUAGES: &[Language] = include!(concat!(env!("OUT_DIR"), "/languages.rs"));
 
+/// English is no file, as it stands in the code.
+const ENGLISH: (&str, &str) = ("en", "English");
+
 /// Unset is English.
 static CHOSEN: OnceLock<Table> = OnceLock::new();
+
+/// What fits the computer. Unset is English, too, so no test depends on where it runs.
+static SYSTEM: OnceLock<&str> = OnceLock::new();
 
 /// A pattern with fewer letters of its own, such as “{what}. {why}”, would match everything,
 /// unless a context says where it is looked for.
@@ -54,6 +60,12 @@ const ANOTHER: usize = 1 << 20;
 struct Language {
     /// The name of the file.
     code: &'static str,
+    /// In itself, and never translated.
+    name: &'static str,
+    /// The computers that get it speak a language that begins like this.
+    system: &'static [&'static str],
+    /// Where macOS looks first for letters that its own font does not have.
+    fonts: &'static [&'static str],
     /// Chooses among the forms, see [`plural`].
     plural: &'static str,
     /// Ends a sentence.
@@ -90,10 +102,62 @@ struct Pattern {
     names: Vec<&'static str>,
 }
 
+/// The code and the name of each language.
+pub fn languages() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let files = LANGUAGES.iter().map(|it| (it.code, it.name));
+    std::iter::once(ENGLISH).chain(files)
+}
+
+/// The language of the computer, as it names the one that its user likes best, such as
+/// `zh-Hant-TW` or `en_GB.UTF-8`. Only before [`start`].
+pub fn follow(computer: &str) {
+    let _ = SYSTEM.set(fitting(computer, LANGUAGES));
+}
+
+/// The code of the language that fits the computer.
+pub fn system() -> &'static str {
+    SYSTEM.get().copied().unwrap_or(ENGLISH.0)
+}
+
+/// The code of the language to start with. Without a choice, and if only another Moss knows it,
+/// that is the one of the computer.
+pub fn chosen(choice: Option<&str>) -> &'static str {
+    let mut codes = languages().map(|(code, _)| code);
+    let known = choice.and_then(|choice| codes.find(|code| *code == choice));
+    known.unwrap_or_else(system)
+}
+
+/// The language whose beginning fits best, so that a file for `zh-Hant` can come beside one for
+/// `zh`.
+fn fitting(computer: &str, languages: &[Language]) -> &'static str {
+    let tag = computer.split(['.', '@']).next().unwrap_or_default();
+    let tag = tag.replace('_', "-").to_lowercase();
+    let fits = |beginning: &&&str| {
+        let rest = tag.strip_prefix(&beginning.to_lowercase());
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    };
+    let longest = languages.iter().filter_map(|it| {
+        let beginnings = it.system.iter().filter(fits);
+        Some((beginnings.map(|it| it.len()).max()?, it.code))
+    });
+    (longest.max_by_key(|(letters, _)| *letters)).map_or(ENGLISH.0, |(_, code)| code)
+}
+
+/// The code of the language that the window has now.
+pub fn running() -> &'static str {
+    CHOSEN.get().map_or(ENGLISH.0, |table| table.language.code)
+}
+
+/// Where macOS looks first for the letters that its own font does not have. English has none, so
+/// a Chinese name looks there as macOS wants it.
+pub fn fonts() -> &'static [&'static str] {
+    CHOSEN.get().map_or(&[], |table| table.language.fonts)
+}
+
 /// Before anything is shown, and only once. Returns false if there is no such language.
 pub fn start(code: &str) -> bool {
     let language = match code {
-        "en" => return true,
+        code if code == ENGLISH.0 => return true,
         #[cfg(any(test, feature = "drive"))]
         "test" => LANGUAGES.first().map(|it| it.instead(marked)),
         #[cfg(any(test, feature = "drive"))]
@@ -627,6 +691,7 @@ impl Language {
         });
         let entries: Vec<_> = entries.collect();
         Self {
+            code: ENGLISH.0,
             plural: "n != 1",
             stop: ".",
             entries: entries.leak(),
@@ -760,7 +825,7 @@ mod tests {
     /// As `build.rs` takes it in.
     pub(super) fn table(entries: &str) -> Table {
         Table::new(language(&format!(
-            "msgid \"\"\nmsgstr \"\"\n\"X-Stop: 。\\n\"\n\
+            "msgid \"\"\nmsgstr \"X-Name: 中文\\nX-System: zh\\n\"\n\"X-Stop: 。\\n\"\n\
              \"Plural-Forms: nplurals=1; plural=0;\\n\"\n\n{entries}"
         )))
     }
@@ -778,6 +843,9 @@ mod tests {
         });
         Language {
             code: "xx",
+            name: file.name.leak(),
+            system: &[],
+            fonts: &[],
             plural: file.plural.leak(),
             stop: file.stop.leak(),
             entries: entries.collect::<Vec<_>>().leak(),
@@ -845,7 +913,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
 
     #[test]
     fn a_capital_letter_and_a_full_stop_that_were_added_do_not_matter() {
-        let german = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
+        let german = "msgid \"\"\nmsgstr \"X-Name: Deutsch\\nX-System: de\\n\"\n\
+            \"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
             msgid \"the file {name} is gone\"\nmsgstr \"es gibt die Datei {name} nicht mehr\"\n";
         let german = Table::new(language(german));
         let error = "The file a.wav is gone.";
@@ -1012,7 +1081,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         ] {
             assert_eq!(table.say("", english), expected);
         }
-        let german = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
+        let german = "msgid \"\"\nmsgstr \"X-Name: Deutsch\\nX-System: de\\n\"\n\
+            \"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
             msgid \"Nothing goes with {what}.\"\nmsgstr \"Mit {what:dative} geht nichts.\"\n\n\
             msgctxt \"what\"\nmsgid \"the bus\"\nmsgstr \"der Bus\"\n\n\
             msgctxt \"dative\"\nmsgid \"the track\"\nmsgstr \"der Spur\"\n\n\
@@ -1044,7 +1114,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
 
     #[test]
     fn the_rule_of_the_file_chooses_the_form() {
-        let polish = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=3; plural=n==1 ? 0 : \"\n\
+        let polish = "msgid \"\"\nmsgstr \"X-Name: Polski\\nX-System: pl\\n\"\n\
+            \"Plural-Forms: nplurals=3; plural=n==1 ? 0 : \"\n\
             \"n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2;\\n\"\n\n\
             msgid \"{n} file of {name}\"\nmsgid_plural \"{n} files of {name}\"\n\
             msgstr[0] \"plik {name}\"\nmsgstr[1] \"{n} pliki {name}\"\n\
@@ -1575,5 +1646,71 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         assert!(start("en"));
         assert!(!start("xx"));
         assert!(LANGUAGES.iter().any(|it| it.code == "zh-Hans"));
+    }
+
+    #[test]
+    fn only_a_chinese_computer_gets_chinese() {
+        for computer in [
+            "zh",
+            "zh-Hans-CN",
+            "zh-Hant-TW",
+            "zh-HK",
+            "zh_CN.UTF-8",
+            "zh_TW.UTF-8@radical",
+            "ZH-hans",
+            "yue-Hant",
+            "yue",
+        ] {
+            assert_eq!(fitting(computer, LANGUAGES), "zh-Hans", "{computer}");
+        }
+        for computer in [
+            "en-CN", "en", "ja", "ja-JP", "zha", "zhx-CN", "de_CH", "C", "",
+        ] {
+            assert_eq!(fitting(computer, LANGUAGES), "en", "{computer}");
+        }
+    }
+
+    #[test]
+    fn the_longest_beginning_wins() {
+        let file = |code, system| Language {
+            code,
+            system,
+            ..LANGUAGES[0]
+        };
+        let languages = [
+            file("zh-Hant", &["zh-Hant", "zh-TW", "yue"]),
+            file("zh-Hans", &["zh"]),
+        ];
+        for (computer, code) in [
+            ("zh-Hant-TW", "zh-Hant"),
+            ("zh_TW.UTF-8", "zh-Hant"),
+            ("yue-Hans", "zh-Hant"),
+            ("zh-Hans-TW", "zh-Hans"),
+            ("zh-HK", "zh-Hans"),
+        ] {
+            assert_eq!(fitting(computer, &languages), code, "{computer}");
+        }
+    }
+
+    /// Here, the computer counts as English.
+    #[test]
+    fn a_choice_that_nobody_knows_is_none() {
+        for (choice, code) in [
+            (None, "en"),
+            (Some("en"), "en"),
+            (Some("zh-Hans"), "zh-Hans"),
+            (Some("zh-hans"), "en"),
+            (Some("tlh"), "en"),
+            (Some(""), "en"),
+        ] {
+            assert_eq!(chosen(choice), code, "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn every_language_has_a_name_for_the_setting() {
+        let languages: Vec<_> = languages().collect();
+        assert_eq!(languages, [("en", "English"), ("zh-Hans", "简体中文")]);
+        assert_eq!(LANGUAGES[0].fonts, ["PingFang SC"]);
     }
 }
