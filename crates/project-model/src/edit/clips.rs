@@ -407,7 +407,7 @@ impl Editor {
     /// Moves regions, also to other tracks. Notes take the sound of the new
     /// track when it has one, see [`Self::sound_after`].
     pub fn move_clips(&mut self, targets: &[ClipTarget]) -> Result<(), EditError> {
-        let label = title("Move", targets.len(), "Region");
+        let label = title(targets.len(), "Move Region", "Move {n} Regions");
         self.edit(ChangeKind::Edit, &label, |editor| {
             let mut targets = targets.to_vec();
             for target in &targets {
@@ -502,8 +502,11 @@ impl Editor {
         mode: crate::DragMode,
         standing: Option<&Standing>,
     ) -> Result<(Vec<ClipId>, Vec<Automated>), EditError> {
-        let verb = if copy { "Copy" } else { "Move" };
-        self.group(&title(verb, targets.len(), "Region"), |e| {
+        let label = match copy {
+            true => title(targets.len(), "Copy Region", "Copy {n} Regions"),
+            false => title(targets.len(), "Move Region", "Move {n} Regions"),
+        };
+        self.group(&label, |e| {
             e.settle();
             let saved = standing.map(|standing| {
                 let clips = targets.iter().map(|t| t.clip).collect::<Vec<_>>();
@@ -762,8 +765,14 @@ impl Editor {
         targets: &[ClipTarget],
         alias: bool,
     ) -> Result<Vec<ClipId>, EditError> {
-        let verb = if alias { "Make Alias of" } else { "Copy" };
-        let label = title(verb, targets.len(), "Region");
+        let label = match alias {
+            true => title(
+                targets.len(),
+                "Make Alias of Region",
+                "Make Alias of {n} Regions",
+            ),
+            false => title(targets.len(), "Copy Region", "Copy {n} Regions"),
+        };
         self.edit(ChangeKind::Edit, &label, |editor| {
             // Two halves of one source stay halves of one source.
             let mut notes = NoteCopies::default();
@@ -862,7 +871,7 @@ impl Editor {
     }
 
     pub fn delete_clips(&mut self, clips: &[ClipId]) -> Result<(), EditError> {
-        let label = title("Delete", clips.len(), "Region");
+        let label = title(clips.len(), "Delete Region", "Delete {n} Regions");
         self.group(&label, |editor| {
             let gone = editor.find_clips(clips)?;
             editor.change_clips(&label, clips, |_| (Field::DELETED, true.into()))?;
@@ -876,7 +885,7 @@ impl Editor {
     /// Moves the left edges to these times of the timeline, as far as there is
     /// sound. The content stays where it is.
     pub fn trim_left(&mut self, edges: &[(ClipId, Ticks)]) -> Result<(), EditError> {
-        let label = title("Trim", edges.len(), "Region");
+        let label = title(edges.len(), "Trim Region", "Trim {n} Regions");
         self.edit(ChangeKind::Edit, &label, |editor| {
             for (id, tick) in edges {
                 let clip = editor.find_clip(*id)?;
@@ -948,7 +957,7 @@ impl Editor {
     /// Moves the right edges to these times of the timeline, as far as there is
     /// sound.
     pub fn trim_right(&mut self, edges: &[(ClipId, Ticks)]) -> Result<(), EditError> {
-        let label = title("Trim", edges.len(), "Region");
+        let label = title(edges.len(), "Trim Region", "Trim {n} Regions");
         self.edit(ChangeKind::Edit, &label, |editor| {
             for (id, tick) in edges {
                 let clip = editor.find_clip(*id)?;
@@ -1446,8 +1455,10 @@ impl Editor {
     }
 
     pub fn mute_clips(&mut self, clips: &[ClipId], muted: bool) -> Result<(), EditError> {
-        let verb = if muted { "Mute" } else { "Unmute" };
-        let label = title(verb, clips.len(), "Region");
+        let label = match muted {
+            true => title(clips.len(), "Mute Region", "Mute {n} Regions"),
+            false => title(clips.len(), "Unmute Region", "Unmute {n} Regions"),
+        };
         self.change_clips(&label, clips, |_| (Field::MUTED, muted.into()))
     }
 
@@ -1758,7 +1769,7 @@ impl Editor {
     }
 
     pub fn rename_clips(&mut self, clips: &[ClipId], name: &str) -> Result<(), EditError> {
-        let label = title("Rename", clips.len(), "Region");
+        let label = title(clips.len(), "Rename Region", "Rename {n} Regions");
         self.change_clips(&label, clips, |_| (Field::NAME, name.into()))
     }
 

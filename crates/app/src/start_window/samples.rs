@@ -467,16 +467,12 @@ pub(super) fn window(
     if name.contains("problem") {
         let template = view.data.templates[0].clone();
         view.rename(template, window, cx);
-        view.refuse(
-            "There is already a template named “Podcast”. Choose another name.",
-            cx,
-        );
+        let why = "There is already a template named “Podcast”. Choose another name.";
+        view.refuse(words::say(why), cx);
     }
     if name == "start-error" {
-        view.set_error(
-            "“Low Tide” is open in another copy of Moss. Close it there first.",
-            cx,
-        );
+        let why = "“Low Tide” is open in another copy of Moss; close it there first.";
+        view.set_error(words::say(why), cx);
     }
     if name == "start-note" {
         view.set_note("Making “Untitled 2” from the template “Band”…", cx);
@@ -521,7 +517,8 @@ pub(super) fn window(
             view.turn_to(Page::Join(step), window, cx);
         }
         if name.contains("copy-error") {
-            view.set_error("“First Snow” already exists here. Choose another name.", cx);
+            let why = "“First Snow” already exists here. Choose another name.";
+            view.set_error(words::say(why), cx);
         }
     }
     view

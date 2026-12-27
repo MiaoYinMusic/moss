@@ -1,9 +1,9 @@
 //! Presence changes often. Only read the log when history is open and stale.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*, px};
-use moss_project_model::{Author, ChangeId, ChangeKind, Editor, PersonId, Project};
+use moss_project_model::{Author, ChangeId, ChangeKind, Editor, HistoryEntry, PersonId, Project};
 use moss_project_session::{
     CallState, CallStatus, Changed, FollowState, Job, JobKind, PersonState, Session, SessionError,
     ShareTarget, SharingState, SharingStatus,
@@ -314,6 +314,7 @@ impl People {
         } else {
             Default::default()
         };
+        let given = labels_of_agents(&history);
         let mut lines: Vec<HistoryLine> = Vec::with_capacity(history.len());
         let mut groups: HashMap<_, usize> = HashMap::new();
         // Reverse server order, including changes made in the same millisecond.
@@ -351,6 +352,7 @@ impl People {
             let chosen = session.project().person(id).and_then(|p| p.colour);
             let colour = person_colour(session.project(), id, chosen);
             let saved = entry.kind == ChangeKind::Save;
+            let given = given.get(&entry.id);
             lines.push(HistoryLine {
                 id: entry.id.to_bytes(),
                 person: PersonData {
@@ -366,18 +368,62 @@ impl People {
                 label: match entry.label.as_str() {
                     _ if saved => n!("Saved Project").0.into(),
                     "Introduce" => n!("Set Name and Color").0.into(),
-                    _ => entry.label,
+                    // Up to version 0.2.11. This is only for the check of the languages.
+                    "Move Regions" => n!("Move Regions").0.into(),
+                    _ => match given {
+                        Some(given) => words::label(&entry.label, given),
+                        None => entry.label,
+                    },
                 },
                 time: UNIX_EPOCH + Duration::from_millis(entry.unix_ms),
                 undone: entry.is_undone,
                 conflict,
                 saved,
                 can_undo: undoable,
-                by_agent: entry.author.agent.is_some(),
+                by_agent: given.is_some(),
             });
         }
         lines
     }
+}
+
+/// An agent chooses its own words, and nobody translates them. Undo, Redo and Keep are words of
+/// Moss around them, whoever did that.
+fn labels_of_agents(history: &[HistoryEntry]) -> HashMap<ChangeId, String> {
+    let mut labels: HashMap<ChangeId, String> = HashMap::new();
+    for entry in history {
+        let label = match &entry.kind {
+            ChangeKind::Undo(ids) => ids.iter().find_map(|id| labels.get(id)).cloned(),
+            // The others are what it has crossed.
+            ChangeKind::Kept(ids) => ids.first().and_then(|id| labels.get(id)).cloned(),
+            ChangeKind::Redo(id) => labels.get(id).cloned(),
+            ChangeKind::GoBack(_) | ChangeKind::Save | ChangeKind::Automatic => None,
+            _ => entry.author.agent.is_some().then(|| entry.label.clone()),
+        };
+        labels.extend(label.map(|label| (entry.id, label)));
+    }
+    labels
+}
+
+/// Those of [`labels_of_agents`] that stand in this message, the longest first. Not if a person
+/// has done something with that label, as the message can be about this one.
+pub fn labels_in(session: &Session, message: &str) -> Vec<String> {
+    if words::is_english() || !message.contains('”') {
+        return Vec::new();
+    }
+    labels_among(&session.history(), message)
+}
+
+fn labels_among(history: &[HistoryEntry], message: &str) -> Vec<String> {
+    let given = labels_of_agents(history);
+    let others = history.iter().filter(|it| !given.contains_key(&it.id));
+    let others: HashSet<_> = others.map(|it| it.label.as_str()).collect();
+    let labels = (given.values())
+        .filter(|it| message.contains(&format!("{it}”")) && !others.contains(it.as_str()));
+    let labels: BTreeSet<_> = labels.cloned().collect();
+    let mut labels: Vec<_> = labels.into_iter().collect();
+    labels.sort_by_key(|label| std::cmp::Reverse(label.len()));
+    labels
 }
 
 /// As [`Editor::author_name`], in the language of the window.
@@ -1008,6 +1054,73 @@ mod tests {
             .unwrap();
         let result = rig.project().track(track).unwrap();
         assert_eq!((result.name.as_str(), result.pan), ("Keys", 0.));
+    }
+
+    /// Nobody translates it, also not in the undo of a person.
+    #[test]
+    fn the_history_knows_which_words_an_agent_chose() {
+        let mut rig = Rig::new("Anna");
+        let track = (rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))).unwrap();
+        rig.edit(|e| {
+            e.set_agent(Some(Agent {
+                task: 1,
+                name: "Claude".into(),
+            }));
+            e.group("Move Region", |e| e.rename_track(track, "Lead"))?;
+            e.set_agent(None);
+            Ok(())
+        })
+        .unwrap();
+        let mut people = People::default();
+        let id = people.history_lines(&rig)[0].id;
+        (people.history_event(&mut rig, &HistoryEvent::Undo { id })).unwrap();
+        let lines = people.history_lines(&rig);
+        let lines = (lines.iter()).map(|line| (line.label.as_str(), line.by_agent));
+        let expected = [
+            ("Undo Move Region", true),
+            ("Move Region", true),
+            ("New Audio Track", false),
+        ];
+        assert_eq!(lines.take(3).collect::<Vec<_>>(), expected);
+    }
+
+    /// An agent can call its change by the last word of what a person did, or as Moss calls that.
+    #[test]
+    fn what_a_person_did_is_not_taken_for_the_words_of_an_agent() {
+        let person = PersonId::generate();
+        let agent = Agent {
+            task: 1,
+            name: "Claude".into(),
+        };
+        let id = |n: u128| ChangeId::from_bytes(n.to_be_bytes());
+        let entry = |n, kind, label: &str, agent: Option<&Agent>| HistoryEntry {
+            id: id(n),
+            author: Author {
+                person,
+                agent: agent.cloned(),
+            },
+            kind,
+            label: label.into(),
+            is_undone: false,
+            unix_ms: 0,
+        };
+        let history = [
+            entry(1, ChangeKind::Edit, "Rename Track", None),
+            entry(2, ChangeKind::Edit, "Track", Some(&agent)),
+            entry(
+                3,
+                ChangeKind::Kept(vec![id(1), id(2)]),
+                "Keep Rename Track",
+                None,
+            ),
+            entry(4, ChangeKind::Kept(vec![id(2), id(1)]), "Keep Track", None),
+            entry(5, ChangeKind::Edit, "Rename Track", Some(&agent)),
+        ];
+        let given = [(2, "Track"), (4, "Track"), (5, "Rename Track")];
+        let given = given.map(|(n, label)| (id(n), label.to_owned()));
+        assert_eq!(labels_of_agents(&history), HashMap::from(given));
+        let message = "“Undo Track” is not possible: Ann did “Rename Track”.";
+        assert_eq!(labels_among(&history, message), ["Track"]);
     }
 
     #[test]

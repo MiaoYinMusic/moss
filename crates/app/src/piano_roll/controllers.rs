@@ -2,7 +2,7 @@
 //! values as the numbers that MIDI has for them.
 
 use moss_project_model::{ControlKind, Motion};
-use moss_ui_kit::words::Text;
+use moss_ui_kit::words::{self, Text};
 
 pub const PEDAL: ControlKind = ControlKind::Controller(64);
 const PAN: ControlKind = ControlKind::Controller(10);
@@ -21,22 +21,22 @@ pub const COMMON: [ControlKind; 7] = [
 /// Or the number of one that has no name.
 fn known(kind: ControlKind) -> Result<Text, u8> {
     Ok(match kind {
-        ControlKind::PitchBend => n!("Pitch Bend"),
-        ControlKind::Pressure => n!("Channel Pressure"),
-        ControlKind::Controller(1) => n!("Modulation"),
-        ControlKind::Controller(7) => n!("Volume"),
-        ControlKind::Controller(10) => n!("Pan"),
-        ControlKind::Controller(11) => n!("Expression"),
-        ControlKind::Controller(64) => n!("Sustain"),
+        ControlKind::PitchBend => n!("Pitch Bend" as controller),
+        ControlKind::Pressure => n!("Channel Pressure" as controller),
+        ControlKind::Controller(1) => n!("Modulation" as controller),
+        ControlKind::Controller(7) => n!("Volume" as controller),
+        ControlKind::Controller(10) => n!("Pan" as controller),
+        ControlKind::Controller(11) => n!("Expression" as controller),
+        ControlKind::Controller(64) => n!("Sustain" as controller),
         ControlKind::Controller(number) => return Err(number),
-        ControlKind::Parameter { .. } => n!("Plug-in Parameter"),
+        ControlKind::Parameter { .. } => n!("Plug-in Parameter" as controller),
     })
 }
 
 /// In English, for ids and the history.
 pub fn name(kind: ControlKind) -> String {
     known(kind).map_or_else(
-        |number| n!("Controller {number}", number = number),
+        |number| n!("Controller {number}" as controller, number = number),
         |name| name.0.into(),
     )
 }
@@ -45,7 +45,7 @@ pub fn name(kind: ControlKind) -> String {
 pub fn shown_name(kind: ControlKind) -> String {
     known(kind).map_or_else(
         |number| t!("Controller {number}", number),
-        |name| name.look_up().into(),
+        |name| words::text("controller", name.0).into(),
     )
 }
 

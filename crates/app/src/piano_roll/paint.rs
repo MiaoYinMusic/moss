@@ -343,7 +343,7 @@ impl PianoRoll {
                         // Other languages can need more room than there is.
                         .when(!words::is_english(), |label| label.min_w_0().truncate())
                         .text_color(theme::text_dim())
-                        .child(t!("{chosen} selected", chosen)),
+                        .child(t!("{n} selected", n = chosen)),
                 )
             })
             .when(locked.is_none(), |bar| bar.child(self.quantize_button(cx)))

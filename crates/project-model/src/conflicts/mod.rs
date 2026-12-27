@@ -2823,15 +2823,16 @@ impl Editor {
             false => self.describe_field(object, field),
         };
         let (then, now) = (name(then, tick - by), name(now, tick));
-        let others = match moved.count() {
-            0 => String::new(),
-            1 => " So it is for one other thing.".to_owned(),
-            n => format!(" So it is for {n} other things."),
+        let place = match then == now {
+            true => format!("{what} is at bar {bar}, at another place {now} than before."),
+            false => format!("{what} is at bar {bar}, which was {then} and is {now} now."),
         };
-        Some(match then == now {
-            true => format!("{what} is at bar {bar}, at another place {now} than before.{others}"),
-            false => format!("{what} is at bar {bar}, which was {then} and is {now} now.{others}"),
-        })
+        let others = match moved.count() {
+            0 => return Some(place),
+            1 => "So it is for one other thing.".to_owned(),
+            n => format!("So it is for {n} other things."),
+        };
+        Some(format!("{place} {others}"))
     }
 
     // ---- words ------------------------------------------------------------------
@@ -2873,15 +2874,15 @@ impl Editor {
 
     fn in_words(&self, mut met: Met) -> EditConflict {
         met.changes.sort_unstable();
-        let mine = format!("your “{}”", self.label_of(met.changes[0]));
-        let mine = match met.changes.len() {
-            1 => mine,
-            2 => format!("{mine} and another edit"),
-            n => format!("{mine} and {} other edits", n - 1),
+        let label = self.label_of(met.changes[0]);
+        let mine = match met.changes.len() - 1 {
+            0 => format!("your “{label}”"),
+            1 => format!("your “{label}” and another edit"),
+            n => format!("your “{label}” and {n} other edits"),
         };
         let author = |id| self.history.step(id).map(|step| step.change.author.clone());
         let theirs = author(met.theirs);
-        let (did, what) = (self.label_of(met.theirs), met.what);
+        let (label, what) = (self.label_of(met.theirs), met.what);
         // Whoever reads this is the person here, or an agent that works for them.
         let is_me = theirs.as_ref().is_some_and(|it| it.person == self.me);
         let is_you = is_me && !self.has_agent(met.changes[0]);
@@ -2890,45 +2891,51 @@ impl Editor {
             Some(theirs) => self.person_name(theirs.person),
             None => "somebody else".to_owned(),
         };
-        let (who, undoes) = match theirs.and_then(|theirs| theirs.agent) {
-            Some(agent) => (format!("{}, for {who},", agent.name), "undoes"),
-            None if is_you => (who, "undo"),
-            None => (who, "undoes"),
+        let agent = theirs.and_then(|theirs| theirs.agent);
+        let is_you = is_you && agent.is_none();
+        let who = match agent {
+            Some(agent) => format!("{}, for {who},", agent.name),
+            None => who,
         };
         let at_first = if who == "you" { "You" } else { &who };
-        let place = if is_me { " on another computer" } else { "" };
-        let crossed = format!("{at_first} did “{did}”{place} at the same moment as {mine}.");
-        let text = match met.outcome {
-            Outcome::TakenBack if !what.is_empty() => {
-                format!(
-                    "{crossed} All of yours was taken back {what}. Check the mix before trying \
-                     again."
-                )
-            }
-            Outcome::TakenBack => format!(
-                "{crossed} They do not fit together, so yours was taken back. Look at the song \
-                 as it is now, and repeat what is still missing."
+        // Each of these is a whole text, as the window can show it in another language.
+        let crossed = match is_me {
+            true => format!(
+                "{at_first} did “{label}” on another computer at the same moment as {mine}."
             ),
+            false => format!("{at_first} did “{label}” at the same moment as {mine}."),
+        };
+        let outcome = match met.outcome {
+            Outcome::TakenBack if !what.is_empty() => {
+                format!("All of yours was taken back {what}. Check the mix before trying again.")
+            }
+            Outcome::TakenBack => "They do not fit together, so yours was taken back. Look at the \
+                 song as it is now, and repeat what is still missing."
+                .to_owned(),
             Outcome::Both => format!(
-                "{crossed} They do not fit together, but both stay, {what}. Check that the \
-                 music is where it belongs, and undo one of them if it is not."
+                "They do not fit together, but both stay, {what}. Check that the music is where \
+                 it belongs, and undo one of them if it is not."
+            ),
+            Outcome::Lost if is_you => format!(
+                "Yours is not in the song now: {what}. It comes back if you undo that. Otherwise \
+                 look at the song and repeat it."
             ),
             Outcome::Lost => format!(
-                "{crossed} Yours is not in the song now: {what}. It comes back if {who} {undoes} \
-                 that. Otherwise look at the song and repeat it."
+                "Yours is not in the song now: {what}. It comes back if {who} undoes that. \
+                 Otherwise look at the song and repeat it."
             ),
-            Outcome::MadeAgain => format!(
-                "{crossed} Yours was made again in what is there now, so its notes have other \
-                 ids. Read the region before you go on with them."
-            ),
+            Outcome::MadeAgain => "Yours was made again in what is there now, so its notes have \
+                 other ids. Read the region before you go on with them."
+                .to_owned(),
             Outcome::Recovered => {
-                format!("{crossed} Your recording is safe: {what} was brought back for it.")
+                format!("Your recording is safe: {what} was brought back for it.")
             }
             Outcome::Moved => format!(
-                "{crossed} Yours was not changed, but the song around it was: {what} Move it \
-                 if it belongs somewhere else."
+                "Yours was not changed, but the song around it was: {what} Move it if it belongs \
+                 somewhere else."
             ),
         };
+        let text = format!("{crossed} {outcome}");
         EditConflict {
             author: author(met.changes[0]).unwrap_or(Author {
                 person: self.me,

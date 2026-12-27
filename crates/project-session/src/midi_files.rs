@@ -385,7 +385,8 @@ fn conductor(
     }
     let (changes, unsupported) = file_signatures(song, time)?;
     if unsupported > 0 {
-        skipped.push(format!("unsupported time signatures ({unsupported})"));
+        let what = "unsupported time signatures";
+        skipped.push(format!("{what} ({unsupported})"));
     }
     replace_signatures(
         editor,
@@ -404,7 +405,8 @@ fn conductor(
         }
     }
     if unsupported > 0 {
-        skipped.push(format!("unsupported key signatures ({unsupported})"));
+        let what = "unsupported key signatures";
+        skipped.push(format!("{what} ({unsupported})"));
     }
     replace_signatures(
         editor,

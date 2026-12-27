@@ -725,18 +725,24 @@ impl Files {
                 }
                 if let Some(data) = data {
                     come.push(key.file);
-                    self.ready.insert(key, Ready { part, data, last: now });
+                    self.ready.insert(
+                        key,
+                        Ready {
+                            part,
+                            data,
+                            last: now,
+                        },
+                    );
                 } else {
                     if reported.insert(key.file) {
                         let name = name_of(core.editor.project(), key.file);
-                        let how = match key.flex {
-                            Some(_) => "without its flex markers",
-                            None => "at its original tempo",
+                        let plays = match key.flex {
+                            Some(_) => format!("“{name}” plays without its flex markers."),
+                            None => format!("“{name}” plays at its original tempo."),
                         };
-                        core.notice(format!(
-                            "“{name}” plays {how}. Moss could not stretch this audio. Choose a \
-                             tempo between a quarter and four times the original tempo, or try again."
-                        ));
+                        let advice = "Moss could not stretch this audio. Choose a tempo between \
+                            a quarter and four times the original tempo, or try again.";
+                        core.notice(format!("{plays} {advice}"));
                     }
                     self.stretches.insert(key, Stretch::Failed);
                 }

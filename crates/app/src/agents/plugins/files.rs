@@ -140,8 +140,8 @@ pub(super) fn bundle(
     let mut left = SIZE;
     let mut hash = Sha256::new();
     let mut buf = vec![0; 65536];
-    let large = || io::Error::other("Keep the bundle below 500 MB and 20,000 entries.");
-    let escape = || io::Error::other("Keep every link and file inside the bundle.");
+    let large = || io::Error::other(n!("Keep the bundle below 500 MB and 20,000 entries.").0);
+    let escape = || io::Error::other(n!("Keep every link and file inside the bundle.").0);
     while let Some(rel) = todo.pop() {
         running()?;
         let from = root.join(&rel);

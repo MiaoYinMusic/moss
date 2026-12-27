@@ -111,7 +111,8 @@ impl Editor {
         stack: Option<TrackId>,
         below: Option<TrackId>,
     ) -> Result<(), EditError> {
-        self.group(&crate::edit::title("Move", tracks.len(), "Track"), |e| {
+        let label = crate::edit::title(tracks.len(), "Move Track", "Move {n} Tracks");
+        self.group(&label, |e| {
             let mut roots = e.roots(tracks)?;
             roots.sort_by_key(|id| tracks.iter().position(|t| t == id));
             if let Some(parent) = stack {

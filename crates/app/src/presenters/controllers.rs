@@ -15,6 +15,23 @@ const REDUNDANT: f64 = 0.01;
 const OUTSIDE: Text =
     n!("this is outside of the region. Move the playhead into it, or choose an earlier place");
 
+/// What the history says about it, such as “Draw Sustain”. The verb comes from the Piano Roll.
+fn label(verb: &str, kind: ControlKind) -> String {
+    let controller = name(kind);
+    match verb {
+        "Add" => n!("Add {controller}" as label, controller = controller),
+        "Copy" => n!("Copy {controller}" as label, controller = controller),
+        "Cut" => n!("Cut {controller}" as label, controller = controller),
+        "Delete" => n!("Delete {controller}" as label, controller = controller),
+        "Delete All" => n!("Delete All {controller}", controller = controller),
+        "Draw" => n!("Draw {controller}" as label, controller = controller),
+        "Move" => n!("Move {controller}" as label, controller = controller),
+        "Paste" => n!("Paste {controller}" as label, controller = controller),
+        "Thin Out" => n!("Thin Out {controller}", controller = controller),
+        _ => n!("Change {controller}" as label, controller = controller),
+    }
+}
+
 /// Returns the events that are selected afterwards.
 pub fn edit(
     editor: &mut Editor,
@@ -24,7 +41,7 @@ pub fn edit(
     edit: &ControlEdit,
 ) -> Result<Vec<ControlId>, EditError> {
     let source = clip.source;
-    let label = format!("{verb} {}", name(kind));
+    let label = label(verb, kind);
     let is_inside = |tick: i64| (clip.source_start..clip.source_end).contains(&tick);
     let check = |tick| match is_inside(tick) {
         true => Ok(()),

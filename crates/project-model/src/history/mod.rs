@@ -1044,7 +1044,10 @@ impl Editor {
             UndoBy::Agent(_) if !self.history.undone_by(ids[0]).is_empty() => {
                 format!("Redo {}", label.strip_prefix("Undo ").unwrap_or(label))
             }
-            UndoBy::Agent(tasks) if tasks.len() > 1 => format!("Undo {} steps", tasks.len()),
+            UndoBy::Agent(tasks) if tasks.len() > 1 => {
+                let label = format!("{} steps", tasks.len());
+                format!("Undo {label}")
+            }
             _ => format!("Undo {label}"),
         };
         Ok((ids, label))
@@ -1425,12 +1428,17 @@ impl Editor {
             Err(EditError::UndoBlocked {
                 blocking: Some(other),
                 ..
-            }) if ids.contains(&other) => Err(EditError::UndoBlocked {
-                label: label.to_owned(),
-                who: "The song".to_owned(),
-                what: "still uses part of this step. Undo the related edits together.".to_owned(),
-                blocking: None,
-            }),
+            }) if ids.contains(&other) => {
+                let why = "The song still uses part of this step. Undo the related edits together.";
+                // The error puts the two together again.
+                let (who, what) = why.split_once(' ').unwrap_or((why, ""));
+                Err(EditError::UndoBlocked {
+                    label: label.to_owned(),
+                    who: who.to_owned(),
+                    what: what.to_owned(),
+                    blocking: None,
+                })
+            }
             result => result,
         }
     }

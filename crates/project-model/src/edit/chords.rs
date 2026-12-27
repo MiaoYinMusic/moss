@@ -111,8 +111,11 @@ impl Editor {
         by: Ticks,
         copy: bool,
     ) -> Result<Vec<ChordId>, EditError> {
-        let verb = if copy { "Copy" } else { "Move" };
-        self.edit(ChangeKind::Edit, &title(verb, ids.len(), "Chord"), |e| {
+        let label = match copy {
+            true => title(ids.len(), "Copy Chord", "Copy {n} Chords"),
+            false => title(ids.len(), "Move Chord", "Move {n} Chords"),
+        };
+        self.edit(ChangeKind::Edit, &label, |e| {
             let mut spans = Vec::new();
             let mut ranges = Vec::new();
             let mut seen = BTreeSet::new();
@@ -178,7 +181,7 @@ impl Editor {
     pub fn delete_chords(&mut self, ids: &[ChordId]) -> Result<(), EditError> {
         self.edit(
             ChangeKind::Edit,
-            &title("Delete", ids.len(), "Chord"),
+            &title(ids.len(), "Delete Chord", "Delete {n} Chords"),
             |e| {
                 let mut ranges = Vec::new();
                 for &id in ids {

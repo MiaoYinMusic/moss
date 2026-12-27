@@ -59,7 +59,7 @@ impl ProjectWindow {
                 .child(
                     div()
                         .when(notice.is_problem, |text| text.text_color(theme::alarm()))
-                        .child(notice.text.clone()),
+                        .child(notice.with_breaks()),
                 )
                 .children(offer.map(|offer| self.offer_button("message-", offer, cx)))
         });

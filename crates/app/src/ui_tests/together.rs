@@ -164,9 +164,17 @@ fn anna_and_ben() -> [support::Rig; 2] {
 pub(super) fn with_anna(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
     let [mut anna, ben] = anna_and_ben();
     let mut rig = Rig::open(ben, cx);
-    until(&mut anna, &mut rig, "both are there", |_, ben| {
-        ben.session(|s| s.people().iter().filter(|p| p.is_online).count()) == 2
-    });
+    until(
+        &mut anna,
+        &mut rig,
+        "both are there, and her track",
+        |_, ben| {
+            ben.session(|s| {
+                let online = s.people().iter().filter(|p| p.is_online).count();
+                online == 2 && !s.project().tracks_in_order().is_empty()
+            })
+        },
+    );
     (anna, rig)
 }
 

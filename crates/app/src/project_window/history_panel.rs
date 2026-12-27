@@ -15,7 +15,7 @@ use moss_ui_kit::words;
 pub struct HistoryLine {
     pub id: [u8; 16],
     pub person: PersonData,
-    /// In English, if Moss has written it.
+    /// In English, unless an agent has written it or a part of it.
     pub label: String,
     pub time: SystemTime,
     pub undone: bool,
@@ -165,10 +165,9 @@ impl HistoryPanel {
         let line = &self.lines[i];
         let id = line.id;
         let label = match line.by_agent {
-            // An agent chooses its own words.
             true => line.label.clone().into(),
             false => (self.said.entry(line.label.clone()))
-                .or_insert_with_key(|label| words::say(label).into())
+                .or_insert_with_key(|label| words::label(label, "").into())
                 .clone(),
         };
         let (day, clock) = local_time(line.time);

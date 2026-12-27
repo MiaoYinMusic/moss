@@ -192,8 +192,8 @@ impl Session {
                         let count = of_agents.entry(agent.name.clone()).or_default();
                         *count += 1;
                         if *count <= SHOWN_CROSSINGS {
-                            let text = format!("For {}: {}", agent.name, crossing.text);
-                            self.core.notice(text);
+                            let (agent, why) = (&agent.name, &crossing.text);
+                            self.core.notice(format!("For {agent}: {why}"));
                         }
                     }
                     self.crossings.push(crossing);
@@ -371,15 +371,16 @@ impl Session {
     }
 
     fn check_incoming(&self) -> Result<(), SessionError> {
-        let waits_for = match self.files_on_their_way() {
+        Err(SessionError::Say(match self.files_on_their_way() {
             0 => return Ok(()),
-            1 => "One file of this project has".to_owned(),
-            count => format!("{count} files of this project have"),
-        };
-        Err(SessionError::Say(format!(
-            "{waits_for} not arrived from the others yet, and would be missing in the copy. \
-             Wait until everything is here, and save the copy then."
-        )))
+            1 => "One file of this project has not arrived from the others yet, and would be \
+                  missing in the copy. Wait until everything is here, and save the copy then."
+                .to_owned(),
+            count => format!(
+                "{count} files of this project have not arrived from the others yet, and would \
+                 be missing in the copy. Wait until everything is here, and save the copy then."
+            ),
+        }))
     }
 
     /// How many recordings, renders and settings of a shared project are not on this

@@ -132,7 +132,10 @@ class Player:
             env["MOSS_DRIVE_APPLE_AU"] = env["MOSS_DRIVE_APPLE_AU"] or "1"
         if server_story or Path(story).name == "everything.py":
             env.update(MOSS_DRIVE_PLUGINS="", MOSS_DRIVE_APPLE_AU="0")
-        if language := os.getenv("MOSS_DRIVE_LANGUAGE"):
+        language = os.getenv("MOSS_DRIVE_LANGUAGE")
+        if Path(story).name == "languages.py" and self.name == "anna":
+            language = "zh-Hans"
+        if language:
             options += "--language", language
         args = [os.path.abspath(binary), "--mute", "--drive-hidden", "--drive-strict",
                 "--drive", self.script, *options]
@@ -326,7 +329,7 @@ def join():
     anna.do("window main", "choose Song.moss", "key cmd-shift-s")
     anna.until('project "Song"')
     # Without a server, the settings open in front of the dialog.
-    anna.do("click #show-share", "wait-idle", "window settings", 'wait-for "How to set up"',
+    anna.do("click #show-share", "wait-idle", "window settings", "wait-for #server-guide",
             "key cmd-w", "window main", "click #share")
     anna.until("sharing Connected host true unsent 0")
     invite = anna._invite
