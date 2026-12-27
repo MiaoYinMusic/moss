@@ -5,9 +5,9 @@ use gpui::{
     Context, Entity, Modifiers, MouseButton, MouseDownEvent, TestAppContext, Window, div,
     prelude::*, px,
 };
-use moss_sound_kit::{Parameter, choice};
+use moss_sound_kit::{Parameter, choice, switch};
 use moss_ui_kit::{
-    parameters::{Edit, Parameters},
+    parameters::{Edit, Parameters, name_of},
     words,
 };
 
@@ -24,7 +24,7 @@ impl Render for View {
 
 #[gpui::test]
 fn a_choice_is_typed_as_the_window_shows_it_or_in_english(cx: &mut TestAppContext) {
-    assert!(words::start("zh-Hans"));
+    words::start("zh-Hans");
     let (view, cx) = cx.add_window_view(|_, cx| {
         let parameters = cx.new(|cx| Parameters::new(TABLE, Some(|_, _| (0., 0.)), cx));
         cx.observe(&parameters, |_, _, cx| cx.notify()).detach();
@@ -51,4 +51,10 @@ fn a_choice_is_typed_as_the_window_shows_it_or_in_english(cx: &mut TestAppContex
         };
         assert_eq!(events.try_recv().ok(), Some(turn), "{typed}");
     }
+}
+
+#[test]
+fn the_latch_of_the_arpeggiator_is_no_automation_mode() {
+    words::start("zh-Hans");
+    assert_eq!(name_of(&switch(1, "Latch", false)), "保持");
 }

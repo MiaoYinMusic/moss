@@ -71,5 +71,7 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Voice, of a synthesizer or a chord | `声部` |
 | slice, transient | `切片`, `瞬变` |
 | tick | `音位` |
+| Tune and Tone of a drum | `音高`, `音色` |
+| Latch of the Arpeggiator | `保持`. As an automation mode it stays English |
 
 These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor. Their entries with the context `search` are only what a search in the plug-in menu finds, too. Several words can stand there.
