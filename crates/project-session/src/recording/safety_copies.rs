@@ -123,7 +123,10 @@ impl SafetyCopies {
         let audio: Vec<_> = audio.collect();
         let (store, files, flush) = (core.store.clone(), folder.files(), folder.flush_later());
         #[cfg(test)]
-        let disk = self.disk.clone();
+        let disk = self
+            .disk
+            .clone()
+            .inspect(|disk| disk.is_asked(folder.path()));
         let task = Task::start(move |_| {
             #[cfg(test)]
             if let Some(disk) = disk {
