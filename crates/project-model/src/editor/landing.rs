@@ -29,7 +29,6 @@ impl Editor {
         };
         self.objects = own;
         let result = edits(self);
-        // A full disk can refuse the same recording for hours.
         self.objects = if result.is_ok() { after } else { before };
         result
     }
