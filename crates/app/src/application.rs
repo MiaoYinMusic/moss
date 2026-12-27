@@ -979,7 +979,7 @@ fn show_demo(cx: &mut App) {
     let editor = demo::editor(program.args.clips, DEMO_SEED);
     match Session::with_editor(editor, program.setup(cx)) {
         Ok(session) => show(session, Vec::new(), cx),
-        Err(error) => show_start(Some(error.to_string()), cx),
+        Err(error) => show_start(Some(words::say(&error.to_string())), cx),
     }
 }
 

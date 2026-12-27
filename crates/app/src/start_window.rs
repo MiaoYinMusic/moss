@@ -1042,7 +1042,7 @@ impl StartWindow {
             match renamed.renamed(name) {
                 Ok(new) => this.renamed = Some([renamed.clone(), new]),
                 Err(problem) => {
-                    this.refuse(problem.to_string(), cx);
+                    this.refuse(words::say(&problem.to_string()), cx);
                     return false;
                 }
             }

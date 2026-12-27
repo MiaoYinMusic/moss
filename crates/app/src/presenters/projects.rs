@@ -518,7 +518,7 @@ pub fn start_event(
                 folder,
                 name,
             } => {
-                check_invite(&invite)?;
+                check_invite(&invite).map_err(words::say)?;
                 let tls = setup.profile.tls_options();
                 let editor = cx
                     .background_spawn(async move {
