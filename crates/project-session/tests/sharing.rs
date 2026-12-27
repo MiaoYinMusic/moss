@@ -157,10 +157,11 @@ fn distance(rigs: &[&mut Rig; 2]) -> f64 {
 
 /// Waits until both play at the same place, and checks that it stays so.
 fn play_together(a: &mut Rig, b: &mut Rig, from: i64, to: i64) {
-    let range = from as f64..to as f64;
+    // They play already while they wait at `from` for the moment to begin.
+    let has_begun = |at: f64| at > from as f64 && at < to as f64;
     until([a, b], "both play", |rigs| {
         rigs.iter()
-            .all(|rig| rig.transport().playing && range.contains(&rig.playhead()))
+            .all(|rig| rig.transport().playing && has_begun(rig.playhead()))
             && distance(rigs) < 50.0
     });
     let start = Instant::now();

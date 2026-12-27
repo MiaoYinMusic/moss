@@ -302,10 +302,20 @@ pub fn until<const N: usize>(
 ) {
     let start = Instant::now();
     let mut last = start;
-    loop {
-        for rig in &mut rigs {
-            rig.tick();
+    // A tick can take long while the disk is busy. No sound card waits for that.
+    let mut play_on = |rigs: &mut [&mut Rig; N]| {
+        let now = Instant::now();
+        for rig in rigs {
+            rig.let_pass(now - last);
         }
+        last = now;
+    };
+    loop {
+        for i in 0..N {
+            play_on(&mut rigs);
+            rigs[i].tick();
+        }
+        play_on(&mut rigs);
         if done(&mut rigs) {
             return;
         }
@@ -314,11 +324,6 @@ pub fn until<const N: usize>(
             panic!("waited for too long: {what}. Notices: {notices:?}");
         }
         std::thread::sleep(Duration::from_millis(2));
-        let now = Instant::now();
-        for rig in &mut rigs {
-            rig.let_pass(now - last);
-        }
-        last = now;
     }
 }
 
