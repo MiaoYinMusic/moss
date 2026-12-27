@@ -131,7 +131,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | Regions | Drag the lower half of either edge / upper half of the right edge | Trim / loop. Hover for the loop symbol. Drag right to repeat and see the count. The drag snaps to whole passes and stops at the next region on the track. Selected regions loop together. Regions already looping to another position stay unchanged. Drag the right edge of the last pass to change the count or drag back to the first pass to turn looping off |
 | Regions | ⌃M / ⌃L / ⌘R | Mute / loop to the next region or project end / repeat |
 | Regions | ⌘A / ⌘C / ⌘X / ⌘V | Select all / copy / cut / paste on the selected track at the playhead. Repeated pastes follow one another. When stopped, the playhead moves past the pasted material. If it sits inside the original or a copy on a track that you paste to, the paste follows that region to avoid overlap |
-| Regions | ⌘T / ⌘J | Split at the playhead / join selected regions on each track. With no selection, ⌘T splits all regions crossing the playhead |
+| Regions | ⌘T / ⌘J | Split at the playhead / join selected regions on each track, or one region with its repetitions. With no selection, ⌘T splits all regions crossing the playhead |
 | Tracks area | Click Scissors in the toolbar, then click a region | Split at the pointer. Click the arrow next to Scissors to return to the Pointer tool |
 | Regions | Semicolon | Move the start of the selection to the playhead |
 | Regions and notes | ⌫ or Delete / ⌥← / ⌥→ | Delete selection / nudge left / nudge right |
@@ -143,7 +143,11 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 
 ### Join regions
 
-Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them, select it too or move it away. Unmute muted regions or leave them out.
+Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them, select it too or move it away. Unmute muted regions or leave them out. Flatten MIDI take folders first. If audio needs a new recording, join MIDI separately.
+
+A single region also works if Loop repeats it. All its passes become one region with Loop off, even if the last pass is cut off. If you select only this region, its menu says **Join Loops into One Region**. Other regions with the same notes or recording stay as they are.
+
+Joining MIDI writes out the notes of every pass. A note or pedal held over from the other half of a split starts again at the split, unless you join both halves. The Note Repeater and an Arpeggiator with Latch no longer stop at the end of each pass.
 
 Consecutive pieces of one recording fit back together without a new file if their settings still match and you hear no fade between them. For other audio, Moss makes a new recording on the same track. It sounds the same. The file includes region gains, fades, crossfades, silence in gaps, Flex and pitch edits, Transpose, Reverse, Stretch and every loop pass.
 
@@ -162,7 +166,7 @@ Press ⌘Z to restore the original regions on all tracks in one step. This lets 
 | Piano Roll | ⌘T / ⌘J | Split only selected notes crossing the playhead / join selected notes by pitch from earliest start to latest end with the first note’s velocity |
 | Piano Roll | In-window Functions → Force Legato / Remove Overlaps | Extend or shorten each selected group to the next selected start. Notes starting together change together. The last group stays intact. Remove Overlaps shortens only notes overlapping the next selected note of the same pitch |
 | Piano Roll | Double-click or ⌘-click empty space, ⌘-drag | Draw a note, drag to set its length |
-| Piano Roll | ⇧-click, drag a marquee, drag notes or their ends | Select several, move or resize. ⌥-drag to copy. ⇧-drag to lock direction |
+| Piano Roll | ⇧-click, drag a marquee, drag notes or their ends | Select several, move or resize. ⌥-drag to copy. ⇧-drag to lock direction. If notes of the same pitch overlap, a selected one lies on top, so you can drag its covered end |
 | Piano Roll | Drag a velocity bar / click or drag keys / click or drag in the lower ruler | Change velocity / audition / move the playhead |
 | Piano Roll | Choose Pencil in the toolbar or hold ⌘ | Click empty space to draw notes. Draw controllers below. With Pencil selected, hold ⌘ to switch temporarily to Pointer |
 | Below the Piano Roll | Click the name on the left | Choose Velocity, Sustain, Pitch Bend, Modulation, Expression, Volume, Pan, Channel Pressure or another controller in the region. A dot marks those in use. The choice survives region changes. Delete All and Thin Out at the bottom affect only this controller in this region |

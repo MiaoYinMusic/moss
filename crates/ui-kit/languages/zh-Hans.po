@@ -1789,6 +1789,9 @@ msgstr "加入"
 msgid "Join   ⌘J"
 msgstr "加入   ⌘J"
 
+msgid "Join Loops into One Region"
+msgstr "将循环接合为一个片段"
+
 msgid "Join Notes"
 msgstr "接合音符"
 

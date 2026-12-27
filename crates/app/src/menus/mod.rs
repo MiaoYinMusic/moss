@@ -1396,6 +1396,12 @@ impl ProjectWindow {
         let is_alias = w.selection().regions.iter().any(|id| w.is_alias(*id));
         let is_muted = w.selected_regions().all(|clip| clip.muted);
         let is_looped = (w.selected_regions()).all(|clip| clip.looped != Loop::Off);
+        let mut selected = w.selected_regions();
+        let one = selected.next().filter(|_| selected.next().is_none());
+        let join = match one.is_some_and(|clip| clip.repeats()) {
+            true => renamed::<Join>(t!("Join Loops into One Region")),
+            false => command::<Join>(false),
+        };
         let mut more = vec![
             switch::<MuteRegions>(t!("Mute"), is_muted),
             switch::<LoopRegions>(t!("Loop"), is_looped),
@@ -1478,7 +1484,7 @@ impl ProjectWindow {
             vec![
                 command::<RenameRegions>(false),
                 command::<Split>(false),
-                command::<Join>(false),
+                join,
                 command::<Repeat>(false),
                 command::<MoveToPlayhead>(false),
             ],
