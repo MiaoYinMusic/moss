@@ -102,7 +102,7 @@
 
 ## 自动化和旋钮
 
-用户恢复中断的录音后，用 `read` 传入 `{"kind":"automation","track":"t1"}` 检查恢复的插件旋钮动作。轨道编号取自 `look`。这些点和这条轨道的音符同属一个“录音”步骤。
+用户恢复中断的录音后，用 `read` 传入 `{"kind":"automation","track":"t1"}` 检查恢复的插件旋钮动作。轨道编号取自 `look`。这些点和这条轨道的音符同属一个“录音”（`Record`）步骤。
 
 `look`、`read project` 和 `read strip` 里，跟着曲线走的控件记在通道条的 `automated` 里，如 `["volume","pan",{"send":"b1"}]`。
 
