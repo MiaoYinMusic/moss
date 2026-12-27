@@ -5,19 +5,22 @@
 mod links;
 mod support;
 
-use moss_media_files::{Store, read_chunks, write_wav};
-use moss_project_model::{FileHash, NewNote, NewRecording, TICKS_PER_QUARTER as BEAT, TrackKind};
+use moss_media_files::{Hash, Store, read_chunks, write_wav};
+use moss_project_model::{
+    Automated, ChangeId, Editor, FileHash, NewNote, NewRecording, Project,
+    TICKS_PER_QUARTER as BEAT, TrackKind,
+};
 use moss_project_session::{
-    BounceRange, FileState, Format, Instrument, Keyboards, LiveEvent, Output, Preferences, Profile,
-    SAMPLE_RATE, Session, Setup,
+    AutomationMode, BounceRange, FileState, Format, Instrument, Keyboards, LiveEvent, Output,
+    Preferences, Profile, SAMPLE_RATE, Session, Setup, SlotStatus,
 };
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
-use support::{FakePlugins, Rig, TempFolder};
+use support::{FakePlugins, Rig, TICK, TempFolder, instrument};
 
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -56,12 +59,19 @@ fn until(mut ready: impl FnMut() -> bool) {
     }
 }
 
-fn crash(dir: &Path, during: &str, mut host: Option<&mut Rig>) -> Session {
+fn crash(dir: &Path, during: &str, host: Option<&mut Rig>) -> Session {
+    kill(dir, during, host, Duration::ZERO);
+    open(dir)
+}
+
+/// Kills the child as soon as it is ready, and then as much later.
+fn kill(dir: &Path, during: &str, mut host: Option<&mut Rig>, later: Duration) {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", "session_child", "--ignored", "--nocapture"])
         .env("MOSS_CRASH_TEST", during)
-        .current_dir(dir);
+        // Not as its working directory, whose name has at most 258 characters on Windows.
+        .env("MOSS_CRASH_FOLDER", dir);
     if let Some(h) = host.as_ref() {
         let invite = h.sharing().invite.as_ref().unwrap();
         assert!(invite.starts_with("moss://127.0.0.1:"));
@@ -80,6 +90,7 @@ fn crash(dir: &Path, during: &str, mut host: Option<&mut Rig>) -> Session {
         );
         thread::sleep(Duration::from_millis(1));
     }
+    thread::sleep(later);
     // Child::kill sends SIGKILL to this child alone, or on Windows ends it with 1.
     child.kill().unwrap();
     let status = child.wait().unwrap();
@@ -91,7 +102,6 @@ fn crash(dir: &Path, during: &str, mut host: Option<&mut Rig>) -> Session {
     #[cfg(windows)]
     assert_eq!(status.code(), Some(1));
     assert!(dir.join("ready").is_file(), "timed out during {during}");
-    open(dir)
 }
 
 #[test]
@@ -100,8 +110,12 @@ fn session_child() {
     let Ok(during) = std::env::var("MOSS_CRASH_TEST") else {
         return;
     };
-    let path = Path::new("Song.moss");
-    let setup = setup(Path::new("."));
+    let dir = &PathBuf::from(std::env::var_os("MOSS_CRASH_FOLDER").unwrap());
+    let setup = setup(dir);
+    if during == "switch" {
+        return go_there_and_back(dir, setup);
+    }
+    let path = &dir.join("Song.moss");
     if during == "download" {
         let invite = std::env::var("MOSS_CRASH_INVITE").unwrap();
         let mut s = Session::join(&invite, path, setup).unwrap();
@@ -116,7 +130,7 @@ fn session_child() {
                         && entry.metadata().is_ok_and(|m| m.len() > 0)
                 })
         });
-        ready();
+        ready(dir);
         return;
     }
     let mut s = Session::create(path, setup).unwrap();
@@ -139,7 +153,7 @@ fn session_child() {
                 })
                 .unwrap();
                 if i == 49 {
-                    fs::write("ready", []).unwrap();
+                    fs::write(dir.join("ready"), []).unwrap();
                 }
             }
             panic!("parent did not stop the editor");
@@ -167,7 +181,7 @@ fn session_child() {
                 // MIDI is journalled once per second of the offline clock.
                 s.recording().iter().any(|take| take.frames > 60_000)
             });
-            ready();
+            ready(dir);
         }
         "render" => {
             s.edit(|e| {
@@ -185,7 +199,7 @@ fn session_child() {
                 )
             })
             .unwrap();
-            let mix = Path::new("Mix.wav");
+            let mix = &dir.join("Mix.wav");
             let first = s
                 .bounce(mix, BounceRange::Ticks(0, BEAT), Format::Float32)
                 .unwrap();
@@ -193,7 +207,7 @@ fn session_child() {
                 s.tick();
                 s.take_finished_job(first).map(Result::unwrap).is_some()
             });
-            fs::copy(mix, "finished.wav").unwrap();
+            fs::copy(mix, dir.join("finished.wav")).unwrap();
             s.bounce(mix, BounceRange::Ticks(0, 240 * BEAT), Format::Float32)
                 .unwrap();
             until(|| {
@@ -201,14 +215,73 @@ fn session_child() {
                 s.bounce_jobs()
                     .any(|(_, job)| job.fraction.is_some_and(|f| f > 0. && f < 0.95))
             });
-            ready();
+            ready(dir);
         }
         _ => panic!("unknown operation"),
     }
 }
 
-fn ready() {
-    fs::write("ready", []).unwrap();
+/// What an alternative leaves in the song is of its own kind, so that nothing can be in the
+/// wrong one: the names of markers, the place of a knob and the level of a fader.
+fn go_there_and_back(dir: &Path, mut setup: Setup) {
+    let plugins = Rc::new(FakePlugins::default());
+    setup.plugins = plugins.clone();
+    let mut s = Session::create(&dir.join("Song.moss"), setup).unwrap();
+    let keys = s
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let organ = s.insert_plugin(keys, instrument(), None).unwrap();
+    let mut other = ChangeId::MAIN;
+    until(|| {
+        s.tick();
+        s.project().instrument(keys).unwrap().state.is_some()
+    });
+    s.new_alternative("Slow").unwrap();
+    let mut round = 0;
+    loop {
+        until(|| {
+            s.tick();
+            s.slot_state(organ).status == SlotStatus::Ready
+        });
+        let here = s.editor().alternative();
+        let name = s.editor().alternative_name();
+        s.edit(|e| e.add_marker(round * BEAT, &name)).unwrap();
+        fs::write(dir.join("done.new"), round.to_string()).unwrap();
+        fs::rename(dir.join("done.new"), dir.join("done")).unwrap();
+        if round == 20 {
+            fs::write(dir.join("ready"), []).unwrap();
+        }
+        plugins.running()[0].turn_knob(knob_of(here, round));
+        s.set_automation_mode(&[keys], AutomationMode::Latch);
+        s.play_from(round * BEAT);
+        s.advance(TICK);
+        s.hold(Automated::Volume(keys), level_of(here));
+        s.advance(TICK);
+        s.open_alternative(other).unwrap();
+        other = here;
+        round += 1;
+    }
+}
+
+fn knob_of(alternative: ChangeId, round: i64) -> u8 {
+    let first = if alternative == ChangeId::MAIN {
+        1
+    } else {
+        101
+    };
+    first + (round % 100) as u8
+}
+
+fn level_of(alternative: ChangeId) -> f64 {
+    if alternative == ChangeId::MAIN {
+        -10.0
+    } else {
+        -30.0
+    }
+}
+
+fn ready(dir: &Path) {
+    fs::write(dir.join("ready"), []).unwrap();
     thread::sleep(LIMIT);
     panic!("child was not stopped");
 }
@@ -384,4 +457,131 @@ fn the_download_starts_again_and_arrives_intact() {
     assert!(fs::read(store.path(&hash).unwrap()).unwrap() == fs::read(path).unwrap());
     assert_eq!(s.files_on_their_way(), 0);
     assert_eq!(fs::read_dir(incoming).unwrap().count(), 0);
+}
+
+/// Many moments, because nobody can see from outside how far a switch has come.
+/// `MOSS_KILLS=500` tries that many.
+#[test]
+fn a_switch_that_is_killed_leaves_everything_in_its_own_alternative() {
+    let kills = std::env::var("MOSS_KILLS").map_or(8, |it| it.parse().unwrap());
+    let mut seen = [0; 3];
+    for attempt in 0..kills {
+        let temp = TempFolder::new("kill-switch");
+        // Over several switches, also on a slow computer.
+        let later = Duration::from_micros(attempt * 7919 % 60_000);
+        kill(temp.path(), "switch", None, later);
+        let song = temp.path().join("Song.moss");
+        let (mut s, repaired) = Session::open(&song, setup(temp.path())).unwrap();
+        let done: i64 = (fs::read_to_string(temp.path().join("done")).unwrap())
+            .parse()
+            .unwrap();
+        let open = s.editor().alternative();
+        let all: Vec<_> = s.editor().alternatives().iter().map(|it| it.id).collect();
+        let mut rounds = Vec::new();
+        for &id in &all {
+            s.open_alternative(id).unwrap();
+            rounds.push(what_is_only_here(&s, &song));
+        }
+        // The last one that somebody has worked in, and the one before it.
+        let last = usize::from(rounds[1].0 > rounds[0].0);
+        let (round, knob) = rounds[last];
+        assert!(round == done || round == done + 1, "{round} {done}");
+        assert_eq!(
+            rounds[1 - last],
+            (round - 1, knob_of(all[1 - last], round - 1))
+        );
+        let has_left = open != all[last];
+        let is_saved = knob == knob_of(all[last], round);
+        assert!(is_saved || !has_left && knob == knob_of(all[last], round - 2));
+        seen[usize::from(is_saved) + usize::from(has_left)] += 1;
+        assert!(repaired.is_none() || !has_left, "{repaired:?}");
+        s.close().unwrap();
+    }
+    let [before, between, after] = seen;
+    println!("killed {before} times before, {between} within and {after} after a switch");
+}
+
+/// The last round in this alternative, and its knob.
+fn what_is_only_here(s: &Session, song: &Path) -> (i64, u8) {
+    let id = s.editor().alternative();
+    let name = s.editor().alternative_name();
+    let project = s.project();
+    let markers = project.markers();
+    assert!(markers.iter().all(|it| it.name == name), "{markers:?}");
+    let rounds: Vec<_> = markers.iter().map(|it| it.tick / BEAT).collect();
+    let first = i64::from(id == ChangeId::MAIN);
+    let all: Vec<_> = (0..rounds.len() as i64).map(|n| first + 2 * n).collect();
+    assert_eq!(rounds, all);
+    let keys = project.tracks_in_order()[0].id;
+    let points = project.points(Automated::Volume(keys));
+    let other = if id == ChangeId::MAIN { -30.0 } else { -10.0 };
+    assert!(!points.is_empty());
+    assert!(
+        points.iter().all(|it| (it.value - other).abs() > 1.0),
+        "{points:?}"
+    );
+    let state = project.instrument(keys).unwrap().state.unwrap();
+    let store = Store::open(song.join("files")).unwrap();
+    let settings = fs::read(store.path(&Hash(state.0)).unwrap()).unwrap();
+    (*rounds.last().unwrap(), settings[1])
+}
+
+/// The power goes at any byte of what a switch writes.
+#[test]
+fn each_part_of_a_switch_on_the_disk_is_a_whole_song() {
+    let mut rig = Rig::new("Anna");
+    let (keys, _) = rig.add_instrument("Keys");
+    rig.until("the first settings", |s| {
+        s.project().instrument(keys).unwrap().state.is_some()
+    });
+    let slow = rig.new_alternative("Slow").unwrap();
+    let me = rig.project().person(rig.editor().me()).unwrap().clone();
+    let log = |rig: &Rig| fs::read(rig.song().join("changes.log")).unwrap();
+    let copy = rig.folder().join("Copy.moss");
+    fs::create_dir_all(copy.join("files")).unwrap();
+    let mut main = None;
+    for is_new in [false, true] {
+        rig.open_alternative(slow).unwrap();
+        rig.edit(|e| e.add_marker(0, "Slow")).unwrap();
+        rig.until("the plug-in", |s| {
+            let slot = s.project().instrument(keys).unwrap().id;
+            s.slot_state(slot).status == SlotStatus::Ready
+        });
+        rig.set_automation_mode(&[keys], AutomationMode::Latch);
+        rig.play_from(0);
+        rig.play_for(3 * TICK);
+        rig.hold(Automated::Volume(keys), -20.0);
+        rig.play_for(3 * TICK);
+        rig.plugin().turn_knob(77 + u8::from(is_new));
+        let before = (rig.project().clone(), log(&rig));
+        match is_new {
+            true => drop(rig.new_alternative("Fast").unwrap()),
+            false => rig.open_alternative(ChangeId::MAIN).unwrap(),
+        }
+        let now = (rig.editor().alternative(), log(&rig));
+        assert!(now.1.starts_with(&before.1) && now.1.len() > before.1.len() + 100);
+        let mut seen: Vec<(ChangeId, Project)> = Vec::new();
+        for length in before.1.len()..=now.1.len() {
+            fs::write(copy.join("changes.log"), &now.1[..length]).unwrap();
+            let (mut editor, _) = Editor::open(&copy, me.clone()).unwrap();
+            let open = editor.alternative();
+            assert!(open == now.0 || open == slow);
+            editor.open_alternative(ChangeId::MAIN).unwrap();
+            let main = main.get_or_insert_with(|| editor.project().clone());
+            assert_eq!(editor.project(), main);
+            editor.open_alternative(slow).unwrap();
+            let slow = editor.project().clone();
+            if seen.last() != Some(&(open, slow.clone())) {
+                seen.push((open, slow));
+            }
+        }
+        // The song as it was, then the knob and the ride, and then the switch.
+        assert_eq!(seen.len(), 4);
+        assert_eq!(seen[0], (slow, before.0));
+        assert_eq!(seen[2].1, seen[3].1);
+        assert_eq!(&seen[3], &(now.0, seen[3].1.clone()));
+        if is_new {
+            assert_eq!(*rig.project(), seen[3].1);
+        }
+    }
 }

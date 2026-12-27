@@ -79,8 +79,14 @@ msgstr "已经在服务器上的项目会留在那里，即使你在这里移除
 msgid "A server link shows all listed songs of a server. Whoever has the server finds it in Settings › Sharing › Copy Link."
 msgstr "用服务器链接可以看到服务器上列出的所有歌曲。服务器的所有者可以在“设置 > 共享 > 拷贝链接”中找到它。"
 
+msgid "A shared song cannot have alternatives yet. A later version of Moss will do this. To try something now, choose Save As and work in the copy."
+msgstr "共享的歌曲目前还不能有备选。以后的 Moss 版本会支持。现在想尝试新想法，请选取“保存为…”，然后在副本中工作。"
+
 msgid "A sharing server keeps a copy of the projects that you share, so that people on other computers can work on them with you."
 msgstr "共享服务器会保存一份你共享的项目，让其他电脑上的人能和你一起制作。"
+
+msgid "A song with alternatives cannot be shared yet, even after you delete them. A later version of Moss will share them."
+msgstr "有备选的歌曲目前还不能共享，删除备选后也不行。以后的 Moss 版本会支持。"
 
 msgid "Add"
 msgstr "添加"
@@ -192,6 +198,9 @@ msgstr "振幅释音"
 
 msgid "Amp Sustain"
 msgstr "振幅延音"
+
+msgid "An agent is importing a file. Try again when that is done."
+msgstr "有智能体正在导入文件。请在完成后再试一次。"
 
 msgid "An invitation opens one song."
 msgstr "一个邀请对应一首歌曲。"
@@ -1037,6 +1046,9 @@ msgstr "删除所有轨道自动化"
 msgid "Delete All {controller}"
 msgstr "删除所有 {controller} 事件"
 
+msgid "Delete Alternative “{name}”"
+msgstr "删除备选“{name}”"
+
 msgid "Delete Automation"
 msgstr "删除自动化"
 
@@ -1076,6 +1088,9 @@ msgstr "要删除 {tracks} 和 {regions} 吗？"
 
 msgid "Delete “{name}”"
 msgstr "删除“{name}”"
+
+msgid "Deleted Alternatives"
+msgstr "已删除的备选"
 
 msgid "Depth"
 msgstr "深度"
@@ -1219,6 +1234,12 @@ msgstr "每个轨道保留自己的输出。"
 
 msgid "Edit"
 msgstr "编辑"
+
+msgid "Edit Alternatives"
+msgstr "编辑备选"
+
+msgid "Edit Alternatives…"
+msgstr "编辑备选…"
 
 msgid "Edit Chord…"
 msgstr "编辑和弦…"
@@ -1749,6 +1770,9 @@ msgstr "反转右声道"
 msgid "Invitation or server link"
 msgstr "邀请或服务器链接"
 
+msgid "It begins with the song as it is now. What you change in it stays out of the other alternatives."
+msgstr "它从歌曲现在的样子开始。你在其中做的更改不会影响其他备选。"
+
 msgid "It did not start: {why}."
 msgstr "未能启动：{why}。"
 
@@ -2040,6 +2064,10 @@ msgstr "MIDI 量化"
 msgid "MIDI keyboards are not available on Linux yet."
 msgstr "在 Linux 上还不能使用 MIDI 键盘。"
 
+msgctxt "alternatives"
+msgid "Main"
+msgstr "主版本"
+
 msgid "Major"
 msgstr "大调"
 
@@ -2278,6 +2306,9 @@ msgstr "Moss 看不懂 GitHub 返回的版本信息。"
 msgid "Moss downloads version {version}."
 msgstr "Moss 正在下载版本 {version}。"
 
+msgid "Moss has found a recording that was interrupted. Recover or discard it first, so that it lands in the right alternative."
+msgstr "Moss 发现了一段中断的录音。请先恢复或放弃它，这样它才会放进正确的备选。"
+
 msgid "Moss has had nothing to say so far."
 msgstr "Moss 还没有消息要告诉你。"
 
@@ -2296,6 +2327,9 @@ msgstr "Moss 仍在这个录音中查找瞬变。请稍后再试。"
 msgid "Moss is still starting the share."
 msgstr "共享还没有准备好。"
 
+msgid "Moss is still working on “{name}”. Wait until it is finished, or cancel it."
+msgstr "Moss 还在处理“{name}”。请等待完成，或者将它取消。"
+
 msgid "Moss knows of nobody else who has this project. The server keeps a copy. Unless that is in the session list, only the invitation opens it, so copy the invitation first."
 msgstr "据 Moss 所知，还没有其他人加入这个项目。服务器会保留一份副本，但如果它不在共享项目列表里，就只有用邀请才能打开，所以请先拷贝邀请。"
 
@@ -2304,6 +2338,9 @@ msgstr "Moss 没有使用麦克风的权限。"
 
 msgid "Moss may not use the microphone. Allow it in System Settings > Privacy & Security > Microphone, and try again."
 msgstr "Moss 没有使用麦克风的权限。请在“系统设置 > 隐私与安全性 > 麦克风”中允许，然后再试一次。"
+
+msgid "Moss opened Main instead of “{name}”: {why}"
+msgstr "Moss 打开了“主版本”，没有打开“{name}”：{why}"
 
 msgid "Moss restored the defaults. The damaged settings are in {file}."
 msgstr "Moss 已恢复默认设置。损坏的设置保存在 {file}。"
@@ -2468,6 +2505,15 @@ msgstr "网络"
 
 msgid "Never"
 msgstr "从不"
+
+msgid "New Alternative"
+msgstr "新建备选"
+
+msgid "New Alternative “{name}”"
+msgstr "新建备选“{name}”"
+
+msgid "New Alternative…"
+msgstr "新建备选…"
 
 msgid "New Audio Track"
 msgstr "新建音频轨道"
@@ -2664,6 +2710,9 @@ msgstr "不在“{name}”中"
 msgid "Not shared"
 msgstr "未共享"
 
+msgid "Not used here"
+msgstr "这里未使用"
+
 msgid "Note"
 msgstr "音符"
 
@@ -2819,6 +2868,10 @@ msgstr "只有 {who} 能演奏这个乐器"
 
 msgid "Open"
 msgstr "打开"
+
+msgctxt "alternatives"
+msgid "Open"
+msgstr "已打开"
 
 msgctxt "preset"
 msgid "Open Fifth"
@@ -3147,6 +3200,9 @@ msgstr "音色 {number}"
 msgid "Project Access"
 msgstr "项目访问权限"
 
+msgid "Project Alternatives"
+msgstr "项目备选"
+
 msgid "Project Audio"
 msgstr "项目音频"
 
@@ -3348,6 +3404,12 @@ msgstr "从个人收藏移除"
 msgid "Remove from List"
 msgstr "从列表中移除"
 
+msgid "Rename"
+msgstr "重新命名"
+
+msgid "Rename Alternative “{old}” to “{name}”"
+msgstr "将备选“{old}”重新命名为“{name}”"
+
 msgid "Rename Comp"
 msgstr "给合成重新命名"
 
@@ -3465,6 +3527,12 @@ msgstr "仍要重启 Moss 吗？"
 
 msgid "Restoration"
 msgstr "修复"
+
+msgid "Restore"
+msgstr "恢复"
+
+msgid "Restore Alternative “{name}”"
+msgstr "恢复备选“{name}”"
 
 msgid "Restore Defaults"
 msgstr "恢复默认"
@@ -3998,6 +4066,9 @@ msgstr "有些文件没有共享"
 msgid "Some plug-ins are waiting for a licence window."
 msgstr "有些插件正在等待授权窗口。"
 
+msgid "Some tracks are not frozen in the new alternative, because their files could not be copied: {error}."
+msgstr "有些轨道在新备选中没有冻结，因为无法拷贝它们的文件：{error}。"
+
 msgctxt "who"
 msgid "Somebody"
 msgstr "某人"
@@ -4442,6 +4513,9 @@ msgstr "没有多余的自动化点。"
 msgid "There is already a template named “{name}”. Choose another name."
 msgstr "已经有名为“{name}”的模板。请换一个名称。"
 
+msgid "There is an alternative with this name already, or a deleted one. Choose another name."
+msgstr "已经有同名的备选，或者它在已删除的备选中。请换一个名称。"
+
 msgid "There is no audio on this track yet."
 msgstr "这个轨道上还没有音频。"
 
@@ -4462,6 +4536,9 @@ msgstr "精简 {controller} 事件"
 
 msgid "This Mac only"
 msgstr "仅这台 Mac"
+
+msgid "This alternative is open. Open another one, and then delete it."
+msgstr "这个备选已打开。请先打开另一个备选，然后再删除它。"
 
 msgid "This channel cannot hold regions. Choose an audio or software instrument track."
 msgstr "这个通道不能放置片段。请选择音频轨道或软件乐器轨道。"
@@ -4566,6 +4643,9 @@ msgstr "这台服务器运行的 Moss 版本较旧，没有共享项目列表。
 
 msgid "This sharing server is too old for calls. Ask its owner to update it and start it again."
 msgstr "这台共享服务器的版本太旧，不支持通话。请让服务器的所有者更新并重新启动它。"
+
+msgid "This song has alternatives, and Moss cannot share those yet. A later version will. To share what is open now, choose Save as Template, and begin a new song with it."
+msgstr "这首歌曲有备选，Moss 目前还不能共享备选。以后的版本会支持。要共享现在打开的内容，请选取“保存为模板…”，然后用它新建一首歌曲。"
 
 msgid "This time signature is no longer here."
 msgstr "这个拍号已经不在这里了。"
@@ -4892,6 +4972,9 @@ msgstr "请等待另一个 Moss 完成扫描。"
 msgid "Wait for the others"
 msgstr "等其他人加入"
 
+msgid "Wait until “{name}” is imported."
+msgstr "请等待“{name}”导入完成。"
+
 msgid "Waiting"
 msgstr "等待中"
 
@@ -5015,6 +5098,9 @@ msgstr "你、{names} 都选了“一起”。"
 msgid "Your Servers"
 msgstr "你的服务器"
 
+msgid "Your copy of this song has alternatives, and Moss cannot share those yet. Move it to another folder and join again, to get a new copy."
+msgstr "你的这份歌曲副本有备选，Moss 目前还不能共享备选。请把它移到其他文件夹，然后重新加入，以获取新的副本。"
+
 msgid "Your microphone is off because its input has changed or was disconnected. Click the microphone to talk again."
 msgstr "输入已更改或断开连接，所以你的麦克风已关闭。点按麦克风可以继续通话。"
 
@@ -5054,11 +5140,21 @@ msgstr "缩放以适合所选内容或所有内容"
 msgid "a change of the project is damaged"
 msgstr "项目的一项更改已损坏"
 
+msgid "a change of this alternative is damaged; work in another one"
+msgstr "这个备选中有一项更改已损坏，请在其他备选中工作"
+
+msgctxt "why"
+msgid "a change of this alternative is damaged; work in another one"
+msgstr "这个备选中有一项更改已损坏，请在其他备选中工作"
+
 msgid "a newer Moss has added something to this project; update Moss and try again"
 msgstr "更高版本的 Moss 在这个项目中添加了内容，请更新 Moss 再试一次"
 
 msgid "a track"
 msgstr "某个轨道"
+
+msgid "an alternative needs a name"
+msgstr "备选需要名称"
 
 msgid "and {more} more"
 msgstr "还有 {more} 个"
@@ -5133,6 +5229,9 @@ msgstr "不是音频单元的二进制属性列表"
 msgctxt "why"
 msgid "expected an Audio Unit settings dictionary"
 msgstr "不是音频单元的设置词典"
+
+msgid "finish what you are doing first"
+msgstr "请先完成正在进行的操作"
 
 msgctxt "why"
 msgid "incomplete"
@@ -5214,6 +5313,9 @@ msgstr "恢复音频单元设置"
 msgid "samples"
 msgstr "采样"
 
+msgid "save the project first; it has nowhere to keep alternatives"
+msgstr "请先保存项目，否则没有地方存放备选"
+
 msgctxt "how"
 msgid "scan stopped"
 msgstr "扫描已停止"
@@ -5243,6 +5345,9 @@ msgstr "这个类"
 msgctxt "why"
 msgid "the app was rebuilt while it was running"
 msgstr "App 在运行时已重新构建"
+
+msgid "the history of this project is too long for another alternative"
+msgstr "这个项目的历史记录太长，不能再新建备选"
 
 msgid "the plugin could not be loaded: {reason}"
 msgstr "插件无法载入：{reason}"
@@ -5288,8 +5393,21 @@ msgstr "扫描结果已损坏"
 msgid "the takes changed or are missing here. Copy the folder again or flatten it before copying"
 msgstr "分段已更改或在此处缺失。请重新拷贝分段文件夹，或先展平再拷贝"
 
+msgid "this alternative is not in the project"
+msgstr "项目中没有这个备选"
+
+msgid "this alternative was edited with a newer version of Moss; update Moss to work on it"
+msgstr "这个备选用更高版本的 Moss 编辑过，请更新 Moss 再编辑它"
+
+msgctxt "why"
+msgid "this alternative was edited with a newer version of Moss; update Moss to work on it"
+msgstr "这个备选用更高版本的 Moss 编辑过，请更新 Moss 再编辑它"
+
 msgid "this is outside of the region. Move the playhead into it, or choose an earlier place"
 msgstr "这个位置在片段之外。请将播放头移到片段内，或选择更靠前的位置"
+
+msgid "this name is too long for an alternative, or has a line break or hidden characters"
+msgstr "这个备选名称太长，或者含有换行或隐藏字符"
 
 msgid "this project was edited with a newer version of Moss; update Moss to open it"
 msgstr "这个项目用更高版本的 Moss 编辑过，请更新 Moss 再打开"
@@ -5637,6 +5755,9 @@ msgstr "“{name}”还在原处。{error}"
 
 msgid "“{name}” was not imported. {error}"
 msgstr "“{name}”未导入。{error}"
+
+msgid "“{plugin}” on “{track}” does not give Moss its settings, so your last changes there would be lost. Try again. If that does not help, close the song and open it again."
+msgstr "“{track}”上的“{plugin}”没有把设置交给 Moss，你在其中的最后更改会丢失。请再试一次。如果仍然不行，请关闭歌曲再重新打开。"
 
 msgid "“{plugin}” on “{track}” does not run. {failure}"
 msgstr "“{track}”上的“{plugin}”没有运行。{failure}"

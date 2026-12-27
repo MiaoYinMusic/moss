@@ -1,10 +1,10 @@
 //! Test what a frozen track refuses, and how somebody freezes and unfreezes from the window.
 
 use super::*;
-use moss_project_model::{Automated, NewNote, SlotId, StackKind, UndoScope};
+use moss_project_model::{Automated, ChangeId, NewNote, SlotId, StackKind, UndoScope};
 use moss_project_session::{Effect, FreezeState, Instrument, Offer};
 
-use crate::commands::{FreezeChangedTracks, FreezeTrack, UnfreezeTrack};
+use crate::commands::{FreezeChangedTracks, FreezeTrack, OpenAlternative, UnfreezeTrack};
 
 /// Two tracks with a synthesizer and one region each.
 struct Song<'a> {
@@ -185,6 +185,23 @@ fn a_notice_offers_only_what_is_left_to_do(cx: &mut TestAppContext) {
     song.rig.frames();
     assert!(song.banner().is_some());
     assert!(!song.rig.is_shown("unfreeze"));
+}
+
+/// It was about the song that was open then, and the button would change the other one.
+#[gpui::test]
+fn a_message_offers_nothing_in_another_alternative(cx: &mut TestAppContext) {
+    let mut song = Song::frozen(cx);
+    song.change(|s| s.new_alternative("Slow").unwrap());
+    song.wait_for([FreezeState::Frozen; 2]);
+    song.rig.click_widget("side-messages");
+    song.rig.cx.simulate_keystrokes("cmd-a backspace");
+    song.rig.frames();
+    assert!(song.rig.is_shown("message-unfreeze"));
+    let main = OpenAlternative { id: ChangeId::MAIN };
+    song.rig.cx.dispatch_action(main);
+    song.wait_for([FreezeState::Frozen; 2]);
+    assert!(song.rig.is_shown("messages"));
+    assert!(!song.rig.is_shown("message-unfreeze"));
 }
 
 #[gpui::test]

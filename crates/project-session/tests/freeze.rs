@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use freezing::*;
 use moss_plugin_host::Timing;
-use moss_project_model::{Bpm, ChangeId, ClipTarget, Editor, TrackId, TrackKind, UndoScope, Zone};
+use moss_project_model::{Bpm, ChangeId, ClipTarget, TrackId, TrackKind, UndoScope, Zone};
 use moss_project_session::{
     BounceResult, FileState, FreezeState, Instrument, JobId, JobKind, Session, SlotStatus,
 };
@@ -956,14 +956,13 @@ fn a_track_that_another_alternative_has_keeps_its_file() {
     let mut rig = Rig::new("Anna");
     let (track, _) = bass(&mut rig);
     freeze(&mut rig, track).unwrap();
-    let files = names(&rig.song());
-    rig.close();
-    let (mut editor, _) = Editor::open(&rig.song(), rig.profile.me().clone()).unwrap();
-    editor.new_alternative("With a bass").unwrap();
-    editor.open_alternative(ChangeId::MAIN).unwrap();
-    editor.delete_tracks(&[track]).unwrap();
-    drop(editor);
+    let with_bass = rig.new_alternative("With a bass").unwrap();
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    rig.edit(|e| e.delete_tracks(&[track])).unwrap();
     rig.open();
     assert!(rig.project().track(track).is_none());
-    assert_eq!(names(&rig.song()), files);
+    assert_eq!(names(&rig.song()), [""; 0]);
+    rig.open_alternative(with_bass).unwrap();
+    rig.open();
+    assert_eq!(rig.freeze_state(track), FreezeState::Frozen);
 }

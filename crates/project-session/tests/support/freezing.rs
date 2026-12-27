@@ -97,10 +97,13 @@ pub fn tempo(rig: &mut Rig, bpm: f64) {
     rig.edit(|e| e.set_bpm(Bpm::new(bpm).unwrap())).unwrap();
 }
 
-/// All names in the folder with the files of frozen tracks.
+/// All names in the folder with the files of frozen tracks, without the folders of other
+/// alternatives than Main.
 pub fn names(song: &Path) -> Vec<String> {
     let files = fs::read_dir(song.join("freeze")).into_iter().flatten();
-    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    let files = files.map(Result::unwrap);
+    let files = files.filter(|file| !file.file_type().unwrap().is_dir());
+    let names = files.map(|file| file.file_name().into_string().unwrap());
     let mut names: Vec<_> = names.collect();
     names.sort();
     names

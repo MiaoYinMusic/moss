@@ -42,6 +42,8 @@ pub struct ShareData {
     pub listing_error: Option<String>,
     /// Where Share takes the project, or could take it from this Mac.
     pub target: ShareTarget,
+    /// Why it cannot go anywhere, for a song that is not shared.
+    pub cannot_share: Option<String>,
     /// It is shared from this Mac, or was the last time.
     pub from_here: bool,
     /// It is on its way from this Mac to the server.
@@ -56,8 +58,8 @@ impl ShareData {
     /// Share makes an invitation, or takes the one from before.
     fn can_share(&self) -> bool {
         match self.state {
-            ShareState::NotShared => true,
-            ShareState::Refused { .. } => self.invite.is_none(),
+            ShareState::NotShared => self.cannot_share.is_none(),
+            ShareState::Refused { .. } => self.invite.is_none() && self.cannot_share.is_none(),
             _ => false,
         }
     }
@@ -739,7 +741,10 @@ impl Render for ShareDialog {
                     .when(data.can_share(), |dialog| {
                         dialog.child(self.destination(cx))
                     })
-                    .children(data.listed.map(|listed| self.listing(listed, cx))),
+                    .map(|dialog| match &data.cannot_share {
+                        Some(why) => dialog.child(widgets::text("cannot-share", why.clone())),
+                        None => dialog.children(data.listed.map(|listed| self.listing(listed, cx))),
+                    }),
             })
             .child(self.actions(cx));
         div()

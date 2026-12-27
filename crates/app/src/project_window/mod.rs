@@ -2,6 +2,7 @@
 //! the commands, and brings the views and the session together: every view gets
 //! its news here, and what a view wants goes from here to the session.
 
+mod alternatives;
 pub(crate) mod audio_panel;
 pub(super) mod bounce_dialog;
 pub(super) mod control_bar;
@@ -23,6 +24,8 @@ pub mod new_stack;
 pub mod new_track;
 mod template_dialog;
 pub mod together_popup;
+pub(crate) use alternatives::shown_name;
+
 use crate::timeline::files::{self, Placement};
 
 use std::path::{Path, PathBuf};
@@ -601,6 +604,7 @@ impl ProjectWindow {
             window.set_window_title(&title);
             self.title = title;
         }
+        application::show_alternatives(&self.document, cx);
     }
 
     // ---- what comes back with the project ----------------------------------
@@ -1356,7 +1360,10 @@ impl ProjectWindow {
             ShareTarget::Unsaved => true,
             _ => false,
         };
-        if is_first && session.sharing().status == SharingStatus::NotShared {
+        if is_first
+            && session.sharing().status == SharingStatus::NotShared
+            && session.check_sharing().is_ok()
+        {
             // That comes first. The dialog waits behind the settings.
             cx.defer(crate::settings_window::open_sharing);
         }
@@ -2007,6 +2014,7 @@ impl Render for ProjectWindow {
             }));
         let root = self.midi_actions(root, cx);
         let root = self.audio_file_actions(root, cx);
+        let root = self.alternative_actions(root, cx);
         self.with_actions(root, window, cx)
             .relative()
             .size_full()

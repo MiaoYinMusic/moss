@@ -445,7 +445,7 @@ mod tests {
     use crate::presenters::people::{in_a_call, in_a_call_through};
     use crate::presenters::support::Rig;
     use crate::presenters::test_server::TestServer;
-    use moss_project_model::{Choice, ClipId, NewMidiTake, NewNote, TICKS_PER_WHOLE};
+    use moss_project_model::{ChangeId, Choice, ClipId, NewMidiTake, NewNote, TICKS_PER_WHOLE};
     use moss_project_session::SlotStatus;
 
     #[test]
@@ -775,6 +775,28 @@ mod tests {
             .execute(&mut rig, &pointing, "do", &args)
             .unwrap_err();
         assert!(refused.text.contains(&error.text), "{refused}");
+    }
+
+    /// The takes count anew in each of them, so the number can mean another one.
+    #[test]
+    fn a_take_plays_only_in_the_alternative_that_was_read() {
+        let (mut rig, mut client, clip) = with_takes();
+        let slow = rig.new_alternative("Slow").unwrap();
+        let p = rig.project();
+        let first = p.takes_of(p.clip(clip).unwrap()).unwrap().takes[0].id;
+        rig.edit(|e| e.delete_take(Choice::Take(first))).unwrap();
+        let read = json!({"kind":"takes","region":"r1"});
+        let play = json!({"action":"audition_take","region":"r1","take":2});
+        let pointing = Pointing::default();
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        client.execute(&mut rig, &pointing, "read", &read).unwrap();
+        rig.open_alternative(slow).unwrap();
+        let error = listen(&mut client, &mut rig, play.clone()).unwrap_err();
+        assert!(error.text.contains("“Slow”"), "{error}");
+        assert!(rig.auditioned_take().is_none());
+        client.execute(&mut rig, &pointing, "read", &read).unwrap();
+        listen(&mut client, &mut rig, play).unwrap();
+        assert!(rig.auditioned_take().is_some());
     }
 
     #[test]

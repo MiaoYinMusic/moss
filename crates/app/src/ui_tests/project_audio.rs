@@ -187,6 +187,23 @@ fn copies_share_one_row_and_unused_follows_deletion(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_that_another_alternative_plays_is_not_unused(cx: &mut TestAppContext) {
+    let (mut r, _) = drums(cx);
+    r.press("f", false);
+    (r.document).update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.new_alternative("Slow").unwrap());
+    });
+    let point = r.at(TICKS_PER_QUARTER, 0);
+    r.click(point);
+    r.cx.simulate_keystrokes("cmd-a backspace");
+    assert_eq!(r.list_state(), (1, 0, Some(0)));
+    assert!(r.cx.debug_bounds("file-0-uses-0").is_some());
+    r.click_widget("files-unused");
+    r.frames();
+    assert!(r.cx.debug_bounds("file-0").is_none());
+}
+
+#[gpui::test]
 fn adding_over_a_region_and_undoing_also_removes_the_track(cx: &mut TestAppContext) {
     let (mut r, clip) = drums(cx);
     r.press("f", false);

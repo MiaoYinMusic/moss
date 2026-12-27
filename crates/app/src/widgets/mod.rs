@@ -4,7 +4,7 @@ pub(super) mod editor_paint;
 mod menus;
 pub(super) mod text_field;
 
-use gpui::{Pixels, Point, Size, point, px};
+use gpui::{Div, FontWeight, MouseButton, Pixels, Point, Size, div, point, prelude::*, px};
 pub use menus::{MenuLine, Menus};
 pub use moss_ui_kit::*;
 
@@ -16,10 +16,41 @@ pub fn inside(at: Point<Pixels>, panel: Size<Pixels>, window: Size<Pixels>) -> P
     )
 }
 
+/// A small dialog that asks for a name or shows a list, see [`over_window`].
+pub fn dialog(selector: &'static str, title: &'static str) -> Div {
+    div()
+        .debug_selector(|| selector.into())
+        .occlude()
+        .w(px(400.0))
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .floating()
+        .key_context("TextField")
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+}
+
+/// Darkens the whole window, and shows a dialog in its middle.
+pub fn over_window(dialog: Div) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(theme::shade())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.0))
+        .text_color(theme::text())
+        .child(dialog)
+}
+
 /// A narrow panel for checking shared controls without opening an audio device.
 #[cfg(feature = "capture")]
 pub fn capture_controls(args: &crate::args::Args) -> std::process::ExitCode {
-    use gpui::{Window, div, prelude::*, px, size};
+    use gpui::{Window, size};
     use std::process::ExitCode;
     use text_field::TextField;
     struct Panel(gpui::Entity<TextField>, gpui::Entity<TextField>);
