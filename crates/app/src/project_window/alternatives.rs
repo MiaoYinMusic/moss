@@ -6,6 +6,7 @@ use gpui::{
     prelude::*,
 };
 use moss_project_model::{Alternative, ChangeId};
+use moss_ui_kit::words;
 
 use super::alternative_list::{AlternativeList, Kept};
 use super::{ProjectWindow, Timeline, offer_recordings};
@@ -125,6 +126,7 @@ impl ProjectWindow {
 
     /// What waits for something, such as a device, would land in the other song.
     fn song_changed(&self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, _| w.notices.song_changed());
         self.timeline.update(cx, Timeline::song_changed);
         (self.effects.panels).update(cx, |panels, cx| panels.song_changed(cx));
     }
@@ -141,9 +143,17 @@ impl ProjectWindow {
         let Err(problem) = session.check_leaving() else {
             return true;
         };
-        self.complain(problem.to_string(), cx);
+        self.complain(problem, cx);
         offer_recordings(&self.document, window, cx);
         false
+    }
+}
+
+/// Main is the only name that nobody has given, so it has a word in every language.
+pub(crate) fn shown_name(it: &Alternative) -> SharedString {
+    match it.id {
+        ChangeId::MAIN => t!("Main" as alternatives).into(),
+        _ => it.name.clone().into(),
     }
 }
 
@@ -211,7 +221,7 @@ impl NewDialog {
                 cx.emit(DismissEvent);
             }
             Err(problem) => {
-                self.problem = Some(problem.to_string().into());
+                self.problem = Some(words::say(&problem.to_string()).into());
                 cx.notify();
             }
         }
@@ -221,29 +231,33 @@ impl NewDialog {
 impl Render for NewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let all = self.document.read(cx).session().editor().alternatives();
-        let hint = "It begins with the song as it is now. What you change in it stays out of the \
-            other alternatives.";
-        let warning = "A song with alternatives cannot be shared yet, even after you delete them. \
-            A later version of Moss will share them.";
+        let hint = t!(
+            "It begins with the song as it is now. What you change in it stays out of the other \
+             alternatives."
+        );
+        let warning = t!(
+            "A song with alternatives cannot be shared yet, even after you delete them. A later \
+             version of Moss will share them."
+        );
         let name = div()
             .flex()
             .items_center()
             .gap_3()
-            .child(div().text_color(theme::text_dim()).child("Name"))
+            .child(div().text_color(theme::text_dim()).child(t!("Name")))
             .child(div().flex_1().min_w_0().child(self.name.clone()));
         let buttons = div()
             .flex()
             .justify_end()
             .gap_2()
             .child(
-                widgets::button("alternative-cancel", "Cancel")
+                widgets::button("alternative-cancel", t!("Cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
             )
             .child(
-                widgets::primary("alternative-create", "Create")
+                widgets::primary("alternative-create", t!("Create"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             );
-        let dialog = dialog("new-alternative", "New Alternative")
+        let dialog = dialog("new-alternative", t!("New Alternative"))
             .child(name)
             .child(match &self.problem {
                 Some(text) => problem(text.clone()),

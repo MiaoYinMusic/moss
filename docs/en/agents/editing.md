@@ -66,8 +66,9 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 - Turning on a MIDI loop fixes the length of each pass. Turning it off keeps that length. Note and controller edits leave it unchanged. Use `trim_region` to move the edges.
 - With `to`, `copy_regions` starts there. Otherwise, Moss searches after the originals at intervals of `every` until the whole group fits on its destination tracks. Repeat the request or set `times` from 1 to 500. The default is 1.
 - The default interval spans the whole selection. A region that loops to the next region counts as one pass. Each round sorts copies by original start time. Each `at` entry corresponds to one entry in `regions`. The name in `as` refers to the first copy.
-- Give `join_regions` at least two regions per track. Each track gets one region in the same undo step. Include any region that plays between them or move it away. Unmute muted regions or leave them out.
-- MIDI and unchanged consecutive parts of one recording join at once. You can use `as` for a single result. A broad selection can leave out a track. Check `left_out` for the reason.
+- Give `join_regions` at least two regions per track, or one that repeats with Loop. All passes of that one become a region with the loop off. Each track gets one region in the same undo step. Include any region that plays between them or move it away. Unmute muted regions or leave them out.
+- MIDI and unchanged consecutive parts of one recording join at once. You can use `as` for a single result. A broad selection can leave out a track, such as one with a single looped region. Check `left_out` for the reason.
+- A MIDI note or pedal held over from the other half of a split starts again at the split, unless both halves join. The Note Repeater and an Arpeggiator with Latch no longer stop at the end of each loop pass.
 - If any track needs a new recording, send `join_regions` alone without `as`. Send MIDI separately. All tracks in the job change together or none do. Read `result.regions` from the [job](actions.md#background-jobs).
 - The new recording sounds the same. It includes region gains, fades, crossfades, gaps, Flex and pitch edits, Transpose, Reverse, Stretch and every loop pass. Moss records before track processing. Plug-ins, fader, sends and automation still apply during playback. Follow Tempo is on if any source region had it on. Moss keeps the old files. Undo to edit individual parts and fades again.
 - `duplicate_part` preserves the link between split halves. When you copy part of a recording, ordinary fades keep only the portion in range. Try to include the entire crossfade when copying one.
@@ -112,7 +113,7 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 | What to change | Actions and arguments |
 | --- | --- |
 | Instrument | Give `add_track` both `kind:"instrument"` and `instrument`. On an existing track use `add_effect`. Built-in instruments are Synth, Drums and Sampler. Moss loads `preset` first, then applies `knobs`. For Drums, use drum names in `add_notes.drums`. The fifth entry in each note you read also gives the drum name |
-| Track stack | Give `create_track_stack` a list of `tracks`, a `kind` (`folder` or `summing`) and an optional `name`. Use `flatten_track_stack` to unpack a stack or `convert_folder_stack` to turn a Folder Stack into a Summing Stack. Both take the main track as `track`. In `move_tracks`, set `stack` to the destination stack or `null` for the top level. Duplicating or deleting a main track includes all subtracks. The `tracks` field in the `delete_track` reply lists every deleted track |
+| Track stack | Give `create_track_stack` a list of `tracks`, a `kind` (`folder` or `summing`) and, if you like, a `name` and a `colour` (`#RRGGBB`). Use `flatten_track_stack` to unpack a stack or `convert_folder_stack` to turn a Folder Stack into a Summing Stack. Both take the main track as `track`. In `move_tracks`, set `stack` to the destination stack or `null` for the top level. Duplicating or deleting a main track includes all subtracks. The `tracks` field in the `delete_track` reply lists every deleted track |
 
 - Give `set_strip`, `set_output`, `add_send`, `add_effect`, `delete_track` and `duplicate_track` either `track` or `tracks`.
 - Lists follow the supplied order. They must contain at least one entry and no duplicates. If any named track is unsuitable, the whole request fails. Singular results and `as` refer to the first item. The plural fields `tracks`, `sends` and `slots` give all IDs.
@@ -151,6 +152,17 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 - If tracks compete for an input, `arm_tracks` gives it to the first one you name. If saving inputs fails, both input assignments and record enable states stay unchanged.
 - If macOS has denied microphone access, `monitor_tracks` cannot turn on, and neither can `arm_tracks` if that would enable a hardware audio input. This includes tracks that follow through groups and track stacks. The result and `read strip` show the actual inputs, monitoring and record enable states. `moved_with` also identifies tracks that lost record enable. These actions only prepare for recording.
 - Always send `solo_tracks` alone. It applies only to this Mac. Give `tracks` and `on`. Groups follow by default. Use `alone:true` to change only the named tracks. Send just `on:false` to clear all solos. The `tracks` and `moved_with` fields list named and linked tracks respectively that actually changed, with their `soloed` states.
+
+## Freeze tracks
+
+```json
+{"label":"Freeze the band","actions":[{"do":"freeze_track","tracks":["Bass","Keys"]}]}
+```
+
+- A [frozen track](../features/mixing.md#freeze-tracks) plays a file of its sound in front of the fader, on this Mac only. Give `track` or `tracks`. With the main track of a stack, Moss freezes the tracks in it. Send `freeze_track` alone and [check the job](mcp.md#check-or-cancel-a-job). `result.tracks` lists the frozen tracks, and `remarks` says why others stay live. There is no `step`, because the song does not change.
+- An edit of the regions, notes, plug-ins or plug-in automation of a frozen track fails as a whole. The error names the tracks, and `frozen` lists their IDs. Send `unfreeze_track` alone, then the edit again. It answers at once with `tracks`, and with `remarks` for those that stay frozen. If the person froze the track, say that you unfroze it, or freeze it again when you are done.
+- `set_strip` for volume, pan and mute, the sends and their automation work as before.
+- A frozen track plays live again when others, an undo, a new tempo or an edit of a track that its side chain hears change its sound. Moss does not refuse such an edit. `read project` then shows `"freeze":"changed"`. Use `freeze_track` to freeze the track again.
 
 ## Groups
 

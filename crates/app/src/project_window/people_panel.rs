@@ -5,6 +5,7 @@ use moss_project_model::PersonId;
 use moss_project_session::MOST_VOLUME_DB;
 use std::collections::BTreeSet;
 
+use crate::presenters::together::{self, Together};
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 
@@ -19,7 +20,7 @@ pub struct PersonData {
     pub you: bool,
     pub status: String,
     pub online: bool,
-    /// Has switched on Play together.
+    /// Has chosen Together.
     pub together: bool,
     /// None is not in the call.
     pub voice: Option<VoiceData>,
@@ -57,7 +58,8 @@ pub struct Transfer {
 #[derive(Default, PartialEq)]
 pub struct PeopleData {
     pub people: Vec<PersonData>,
-    pub together: bool,
+    /// None while the project is not shared.
+    pub together: Option<Together>,
     pub started_by: Option<String>,
     pub connection: String,
     /// None while there can be no call.
@@ -141,7 +143,7 @@ impl PersonData {
         let detail = if self.online {
             self.status.clone()
         } else {
-            "Offline".into()
+            t!("Offline").into()
         };
         div()
             .flex()
@@ -161,7 +163,7 @@ impl PersonData {
                             .gap_1()
                             .items_center()
                             .child(div().min_w_0().truncate().child(self.name.clone()))
-                            .when(self.you, |row| row.child(dim("(you)"))),
+                            .when(self.you, |row| row.child(dim(t!("(you)")))),
                     )
                     .when(!detail.is_empty(), |row| {
                         row.child(dim(detail).line_clamp(2))
@@ -187,8 +189,8 @@ impl PersonData {
             Icon::Speaker
         };
         let tip = match is_silent {
-            true => format!("Hear {}", self.name),
-            false => format!("Do not hear {}", self.name),
+            true => t!("Hear {who}", who = self.name),
+            false => t!("Do not hear {who}", who = self.name),
         };
         let silence =
             widgets::icon_button(format!("silence-{name:x}"), tip.clone(), shape, is_silent)
@@ -213,7 +215,7 @@ impl PersonData {
             },
         );
         let value = match is_silent {
-            true => "Silent".to_owned(),
+            true => t!("Silent").to_owned(),
             false if voice.volume_db.abs() < 0.5 => "0 dB".to_owned(),
             false => format!("{:+.0} dB", voice.volume_db),
         };
@@ -247,17 +249,19 @@ impl Transfer {
             .filter(|f| f.is_finite())
             .map(|f| f.clamp(0., 1.));
         let text = match self.kind {
-            TransferKind::Rendering { current, total } => format!("{current} of {total}"),
+            TransferKind::Rendering { current, total } => {
+                t!("{current} of {total}", current, total)
+            }
             _ => fraction.map_or_else(String::new, |f| format!("{:.0} %", f * 100.)),
         };
         (text, fraction)
     }
 
     fn row(&self) -> Div {
-        let verb = match self.kind {
-            TransferKind::Sending => "Sending",
-            TransferKind::Receiving => "Receiving",
-            TransferKind::Rendering { .. } => "Rendering",
+        let what = match self.kind {
+            TransferKind::Sending => t!("Sending {job}", job = self.name),
+            TransferKind::Receiving => t!("Receiving {job}", job = self.name),
+            TransferKind::Rendering { .. } => t!("Rendering {job}", job = self.name),
         };
         let (progress, fraction) = self.progress();
         div()
@@ -269,17 +273,25 @@ impl Transfer {
                     .items_center()
                     .gap_1()
                     .text_xs()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("{verb} {}", self.name)),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(what))
                     .child(dim(progress)),
             )
             .children(fraction.map(|f| widgets::progress(f).mt_1()))
     }
+}
+
+/// The same choice as in the control bar.
+fn halves(together: &Together, cx: &Context<PeoplePanel>) -> Div {
+    let halves = [false, true].map(|on| {
+        let tip = together::tip(cx.entity(), on, |panel| panel.data.together.as_ref());
+        let choose = cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::SetTogether(on)));
+        together.small_half(on, choose).tooltip(tip)
+    });
+    div()
+        .flex()
+        .rounded_full()
+        .bg(theme::control())
+        .children(halves)
 }
 
 impl Render for PeoplePanel {
@@ -295,7 +307,7 @@ impl Render for PeoplePanel {
         let call = data.call.as_ref().map(|call| {
             let on = call.on;
             let hears = widgets::checkbox("hear-call", on)
-                .child("Hear the call")
+                .child(t!("Hear the call"))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::HearCall(!on))));
             div()
                 .px_3()
@@ -320,20 +332,17 @@ impl Render for PeoplePanel {
                     .flex_none()
                     .border_b_1()
                     .border_color(theme::divider())
-                    .child(widgets::panel_title("People").child(
-                        widgets::toggle("together", "Play together", data.together).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.emit(PeopleEvent::SetTogether(!this.data.together));
-                            }),
-                        ),
-                    ))
+                    .child(
+                        widgets::panel_title(t!("People"))
+                            .children(data.together.as_ref().map(|it| halves(it, cx))),
+                    )
                     .when(!data.connection.is_empty(), |header| {
                         header.child(dim(data.connection.clone()).px_3())
                     })
                     .children(
                         data.started_by
                             .as_ref()
-                            .map(|name| dim(format!("Leading · {name}")).px_3().truncate()),
+                            .map(|name| dim(t!("Leading · {who}", who = name)).px_3().truncate()),
                     )
                     .children(call),
             )
@@ -346,7 +355,7 @@ impl Render for PeoplePanel {
                     .px_3()
                     .py_2()
                     .when(data.people.is_empty(), |list| {
-                        list.child(dim("No one is here yet."))
+                        list.child(dim(t!("No one is here yet.")))
                     })
                     .children(people)
                     .child(
@@ -356,17 +365,17 @@ impl Render for PeoplePanel {
                             .mb_1()
                             .border_t_1()
                             .border_color(theme::border())
-                            .child("Transfers"),
+                            .child(t!("Transfers")),
                     )
                     .when(data.transfers.is_empty(), |list| {
-                        list.child(dim("No transfers in progress."))
+                        list.child(dim(t!("No transfers in progress.")))
                     })
                     .children(data.transfers.iter().map(Transfer::row)),
             )
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "capture"))]
 pub(crate) fn person(id: u8) -> PersonData {
     PersonData {
         id: u128::from(id).to_be_bytes(),
@@ -383,13 +392,14 @@ pub(crate) fn person(id: u8) -> PersonData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::presenters::together::Me;
     use gpui::{TestAppContext, size};
 
     #[gpui::test]
-    fn there_is_one_switch_for_the_whole_room(cx: &mut TestAppContext) {
+    fn there_is_one_choice_for_the_whole_room(cx: &mut TestAppContext) {
         let (panel, cx) = cx.add_window_view(|_, _| PeoplePanel::default());
         let mut events = cx.events(&panel);
-        let data = |together| PeopleData {
+        let data = |me| PeopleData {
             people: vec![
                 person(0),
                 person(1),
@@ -398,22 +408,29 @@ mod tests {
                     ..person(2)
                 },
             ],
-            together,
+            together: Some(Together::pretend(me, &["Anna"], 0)),
             ..Default::default()
         };
-        panel.update(cx, |panel, cx| panel.set_data(data(false), cx));
+        panel.update(cx, |panel, cx| panel.set_data(data(Me::Alone), cx));
         cx.simulate_resize(size(px(212.), px(500.)));
         assert!(cx.debug_bounds("follow-0").is_none());
         assert!(cx.debug_bounds("follow-2").is_none());
         assert!(cx.debug_bounds("follow-1").is_none());
-        let p = cx.debug_bounds("together").unwrap().center();
-        cx.simulate_click(p, Default::default());
-        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(true));
-        panel.update(cx, |panel, cx| panel.set_data(data(true), cx));
+        // What is lit already does nothing.
+        for (me, on) in [(Me::Alone, true), (Me::Here, false)] {
+            panel.update(cx, |panel, cx| panel.set_data(data(me), cx));
+            cx.run_until_parked();
+            for half in ["people-alone", "people-together"] {
+                let p = cx.debug_bounds(half).unwrap();
+                assert!(p.right() <= px(212.));
+                cx.simulate_click(p.center(), Default::default());
+            }
+            assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(on));
+            assert!(events.try_recv().is_err());
+        }
+        panel.update(cx, |p, cx| p.set_data(PeopleData::default(), cx));
         cx.run_until_parked();
-        cx.simulate_click(p, Default::default());
-        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(false));
-        assert!(events.try_recv().is_err());
+        assert!(cx.debug_bounds("people-alone").is_none());
     }
 
     #[gpui::test]

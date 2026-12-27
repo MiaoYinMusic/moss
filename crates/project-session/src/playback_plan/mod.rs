@@ -60,6 +60,12 @@ pub(crate) trait Material {
     /// Whether the instrument of this track runs here and is ready to play.
     fn plays_live(&self, track: TrackId) -> bool;
 
+    /// What a frozen track plays instead of everything in front of its fader, from the start
+    /// of the song. Empty if it has to be silent.
+    fn frozen(&self, _: TrackId) -> Option<Arc<[f32]>> {
+        None
+    }
+
     fn file_state(&self, file: FileHash) -> FileState;
 
     /// Whether the file is on this computer, though perhaps not in memory.
@@ -260,6 +266,7 @@ struct Song {
     tracks: Vec<(TrackId, TrackKind)>,
 }
 
+#[derive(Default)]
 struct Planned {
     performance: Arc<[PlanTake]>,
     midi_fx: Option<Arc<moss_project_model::MidiScore>>,
@@ -449,6 +456,33 @@ impl Planner {
         });
         Need::together(needs.into_iter().cloned())
     }
+}
+
+/// The files with which a track plays live, also while it is frozen.
+pub(crate) fn needs_of(project: &Project, material: &impl Material, track: TrackId) -> Vec<Need> {
+    let kind = project.track(track).map(|track| track.kind);
+    kind.map_or(Vec::new(), |kind| {
+        Planned::live(project, material, track, kind, false).needs
+    })
+}
+
+/// Regions show a waveform, also those that are muted, covered or frozen.
+fn waveforms(
+    project: &Project,
+    material: &impl Material,
+    track: TrackId,
+) -> impl Iterator<Item = Need> {
+    let clips = project.clips_on(track);
+    let clips = clips.filter(|clip| material.includes_clip(clip.id));
+    clips.flat_map(|clip| {
+        let files = project.files_of(clip).into_iter();
+        files.map(|file| Need {
+            file,
+            shape: Shape::faster(1.0),
+            start: clip.start,
+            end: clip.repeats_until,
+        })
+    })
 }
 
 pub(crate) fn sample_needs(project: &Project, track: TrackId) -> Vec<Need> {
@@ -743,6 +777,53 @@ impl Planned {
         kind: TrackKind,
         bouncing: bool,
     ) -> Self {
+        match material.frozen(track) {
+            Some(sound) => Self::of_frozen(project, material, track, sound, bouncing),
+            None => Self::live(project, material, track, kind, bouncing),
+        }
+    }
+
+    fn of_frozen(
+        project: &Project,
+        material: &impl Material,
+        track: TrackId,
+        samples: Arc<[f32]>,
+        bouncing: bool,
+    ) -> Self {
+        let frames = (samples.len() / 2) as f64;
+        let clip = (!samples.is_empty()).then(|| PlanClip {
+            reversed: false,
+            start: 0,
+            end: project.tempo().after_frames(0, frames).ceil() as Ticks,
+            first_frame: 0,
+            samples,
+            gain: 1.0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
+        });
+        // While they come back, it goes past all of them.
+        let slots = project.slots(track).iter().map(|slot| slot.id);
+        let is_shown = !bouncing
+            && project
+                .track(track)
+                .is_some_and(|track| track.kind == TrackKind::Audio);
+        Self {
+            clips: vec![(slots.collect(), clip.into_iter().collect())],
+            needs: match is_shown {
+                true => waveforms(project, material, track).collect(),
+                false => Vec::new(),
+            },
+            ..Self::default()
+        }
+    }
+
+    fn live(
+        project: &Project,
+        material: &impl Material,
+        track: TrackId,
+        kind: TrackKind,
+        bouncing: bool,
+    ) -> Self {
         match kind {
             TrackKind::Instrument => Self::of_notes(project, material, track, bouncing),
             _ => Self::of_audio(project, material, track),
@@ -756,37 +837,14 @@ impl Planned {
             None => material.audio_spans(project, track),
         };
         let mut needs: Vec<_> = spans.iter().map(|span| need_of(project, span)).collect();
-        // Regions that are muted or covered show a waveform, too.
-        needs.extend(
-            project
-                .clips_on(track)
-                .filter(|c| material.includes_clip(c.id))
-                .flat_map(|clip| {
-                    let files = project.files_of(clip).into_iter();
-                    files.map(|file| Need {
-                        file,
-                        shape: Shape::faster(1.0),
-                        start: clip.start,
-                        end: clip.repeats_until,
-                    })
-                }),
-        );
+        needs.extend(waveforms(project, material, track));
         let clips = spans.iter().zip(&needs);
         let clips = clips.filter_map(|(span, need)| audio_clip(project, material, span, need));
         let clips = vec![(Vec::new(), clips.collect())];
         Self {
-            performance: [].into(),
-            midi_fx: None,
-            ends: [].into(),
-            notes: [].into(),
-            controls: [].into(),
-            parameters: [].into(),
             clips,
             needs,
-            outputs: HashMap::new(),
-            borrowed: Vec::new(),
-            behind: HashMap::new(),
-            needs_versions: false,
+            ..Self::default()
         }
         .with(prints)
     }
@@ -1022,12 +1080,8 @@ pub(crate) fn audio_clip(
     let frame = if span.reversed || samples.speed == 1.0 {
         span.start_frame() as f64
     } else {
-        // Scale before rounding. A span can start midway through a
-        // repeat if another region covered the start of that pass.
-        let clip = project.clip(span.clip)?;
-        let recording = project.recording(span.source)?;
-        let pass = span.start - (span.start - clip.start) % clip.length;
-        clip.frame_in_pass(recording, pass, span.start as f64)
+        // Scale before rounding.
+        project.exact_frame(span)?
     };
     let first_frame = samples.first_frame(frame);
     Some(clip_of(span, samples.data, first_frame))
@@ -1305,6 +1359,9 @@ pub(crate) fn region_sound(
     clip: &Clip,
     behind: Option<&Behind>,
 ) -> RegionSound {
+    if material.frozen(clip.track).is_some() {
+        return RegionSound::UpToDate;
+    }
     match behind {
         None => sound_before_effects(project, material, clip),
         Some(behind) if behind.is_printed => behind.state,

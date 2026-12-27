@@ -11,7 +11,6 @@ use gpui::{
     SharedString, Size, Stateful, StyledText, Window, canvas, div, fill, point, prelude::*, px,
     rgb, rgba,
 };
-use moss_plugin_host::Format;
 use moss_project_session::Instrument;
 
 use super::{PluginCatalog, PluginChoice, PluginMenu, Purpose, Row, matches_query};
@@ -38,7 +37,7 @@ impl PluginMenu {
         cx: &mut Context<Self>,
     ) -> Self {
         let chosen = chosen.map(|choice| choice.key.clone());
-        let field = cx.new(|cx| TextField::new("Search Plug-ins", cx).bare());
+        let field = cx.new(|cx| TextField::new(t!("Search Plug-ins"), cx).bare());
         let rows = *ROWS.end();
         Self::with(
             Purpose::NewTrack { chosen, rows },
@@ -83,8 +82,12 @@ impl PluginMenu {
         };
         let choices = self.catalog.choices.iter().enumerate();
         let choices = choices.filter(|(_, p)| self.purpose.fits(p) && is_listed(p));
-        let empty = self.folder.is_none() && "empty".contains(query);
-        let empty = empty.then_some(Row::Empty);
+        let empty = [
+            Row::Empty.name(&self.catalog),
+            Row::Empty.label(&self.catalog),
+        ];
+        let empty = empty.map(|word| word.to_lowercase().contains(query));
+        let empty = (self.folder.is_none() && empty.contains(&true)).then_some(Row::Empty);
         let mut rows: Vec<_> = (empty.into_iter())
             .chain(choices.map(|(i, _)| Row::Plugin(i)))
             .collect();
@@ -95,7 +98,7 @@ impl PluginMenu {
                 return (false, false, String::new());
             }
             let is_starred = choice.is_some_and(|choice| favorites.is_starred(&choice.key));
-            (true, !is_starred, row.label(&self.catalog).to_lowercase())
+            (true, !is_starred, row.name(&self.catalog).to_lowercase())
         });
         rows
     }
@@ -159,8 +162,10 @@ impl PluginMenu {
         let list = match self.rows.is_empty() {
             true => {
                 let nothing = match &self.folder {
-                    Some(Row::Favorites) => "Click the star of a plug-in to add it here.",
-                    _ => "No matching plug-ins",
+                    Some(Row::Favorites) => {
+                        t!("Click the star of a plug-in to add it here.")
+                    }
+                    _ => t!("No matching plug-ins"),
                 };
                 list.child(
                     widgets::text("no-plugins", nothing)
@@ -220,7 +225,7 @@ impl PluginMenu {
             .child(icon(Icon::Search, 15., grey))
             .child(div().flex_1().min_w_0().h_full().child(self.field.clone()))
             .when(!self.field.read(cx).text().is_empty(), |row| {
-                row.child(widgets::findable(clear, "clear-search", "Clear"))
+                row.child(widgets::findable(clear, "clear-search", t!("Clear")))
             })
     }
 
@@ -244,10 +249,12 @@ impl PluginMenu {
         folder: Option<Row>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let name = match &folder {
-            Some(folder) => folder.label(&self.catalog),
-            None => "All".into(),
+        let all = n!("All");
+        let (name, label) = match &folder {
+            Some(folder) => (folder.name(&self.catalog), folder.label(&self.catalog)),
+            None => (all.0, all.look_up()),
         };
+        let (name, label) = (name.to_owned(), label.to_owned());
         let is_chosen = folder == self.folder;
         let star = (folder == Some(Row::Favorites)).then(|| {
             let colour = if is_chosen { 0xe6b840 } else { 0xc9cdce };
@@ -297,8 +304,8 @@ impl PluginMenu {
                 ))
             })
             .children(star)
-            .child(div().min_w_0().truncate().child(name.clone()));
-        widgets::findable(button, "plugin-filter", name)
+            .child(div().min_w_0().truncate().child(label.clone()));
+        widgets::findable(button, "plugin-filter", label)
     }
 
     fn group_subject(&self, group: &str) -> crate::favorites::Subject {
@@ -315,7 +322,7 @@ impl PluginMenu {
     pub(super) fn instrument_row(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
         let choice = self.rows[index].choice(&self.catalog);
         let is_marked = index == self.selected;
-        let name = choice.map_or("Empty", PluginChoice::plain_name);
+        let name = choice.map_or(t!("Empty"), PluginChoice::plain_name);
         let highlight = HighlightStyle {
             color: Some(gpui::white()),
             font_weight: Some(FontWeight(750.)),
@@ -343,7 +350,7 @@ impl PluginMenu {
             .text_right()
             .text_size(px(11.))
             .text_color(rgb(if is_marked { 0xd7e7cd } else { 0xafb3b5 }))
-            .child(choice.map_or("", format_name));
+            .child(choice.map_or("", PluginChoice::format_label));
         let tick = div().flex_none().w(px(20.)).flex().justify_center();
         let tick = tick.when(self.chosen_row() == Some(index), |tick| {
             tick.child(icon(Icon::Check, 16., rgb(0xacf080).into()))
@@ -460,14 +467,6 @@ fn shape(choice: Option<&PluginChoice>) -> (Icon, f32) {
         Some(Some(Instrument::Drums)) => (Icon::Pads, 16.),
         Some(Some(Instrument::Sampler)) => (Icon::Wave, 18.),
         Some(None) => (Icon::Keys, 18.),
-    }
-}
-
-fn format_name(choice: &PluginChoice) -> &'static str {
-    match choice.format() {
-        None => "Built-in",
-        Some(Format::AudioUnit) => "Audio Unit",
-        Some(format) => format.name(),
     }
 }
 

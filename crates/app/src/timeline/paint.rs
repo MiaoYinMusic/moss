@@ -33,6 +33,7 @@ use crate::timeline::viewport::Viewport;
 use crate::timeline::waveform::Waveform;
 use crate::timeline::{Gesture, Timeline, Tool};
 use crate::widgets;
+use crate::widgets::editor_paint;
 use crate::widgets::icons::Icon;
 use crate::widgets::theme::{self, TrackColors};
 
@@ -396,6 +397,14 @@ impl Painter<'_> {
         });
     }
 
+    pub fn label_width(&self, text: &str) -> Pixels {
+        editor_paint::label_width(text, self.window)
+    }
+
+    pub fn tag_width(&self, text: &str, guess: f32, margins: f32) -> Pixels {
+        editor_paint::tag_width(text, guess, margins, self.window)
+    }
+
     pub fn icon(
         &mut self,
         icon: Icon,
@@ -450,7 +459,7 @@ fn paint(
     quads + paint_playhead(timeline, playhead, window)
 }
 
-fn peer_tag(lane: Bounds<Pixels>, x: Pixels, text: &str) -> Option<Bounds<Pixels>> {
+fn peer_tag(lane: Bounds<Pixels>, x: Pixels, width: Pixels) -> Option<Bounds<Pixels>> {
     // The cursor often starts exactly where the name of a region starts.
     // On very short rows keep just the line rather than obscure the title.
     let top = lane.top() + px(clip_title_bottom(lane.size.height.into()) + 1.);
@@ -458,7 +467,7 @@ fn peer_tag(lane: Bounds<Pixels>, x: Pixels, text: &str) -> Option<Bounds<Pixels
     if top + height > lane.bottom() || x >= lane.right() {
         return None;
     }
-    let width = px(12. + 8. * text.chars().count() as f32).min(lane.size.width);
+    let width = width.min(lane.size.width);
     let left = (x + px(2.)).min(lane.right() - width);
     Some(Bounds::new(point(left, top), size(width, height)))
 }
@@ -468,7 +477,7 @@ fn peer_name_leaves_the_region_title_clear() {
     for height in [28., 60., 84.] {
         let lane = Bounds::new(point(px(475.), px(130.)), size(px(600.), px(height)));
         for x in [lane.left(), lane.right() - px(8.)] {
-            if let Some(tag) = peer_tag(lane, x, "Ben") {
+            if let Some(tag) = peer_tag(lane, x, px(36.)) {
                 assert!(tag.top() >= lane.top() + px(clip_title_bottom(height)));
                 assert!(tag.bottom() <= lane.bottom() && tag.right() <= lane.right());
             } else {
@@ -569,7 +578,9 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
                 } else {
                     peer.name.clone()
                 };
-                if let Some(tag) = peer_tag(lane, x, &label) {
+                let guess = 12. + 8. * label.chars().count() as f32;
+                let width = painter.tag_width(&label, guess, 8.);
+                if let Some(tag) = peer_tag(lane, x, width) {
                     painter.rounded(tag, 3., theme::window());
                     painter.label(
                         label,
@@ -936,7 +947,7 @@ pub fn recording_names(w: &Workspace, preview: &RecordingPreview) -> [String; 2]
     let take = under.max().unwrap_or(0) + preview.pass as usize + 1;
     let name = match preview.makes_takes && take > 1 {
         true => format!("Take {take}"),
-        false => "Recording".into(),
+        false => t!("Recording").into(),
     };
     [name, format!("Take {}", take - 1)]
 }
@@ -1477,7 +1488,11 @@ fn paint_files(
                 Some(file) if row == plan.first_new && count == 1 => {
                     format!("{text}  ·  {}", file.name)
                 }
-                _ if count > 1 => format!("{text}  ·  {count} samples"),
+                _ if count > 1 => t!(
+                    count,
+                    "{action}  ·  {n} sample" | "{action}  ·  {n} samples",
+                    action = text
+                ),
                 _ => text.into(),
             },
         );
@@ -1546,7 +1561,7 @@ fn paint_files(
 fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
     let w = t.document.read(cx);
     let project = w.project();
-    let (at, text, width) = if let Some(Gesture::Region(d)) = t.gesture
+    let (at, text, guess) = if let Some(Gesture::Region(d)) = t.gesture
         && let Some(c) = t.preview.iter().find(|c| c.id == d.target())
     {
         let position = Position::of(c.start, project.bars(), t.grid.division_length());
@@ -1560,7 +1575,12 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
         };
         (
             d.now,
-            format!("{label}   Position  {position}     Length  {length} ticks"),
+            t!(
+                "{action}   Position  {position}     Length  {length} ticks",
+                action = label,
+                position,
+                length
+            ),
             if d.is_loop() { 344. } else { 308. },
         )
     } else if let Some((at, text)) = paint_files(t, p, cx)
@@ -1568,24 +1588,24 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
         .or_else(|| t.box_tag(cx))
         .or_else(|| t.chord_tag(cx))
     {
-        let width = 20.0 + 6.4 * text.chars().count() as f32;
-        (at, text, width)
+        let guess = 20.0 + 6.4 * text.chars().count() as f32;
+        (at, text, guess)
     } else if t.gesture.is_none()
         && t.files.is_none()
         && let Some((id, at)) = t.hover
         && let Some(c) = project.clip(id)
         && let Some(hint) = w.sound_hint(c)
     {
-        let width = match hint.chars().count() {
+        let guess = match hint.chars().count() {
             ..70 => 400.,
             length => 6. * length as f32,
         };
-        (at, hint, width)
+        (at, hint, guess)
     } else {
         return;
     };
     let area = Bounds::from_corners(t.areas.headers.origin, t.areas.lanes.bottom_right());
-    let width = px(width).min(area.size.width);
+    let width = p.tag_width(&text, guess, 14.).min(area.size.width);
     let x = (at.x + px(12.)).min(area.right() - width).max(area.left());
     let y = (at.y + px(14.))
         .min(area.bottom() - px(26.))

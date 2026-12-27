@@ -10,6 +10,7 @@ pub mod mixing;
 pub mod notes;
 pub mod people;
 pub mod projects;
+pub mod together;
 
 #[cfg(test)]
 #[path = "../../../project-session/tests/support.rs"]

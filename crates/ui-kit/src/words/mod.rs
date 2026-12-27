@@ -1,0 +1,946 @@
+//! The words of the interface. English stands in the code and is the key. Every other language
+//! is a file in `languages`, in the format of gettext, which `build.rs` checks and takes in.
+//!
+//! [`t!`](crate::t) looks a text up where the window needs it, and [`say`] finished English where
+//! it arrives. Names in the song, files, the log and agents keep the English.
+
+mod plural;
+#[cfg(test)]
+mod po;
+
+use std::borrow::Borrow;
+use std::collections::HashMap;
+use std::fmt::{self, Display};
+use std::ops::Range;
+use std::sync::OnceLock;
+
+const LANGUAGES: &[Language] = include!(concat!(env!("OUT_DIR"), "/languages.rs"));
+
+/// Unset is English.
+static CHOSEN: OnceLock<Table> = OnceLock::new();
+
+/// A pattern with fewer letters of its own, such as “{what}. {why}”, would match everything,
+/// unless a context says where it is looked for.
+const LETTERS: usize = 6;
+
+/// No text has more sentences, not even with a value that has some. Unknown messages can have
+/// dozens, and each piece of them is compared with every pattern.
+const SENTENCES: usize = 8;
+
+/// What `build.rs` writes for a file.
+#[derive(Clone, Copy)]
+struct Language {
+    /// The name of the file.
+    code: &'static str,
+    /// Chooses among the forms, see [`plural`].
+    plural: &'static str,
+    /// Ends a sentence.
+    stop: &'static str,
+    entries: &'static [Entry],
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    /// Empty for most.
+    context: &'static str,
+    english: &'static str,
+    /// For any other number than one. Empty if the text counts nothing.
+    many: &'static str,
+    forms: &'static [&'static str],
+}
+
+struct Table {
+    language: Language,
+    /// By context and English text. A window asks for hundreds of them in every frame.
+    texts: HashMap<(&'static str, &'static str), &'static Entry>,
+    /// The texts of each context that have values. A context without any is here, too.
+    patterns: HashMap<&'static str, Vec<Pattern>>,
+}
+
+/// Finds a text again after its values were filled in.
+struct Pattern {
+    entry: &'static Entry,
+    /// How many it is about, if it does not say the number itself.
+    n: u64,
+    /// What stands around the values, so there is one more than names.
+    parts: Vec<&'static str>,
+    names: Vec<&'static str>,
+}
+
+/// Before anything is shown, and only once. Returns false if there is no such language.
+pub fn start(code: &str) -> bool {
+    let language = match code {
+        "en" => return true,
+        #[cfg(any(test, feature = "drive"))]
+        "test" => LANGUAGES.first().map(|it| it.instead(marked)),
+        #[cfg(any(test, feature = "drive"))]
+        "long" => LANGUAGES.first().map(|it| it.instead(longer)),
+        code => LANGUAGES.iter().find(|it| it.code == code).copied(),
+    };
+    language.is_some_and(|it| CHOSEN.set(Table::new(it)).is_ok())
+}
+
+pub fn is_english() -> bool {
+    CHOSEN.get().is_none()
+}
+
+/// A text that `n!` has marked. As it cannot be drawn, nobody forgets to look it up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Text(
+    /// In English.
+    pub &'static str,
+);
+
+impl Text {
+    pub fn look_up(self) -> &'static str {
+        text("", self.0)
+    }
+}
+
+/// What `t!` asks without values, also for a label from below the window.
+pub fn text(context: &str, english: &'static str) -> &'static str {
+    let entry = CHOSEN.get().and_then(|table| table.find(context, english));
+    entry.map_or(english, |entry| entry.forms[0])
+}
+
+/// What `t!` asks with values. `None` in English, and for a text without a translation.
+pub fn filled(english: &str, values: &[(&str, &dyn Display)]) -> Option<String> {
+    let table = CHOSEN.get()?;
+    let entry = table.find("", english)?;
+    let values: Vec<_> = (values.iter())
+        .map(|(name, value)| (*name, value.to_string()))
+        .collect();
+    Some(table.fill(entry, &values, false))
+}
+
+/// Whether a file has it, also with its values filled in. A driven Moss asks that about English
+/// that it shows. An entry with a context does not count, as the text can be right in another
+/// place, such as the name of an automation mode.
+#[cfg(feature = "drive")]
+pub fn is_known(english: &str) -> bool {
+    CHOSEN.get().is_some_and(|table| table.has(english))
+}
+
+/// For a text that comes as finished English, from below the window or from another computer.
+/// What is not known stays as it is. That takes a while, so ask when the text arrives and not
+/// when it is drawn.
+pub fn say(english: &str) -> String {
+    match CHOSEN.get() {
+        None => english.to_owned(),
+        Some(table) => table.say(english),
+    }
+}
+
+/// “Kit, Bass and Voice”.
+pub fn listed(names: &[impl Borrow<str>]) -> String {
+    match names {
+        [] => String::new(),
+        [name] => name.borrow().to_owned(),
+        [names @ .., last] => {
+            let (names, last): (_, &str) = (names.join(crate::t!(", " as list)), last.borrow());
+            crate::t!("{names} and {last}", names, last)
+        }
+    }
+}
+
+impl Table {
+    fn new(language: Language) -> Self {
+        let mut patterns: HashMap<_, Vec<_>> = HashMap::new();
+        for entry in language.entries {
+            let patterns = patterns.entry(entry.context).or_default();
+            for (english, n) in [(entry.english, 1), (entry.many, 2)] {
+                patterns.extend(Pattern::new(entry, english, n));
+            }
+        }
+        for patterns in patterns.values_mut() {
+            // The one that says most is asked first.
+            patterns.sort_by_key(|it| std::cmp::Reverse(it.letters()));
+        }
+        let texts = language.entries.iter();
+        let texts = texts.map(|entry| ((entry.context, entry.english), entry));
+        Self {
+            language,
+            texts: texts.collect(),
+            patterns,
+        }
+    }
+
+    fn find(&self, context: &str, english: &str) -> Option<&'static Entry> {
+        self.texts.get(&(context, english)).copied()
+    }
+
+    #[cfg(any(test, feature = "drive"))]
+    fn has(&self, english: &str) -> bool {
+        self.find("", english).is_some() || self.say(english) != english
+    }
+
+    fn fill(&self, entry: &Entry, values: &[(&str, String)], is_capital: bool) -> String {
+        let form = match entry.forms {
+            [form] => form,
+            forms => {
+                let n = values.iter().find(|(name, _)| *name == "n");
+                let n = n.and_then(|(_, n)| n.parse().ok()).unwrap_or(1);
+                let form = plural::form(self.language.plural, n).unwrap_or(0);
+                forms.get(form as usize).unwrap_or(&forms[0])
+            }
+        };
+        let capital = is_capital.then(|| with_first(form, |c| c.to_uppercase().collect()));
+        // `build.rs` has seen that the braces come in pairs.
+        let mut pieces = capital.as_deref().unwrap_or(form).split(['{', '}']);
+        let mut text = pieces.next().unwrap_or_default().to_owned();
+        while let (Some(name), Some(part)) = (pieces.next(), pieces.next()) {
+            add(&mut text, &self.value(name, values));
+            add(&mut text, part);
+        }
+        text
+    }
+
+    /// A value stays as it is, for example a track with the name “Record”, unless its name is
+    /// a context, too. A translation can write `{what:dative}` for another context.
+    fn value(&self, field: &str, values: &[(&str, String)]) -> String {
+        let (name, case) = field.split_once(':').unwrap_or((field, field));
+        let value = values.iter().find(|(it, _)| *it == name);
+        let value = value.map_or("", |(_, value)| value);
+        let known = [case, name].iter().find_map(|it| self.known(it, value));
+        known.unwrap_or_else(|| value.to_owned())
+    }
+
+    /// `SessionError` gives a text without them a capital letter and a full stop, and a text loses
+    /// its full stop for a place in another one.
+    fn known(&self, context: &str, english: &str) -> Option<String> {
+        let patterns = self.patterns.get(context)?;
+        let find = |english: &str, is_capital, is_exact| {
+            let bare = english.strip_suffix('.');
+            let other = bare.map_or_else(|| format!("{english}."), str::to_owned);
+            let ends = [english, &other];
+            let (end, entry, values) = if is_exact {
+                ends.iter().find_map(|end| {
+                    let entry = self.find(context, end)?;
+                    Some((end, entry, vec![("n", "1".into())]))
+                })
+            } else {
+                let of = |it: &Pattern| {
+                    (ends.iter()).find_map(|end| Some((end, it.entry, it.values(end)?)))
+                };
+                patterns.iter().find_map(of)
+            }?;
+            let said = self.fill(entry, &values, is_capital);
+            if *end == english {
+                return Some(said);
+            }
+            let stop = self.language.stop;
+            Some(match bare {
+                Some(_) => said + stop,
+                None => said.strip_suffix(stop).unwrap_or(&said).to_owned(),
+            })
+        };
+        let small = with_first(english, |c| c.to_lowercase().collect());
+        // Exact ones first, as a pattern with a value at one end takes in what stands there.
+        [true, false].into_iter().find_map(|is_exact| {
+            find(english, false, is_exact).or_else(|| find(&small, true, is_exact))
+        })
+    }
+
+    /// Several messages can come joined. As few sentences as possible stay English, and the
+    /// others become as many pieces as possible, so that no value takes the next message in.
+    fn say(&self, english: &str) -> String {
+        let sentences = sentences(english);
+        // From each sentence on: what stays English and minus the pieces, the first piece in the
+        // other language, and the sentence after it.
+        let mut best = vec![((0, 0), None, 0); sentences.len() + 1];
+        for at in (0..sentences.len()).rev() {
+            let ((unknown, pieces), ..) = best[at + 1];
+            best[at] = ((unknown + 1, pieces), None, at + 1);
+            for next in at + 1..=sentences.len().min(at + SENTENCES) {
+                let ((unknown, pieces), ..) = best[next];
+                let piece = &english[sentences[at].start..sentences[next - 1].end];
+                // One word can be the end of a name, such as “Vol. Record”.
+                let is_message = sentences.len() == 1 || piece.contains(' ');
+                if is_message
+                    && (unknown, pieces - 1) < best[at].0
+                    && let Some(said) = self.known("", piece)
+                {
+                    best[at] = ((unknown, pieces - 1), Some(said), next);
+                }
+            }
+        }
+        let (mut said, mut at) = (String::new(), 0);
+        while let Some(sentence) = sentences.get(at) {
+            let (_, piece, next) = &best[at];
+            said += piece.as_deref().unwrap_or(&english[sentence.clone()]);
+            let after = sentences.get(*next).map_or(english.len(), |it| it.start);
+            let space = &english[sentences[next - 1].end..after];
+            // “。” is as wide as a full stop with its space.
+            let is_wide = self.language.stop != "."
+                && piece.is_some()
+                && !said.ends_with(|c: char| c.is_ascii());
+            if space != " " || !is_wide {
+                said += space;
+            }
+            at = *next;
+        }
+        said
+    }
+}
+
+/// A translation writes a space between Chinese and a value, for a name such as “Ann”. Between
+/// two Chinese words it goes away.
+fn add(text: &mut String, more: &str) {
+    let is_chinese = |c: char| matches!(c, '\u{3400}'..='\u{9fff}');
+    let (before, after) = (text.trim_end_matches(' '), more.trim_start_matches(' '));
+    if before.ends_with(is_chinese) && after.starts_with(is_chinese) {
+        text.truncate(before.len());
+        text.push_str(after);
+    } else {
+        text.push_str(more);
+    }
+}
+
+/// Without the spaces between them.
+fn sentences(text: &str) -> Vec<Range<usize>> {
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    for (at, stop) in text.match_indices(['.', '!', '?', '…']) {
+        let end = at + stop.len();
+        let next = text[end..].trim_start();
+        if next.len() < text.len() - end {
+            sentences.push(start..end);
+            start = text.len() - next.len();
+        }
+    }
+    sentences.push(start..text.len());
+    sentences
+}
+
+/// Changes the first letter, which can stand behind a quotation mark, but not in a value.
+fn with_first(text: &str, change: impl Fn(char) -> String) -> String {
+    let first = text.char_indices().find(|(_, c)| c.is_alphabetic());
+    let Some((at, letter)) = first.filter(|(at, _)| !text[..*at].contains('{')) else {
+        return text.to_owned();
+    };
+    let (before, rest) = text.split_at(at);
+    format!("{before}{}{}", change(letter), &rest[letter.len_utf8()..])
+}
+
+impl Pattern {
+    /// `None` for no text, for one that is found without it, and for one that would be found
+    /// everywhere.
+    fn new(entry: &'static Entry, english: &'static str, n: u64) -> Option<Self> {
+        if english.is_empty() {
+            return None;
+        }
+        let mut pieces = english.split(['{', '}']);
+        let mut pattern = Self {
+            entry,
+            n,
+            parts: vec![pieces.next()?],
+            names: Vec::new(),
+        };
+        while let (Some(name), Some(part)) = (pieces.next(), pieces.next()) {
+            pattern.names.push(name);
+            pattern.parts.push(part);
+        }
+        let is_exact = pattern.names.is_empty() && english == entry.english;
+        let is_rare = !entry.context.is_empty() || pattern.letters() >= LETTERS;
+        (!is_exact && is_rare).then_some(pattern)
+    }
+
+    fn letters(&self) -> usize {
+        let letters = self.parts.iter().flat_map(|part| part.chars());
+        letters.filter(|c| c.is_alphabetic()).count()
+    }
+
+    /// `None` if it is another text.
+    fn values(&self, english: &str) -> Option<Vec<(&'static str, String)>> {
+        let mut rest = english.strip_prefix(self.parts[0])?;
+        let mut values = Vec::new();
+        for (index, (&name, &part)) in self.names.iter().zip(&self.parts[1..]).enumerate() {
+            let is_last = index + 1 == self.names.len();
+            let (value, after) = match is_last {
+                true => (rest.strip_suffix(part)?, ""),
+                false => rest.split_once(part)?,
+            };
+            if name == "n" && value.parse::<u64>().is_err() {
+                return None;
+            }
+            values.push((name, value.to_owned()));
+            rest = after;
+        }
+        values.push(("n", self.n.to_string()));
+        rest.is_empty().then_some(values)
+    }
+}
+
+/// What `--language test` and `--language long` add to a text. The driver takes it off again.
+#[cfg(any(test, feature = "drive"))]
+pub const MARKS: [char; 3] = ['\u{2063}', '\u{2064}', 'ø'];
+
+#[cfg(any(test, feature = "drive"))]
+impl Language {
+    /// Every text is the English one, changed.
+    fn instead(self, change: fn(&str) -> String) -> Self {
+        let entries = self.entries.iter().map(|entry| {
+            let texts = [entry.english, entry.many].into_iter();
+            let forms = texts.filter(|text| !text.is_empty());
+            let forms: Vec<&str> = forms.map(|text| &*change(text).leak()).collect();
+            Entry {
+                forms: forms.leak(),
+                ..*entry
+            }
+        });
+        let entries: Vec<_> = entries.collect();
+        Self {
+            plural: "n != 1",
+            stop: ".",
+            entries: entries.leak(),
+            ..self
+        }
+    }
+}
+
+/// Its own words between two marks without a width, so that a text that nobody has looked up is
+/// seen, also as a value. The last full stop is behind them, as a text can lose it.
+#[cfg(any(test, feature = "drive"))]
+fn marked(text: &str) -> String {
+    let [first, last, _] = MARKS;
+    let (text, stop) = match text.strip_suffix('.') {
+        Some(text) => (text, "."),
+        None => (text, ""),
+    };
+    let text = text.replace('{', &format!("{last}{{"));
+    let text = text.replace('}', &format!("}}{first}"));
+    format!("{first}{text}{last}{stop}")
+}
+
+/// Two letters more for every five, at the ends of the words, so that lines break as before.
+#[cfg(any(test, feature = "drive"))]
+fn longer(text: &str) -> String {
+    let mut long = String::new();
+    let (mut letters, mut added, mut is_value) = (0_usize, 0, false);
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        long.push(c);
+        is_value = (is_value || c == '{') && c != '}';
+        if is_value || !c.is_alphanumeric() {
+            continue;
+        }
+        letters += 1;
+        if !rest.peek().is_some_and(|c| c.is_alphanumeric()) {
+            let wanted = (letters * 2).div_ceil(5);
+            long.extend(std::iter::repeat_n(MARKS[2], wanted - added));
+            added = wanted;
+        }
+    }
+    long
+}
+
+/// The number in a text that counts. One of the two forms may do without it, which `format!`
+/// does not allow, so `t!` writes it once more with no digits: `{n:.0}`.
+pub struct Count<T>(pub T);
+
+impl<T: Display> Display for Count<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match f.precision() {
+            Some(0) => Ok(()),
+            _ => self.0.fmt(f),
+        }
+    }
+}
+
+/// A text of the interface, in the language of the window.
+///
+/// - `t!("Save")` and `t!("Key" as sampler)` give a `&'static str`. The second word is a
+///   context, for English that means several things.
+/// - `t!("Delete {name}", name)` gives a `String`. A number with a format is written first:
+///   `t!("{db} dB", db = format_args!("{db:+.1}"))`.
+/// - `t!(count, "{n} file" | "{n} files")` chooses by the number, which is `n` in the text.
+///
+/// Every value must be handed over. `format!` would take this one from the scope, and a
+/// translation could not:
+///
+/// ```compile_fail,E0425
+/// let total = 3;
+/// moss_ui_kit::t!("{n} of {total}", n = 1);
+/// ```
+#[macro_export]
+macro_rules! t {
+    (@value $name:ident) => { $name };
+    (@value $name:ident = $value:expr) => { $value };
+    // With `concat!`, `format!` takes no value from the scope that a translation would miss.
+    (@fill $key:literal, $english:expr, $($name:ident = $value:expr),+) => {
+        $crate::words::filled(
+            $key,
+            &[$((stringify!($name), $value as &dyn ::std::fmt::Display)),+],
+        )
+        .unwrap_or_else(|| format!(concat!($english), $($name = $value),+))
+    };
+    ($text:literal) => {
+        $crate::words::text("", $text)
+    };
+    ($text:literal as $context:ident) => {
+        $crate::words::text(stringify!($context), $text)
+    };
+    ($text:literal, $($name:ident $(= $value:expr)?),+ $(,)?) => {
+        match ($(&$crate::t!(@value $name $(= $value)?),)+) {
+            ($($name,)+) => $crate::t!(@fill $text, $text, $($name = $name),+),
+        }
+    };
+    ($n:expr, $one:literal | $many:literal $(, $name:ident $(= $value:expr)?)* $(,)?) => {
+        match (&$crate::words::Count($n), $(&$crate::t!(@value $name $(= $value)?),)*) {
+            (n, $($name,)*) => match n.0 == 1 {
+                true => $crate::t!(@fill $one, concat!($one, "{n:.0}"), n = n $(, $name = $name)*),
+                false => $crate::t!(@fill $one, concat!($many, "{n:.0}"), n = n $(, $name = $name)*),
+            },
+        }
+    };
+}
+
+/// Marks a text that is looked up later: in a table, or because its English is needed first.
+///
+/// - `n!("Save")` gives a [`Text`](crate::words::Text).
+/// - `n!("Check {file}", file = name)` gives the English as a `String`, such as for an error that
+///   the log gets, too. The window passes it to [`say`](crate::words::say).
+/// - `n!("{name} is gone" as why, name = name)` is for a value `{why}` in another text.
+#[macro_export]
+macro_rules! n {
+    ($text:literal) => {
+        $crate::words::Text($text)
+    };
+    ($text:literal $(as $context:ident)?, $($name:ident = $value:expr),+ $(,)?) => {
+        format!(concat!($text), $($name = $value),+)
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As `build.rs` takes it in.
+    fn table(entries: &str) -> Table {
+        Table::new(language(&format!(
+            "msgid \"\"\nmsgstr \"\"\n\"X-Stop: 。\\n\"\n\
+             \"Plural-Forms: nplurals=1; plural=0;\\n\"\n\n{entries}"
+        )))
+    }
+
+    fn language(file: &str) -> Language {
+        let file = po::read(file).unwrap();
+        let entries = file.entries.into_iter().map(|entry| Entry {
+            context: entry.context.leak(),
+            english: entry.english.leak(),
+            many: entry.many.leak(),
+            forms: (entry.forms.into_iter())
+                .map(|form| &*form.leak())
+                .collect::<Vec<_>>()
+                .leak(),
+        });
+        Language {
+            code: "xx",
+            plural: file.plural.leak(),
+            stop: file.stop.leak(),
+            entries: entries.collect::<Vec<_>>().leak(),
+        }
+    }
+
+    const CHINESE: &str = r#"msgid "A file is on its way."
+msgid_plural "{n} files are on their way."
+msgstr[0] "还有 {n} 个文件正在传输。"
+
+msgid "Save"
+msgstr "保存"
+
+msgctxt "who"
+msgid "Somebody"
+msgstr "某人"
+
+msgid "Try again."
+msgstr "请再试一次。"
+
+msgid "the file {name} is gone"
+msgstr "文件“{name}”不见了"
+
+msgctxt "who"
+msgid "{agent}, for {person}"
+msgstr "{person}的 {agent}"
+
+msgid "{what}. {why}"
+msgstr "{what}：{why}"
+
+msgid "{who} deleted “{name}”."
+msgstr "{who}删除了“{name}”。"
+
+msgid "“{name}” is not installed on this Mac."
+msgstr "这台 Mac 上没有安装“{name}”。"
+"#;
+
+    #[test]
+    fn finished_english_is_found_again() {
+        let table = table(CHINESE);
+        for (english, expected) in [
+            ("Save", "保存"),
+            ("A file is on its way.", "还有 1 个文件正在传输。"),
+            ("3 files are on their way.", "还有 3 个文件正在传输。"),
+            // It counts nothing.
+            (
+                "Some files are on their way.",
+                "Some files are on their way.",
+            ),
+            (
+                "“Kit” is not installed on this Mac. Try again. No idea. Try again.",
+                "这台 Mac 上没有安装“Kit”。请再试一次。No idea. 请再试一次。",
+            ),
+            // The sentence of the value ends in the middle.
+            (
+                "“Dr. Save” is not installed on this Mac.",
+                "这台 Mac 上没有安装“Dr. Save”。",
+            ),
+            ("No idea.\n\nTry again.\n", "No idea.\n\n请再试一次。\n"),
+            ("", ""),
+        ] {
+            assert_eq!(table.say(english), expected);
+        }
+    }
+
+    #[test]
+    fn a_capital_letter_and_a_full_stop_that_were_added_do_not_matter() {
+        let german = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
+            msgid \"the file {name} is gone\"\nmsgstr \"es gibt die Datei {name} nicht mehr\"\n";
+        let german = Table::new(language(german));
+        let error = "The file a.wav is gone.";
+        assert_eq!(german.say(error), "Es gibt die Datei a.wav nicht mehr.");
+        assert_eq!(table(CHINESE).say(error), "文件“a.wav”不见了。");
+    }
+
+    /// As the errors of the plug-in host come, whose last full stop is cut off for the place
+    /// behind a colon.
+    #[test]
+    fn a_full_stop_too_much_or_too_few_does_not_matter() {
+        let mut entries = [
+            ("", "it did not start: {why}.", "未能启动：{why}。"),
+            ("", "the plugin has no {what}", "插件没有 {what}"),
+            ("", "the plugin has no editor", "插件没有自己的窗口"),
+            ("what", "CLAP factory", "CLAP 工厂"),
+            ("", "the plugin is broken: {reason}", "插件已损坏：{reason}"),
+            (
+                "why",
+                "the plugin is broken: {reason}",
+                "插件已损坏：{reason}",
+            ),
+            ("reason", "it failed", "它失败了"),
+            ("reason", "Check the codes.", "请检查代码。"),
+            ("", "Parameter {n}", "参数 {n}"),
+            (
+                "",
+                "Parameter {id} is gone. Refresh.",
+                "参数 {id} 不见了。请刷新。",
+            ),
+        ];
+        entries.sort_by_key(|(context, english, _)| (*english, *context));
+        let entries = entries.map(|(context, english, chinese)| {
+            format!("msgctxt \"{context}\"\nmsgid \"{english}\"\nmsgstr \"{chinese}\"\n\n")
+        });
+        let table = table(&entries.concat());
+        for (english, expected) in [
+            ("The plugin has no editor.", "插件没有自己的窗口。"),
+            ("The plugin has no CLAP factory.", "插件没有 CLAP 工厂。"),
+            ("The plugin is broken: it failed.", "插件已损坏：它失败了。"),
+            (
+                "The plugin is broken: Check the codes.",
+                "插件已损坏：请检查代码。",
+            ),
+            (
+                "It did not start: the plugin is broken: Check the codes.",
+                "未能启动：插件已损坏：请检查代码。",
+            ),
+            ("Parameter 7 is gone. Refresh", "参数 7 不见了。请刷新"),
+            ("Parameter 7", "参数 7"),
+            ("Parameter lists are long.", "Parameter lists are long."),
+        ] {
+            assert_eq!(table.say(english), expected);
+        }
+    }
+
+    #[test]
+    fn joined_messages_are_found_one_by_one() {
+        let table = table(
+            "msgid \"The file is damaged. Replace it.\"\nmsgstr \"文件已损坏。请替换。\"\n\n\
+             msgid \"“{name}” has no regions. Muted ones do not count.\"\n\
+             msgstr \"“{name}”没有片段。静音的不算。\"\n\n\
+             msgid \"“{name}” was not imported. {error}\"\nmsgstr \"未导入“{name}”。{error}\"\n",
+        );
+        let kit = "“Kit” has no regions. Muted ones do not count.";
+        let bass = "“Dr. Bass” has no regions. Muted ones do not count.";
+        let said = "“Kit”没有片段。静音的不算。“Dr. Bass”没有片段。静音的不算。";
+        assert_eq!(table.say(&format!("{kit} {bass}")), said);
+        // The value at the end takes what is not known, but not the next message.
+        let import =
+            "“a. b” was not imported. No space. Free some. The file is damaged. Replace it.";
+        assert_eq!(
+            table.say(&format!("{import} {kit}")),
+            "未导入“a. b”。No space. Free some. 文件已损坏。请替换。“Kit”没有片段。静音的不算。"
+        );
+        let unknown = "Still looking… Try again later.";
+        assert_eq!(table.say(unknown), unknown);
+    }
+
+    #[test]
+    fn an_exact_text_goes_before_a_pattern_also_with_a_capital_letter() {
+        let table = table(
+            "msgid \"the scan result is damaged\"\nmsgstr \"扫描结果已损坏\"\n\n\
+             msgid \"{name} is damaged\"\nmsgstr \"{name}已损坏\"\n",
+        );
+        assert_eq!(table.say("The scan result is damaged."), "扫描结果已损坏。");
+        assert_eq!(table.say("“Kit” is damaged."), "“Kit”已损坏。");
+    }
+
+    #[test]
+    fn a_name_is_never_changed() {
+        let table = table(
+            "msgid \"Record\"\nmsgstr \"录音\"\n\n\
+             msgid \"lower the volume of ‘{name}’ first\"\nmsgstr \"‘{name}’的音量要先降低\"\n\n\
+             msgctxt \"what\"\nmsgid \"this track\"\nmsgstr \"这个轨道\"\n\n\
+             msgid \"{what} belongs to {owner}\"\nmsgstr \"{what}属于 {owner}\"\n",
+        );
+        for (english, expected) in [
+            ("Record", "录音"),
+            ("Could not open Vol. Record", "Could not open Vol. Record"),
+            ("The folder is St. Record.", "The folder is St. Record."),
+            (
+                "Lower the volume of ‘kick’ first.",
+                "‘kick’的音量要先降低。",
+            ),
+            ("this track belongs to anna", "这个轨道属于 anna"),
+            ("This track belongs to anna", "这个轨道属于 anna"),
+        ] {
+            assert_eq!(table.say(english), expected);
+        }
+    }
+
+    #[test]
+    fn a_value_is_looked_up_only_if_its_name_is_a_context() {
+        let table = table(CHINESE);
+        for (english, expected) in [
+            ("Somebody deleted “Save”.", "某人删除了“Save”。"),
+            ("Anna deleted “Somebody”.", "Anna删除了“Somebody”。"),
+            ("Codex, for Ben deleted “Kit”.", "Ben的 Codex删除了“Kit”。"),
+        ] {
+            assert_eq!(table.say(english), expected);
+        }
+        let german = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
+            msgid \"Nothing goes with {what}.\"\nmsgstr \"Mit {what:dative} geht nichts.\"\n\n\
+            msgctxt \"what\"\nmsgid \"the bus\"\nmsgstr \"der Bus\"\n\n\
+            msgctxt \"dative\"\nmsgid \"the track\"\nmsgstr \"der Spur\"\n\n\
+            msgctxt \"what\"\nmsgid \"the track\"\nmsgstr \"die Spur\"\n";
+        let german = Table::new(language(german));
+        let say = |what| german.say(&format!("Nothing goes with {what}."));
+        assert_eq!(say("the track"), "Mit der Spur geht nichts.");
+        assert_eq!(say("the bus"), "Mit der Bus geht nichts.");
+        assert_eq!(say("Kit"), "Mit Kit geht nichts.");
+    }
+
+    #[test]
+    fn a_space_beside_a_value_goes_away_between_chinese_words() {
+        let table = table(
+            "msgid \"{who} asks {other} for {n} files.\"\n\
+             msgstr \"{who} 向 {other} 要 {n} 个文件。\"\n",
+        );
+        for (english, expected) in [
+            ("Ann asks Ben for 2 files.", "Ann 向 Ben 要 2 个文件。"),
+            ("小明 asks 小红 for 2 files.", "小明向小红要 2 个文件。"),
+            (
+                "Ann、小明 asks 2 for 2 files.",
+                "Ann、小明向 2 要 2 个文件。",
+            ),
+        ] {
+            assert_eq!(table.say(english), expected);
+        }
+    }
+
+    #[test]
+    fn the_rule_of_the_file_chooses_the_form() {
+        let polish = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=3; plural=n==1 ? 0 : \"\n\
+            \"n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2;\\n\"\n\n\
+            msgid \"{n} file of {name}\"\nmsgid_plural \"{n} files of {name}\"\n\
+            msgstr[0] \"plik {name}\"\nmsgstr[1] \"{n} pliki {name}\"\n\
+            msgstr[2] \"{n} plików {name}\"\n";
+        let table = Table::new(language(polish));
+        let entry = table.find("", "{n} file of {name}").unwrap();
+        for (n, expected) in [(1, "plik Kit"), (2, "2 pliki Kit"), (5, "5 plików Kit")] {
+            let values = [("name", "Kit".to_owned()), ("n", n.to_string())];
+            assert_eq!(table.fill(entry, &values, false), expected);
+            let files = if n == 1 { "file" } else { "files" };
+            assert_eq!(table.say(&format!("{n} {files} of Kit")), expected);
+        }
+    }
+
+    #[test]
+    fn the_marks_and_the_longer_texts_become_english_again() {
+        let english = [
+            "Save",
+            "The file a.wav is gone.",
+            "3 files are on their way.",
+            "“Kit” is not installed on this Mac. Try again. No idea.",
+            "Somebody deleted “Save”.",
+        ];
+        let language = table(CHINESE).language;
+        let [test, long] = [marked, longer].map(|it| Table::new(language.instead(it)));
+        for english in english {
+            for table in [&test, &long] {
+                let said = table.say(english);
+                assert_ne!(said, english);
+                assert_eq!(said.replace(MARKS, ""), english);
+            }
+        }
+        assert_eq!(test.say("Save"), "\u{2063}Save\u{2064}");
+        // A value is outside, so that English in it is seen.
+        assert_eq!(
+            test.say("the file a.wav is gone"),
+            "\u{2063}the file \u{2064}a.wav\u{2063} is gone\u{2064}"
+        );
+        assert_eq!(test.say("Unknown"), "Unknown");
+        // What a driven Moss names if it is shown without marks.
+        for forgotten in ["Save", "the file a.wav is gone", "The file a.wav is gone."] {
+            assert!(test.has(forgotten), "{forgotten}");
+        }
+        assert!(!test.has("Unknown"));
+        assert_eq!(longer("Save As… {name}, “OK”"), "Saveøø Asø… {name}, “OKø”");
+        let sentence = "Projects that began with it stay as they are.";
+        let letters = |text: &str| text.chars().filter(|c| c.is_alphabetic()).count();
+        assert_eq!(
+            letters(&longer(sentence)),
+            (letters(sentence) * 7).div_ceil(5)
+        );
+    }
+
+    #[test]
+    fn english_needs_no_table() {
+        let (name, db, files) = ("Kit", 1.5, 2_usize);
+        assert_eq!(t!("Save"), "Save");
+        assert_eq!(t!("Key" as sampler), "Key");
+        assert_eq!((n!("Save").0, n!("Save").look_up()), ("Save", "Save"));
+        assert_eq!(n!("{name} is on", name = "Kit"), "Kit is on");
+        assert_eq!(n!("{name} is on" as why, name = "Kit"), "Kit is on");
+        assert_eq!(t!("{name} was removed", name), "Kit was removed");
+        assert_eq!(
+            t!("{b} {name}, {b} dB", name, b = format_args!("{db:+.1}")),
+            "+1.5 Kit, +1.5 dB"
+        );
+        assert_eq!(t!(1, "{n} file" | "{n} files"), "1 file");
+        assert_eq!(
+            t!(files, "A file of {name}" | "{n} files of {name}", name),
+            "2 files of Kit"
+        );
+        assert_eq!(
+            t!(files - 1, "A file of {name}" | "{n} files of {name}", name),
+            "A file of Kit"
+        );
+        assert_eq!(say("Try again."), "Try again.");
+        assert_eq!(listed(&[] as &[&str]), "");
+        assert_eq!(listed(&["Kit"]), "Kit");
+        assert_eq!(listed(&["Kit", "Bass"]), "Kit and Bass");
+        let names = ["Kit", "Bass", "Voice"].map(String::from);
+        assert_eq!(listed(&names), "Kit, Bass and Voice");
+    }
+
+    /// The reason is a value, so an entry without the context does not find it.
+    #[test]
+    fn the_reason_for_a_lost_connection_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let full = "The sharing server is full. Ask its owner to make room.";
+        let not_sent = "A file could not be sent to the others. “1.caf” — ";
+        let server = "The sharing server disconnected. You can go on working. Moss will try \
+            again automatically. ";
+        let mac = "The copy of Moss that shares this project does not answer. You can go on \
+            working. Moss tries again by itself, and then everybody gets what is new. ";
+        for english in [
+            format!("{not_sent}{full}"),
+            format!(
+                "{not_sent}This project has reached its space on the sharing server. Ask the \
+                 server's owner."
+            ),
+            format!("{server}It stopped answering."),
+            format!(
+                "{server}Moss could not verify the certificate of 1.2. The local network may be \
+                 interfering. Check the network or ask the owner to check the server certificate."
+            ),
+            format!("{server}This project has too many open connections on the sharing server."),
+            format!("{mac}(It stopped answering.)"),
+            format!("{mac}(Connection closed. Check the invite and reconnect.)"),
+        ] {
+            let said = table.say(&english).replace("Moss", "").replace("1.caf", "");
+            let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(!is_english, "{said}");
+        }
+    }
+
+    #[test]
+    fn why_a_server_cannot_be_added_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let network = "The local network may be interfering. Check the network or ask the owner \
+            to check the server certificate.";
+        for english in [
+            &format!("Moss could not verify the certificate of 1.2. {network}"),
+            &format!("The certificate of 1.2 is not valid for that name. {network}"),
+            "This server needs its server key to share a new project. Enter it in Settings → \
+             Sharing.",
+            "Enter a server key with exactly 64 hexadecimal characters.",
+        ] {
+            let said = table.say(english).replace("Moss", "");
+            let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(!is_english, "{said}");
+        }
+    }
+
+    /// Only the end of these is the end of a text of Moss.
+    #[test]
+    fn unknown_messages_stay_english_as_a_whole() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for english in [
+            "The list of something new is damaged. Move it aside.",
+            "Nothing new is a Moss project, and this is not a Moss project.",
+        ] {
+            assert_eq!(table.say(english), english);
+        }
+    }
+
+    #[test]
+    fn a_name_that_somebody_gave_stays_even_if_it_is_a_word_of_the_window() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let said = table.say("Making “Song” from the template “Empty”…");
+        assert_eq!(said, "正在用模板“Empty”创建“Song”…");
+        let said = table.say("This project connects to Key. Connect?");
+        assert_eq!(said, "这个项目通过 Key 共享。要连接吗？");
+    }
+
+    #[test]
+    fn why_a_plug_in_or_an_update_failed_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for english in [
+            "“1” on “2” does not run. It did not start: 1 changed since you allowed it. Answer in \
+             the Moss window. After a decline, let it ask again in Settings → Agents.",
+            "“1” on “2” does not run. It did not start: A new build of 1 arrived.",
+            "It did not start: 1 was removed.",
+            "It did not start: Moss could not check 1. 2. See Settings → Plug-ins.",
+            "Moss 0.3.0 is out. Quit Moss, move it to the Applications folder in the Finder and \
+             open it there. Where it is now, it cannot be updated.",
+            "Moss 0.3.0 could not be installed. The new version could not be copied",
+            "Moss could not get the new version. It took too long",
+        ] {
+            let said = table.say(english).replace("Moss", "");
+            let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(!is_english, "{said}");
+        }
+    }
+
+    #[test]
+    fn only_the_languages_that_are_there_can_start() {
+        assert!(start("en"));
+        assert!(!start("xx"));
+        assert!(LANGUAGES.iter().any(|it| it.code == "zh-Hans"));
+    }
+}

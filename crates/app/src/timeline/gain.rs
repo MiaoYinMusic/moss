@@ -80,6 +80,12 @@ impl GainDrag {
         }
     }
 
+    /// None before it has begun.
+    pub(super) fn in_hand(&self) -> Vec<ClipId> {
+        let starts = self.starts.iter().filter(|_| self.moved);
+        starts.map(|&(id, _)| id).collect()
+    }
+
     fn gains(&self) -> BTreeMap<ClipId, f64> {
         let start = self.start();
         let mut change = (self.db * 10.).round() / 10. - start;

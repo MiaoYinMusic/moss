@@ -17,6 +17,7 @@ use moss_project_model::{
     TempoMap, Ticks, Track, TrackId, TrackKind,
 };
 use moss_project_session::SessionError;
+use moss_ui_kit::words;
 
 use crate::musical_time::bpm_text;
 use crate::project_window::layout::SavedWindow;
@@ -91,7 +92,7 @@ impl Picture {
     /// Writes nothing. Of a damaged song it shows what comes before the damage.
     pub fn read(path: &Path) -> Result<Self, SharedString> {
         let glance = ProjectFolder::glance(path);
-        let glance = glance.map_err(|error| SessionError::from(error).to_string())?;
+        let glance = glance.map_err(|error| words::say(&SessionError::from(error).to_string()))?;
         let me = glance.local.as_ref().map(|local| local.person);
         let window = glance.local.and_then(|local| {
             let window = SavedWindow::read(&local.window)?;
@@ -160,8 +161,11 @@ impl Picture {
 
     pub fn key_text(&self) -> Option<String> {
         let key = self.key?;
-        let mode = if key.is_minor() { "minor" } else { "major" };
-        Some(format!("{} {mode}", key.tonic()))
+        let tonic = key.tonic();
+        Some(match key.is_minor() {
+            true => t!("{tonic} minor", tonic),
+            false => t!("{tonic} major", tonic),
+        })
     }
 
     pub fn length_text(&self) -> String {
@@ -173,7 +177,7 @@ impl Picture {
     }
 
     pub fn tracks_text(&self) -> String {
-        counted(self.tracks, "track")
+        t!(self.tracks, "{n} track" | "{n} tracks")
     }
 
     /// Only the lanes, in the size of a row of the list.

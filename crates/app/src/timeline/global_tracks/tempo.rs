@@ -467,14 +467,21 @@ impl Timeline {
         let text = if let Some(id) = shown.grabbed {
             let point = shown.points.iter().rfind(|point| point.id == id)?;
             let position = self.position_text(point.tick, cx);
-            format!("{} BPM   at  {position}", bpm_text(point.bpm))
+            t!(
+                "{bpm} BPM   at  {position}",
+                bpm = bpm_text(point.bpm),
+                position
+            )
         } else if let Kind::Ramp { from } = drag.kind
             && drag.has_moved
         {
             let point = shown.points.iter().find(|point| point.id == from)?;
             match point.bend {
-                None => "Jump to the next tempo".into(),
-                Some(bend) => format!("Ramp   {:+.0} %", bend * 100.0),
+                None => t!("Jump to the next tempo").into(),
+                Some(bend) => t!(
+                    "Ramp   {percent} %",
+                    percent = format_args!("{:+.0}", bend * 100.0)
+                ),
             }
         } else {
             return None;
@@ -506,7 +513,7 @@ impl Timeline {
                 match along {
                     Some(Axis::Horizontal) if drag.modifiers.alt => {
                         let changes: Vec<_> = moved.iter().map(change).collect();
-                        self.write_tempo("Copy Tempo Points", &changes, cx);
+                        self.write_tempo(n!("Copy Tempo Points").0, &changes, cx);
                     }
                     Some(Axis::Horizontal) => {
                         let moved = curve_points(&moved);
@@ -570,11 +577,11 @@ impl Timeline {
     fn set_tempos(&self, points: &[TempoPoint], cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             w.edit(cx, |e| {
-                e.group("Change Tempo", |e| {
+                e.group(n!("Change Tempo").0, |e| {
                     if let Some(start) = points.iter().find(|it| it.id.is_none()) {
                         e.set_bpm(start.bpm)?;
                     }
-                    e.change_points(TEMPO, &curve_points(points), "Change Tempo")
+                    e.change_points(TEMPO, &curve_points(points), n!("Change Tempo").0)
                 })
             })
         });
@@ -599,7 +606,7 @@ impl Timeline {
         let ids: Vec<_> = points.iter().flatten().copied().collect();
         self.document.update(cx, |w, cx| {
             w.edit(cx, |e| {
-                e.group("Change Tempo Ramp", |e| {
+                e.group(n!("Change Tempo Ramp").0, |e| {
                     if points.contains(&None) {
                         e.bend_tempo_start(bend)?;
                     }
@@ -659,7 +666,7 @@ impl Timeline {
             .map(|(tick, bpm, bend)| (at + tick, *bpm, *bend))
             .filter(|(tick, ..)| *tick < MAX_TIME)
             .collect();
-        self.write_tempo("Paste Tempo Points", &changes, cx);
+        self.write_tempo(n!("Paste Tempo Points").0, &changes, cx);
     }
 
     pub(super) fn tempo_popup(&mut self, p: Pt, cx: &mut Context<Self>) -> Popup {

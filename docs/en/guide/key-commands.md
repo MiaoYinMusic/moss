@@ -91,10 +91,13 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 | New Track | Return / Esc in Name or Number of Tracks | Create the tracks / close the dialog. See [Add tracks](../features/mixing.md#add-tracks) |
 | Tracks | ⌘D / ⌘⌫ | Duplicate settings in order without regions. Moss selects the copies together below the last selected track. ⌘⌫ deletes selected tracks. For multiple tracks or tracks with regions, confirm the track and region counts once |
 | Tracks | ⇧Return | Rename selected tracks, as with a double-click on the name |
+| Tracks | Menu | [Freeze Track / Unfreeze Track](../features/mixing.md#freeze-tracks) for the selected tracks and those in selected stacks. A right-click on a track header offers the same. Track → Freeze Changed Tracks freezes again every frozen track that has changed |
 | Tracks | ↑ / ↓, M / S | Select previous / next track, mute / solo |
 | Tracks area | ⇧↑ / ⇧↓ | Anchor the selection at the focused track and move its other end. ↑ or ↓ alone returns to one track |
 | Track headers and channel strip names | Click / ⇧-click / ⌘-click | Select one / select from focus to here in the current view order / toggle a track. Removing focus shifts it to the next selected track. One track must stay selected |
-| Track stacks | ⇧⌘D / ⇧⌘H / ⇧⌘G / ⇧⌘U | Choose a type / create a Folder Stack / create a Summing Stack / flatten the enclosing stack |
+| Track stacks | ⇧⌘D / ⇧⌘H / ⇧⌘G / ⇧⌘U | Open Create Track Stack / create a Folder Stack / create a Summing Stack / flatten the enclosing stack |
+| Create Track Stack | F / S | Create a Folder Stack / a Summing Stack, also while Musical Typing is open |
+| Create Track Stack | ← / →, Return, Tab, Esc | Choose the other card / create the stack / go to Name and back to the cards / close the dialog. A double-click on a card also creates the stack. See [Track stacks](../features/track-stacks.md#the-create-track-stack-dialog) |
 | Track stacks | Click the triangle, ⌥-click for all | Expand or collapse. Turn off View → Follow Track Stacks to expand and collapse stacks in the mixer separately from the Tracks area. Double-click an overview block to expand or click once to select every region beneath it |
 | Track headers and channel strip names | Hold ⌥ with the selection gestures above | Keep the region selection. Otherwise Moss selects the tracks’ regions and matching regions in their groups |
 | Track headers | Click a selected track’s number / drag selected tracks / click without dragging | Change focus only / move together in order / select one on release |
@@ -105,6 +108,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 - **At the top** is the project that you opened last, with its regions and its playhead. Click another one in the list to see that one there. A double-click opens it. A project opens where its playhead stopped, or at the first bar if it has no regions.
 - **A green dot** on a badge says that this person is in the project now. While the start window is in front, Moss asks the servers of these projects every ten seconds. It does not ask for projects that you left or for which you chose **Stay Offline**. Dots need a project in the session list of a server in **Settings → Sharing**. A project that you only joined by invitation has none.
 - **Join** takes an invitation, which opens one project, or a server link, which shows all listed projects of a server. At the top you see who is in the chosen session, or the regions of your copy if you have one. A copy gets the name of its session if that is in the list. If you left a project, the first click on **Rejoin** says what will be sent, and the second one rejoins.
+- **Right-click a project** in the list, or its picture at the top, to show it in the Finder, remove it from the list or move it to the Trash. **Remove from List** leaves the project where it is, and opening it brings it back to the list. Before **Move to Trash…**, Moss asks. For a shared project, it also says if only you have it, or if the others may not have everything in your copy. Their copies and the one on the server stay. If the project is shared from this Mac, their changes no longer come together without yours.
 - **Reopen Last Project** skips the start window the next time that you open Moss.
 
 ### Project alternatives
@@ -114,8 +118,9 @@ Try another arrangement or mix without a second project. Every project has **Mai
 - **Make one.** **File → Project Alternatives → New Alternative…** asks for a name. The new one begins with the song as it is, and you go on in it. Now each alternative has a tab beside the name of the song, at the top of the window, and **+** behind them makes the next one. In a narrow window, long names are cut short. After that, a menu at the end, such as **3 More**, holds the tabs without room.
 - **Change over.** Click its tab, or choose it in **File → Project Alternatives**. Playback goes on in the same bar, and plug-ins that both have go on running, each time with the settings of that alternative. Undo and History belong to the one that is open. Moss opens a project with the one that was open last.
 - **Compare.** Rest the pointer on a tab, and a card shows that alternative without opening it: its regions, the last change, tempo, key, length and tracks, and in one line how it differs from Main. **File → Project Alternatives → Edit Alternatives…** shows all of them below each other on one axis of time. Facts that are not as in Main are brighter, and a thin line shows where Main ends. A waveform is there if Moss has loaded the file since you opened the project.
-- **When Moss asks you to wait.** You can’t change over while you record or drag something, while Moss imports, bounces or writes something, if the disk is full, or if a plug-in doesn’t hand over its settings. Moss says which it is, and nothing has changed.
+- **When Moss asks you to wait.** You can’t change over while you record or drag something, while Moss imports, bounces, freezes or writes something, if the disk is full, or if a plug-in doesn’t hand over its settings. Moss says which it is, and nothing has changed.
 - **Organize.** Click the arrow in the open tab, or right-click any tab, for **Rename** and **Delete**. In **Edit Alternatives…**, each row has the same two. There, ↑ / ↓ select a row and Backspace deletes it. Return keeps a new name and Escape the old one. Moss does not ask before it deletes, because nothing is lost: **Deleted Alternatives** below the list shows them all, and **Restore** brings them back. To delete the one that is open, open another one first. Main always stays, with its name.
+- **Frozen tracks.** A new alternative begins with the same [frozen tracks](../features/mixing.md#freeze-tracks). After that, each one has its own.
 - **Gray in the menu**, and with a dim tab, is an alternative that somebody has edited with a newer version of Moss. Update Moss to open it.
 - **Files** are there once for all alternatives. Project Audio says “Not used here” about a file that only another alternative plays, and leaves it out of Unused. While one is gray in the menu, Moss can’t tell what it plays, so Unused stays empty.
 - **Sharing.** A song with alternatives can’t be shared yet, even after you delete them, and a shared song can’t have any. The dialog says so before you make the first. A later version of Moss will share them.
@@ -141,7 +146,7 @@ Try another arrangement or mix without a second project. Every project has **Mai
 | Regions | Drag the lower half of either edge / upper half of the right edge | Trim / loop. Hover for the loop symbol. Drag right to repeat and see the count. The drag snaps to whole passes and stops at the next region on the track. Selected regions loop together. Regions already looping to another position stay unchanged. Drag the right edge of the last pass to change the count or drag back to the first pass to turn looping off |
 | Regions | ⌃M / ⌃L / ⌘R | Mute / loop to the next region or project end / repeat |
 | Regions | ⌘A / ⌘C / ⌘X / ⌘V | Select all / copy / cut / paste on the selected track at the playhead. Repeated pastes follow one another. When stopped, the playhead moves past the pasted material. If it sits inside the original or a copy on a track that you paste to, the paste follows that region to avoid overlap |
-| Regions | ⌘T / ⌘J | Split at the playhead / join selected regions on each track. With no selection, ⌘T splits all regions crossing the playhead |
+| Regions | ⌘T / ⌘J | Split at the playhead / join selected regions on each track, or one region with its repetitions. With no selection, ⌘T splits all regions crossing the playhead |
 | Tracks area | Click Scissors in the toolbar, then click a region | Split at the pointer. Click the arrow next to Scissors to return to the Pointer tool |
 | Regions | Semicolon | Move the start of the selection to the playhead |
 | Regions and notes | ⌫ or Delete / ⌥← / ⌥→ | Delete selection / nudge left / nudge right |
@@ -153,7 +158,11 @@ Try another arrangement or mix without a second project. Every project has **Mai
 
 ### Join regions
 
-Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them, select it too or move it away. Unmute muted regions or leave them out.
+Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them, select it too or move it away. Unmute muted regions or leave them out. Flatten MIDI take folders first. If audio needs a new recording, join MIDI separately.
+
+A single region also works if Loop repeats it. All its passes become one region with Loop off, even if the last pass is cut off. If you select only this region, its menu says **Join Loops into One Region**. Other regions with the same notes or recording stay as they are.
+
+Joining MIDI writes out the notes of every pass. A note or pedal held over from the other half of a split starts again at the split, unless you join both halves. The Note Repeater and an Arpeggiator with Latch no longer stop at the end of each pass.
 
 Consecutive pieces of one recording fit back together without a new file if their settings still match and you hear no fade between them. For other audio, Moss makes a new recording on the same track. It sounds the same. The file includes region gains, fades, crossfades, silence in gaps, Flex and pitch edits, Transpose, Reverse, Stretch and every loop pass.
 
@@ -172,7 +181,7 @@ Press ⌘Z to restore the original regions on all tracks in one step. This lets 
 | Piano Roll | ⌘T / ⌘J | Split only selected notes crossing the playhead / join selected notes by pitch from earliest start to latest end with the first note’s velocity |
 | Piano Roll | In-window Functions → Force Legato / Remove Overlaps | Extend or shorten each selected group to the next selected start. Notes starting together change together. The last group stays intact. Remove Overlaps shortens only notes overlapping the next selected note of the same pitch |
 | Piano Roll | Double-click or ⌘-click empty space, ⌘-drag | Draw a note, drag to set its length |
-| Piano Roll | ⇧-click, drag a marquee, drag notes or their ends | Select several, move or resize. ⌥-drag to copy. ⇧-drag to lock direction |
+| Piano Roll | ⇧-click, drag a marquee, drag notes or their ends | Select several, move or resize. ⌥-drag to copy. ⇧-drag to lock direction. If notes of the same pitch overlap, a selected one lies on top, so you can drag its covered end |
 | Piano Roll | Drag a velocity bar / click or drag keys / click or drag in the lower ruler | Change velocity / audition / move the playhead |
 | Piano Roll | Choose Pencil in the toolbar or hold ⌘ | Click empty space to draw notes. Draw controllers below. With Pencil selected, hold ⌘ to switch temporarily to Pointer |
 | Below the Piano Roll | Click the name on the left | Choose Velocity, Sustain, Pitch Bend, Modulation, Expression, Volume, Pan, Channel Pressure or another controller in the region. A dot marks those in use. The choice survives region changes. Delete All and Thin Out at the bottom affect only this controller in this region |

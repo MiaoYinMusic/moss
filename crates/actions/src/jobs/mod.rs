@@ -10,7 +10,7 @@ use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
 use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined};
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FilesPerBounce, Format, InPlaceOptions, JobId, Late,
-    SavingTemplate, Session, SourceAction, Template,
+    SavingTemplate, Session, SessionError, SourceAction, Template,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -18,8 +18,10 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+mod freezing;
 mod measure;
 mod meter;
+use freezing::Freezing;
 use measure::Measure;
 
 pub(crate) const ACTIONS: &[Action] = &[
@@ -100,7 +102,7 @@ impl Local {
                 .iter()
                 .map(|&id| names.of(Thing::Track(id)))
                 .collect::<Vec<_>>();
-            Problem::new(format!("{} — {e}", ids.join(", ")))
+            refused(e, &format!("{} — ", ids.join(", ")))
         })?;
         let after = armed(s);
         report["tracks"] = tracks
@@ -138,6 +140,8 @@ pub(crate) enum Work {
     Parameters(SlotId, Vec<(u32, f64)>),
     TakeOver(Vec<SlotId>),
     Capture,
+    Freeze(Vec<TrackId>),
+    Unfreeze(Vec<TrackId>),
     Local(Vec<TrackId>, Local),
     Join { ids: Vec<ClipId>, flatten: bool },
     Place(BounceSource, InPlaceOptions, bool),
@@ -479,15 +483,23 @@ struct SaveTemplate {
 impl Act for SaveTemplate {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         // Only the session knows where they are.
-        let template = Template::named(Path::new(""), &self.name);
-        let name = template.map_err(|e| Problem::new(e.to_string()))?.name;
+        let name = Template::named(Path::new(""), &self.name)?.name;
         *s.work = Some(Work::Template(name, self.replace));
         Ok(json!({"queued":true}))
     }
 }
+
+/// What the session says about the targets that `prefix` names.
+fn refused(error: SessionError, prefix: &str) -> Problem {
+    let why = Problem::from(error);
+    Problem {
+        text: format!("{prefix}{}", why.text),
+        ..why
+    }
+}
+
 fn save_template(s: &mut Session, name: &str, replace: bool) -> Result<SavingTemplate, Problem> {
-    let wrong = |e: moss_project_session::SessionError| Problem::new(e.to_string());
-    let mut template = s.template(name).map_err(wrong)?;
+    let mut template = s.template(name)?;
     if let Some(old) = template.existing() {
         if !replace {
             return Err(Problem::new(format!(
@@ -497,7 +509,7 @@ fn save_template(s: &mut Session, name: &str, replace: bool) -> Result<SavingTem
         }
         template = old;
     }
-    let copy = s.copy_for(&template).map_err(wrong)?;
+    let copy = s.copy_for(&template)?;
     match copy.missing() {
         0 => Ok(SavingTemplate::start(copy, replace)),
         files => Err(Problem::new(format!(
@@ -523,6 +535,7 @@ enum Pending {
     Sample(Box<FileImport>, SlotId, u64),
     Import(Box<FileImport>, u64, Option<TrackId>),
     Cancelled,
+    Freezing(Freezing),
     Levels(JobId, Option<u64>, String),
     Rendering(
         JobId,
@@ -804,19 +817,23 @@ impl Jobs {
                 return Ok(None);
             }
             Work::Parameters(id, values) => {
-                s.set_plugin_parameters_for(id, &values, by)
-                    .map_err(|e| Problem::new(e.to_string()))?;
+                s.set_plugin_parameters_for(id, &values, by)?;
                 return Ok(None);
             }
             Work::TakeOver(slots) => {
-                s.take_over_plugins_for(&slots, Some(by))
-                    .map_err(|e| Problem::new(e.to_string()))?;
+                s.take_over_plugins_for(&slots, Some(by))?;
+                return Ok(None);
+            }
+            Work::Freeze(tracks) => {
+                let freezing = Freezing::start(s, &tracks, names)?;
+                return Ok(self.queue(owner, Pending::Freezing(freezing)));
+            }
+            Work::Unfreeze(tracks) => {
+                freezing::unfreeze(s, &tracks, names, report)?;
                 return Ok(None);
             }
             Work::Capture => {
-                let regions = s
-                    .capture_midi_for(Some(by))
-                    .map_err(|e| Problem::new(e.to_string()))?;
+                let regions = s.capture_midi_for(Some(by))?;
                 report["regions"] = regions
                     .into_iter()
                     .map(|id| names.of(Thing::Region(id)))
@@ -844,7 +861,7 @@ impl Jobs {
             Work::Normalize(ids, target) => {
                 let id = s
                     .normalize_regions_for(&ids, target, Some(by))
-                    .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+                    .map_err(|e| refused(e, &prefix))?;
                 return Ok(self.queue(owner, Pending::Levels(id, Some(step), prefix)));
             }
             Work::Join { ids, flatten } => {
@@ -907,7 +924,7 @@ impl Jobs {
                 })
             }
         }
-        .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+        .map_err(|e| refused(e, &prefix))?;
         if let Some(late) = late {
             s.set_late(job, late);
         }
@@ -928,9 +945,7 @@ impl Jobs {
     ) -> Result<(), Problem> {
         if let Some(reason) = self.microphone_denied {
             let inputs = match action {
-                Local::Arm { on: true, linked } => s
-                    .recording_inputs(tracks, tracks[0], linked)
-                    .map_err(|e| Problem::new(e.to_string()))?,
+                Local::Arm { on: true, linked } => s.recording_inputs(tracks, tracks[0], linked)?,
                 Local::Monitor(true) => tracks.to_vec(),
                 _ => Vec::new(),
             };
@@ -1108,6 +1123,14 @@ impl Jobs {
                 Ok(reply)
             }
             Pending::Cancelled => Ok(done(Err("Cancelled".into()))),
+            Pending::Freezing(mut freezing) => {
+                let Some(result) = freezing.poll(s, names) else {
+                    let progress = freezing.progress(s);
+                    self.pending.insert(number, Pending::Freezing(freezing));
+                    return Ok(running(progress));
+                };
+                Ok(done(result))
+            }
             Pending::Template(saving) => {
                 let Some(result) = saving.poll() else {
                     self.pending.insert(number, Pending::Template(saving));
@@ -1283,6 +1306,7 @@ impl Jobs {
             }
             // It is there in a moment.
             Some(Pending::Cancelled | Pending::Template(_)) => false,
+            Some(Pending::Freezing(freezing)) => freezing.cancel(s),
             Some(Pending::Levels(id, ..) | Pending::Rendering(id, ..)) => s.cancel(*id),
             None => false,
         }

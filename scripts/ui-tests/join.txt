@@ -67,4 +67,21 @@ key cmd-z
 wait-state "Comp A"
 wait-for #file-uses "Unused"
 shot undone.png
+# One region that plays three times becomes one without a loop.
+key f
+key cmd-shift-z
+wait-state 0 "Comp A"
+wait-idle
+drag 712,655 1195,655
+wait-state "loops until 368640"
+right 540,675
+wait-for "Join Loops into One Region"
+shot looped.png
+click "Join Loops into One Region"
+wait-state "start 0 length 368640"
+wait-state 0 "loops until"
+wait-idle
+shot loops-joined.png
+key cmd-z
+wait-state "loops until 368640"
 quit

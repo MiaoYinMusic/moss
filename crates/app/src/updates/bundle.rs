@@ -25,7 +25,8 @@ impl Bundle {
         (program == app.join(super::PROGRAM)).then(|| Self(app.to_owned()))
     }
 
-    /// Why this app cannot be replaced, if so.
+    /// Why this app cannot be replaced, if so. In English, like all problems here. The window
+    /// translates them.
     pub fn obstacle(&self) -> Option<String> {
         // macOS runs what a browser has downloaded from a read-only copy, until
         // the Finder has moved it.
@@ -35,9 +36,12 @@ impl Bundle {
             .any(|c| c.as_os_str() == "AppTranslocation")
         {
             return Some(
-                "Quit Moss, move it to the Applications folder in the Finder and open it there. \
-                 Where it is now, it cannot be updated."
-                    .into(),
+                n!(
+                    "Quit Moss, move it to the Applications folder in the Finder and open it \
+                     there. Where it is now, it cannot be updated."
+                )
+                .0
+                .into(),
             );
         }
         let folder = self.0.parent()?;
@@ -46,10 +50,10 @@ impl Bundle {
             .into_iter()
             .any(|path| !is_writable(path))
             .then(|| {
-                format!(
-                    "Moss cannot be updated, because you may not change {}. Move Moss to a \
+                n!(
+                    "Moss cannot be updated, because you may not change {folder}. Move Moss to a \
                      folder that belongs to you.",
-                    folder.display()
+                    folder = folder.display()
                 )
             })
     }
@@ -69,7 +73,9 @@ impl Bundle {
         let copied = Command::new("/usr/bin/ditto").args([new, &near]).status()?;
         let result = match copied.success() {
             true => swap(&near, &self.0),
-            false => Err(io::Error::other("The new version could not be copied")),
+            false => Err(io::Error::other(
+                n!("The new version could not be copied").0,
+            )),
         };
         let _ = fs::remove_dir_all(near);
         result

@@ -22,9 +22,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, CursorStyle, Entity, EventEmitter, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PinchEvent, Pixels, Point, Render, ScrollEvent, TouchPhase, Window, point,
-    prelude::*, px, size,
+    App, Bounds, Context, CursorStyle, Entity, EventEmitter, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, PinchEvent, Pixels, Point, Render, ScrollEvent, TouchPhase,
+    Window, point, prelude::*, px, size,
 };
 use moss_project_model::{Clip, ClipId, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
@@ -904,7 +904,7 @@ impl Timeline {
             }
             return;
         };
-        self.gesture = Some(match gesture {
+        let gesture = match gesture {
             Gesture::Gain(drag) => Gesture::Gain(self.move_gain(drag, event, cx)),
             Gesture::Region(drag) => {
                 let drag = self.move_region(drag, event, cx);
@@ -938,8 +938,37 @@ impl Timeline {
                 self.viewport = view.zoomed_by_drag(x, way, self.extent(cx));
                 Gesture::RulerZoom { pressed, view }
             }
-        });
+        };
+        let tracks = self.tracks_in_hand(&gesture, cx);
+        self.gesture = Some(gesture);
+        // At once, and not when it is let go in its new place.
+        let editor = self.document.read(cx).session().editor();
+        if let Err(error) = editor.check_not_frozen(tracks) {
+            self.cancel_gain(cx);
+            self.gesture = None;
+            self.preview.clear();
+            self.show_sample(None, cx);
+            self.document.update(cx, |w, cx| w.complain(error, cx));
+        }
         cx.notify();
+    }
+
+    /// The tracks that would play something else if a drag of their regions or of a curve
+    /// ended here. A copy leaves its original as it is.
+    fn tracks_in_hand(&self, gesture: &Gesture, cx: &App) -> Vec<TrackId> {
+        let project = self.document.read(cx).project();
+        let clips = match gesture {
+            Gesture::Region(drag) if drag.copy => vec![],
+            Gesture::Region(drag) if drag.moves_pitch() => vec![drag.id],
+            Gesture::Region(_) => self.preview.iter().map(|clip| clip.id).collect(),
+            Gesture::Gain(drag) => drag.in_hand(),
+            Gesture::Swipe(swipe) if swipe.has_moved() => vec![swipe.clip],
+            Gesture::Curve(drag) => return drag.changed_track(project).into_iter().collect(),
+            _ => vec![],
+        };
+        let clips = clips.into_iter().filter_map(|id| project.clip(id));
+        // Nobody hears a muted one, so it is not in the file.
+        clips.filter(|c| !c.muted).map(|c| c.track).collect()
     }
 
     pub fn cursor_over(

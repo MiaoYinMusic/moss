@@ -5,7 +5,7 @@ use gpui::{
     uniform_list,
 };
 use moss_project_model::SAMPLE_RATE;
-use moss_project_session::FileState;
+use moss_project_session::{FileState, Instrument};
 
 use super::*;
 use crate::commands::{ImportAudio, PlayProjectAudio, hint};
@@ -20,7 +20,7 @@ const HEADER: f32 = 117.;
 pub(super) const LINE: f32 = 52.;
 const DETAIL: f32 = 219.;
 const DIMMED: f32 = 0.4;
-const NO_AUDIO: &str = "No audio in this song yet.";
+const NO_AUDIO: Text = n!("No audio in this song yet.");
 
 fn horizontal() -> Div {
     div().flex().items_center().min_w_0()
@@ -125,18 +125,21 @@ fn highlighted(name: &str, query: &str, selected: bool) -> StyledText {
 fn facts(w: &Workspace, file: FileHash) -> String {
     let Some(overview) = w.session().file_overview(file) else {
         return match w.file_state(file) {
-            FileState::Damaged => "Damaged",
-            FileState::Missing if !w.is_with_others(file) => "Missing",
+            FileState::Damaged => t!("Damaged"),
+            FileState::Missing if !w.is_with_others(file) => t!("Missing"),
             _ => "",
         }
         .into();
     };
     let f = overview.facts;
-    let bits = f.bits.map(|n| format!(" · {n}-bit")).unwrap_or_default();
+    let bits = f
+        .bits
+        .map(|n| format!(" · {}", t!("{n}-bit", n)))
+        .unwrap_or_default();
     let channels = match f.channels {
-        1 => "Mono".to_owned(),
-        2 => "Stereo".to_owned(),
-        n => format!("{n} channels"),
+        1 => t!("Mono").to_owned(),
+        2 => t!("Stereo").to_owned(),
+        n => t!("{n} channels", n),
     };
     let mb = f.bytes as f64 / 1_000_000.;
     format!(
@@ -163,28 +166,34 @@ impl AudioPanel {
             .gap_3()
             .child(icon(Icon::Wave, 32., theme::text_dim()))
             .child(
-                widgets::text("files-empty", NO_AUDIO)
+                widgets::text("files-empty", NO_AUDIO.look_up())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(16.)),
             )
             .child(
                 div()
                     .text_color(theme::text_dim())
-                    .child("Record on an audio track, or drag audio files here."),
+                    .child(t!("Record on an audio track, or drag audio files here.")),
             )
-            .child(self.import(widgets::button("files-import", "Import Audio File…"), cx))
+            .child(self.import(
+                widgets::button("files-import", t!("Import Audio File…")),
+                cx,
+            ))
     }
 
     /// What stands in the list instead of rows, and its id.
     pub(crate) fn nothing(&self, cx: &App) -> (&'static str, String) {
         let query = self.search.read(cx).text();
         if !query.is_empty() {
-            let unused = if self.unused { "unused " } else { "" };
-            ("files-none", format!("No {unused}audio matches “{query}”"))
+            let text = match self.unused {
+                true => t!("No unused audio matches “{query}”", query),
+                false => t!("No audio matches “{query}”", query),
+            };
+            ("files-none", text)
         } else if self.rows.is_empty() {
-            ("files-empty", NO_AUDIO.into())
+            ("files-empty", NO_AUDIO.look_up().into())
         } else {
-            ("files-none", "No unused audio files.".into())
+            ("files-none", t!("No unused audio files.").into())
         }
     }
 
@@ -193,16 +202,20 @@ impl AudioPanel {
             .iter()
             .position(|&(o, _)| o == self.order)
             .unwrap();
-        let button = widgets::menu_button("files-sort", Order::ALL[current].1, self.menu.is_some())
-            .w_full()
-            .justify_between()
-            .bg(theme::control())
-            .h(px(26.))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.focus.focus(window, cx);
-                this.menu = this.menu.is_none().then(|| MenuKeys::at(current));
-                cx.notify();
-            }));
+        let button = widgets::menu_button(
+            "files-sort",
+            Order::ALL[current].1.look_up(),
+            self.menu.is_some(),
+        )
+        .w_full()
+        .justify_between()
+        .bg(theme::control())
+        .h(px(26.))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.focus.focus(window, cx);
+            this.menu = this.menu.is_none().then(|| MenuKeys::at(current));
+            cx.notify();
+        }));
         div()
             .relative()
             .w(px(126.))
@@ -213,11 +226,12 @@ impl AudioPanel {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (order, name))| {
-                        let row =
-                            widgets::menu_row(format!("files-{name}"), name, order == self.order)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.sort_by(order, cx)),
-                                );
+                        let row = widgets::menu_row(
+                            format!("files-{}", name.0),
+                            name.look_up(),
+                            order == self.order,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.sort_by(order, cx)));
                         menu.line(i, row)
                     });
                 d.child(widgets::menu_below(
@@ -232,7 +246,7 @@ impl AudioPanel {
 
     fn header(&self, cx: &Context<Self>) -> Div {
         let query = self.search.read(cx).text();
-        let tabs = [("files-all", "All"), ("files-unused", "Unused")];
+        let tabs = [("files-all", t!("All")), ("files-unused", t!("Unused"))];
         let filter = horizontal()
             .flex_1()
             .rounded_md()
@@ -258,9 +272,10 @@ impl AudioPanel {
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 }))
             }));
-        let plus = widgets::icon_button("files-import", "Import Audio File…", Icon::Plus, false)
-            .bg(theme::control())
-            .h(px(28.));
+        let plus =
+            widgets::icon_button("files-import", t!("Import Audio File…"), Icon::Plus, false)
+                .bg(theme::control())
+                .h(px(28.));
         div()
             .flex_none()
             .h(px(HEADER))
@@ -271,17 +286,12 @@ impl AudioPanel {
                 horizontal()
                     .h(px(42.))
                     .gap_2()
-                    .child(title().child("Project Audio"))
+                    .child(title().child(t!("Project Audio")))
                     .child(dim().flex_1().when(!query.is_empty(), |d| {
-                        let files = if self.rows.len() == 1 {
-                            "file"
-                        } else {
-                            "files"
-                        };
-                        d.child(format!(
-                            "{} of {} {files}",
-                            self.filtered.len(),
-                            self.rows.len()
+                        d.child(t!(
+                            self.rows.len(),
+                            "{found} of {n} file" | "{found} of {n} files",
+                            found = self.filtered.len()
                         ))
                     }))
                     .child(self.import(plus, cx)),
@@ -326,9 +336,9 @@ impl AudioPanel {
         });
         let large = id == "file-play";
         let (shape, label) = match (active, &take) {
-            (true, _) => (Icon::Stop, "Stop"),
-            (false, None) => (Icon::Play, "Play"),
-            (false, Some(_)) => (Icon::Play, "Play from Here to the End"),
+            (true, _) => (Icon::Stop, t!("Stop")),
+            (false, None) => (Icon::Play, t!("Play")),
+            (false, Some(_)) => (Icon::Play, t!("Play from Here to the End")),
         };
         let from = if active {
             None
@@ -391,8 +401,8 @@ impl AudioPanel {
         let audio = &self.row(index).audio;
         let file = audio.file;
         let problem = match w.file_state(file) {
-            FileState::Damaged => Some("Damaged"),
-            FileState::Missing if !w.is_with_others(file) => Some("Missing"),
+            FileState::Damaged => Some(t!("Damaged")),
+            FileState::Missing if !w.is_with_others(file) => Some(t!("Missing")),
             _ => None,
         };
         let uses = audio.uses();
@@ -405,10 +415,9 @@ impl AudioPanel {
         } else {
             match uses {
                 // Another alternative needs it.
-                0 if audio.is_used() => "Not used here".into(),
-                0 => "Unused".into(),
-                1 => "1 use".into(),
-                n => format!("{n} uses"),
+                0 if audio.is_used() => t!("Not used here").into(),
+                0 => t!("Unused").into(),
+                n => t!(n, "{n} use" | "{n} uses"),
             }
         };
         dim()
@@ -439,16 +448,21 @@ impl AudioPanel {
         } else {
             Icon::TriangleRight
         };
-        let fold = widgets::icon_button(format!("file-fold-{index}"), "Show uses", triangle, false)
-            .w(px(20.))
-            // A file that is not used here has nothing to show.
-            .when(audio.uses() == 0, |d| d.invisible())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.focus.focus(window, cx);
-                this.choose(index, cx);
-                this.fold(!expanded, cx);
-            }));
+        let fold = widgets::icon_button(
+            format!("file-fold-{index}"),
+            t!("Show uses"),
+            triangle,
+            false,
+        )
+        .w(px(20.))
+        // A file that is not used here has nothing to show.
+        .when(audio.uses() == 0, |d| d.invisible())
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.focus.focus(window, cx);
+            this.choose(index, cx);
+            this.fold(!expanded, cx);
+        }));
         let playing = self.listening.is_some_and(|p| p.file == file);
         let wave = div()
             .relative()
@@ -554,8 +568,8 @@ impl AudioPanel {
             .filter(|s| !s.is_empty())
             .unwrap_or(&t.name);
         let label = clip.map_or_else(
-            || "Sampler".to_owned(),
-            |c| format!("Bar {}", project.bars().at(c.start).index + 1),
+            || Instrument::Sampler.name().to_owned(),
+            |c| t!("Bar {bar}", bar = project.bars().at(c.start).index + 1),
         );
         let button = line
             .id(gpui::SharedString::from(format!("file-region-{index}-{j}")))
@@ -620,7 +634,7 @@ impl AudioPanel {
                         cx.emit(Request::Play(file, Some(at.min(frames.saturating_sub(1)))));
                     }))
             });
-        widgets::findable(wave, "file-wave", "Play from here")
+        widgets::findable(wave, "file-wave", t!("Play from here"))
     }
 
     fn detail(&self, large: bool, cx: &Context<Self>) -> Div {
@@ -637,7 +651,7 @@ impl AudioPanel {
             .justify_between()
             .h(px(if large { DETAIL } else { 138. }));
         let Some(index) = self.index() else {
-            return card.child(dim().child("Select an audio file."));
+            return card.child(dim().child(t!("Select an audio file.")));
         };
         let row = self.row(index);
         let audio = &row.audio;
@@ -671,17 +685,16 @@ impl AudioPanel {
                         .rounded_md()
                         .px_1()
                         .bg(theme::control())
-                        .child(format!("{takes} takes")),
+                        .child(t!("{n} takes", n = takes)),
                 )
             })
             .child(div().flex_1())
             .child(dim().flex_none().child(length(frames)));
-        let action = if audio.imported {
-            "Imported"
-        } else {
-            "Recorded"
+        let (who, date) = (&row.who, date(row, true));
+        let byline = match audio.imported {
+            true => t!("Imported by {who} · {date}", who, date),
+            false => t!("Recorded by {who} · {date}", who, date),
         };
-        let byline = format!("{action} by {} · {}", row.who, date(row, true));
         let buttons = horizontal()
             .justify_between()
             .child(
@@ -689,9 +702,9 @@ impl AudioPanel {
                     .when(!is_playable(w, file), |d| d.opacity(DIMMED)),
             )
             .child(
-                widgets::button("file-add", "Add at Playhead")
+                widgets::button("file-add", t!("Add at Playhead"))
                     .h(px(28.))
-                    .tooltip(widgets::tip("Add at Playhead   ⌘↩"))
+                    .tooltip(widgets::tip(t!("Add at Playhead   ⌘↩")))
                     // A click still says why.
                     .when(window::available(w, file).is_err(), |d| d.opacity(DIMMED))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::Add(file)))),
@@ -743,7 +756,7 @@ impl Render for AudioPanel {
             && !self.search.focus_handle(cx).is_focused(window)
         {
             return root
-                .child(widgets::panel_title("Project Audio"))
+                .child(widgets::panel_title(t!("Project Audio")))
                 .child(self.empty(cx));
         }
         let large = window.viewport_size().height >= px(BARS_HEIGHT + HEADER + 3. * LINE + DETAIL);

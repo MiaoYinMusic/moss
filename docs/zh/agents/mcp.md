@@ -8,7 +8,7 @@
 2. 复制 Claude Code 或 Codex 的命令，在终端运行，再启动客户端。Claude Code 按用户安装，各个目录都能用。
 3. 每次打开工程后，客户端第一次连接时，工程窗口右上角会问 “… wants to work in this project”。只有这个客户端是你刚刚启动的，才点 Allow，否则点 Not Now。允许以后，它能改歌、导入文件、存模板或替换已有的模板，也能改你的插件收藏。
 
-连接期间，控制条右边的 Share 变成 **AI**。点它打开 Settings → Agents，在那里点 **Disconnect** 就能断开。
+连接期间，控制条右边的 Share 变成 **AI**。点它打开 Settings → Agents，在那里点 **Disconnect** 就能断开。共享工程的窗口很窄时，那里只放得下 **AI**，点它打开的是 Share，这时请自己打开 Settings → Agents。
 
 ## 工具
 
@@ -74,9 +74,11 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 `{"action":"overlapping_midi"}` 是音符的同一项选择。`take_folder` 让循环的每一圈成为一个 [MIDI 分段](../guide/key-commands.md#midi-分段)。默认的 `merge` 把各圈都写进片段。
 
+`{"action":"play_together"}` 返回用户在共享工程里是否正和别人[一起播放](../features/collaboration.md#一起听)。加上 `on` 就选择 Together（`true`）或 Alone（`false`）。选 Together 也会让没在播放或录音的人加入，之后每个人播放、停止、跳转都对所有人生效，所以只有用户要求时智能体才应该选它。用户正在录音时，这个选择录完以后才生效，也不会带上别人。回复里的 `together` 包含 `on`、`with`（正在一起播放的其他人的名字）和 `after_recording`（录音结束后是否回到 Together）。工程没有共享时是 `null`。这不占撤销步骤。
+
 `keyboard_transpose` 这个 `action` 设置 [Keyboard Transpose](../features/instruments-and-routing.md#换一个调弹)。`semitones` 从 −24 到 24，例如 `{"action":"keyboard_transpose","semitones":2}`。从用户下一次按键起生效，录音时也可以改。它不改工程，也不占撤销步骤。要移动已有的音符，用 `do`。
 
-成功时返回 `playing`、`audition`、`cycle_is_on`、`punch_range`、`punch_is_on`、`overlapping_audio`、`overlapping_midi` 和 `keyboard_transpose`。`look` 里的 `pointing.keyboard_transpose` 只在不是 0 时出现。
+成功时返回 `playing`、`together`、`audition`、`cycle_is_on`、`punch_range`、`punch_is_on`、`overlapping_audio`、`overlapping_midi` 和 `keyboard_transpose`。`look` 里的 `pointing.keyboard_transpose` 只在不是 0 时出现。
 
 即使请求被拒绝，也会返回 `audition`。它是 `null` 或形如 `{"region":"r4","take":2,"from":"5","to":"7","state":"playing"}` 的对象，给出正在播放的范围和这个连接里的分段序号。Moss 准备文件时，`state` 是 `"preparing"`。停着时试听，即使已经有声音，`playing` 也一直是 `false`。`look` 的 `pointing.audition` 给出同样的信息。
 

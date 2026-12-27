@@ -376,6 +376,6 @@ impl Session {
 
     fn files(&self) -> PathBuf {
         let folder = self.core.editor.folder().map(|folder| folder.files());
-        folder.or(self.temporary.clone()).unwrap_or_default()
+        folder.or(self.core.temporary.clone()).unwrap_or_default()
     }
 }

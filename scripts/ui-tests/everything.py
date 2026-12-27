@@ -321,7 +321,7 @@ def stacks():
     assert check() == before
     for p in players:
         p.until(f"sharing Connected host {'true' if p is anna else 'false'} unsent 0")
-    anna.do("click #show-share", "click #stop-sharing", "click #confirm-stop")
+    anna.do("click #show-share+17,0", "click #stop-sharing", "click #confirm-stop")
     anna.until("sharing not shared")
     anna.do("click #share-close", "click 267,523", "key shift-enter", "key cmd-a", "type Room")
     ben.until("sharing Offline")

@@ -32,6 +32,8 @@ pub enum SlotStatus {
     Ready,
     /// It works, but has not kept up with playing during the last seconds.
     Late,
+    /// Its track is frozen and plays a file. It starts again when that ends.
+    Frozen,
     /// It did not start, has crashed or does not respond. An instrument is silent
     /// then, an effect lets the sound pass, until [`Session::restart_plugin`]. A
     /// sentence for the user that says why.

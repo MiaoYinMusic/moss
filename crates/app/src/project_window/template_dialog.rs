@@ -5,6 +5,7 @@ use gpui::{
     Window, div, prelude::*,
 };
 use moss_project_session::{Template, TemplateCopy};
+use moss_ui_kit::words;
 
 use crate::project_window::ask_to_wait;
 use crate::project_window::workspace::Workspace;
@@ -46,7 +47,7 @@ impl TemplateDialog {
     }
 
     fn complain(&mut self, problem: impl ToString, cx: &mut Context<Self>) {
-        self.problem = Some(problem.to_string().into());
+        self.problem = Some(words::say(&problem.to_string()).into());
         cx.notify();
     }
 
@@ -62,9 +63,9 @@ impl TemplateDialog {
         let Some(template) = template.existing() else {
             return self.copy(&template, false, window, cx);
         };
-        let question = format!("Replace the template “{}”?", template.name);
-        let detail = "Projects that began with the old one stay as they are.";
-        let buttons = &["Replace", "Cancel"];
+        let question = t!("Replace the template “{name}”?", name = template.name);
+        let detail = t!("Projects that began with the old one stay as they are.");
+        let buttons = &[n!("Replace"), n!("Cancel")];
         let answer = file_dialogs::ask(&question, Some(detail), buttons, window, cx);
         self.asking = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
@@ -96,7 +97,11 @@ impl TemplateDialog {
         if files == 0 {
             return self.save(copy, replace, false, cx);
         }
-        let answer = ask_to_wait(files, "template", window, cx);
+        let detail = t!(
+            "Without them, their regions stay silent in the template for good. \
+             Moss can wait, and then save the template by itself."
+        );
+        let answer = ask_to_wait(files, detail, window, cx);
         self.asking = Some(cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
@@ -118,15 +123,17 @@ impl TemplateDialog {
 
 impl Render for TemplateDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hint = "It has everything that the project has now, and none of its history. \
-            Find it in File > New from Template.";
-        let dialog = widgets::dialog("template", "Save as Template")
+        let hint = t!(
+            "It has everything that the project has now, and none of its history. \
+             Find it in File > New from Template."
+        );
+        let dialog = widgets::dialog("template", t!("Save as Template"))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().text_color(theme::text_dim()).child("Name"))
+                    .child(div().text_color(theme::text_dim()).child(t!("Name")))
                     .child(div().flex_1().min_w_0().child(self.name.clone())),
             )
             .child(
@@ -144,11 +151,11 @@ impl Render for TemplateDialog {
                     .justify_end()
                     .gap_2()
                     .child(
-                        widgets::button("template-cancel", "Cancel")
+                        widgets::button("template-cancel", t!("Cancel"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
-                        widgets::primary("template-ok", "Save")
+                        widgets::primary("template-ok", t!("Save"))
                             .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
                     ),
             );

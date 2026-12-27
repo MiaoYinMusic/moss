@@ -350,6 +350,7 @@ pub(super) fn window(
             .to_string_lossy()
             .into(),
         path,
+        id: None,
         when: when.into(),
         shared_with: Vec::new(),
         missing: false,

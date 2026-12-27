@@ -9,6 +9,7 @@ use gpui::{
 use moss_project_model::{
     Automated, Bpm, Chord, ChordId, MarkerId, PointId, Project, SongSectionId, Ticks,
 };
+use moss_ui_kit::words::Text;
 use serde::{Deserialize, Serialize};
 
 use crate::menus::{OpenMenu, Popup};
@@ -46,13 +47,13 @@ impl GlobalTrack {
         Self::Chord,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> Text {
         match self {
-            Self::Arrangement => "Arrangement",
-            Self::Marker => "Marker",
-            Self::Signature => "Signature",
-            Self::Tempo => "Tempo",
-            Self::Chord => "Chord",
+            Self::Arrangement => n!("Arrangement"),
+            Self::Marker => n!("Marker"),
+            Self::Signature => n!("Signature"),
+            Self::Tempo => n!("Tempo"),
+            Self::Chord => n!("Chord"),
         }
     }
 

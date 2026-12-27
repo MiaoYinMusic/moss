@@ -60,9 +60,9 @@ pub fn transpose_control(
         .whitespace_nowrap()
         .when(semitones != 0, |value| value.text_color(theme::cycle()))
         .child(transpose_text(semitones))
-        .tooltip(widgets::tip(
-            "Keyboard Transpose, for MIDI keyboards and Musical Typing. Double-click to reset",
-        ))
+        .tooltip(widgets::tip(t!(
+            "Keyboard Transpose, for MIDI keyboards and Musical Typing. Double-click to reset"
+        )))
         .on_click(move |event: &ClickEvent, window, cx| {
             if event.click_count() == 2 {
                 change(&0, window, cx);
@@ -396,7 +396,7 @@ impl MusicalTyping {
             .gap_2()
             .h(px(24.))
             .child(div().flex_1().flex().child(fixed().child(close)))
-            .child("Musical Typing")
+            .child(t!("Musical Typing"))
             .child(
                 div()
                     .flex_1()
@@ -405,7 +405,7 @@ impl MusicalTyping {
                     .items_center()
                     .gap_2()
                     .text_xs()
-                    .child("Transpose")
+                    .child(t!("Transpose"))
                     .child(fixed().child(transpose)),
             )
     }
@@ -430,11 +430,15 @@ impl MusicalTyping {
             .child(pair(
                 'z',
                 'x',
-                format!("Octave C{}", self.base as i16 / 12 - 2),
+                t!("Octave C{octave}", octave = self.base as i16 / 12 - 2),
             ))
-            .child(pair('c', 'v', format!("Velocity {}", self.velocity)))
-            .child(pair('1', '2', "Bend".into()))
-            .child(self.control('\t', "Tab  Sustain".into(), cx))
+            .child(pair(
+                'c',
+                'v',
+                t!("Velocity {velocity}", velocity = self.velocity),
+            ))
+            .child(pair('1', '2', t!("Bend").into()))
+            .child(self.control('\t', t!("Tab  Sustain").into(), cx))
     }
 }
 

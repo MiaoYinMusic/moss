@@ -1,5 +1,6 @@
 //! The script runs on GPUI's foreground executor. Both platforms use the same
 //! window construction, input dispatch, layout and readback.
+pub(super) mod marks;
 pub(super) mod plugins;
 pub(super) mod project_state;
 
@@ -11,6 +12,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -259,6 +261,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    marks::start(args.language.as_deref());
     let folder = args.profile.clone().unwrap_or_else(settings_folder);
     let (mut parts, notice) = match Parts::open(&args, &folder) {
         Ok(parts) => parts,
@@ -267,8 +270,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Not among the projects of the user.
+    // Not among the projects of the user, and not in their Trash.
     parts.store.projects = folder.join("Projects");
+    parts.store.trash = Some(folder.join("Trash"));
     let hidden = options.hidden;
     if hidden {
         parts.plugins = Rc::new(WithoutWindows(parts.plugins));
@@ -282,8 +286,10 @@ pub fn run(options: Options, args: Args) -> ExitCode {
     let open = move |cx: &mut App| open(script, args, parts, notice, cx);
     if hidden {
         let mut cx = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            std::sync::Arc::new(()),
+            Arc::new(marks::Watched(
+                gpui_platform::current_platform(true).text_system(),
+            )),
+            Arc::new(()),
             gpui_platform::current_headless_renderer,
         );
         cx.update(open);
@@ -292,7 +298,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
         loop {
             cx.run_until_parked();
             if let Some(code) = outcome.get() {
-                return code;
+                cx.update(|cx| marks::look_around(cx));
+                drop(cx);
+                return marks::report(&folder, code);
             }
             // TestPlatform has a manual clock and no display link.
             std::thread::sleep(Duration::from_millis(4));
@@ -309,6 +317,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
                         window.draw(cx).clear(cx);
                     });
                 }
+                cx.update(|cx| marks::note_names(cx));
             }
         }
     }
@@ -322,6 +331,8 @@ fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx
     cx.set_global(Ending(script.outcome.clone()));
     if script.options.hidden {
         parts.output = moss_project_session::Output::Offline;
+        // The name of its audio device.
+        marks::never_translated("Offline");
         cx.set_global(Hidden);
     }
     // While this is there, no plugins are looked for that the script has not named.
@@ -664,8 +675,8 @@ fn menu_action(menus: Vec<OwnedMenu>, path: &str) -> Option<Box<dyn gpui::Action
     let mut rows: Vec<_> = menus.into_iter().map(OwnedMenuItem::Submenu).collect();
     for wanted in path.split(" > ") {
         let row = rows.into_iter().find(|row| match row {
-            OwnedMenuItem::Submenu(menu) => menu.name == wanted,
-            OwnedMenuItem::Action { name, .. } => name == wanted,
+            OwnedMenuItem::Submenu(menu) => marks::clean(&menu.name) == wanted,
+            OwnedMenuItem::Action { name, .. } => marks::clean(name) == wanted,
             _ => false,
         });
         rows = match row? {
@@ -686,6 +697,8 @@ fn windows(cx: &mut AsyncApp) -> Result<Vec<(AnyWindowHandle, String)>> {
         .into_iter()
         .map(|handle| {
             let title = handle.update(cx, |_, w, _| w.window_title())?;
+            marks::shown(&title);
+            let title = marks::clean(&title);
             let alias = match handle.root_entity_type_name().rsplit("::").next() {
                 Some("ProjectWindow") => "main",
                 Some("SettingsWindow") => "Settings",
@@ -720,6 +733,7 @@ fn draw(window: &mut Window, cx: &mut App) -> Vec<widgets::Control> {
         }
     });
     note_fields(window, cx, &mut controls);
+    marks::clean_controls(&mut controls);
     controls
 }
 
@@ -735,6 +749,10 @@ impl Target<'_> {
         };
         Some(control?.bounds.center() + *offset)
     }
+}
+
+fn state(cx: &mut App) -> String {
+    marks::clean(&project_state::read(cx))
 }
 
 fn dump(controls: &[widgets::Control]) -> String {
@@ -812,6 +830,8 @@ impl Driver {
     }
 
     async fn execute(&mut self, action: Action<'_>, cx: &mut AsyncApp) -> Result<String> {
+        // It can close the song before the next picture.
+        cx.update(|cx| marks::note_names(cx));
         match action {
             Action::Windows => {
                 return Ok(windows(cx)?
@@ -825,7 +845,7 @@ impl Driver {
             Action::State(count, text, timeout) => {
                 let start = Instant::now();
                 loop {
-                    let found = cx.update(project_state::read).matches(text).count();
+                    let found = cx.update(state).matches(text).count();
                     if is_enough(found, count) {
                         break;
                     }
@@ -857,7 +877,7 @@ impl Driver {
                 self.wait_for(id, text, visible, timeout, cx).await?
             }
             Action::Save(kind, path) => match kind {
-                "state" => fs::write(path, cx.update(project_state::read))?,
+                "state" => fs::write(path, cx.update(state))?,
                 // The human-readable state rounds numbers and omits identities. The
                 // ordered maps in Project also let scripts diff the entire shared model.
                 "project" => {
@@ -880,6 +900,7 @@ impl Driver {
             Action::Key(verb, stroke) => self.press(verb, stroke, cx).await?,
             Action::Menu(path) => self.choose_in_menu(path, cx).await?,
             Action::Type(text) => {
+                marks::never_translated(text);
                 self.frame(cx)?;
                 self.update(cx, |w, cx| type_text(w, cx, text))??;
             }
@@ -910,6 +931,7 @@ impl Driver {
             }
             Action::Offer(version, path) => {
                 let notes = fs::read_to_string(self.script.with_file_name(path))?;
+                marks::never_translated(&notes);
                 cx.update(|cx| crate::updates::show_offer(version, &notes, cx));
             }
             Action::Choose(answer) => {
@@ -1683,7 +1705,6 @@ mod tests {
 
     #[test]
     fn hidden_script_plays_moves_undoes_and_types_in_settings() {
-        use std::sync::Arc;
         // The real Mac text system must be created on the main thread.
         let mut cx = HeadlessAppContext::with_platform(
             Arc::new(gpui::NoopTextSystem::new()),
@@ -1718,6 +1739,7 @@ mod tests {
             store: crate::presenters::projects::ProjectStore {
                 profile: folder.clone(),
                 projects: folder.join("Projects"),
+                trash: None,
             },
         };
         cx.update(|cx| open(script, args, parts, None, cx));

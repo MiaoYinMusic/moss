@@ -20,24 +20,24 @@ impl StartWindow {
     pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let back = match &self.page {
             // The way back is in the same place. The second click of a double-click is not for it.
-            Page::New => round_button("join-invite", Icon::People, "Join")
-                .tooltip(widgets::tip("Join   ⌘J"))
+            Page::New => round_button("join-invite", Icon::People, t!("Join"))
+                .tooltip(widgets::tip(t!("Join   ⌘J")))
                 .on_click(cx.listener(|this, click: &ClickEvent, window, cx| {
                     if click.click_count() == 1 {
                         this.show_join(window, cx);
                     }
                 })),
-            Page::Join(Step::Copy { .. }) => round_button("back-to-invite", Icon::Back, "Back")
+            Page::Join(Step::Copy { .. }) => round_button("back-to-invite", Icon::Back, t!("Back"))
                 .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
-            Page::Join(_) => round_button("new-project", Icon::Back, "Back").on_click(cx.listener(
-                |this, click: &ClickEvent, window, cx| {
+            Page::Join(_) => round_button("new-project", Icon::Back, t!("Back")).on_click(
+                cx.listener(|this, click: &ClickEvent, window, cx| {
                     if click.click_count() == 1 {
                         this.go_back(window, cx);
                     }
-                },
-            )),
+                }),
+            ),
         };
-        let open = round_button("open-panel", Icon::Folder, "Open…")
+        let open = round_button("open-panel", Icon::Folder, t!("Open…"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenPanel)));
         let title = div()
             .absolute()
@@ -86,16 +86,16 @@ impl StartWindow {
             .id("reopen-last")
             .debug_selector(|| "reopen-last".into())
             .relative();
-        let reopen = widgets::findable(reopen, "reopen-last", "Reopen Last Project")
+        let reopen = widgets::findable(reopen, "reopen-last", t!("Reopen Last Project"))
             .flex()
             .items_center()
             .gap_2()
             .cursor_pointer()
             .child(switch(is_on))
-            .child("Reopen Last Project")
+            .child(t!("Reopen Last Project"))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(StartEvent::ReopenLast(!is_on))));
         let update = crate::updates::ready(cx).map(|version| {
-            let text: SharedString = format!("Update to Moss {version}…").into();
+            let text: SharedString = t!("Update to Moss {version}…", version).into();
             let button = div()
                 .id("update")
                 .debug_selector(|| "update".into())
@@ -116,7 +116,7 @@ impl StartWindow {
                     window.dispatch_action(Box::new(crate::commands::CheckForUpdates), cx);
                 })
         });
-        let cancel = widgets::button("cancel-start", "Cancel")
+        let cancel = widgets::button("cancel-start", t!("Cancel"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::Close)));
         div()
             .debug_selector(|| "start-footer".into())

@@ -1,10 +1,11 @@
 #!/bin/bash
 # scripts/test-all.sh [NAME...]
-# Everything that tests itself, with one result for each: format, docs, clippy, the tests of all
-# crates, and the stories that work real windows of Moss, hidden and muted. Names choose
-# some of it, for example "tests", "stories" or "prints song".
+# Everything that tests itself, with one result for each: format, docs (and the texts of the
+# window), clippy, the tests of all crates, and the stories that work real windows of Moss, hidden
+# and muted. Names choose some of it, for example "tests", "stories" or "prints song".
 # Returns 1 if anything fails. No agent, microphone or plug-in of others takes part.
 # On Linux it leaves out what scripts/linux-skips.txt names.
+# With MOSS_DRIVE_LANGUAGE=test the stories also look for forgotten and lost translations.
 set -uo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 unset CDPATH
@@ -16,8 +17,10 @@ mkdir -p "$out" || exit
 out=$(cd "$out" && pwd) || exit
 # Settings of a trial by hand must not change what is tested here.
 timeout=${MOSS_DRIVE_TIMEOUT:-300}
+language=${MOSS_DRIVE_LANGUAGE:-}
 unset "${!MOSS_@}"
 export MOSS_TEST_HIDDEN_EDITOR=1 MOSS_DRIVE_BUILD=0 MOSS_DRIVE_TIMEOUT=$timeout
+export MOSS_DRIVE_LANGUAGE=$language
 
 # Each check has a process group of its own, which ends with this script.
 stop() {
@@ -36,7 +39,12 @@ cargo() { command cargo "$1" --offline --locked "${@:2}"; }
 
 format() { command cargo fmt --all --check; }
 
-docs() { python3 scripts/check-docs.py --self-test && python3 scripts/check-docs.py; }
+docs() {
+    local check
+    for check in scripts/check-docs.py scripts/check-words.py; do
+        python3 $check --self-test && python3 $check || return
+    done
+}
 
 # What cargo builds of the plug-in host on Linux.
 linux_host() {

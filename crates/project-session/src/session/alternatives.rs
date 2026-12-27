@@ -17,6 +17,7 @@ use moss_project_model::{Bars, ChangeId, ControlKind, EditError, Editor, Project
 
 use super::{DISK_FULL, Session};
 use crate::SessionError;
+use crate::sounds::freeze;
 
 /// Why a shared song has no alternatives, and what to do about it.
 const IS_SHARED: &str = "A shared song cannot have alternatives yet. A later version of Moss \
@@ -35,7 +36,17 @@ impl Session {
         self.check_name(&name, None)?;
         self.fetch_settings()?;
         self.leave_song()?;
+        let frozen = self.core.freeze_folder();
         let id = self.core.editor.new_alternative(&name)?;
+        if let Some((from, to)) = frozen.zip(self.core.freeze_folder())
+            && let Err(error) = freeze::copy(&from, &to)
+        {
+            self.core.notice(format!(
+                "Some tracks are not frozen in the new alternative, because their files could not \
+                 be copied: {error}."
+            ));
+        }
+        self.sounds.go_on_frozen(&mut self.core);
         self.forget_song();
         // The song is the same, and so is all that was made of it.
         self.core.changed.project.other = true;
@@ -146,7 +157,9 @@ impl Session {
         self.recording.audition(&mut self.core, None);
         self.hold_region_gains(Default::default());
         self.sounds.end_parameter_rides(&mut self.core);
-        self.automation.close(&mut self.core)
+        self.automation.close(&mut self.core)?;
+        self.sounds.leave_frozen(&mut self.core);
+        Ok(())
     }
 
     /// What somebody can go on with as long as this song is open.
@@ -161,7 +174,7 @@ impl Session {
     fn begin_with_song(&mut self, bars: &Bars, controllers: &BTreeSet<(SlotId, u8)>) {
         let missing = controllers - &controllers_of(self.core.editor.project(), false);
         let moved = missing.into_iter().map(|(slot, _)| slot).collect();
-        self.sounds.song_changed(&self.core, &moved);
+        self.sounds.song_changed(&mut self.core, &moved);
         self.crossings.clear();
         self.agent_seen = None;
         self.loops_failed = false;

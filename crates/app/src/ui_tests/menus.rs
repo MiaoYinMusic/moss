@@ -51,7 +51,7 @@ impl Rig<'_> {
         slot
     }
 
-    fn press_all(&mut self, keys: &[&'static str]) {
+    pub(super) fn press_all(&mut self, keys: &[&'static str]) {
         for key in keys {
             self.press(key, false);
             self.cx.run_until_parked();
@@ -188,8 +188,8 @@ fn a_long_menu_scrolls_to_the_marked_line(cx: &mut TestAppContext) {
         let list = r.cx.debug_bounds("menu-view-list").unwrap();
         list.contains(&r.center(line))
     };
-    let first = Command::of::<ToggleCatch>().label;
-    let last = Command::of::<ZoomVerticalOut>().label;
+    let first = Command::of::<ToggleCatch>().label();
+    let last = Command::of::<ZoomVerticalOut>().label();
     assert!(is_seen(&mut r, first) && !is_seen(&mut r, last));
     r.press("up", false);
     r.frames();
@@ -332,10 +332,14 @@ fn a_command_from_the_menu_bar_closes_an_open_menu(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_menu_goes_with_its_button(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    for has_dropouts in [false, true] {
-        // At 950 the dropouts need the place of the division.
-        let width = if has_dropouts { 950. } else { 1440. };
-        r.cx.simulate_resize(size(px(width), WINDOW.height));
+    // In the smallest window, both the dropouts and the others need the place of the division.
+    let smallest = size(MIN_WINDOW.width, WINDOW.height);
+    r.cx.simulate_resize(smallest);
+    for has_dropouts in [true, false] {
+        if !has_dropouts {
+            r.cx.simulate_resize(WINDOW);
+            super::together::share(&mut r);
+        }
         r.click_widget("menu-division");
         r.frames();
         assert!(r.is_shown("menu-division-list"));
@@ -345,7 +349,7 @@ fn a_menu_goes_with_its_button(cx: &mut TestAppContext) {
                 cx.notify();
             });
         } else {
-            r.cx.simulate_resize(size(px(800.), WINDOW.height));
+            r.cx.simulate_resize(smallest);
         }
         r.cx.run_until_parked();
         assert!(!r.is_shown("menu-division-list"));

@@ -4,7 +4,7 @@
 
 [Measured] marks results from an M1 Max. [Source] marks information from documentation or source code.
 
-A project is a folder such as `Song.moss`. Moss only appends to `changes.log`. The `files/` directory stores recordings, renders and plug-in settings by content hash. `local` holds the local identity and window information. `local-extra` holds input channels and other window options. Moss holds `lock` while the project is open. It writes changes to disk immediately. Cmd-S adds a marker in History.
+A project is a folder such as `Song.moss`. Moss only appends to `changes.log`. The `files/` directory stores recordings, renders and plug-in settings by content hash. `local` holds the local identity and window information. `local-extra` holds input channels and other window options. `freeze/` holds the [sound of frozen tracks](rendering.md#frozen-tracks), also for this copy only. Moss holds `lock` while the project is open. It writes changes to disk immediately. Cmd-S adds a marker in History.
 
 - **Audio files** never change after the writer finishes. Rewriting audio, recording again or changing a sound creates a new file.
 - **The project document** stores only the arrangement and references. Audio stays outside it. Only the document uses a CRDT to merge changes.
@@ -286,8 +286,8 @@ If you have already received a collaborator’s move into a stack, undoing stack
 | One joins regions while the other joins one of them elsewhere or splits it | The same rule applies |
 | One flattens a take folder while the other chooses a take, edits a comp or joins the folder to its other split half | The same rule applies. Subsequent edits to the new comp go back with it |
 | A joins two regions and B adds, deletes or moves notes or edits velocity or controllers in one | Both survive. Joining copies notes into a new region. B’s computer reapplies B’s edit there as B’s step and follows further joins or splits by A. A join above 4 MiB goes out [in several steps](recording.md#takes-of-notes). Then B’s edit stays behind in the old region, which is deleted, and Moss tells B. Moss says nothing if B only deleted something, which is still there in the joined region |
-| Both join the same regions, then each edits notes or records MIDI into the result | One new region contains both sets of notes. If one person undoes the join, the region uses the other person’s copied notes and carries new notes along. Different spacing makes the joins distinct, so the later one goes back. This can happen after a move or trim or when only one person knows an intervening section was removed |
-| A joins two regions and B changes the gain, position or length of one or deletes it | The join stands. B’s change drops out of the song and Moss tells B. If B moved all the joined regions by the same distance, the result moves too |
+| Both join the same regions, then each edits notes or records MIDI into the result | One new region contains both sets of notes. If one person undoes the join, the region uses the other person’s copied notes and carries new notes along. Different spacing makes the joins distinct, and so do other ends of a single looped region or its passes, so the later one goes back. This can happen after a move or trim or when only one person knows an intervening section was removed |
+| A joins two regions or the loops of one, and B changes the gain, position, length or loop of one or deletes it | The join stands. B’s change drops out of the song and Moss tells B. If B moved all the joined regions by the same distance, the result moves too |
 | A converts an alias to an independent copy while B edits its notes | The copy contains the notes from before B’s edit. Moss tells B |
 | One rearranges sections while the other adds something later in the song, including markers, chords or time or key signatures, or records there | Both survive. The addition stays put. Moss tells the contributor which section now contains it. A performer sees the notice after recording |
 | One rearranges sections and the other edits an existing chord in a section | When the section moves, the edited chord goes with it. If the section disappears, Moss tells the chord editor that the change did not survive |
@@ -344,6 +344,14 @@ Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second p
 - See [what users can undo](../features/collaboration.md#undo-and-history).
 - History contains every group of changes, with author, time and contents. It uses server arrival order for shared projects and local log order otherwise. It flags values both people changed while disconnected, even if they later undid those changes.
 - Go Back to Here restores the state after group n, including other people’s notes and plug-in settings. Moss writes the difference as one **new** group without erasing any history. You can undo the return itself. Matching recipes bring back the audio files from that point too.
+
+### Frozen tracks
+
+The session [freezes a track, plays its file and unfreezes it](rendering.md#frozen-tracks). The model has these parts of it. Nothing about them is in `changes.log` or shared.
+
+- `Project::freeze_key` says whether the file of a frozen track still sounds like the track. Its `own` half stands for what the track plays in front of its fader: recordings and rendered files as they are heard, notes after the MIDI effects, active plug-ins with their settings and automation. Its `around` half stands for the tempo, the time signatures and everything that the side chains hear: each strip of `Project::steering` with its regions, notes, plug-ins, mute and ways to the detector, and the levels on these ways. Of these strips, only what begins before `Project::freeze_end` counts, where the file ends at the latest. The fader, pan, mute, sends, names and stacks of the track itself change neither. A track has no key, and cannot be frozen, if it has no regions, uses more than one output of its instrument, or if it or something that steers it needs a newer Moss.
+- `Editor::set_frozen` says which tracks play such a file. The editor then refuses an edit of your own that writes to one of them and leaves it with another `own` half (`EditError::Frozen`). It judges the whole gesture at its end, so an edit that ends where it began passes. Tempo changes pass, and so do undo, edits of others and what Moss writes by itself. A recording lands with `Editor::land`, because it must not get lost. `Editor::check_not_frozen` refuses in the same words what is more than one edit.
+- `Editor::set_changed_since_freeze` says which tracks have a file and play live again. `Editor::take_edited` then returns those that an edit of your own has changed further, so that their files can go.
 
 ## Project alternatives
 
@@ -411,12 +419,12 @@ A name is one line of at most 128 bytes. Moss shows as much of a longer one, and
 
 [session/alternatives.rs](../../../crates/project-session/src/session/alternatives.rs) does what closing and opening does, but the window, the lock of the folder, the engine and the plug-in processes stay. A test goes through random songs and compares both ways. The order matters:
 
-1. Check that nothing is under way that would write into the wrong song: recording, recovery, import, bounce, bounce in place, a measurement or an agent’s import.
+1. Check that nothing is under way that would write into the wrong song: recording, recovery, import, bounce, bounce in place, freeze, join, a measurement or an agent’s import.
 2. Read the other alternative, and see whether the disk has room for what follows.
 3. Ask the plug-ins for settings that have changed, for at most two seconds. If one gives none, refuse and name it. Up to here nothing has changed. Only settings that a plug-in did give are in the song already, as they would be a moment later.
-4. End what a hand holds or listens to: fader and knob rides, auditions, previews. What they write belongs to the song that is left. If a fader ride does not fit on the disk, refuse, and the ride goes on.
+4. End what a hand holds or listens to: fader and knob rides, auditions, previews. What they write belongs to the song that is left, and so do the frozen tracks that play live after an edit. If a fader ride does not fit on the disk, refuse, and the ride goes on.
 5. Write record 5 and open the other one. If step 3 or 4 has written something, Moss reads the log once more before that. Only then does automation go to Read, and a recording that was undone before it landed is thrown away, or a crash would offer it to the other song.
-6. Give the plug-ins their settings, or start and end them. A plug-in whose settings are the same in both gets them again if a curve, a knob or a controller has moved something that the other song does not set. Then the engine sends the automation curves again, because it skips values that it has sent already.
+6. See which tracks are [frozen](rendering.md#frozen-tracks) there. Give the plug-ins their settings, or start and end them. A plug-in whose settings are the same in both gets them again if a curve, a knob or a controller has moved something that the other song does not set. Then the engine sends the automation curves again, because it skips values that it has sent already.
 7. Go on in the same bar, if the song plays.
 
 Solo, record enable, the selection, the cycle and the zoom stay, as with Go Back. A key that is held down goes on.

@@ -48,7 +48,7 @@ impl StartWindow {
             .min_h_0()
             .overflow_y_scroll()
             .when(recents.is_empty(), |list| {
-                list.child(dim("No recent projects.".into()).px_2())
+                list.child(dim(t!("No recent projects.").into()).px_2())
             })
             .children(rows.map(|(i, recent)| {
                 let row = self.recent(i, recent, window, cx);
@@ -63,7 +63,12 @@ impl StartWindow {
             .px(px(16.))
             .pt(px(16.))
             .pb(px(12.))
-            .child(heading("Recent Projects").h(px(22.)).mx(px(8.)).mb(px(10.)))
+            .child(
+                heading(t!("Recent Projects"))
+                    .h(px(22.))
+                    .mx(px(8.))
+                    .mb(px(10.)),
+            )
             .child(list)
     }
 
@@ -100,7 +105,7 @@ impl StartWindow {
             Some((day, _)) if !is_wide => (day.to_owned(), 78.),
             _ => (recent.when.clone(), 128.),
         };
-        let forget = small_button(format!("forget-{i}"), "Remove from List")
+        let forget = small_button(format!("forget-{i}"), t!("Remove from List"))
             .mr(px(8.))
             .text_color(theme::text())
             .on_click(cx.listener(move |_, _, _, cx| {
@@ -147,9 +152,20 @@ impl StartWindow {
                         false => it.children(people),
                     }),
             )
-            .child(dim(when).flex_none().w(px(when_room)).text_right())
+            .child(
+                // A date is longer in other languages.
+                dim(when)
+                    .debug_selector(move || format!("recent-when-{i}"))
+                    .flex_none()
+                    .min_w(px(when_room))
+                    .text_right(),
+            )
             .cursor_pointer()
             .hover(|style| style.bg(theme::card()))
+            .on_any_mouse_down(cx.listener({
+                let subject = super::Subject::Project(recent.path.clone());
+                move |this, event, window, cx| this.open_menu_of(&subject, event, window, cx)
+            }))
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.stage = Some(chosen.clone());
                 this.give_keys(true, window, cx);

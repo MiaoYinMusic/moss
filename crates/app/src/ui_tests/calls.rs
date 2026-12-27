@@ -11,8 +11,7 @@ use crate::presenters::people::in_a_call;
 fn window(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>, OfflineInput) {
     let [anna, mut ben] = in_a_call();
     ben.close();
-    let (session, _) = Session::open(&ben.song(), ben.setup()).unwrap();
-    let mut rig = Rig::with(session, ben, cx);
+    let mut rig = Rig::open(ben, cx);
     let started = std::time::Instant::now();
     // The others come in a message after the one that opens the call.
     while rig.call().status != CallStatus::Ready || rig.call().callers.is_empty() {
@@ -70,14 +69,7 @@ fn the_microphone_is_there_only_where_people_elsewhere_can_listen(cx: &mut TestA
     rig.document.clone().update(rig.cx, |w, cx| {
         w.with_session(cx, |session| session.set_hears_call(true));
     });
-    let path = rig.parts.folder().join("Song.moss");
-    rig.document.clone().update(rig.cx, |w, cx| {
-        w.with_session(cx, |session| {
-            session.save_as(&path).unwrap();
-            session.share().unwrap();
-        });
-    });
-    rig.tick();
+    together::share(&mut rig);
     assert_eq!(rig.call().status, CallStatus::OnlyHere);
     assert!(rig.cx.debug_bounds("call-microphone").is_none());
     rig.cx.dispatch_action(ToggleCallMicrophone);
@@ -88,28 +80,8 @@ fn the_microphone_is_there_only_where_people_elsewhere_can_listen(cx: &mut TestA
 
 #[gpui::test]
 fn whoever_joins_on_the_same_mac_has_no_microphone_either(cx: &mut TestAppContext) {
-    let mut anna = support::Rig::new("Anna");
-    anna.share().unwrap();
-    anna.until("the invitation", |s| s.sharing().unsent == 0);
-    let mut ben = support::Rig::without_project("Ben");
-    ben.join(&anna.sharing().invite.clone().unwrap());
-    ben.close();
-    let (session, _) = Session::open(&ben.song(), ben.setup()).unwrap();
-    let mut rig = Rig::with(session, ben, cx);
+    let (_anna, mut rig) = together::with_anna(cx);
     let _microphone = rig.microphone();
-    let online = |rig: &Rig| {
-        rig.cx.read(|cx| {
-            let people = rig.document.read(cx).session().people();
-            people.iter().filter(|person| person.is_online).count()
-        })
-    };
-    let started = std::time::Instant::now();
-    while online(&rig) < 2 {
-        assert!(started.elapsed() < support::LIMIT);
-        anna.tick();
-        rig.tick();
-        std::thread::sleep(support::TICK);
-    }
     assert_eq!(rig.call().status, CallStatus::OnlyHere);
     rig.click_widget("side-people");
     rig.frames();
@@ -125,24 +97,38 @@ fn whoever_joins_on_the_same_mac_has_no_microphone_either(cx: &mut TestAppContex
 fn the_microphone_has_a_place_in_every_window(cx: &mut TestAppContext) {
     let (_anna, mut rig, _microphone) = window(cx);
     check_bar(&mut rig, true);
+    // An agent has its sign on the Share button.
+    let shell = rig.shell.clone();
+    shell.update(rig.cx, |shell, _| shell.people.pretend_agent());
+    check_bar(&mut rig, true);
+    assert!(rig.is_shown("agents-sign"));
 }
 
 pub(super) fn check_bar(rig: &mut Rig, microphone: bool) {
     let mut controls = CONTROL_BAR.to_vec();
-    controls.push("play-together");
+    controls.extend(["play-alone", "play-together"]);
     if microphone {
         controls.push("call-microphone");
     }
-    for width in [1120., 1200., 1211., 1300., 1440., 1658., 1800.] {
+    for width in (1120..1900).step_by(20).map(|width| width as f32) {
         rig.cx.simulate_resize(size(px(width), WINDOW.height));
-        for count in 0..=4 {
-            let names = &["Bartholomew", "B", "C", "D"][..count];
+        for count in 0..=6 {
+            let names = &["Bartholomew", "B", "C", "D", "E", "F"][..count];
             for job in [None, Some(JobKind::Rendering), Some(JobKind::Bouncing)] {
                 for drops in [false, true] {
                     pretend(rig, names, job, drops);
                     let mut all = controls.clone();
-                    if rig.cx.debug_bounds("master-volume").is_some() {
-                        all.push("master-volume");
+                    for id in ["master-volume", "play-together-help"] {
+                        if rig.is_shown(id) {
+                            all.push(id);
+                        }
+                    }
+                    together::faces_fit(rig);
+                    if let Some(sign) = rig.cx.debug_bounds("agents-sign") {
+                        let share = rig.cx.debug_bounds("show-share").unwrap();
+                        let is_inside =
+                            sign.left() >= share.left() && sign.right() <= share.right();
+                        assert!(is_inside, "{sign:?} in {share:?}, {count} in {width}");
                     }
                     if drops {
                         assert!(rig.cx.debug_bounds("load").is_some());

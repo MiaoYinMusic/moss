@@ -157,6 +157,17 @@ Moss renders automatically only in shared projects. In other projects, choose Tr
 
 Each render covers the whole affected region. A four-minute stereo render at 48 kHz and 24 bits takes about 69 MB before tails. Moss keeps older files so History can restore earlier sounds. The project grows over time. Pause between sound adjustments so your collaborator can hear each change.
 
+## Freeze tracks
+
+A frozen track plays an audio file of its sound in front of the fader. Its plug-ins don’t run, so they need no processor. Choose Track → Freeze Track or right-click the track header. With a [track stack](track-stacks.md) selected, Moss freezes the tracks in it. The control bar shows the progress, and you can cancel it there.
+
+- Fader, pan, mute, solo and sends stay live, with their automation. So do groups and buses.
+- Moss refuses changes to the regions, notes, plug-ins and plug-in automation of a frozen track. The message offers Unfreeze. In the mixer the plug-ins look bypassed and don’t open. You can still copy regions from a frozen track with ⌥-drag, and edit muted regions.
+- What its [side chains](instruments-and-routing.md#side-chains) hear is in the file, so a kick still ducks a frozen bass. You can go on editing the kick.
+- When a collaborator, an undo, a new tempo or an edit of the kick changes the sound of the track, it plays live again and Moss tells you. Click Freeze Again in the message or choose Track → Freeze Changed Tracks. Both take every track that has changed. Moss never freezes by itself.
+- Freezing applies only to your copy of the project. The others don’t notice it. The file stays in the project folder until you unfreeze the track, or edit it after it plays live again.
+- Moss can’t freeze a track without unmuted regions or longer than an hour, with more than one instrument output in use or with a plug-in that is missing here. Turn off Record Enable and Input Monitoring first.
+
 ## Export and bounce in place
 
 A bounce captures the full mix, including buses, Stereo Out and current solos.

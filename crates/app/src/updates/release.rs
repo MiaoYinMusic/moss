@@ -146,6 +146,7 @@ impl Release {
     }
 }
 
+/// In English, for the log and for the next Moss, too.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
     /// Goes away by itself, such as a broken connection.
@@ -193,15 +194,17 @@ impl Source {
     pub fn newest(&self) -> Result<Release, Problem> {
         self.prepare()?;
         let answer = self.folder.join(ANSWER);
-        let missing = Problem::Lasting(format!(
-            "GitHub could not find the latest Moss release. Check https://github.com/{REPOSITORY}/releases."
+        let missing = Problem::Lasting(n!(
+            "GitHub could not find the latest Moss release. Check https://github.com/{repository}/releases.",
+            repository = REPOSITORY
         ));
         let json = "application/vnd.github+json";
         self.ask_github("latest", json, &answer, ANSWER_LIMIT, missing)?;
         let json = fs::read(&answer).map_err(failed)?;
         let _ = fs::remove_file(answer);
         Release::parse(&json).ok_or_else(|| {
-            Problem::Lasting("Moss does not understand what GitHub says about its releases.".into())
+            let text = n!("Moss does not understand what GitHub says about its releases.");
+            Problem::Lasting(text.0.into())
         })
     }
 
@@ -210,8 +213,9 @@ impl Source {
     pub fn fetch(&self, release: &Release) -> Result<Staged, Problem> {
         let version = release.version;
         let Some(file) = &release.file else {
-            return Err(Problem::Lasting(format!(
-                "Moss {version} is out, but without a file for this Mac."
+            return Err(Problem::Lasting(n!(
+                "Moss {version} is out, but without a file for this Mac.",
+                version = version
             )));
         };
         if let Some(staged) = self.staged().filter(|staged| staged.is(release)) {
@@ -221,14 +225,16 @@ impl Source {
         let (zip, unpacked) = (self.folder.join(ZIP), self.folder.join(UNPACKED));
         remove(&unpacked).map_err(failed)?;
         let path = format!("assets/{}", file.id);
-        let missing = Problem::Passing(format!(
-            "The file of Moss {version} is no longer on GitHub. Try again later."
+        let missing = Problem::Passing(n!(
+            "The file of Moss {version} is no longer on GitHub. Try again later.",
+            version = version
         ));
         let bytes = "application/octet-stream";
         self.ask_github(&path, bytes, &zip, DOWNLOAD_LIMIT, missing)?;
         if hash(&zip).map_err(failed)? != file.sha256 {
-            return Err(Problem::Passing(format!(
-                "The download of Moss {version} was damaged. Try again."
+            return Err(Problem::Passing(n!(
+                "The download of Moss {version} was damaged. Try again.",
+                version = version
             )));
         }
         self.run_tool(
@@ -332,18 +338,21 @@ impl Source {
         if status == StatusCode::TOO_MANY_REQUESTS
             || status == StatusCode::FORBIDDEN && left.is_some_and(|left| left == "0")
         {
-            return Err(Problem::Passing(
+            let text = n!(
                 "GitHub has answered too many requests from this network. Try again in an hour."
-                    .into(),
-            ));
+            );
+            return Err(Problem::Passing(text.0.into()));
         }
         if status != StatusCode::OK {
-            return Err(Problem::Passing(format!(
-                "Moss could not get the new version from GitHub. It answered {status}."
+            return Err(Problem::Passing(n!(
+                "Moss could not get the new version from GitHub. It answered {status}.",
+                status = status
             )));
         }
-        let too_large =
-            || Problem::Passing("GitHub sent more than Moss expects. Try again later.".into());
+        let too_large = || {
+            let text = n!("GitHub sent more than Moss expects. Try again later.");
+            Problem::Passing(text.0.into())
+        };
         if response
             .content_length()
             .is_some_and(|size| size > limit.size)
@@ -395,9 +404,10 @@ impl Source {
         match finished.code {
             Some(0) => {}
             Some(ANOTHER_SIGNER) => {
-                return Err(Problem::Lasting(format!(
+                return Err(Problem::Lasting(n!(
                     "The file that should be Moss {version} was not signed by the makers of \
-                     Moss, so it is not installed."
+                     Moss, so it is not installed.",
+                    version = version
                 )));
             }
             _ => return Err(unusable(&finished.errors)),
@@ -407,8 +417,9 @@ impl Source {
         let name = format!("Moss {version}");
         match says.lines().next() {
             Some(line) if line == name || line.starts_with(&format!("{name} ")) => Ok(()),
-            _ => Err(Problem::Lasting(format!(
-                "The app that should be {name} is another version."
+            _ => Err(Problem::Lasting(n!(
+                "The app that should be {name} is another version.",
+                name = name
             ))),
         }
     }
@@ -425,13 +436,13 @@ impl Source {
 }
 
 fn failed(error: io::Error) -> Problem {
-    Problem::Passing(format!("Moss could not get the new version. {error}"))
+    let text = n!("Moss could not get the new version.").0;
+    Problem::Passing(format!("{text} {error}"))
 }
 
 fn unusable(errors: &str) -> Problem {
-    Problem::Lasting(format!(
-        "The new version of Moss does not work on this Mac. {errors}"
-    ))
+    let text = n!("The new version of Moss does not work on this Mac.").0;
+    Problem::Lasting(format!("{text} {errors}"))
 }
 
 /// What is at the bottom of it says most: the rest is about requests and streams.
@@ -440,9 +451,8 @@ fn no_answer(error: &dyn Error) -> Problem {
     while let Some(deeper) = cause.source() {
         cause = deeper;
     }
-    Problem::Passing(format!(
-        "Moss could not get the new version from GitHub. {cause}"
-    ))
+    let text = n!("Moss could not get the new version from GitHub.").0;
+    Problem::Passing(format!("{text} {cause}"))
 }
 
 fn hash(path: &Path) -> io::Result<String> {
@@ -499,7 +509,8 @@ fn run(command: &mut Command, output: &Path, limit: Duration) -> io::Result<Fini
         if Instant::now() >= end {
             child.kill()?;
             child.wait()?;
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "It took too long"));
+            let text = n!("It took too long").0;
+            return Err(io::Error::new(io::ErrorKind::TimedOut, text));
         }
         thread::sleep(Duration::from_millis(50));
     };

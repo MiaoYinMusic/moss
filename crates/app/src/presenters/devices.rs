@@ -7,10 +7,10 @@ use gpui::{App, Entity, WeakEntity};
 use moss_project_model::InputChannels;
 use moss_project_session::{InputId, InputInfo, Keyboards, Preferences, Profile};
 
-use crate::macos::MicrophoneAccess;
+use crate::macos::{self, MicrophoneAccess};
 use crate::project_window::workspace::Workspace;
 pub use crate::settings::{AudioSettings, Settings};
-use crate::settings_window::{DeviceInfo, Devices, SystemDevices};
+use crate::settings_window::{DeviceInfo, Devices};
 use crate::widgets::theme;
 
 impl Settings {
@@ -205,7 +205,7 @@ impl Devices for SessionDevices {
             Some(project) => project
                 .update(cx, |w, _| w.session_mut().test_input(on))
                 .map_err(|e| e.to_string()),
-            None if on => Err("Open a project to test the microphone.".into()),
+            None if on => Err(t!("Open a project to test the microphone.").into()),
             None => Ok(()),
         }
     }
@@ -218,7 +218,7 @@ impl Devices for SessionDevices {
     }
 
     fn microphone(&self) -> MicrophoneAccess {
-        SystemDevices { midi: None }.microphone()
+        macos::microphone()
     }
 
     fn midi_inputs(&self) -> Vec<InputInfo> {

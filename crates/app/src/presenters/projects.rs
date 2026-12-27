@@ -1,14 +1,16 @@
 //! Profile data and project folders. File panel and chooser glue is below.
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{Editor, Person};
+use moss_project_model::{Editor, FolderError, Person, ProjectFolder};
 use moss_project_session::{
-    InterruptedRecording, Session, SessionError, Setup, SharedCopy, Template,
+    InterruptedRecording, Others, Session, SessionError, Setup, SharedCopy, Template,
 };
+use moss_ui_kit::words;
 use serde::{Deserialize, Serialize};
 
 use crate::file_dialogs::{self, Wanted};
@@ -20,6 +22,8 @@ pub struct ProjectStore {
     pub profile: PathBuf,
     /// Where new projects go unless the user chooses another folder.
     pub projects: PathBuf,
+    /// A folder that a test or a script has instead of the Trash of this Mac.
+    pub trash: Option<PathBuf>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -56,12 +60,7 @@ impl Entry {
 
     fn recent(self) -> Recent {
         let missing = !self.path.join("changes.log").is_file();
-        let name = self
-            .path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let name = name_of(&self.path);
         let when = UNIX_EPOCH
             .checked_add(Duration::from_secs(self.opened))
             .map(|time| {
@@ -70,6 +69,7 @@ impl Entry {
             })
             .unwrap_or_default();
         Recent {
+            id: ProjectFolder::local_id_at(&self.path).ok(),
             shared: if missing {
                 None
             } else {
@@ -91,6 +91,7 @@ impl ProjectStore {
         Self {
             profile,
             projects: home.join("Music/Moss"),
+            trash: None,
         }
     }
 
@@ -100,16 +101,17 @@ impl ProjectStore {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(List::default()),
             Err(e) => {
-                return Err(format!(
-                    "Moss couldn’t read {}. Check the folder permissions. {e}",
-                    path.display()
+                return Err(t!(
+                    "Moss couldn’t read {path}. Check the folder permissions. {error}",
+                    path = path.display(),
+                    error = e
                 ));
             }
         };
         postcard::from_bytes(&bytes).map_err(|_| {
-            format!(
-                "The recent projects list is damaged. Move {} aside to start a new list.",
-                path.display()
+            t!(
+                "The recent projects list is damaged. Move {path} aside to start a new list.",
+                path = path.display()
             )
         })
     }
@@ -120,19 +122,25 @@ impl ProjectStore {
         static WRITER: Mutex<()> = Mutex::new(());
         let _guard = WRITER
             .lock()
-            .map_err(|_| "Reopen Moss to update recent projects.")?;
+            .map_err(|_| t!("Reopen Moss to update recent projects."))?;
         let mut list = self.list()?;
         change(&mut list);
-        let bytes = postcard::to_stdvec(&list).map_err(
-            |_| "Moss couldn’t remember this folder. Choose a folder with a Unicode name.",
-        )?;
+        // If a new name differs only in upper and lower case, both lead to the same folder.
+        let mut places = HashSet::new();
+        let place = |path: &Path| path.canonicalize().unwrap_or(path.to_owned());
+        list.entries.retain(|it| places.insert(place(&it.path)));
+        list.entries.truncate(20);
+        let bytes = postcard::to_stdvec(&list).map_err(|_| {
+            t!("Moss couldn’t remember this folder. Choose a folder with a Unicode name.")
+        })?;
         let temp = self.profile.join("recent-v1.tmp");
         fs::write(&temp, bytes)
             .and_then(|()| fs::rename(&temp, self.profile.join("recent-v1")))
             .map_err(|e| {
-                format!(
-                    "Moss couldn’t save recent projects. Check permissions on {}. {e}",
-                    self.profile.display()
+                t!(
+                    "Moss couldn’t save recent projects. Check permissions on {path}. {error}",
+                    path = self.profile.display(),
+                    error = e
                 )
             })
     }
@@ -142,12 +150,53 @@ impl ProjectStore {
         self.update(|list| {
             list.entries.retain(|e| e.path != entry.path);
             list.entries.insert(0, entry);
-            list.entries.truncate(20);
         })
     }
 
     pub fn forget(&self, path: &Path) -> Result<(), String> {
         self.update(|list| list.entries.retain(|e| e.path != path))
+    }
+
+    /// What to say of the others before a project goes to the Trash, if it was shared. Fails if
+    /// it cannot go there.
+    pub fn before_trash(&self, path: &Path, id: Option<&str>) -> Result<Option<Others>, String> {
+        let _closed = Self::keep_closed(path, id)?;
+        Ok(Session::others(path, &self.profile))
+    }
+
+    /// Nobody can open the project before this is dropped. Fails if it is open, or not the one
+    /// that had this id in the list.
+    fn keep_closed(path: &Path, id: Option<&str>) -> Result<fs::File, String> {
+        let name = short(&name_of(path));
+        if ProjectFolder::local_id_at(path).ok().as_deref() != id {
+            return Err(t!(
+                "“{name}” has been moved or replaced. Moss has left everything as it is.",
+                name
+            ));
+        }
+        let closed = ProjectFolder::check(path).and_then(|()| ProjectFolder::keep_closed(path));
+        closed.map_err(|error| match error {
+            FolderError::NotAProject(_) => t!(
+                "“{name}” is damaged or not a Moss project. Moss has left the folder as it is.",
+                name
+            ),
+            FolderError::InUse(_) => t!("“{name}” is open. Close it and try again.", name),
+            other => sentence(other),
+        })
+    }
+
+    /// Whatever goes wrong, the folder stays where it is. Call it on the main thread.
+    fn move_to_trash(&self, path: &Path) -> Result<(), String> {
+        let moved = match &self.trash {
+            None => crate::macos::trash(path),
+            Some(trash) => fs::create_dir_all(trash)
+                .and_then(|()| fs::rename(path, trash.join(path.file_name().unwrap_or_default())))
+                .map_err(|error| error.to_string()),
+        };
+        moved.map_err(|error| {
+            let (name, error) = (short(&name_of(path)), words::say(&error));
+            t!("“{name}” is still where it was. {error}", name, error)
+        })
     }
 
     pub fn set_reopen_last(&self, on: bool) -> Result<(), String> {
@@ -161,7 +210,7 @@ impl ProjectStore {
             Some(folder) => StartData::in_folder(recents, folder),
             None => StartData::in_folder(recents, self.projects.clone()),
         }
-        .map_err(|e| format!("Choose another project folder. {e}"))?;
+        .map_err(|e| t!("Choose another project folder. {error}", error = e))?;
         data.is_first = !self.profile.join("recent-v1").exists();
         data.reopen_last = list.reopen_last;
         data.copies = self.copies(&data.recents);
@@ -200,7 +249,7 @@ impl ProjectStore {
                     name = format!("{base} {number}");
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(name),
-                Err(e) => return Err(format!("Choose another project folder. {e}")),
+                Err(e) => return Err(t!("Choose another project folder. {error}", error = e)),
             }
         }
     }
@@ -212,27 +261,27 @@ impl ProjectStore {
             || name.contains(['/', ':'])
             || name.chars().any(char::is_control)
         {
-            return Err("Enter a name without a slash or colon.".into());
+            return Err(t!("Enter a name without a slash or colon.").into());
         }
         let path = folder.join(format!("{name}.moss"));
-        fs::create_dir_all(folder).map_err(|e| format!("Choose a writable project folder. {e}"))?;
+        fs::create_dir_all(folder)
+            .map_err(|e| t!("Choose a writable project folder. {error}", error = e))?;
         // Include broken symlinks. The model's create_dir is the final,
         // atomic check in case a second window picked the same name.
         match fs::symlink_metadata(&path) {
             Ok(_) => {
                 // The whole of it is in the field.
-                let shown = match name.char_indices().nth(40) {
-                    Some((end, _)) => format!("{}…", name[..end].trim_end()),
-                    None => name.to_owned(),
-                };
-                Err(format!(
-                    "“{shown}” already exists here. Choose another name."
+                let name = short(name);
+                Err(t!(
+                    "“{name}” already exists here. Choose another name.",
+                    name
                 ))
             }
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(path),
-            Err(e) => Err(format!(
-                "Moss couldn’t check {}. Choose another folder. {e}",
-                path.display()
+            Err(e) => Err(t!(
+                "Moss couldn’t check {path}. Choose another folder. {error}",
+                path = path.display(),
+                error = e
             )),
         }
     }
@@ -240,7 +289,7 @@ impl ProjectStore {
     /// Load and lock the editor on a worker before Session::with_editor.
     pub fn open(path: &Path, me: Person) -> Result<(Editor, Option<String>), String> {
         if path.extension().is_none_or(|ext| ext != "moss") || !path.is_dir() {
-            return Err("Choose a project folder ending in .moss.".into());
+            return Err(t!("Choose a project folder ending in .moss.").into());
         }
         Session::prepare_open(path, me).map_err(sentence)
     }
@@ -252,6 +301,19 @@ impl ProjectStore {
             editor.rename_project(name).map_err(sentence)?;
         }
         Ok(editor)
+    }
+}
+
+pub fn name_of(project: &Path) -> String {
+    let name = project.file_stem().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// A message in the start window has three lines, and what matters is often at its end.
+pub fn short(name: &str) -> String {
+    match name.char_indices().nth(40) {
+        Some((end, _)) => format!("{}…", name[..end].trim_end()),
+        None => name.to_owned(),
     }
 }
 
@@ -375,9 +437,24 @@ pub fn start_event(
             }
             StartEvent::TrashTemplate(template) => {
                 let _closed = template.keep_closed().map_err(sentence)?;
-                crate::macos::trash(&template.path)?;
+                store.move_to_trash(&template.path)?;
                 return cx
                     .background_spawn(async move { store.start_data(folder) })
+                    .await
+                    .map(Outcome::Updated);
+            }
+            StartEvent::TrashProject { path, id } => {
+                // Much can have happened since the question.
+                let _closed = ProjectStore::keep_closed(&path, id.as_deref())?;
+                store.move_to_trash(&path)?;
+                return cx
+                    .background_spawn(async move {
+                        store.forget(&path).map_err(|error| {
+                            let name = short(&name_of(&path));
+                            t!("“{name}” is in the Trash. {error}", name, error)
+                        })?;
+                        store.start_data(folder)
+                    })
                     .await
                     .map(Outcome::Updated);
             }
@@ -482,8 +559,8 @@ pub fn save_as_panel(session: &Session, cx: &App) -> Task<Result<Option<PathBuf>
             let name = p
                 .file_name()
                 .and_then(|n| n.to_str())
-                .ok_or("Enter a project name.")?;
-            ProjectStore::destination(p.parent().ok_or("Choose a project folder.")?, name)
+                .ok_or(t!("Enter a project name."))?;
+            ProjectStore::destination(p.parent().ok_or(t!("Choose a project folder."))?, name)
         })
         .transpose()
     })
@@ -536,12 +613,15 @@ fn offer_recording(
     cx: &mut App,
 ) -> Task<Recovery> {
     let (day, time) = local_time(take.when);
-    let message = format!("Moss stopped while recording “{}”.", take.track);
-    let detail = format!(
-        "{day} at {time} · {:.1} seconds. Recover this recording where it started?",
-        take.seconds
+    let track = &take.track;
+    let message = t!("Moss stopped while recording “{track}”.", track);
+    let detail = t!(
+        "{day} at {time} · {seconds} seconds. Recover this recording where it started?",
+        day,
+        time,
+        seconds = format_args!("{:.1}", take.seconds)
     );
-    let buttons = &["Recover", "Later", "Discard"];
+    let buttons = &[n!("Recover"), n!("Later"), n!("Discard")];
     let answer = file_dialogs::ask(&message, Some(&detail), buttons, window, cx);
     let path = take.path.clone();
     cx.spawn(async move |_| match answer.await {
@@ -561,6 +641,7 @@ mod tests {
         ProjectStore {
             profile: rig.profile.folder().to_owned(),
             projects: rig.folder().to_owned(),
+            trash: Some(rig.folder().join("Trash")),
         }
     }
 

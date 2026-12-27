@@ -2,6 +2,9 @@
 //!
 //! Moss, a digital audio workstation for macOS on which people work together.
 
+#[macro_use(n, t)]
+extern crate moss_ui_kit;
+
 pub(crate) mod agents;
 
 mod application;
@@ -84,6 +87,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(feature = "drive")]
+    if let Some(code) = &args.language
+        && !moss_ui_kit::words::start(code)
+    {
+        eprintln!("There is no language {code}.");
+        return ExitCode::FAILURE;
+    }
     #[cfg(feature = "drive")]
     if let Some(script) = drive {
         return drive::run(script, args);
