@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use moss_project_model::Device;
+use moss_project_model::{Device, project_file};
 
 use crate::{SessionError, SystemPlugins};
 
@@ -301,7 +301,7 @@ fn write(folder: &Path, favorites: &PluginFavorites) -> io::Result<()> {
     let mut file = File::create(&new)?;
     file.write_all(favorites.encode().as_bytes())?;
     file.sync_all()?;
-    fs::rename(&new, folder.join(FILE))
+    project_file::replace(&new, &folder.join(FILE))
 }
 
 #[cfg(test)]

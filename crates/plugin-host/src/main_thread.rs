@@ -7,11 +7,18 @@ use std::ops::Deref;
 use objc2::MainThreadMarker;
 
 /// Present only on the main thread, whose id is the process id.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 struct MainThreadMarker;
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 impl MainThreadMarker {
+    #[cfg(windows)]
+    fn new() -> Option<Self> {
+        // No plug-in is loaded here yet.
+        None
+    }
+
+    #[cfg(target_os = "linux")]
     fn new() -> Option<Self> {
         // SAFETY: both only read ids of the calling process.
         let on_main = unsafe { libc::gettid() == libc::getpid() };

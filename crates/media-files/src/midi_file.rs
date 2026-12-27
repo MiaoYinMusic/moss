@@ -192,7 +192,7 @@ fn parse_bytes(bytes: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Song> {
     Ok(song)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn track_name(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),
@@ -667,7 +667,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn track_names_are_utf8_or_else_latin1() {
         let names: &[(&[u8], &str)] =

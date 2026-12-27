@@ -10,3 +10,7 @@ ulid.workspace = true
 serde.workspace = true
 postcard.workspace = true
 sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
+windows-sys.workspace = true

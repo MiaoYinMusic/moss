@@ -1,4 +1,4 @@
-//! No MIDI server on Linux yet: no source can be connected.
+//! No MIDI server on Linux and Windows yet: no source can be connected.
 
 use std::sync::Arc;
 

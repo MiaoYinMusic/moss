@@ -17,7 +17,7 @@ pub fn open(cx: &App) {
 }
 
 /// The commit that this Moss was built from, when its builder said so.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 const COMMIT: Option<&str> = option_env!("MOSS_COMMIT");
 
 /// What has to be known about this Moss and this Mac. `moss --version` prints it.
@@ -44,6 +44,27 @@ pub fn about() -> String {
 pub fn about() -> String {
     let os_release = std::fs::read_to_string("/etc/os-release").ok();
     linux_about(&Version::current(), COMMIT, os_release.as_deref())
+}
+
+/// What has to be known about this Moss and this computer. `moss --version` prints it.
+#[cfg(windows)]
+pub fn about() -> String {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    let mut system = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the pointer is to a local that says how large it is. It cannot fail.
+    unsafe { RtlGetVersion(&mut system) };
+    format!(
+        "Moss {} ({})\nWindows {}.{}.{}",
+        Version::current(),
+        COMMIT.unwrap_or("unknown"),
+        system.dwMajorVersion,
+        system.dwMinorVersion,
+        system.dwBuildNumber
+    )
 }
 
 #[cfg(target_os = "linux")]

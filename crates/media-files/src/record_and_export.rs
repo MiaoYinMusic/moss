@@ -1,8 +1,7 @@
 //! Record CAF and export WAV files.
 
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::{MediaError, Peaks, Pending, check_rate};
@@ -83,15 +82,27 @@ impl Recorder {
                 MediaError::Io(e)
             }
         })?;
-        if open.dev() != saved.dev()
-            || open.ino() != saved.ino()
-            || open.len() != 64 + self.data_size as u64
-        {
+        if !self.is_at_its_path(&open, &saved)? || open.len() != 64 + self.data_size as u64 {
             return Err(MediaError::Invalid(
                 "The recording file changed. Recover the unfinished take before recording again.",
             ));
         }
         Ok(())
+    }
+
+    #[cfg(unix)]
+    fn is_at_its_path(&self, open: &Metadata, saved: &Metadata) -> Result<bool, MediaError> {
+        use std::os::unix::fs::MetadataExt;
+        Ok((open.dev(), open.ino()) == (saved.dev(), saved.ino()))
+    }
+
+    #[cfg(windows)]
+    fn is_at_its_path(&self, _: &Metadata, _: &Metadata) -> Result<bool, MediaError> {
+        let id = |file: &File| {
+            let info = winapi_util::file::information(file)?;
+            Ok::<_, MediaError>((info.volume_serial_number(), info.file_index()))
+        };
+        Ok(id(&self.file)? == id(&File::open(&self.path)?)?)
     }
 
     /// Interleaved frames. Stop recording on a disk error and recover the

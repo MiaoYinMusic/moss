@@ -190,7 +190,8 @@ impl Store {
         if end < total {
             return Ok(Reply::Resume(hash, end));
         }
-        File::open(&part)?.sync_all()?;
+        // Windows does this only with a file that is open for writing.
+        File::options().write(true).open(&part)?.sync_all()?;
         if !verify(&part, hash, &self.stop)? {
             self.space.remove(&part)?;
             return Ok(Reply::BadHash(hash));

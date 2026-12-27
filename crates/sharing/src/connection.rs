@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, Weak};
@@ -272,10 +272,15 @@ fn dial_deadline(now: Instant, until: Instant) -> Instant {
 impl Connection {
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        let _ = match &self.socket {
-            Socket::Tcp(socket) => socket.shutdown(Shutdown::Both),
-            Socket::Link(link) => link.stream.shutdown(Shutdown::Both),
-        };
+        match &self.socket {
+            Socket::Tcp(socket) => wire::hang_up(socket),
+            #[cfg(windows)]
+            Socket::Link(link) => wire::hang_up(&link.stream),
+            #[cfg(unix)]
+            Socket::Link(link) => {
+                let _ = link.stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
         for other in self.others.lock().expect("connections").drain(..) {
             if let Some(other) = other.upgrade() {
                 other.close();

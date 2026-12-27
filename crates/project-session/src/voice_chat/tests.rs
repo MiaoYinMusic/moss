@@ -461,7 +461,7 @@ fn two_copies_of_moss_on_one_mac_never_join_a_call() {
     assert_eq!(anna.call().status, CallStatus::OnlyHere);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 mod linux {
     use super::*;
     use crate::SharingStatus;
@@ -490,6 +490,25 @@ mod linux {
         }
         assert_eq!(told(&rig), 1, "{:?}", rig.notices());
         assert!(rig.call().microphone);
+    }
+
+    #[test]
+    fn a_real_microphone_stays_closed_and_the_click_says_why() {
+        let mut rig = Rig::new("Anna");
+        rig.use_server(&TestServer::start());
+        let _microphone = rig.use_offline_input(1);
+        rig.share().unwrap();
+        rig.until("the call is there", |s| {
+            s.call().status == CallStatus::Ready
+        });
+        // From here on as with a sound card. None is opened, because the input is there.
+        rig.core.is_offline = false;
+        let refused = rig.set_microphone(true).map_err(|error| error.to_string());
+        let system = if cfg!(windows) { "Windows" } else { "Linux" };
+        let why = format!("Voice calls are not available on {system} yet.");
+        assert_eq!(refused, Err(why));
+        assert!(!rig.call().microphone);
+        assert_eq!(rig.recording.talks_on(), None);
     }
 
     #[test]
