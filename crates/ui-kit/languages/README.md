@@ -51,6 +51,9 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Autopunch | `自动插入` |
 | reverse | `倒转` |
 | normalize | `正常化` |
+| Fade In, Fade Out | `渐强`, `渐弱` |
+| extensions of a chord | `延伸` |
+| tail of an effect | `尾音` |
 | group | `组` |
 | preset | `预置` |
 | key command | `键盘命令` |
