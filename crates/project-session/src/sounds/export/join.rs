@@ -6,7 +6,7 @@ use moss_audio_engine::{FRAME_EPSILON, PlanClip};
 use moss_media_files::{Format, MediaError, Peaks, Sound, Store, write_wav};
 use moss_project_model::{
     AudioSpan, Bpm, Clip, ClipId, EditError, Editor, FileHash, MAX_TIME, NewRecording, Project,
-    SAMPLE_RATE, Ticks, TrackId, TrackKind,
+    SAMPLE_RATE, SELECT_TO_JOIN, Ticks, TrackId, TrackKind,
 };
 
 use super::bounce_in_place::same_region;
@@ -23,7 +23,6 @@ use crate::{AgentEdit, FileState, Job, JobKind, Session, SessionError};
 
 const CHANGED: &str = "The regions changed. Join them again.";
 const CANCELLED: &str = "The join was cancelled.";
-const SELECT: &str = "Select at least two regions on each track.";
 
 #[derive(Debug)]
 pub enum Joined {
@@ -81,7 +80,7 @@ impl Session {
             tracks.entry(c.track).or_default().push(c);
         }
         if tracks.is_empty() {
-            return Err(SessionError::say(SELECT));
+            return Err(SessionError::say(SELECT_TO_JOIN));
         }
         let mut groups = Vec::new();
         for track in p.track_order() {
@@ -90,9 +89,6 @@ impl Session {
             }
         }
         for group in &mut groups {
-            if group.ids.len() < 2 {
-                return Err(SessionError::say(SELECT));
-            }
             if !self.core.editor.joins_at_once(&group.ids)? {
                 group.how = How::Record;
             }

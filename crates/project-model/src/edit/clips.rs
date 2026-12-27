@@ -41,6 +41,9 @@ pub struct NewRecording {
     pub follow_tempo: bool,
 }
 
+pub const SELECT_TO_JOIN: &str =
+    "Select at least two regions on each track, or one that repeats with Loop.";
+
 /// No edit makes a clip shorter. Merging can.
 pub(super) const SHORTEST: Ticks = TICKS_PER_SHOWN_TICK;
 
@@ -1074,7 +1077,7 @@ impl Editor {
         let first = match clips.as_slice() {
             [first, _, ..] => first,
             [one] if one.repeats_until > one.end() => one,
-            _ => return Err(EditError::Impossible(SELECT)),
+            _ => return Err(EditError::Impossible(SELECT_TO_JOIN)),
         };
         if clips.iter().any(|c| c.track != first.track) {
             return Err(EditError::Impossible(
@@ -1848,7 +1851,6 @@ fn written_value(editor: &Editor, clip: ClipId, field: Field) -> Value {
     editor.document.value(ObjectId::from(clip), field).clone()
 }
 
-const SELECT: &str = "Select at least two regions on each track, or one that repeats with Loop.";
 const AMONG: &str = "Another region lies among these. Select it too, or move it away.";
 const NEXT: &str = "Another region would sound different. Select it too, or move it away.";
 const UNMUTE: &str = "Unmute the muted regions or leave them out before joining.";
