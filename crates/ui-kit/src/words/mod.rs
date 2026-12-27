@@ -1042,6 +1042,29 @@ msgstr "这台 Mac 上没有安装“{name}”。"
     }
 
     #[test]
+    fn the_history_is_in_chinese_but_not_what_an_agent_wrote() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (english, given, expected) in [
+            ("Move Region", "", "移动片段"),
+            ("Undo Delete 2 Regions", "", "撤销“删除 2 个片段”"),
+            ("Undo Part of 3 steps", "", "撤销“3 个步骤”的一部分"),
+            ("Keep Undo Add Korg", "", "保留“撤销‘添加 Korg’”"),
+            ("Redo Select Vol. 2.", "", "重做“选择 Vol. 2.”"),
+            // A plug-in, and what the wheel does.
+            ("Add Pitch Shifter", "", "添加 Pitch Shifter"),
+            ("Add Pitch Bend", "", "添加弯音事件"),
+            ("Draw Controller 74", "", "绘制控制器 74 事件"),
+            // An agent wrote it, and somebody undid that.
+            ("Move Region", "Move Region", "Move Region"),
+            ("Undo Quieter “Kit”", "Quieter “Kit”", "撤销“Quieter “Kit””"),
+            ("Undo 3 steps", "Quieter “Kit”", "撤销“3 个步骤”"),
+        ] {
+            assert_eq!(table.label(english, given), expected);
+        }
+    }
+
+    #[test]
     fn why_a_plug_in_or_an_update_failed_is_in_chinese_too() {
         let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
         let table = Table::new(*chinese);

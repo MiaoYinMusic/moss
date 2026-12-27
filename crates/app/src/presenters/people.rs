@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*, px};
-use moss_project_model::{Author, ChangeId, ChangeKind, Editor, PersonId, Project};
+use moss_project_model::{Author, ChangeId, ChangeKind, Editor, HistoryEntry, PersonId, Project};
 use moss_project_session::{
     CallState, CallStatus, Changed, FollowState, Job, JobKind, PersonState, Session, SessionError,
     ShareTarget, SharingState, SharingStatus,
@@ -311,6 +311,7 @@ impl People {
         } else {
             Default::default()
         };
+        let given = labels_of_agents(&history);
         let mut lines: Vec<HistoryLine> = Vec::with_capacity(history.len());
         let mut groups: HashMap<_, usize> = HashMap::new();
         // Reverse server order, including changes made in the same millisecond.
@@ -348,6 +349,7 @@ impl People {
             let chosen = session.project().person(id).and_then(|p| p.colour);
             let colour = person_colour(session.project(), id, chosen);
             let saved = entry.kind == ChangeKind::Save;
+            let given = given.get(&entry.id);
             lines.push(HistoryLine {
                 id: entry.id.to_bytes(),
                 person: PersonData {
@@ -363,18 +365,41 @@ impl People {
                 label: match entry.label.as_str() {
                     _ if saved => n!("Saved Project").0.into(),
                     "Introduce" => n!("Set Name and Color").0.into(),
-                    _ => entry.label,
+                    // Up to version 0.2.11. This is only for the check of the languages.
+                    "Move Regions" => n!("Move Regions").0.into(),
+                    _ => match given {
+                        Some(given) => words::label(&entry.label, given),
+                        None => entry.label,
+                    },
                 },
                 time: UNIX_EPOCH + Duration::from_millis(entry.unix_ms),
                 undone: entry.is_undone,
                 conflict,
                 saved,
                 can_undo: undoable,
-                by_agent: entry.author.agent.is_some(),
+                by_agent: given.is_some(),
             });
         }
         lines
     }
+}
+
+/// An agent chooses its own words, and nobody translates them. Undo, Redo and Keep are words of
+/// Moss around them, whoever did that.
+fn labels_of_agents(history: &[HistoryEntry]) -> HashMap<ChangeId, String> {
+    let mut labels: HashMap<ChangeId, String> = HashMap::new();
+    for entry in history {
+        let label = match &entry.kind {
+            ChangeKind::Undo(ids) | ChangeKind::Kept(ids) => {
+                ids.iter().find_map(|id| labels.get(id)).cloned()
+            }
+            ChangeKind::Redo(id) => labels.get(id).cloned(),
+            ChangeKind::GoBack(_) | ChangeKind::Save | ChangeKind::Automatic => None,
+            _ => entry.author.agent.is_some().then(|| entry.label.clone()),
+        };
+        labels.extend(label.map(|label| (entry.id, label)));
+    }
+    labels
 }
 
 /// As [`Editor::author_name`], in the language of the window.
@@ -1005,6 +1030,34 @@ mod tests {
             .unwrap();
         let result = rig.project().track(track).unwrap();
         assert_eq!((result.name.as_str(), result.pan), ("Keys", 0.));
+    }
+
+    /// Nobody translates it, also not in the undo of a person.
+    #[test]
+    fn the_history_knows_which_words_an_agent_chose() {
+        let mut rig = Rig::new("Anna");
+        let track = (rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))).unwrap();
+        rig.edit(|e| {
+            e.set_agent(Some(Agent {
+                task: 1,
+                name: "Claude".into(),
+            }));
+            e.group("Move Region", |e| e.rename_track(track, "Lead"))?;
+            e.set_agent(None);
+            Ok(())
+        })
+        .unwrap();
+        let mut people = People::default();
+        let id = people.history_lines(&rig)[0].id;
+        (people.history_event(&mut rig, &HistoryEvent::Undo { id })).unwrap();
+        let lines = people.history_lines(&rig);
+        let lines = (lines.iter()).map(|line| (line.label.as_str(), line.by_agent));
+        let expected = [
+            ("Undo Move Region", true),
+            ("Move Region", true),
+            ("New Audio Track", false),
+        ];
+        assert_eq!(lines.take(3).collect::<Vec<_>>(), expected);
     }
 
     #[test]

@@ -15,6 +15,8 @@ A value stays as it is, so a track with the name Record is never translated. Onl
 
 `{error}`, `{label}`, `{reason}` and `{why}` are always texts of Moss, so any other entry is found there, too. A text with such a context needs a reason: it is no whole sentence, as `incomplete`, or it has too few letters of its own, as `Undo {label}`.
 
+What a change is called in the history goes to `words::label`. It is a verb with its object, 移动片段, without 了. With a number it is a second text, `Move Region` and `Move {n} Regions`, and both stand in full in the code. If a name follows the verb, as in `Add {name}`, the entry has the context `label`. Merging compares the English, so change no letter of it. If an old one goes away, its entry stays, as the history of a project keeps it. And what an agent called its change stays as the agent wrote it: 撤销“Quieter drums”.
+
 Crates below the window know no languages. They return finished English, and the window passes it to `words::say`, which finds the entry again. A text there only needs its entry, with a name for each value: `{file} is gone`. `{n}` stands for a number only, so `Parameter {n}` takes no other sentence for a parameter. For a label without values, `words::text("", label)` is fast enough while drawing. If fewer than six letters stand beside the values, as in `Input {n}`, the window needs a `t!` of its own.
 
 `cargo test -p moss-ui-kit` fills in every entry, also as a value in another one, and fails if one of them does not find itself. Then two entries differ only in the names of their values, or one takes in the end of another.
@@ -105,5 +107,8 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Scale Quantize, Pitch Correction | `音阶量化`, `音高修正` |
 | Bypassed, Frozen, Late | `已旁通`, `已冻结`, `超时` |
 | Thin Out | `精简` |
+| Undo X, Keep X, Take Back X | `撤销“X”`, `保留“X”`, `收回“X”` |
+| Hand Over, Take Over a plug-in | `移交`, `接手` |
+| alternative of a project | `备选` |
 
 These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor. Their entries with the context `search` are only what a search in the plug-in menu finds, too. Several words can stand there.
