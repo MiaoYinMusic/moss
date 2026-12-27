@@ -780,20 +780,43 @@ fn a_selected_note_lies_above_the_one_that_covers_its_end(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn a_selected_note_does_not_hide_one_inside_it(cx: &mut TestAppContext) {
+fn a_selected_note_hides_none_inside_it_and_keeps_both_ends(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let mut c = content();
-    let notes = Arc::make_mut(&mut c.notes);
-    notes[1].length = 1440 * T;
-    // One begins with it, one later. Another key has nothing to do with it.
-    (notes[2].start, notes[2].key, notes[2].length) = (960 * T, 60, 240 * T);
-    (notes[0].start, notes[0].key) = (1440 * T, 60);
+    let note = |id, start, length| RollNote {
+        id,
+        start: start * T,
+        length: length * T,
+        key: 60,
+        ..c.notes[0]
+    };
+    // One begins with the long one, one ends with it.
+    c.notes = Arc::from([
+        note(9, 960, 1440),
+        note(1, 960, 240),
+        note(2, 1440, 240),
+        note(3, 2160, 240),
+    ]);
     r.set(Some(c));
-    for (inside, id) in [(1080, 2), (1680, 3)] {
-        r.cx.simulate_click(r.at(2160 * T, 60), NONE);
-        assert_eq!(r.selected(), [1]);
+    let long = r.at(1320 * T, 60);
+    for (inside, id) in [(1080, 1), (1560, 2), (2280, 3)] {
+        r.cx.simulate_click(long, NONE);
+        assert_eq!(r.selected(), [9]);
         r.cx.simulate_click(r.at(inside * T, 60), NONE);
         assert_eq!(r.selected(), [id]);
+    }
+    r.cx.simulate_click(long, NONE);
+    r.take();
+    for (from, to, left) in [(970, 730, true), (2390, 2150, false)] {
+        r.drag(r.at(from * T, 60), r.at(to * T, 60), NONE);
+        assert_eq!(
+            r.edits(),
+            [RollEvent::Resize {
+                ids: vec![9],
+                left,
+                ticks: -240 * T
+            }]
+        );
     }
 }
 
