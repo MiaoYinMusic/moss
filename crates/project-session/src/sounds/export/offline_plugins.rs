@@ -171,16 +171,19 @@ impl Member {
 
     fn prepare(&mut self, store: &Store) -> Result<(), Problem> {
         let name = self.part.device.name().to_owned();
-        let failed = |why: String| Err(Problem::Failed(format!("“{name}” {why}.")));
         loop {
             self.step = match &mut self.step {
                 Step::Waiting | Step::Ready => return Ok(()),
                 _ if self.since.elapsed() > PATIENCE => {
-                    return failed("takes too long to start".to_owned());
+                    let why = format!("“{name}” takes too long to start.");
+                    return Err(Problem::Failed(why));
                 }
                 Step::Starting(reply) => match answer(reply) {
                     None => return Ok(()),
-                    Some(Err(error)) => return failed(format!("did not start: {}", reason(error))),
+                    Some(Err(error)) => {
+                        let why = format!("“{name}” did not start: {}.", reason(error));
+                        return Err(Problem::Failed(why));
+                    }
                     Some(Ok((plugin, processor))) => {
                         self.plugin = Some(plugin);
                         self.processor = Some(processor);
@@ -199,7 +202,8 @@ impl Member {
                     (Some(Err(error)), ..) => {
                         let why = error.to_string();
                         let why = why.trim_end_matches('.');
-                        return failed(format!("did not get its settings: {why}"));
+                        let why = format!("“{name}” did not get its settings: {why}.");
+                        return Err(Problem::Failed(why));
                     }
                     // There are no settings to read without a plugin.
                     _ => Step::Ready,
@@ -208,7 +212,9 @@ impl Member {
                     None => return Ok(()),
                     Some(Ok(())) => Step::Ready,
                     Some(Err(error)) => {
-                        return failed(format!("does not take its settings: {}", reason(error)));
+                        let why = reason(error);
+                        let why = format!("“{name}” does not take its settings: {why}.");
+                        return Err(Problem::Failed(why));
                     }
                 },
             };

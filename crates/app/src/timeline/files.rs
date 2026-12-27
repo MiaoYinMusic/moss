@@ -327,7 +327,7 @@ impl Timeline {
                 .files
                 .iter()
                 .find(|f| matches!(f.data, Data::Invalid))
-                .map(|f| t!("Cannot import {name}", name = f.name)),
+                .map(|f| t!("Cannot import {file}", file = f.name)),
         };
         if self.areas.headers.contains(&pos) {
             if drag.samples && drag.files.iter().any(|f| !matches!(f.data, Data::Invalid)) {
@@ -365,7 +365,7 @@ impl Timeline {
                         let Some(ends) = song.place(midi, empty, &mut plan.bars, &mut plan.tempo)
                         else {
                             plan.error.get_or_insert_with(|| {
-                                t!("Cannot import {name}", name = file.name)
+                                t!("Cannot import {file}", file = file.name)
                             });
                             continue;
                         };

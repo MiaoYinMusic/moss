@@ -326,8 +326,9 @@ pub fn short(name: &str) -> String {
     }
 }
 
+/// In the language of the window, like all errors here.
 fn sentence(e: impl Into<SessionError>) -> String {
-    e.into().to_string()
+    words::say(&e.into().to_string())
 }
 
 use gpui::{App, Entity, Task, Window, prelude::*};
@@ -526,7 +527,7 @@ pub fn start_event(
                 folder,
                 name,
             } => {
-                check_invite(&invite)?;
+                check_invite(&invite).map_err(words::say)?;
                 let tls = setup.profile.tls_options();
                 let editor = cx
                     .background_spawn(async move {
@@ -590,13 +591,13 @@ pub enum Recovery {
 }
 
 impl Recovery {
-    pub fn apply(self, session: &mut Session) -> Result<(), String> {
+    /// An error is in English, as the notice looks it up.
+    pub fn apply(self, session: &mut Session) -> Result<(), SessionError> {
         match self {
             Self::Recover(path) => session.recover_recording(&path),
             Self::Discard(path) => session.discard_recording(&path),
             Self::Later => Ok(()),
         }
-        .map_err(sentence)
     }
 }
 

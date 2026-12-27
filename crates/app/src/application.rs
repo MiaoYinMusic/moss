@@ -230,6 +230,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
 /// Opens what was asked for on the command line or in the Finder, or else the
 /// last project or the start window. `notice` is about the profile.
 pub fn start(requests: OpenRequests, notice: Option<String>, cx: &mut App) {
+    let notice = notice.map(|notice| words::say(&notice));
     let program = cx.global::<Application>();
     let (store, setup) = (program.store.clone(), program.setup(cx));
     let path = requests.take().or(program.args.project.clone());
@@ -692,7 +693,7 @@ fn check(event: &StartEvent) -> Result<(), String> {
                 let name = &template.name;
                 return Err(t!("The template “{name}” is not there any more.", name));
             }
-            template.check().map_err(|error| error.to_string())?;
+            (template.check()).map_err(|error| words::say(&error.to_string()))?;
             ProjectStore::destination(folder, name).map(drop)
         }
         StartEvent::Open { path } if !path.join("changes.log").is_file() => {
@@ -895,7 +896,11 @@ pub fn save_template(
             None
         } else if is_complete {
             let written = cx.background_spawn(async move { copy.write(replace) });
-            Some(written.await.map_err(|error| error.to_string()))
+            Some(
+                written
+                    .await
+                    .map_err(|error| words::say(&error.to_string())),
+            )
         } else {
             let why = match document.read_with(cx, |w, _| w.is_closed()) {
                 true => t!("The project was closed before all files of the others were here."),
@@ -1023,7 +1028,7 @@ fn show_demo(cx: &mut App) {
     let editor = demo::editor(program.args.clips, DEMO_SEED);
     match Session::with_editor(editor, program.setup(cx)) {
         Ok(session) => show(session, Vec::new(), cx),
-        Err(error) => show_start(Some(error.to_string()), cx),
+        Err(error) => show_start(Some(words::say(&error.to_string())), cx),
     }
 }
 
@@ -1308,13 +1313,13 @@ fn who_is_left(people: &[PersonState]) -> Option<String> {
 }
 
 /// Closes the project, and then its window. The error says what could not be
-/// saved.
+/// saved, in the language of the window.
 fn close_window(cx: &mut App) -> Result<(), String> {
     let result = close_session(cx);
     if let Some((window, _)) = cx.global_mut::<Application>().project.take() {
         let _ = window.update(cx, |_, window, _| window.remove_window());
     }
-    result
+    result.map_err(|error| words::say(&error))
 }
 
 fn close_session(cx: &mut App) -> Result<(), String> {

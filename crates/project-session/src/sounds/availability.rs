@@ -11,6 +11,9 @@ use crate::playback_plan::{Material, RegionSound, awaited, region_sound};
 use crate::sharing::Sharing;
 use crate::{Instrument, Session, SessionError};
 
+/// Nobody knows whether those who are online have the file.
+const IF_NOTHING_COMES: &str = "If it stays at 0%, ask somebody who has the file to come online.";
+
 #[derive(Debug)]
 pub struct UnavailableAudio {
     pub file: FileHash,
@@ -94,19 +97,21 @@ impl UnavailableAudio {
     pub fn message(&self) -> String {
         let (first, rest) = self.kind.split_at(1);
         let what = format!("{}{rest} “{}”", first.to_uppercase(), self.name);
-        let state = self.state_name();
+        let percent = self.percent().unwrap_or_default();
         match self.state {
-            // Nobody knows whether those who are online have it.
-            FileState::Downloading(0.) => format!(
-                "{what} is {state} (0%). Wait and try again. If it stays at 0%, ask somebody who has the file to come online."
-            ),
-            FileState::Downloading(_) | FileState::OnDisk | FileState::Loading(_) => format!(
-                "{what} is {state} ({}%). Wait and try again.",
-                self.percent().unwrap_or_default()
-            ),
-            FileState::Damaged => format!("{what} is {state}. Restore it from a good copy."),
+            FileState::Downloading(done) => {
+                let text = format!("{what} is downloading ({percent}%). Wait and try again.");
+                match done {
+                    0. => format!("{text} {IF_NOTHING_COMES}"),
+                    _ => text,
+                }
+            }
+            FileState::OnDisk | FileState::Loading(_) => {
+                format!("{what} is loading ({percent}%). Wait and try again.")
+            }
+            FileState::Damaged => format!("{what} is damaged. Restore it from a good copy."),
             FileState::Missing => format!(
-                "{what} is {state} here, and nobody online can send it now. Ask somebody who has the file to come online together with this Mac, or put the file back."
+                "{what} is missing here, and nobody online can send it now. Ask somebody who has the file to come online together with this Mac, or put the file back."
             ),
             FileState::Ready => {
                 format!("{what} could not be played. Check the region and try again.")

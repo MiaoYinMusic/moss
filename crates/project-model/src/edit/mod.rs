@@ -273,11 +273,11 @@ fn finite(value: f64) -> Result<f64, EditError> {
     }
 }
 
-/// "Move Region", "Move 3 Regions"
-fn title(verb: &str, count: usize, thing: &str) -> String {
+/// "Move Region", "Move 3 Regions". Both stand in the code, as the window translates the label.
+fn title(count: usize, one: &str, many: &str) -> String {
     match count {
-        1 => format!("{verb} {thing}"),
-        _ => format!("{verb} {count} {thing}s"),
+        1 => one.to_owned(),
+        _ => many.replace("{n}", &count.to_string()),
     }
 }
 
@@ -302,6 +302,15 @@ fn keys_between(before: Option<i64>, after: Option<i64>, count: usize) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_says_how_many() {
+        let label = |count| title(count, "Move Region", "Move {n} Regions");
+        assert_eq!(
+            [0, 1, 12].map(label),
+            ["Move 0 Regions", "Move Region", "Move 12 Regions"]
+        );
+    }
 
     #[test]
     fn sort_keys_lie_between_their_neighbours() {

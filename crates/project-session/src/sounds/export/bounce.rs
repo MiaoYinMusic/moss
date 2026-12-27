@@ -152,14 +152,14 @@ pub(in crate::sounds) fn report_interrupted(core: &mut Core) {
         let Some(name) = text.strip_prefix(REMINDER) else {
             continue;
         };
-        let name = if name.trim().is_empty() {
-            "the project"
-        } else {
-            name
-        };
-        core.notice(format!(
-            "Rendering “{name}” was interrupted. Check the result before starting it again."
-        ));
+        core.notice(match name.trim().is_empty() {
+            true => "Rendering “the project” was interrupted. Check the result before starting it \
+                     again."
+                .to_owned(),
+            false => format!(
+                "Rendering “{name}” was interrupted. Check the result before starting it again."
+            ),
+        });
         let _ = fs::remove_file(path);
     }
 }
@@ -345,14 +345,14 @@ impl Bouncing {
                     Purpose::Measure(_) => return Some(Ok(std::mem::take(&mut self.result))),
                     Purpose::Mix => self.report(self.written[0].peak),
                     Purpose::Export => {
-                        let count = self.done;
-                        let what = if count == 1 {
-                            let name = self.result.files[0].file_name().unwrap_or_default();
-                            format!("“{}”", name.to_string_lossy())
-                        } else {
-                            format!("{count} audio files")
-                        };
-                        let mut remarks = self.result.remarks.clone();
+                        let mut remarks = vec![match self.done {
+                            1 => {
+                                let name = self.result.files[0].file_name().unwrap_or_default();
+                                format!("Exported “{}”.", name.to_string_lossy())
+                            }
+                            count => format!("Exported {count} audio files."),
+                        }];
+                        remarks.extend_from_slice(&self.result.remarks);
                         for &(id, blocked, reason) in &self.result.absent {
                             let name = |id| {
                                 self.snapshot
@@ -366,18 +366,14 @@ impl Bouncing {
                                 name(blocked)
                             ));
                         }
-                        format!("Exported {what}. {}", remarks.join(" "))
+                        remarks.join(" ")
                     }
-                    Purpose::Sample(..) => {
-                        format!("Loaded into Sampler. {}", self.result.remarks.join(" "))
-                    }
-                    Purpose::Place(..) => {
-                        format!("Bounced in place. {}", self.result.remarks.join(" "))
-                    }
+                    Purpose::Sample(..) => self.with_remarks("Loaded into Sampler."),
+                    Purpose::Place(..) => self.with_remarks("Bounced in place."),
                     Purpose::Freeze(_) => self.result.remarks.join(" "),
                 };
                 if !text.is_empty() {
-                    core.notice(text.trim_end());
+                    core.notice(text);
                 }
                 Some(Ok(std::mem::take(&mut self.result)))
             }
@@ -410,7 +406,7 @@ impl Bouncing {
             return format!("“{name}” was not frozen. {error}");
         }
         let export = matches!(self.request.purpose, Purpose::Export);
-        let mut text = match self.request.pieces.get(self.done) {
+        let text = match self.request.pieces.get(self.done) {
             Some(piece) if matches!(self.request.purpose, Purpose::Measure(_)) => {
                 return format!("“{}” was not measured. {error}", piece.name);
             }
@@ -419,14 +415,15 @@ impl Bouncing {
             None if export => "The export could not be finished.".into(),
             None => "The bounce could not be finished.".into(),
         };
-        if self.request.pieces.len() > 1 {
-            text += match self.request.purpose {
-                Purpose::Export if self.result.files.is_empty() => " No files were exported.",
-                Purpose::Export => " Some files remain in the folder.",
-                _ => " Nothing was changed.",
-            };
+        if self.request.pieces.len() == 1 {
+            return format!("{text} {error}");
         }
-        format!("{text} {error}")
+        let left = match self.request.purpose {
+            Purpose::Export if self.result.files.is_empty() => "No files were exported.",
+            Purpose::Export => "Some files remain in the folder.",
+            _ => "Nothing was changed.",
+        };
+        format!("{text} {left} {error}")
     }
 
     fn go_on(
@@ -847,20 +844,25 @@ impl Bouncing {
         let mut report = format!("Bounced to “{}”.", self.request.pieces[0].name);
         if peak > 1.0 {
             let over = 20.0 * peak.log10();
-            report += &format!(" It is too loud: {over:.1} dB over 0 dB.");
-            report += match self.request.format {
+            let loud = format!("It is too loud: {over:.1} dB over 0 dB.");
+            let peaks = match self.request.format {
                 Format::Pcm24 => {
-                    " The peaks are cut off. Turn Stereo Out down by that much, and bounce again."
+                    "The peaks are cut off. Turn Stereo Out down by that much, and bounce again."
                 }
                 // Nothing is lost, but nobody can play it like that.
-                Format::Float32 => " The file keeps the peaks, but most players cut them off.",
+                Format::Float32 => "The file keeps the peaks, but most players cut them off.",
             };
+            report = format!("{report} {loud} {peaks}");
         }
-        for remark in &self.result.remarks {
-            report += " ";
-            report += remark;
-        }
-        report
+        self.with_remarks(&report)
+    }
+
+    fn with_remarks(&self, text: &str) -> String {
+        let remarks = self.result.remarks.iter().map(String::as_str);
+        std::iter::once(text)
+            .chain(remarks)
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 

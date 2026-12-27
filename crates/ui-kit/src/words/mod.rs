@@ -9,7 +9,7 @@ mod plural;
 mod po;
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display};
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -23,9 +23,31 @@ static CHOSEN: OnceLock<Table> = OnceLock::new();
 /// unless a context says where it is looked for.
 const LETTERS: usize = 6;
 
+/// Enough if a text of Moss itself stands behind a name, as in “For {agent}: {why}”.
+const LETTERS_BEFORE_TEXT: usize = 3;
+
 /// No text has more sentences, not even with a value that has some. Unknown messages can have
-/// dozens, and each piece of them is compared with every pattern.
-const SENTENCES: usize = 8;
+/// dozens, and each piece of them is compared with every pattern. Only a list of names with
+/// stops, such as “01. Kit.wav”, has more, and that is a whole message.
+const SENTENCES: usize = 10;
+
+/// The label of a change in the history, also as a value: “Undo {label}”.
+const LABEL: &str = "label";
+
+/// A value with one of these names is a text of Moss itself and no name that somebody gave. So
+/// it is looked up like any other text, and in the context of its name only if it needs another
+/// translation there or has too few letters.
+const TEXTS: [&str; 4] = ["error", LABEL, "reason", "why"];
+
+/// A value with one of these names comes from Moss as well and always has an entry in the context
+/// of its name. Where something else stands, it is another message: “It {how}.” is not “It
+/// changes when you quit.”
+const CLOSED: [&str; 10] = [
+    "advice", "apart", "because", "event", "gap", "how", "items", "lost", "moved", "place",
+];
+
+/// Among how many texts of a message stay English: so many that it is another message.
+const ANOTHER: usize = 1 << 20;
 
 /// What `build.rs` writes for a file.
 #[derive(Clone, Copy)]
@@ -58,6 +80,7 @@ struct Table {
 }
 
 /// Finds a text again after its values were filled in.
+#[derive(Clone)]
 struct Pattern {
     entry: &'static Entry,
     /// How many it is about, if it does not say the number itself.
@@ -110,7 +133,7 @@ pub fn filled(english: &str, values: &[(&str, &dyn Display)]) -> Option<String> 
     let values: Vec<_> = (values.iter())
         .map(|(name, value)| (*name, value.to_string()))
         .collect();
-    Some(table.fill(entry, &values, false))
+    Some(table.fill("", entry, &values, false).1)
 }
 
 /// Whether a file has it, also with its values filled in. A driven Moss asks that about English
@@ -127,7 +150,26 @@ pub fn is_known(english: &str) -> bool {
 pub fn say(english: &str) -> String {
     match CHOSEN.get() {
         None => english.to_owned(),
-        Some(table) => table.say(english),
+        Some(table) => table.say("", english),
+    }
+}
+
+/// The same for a message that can name changes. Nobody translates `labels`, which agents wrote.
+/// They stand at the end of quotation marks, as in “Undo Quieter drums”.
+pub fn say_except(english: &str, labels: &[String]) -> String {
+    match CHOSEN.get() {
+        None => english.to_owned(),
+        Some(table) => table.say_except(english, labels),
+    }
+}
+
+/// The same for what a change is called in the history. Only the window translates it, as
+/// everybody in a shared project gets it in English, and merging compares it. Nobody translates
+/// `given`, the end of it that an agent wrote.
+pub fn label(english: &str, given: &str) -> String {
+    match CHOSEN.get() {
+        None => english.to_owned(),
+        Some(table) => table.label(english, given),
     }
 }
 
@@ -145,22 +187,43 @@ pub fn listed(names: &[impl Borrow<str>]) -> String {
 
 impl Table {
     fn new(language: Language) -> Self {
-        let mut patterns: HashMap<_, Vec<_>> = HashMap::new();
+        let texts = language.entries.iter();
+        let texts = texts.map(|entry| ((entry.context, entry.english), entry));
+        let mut texts: HashMap<_, _> = texts.collect();
+        let mut patterns: HashMap<_, Vec<Pattern>> = HashMap::new();
         for entry in language.entries {
             let patterns = patterns.entry(entry.context).or_default();
             for (english, n) in [(entry.english, 1), (entry.many, 2)] {
                 patterns.extend(Pattern::new(entry, english, n));
             }
         }
-        for patterns in patterns.values_mut() {
-            // The one that says most is asked first.
-            patterns.sort_by_key(|it| std::cmp::Reverse(it.letters()));
+        let general = patterns.get("").cloned().unwrap_or_default();
+        for name in TEXTS {
+            for entry in language.entries.iter().filter(|it| it.context.is_empty()) {
+                texts.entry((name, entry.english)).or_insert(entry);
+            }
+            // A label begins with a verb and is no message, so neither “{name} of {n} files” nor
+            // “Undo {label}: {why}” finds “Undo …”.
+            let is_label = |it: &Pattern| {
+                !it.parts[0].is_empty() && !it.parts.iter().any(|part| part.contains(':'))
+            };
+            let fits = |it: &&Pattern| name != LABEL || is_label(it);
+            let general = general.iter().filter(fits).cloned();
+            patterns.entry(name).or_default().extend(general);
         }
-        let texts = language.entries.iter();
-        let texts = texts.map(|entry| ((entry.context, entry.english), entry));
+        let contexts: HashSet<_> = language.entries.iter().map(|it| it.context).collect();
+        for patterns in patterns.values_mut() {
+            // The one that says most is asked first, and of two with the same words the one that
+            // takes fewer values, such as “Add {controller}” before “Add {name}”.
+            patterns.sort_by_key(|it| {
+                let is_choosy = |name: &&&str| **name == "n" || contexts.contains(**name);
+                let choosy = it.names.iter().filter(is_choosy).count();
+                std::cmp::Reverse((it.letters(), it.parts.concat().len(), choosy))
+            });
+        }
         Self {
             language,
-            texts: texts.collect(),
+            texts,
             patterns,
         }
     }
@@ -171,10 +234,18 @@ impl Table {
 
     #[cfg(any(test, feature = "drive"))]
     fn has(&self, english: &str) -> bool {
-        self.find("", english).is_some() || self.say(english) != english
+        self.find("", english).is_some() || self.say("", english) != english
     }
 
-    fn fill(&self, entry: &Entry, values: &[(&str, String)], is_capital: bool) -> String {
+    /// Also returns how many texts among the values stay English, at least in part, or
+    /// [`ANOTHER`].
+    fn fill(
+        &self,
+        context: &str,
+        entry: &Entry,
+        values: &[(&str, String)],
+        is_capital: bool,
+    ) -> (usize, String) {
         let form = match entry.forms {
             [form] => form,
             forms => {
@@ -188,79 +259,205 @@ impl Table {
         // `build.rs` has seen that the braces come in pairs.
         let mut pieces = capital.as_deref().unwrap_or(form).split(['{', '}']);
         let mut text = pieces.next().unwrap_or_default().to_owned();
+        let mut unknown = 0;
         while let (Some(name), Some(part)) = (pieces.next(), pieces.next()) {
-            add(&mut text, &self.value(name, values));
+            let (wrong, value) = self.value(context, name, values);
+            unknown += wrong;
+            let value = self.language.quoted(name, value, &text);
+            add(&mut text, &value);
             add(&mut text, part);
         }
-        text
+        (unknown, text)
     }
 
     /// A value stays as it is, for example a track with the name “Record”, unless its name is
-    /// a context, too. A translation can write `{what:dative}` for another context.
-    fn value(&self, field: &str, values: &[(&str, String)]) -> String {
+    /// a context, too. A translation can write `{what:dative}` for another context. Also returns
+    /// what [`fill`](Self::fill) counts.
+    fn value(&self, context: &str, field: &str, values: &[(&str, String)]) -> (usize, String) {
         let (name, case) = field.split_once(':').unwrap_or((field, field));
         let value = values.iter().find(|(it, _)| *it == name);
         let value = value.map_or("", |(_, value)| value);
-        let known = [case, name].iter().find_map(|it| self.known(it, value));
-        known.unwrap_or_else(|| value.to_owned())
+        if name == LABEL {
+            let known = self.known(LABEL, value);
+            // An agent has called it that.
+            return known.unwrap_or_else(|| (stops(value), value.to_owned()));
+        }
+        if TEXTS.contains(&name) {
+            let (wrong, said) = self.said(name, value);
+            return (wrong.min(1), said);
+        }
+        let in_case = (case != name).then(|| self.known(case, value)).flatten();
+        match in_case.or_else(|| self.known(name, value)) {
+            Some((_, said)) => (0, said),
+            None => {
+                // The words of a label are so few that all its values have to fit.
+                let is_closed = context == LABEL && self.patterns.contains_key(name);
+                let is_another = is_closed || CLOSED.contains(&name);
+                (if is_another { ANOTHER } else { 0 }, value.to_owned())
+            }
+        }
     }
 
-    /// `SessionError` gives a text without them a capital letter and a full stop, and a text loses
-    /// its full stop for a place in another one.
-    fn known(&self, context: &str, english: &str) -> Option<String> {
+    /// Also returns how many stops there are in its names, and how many texts in its values stay
+    /// English. `SessionError` gives a text a capital letter and a full stop, and a text loses its
+    /// full stop for a place in another one.
+    fn known(&self, context: &str, english: &str) -> Option<(usize, String)> {
         let patterns = self.patterns.get(context)?;
         let find = |english: &str, is_capital, is_exact| {
             let bare = english.strip_suffix('.');
             let other = bare.map_or_else(|| format!("{english}."), str::to_owned);
-            let ends = [english, &other];
-            let (end, entry, values) = if is_exact {
-                ends.iter().find_map(|end| {
+            let mut best: Option<(usize, &str, String)> = None;
+            if is_exact {
+                best = [english, &other].iter().find_map(|end| {
+                    let values = [("n", "1".to_owned())];
                     let entry = self.find(context, end)?;
-                    Some((end, entry, vec![("n", "1".into())]))
-                })
+                    let (_, said) = self.fill(context, entry, &values, is_capital);
+                    Some((0, *end, said))
+                });
             } else {
-                let of = |it: &Pattern| {
-                    (ends.iter()).find_map(|end| Some((end, it.entry, it.values(end)?)))
-                };
-                patterns.iter().find_map(of)
-            }?;
-            let said = self.fill(entry, &values, is_capital);
-            if *end == english {
-                return Some(said);
+                for pattern in patterns {
+                    // A message ends with the stop, and not its last name. A label has none.
+                    let ends = match pattern.ends_with_name() && context != LABEL {
+                        true if bare.is_some() => [&other, english],
+                        _ => [english, &other],
+                    };
+                    let found = ends
+                        .iter()
+                        .find_map(|end| Some((*end, pattern.values(end)?)));
+                    let Some((end, values)) = found else {
+                        continue;
+                    };
+                    let stops = stops_in_names(&values);
+                    let least = best.as_ref().map_or(ANOTHER, |(least, ..)| *least);
+                    if stops >= least {
+                        continue;
+                    }
+                    let (unknown, said) = self.fill(context, pattern.entry, &values, is_capital);
+                    if stops + unknown < least {
+                        best = Some((stops + unknown, end, said));
+                    }
+                    if stops + unknown == 0 {
+                        break;
+                    }
+                }
+            }
+            let (stops, end, said) = best?;
+            if end == english {
+                return Some((stops, said));
             }
             let stop = self.language.stop;
-            Some(match bare {
+            let said = match bare {
                 Some(_) => said + stop,
                 None => said.strip_suffix(stop).unwrap_or(&said).to_owned(),
-            })
+            };
+            Some((stops, said))
         };
-        let small = with_first(english, |c| c.to_lowercase().collect());
+        // The next name of a list is no beginning, and asking twice for each takes for ever.
+        let is_message = context.is_empty() || TEXTS.contains(&context);
+        let is_start = is_message || english.starts_with(char::is_uppercase);
+        let small = is_start.then(|| with_first(english, |c| c.to_lowercase().collect()));
         // Exact ones first, as a pattern with a value at one end takes in what stands there.
-        [true, false].into_iter().find_map(|is_exact| {
-            find(english, false, is_exact).or_else(|| find(&small, true, is_exact))
-        })
+        let found = [true, false].into_iter().find_map(|is_exact| {
+            let found = find(english, false, is_exact);
+            if let Some((0, _)) = found {
+                return found;
+            }
+            let small = small.as_ref().and_then(|it| find(it, true, is_exact));
+            let found = found.into_iter().chain(small);
+            found.min_by_key(|(stops, _)| *stops)
+        });
+        found.or_else(|| self.failed(english))
     }
 
-    /// Several messages can come joined. As few sentences as possible stay English, and the
-    /// others become as many pieces as possible, so that no value takes the next message in.
-    fn say(&self, english: &str) -> String {
+    /// What did not work and why, as `SessionError::Io` puts them together: “The file could not
+    /// be saved: No space left on device.” Only the first one has an entry of its own.
+    fn failed(&self, english: &str) -> Option<(usize, String)> {
+        let (what, why) = english.split_once(": ")?;
+        let what = self.find("", what).filter(|_| what.contains(' '))?;
+        let colon = if self.language.stop == "。" {
+            "："
+        } else {
+            ": "
+        };
+        let (wrong, why) = self.said("error", why);
+        let said = format!("{}{colon}{why}", what.forms[0]);
+        Some((wrong.min(1), said))
+    }
+
+    fn label(&self, english: &str, given: &str) -> String {
+        const GIVEN: &str = "\u{fffc}";
+        match english.strip_suffix(given) {
+            Some("") => english.to_owned(),
+            Some(before) if !given.is_empty() => {
+                let said = self.say(LABEL, &format!("{before}{GIVEN}"));
+                said.replace(GIVEN, given)
+            }
+            _ => self.say(LABEL, english),
+        }
+    }
+
+    fn say_except(&self, english: &str, labels: &[String]) -> String {
+        let labels = labels.iter().zip('\u{f0000}'..='\u{ffffd}');
+        let mut text = english.to_owned();
+        for (label, sign) in labels.clone() {
+            let end = format!("{label}”");
+            let places: Vec<_> = text.match_indices(&end).map(|(at, _)| at).collect();
+            for at in places.into_iter().rev() {
+                if self.is_before_label(&text[..at]) {
+                    text.replace_range(at..at + label.len(), sign.encode_utf8(&mut [0; 4]));
+                }
+            }
+        }
+        let said = self.say("", &text);
+        labels.fold(said, |said, (label, sign)| said.replace(sign, label))
+    }
+
+    /// Whether a quotation begins there, or Moss names what was done to a change, as in “Undo ”.
+    /// “Rename Track” does not end in a label “Track”.
+    fn is_before_label(&self, text: &str) -> bool {
+        let around = self.patterns[LABEL].iter();
+        let mut around = around.filter(|it| it.names == [LABEL] && it.parts[1].is_empty());
+        text.ends_with('“')
+            || around.any(|it| {
+                let text = text.strip_suffix(it.parts[0]);
+                text.is_some_and(|text| self.is_before_label(text))
+            })
+    }
+
+    fn say(&self, context: &str, english: &str) -> String {
+        self.said(context, english).1
+    }
+
+    /// Several messages can come joined. As few sentences as possible stay English or go into a
+    /// name, and the others become as many pieces as possible, so that no value takes the next
+    /// message in. Also returns how much is wrong, which is nothing if all of it is known.
+    fn said(&self, context: &str, english: &str) -> (usize, String) {
+        if context == LABEL {
+            // It is always a single one, and its names can have stops.
+            let said = self.known(context, english);
+            return said.unwrap_or_else(|| (1, english.to_owned()));
+        }
         let sentences = sentences(english);
-        // From each sentence on: what stays English and minus the pieces, the first piece in the
-        // other language, and the sentence after it.
+        // From each sentence on: what is wrong and minus the pieces, the first piece in the other
+        // language, and the sentence after it. A name with a stop, such as “Dr. Bass”, is still
+        // better than a sentence in English.
         let mut best = vec![((0, 0), None, 0); sentences.len() + 1];
         for at in (0..sentences.len()).rev() {
-            let ((unknown, pieces), ..) = best[at + 1];
-            best[at] = ((unknown + 1, pieces), None, at + 1);
-            for next in at + 1..=sentences.len().min(at + SENTENCES) {
-                let ((unknown, pieces), ..) = best[next];
+            let ((wrong, pieces), ..) = best[at + 1];
+            best[at] = ((wrong + 2, pieces), None, at + 1);
+            let near = at + 1..=sentences.len().min(at + SENTENCES);
+            let all = (sentences.len() > at + SENTENCES).then_some(sentences.len());
+            for next in near.chain(all) {
+                let ((wrong, pieces), ..) = best[next];
                 let piece = &english[sentences[at].start..sentences[next - 1].end];
                 // One word can be the end of a name, such as “Vol. Record”.
                 let is_message = sentences.len() == 1 || piece.contains(' ');
                 if is_message
-                    && (unknown, pieces - 1) < best[at].0
-                    && let Some(said) = self.known("", piece)
+                    && (wrong, pieces - 1) < best[at].0
+                    && let Some((stops, said)) = self.known(context, piece)
+                    && (wrong + stops, pieces - 1) < best[at].0
                 {
-                    best[at] = ((unknown, pieces - 1), Some(said), next);
+                    best[at] = ((wrong + stops, pieces - 1), Some(said), next);
                 }
             }
         }
@@ -279,14 +476,30 @@ impl Table {
             }
             at = *next;
         }
-        said
+        (best[0].0.0, said)
+    }
+}
+
+impl Language {
+    /// A text in quotation marks gets the other ones for its own: 撤销“删除‘Kit’”.
+    fn quoted(&self, name: &str, value: String, before: &str) -> String {
+        let is_quoted = before.rfind('“') > before.rfind('”');
+        match self.stop == "。" && TEXTS.contains(&name) && is_quoted {
+            true => value.replace('“', "‘").replace('”', "’"),
+            false => value,
+        }
     }
 }
 
 /// A translation writes a space between Chinese and a value, for a name such as “Ann”. Between
-/// two Chinese words it goes away.
+/// two Chinese words it goes away. Behind an English sentence, such as an error of the system,
+/// there is always one.
 fn add(text: &mut String, more: &str) {
     let is_chinese = |c: char| matches!(c, '\u{3400}'..='\u{9fff}');
+    let is_start = |c: char| c.is_alphabetic() && !c.is_lowercase();
+    if text.ends_with('.') && more.starts_with(is_start) {
+        text.push(' ');
+    }
     let (before, after) = (text.trim_end_matches(' '), more.trim_start_matches(' '));
     if before.ends_with(is_chinese) && after.starts_with(is_chinese) {
         text.truncate(before.len());
@@ -310,6 +523,19 @@ fn sentences(text: &str) -> Vec<Range<usize>> {
     }
     sentences.push(start..text.len());
     sentences
+}
+
+/// As few as possible, as a name with one has probably taken in another message. A quotation that
+/// ends in it and has not begun there is one, too.
+fn stops_in_names(values: &[(&str, String)]) -> usize {
+    let names = values.iter().filter(|(name, _)| !TEXTS.contains(name));
+    names.map(|(_, value)| stops(value)).sum()
+}
+
+fn stops(name: &str) -> usize {
+    let goes_on = (name.split_once('”')).is_some_and(|(it, _)| !it.contains('“'));
+    let sentences = sentences(name).len() - 1;
+    sentences + name.matches(": ").count() + usize::from(goes_on)
 }
 
 /// Changes the first letter, which can stand behind a quotation mark, but not in a value.
@@ -341,8 +567,19 @@ impl Pattern {
             pattern.parts.push(part);
         }
         let is_exact = pattern.names.is_empty() && english == entry.english;
-        let is_rare = !entry.context.is_empty() || pattern.letters() >= LETTERS;
+        let has_text = pattern.names.len() > 1 && pattern.names.iter().any(|it| TEXTS.contains(it));
+        let wanted = if has_text {
+            LETTERS_BEFORE_TEXT
+        } else {
+            LETTERS
+        };
+        let is_rare = !entry.context.is_empty() || pattern.letters() >= wanted;
         (!is_exact && is_rare).then_some(pattern)
+    }
+
+    fn ends_with_name(&self) -> bool {
+        let last = self.names.last().filter(|name| !TEXTS.contains(name));
+        last.is_some() && self.parts.last().is_some_and(|part| part.is_empty())
     }
 
     fn letters(&self) -> usize {
@@ -503,7 +740,7 @@ macro_rules! t {
 /// - `n!("{name} is gone" as why, name = name)` is for a value `{why}` in another text.
 #[macro_export]
 macro_rules! n {
-    ($text:literal) => {
+    ($text:literal $(as $context:ident)?) => {
         $crate::words::Text($text)
     };
     ($text:literal $(as $context:ident)?, $($name:ident = $value:expr),+ $(,)?) => {
@@ -512,11 +749,16 @@ macro_rules! n {
 }
 
 #[cfg(test)]
+mod whole;
+
+#[cfg(test)]
 mod tests {
+    use std::io::{self, ErrorKind};
+
     use super::*;
 
     /// As `build.rs` takes it in.
-    fn table(entries: &str) -> Table {
+    pub(super) fn table(entries: &str) -> Table {
         Table::new(language(&format!(
             "msgid \"\"\nmsgstr \"\"\n\"X-Stop: 。\\n\"\n\
              \"Plural-Forms: nplurals=1; plural=0;\\n\"\n\n{entries}"
@@ -597,7 +839,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("No idea.\n\nTry again.\n", "No idea.\n\n请再试一次。\n"),
             ("", ""),
         ] {
-            assert_eq!(table.say(english), expected);
+            assert_eq!(table.say("", english), expected);
         }
     }
 
@@ -607,8 +849,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             msgid \"the file {name} is gone\"\nmsgstr \"es gibt die Datei {name} nicht mehr\"\n";
         let german = Table::new(language(german));
         let error = "The file a.wav is gone.";
-        assert_eq!(german.say(error), "Es gibt die Datei a.wav nicht mehr.");
-        assert_eq!(table(CHINESE).say(error), "文件“a.wav”不见了。");
+        assert_eq!(german.say("", error), "Es gibt die Datei a.wav nicht mehr.");
+        assert_eq!(table(CHINESE).say("", error), "文件“a.wav”不见了。");
     }
 
     /// As the errors of the plug-in host come, whose last full stop is cut off for the place
@@ -656,7 +898,48 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("Parameter 7", "参数 7"),
             ("Parameter lists are long.", "Parameter lists are long."),
         ] {
-            assert_eq!(table.say(english), expected);
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
+    #[test]
+    fn what_failed_is_found_without_the_error_of_the_system_behind_it() {
+        let mut entries = [
+            ("", "The file could not be saved", "文件无法保存"),
+            (
+                "",
+                "“{name}” was not frozen. {error}",
+                "“{name}”没有冻结。{error}",
+            ),
+            ("", "Check the disk.", "请检查磁盘。"),
+            ("", "Undo {label}: {why}", "撤销“{label}”：{why}"),
+            ("", "For {agent}: {why}", "{agent}：{why}"),
+            ("", "Move Region", "移动片段"),
+            ("", "{who} has deleted it", "{who} 把它删除了"),
+        ];
+        entries.sort_by_key(|(_, english, _)| *english);
+        let entries = entries
+            .map(|(_, english, chinese)| format!("msgid \"{english}\"\nmsgstr \"{chinese}\"\n\n"));
+        let table = table(&entries.concat());
+        for (english, expected) in [
+            (
+                "The file could not be saved: No space left. Check the disk.",
+                "文件无法保存：No space left. 请检查磁盘。",
+            ),
+            (
+                "“Kit” was not frozen. The file could not be saved: No space (os error 28). Check \
+                 the disk.",
+                "“Kit”没有冻结。文件无法保存：No space (os error 28). 请检查磁盘。",
+            ),
+            ("Something else: No space.", "Something else: No space."),
+            // Few letters, but one of the values is a text of Moss.
+            (
+                "Undo Move Region: Ann has deleted it",
+                "撤销“移动片段”：Ann 把它删除了",
+            ),
+            ("For Codex: Check the disk.", "Codex：请检查磁盘。"),
+        ] {
+            assert_eq!(table.say("", english), expected);
         }
     }
 
@@ -671,16 +954,16 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         let kit = "“Kit” has no regions. Muted ones do not count.";
         let bass = "“Dr. Bass” has no regions. Muted ones do not count.";
         let said = "“Kit”没有片段。静音的不算。“Dr. Bass”没有片段。静音的不算。";
-        assert_eq!(table.say(&format!("{kit} {bass}")), said);
+        assert_eq!(table.say("", &format!("{kit} {bass}")), said);
         // The value at the end takes what is not known, but not the next message.
         let import =
             "“a. b” was not imported. No space. Free some. The file is damaged. Replace it.";
         assert_eq!(
-            table.say(&format!("{import} {kit}")),
+            table.say("", &format!("{import} {kit}")),
             "未导入“a. b”。No space. Free some. 文件已损坏。请替换。“Kit”没有片段。静音的不算。"
         );
         let unknown = "Still looking… Try again later.";
-        assert_eq!(table.say(unknown), unknown);
+        assert_eq!(table.say("", unknown), unknown);
     }
 
     #[test]
@@ -689,8 +972,11 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             "msgid \"the scan result is damaged\"\nmsgstr \"扫描结果已损坏\"\n\n\
              msgid \"{name} is damaged\"\nmsgstr \"{name}已损坏\"\n",
         );
-        assert_eq!(table.say("The scan result is damaged."), "扫描结果已损坏。");
-        assert_eq!(table.say("“Kit” is damaged."), "“Kit”已损坏。");
+        assert_eq!(
+            table.say("", "The scan result is damaged."),
+            "扫描结果已损坏。"
+        );
+        assert_eq!(table.say("", "“Kit” is damaged."), "“Kit”已损坏。");
     }
 
     #[test]
@@ -712,7 +998,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("this track belongs to anna", "这个轨道属于 anna"),
             ("This track belongs to anna", "这个轨道属于 anna"),
         ] {
-            assert_eq!(table.say(english), expected);
+            assert_eq!(table.say("", english), expected);
         }
     }
 
@@ -724,7 +1010,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("Anna deleted “Somebody”.", "Anna删除了“Somebody”。"),
             ("Codex, for Ben deleted “Kit”.", "Ben的 Codex删除了“Kit”。"),
         ] {
-            assert_eq!(table.say(english), expected);
+            assert_eq!(table.say("", english), expected);
         }
         let german = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
             msgid \"Nothing goes with {what}.\"\nmsgstr \"Mit {what:dative} geht nichts.\"\n\n\
@@ -732,7 +1018,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             msgctxt \"dative\"\nmsgid \"the track\"\nmsgstr \"der Spur\"\n\n\
             msgctxt \"what\"\nmsgid \"the track\"\nmsgstr \"die Spur\"\n";
         let german = Table::new(language(german));
-        let say = |what| german.say(&format!("Nothing goes with {what}."));
+        let say = |what| german.say("", &format!("Nothing goes with {what}."));
         assert_eq!(say("the track"), "Mit der Spur geht nichts.");
         assert_eq!(say("the bus"), "Mit der Bus geht nichts.");
         assert_eq!(say("Kit"), "Mit Kit geht nichts.");
@@ -752,7 +1038,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                 "Ann、小明向 2 要 2 个文件。",
             ),
         ] {
-            assert_eq!(table.say(english), expected);
+            assert_eq!(table.say("", english), expected);
         }
     }
 
@@ -767,9 +1053,9 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         let entry = table.find("", "{n} file of {name}").unwrap();
         for (n, expected) in [(1, "plik Kit"), (2, "2 pliki Kit"), (5, "5 plików Kit")] {
             let values = [("name", "Kit".to_owned()), ("n", n.to_string())];
-            assert_eq!(table.fill(entry, &values, false), expected);
+            assert_eq!(table.fill("", entry, &values, false).1, expected);
             let files = if n == 1 { "file" } else { "files" };
-            assert_eq!(table.say(&format!("{n} {files} of Kit")), expected);
+            assert_eq!(table.say("", &format!("{n} {files} of Kit")), expected);
         }
     }
 
@@ -786,18 +1072,18 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         let [test, long] = [marked, longer].map(|it| Table::new(language.instead(it)));
         for english in english {
             for table in [&test, &long] {
-                let said = table.say(english);
+                let said = table.say("", english);
                 assert_ne!(said, english);
                 assert_eq!(said.replace(MARKS, ""), english);
             }
         }
-        assert_eq!(test.say("Save"), "\u{2063}Save\u{2064}");
+        assert_eq!(test.say("", "Save"), "\u{2063}Save\u{2064}");
         // A value is outside, so that English in it is seen.
         assert_eq!(
-            test.say("the file a.wav is gone"),
+            test.say("", "the file a.wav is gone"),
             "\u{2063}the file \u{2064}a.wav\u{2063} is gone\u{2064}"
         );
-        assert_eq!(test.say("Unknown"), "Unknown");
+        assert_eq!(test.say("", "Unknown"), "Unknown");
         // What a driven Moss names if it is shown without marks.
         for forgotten in ["Save", "the file a.wav is gone", "The file a.wav is gone."] {
             assert!(test.has(forgotten), "{forgotten}");
@@ -860,6 +1146,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  server's owner."
             ),
             format!("{server}It stopped answering."),
+            format!("{server}unexpected end of file"),
+            format!("{server}Connection refused (os error 61)"),
             format!(
                 "{server}Moss could not verify the certificate of 1.2. The local network may be \
                  interfering. Check the network or ask the owner to check the server certificate."
@@ -867,8 +1155,84 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             format!("{server}This project has too many open connections on the sharing server."),
             format!("{mac}(It stopped answering.)"),
             format!("{mac}(Connection closed. Check the invite and reconnect.)"),
+            format!("{mac}(uncategorized error)"),
+            "The project is still shared on this Mac. It stopped answering.".to_owned(),
         ] {
-            let said = table.say(&english).replace("Moss", "").replace("1.caf", "");
+            let said = table
+                .say("", &english)
+                .replace("Moss", "")
+                .replace("Mac", "")
+                .replace("1.caf", "");
+            let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(!is_english, "{said}");
+        }
+    }
+
+    /// macOS and Linux have different words and numbers. Each is asked for its own. Windows
+    /// answers in the language of its user, so what it says in English stands here.
+    #[test]
+    fn what_the_system_says_about_files_and_connections_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let wanted = [
+            ErrorKind::StorageFull,
+            ErrorKind::QuotaExceeded,
+            ErrorKind::PermissionDenied,
+            ErrorKind::NotFound,
+            ErrorKind::ReadOnlyFilesystem,
+            ErrorKind::FileTooLarge,
+            ErrorKind::InvalidFilename,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+            ErrorKind::TimedOut,
+            ErrorKind::NetworkDown,
+            ErrorKind::NetworkUnreachable,
+            ErrorKind::HostUnreachable,
+        ];
+        let windows = [
+            "The system cannot find the file specified. (os error 2)",
+            "The system cannot find the path specified. (os error 3)",
+            "Access is denied. (os error 5)",
+            "The media is write protected. (os error 19)",
+            "The process cannot access the file because it is being used by another process. (os \
+             error 32)",
+            "There is not enough space on the disk. (os error 112)",
+            "The filename, directory name, or volume label syntax is incorrect. (os error 123)",
+            "The filename or extension is too long. (os error 206)",
+            "The file size exceeds the limit allowed and cannot be saved. (os error 223)",
+            "A socket operation encountered a dead network. (os error 10050)",
+            "A socket operation was attempted to an unreachable network. (os error 10051)",
+            "An established connection was aborted by the software in your host machine. (os error \
+             10053)",
+            "An existing connection was forcibly closed by the remote host. (os error 10054)",
+            "A connection attempt failed because the connected party did not properly respond after \
+             a period of time, or established connection failed because connected host has failed \
+             to respond. (os error 10060)",
+            "No connection could be made because the target machine actively refused it. (os error \
+             10061)",
+            "A socket operation was attempted to an unreachable host. (os error 10065)",
+        ];
+        let mut errors: Vec<_> = windows.map(String::from).into();
+        if cfg!(unix) {
+            let all = (1..140).map(io::Error::from_raw_os_error);
+            let numbered: Vec<_> = all.filter(|it| wanted.contains(&it.kind())).collect();
+            for kind in wanted {
+                assert!(numbered.iter().any(|it| it.kind() == kind), "{kind:?}");
+            }
+            errors.extend(numbered.iter().map(io::Error::to_string));
+        }
+        let unknown = io::Error::from_raw_os_error(9999).kind();
+        let plain = [
+            ErrorKind::UnexpectedEof,
+            ErrorKind::TimedOut,
+            ErrorKind::InvalidData,
+            unknown,
+        ];
+        errors.extend(plain.map(|it| io::Error::from(it).to_string()));
+        for error in errors {
+            let said = table.say("", &format!("The file could not be saved: {error}."));
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
         }
@@ -887,7 +1251,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
              Sharing.",
             "Enter a server key with exactly 64 hexadecimal characters.",
         ] {
-            let said = table.say(english).replace("Moss", "");
+            let said = table.say("", english).replace("Moss", "");
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
         }
@@ -902,7 +1266,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             "The list of something new is damaged. Move it aside.",
             "Nothing new is a Moss project, and this is not a Moss project.",
         ] {
-            assert_eq!(table.say(english), english);
+            assert_eq!(table.say("", english), english);
         }
     }
 
@@ -910,10 +1274,33 @@ msgstr "这台 Mac 上没有安装“{name}”。"
     fn a_name_that_somebody_gave_stays_even_if_it_is_a_word_of_the_window() {
         let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
         let table = Table::new(*chinese);
-        let said = table.say("Making “Song” from the template “Empty”…");
+        let said = table.say("", "Making “Song” from the template “Empty”…");
         assert_eq!(said, "正在用模板“Empty”创建“Song”…");
-        let said = table.say("This project connects to Key. Connect?");
+        let said = table.say("", "This project connects to Key. Connect?");
         assert_eq!(said, "这个项目通过 Key 共享。要连接吗？");
+    }
+
+    #[test]
+    fn the_history_is_in_chinese_but_not_what_an_agent_wrote() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (english, given, expected) in [
+            ("Move Region", "", "移动片段"),
+            ("Undo Delete 2 Regions", "", "撤销“删除 2 个片段”"),
+            ("Undo Part of 3 steps", "", "撤销“3 个步骤”的一部分"),
+            ("Keep Undo Add Korg", "", "保留“撤销‘添加 Korg’”"),
+            ("Redo Select Vol. 2.", "", "重做“选择 Vol. 2.”"),
+            // A plug-in, and what the wheel does.
+            ("Add Pitch Shifter", "", "添加 Pitch Shifter"),
+            ("Add Pitch Bend", "", "添加弯音事件"),
+            ("Draw Controller 74", "", "绘制控制器 74 事件"),
+            // An agent wrote it, and somebody undid that.
+            ("Move Region", "Move Region", "Move Region"),
+            ("Undo Quieter “Kit”", "Quieter “Kit”", "撤销“Quieter “Kit””"),
+            ("Undo 3 steps", "Quieter “Kit”", "撤销“3 个步骤”"),
+        ] {
+            assert_eq!(table.label(english, given), expected);
+        }
     }
 
     #[test]
@@ -925,15 +1312,261 @@ msgstr "这台 Mac 上没有安装“{name}”。"
              the Moss window. After a decline, let it ask again in Settings → Agents.",
             "“1” on “2” does not run. It did not start: A new build of 1 arrived.",
             "It did not start: 1 was removed.",
-            "It did not start: Moss could not check 1. 2. See Settings → Plug-ins.",
+            "It did not start: Moss could not check 1. The check stopped. See Settings → Plug-ins.",
+            "It did not start: Moss could not check 1. No such file or directory (os error 2). See \
+             Settings → Plug-ins.",
             "Moss 0.3.0 is out. Quit Moss, move it to the Applications folder in the Finder and \
              open it there. Where it is now, it cannot be updated.",
             "Moss 0.3.0 could not be installed. The new version could not be copied",
             "Moss could not get the new version. It took too long",
+            "“1” on “2” does not run. It stopped answering.",
         ] {
-            let said = table.say(english).replace("Moss", "");
+            let said = table.say("", english).replace("Moss", "");
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
+        }
+    }
+
+    #[test]
+    fn what_others_have_done_to_an_edit_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let crossed = "Ann did “Change Output” at the same moment as your “Move Region”.";
+        for (english, expected) in [
+            (
+                "“Undo Move Region” is not possible: Ann Lee has changed the region “Kit” since.",
+                "无法执行“撤销‘移动片段’”：Ann Lee 后来更改了片段“Kit”。",
+            ),
+            (
+                "“Undo New Buses” is not possible: You have put the region “Kit” on that track.",
+                "无法执行“撤销‘新建总线’”：你后来在那个轨道上放了片段“Kit”。",
+            ),
+            (
+                "“Undo Mute Track” is not possible: Codex, for Ann moved the track “Kit” into the \
+                 track “Drums”.",
+                "无法执行“撤销‘静音轨道’”：Ann 的 Codex 后来将轨道“Kit”移到了轨道“Drums”中。",
+            ),
+            (
+                "Undo Delete Region: You have also deleted it",
+                "撤销“删除片段”：你也删除了它",
+            ),
+            (
+                "Undo Delete Region: Restored at its old position because Ann removed its section.",
+                "撤销“删除片段”：Ann 移除了它所在的段落，因此恢复到了原来的位置。",
+            ),
+            (
+                "Undo Delete Region: Restored at its old position because somebody removed its section.",
+                "撤销“删除片段”：某人移除了它所在的段落，因此恢复到了原来的位置。",
+            ),
+            (
+                "Codex, for you, did “Change Tempo” on another computer at the same moment as your \
+                 “Move Region”. All of yours was taken back because both wrote the tempo around \
+                 bar 5. Check the mix before trying again.",
+                "你的 Codex 在另一台电脑上的“更改速度”与你的“移动片段”同时发生。因为两者都在第 5 小节附近写入了速度，你的整个编辑已收回。再试之前请检查混音。",
+            ),
+            (
+                "“Alchemy”, which plays these notes, belongs to Ann; copy the region to an \
+                 instrument track of your own, or choose Take Over if you have the plug-in.",
+                "演奏这些音符的“Alchemy”属于 Ann。请将片段拷贝到你自己的乐器轨道；如果你有这个插件，也可以选取“接手”。",
+            ),
+            (
+                &format!(
+                    "{crossed} All of yours was taken back because both wrote the volume of the \
+                     track “Kit” around bar 5. Check the mix before trying again."
+                ),
+                "Ann 的“更改输出”与你的“移动片段”同时发生。因为两者都在第 5 小节附近写入了轨道“Kit”的音量，你的整个编辑已收回。再试之前请检查混音。",
+            ),
+            (
+                "You did “Delete 2 Tracks” on another computer at the same moment as your “Move \
+                 Region” and 2 other edits. Yours is not in the song now: the track “Kit” was \
+                 deleted. It comes back if you undo that. Otherwise look at the song and repeat it.",
+                "你在另一台电脑上的“删除 2 个轨道”与你的“移动片段”和另外 2 个编辑同时发生。你的编辑现在不在歌曲里：轨道“Kit”已删除。如果你撤销那项更改，它就会回来。否则请查看歌曲，再做一遍。",
+            ),
+            (
+                &format!(
+                    "For Codex: {crossed} Yours was not changed, but the song around it was: the \
+                     region “Kit” is at bar 5, which was in “Verse” and is outside of the \
+                     arrangement now. So it is for one other thing. Move it if it belongs \
+                     somewhere else."
+                ),
+                "Codex：Ann 的“更改输出”与你的“移动片段”同时发生。你的编辑没有改变，但它周围的歌曲变了：片段“Kit”在第 5 小节，这里以前在“Verse”里，现在在编配之外。另外 1 处也是这样。如果它应该在别的位置，请移动它。",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
+    #[test]
+    fn what_an_agent_called_its_change_leaves_the_sentence_in_chinese() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (english, expected) in [
+            (
+                "“Undo 让鼓更轻” is not possible: Ben has changed the track “Low” since.",
+                "无法执行“撤销‘让鼓更轻’”：Ben 后来更改了轨道“Low”。",
+            ),
+            (
+                "“Undo Drums: less” is not possible: Codex, for Ben has also deleted it.",
+                "无法执行“撤销‘Drums: less’”：Ben 的 Codex 也删除了它。",
+            ),
+            (
+                "“Clean up the mix” is too large to be shared, so the others do not get it. Undo \
+                 it, and do it again in several smaller steps.",
+                "“Clean up the mix”太大，无法共享，所以其他人收不到。请撤销它，再分成几个小步骤重做。",
+            ),
+            (
+                "“Copy 2 Regions” is too large to be shared, so the others do not get it. Undo \
+                 it, and do it again in several smaller steps.",
+                "“拷贝 2 个片段”太大，无法共享，所以其他人收不到。请撤销它，再分成几个小步骤重做。",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
+    #[test]
+    fn a_message_keeps_what_an_agent_called_its_change() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let labels = ["Add synth bass", "synth bass", "Track", "Mix"].map(String::from);
+        for (english, expected) in [
+            (
+                "“Undo Add synth bass” is not possible: Ben has changed the track “Low” since.",
+                "无法执行“撤销‘Add synth bass’”：Ben 后来更改了轨道“Low”。",
+            ),
+            (
+                "Codex, for Ann did “Add synth bass” at the same moment as your “Move Region”.",
+                "Ann 的 Codex 的“Add synth bass”与你的“移动片段”同时发生。",
+            ),
+            // This is a word of the window, too.
+            (
+                "“Undo Mix” is not possible: Ben has changed the track “Mix” since.",
+                "无法执行“撤销‘Mix’”：Ben 后来更改了轨道“Mix”。",
+            ),
+            (
+                "Ann did “Take Back Undo Mix” at the same moment as your “Move Region”.",
+                "Ann 的“收回‘撤销‘Mix’’”与你的“移动片段”同时发生。",
+            ),
+            // Only the end of this label is what the agent wrote.
+            (
+                "“Undo Rename Track” is not possible: Ben has changed the track “Low” since.",
+                "无法执行“撤销‘给轨道重新命名’”：Ben 后来更改了轨道“Low”。",
+            ),
+        ] {
+            assert_eq!(table.say_except(english, &labels), expected);
+        }
+    }
+
+    /// Each name in a list was looked up twice, and in that one the rest of the list again.
+    #[test]
+    fn a_long_list_is_in_chinese_at_once() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let (english, said): (Vec<_>, Vec<_>) = (1..=40)
+            .map(|n| {
+                (
+                    format!("the file “{n:02}. Kit.wav”"),
+                    format!("文件“{n:02}. Kit.wav”"),
+                )
+            })
+            .unzip();
+        let begin = std::time::Instant::now();
+        assert_eq!(
+            table.say(
+                "",
+                &format!(
+                    "This could not be saved, because the disk refuses it: {}.",
+                    english.join(", ")
+                )
+            ),
+            format!("磁盘拒绝写入，以下内容无法保存：{}。", said.join("、"))
+        );
+        let names: Vec<_> = (1..=40).map(|n| format!("“{n:02}. Kit”")).collect();
+        assert_eq!(
+            table.say(
+                "",
+                &format!(
+                    "{} and “Bass” are frozen. Unfreeze them first.",
+                    names.join(", ")
+                )
+            ),
+            format!("{}和“Bass”已冻结。请先解冻。", names.join("、"))
+        );
+        assert!(begin.elapsed().as_secs() < 5, "{:?}", begin.elapsed());
+    }
+
+    #[test]
+    fn what_a_bounce_or_a_recording_reports_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (english, expected) in [
+            (
+                "Exported “Kit.wav”. There is no sound in “Bass.wav”. “Kit” clipped. Try Overload \
+                 Protection Only. “Bass” exported alone. Absent from the mix (Drums: muted by \
+                 automation).",
+                "已导出“Kit.wav”。“Bass.wav”中没有声音。“Kit”削波了。请试试“仅过载保护”。“Bass”已\
+                 单独导出，但混音中听不到它（Drums：已被自动化静音）。",
+            ),
+            (
+                "“Bass” exported alone. Absent from the mix (Drums: muted).",
+                "“Bass”已单独导出，但混音中听不到它（Drums：已静音）。",
+            ),
+            (
+                "Bounced to “Song”. Not in it, because the sound is missing here: “Alchemy”, \
+                 “Keys” and 2 more.",
+                "已并轨到“Song”。这里缺少以下声音，所以其中没有它们：“Alchemy”、“Keys”和另外 2 个。",
+            ),
+            (
+                "“Kit” was not bounced. Nothing was changed. “Dr. Bass” crashed (signal 11). Try \
+                 again. If that does not help, bypass the plug-in.",
+                "“Kit”未并轨。没有更改任何内容。“Dr. Bass”已崩溃（signal 11）。请再试一次。如果还不\
+                 行，请将这个插件旁通。",
+            ),
+            (
+                "“Kit” was not frozen. The file could not be saved: No space left on device (os \
+                 error 28). Check the free space on the disk, then freeze the track again.",
+                "“Kit”未冻结。文件无法保存：磁盘空间不足（错误 28）。请检查磁盘的可用空间，然后重新\
+                 冻结轨道。",
+            ),
+            (
+                "“Kit” gave no usable sound for 40 ms when “Keys” was rendered, so others can \
+                 hear a gap there. Choose Track > Render Track for Others to try again.",
+                "渲染“Keys”时，“Kit”有 40 毫秒没有给出可用的声音，所以其他人可能会听到一处空白。要\
+                 再试一次，请选取“轨道 > 为其他人渲染轨道”。",
+            ),
+            (
+                "“Kit.wav” was not imported. Unsupported or damaged audio. Re-export it as WAV or \
+                 CAF. (AudioToolbox 1954115647).",
+                "“Kit.wav”未导入。音频的格式不受支持，或者音频已损坏。请重新导出为 WAV 或 CAF。\
+                 （AudioToolbox 1954115647）。",
+            ),
+            (
+                "A file could not be sent to the others. “Kit.wav” — Check /Song.moss/files/1.caf \
+                 and try again. Permission denied (os error 13)",
+                "有一个文件无法发送给其他人。“Kit.wav”：请检查 /Song.moss/files/1.caf，然后再试\
+                 一次。没有权限（错误 13）",
+            ),
+            (
+                "MIDI import of “Song.mid” left out tempo events (3), key signatures (1), tracks \
+                 without notes (2).",
+                "导入 MIDI 文件“Song.mid”时略过了 3 个速度事件、1 个调号、2 个没有音符的轨道。",
+            ),
+            (
+                "This could not be saved, because the disk refuses it: the file “Kit.wav”, the \
+                 recording on “Bass”.",
+                "磁盘拒绝写入，以下内容无法保存：文件“Kit.wav”、“Bass”上的录音。",
+            ),
+            (
+                "Recording “Kit” is downloading (0%). Wait and try again. If it stays at 0%, ask \
+                 somebody who has the file to come online.",
+                "录音“Kit”正在下载 (0%)。请稍等一会儿再试。如果一直是 0%，请让有这个文件的人上线。",
+            ),
+            (
+                "“Kit”, “Bass” and “Keys” are frozen. Unfreeze them first.",
+                "“Kit”、“Bass”和“Keys”已冻结。请先解冻。",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
         }
     }
 

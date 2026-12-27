@@ -1825,7 +1825,7 @@ impl ProjectWindow {
             .py_1()
             .floating()
             .when(notice.is_problem, |d| d.border_color(theme::alarm()))
-            .child(widgets::text("notice-text", notice.text.clone()).py(px(2.0)))
+            .child(widgets::text("notice-text", notice.with_breaks()).py(px(2.0)))
             .children(offer.map(|offer| self.offer_button("", offer, cx)))
             .child(
                 widgets::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {

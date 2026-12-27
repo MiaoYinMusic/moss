@@ -44,7 +44,10 @@ impl fmt::Display for MediaError {
             Self::Cancelled => f.write_str("Audio import cancelled."),
             Self::Io(error) => write!(f, "Media file error: {error}"),
             Self::Invalid(reason) => f.write_str(reason),
-            Self::Decode { reason, status } => write!(f, "{reason} (AudioToolbox {status})"),
+            // A sentence of its own, so that the window finds the translation of each.
+            Self::Decode { reason, status } => {
+                write!(f, "{reason} {}", format_args!("(AudioToolbox {status})"))
+            }
         }
     }
 }

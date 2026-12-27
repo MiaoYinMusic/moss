@@ -421,8 +421,11 @@ impl Editor {
     pub fn bypass_slot(&mut self, slot: SlotId, bypassed: bool) -> Result<(), EditError> {
         let old = self.find_slot(slot)?;
         old.device.check_supported()?;
-        let verb = if bypassed { "Bypass" } else { "Turn On" };
-        let label = format!("{verb} {}", old.device.name());
+        let name = old.device.name();
+        let label = match bypassed {
+            true => format!("Bypass {name}"),
+            false => format!("Turn On {name}"),
+        };
         self.edit(ChangeKind::Plugin, &label, |editor| {
             editor.check_slot_removal(&old)?;
             editor.put(slot, Field::BYPASSED, bypassed);

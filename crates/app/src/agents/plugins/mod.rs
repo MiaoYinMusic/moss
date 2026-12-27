@@ -356,7 +356,7 @@ fn hashed(rx: &Hashing) -> Poll<io::Result<[u8; 32]>> {
         Ok(hash) => Poll::Ready(hash),
         Err(mpsc::TryRecvError::Empty) => Poll::Pending,
         Err(mpsc::TryRecvError::Disconnected) => {
-            Poll::Ready(Err(io::Error::other("The check stopped.")))
+            Poll::Ready(Err(io::Error::other(n!("The check stopped.").0)))
         }
     }
 }
