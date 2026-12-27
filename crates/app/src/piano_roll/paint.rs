@@ -339,6 +339,8 @@ impl PianoRoll {
             .when(chosen > 0 && locked.is_none(), |bar| {
                 bar.child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_color(theme::text_dim())
                         .child(t!("{chosen} selected", chosen)),
                 )

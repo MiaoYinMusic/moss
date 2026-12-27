@@ -105,7 +105,7 @@ impl PianoRoll {
                 button.bg(theme::control_hover())
             })
             .hover(|style| style.bg(theme::control_hover()))
-            .child(div().min_w_0().child(name.clone()))
+            .child(div().min_w_0().line_clamp(2).child(name.clone()))
             .child(div().flex_none().child(widgets::chevron()))
             .tooltip(widgets::tip(t!("Choose velocity or a controller")))
             // It is no press in the strip.
