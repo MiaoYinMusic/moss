@@ -19,8 +19,8 @@ ALSO = {'zh-Hans': ['zh-Hant']}
 
 
 def translations(path):
-    """Of the entries without a context."""
-    text = path.read_text(encoding='utf8')
+    """Of the entries without a context. Programs for translators wrap long texts."""
+    text = path.read_text(encoding='utf8').replace('"\n"', '')
     pairs = re.findall(r'\n\n(?:#.*\n)*msgid (".*")\nmsgstr (".*")(?=\n)', text)
     return {json.loads(english): json.loads(translated) for english, translated in pairs}
 
