@@ -299,7 +299,7 @@ msgid "Mix"
 msgstr "混音"
 
 msgid "Moss connects them from this Mac. Until you open the project again, everybody works on a copy of their own. Then all changes come together."
-msgstr "大家通过这台 Mac 连接。在你再次打开项目之前，每个人都在自己的副本上工作。之后所有更改会合并到一起。"
+msgstr "大家是通过这台 Mac 连接的。你离开后，每个人先在自己的副本上继续工作。等你再次打开项目，所有更改会合并到一起。"
 
 msgid "Moss could not be updated."
 msgstr "无法更新 Moss。"
@@ -314,7 +314,7 @@ msgid "Moss is still copying it or waiting for files of the others. It tells you
 msgstr "Moss 还在拷贝模板，或者在等其他人的文件。保存好以后会告诉你。"
 
 msgid "Moss is still starting the share."
-msgstr "Moss 还在启动共享。"
+msgstr "共享还没有准备好。"
 
 msgid "Moss still needs to check or upload {n} file."
 msgid_plural "Moss still needs to check or upload {n} files."
@@ -327,7 +327,7 @@ msgid "Moss will resume syncing when you reopen this project and connect to the 
 msgstr "重新打开这个项目并连接到服务器后，Moss 会继续同步。"
 
 msgid "Moss {version} is the newest version."
-msgstr "Moss {version} 是最新版本。"
+msgstr "Moss {version} 已是最新版本。"
 
 msgid "Move Region to Playhead Position"
 msgstr "将片段移到播放头位置"
@@ -375,7 +375,7 @@ msgid "Normalize Region Gain…"
 msgstr "正常化片段增益…"
 
 msgid "Not all files of the others can arrive any more. Save it again to go without them."
-msgstr "其他人的文件已经无法全部传到。再次保存，就会跳过这些文件。"
+msgstr "其他人有些文件已经传不过来了。再保存一次，就会略过缺少的文件。"
 
 msgctxt "month"
 msgid "Nov"
@@ -416,7 +416,7 @@ msgid "People"
 msgstr "成员"
 
 msgid "Play from Selection"
-msgstr "从所选内容播放"
+msgstr "从选择位置播放"
 
 msgid "Play or Stop"
 msgstr "播放或停止"
@@ -692,19 +692,19 @@ msgid "The template “{name}” is not saved yet. {anyway}"
 msgstr "模板“{name}”还没有保存好。{anyway}"
 
 msgid "The template “{name}” is not there any more."
-msgstr "模板“{name}”已经不在了。"
+msgstr "找不到模板“{name}”。"
 
 msgid "The template “{name}” was not saved. {why}"
 msgstr "未能保存模板“{name}”。{why}"
 
 msgid "This is Moss {version}."
-msgstr "这是 Moss {version}。"
+msgstr "当前版本是 Moss {version}。"
 
 msgid "This project connects to {server}. Connect?"
-msgstr "这个项目会连接到 {server}。要连接吗？"
+msgstr "这个项目通过 {server} 共享。要连接吗？"
 
 msgid "This project is still in the server's session list."
-msgstr "这个项目还在服务器的会话列表里。"
+msgstr "这个项目还列在服务器的共享项目列表里。"
 
 msgid "Toggle Channel Strip Mute"
 msgstr "开关通道条静音"
@@ -767,10 +767,10 @@ msgid "Window"
 msgstr "窗口"
 
 msgid "Without them, their regions stay silent in the copy for good. Moss can wait, and then save the copy by itself."
-msgstr "没有这些文件，相应的片段在副本里会一直没有声音。Moss 可以等文件传到，然后自动保存副本。"
+msgstr "缺少这些文件，副本里对应的片段会一直没有声音。Moss 可以等文件传齐，再自动保存副本。"
 
 msgid "Without them, their regions stay silent in the template for good. Moss can wait, and then save the template by itself."
-msgstr "没有这些文件，相应的片段在模板里会一直没有声音。Moss 可以等文件传到，然后自动保存模板。"
+msgstr "缺少这些文件，模板里对应的片段会一直没有声音。Moss 可以等文件传齐，再自动保存模板。"
 
 msgid "Zoom Horizontal In"
 msgstr "水平放大"
