@@ -2,6 +2,7 @@
 //! carries out the tool `plugin`.
 
 use super::Client;
+use crate::presenters::together::Together;
 use crate::project_window::people_panel::QUIETEST_DB;
 use moss_actions::{ActionRunner, Outcome, Pointing, Position, Problem, Request, Undo, position};
 use moss_project_model::{OverlappingAudio, OverlappingMidi};
@@ -225,7 +226,10 @@ fn transport(desk: &mut ActionRunner, s: &mut Session, args: &Value) -> Result<V
                 let text = "This project is not shared. The person can click Share.";
                 return Err(Problem::new(text));
             }
-            if let Some(on) = on {
+            // Choosing again what is so already would only stop a take that plays.
+            if let Some(on) = on
+                && Together::of(s).is_none_or(|now| now.is_on() != on)
+            {
                 s.follow(on);
             }
             return Ok(local_state(desk, s));
@@ -725,6 +729,21 @@ mod tests {
         assert_eq!(read["audition"]["take"], 1);
         let stopped = listen(&mut client, &mut rig, json!({"action":"stop"})).unwrap();
         assert_eq!(stopped.get("audition"), Some(&Value::Null));
+    }
+
+    /// Like a click on the half that is lit.
+    #[test]
+    fn choosing_alone_again_leaves_a_take_playing() {
+        let (mut rig, mut client, _) = with_takes();
+        rig.use_server(&crate::presenters::test_server::TestServer::start());
+        rig.share().unwrap();
+        let play = json!({"action":"audition_take","region":"r1","take":2});
+        let alone = json!({"action":"play_together","on":false});
+        let reply = listen(&mut client, &mut rig, play).unwrap();
+        let again = listen(&mut client, &mut rig, alone).unwrap();
+        assert_eq!(again["together"]["on"], false);
+        assert_eq!(again["audition"], reply["audition"]);
+        assert!(rig.auditioned_take().is_some());
     }
 
     #[test]
