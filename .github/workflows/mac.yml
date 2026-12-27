@@ -1,0 +1,83 @@
+# Runs scripts/test-all.sh on macOS for the pull requests of others, and builds the app as for a release.
+# Those of the maintainer are tested on a Mac mini instead, see docs/en/development/ui-tests.md.
+# It has no secrets and may only read, because anybody can open a pull request.
+name: Mac
+
+on:
+  pull_request:
+    paths-ignore: ['docs/**', 'README*.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
+  # What is merged has been tested before. This only builds anew what the pull requests start from.
+  push:
+    branches: [main]
+    paths: [Cargo.lock, rust-toolchain.toml, .github/workflows/mac.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+  # Keeps the build small enough to store it for the next run.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  # No name, because a job that is left out would show the name with its ${{ }}.
+  Mac:
+    # GitHub often has no Mac for up to an hour, and then gives up.
+    if: github.event.pull_request.user.login != 'gxf9625'
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [format clippy, tests, host, stories]
+    runs-on: macos-26
+    # A step ends sooner, so that its logs can still be kept.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get Rust
+        run: rustup toolchain install
+      - name: What earlier runs on main have built
+        id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/debug
+            target/release
+          key: Mac-${{ matrix.checks }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Get the crates
+        run: cargo fetch --locked
+      - name: scripts/test-all.sh ${{ matrix.checks }}
+        timeout-minutes: 65
+        run: scripts/test-all.sh ${{ matrix.checks }}
+      - name: The app as for a release, without its signature
+        if: matrix.checks == 'format clippy'
+        run: |
+          scripts/bundle.sh
+          codesign --verify --deep --strict target/Moss.app
+          du -sh target/Moss.app
+      - name: Keep the build for the next runs
+        if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/debug
+            target/release
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      - name: Logs and pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Mac ${{ matrix.checks }}
+          # Not the folders of the stories as a whole: they hold invitations.
+          path: |
+            target/test-all/*.log
+            target/test-all/**/*.png
+            target/test-all/**/stderr.log
+          retention-days: 7

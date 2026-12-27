@@ -202,11 +202,17 @@ MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 
 ## 在 GitHub 上
 
-每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，在四台 Mac 上分四份同时跑，在 Linux 上再跑一份，那里的故事带着 `MOSS_DRIVE_LANGUAGE=test` 跑。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`，并编译一次 Linux 版程序。只改文档时跳过这五份，但改 `README.md` 不跳过，因为 Linux 那份从它读取要装的包。`windows.yml` 在三台 Windows 机器上分三份同时跑 `scripts/test-all.sh`。在那里，各个 crate 的测试分别叫 `app`、`songs`、`sharing` 和 `sound`，目前还没有故事。它跳过 `scripts/linux-skips.txt` 和 `scripts/windows-skips.txt` 里写的测试，每一份的摘要都会列出这些测试。`docs.yml` 每次都检查文档和窗口里的文字。
+`.github/workflows` 里有三个工作流会跑 `scripts/test-all.sh`。只改文档时会跳过它们。`docs.yml` 每次都检查文档和窗口里的文字。
+
+- `tests.yml` 在 Linux 上测试每个 pull request 和 `main` 上的每次修改，那里的故事带着 `MOSS_DRIVE_LANGUAGE=test` 跑。它还编译一次 Linux 版程序。改 `README.md` 时不跳过，因为它从那里读取要装的包。
+- `windows.yml` 在三台 Windows 机器上分三份测试同样的修改。在那里，各个 crate 的测试分别叫 `app`、`songs`、`sharing` 和 `sound`，目前还没有故事。它跳过 `scripts/linux-skips.txt` 和 `scripts/windows-skips.txt` 里写的测试，每一份的摘要都会列出这些测试。
+- `mac.yml` 在四台 Mac 上分四份测试贡献者的 pull request，并用 `scripts/bundle.sh` 打包一次 `Moss.app`。GitHub 没有空闲的 Mac 时，最多等一小时就会取消，这不说明修改有问题。
+
+维护者自己的 pull request 不等 GitHub 的 Mac，而是在一台 Mac mini 上跑同样的检查，故事在虚拟 Mac 里跑。结果在 pull request 里显示为 **Mac mini**。每次都由维护者启动。Mac mini 不从 GitHub 接任务，因为在公开的仓库里，那样谁都能在它上面运行代码。
 
 在 pull request 里打开失败的那一份，能看到同样的 `PASS` 和 `FAIL`。日志和截图在这次运行的页面下方 **Artifacts** 里，保留 7 天。谁都能开 pull request，所以这里没有任何密钥，权限也只有读取。
 
-改过 `Cargo.lock` 以后第一次跑大约要 40 分钟，之后会用 `main` 上编译好的部分。
+改过 `Cargo.lock` 以后第一次跑大约要 40 分钟，之后会用 `main` 上编译好的部分。在 macOS 上，`main` 只在这样的修改之后才编译。
 
 ## 通过 MCP 编曲
 
