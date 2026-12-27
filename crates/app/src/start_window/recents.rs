@@ -157,6 +157,10 @@ impl StartWindow {
             )
             .cursor_pointer()
             .hover(|style| style.bg(theme::card()))
+            .on_any_mouse_down(cx.listener({
+                let subject = super::Subject::Project(recent.path.clone());
+                move |this, event, window, cx| this.open_menu_of(&subject, event, window, cx)
+            }))
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.stage = Some(chosen.clone());
                 this.give_keys(true, window, cx);

@@ -114,6 +114,9 @@ msgstr "所有轨道为音频文件…"
 msgid "All changes sent"
 msgstr "所有更改都已发送"
 
+msgid "All its recordings go with it. Until you empty the Trash, you can put it back."
+msgstr "项目里的所有录音也会一起移走。清空废纸篓之前，你都可以把它放回原处。"
+
 msgid "Alone"
 msgstr "单独"
 
@@ -1840,6 +1843,9 @@ msgstr "更多"
 msgid "More Tracks"
 msgstr "增加轨道"
 
+msgid "Moss cannot tell whether the others have all changes and files of this copy."
+msgstr "Moss 无法确定，这个副本里的更改和文件是否都已经传给其他人。"
+
 msgid "Moss connects them from this Mac. Until you open the project again, everybody works on a copy of their own. Then all changes come together."
 msgstr "大家是通过这台 Mac 连接的。你离开后，每个人先在自己的副本上继续工作。等你再次打开项目，所有更改会合并到一起。"
 
@@ -1878,6 +1884,9 @@ msgstr "Moss 仍在这个录音中查找瞬变。请稍后再试。"
 
 msgid "Moss is still starting the share."
 msgstr "共享还没有准备好。"
+
+msgid "Moss knows of nobody else who has this project. The server keeps a copy. Unless that is in the session list, only the invitation opens it, so copy the invitation first."
+msgstr "据 Moss 所知，还没有其他人加入这个项目。服务器会保留一份副本，但如果它不在共享项目列表里，就只有用邀请才能打开，所以请先拷贝邀请。"
 
 msgid "Moss sends this project to {address} and makes a new invitation, which also works on other computers. The old one stops working."
 msgstr "Moss 会把这个项目发送到 {address}，并生成新的邀请，在其他电脑上也能使用。旧的邀请会失效。"
@@ -1941,11 +1950,17 @@ msgstr "请将音符往前移，使其不超出项目范围。"
 msgid "Move the playhead to the start of the MIDI region or later."
 msgstr "请将播放头移到 MIDI 片段的开头或之后。"
 
+msgid "Move the project “{name}” to the Trash?"
+msgstr "要将项目“{name}”移到废纸篓吗？"
+
 msgid "Move the template “{name}” to the Trash?"
 msgstr "要将模板“{name}”移到废纸篓吗？"
 
 msgid "Move to Trash"
 msgstr "移到废纸篓"
+
+msgid "Move to Trash…"
+msgstr "移到废纸篓…"
 
 msgid "Move track automation with the region?"
 msgid_plural "Move track automation with the regions?"
@@ -2009,6 +2024,9 @@ msgstr "新建组"
 
 msgid "New Group…"
 msgstr "新建组…"
+
+msgid "New Project from Template"
+msgstr "用模板新建项目"
 
 msgid "New Region"
 msgstr "新片段"
@@ -2108,6 +2126,9 @@ msgstr "没有未使用的音频文件。"
 
 msgid "No unused audio matches “{query}”"
 msgstr "没有与“{query}”匹配的未使用音频"
+
+msgid "Nobody else has joined this project. Only you have it."
+msgstr "还没有其他人加入这个项目，只有你这里有。"
 
 msgid "Nobody else is here right now."
 msgstr "现在没有其他人在线。"
@@ -2736,6 +2757,9 @@ msgstr "移除重叠"
 msgid "Remove from Favorites"
 msgstr "从个人收藏移除"
 
+msgid "Remove from List"
+msgstr "从列表中移除"
+
 msgid "Rename Comp"
 msgstr "给合成重新命名"
 
@@ -3145,6 +3169,12 @@ msgstr "在“文件”中显示模板"
 msgid "Show Templates in Finder"
 msgstr "在访达中显示模板"
 
+msgid "Show in Files"
+msgstr "在“文件”中显示"
+
+msgid "Show in Finder"
+msgstr "在访达中显示"
+
 msgid "Show in Tracks Area"
 msgstr "在轨道区域中显示"
 
@@ -3286,6 +3316,9 @@ msgstr "独奏"
 
 msgid "Some changes haven’t reached the server."
 msgstr "有些更改还没有传到服务器。"
+
+msgid "Some changes or files in this copy may not have been sent yet. If so, only you have them."
+msgstr "这个副本里可能有些更改或文件还没有传出去，只有你这里有。"
 
 msgid "Some files weren’t shared"
 msgstr "有些文件没有共享"
@@ -3497,6 +3530,9 @@ msgstr "音频单元拒绝了这个值（{status}）。请选择其他值。"
 msgid "The chord before this one was deleted."
 msgstr "前一个和弦已被删除。"
 
+msgid "The copies of the others and the one on the server stay as they are."
+msgstr "其他人和服务器上的副本不受影响。"
+
 msgid "The copy of Moss that shares this project does not answer at {1}. Open the project there, and then join again."
 msgstr "共享这个项目的 Moss 在 {1} 没有响应。请在那里打开项目，然后重新加入。"
 
@@ -3544,6 +3580,9 @@ msgstr "其他人正在播放。下次播放时你会加入。"
 
 msgid "The others hear you. Click to switch your microphone off"
 msgstr "其他人能听到你。点按可关闭麦克风"
+
+msgid "The others keep their copies. Without yours, their changes no longer come together."
+msgstr "其他人的副本还在，但没有你这份副本，他们的更改就不能再合并到一起了。"
 
 msgid "The plug-in cannot display this value."
 msgstr "插件无法显示这个值。"
@@ -4627,8 +4666,26 @@ msgstr "“{1}”太大，无法共享，所以其他人收不到。请撤销它
 msgid "“{name}” at bar {bar}"
 msgstr "第 {bar} 小节的“{name}”"
 
+msgid "“{name}” has been moved or replaced. Moss has left everything as it is."
+msgstr "“{name}”已被移走或替换。Moss 没有改动任何文件。"
+
+msgid "“{name}” is damaged or not a Moss project. Moss has left the folder as it is."
+msgstr "“{name}”已损坏，或者不是 Moss 项目。Moss 没有改动这个文件夹。"
+
+msgid "“{name}” is in the Trash. {error}"
+msgstr "“{name}”已移到废纸篓。{error}"
+
 msgid "“{name}” is not a Moss project. Choose a folder that ends in .moss."
 msgstr "“{name}”不是 Moss 项目。请选择以 .moss 结尾的文件夹。"
+
+msgid "“{name}” is off the list, but not deleted. Open it again from {folder}."
+msgstr "“{name}”已从列表中移除，但没有删除。可以从 {folder} 重新打开。"
+
+msgid "“{name}” is open. Close it and try again."
+msgstr "“{name}”正打开着。请先关闭它，再试一次。"
+
+msgid "“{name}” is still where it was. {error}"
+msgstr "“{name}”还在原处。{error}"
 
 msgid "“{name}” was not imported. {error}"
 msgstr "“{name}”未导入。{error}"

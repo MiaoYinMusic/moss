@@ -14,8 +14,8 @@ use gpui::{
 };
 use moss_project_model::demo;
 use moss_project_session::{
-    Keyboards, Output, PersonState, PluginHost, Profile, Session, Setup, SystemPlugins, Template,
-    TemplateCopy,
+    Keyboards, Others, Output, PersonState, PluginHost, Profile, Sent, Session, Setup,
+    SystemPlugins, Template, TemplateCopy,
 };
 use moss_ui_kit::words::{self, Text};
 
@@ -29,7 +29,7 @@ use crate::project_window::ProjectWindow;
 use crate::project_window::layout::SavedWindow;
 use crate::project_window::workspace::Workspace;
 use crate::settings::Settings;
-use crate::start_window::{BUTTONS, StartData, StartEvent, StartWindow};
+use crate::start_window::{self, BUTTONS, StartData, StartEvent, StartWindow};
 use crate::{
     commands, macos, settings::plugins_tab, settings_window, updates, widgets, widgets::theme,
 };
@@ -525,10 +525,86 @@ pub fn perform(event: StartEvent, cx: &mut App) {
             })
             .detach();
         }
+        StartEvent::TrashProject { ref path, ref id } => {
+            let store = cx.global::<Application>().store.clone();
+            let (name, path, id) = (projects::name_of(path), path.clone(), id.clone());
+            let look = move || {
+                let (store, path, id) = (store.clone(), path.clone(), id.clone());
+                async move { store.before_trash(&path, id.as_deref()) }
+            };
+            cx.spawn(async move |cx| {
+                let mut told = None;
+                loop {
+                    let others = match cx.background_spawn(look()).await {
+                        Ok(others) => others,
+                        Err(problem) => return cx.update(|cx| tell_about_list(problem, cx)),
+                    };
+                    // Another Moss can have worked on it while the question waited.
+                    if told == Some(others) {
+                        return cx.update(|cx| change_start(event, cx));
+                    }
+                    let answer = cx.update(|cx| ask_before_trash(&name, others, cx));
+                    if answer.await != Some(0) {
+                        return;
+                    }
+                    told = Some(others);
+                }
+            })
+            .detach();
+        }
         StartEvent::ChooseFolder
         | StartEvent::Forget { .. }
         | StartEvent::ReopenLast(_)
         | StartEvent::RenameTemplate { .. } => change_start(event, cx),
+    }
+}
+
+fn ask_before_trash(name: &str, others: Option<Others>, cx: &mut App) -> Task<Option<usize>> {
+    let question = t!("Move the project “{name}” to the Trash?", name);
+    let buttons = &[n!("Move to Trash"), n!("Cancel")];
+    ask(&question, &detail_before_trash(others), buttons, cx)
+}
+
+/// What could be lost comes first.
+fn detail_before_trash(others: Option<Others>) -> String {
+    let warning = others.and_then(|it| match it.sent {
+        _ if it.is_alone && it.is_host => None,
+        Sent::NotAll => Some(t!(
+            "Some changes or files in this copy may not have been sent yet. If so, only you have \
+             them."
+        )),
+        Sent::Unknown => Some(t!(
+            "Moss cannot tell whether the others have all changes and files of this copy."
+        )),
+        Sent::All => None,
+    });
+    let alone = others.filter(|it| it.is_alone).map(|it| match it.is_host {
+        true => t!("Nobody else has joined this project. Only you have it."),
+        false => t!(
+            "Moss knows of nobody else who has this project. The server keeps a copy. Unless that \
+             is in the session list, only the invitation opens it, so copy the invitation first."
+        ),
+    });
+    let recordings =
+        t!("All its recordings go with it. Until you empty the Trash, you can put it back.");
+    let copies = others.filter(|it| !it.is_alone).map(|it| match it.is_host {
+        true => t!(
+            "The others keep their copies. Without yours, their changes no longer come together."
+        ),
+        false => t!("The copies of the others and the one on the server stay as they are."),
+    });
+    let lines = [warning, alone, Some(recordings), copies];
+    let lines: Vec<_> = lines.into_iter().flatten().collect();
+    lines.join("\n\n")
+}
+
+/// The list may be older than what is wrong.
+fn tell_about_list(problem: String, cx: &mut App) {
+    if let Some((_, view)) = cx.global::<Application>().start.clone() {
+        view.update(cx, |view, cx| {
+            view.set_error(problem, cx);
+            view.look_for_songs(cx);
+        });
     }
 }
 
@@ -586,6 +662,24 @@ fn check(event: &StartEvent) -> Result<(), String> {
     }
 }
 
+/// Where a project is that has left the list. Join does not find each shared one without it.
+fn place_of_forgotten(event: &StartEvent, cx: &App) -> Option<String> {
+    let StartEvent::Forget { path } = event else {
+        return None;
+    };
+    let open = project(cx).and_then(|it| it.read(cx).session().path());
+    let is_open = open.is_some_and(|it| it.canonicalize().is_ok_and(|it| it == *path));
+    let is_there = !is_open && path.join("changes.log").is_file();
+    let folder = path.parent().filter(|_| is_there)?;
+    let name = projects::short(&projects::name_of(path));
+    let folder = start_window::shown(folder);
+    Some(t!(
+        "“{name}” is off the list, but not deleted. Open it again from {folder}.",
+        name,
+        folder
+    ))
+}
+
 /// For the lists and choices inside the start window.
 fn change_start(event: StartEvent, cx: &mut App) {
     let program = cx.global::<Application>();
@@ -604,8 +698,11 @@ fn change_start(event: StartEvent, cx: &mut App) {
             let _ = window.update(cx, |_, window, cx| match outcome {
                 Ok(outcome) => {
                     outcome.apply(&view, window, cx);
+                    if let Some(place) = place_of_forgotten(&event, cx) {
+                        view.update(cx, |view, cx| view.set_note(place, cx));
+                    }
                 }
-                Err(problem) => view.update(cx, |view, cx| view.set_error(problem, cx)),
+                Err(problem) => tell_about_list(problem, cx),
             });
             refresh_recent(cx);
         });
@@ -1289,6 +1386,7 @@ mod tests {
             store: ProjectStore {
                 profile: rig.profile.folder().to_owned(),
                 projects: rig.folder().to_owned(),
+                trash: Some(rig.folder().join("Trash")),
             },
         };
         let args = Args::parse(arguments.iter().map(OsString::from)).unwrap();
@@ -2862,6 +2960,327 @@ mod tests {
         let error = start_error(cx);
         assert!(error.contains("“Blues” is open as a project"), "{error}");
         assert_eq!(in_window(cx), ["Blues", "Jazz"]);
+    }
+
+    /// What the start window lists.
+    fn recents(cx: &mut TestAppContext) -> Vec<String> {
+        let window = start_window(cx).unwrap();
+        cx.update(|cx| {
+            let recents = &window.read(cx).unwrap().data().recents;
+            recents.iter().map(|it| it.name.clone()).collect()
+        })
+    }
+
+    /// As the menu in the start window does it.
+    fn trash(name: &str, cx: &mut TestAppContext) {
+        let window = start_window(cx).unwrap();
+        let event = cx.update(|cx| {
+            let recents = &window.read(cx).unwrap().data().recents;
+            let recent = recents.iter().find(|it| it.name == name).unwrap();
+            StartEvent::TrashProject {
+                path: recent.path.clone(),
+                id: recent.id.clone(),
+            }
+        });
+        perform_and_wait(event, cx);
+    }
+
+    #[gpui::test]
+    fn a_project_goes_to_the_trash_after_one_question(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        for name in ["One", "Two"] {
+            new_project(&rig, name, cx);
+            cx.update(close_project);
+            cx.run_until_parked();
+        }
+        let path = rig.folder().join("One.moss");
+        let in_trash = rig.folder().join("Trash/One.moss");
+        trash("One", cx);
+        let (question, detail) = cx.pending_prompt().expect("a question");
+        assert_eq!(question, "Move the project “One” to the Trash?");
+        assert_eq!(
+            detail,
+            "All its recordings go with it. Until you empty the Trash, you can put it back."
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(path.is_dir());
+
+        // Another Moss opens it while the question waits.
+        trash("One", cx);
+        let (other, _) = Session::open(&path, rig.setup()).unwrap();
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        assert_eq!(start_error(cx), "“One” is open. Close it and try again.");
+        assert!(path.is_dir());
+        trash("One", cx);
+        assert!(cx.pending_prompt().is_none(), "it is open already");
+        other.close().unwrap();
+
+        // Another project has come to the same place.
+        trash("One", cx);
+        let moved = rig.folder().join("Moved.moss");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::rename(rig.folder().join("Two.moss"), &path).unwrap();
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        assert_eq!(
+            start_error(cx),
+            "“One” has been moved or replaced. Moss has left everything as it is."
+        );
+        assert!(path.is_dir() && moved.is_dir());
+        std::fs::rename(&path, rig.folder().join("Two.moss")).unwrap();
+        std::fs::rename(&moved, &path).unwrap();
+        // As when the window comes to the front.
+        let window = start_window(cx).unwrap();
+        window
+            .update(cx, |view, _, cx| view.look_for_songs(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        // Nobody can tell any more what is in there.
+        let log = std::fs::read(path.join("changes.log")).unwrap();
+        std::fs::write(path.join("changes.log"), b"").unwrap();
+        trash("One", cx);
+        assert_eq!(
+            start_error(cx),
+            "“One” is damaged or not a Moss project. Moss has left the folder as it is."
+        );
+        std::fs::write(path.join("changes.log"), log).unwrap();
+
+        // The Trash refuses.
+        std::fs::write(rig.folder().join("Trash"), b"no folder").unwrap();
+        trash("One", cx);
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        let error = start_error(cx);
+        assert!(
+            error.starts_with("“One” is still where it was. "),
+            "{error}"
+        );
+        assert!(path.is_dir());
+        assert_eq!(recents(cx), ["Two", "One"]);
+        std::fs::remove_file(rig.folder().join("Trash")).unwrap();
+
+        trash("One", cx);
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        assert_eq!(start_error(cx), "");
+        assert!(!path.exists() && in_trash.join("changes.log").is_file());
+        assert_eq!(recents(cx), ["Two"]);
+
+        // It can be put back.
+        std::fs::rename(&in_trash, &path).unwrap();
+        perform_and_wait(StartEvent::Open { path }, cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+    }
+
+    /// What stands below the question whether the song of the rig goes to the Trash.
+    fn asked_before_trash(rig: &Rig, cx: &mut TestAppContext) -> String {
+        let path = rig.song();
+        let id = moss_project_model::ProjectFolder::local_id_at(&path).ok();
+        perform_and_wait(StartEvent::TrashProject { path, id }, cx);
+        cx.pending_prompt().expect("a question").1
+    }
+
+    const RECORDINGS: &str =
+        "All its recordings go with it. Until you empty the Trash, you can put it back.";
+
+    #[gpui::test]
+    fn the_question_about_a_shared_project_says_what_only_this_copy_has(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Ann");
+        rig.share().unwrap();
+        rig.until("shared", |s| s.sharing().unsent == 0);
+        rig.close();
+        begin(&rig, &[], cx);
+        let ask = |rig: &Rig, cx: &mut TestAppContext| {
+            let detail = asked_before_trash(rig, cx);
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            detail
+        };
+        let alone = "Nobody else has joined this project. Only you have it.";
+        assert_eq!(ask(&rig, cx), format!("{alone}\n\n{RECORDINGS}"));
+
+        // Ben does not get the last track.
+        rig.open();
+        let invite = rig.sharing().invite.clone().unwrap();
+        let mut ben = Rig::without_project("Ben");
+        ben.join(&invite);
+        crate::presenters::support::until([&mut rig, &mut ben], "Ben is there", |[rig, _]| {
+            rig.project().people().len() == 2
+        });
+        ben.close();
+        rig.edit(|e| e.add_track(moss_project_model::TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        rig.until("the server on this Mac has it", |s| s.sharing().unsent == 0);
+        rig.close();
+        let unknown =
+            "Moss cannot tell whether the others have all changes and files of this copy.";
+        let rest = format!(
+            "{RECORDINGS}\n\nThe others keep their copies. Without yours, their changes no longer \
+             come together."
+        );
+        assert_eq!(ask(&rig, cx), format!("{unknown}\n\n{rest}"));
+
+        // Something new is there when the answer comes, so the question comes again.
+        asked_before_trash(&rig, cx);
+        let unfinished = rig.song().join("unfinished");
+        std::fs::create_dir_all(&unfinished).unwrap();
+        std::fs::write(unfinished.join("take.caf"), b"cut off").unwrap();
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        let only_here = "Some changes or files in this copy may not have been sent yet. If so, \
+                         only you have them.";
+        let (_, detail) = cx.pending_prompt().expect("the question again");
+        assert_eq!(detail, format!("{only_here}\n\n{rest}"));
+
+        // Then the page Join has no copy of it either, and it can be joined again.
+        let copies = |cx: &mut TestAppContext| {
+            let window = start_window(cx).unwrap();
+            window
+                .read_with(cx, |start, _| start.data().copies.len())
+                .unwrap()
+        };
+        assert_eq!(copies(cx), 1);
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        assert_eq!(copies(cx), 0);
+        let in_trash = rig.folder().join("Trash/Song.moss/unfinished/take.caf");
+        assert!(in_trash.is_file());
+    }
+
+    #[gpui::test]
+    fn the_question_about_a_project_on_a_server_thinks_of_the_invitation(cx: &mut TestAppContext) {
+        if !moss_sharing::test_relay::available() {
+            return;
+        }
+        let (rig, _server, relay, open) = shared_project(cx);
+        let invite = open.update(cx, |w, _| w.session().sharing().invite.clone().unwrap());
+        cx.update(close_project);
+        cx.run_until_parked();
+        // Nobody could reach the copy on the server any more.
+        let alone = "Moss knows of nobody else who has this project. The server keeps a copy. \
+                     Unless that is in the session list, only the invitation opens it, so copy \
+                     the invitation first.";
+        assert_eq!(
+            asked_before_trash(&rig, cx),
+            format!("{alone}\n\n{RECORDINGS}")
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+
+        let mut ben = Rig::without_project("Ben");
+        ben.profile.set_tls_options(relay.options());
+        ben.join(&invite);
+        ben.until("Ben has said who he is", |s| {
+            s.project().people().len() == 2 && s.sharing().unsent == 0
+        });
+        perform_and_wait(StartEvent::Open { path: rig.song() }, cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        crate::presenters::support::until([], "Ann knows Ben", |_| {
+            open.update(cx, |w, cx| {
+                w.tick(cx);
+                let sharing = w.session().sharing();
+                let is_sent = sharing.unsent == 0 && sharing.uploads == Some(0);
+                is_sent && w.session().project().people().len() == 2
+            })
+        });
+        cx.update(close_project);
+        cx.run_until_parked();
+        let others = "The copies of the others and the one on the server stay as they are.";
+        assert_eq!(
+            asked_before_trash(&rig, cx),
+            format!("{RECORDINGS}\n\n{others}")
+        );
+    }
+
+    /// Perhaps only upper and lower case are new, which the disk of a Mac takes for the same.
+    #[gpui::test]
+    fn a_renamed_project_is_in_the_list_once(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "song", cx);
+        cx.update(close_project);
+        cx.run_until_parked();
+        let [old, path] = ["song.moss", "Song.moss"].map(|name| rig.folder().join(name));
+        std::fs::rename(&old, &path).unwrap();
+        if !old.exists() {
+            std::os::unix::fs::symlink(&path, &old).unwrap();
+        }
+        perform_and_wait(StartEvent::Open { path }, cx);
+        cx.update(close_project);
+        cx.run_until_parked();
+        assert_eq!(recents(cx), ["Song"]);
+    }
+
+    #[gpui::test]
+    fn a_list_that_cannot_be_saved_does_not_hide_where_the_project_is(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(close_project);
+        cx.run_until_parked();
+        trash("Song", cx);
+        std::fs::create_dir(rig.profile.folder().join("recent-v1.tmp")).unwrap();
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        let error = start_error(cx);
+        assert!(error.starts_with("“Song” is in the Trash. "), "{error}");
+        assert!(rig.folder().join("Trash/Song.moss").is_dir());
+    }
+
+    #[gpui::test]
+    fn a_project_that_left_the_list_stays_and_the_window_says_where(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(close_project);
+        cx.run_until_parked();
+        // As the list has it, without links.
+        let path = rig.folder().canonicalize().unwrap().join("Song.moss");
+        let forget = || StartEvent::Forget { path: path.clone() };
+        perform_and_wait(forget(), cx);
+        assert!(recents(cx).is_empty() && path.is_dir());
+        let note = start_note(cx).unwrap();
+        let folder = start_window::shown(path.parent().unwrap());
+        assert_eq!(
+            note,
+            format!("“Song” is off the list, but not deleted. Open it again from {folder}.")
+        );
+
+        // Nobody has to look for one that is gone.
+        std::fs::rename(&path, rig.folder().join("Moved.moss")).unwrap();
+        perform_and_wait(forget(), cx);
+        assert_eq!(start_note(cx), None);
+
+        // Or for the one that is open behind the window.
+        std::fs::rename(rig.folder().join("Moved.moss"), &path).unwrap();
+        perform_and_wait(StartEvent::Open { path: path.clone() }, cx);
+        cx.update(|cx| show_start(None, cx));
+        cx.run_until_parked();
+        assert_eq!(recents(cx), ["Song"]);
+        perform_and_wait(forget(), cx);
+        assert!(recents(cx).is_empty());
+        assert_eq!(start_note(cx), None);
+    }
+
+    /// There are three short lines for the note.
+    #[gpui::test]
+    fn a_long_name_leaves_room_for_what_the_note_says(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let long = "A song with quite a long name that somebody typed while the coffee was hot";
+        new_project(&rig, long, cx);
+        cx.update(close_project);
+        cx.run_until_parked();
+        let path = rig.folder().canonicalize().unwrap();
+        let path = path.join(format!("{long}.moss"));
+        perform_and_wait(StartEvent::Forget { path }, cx);
+        let note = start_note(cx).unwrap();
+        let begin = "“A song with quite a long name that someb…” is off the list, but not deleted.";
+        assert!(note.starts_with(begin), "{note}");
     }
 
     #[gpui::test]

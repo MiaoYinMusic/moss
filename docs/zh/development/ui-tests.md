@@ -103,7 +103,7 @@ quit
 UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。写完一行即可等回复，再向**同一文件追加**。读到文件末尾会继续等。标准输出立即刷新，回复为 `ok 序号 原命令` 或 `failed 序号 原命令: 原因`，从 1 开始。`type` 的回复不重复文字，只写 `type [private]`。严格模式首次失败返回 1，否则继续。
 
 - `windows` 在同一行列出窗口，`window 2` 按列表编号选窗口，也可用标题片段或 `main`、`settings`、`start`。窗口还没出现时，`window` 最多等 15 秒。当前窗口关掉以后，例如从启动窗口打开了工程，会自动换到新的窗口，没有窗口时最多等 15 秒。
-- `choose 路径或按钮` 回答 macOS 的下一个文件面板或提问，写在触发它的命令之前或之后都行。脚本看不到这些面板。
+- `choose 路径或按钮` 回答 macOS 的下一个文件面板或提问，写在触发它的命令之前或之后都行。脚本看不到这些面板。每个提问的文字都写在 `stderr.log` 里。
 - `menu File > New from Template > Rock` 选屏幕顶部菜单栏里的一行，脚本看不到那里。名字照菜单上的写。这一行是灰的时会失败。
 - `size 1120,620` 改变窗口内容的大小。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
@@ -272,6 +272,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `plugins` | 用指南的例子编译 CLAP，同意、检查、插入、换版、拒绝坏版本，比较双方导出 | agents.png、question.png、plugins.png |
 | `prints` | 只有甲装了效果器时，比较乙收到新声音前后的播放和并轨 | older.png、printed.png |
 | `project-audio` | 循环录音、统计使用次数、试听未使用的文件、添加和撤销、搜索、展开并拖入歌曲 | empty.png、files.png、takes.png、copies.png、unused.png、playing.png、added.png、undone.png、search.png、open.png、dragged.png、small.png |
+| `project-menu` | 在启动窗口右键点工程和它的画面，移到废纸篓前先问，移走一个，再把一个分享过的从列表中移除 | menu.png、picture.png、forgotten.png |
 | `regions` | 交叉渐变、曲线、倒放、拉伸和归一化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |
 | `server` | 本机服务器验证密钥、加入、通话、静音、重连和迁移 | settings-sharing.png、join.png、call.png、silenced.png、rejoin.png、moved.png |
 | `song` | 只有甲有乐器，导入 MIDI，检查弯音、踏板和同时录乐器与人声 | imported.png、bend.png、playing.png、watching.png |

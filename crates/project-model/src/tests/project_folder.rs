@@ -399,6 +399,88 @@ fn save_as_keeps_a_sparse_recording_sparse() {
 }
 
 #[test]
+fn the_folder_says_what_no_server_has_confirmed() {
+    let scratch = Scratch::new("confirmed");
+    let path = scratch.project();
+    let confirmed = || ProjectFolder::is_confirmed(&path);
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.rename_project("Song").unwrap();
+    assert_eq!(confirmed().unwrap(), None, "nobody has shared it");
+
+    let ids: Vec<_> = e.unsent().map(|change| change.id).collect();
+    for (number, id) in (1..).zip(ids) {
+        assert_ne!(confirmed().unwrap(), Some(true));
+        e.acknowledged(id, number).unwrap();
+    }
+    assert_eq!(confirmed().unwrap(), Some(true));
+    let log = path.join("changes.log");
+    let whole = fs::read(&log).unwrap();
+    e.rename_project("Other").unwrap();
+    assert_eq!(confirmed().unwrap(), Some(false));
+
+    // What a crash has cut off can be a change that nobody has.
+    let more = fs::read(&log).unwrap();
+    fs::write(&log, &more[..whole.len() + 3]).unwrap();
+    assert!(matches!(confirmed(), Err(FolderError::Damaged(_))));
+    fs::write(&log, &whole).unwrap();
+    drop(e);
+    let mut e = open(&path);
+    assert_eq!(confirmed().unwrap(), Some(true));
+    e.leave_server().unwrap();
+    assert_eq!(
+        confirmed().unwrap(),
+        Some(false),
+        "the next one has nothing"
+    );
+}
+
+#[test]
+fn only_a_real_folder_with_a_log_is_a_project() {
+    let scratch = Scratch::new("check");
+    let path = scratch.project();
+    let is_none = |path: &Path| {
+        let is_none = matches!(ProjectFolder::check(path), Err(FolderError::NotAProject(_)));
+        assert!(is_none, "{}", path.display());
+    };
+    is_none(&path);
+    drop(Editor::create(&path, person(0)).unwrap());
+    let before = listing(&path);
+    ProjectFolder::check(&path).unwrap();
+    assert_eq!(listing(&path), before, "nothing is written");
+
+    let link = scratch.0.join("Link.moss");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    is_none(&link);
+    let other = scratch.0.join("Other.moss");
+    fs::create_dir(&other).unwrap();
+    is_none(&other);
+    std::os::unix::fs::symlink(path.join("changes.log"), other.join("changes.log")).unwrap();
+    is_none(&other);
+    fs::remove_file(other.join("changes.log")).unwrap();
+    for text in ["", "MOSS", "a diary of changes"] {
+        fs::write(other.join("changes.log"), text).unwrap();
+        is_none(&other);
+    }
+}
+
+#[test]
+fn another_project_in_the_same_place_has_another_id() {
+    let scratch = Scratch::new("place");
+    let path = scratch.project();
+    assert!(ProjectFolder::local_id_at(&path).is_err());
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let id = e.folder().unwrap().local_id().unwrap();
+    e.rename_project("Song").unwrap();
+    drop(e);
+    assert_eq!(ProjectFolder::local_id_at(&path).unwrap(), id);
+    let moved = scratch.0.join("Moved.moss");
+    fs::rename(&path, &moved).unwrap();
+    assert_eq!(ProjectFolder::local_id_at(&moved).unwrap(), id);
+    drop(Editor::create(&path, person(0)).unwrap());
+    assert_ne!(ProjectFolder::local_id_at(&path).unwrap(), id);
+}
+
+#[test]
 fn save_as_makes_a_project_of_its_own() {
     let scratch = Scratch::new("save-as");
     let path = scratch.project();

@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Context, Div, KeyDownEvent, SharedString, Stateful, Window, prelude::*};
-use moss_ui_kit::{MenuKey, MenuKeys, menu_row};
+use gpui::{App, Context, Div, KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px};
+use moss_ui_kit::{MenuKey, MenuKeys, menu_row, theme};
 
 type Run<V> = Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>;
 
@@ -12,6 +12,8 @@ pub struct MenuLine<V> {
     label: SharedString,
     checked: bool,
     pub enabled: bool,
+    /// Below a line of its own.
+    pub is_apart: bool,
     /// What stands at the right.
     pub end: Option<Div>,
     run: Run<V>,
@@ -30,6 +32,7 @@ impl<V> MenuLine<V> {
             label: label.into(),
             checked,
             enabled: true,
+            is_apart: false,
             end: None,
             run: Rc::new(run),
         }
@@ -84,8 +87,12 @@ pub trait Menus: Sized + 'static {
         let lines = self.menu_lines(cx).into_iter().enumerate();
         lines
             .map(|(index, line)| {
+                let above = div().absolute().left_0().right_0().top(px(-5.)).h(px(1.));
                 let row = menu_row(line.id, line.label, line.checked)
-                    .children(line.end.map(|end| end.ml_auto()));
+                    .children(line.end.map(|end| end.ml_auto()))
+                    .when(line.is_apart, |row| {
+                        row.mt(px(9.)).child(above.bg(theme::divider()))
+                    });
                 if !line.enabled {
                     return row.opacity(0.45);
                 }

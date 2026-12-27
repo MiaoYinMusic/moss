@@ -73,7 +73,8 @@ pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
     let path =
         std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
     // SAFETY: the path is terminated. Foundation objects are borrowed for this
-    // call on the main thread. Both optional output pointers may be null.
+    // call on the main thread. The first output pointer may be null. The second one gets an
+    // error only after a refusal, and its text lives as long as that.
     unsafe {
         let manager = send(
             objc_getClass(c"NSFileManager".as_ptr()),
@@ -84,15 +85,22 @@ pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
             sel_registerName(c"fileURLWithPath:".as_ptr()),
             string(path.as_ptr()),
         );
+        let mut error = ptr::null();
         if trash_url(
             manager,
             sel_registerName(c"trashItemAtURL:resultingItemURL:error:".as_ptr()),
             url,
             ptr::null_mut(),
-            ptr::null_mut(),
+            &raw mut error,
         ) == 0
         {
-            return Err("Check permissions to move this to the Trash.".into());
+            let why = send(error, sel_registerName(c"localizedDescription".as_ptr()));
+            let why = send(why, sel_registerName(c"UTF8String".as_ptr()));
+            if why.is_null() {
+                return Err("Check permissions to move this to the Trash.".into());
+            }
+            let why = std::ffi::CStr::from_ptr(why.cast());
+            return Err(why.to_string_lossy().into_owned());
         }
     }
     Ok(())
@@ -401,6 +409,14 @@ unsafe fn string(text: *const c_char) -> Object {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing is there, so nothing reaches the Trash of whoever runs this.
+    #[test]
+    fn the_trash_says_why_it_refuses() {
+        let name = format!("moss-not-there-{}", std::process::id());
+        let why = trash(&std::env::temp_dir().join(&name)).unwrap_err();
+        assert!(why.contains(&name), "{why}");
+    }
 
     #[test]
     fn a_program_that_does_not_say_what_for_never_asks() {

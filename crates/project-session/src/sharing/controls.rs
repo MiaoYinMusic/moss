@@ -2,12 +2,14 @@
 
 use std::path::Path;
 
-use moss_project_model::{FileHash, PersonId, TrackId};
+use moss_project_model::{FileHash, PersonId, ProjectFolder, TrackId};
+use moss_sharing::Address;
 
 use crate::playback_plan::Material;
+use crate::recording;
 use crate::{FileState, Session, SessionError, Setup};
 
-use super::{RECORDING, invite};
+use super::{RECORDING, file_transfers, invite, local_server, upload_receipts};
 
 /// The connection, for the Share dialog.
 #[derive(Clone, Default, PartialEq)]
@@ -156,6 +158,26 @@ impl SharedCopy {
     }
 }
 
+/// What a closed copy of a shared project says about the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Others {
+    /// Whether they can get what is in this copy.
+    pub sent: Sent,
+    /// Nobody else has ever worked on the project, as far as this copy knows.
+    pub is_alone: bool,
+    /// They connect through this Mac.
+    pub is_host: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    All,
+    /// The server has not confirmed some changes or files.
+    NotAll,
+    /// Nothing on the disk says it.
+    Unknown,
+}
+
 /// Only an explicit, checked Join can grant permission without prompting.
 pub struct PreparedJoin(moss_project_model::Editor);
 
@@ -273,6 +295,42 @@ impl Session {
     /// Identify a recent copy without locking it or replaying its history.
     pub fn shared_project(path: &Path) -> Option<SharedCopy> {
         invite::shared_project(path)
+    }
+
+    /// This only reads the disk, without opening the copy or asking its server. `None` if it
+    /// was never shared.
+    pub fn others(path: &Path, profile: &Path) -> Option<Others> {
+        let changes = ProjectFolder::is_confirmed(path);
+        let invite = invite::of_folder(path).map(|(_, invite)| invite);
+        if invite.is_none() && !matches!(changes, Ok(Some(_))) {
+            return None;
+        }
+        let changes = changes.ok().map(|it| it == Some(true));
+        let files = file_transfers::all_in(&path.join("files")).ok();
+        let files = files.zip(invite.as_ref());
+        let files = files.and_then(|(it, invite)| upload_receipts::has_all(profile, invite, &it));
+        let recordings = recording::is_left_in(path).map(|it| !it);
+        // The server on this Mac does not write down who has fetched what.
+        let is_host = invite.is_some_and(|it| {
+            matches!(it.address, Address::Local(_))
+                && local_server::is_host_of(profile, &it.project)
+        });
+        let others = (!is_host).then_some(true);
+        let all = [changes, files, recordings, others];
+        let sent = match () {
+            () if all.contains(&Some(false)) => Sent::NotAll,
+            () if all.contains(&None) => Sent::Unknown,
+            () => Sent::All,
+        };
+        let is_alone = ProjectFolder::glance(path).is_ok_and(|it| {
+            let me = it.local.map(|local| local.person);
+            !it.is_damaged && it.project.people().all(|person| Some(person.id) == me)
+        });
+        Some(Others {
+            sent,
+            is_alone,
+            is_host,
+        })
     }
 
     /// Ends the connection. Everybody keeps a copy of the project.
