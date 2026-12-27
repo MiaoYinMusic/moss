@@ -138,10 +138,11 @@ impl fmt::Debug for ObjectId {
 }
 
 /// Random bits for a session number. Zero and the largest six numbers have a
-/// meaning of their own. The first bit is zero, so that there is room above, see
-/// [`RecordingId::sessions`].
+/// meaning of their own. It is in the middle half of all numbers: there is room above, see
+/// [`RecordingId::sessions`], and those of 0.2.13, which can be anywhere, are as often greater
+/// as smaller.
 pub(crate) fn random_session() -> u64 {
-    (Ulid::generate().random() as u64 >> 1).max(1)
+    (Ulid::generate().random() as u64 >> 1) + (1 << 62)
 }
 
 /// A recording, by the name of its safety copy. Everything that it creates in a project has
@@ -170,7 +171,7 @@ impl RecordingId {
 
     /// The session of the objects that it creates, and that of those after it. Both are greater
     /// than `now`, because of two controllers at the same tick the greater id counts. `None`
-    /// after some 16,000 recordings in one session.
+    /// after some 8,000 recordings in one session.
     pub fn sessions(self, now: u64) -> Option<[u64; 2]> {
         let count = now >> Self::BITS;
         let session = |count, bits| count << Self::BITS | bits & Self::MASK;
