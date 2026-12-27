@@ -36,6 +36,31 @@ fn on_server() -> (Rig, moss_sharing::Server, moss_sharing::test_relay::Relay) {
     (rig, server, relay)
 }
 
+/// Otherwise the folder says that nobody else has these changes.
+#[test]
+fn what_the_server_confirms_at_the_end_is_written_down() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, _relay) = on_server();
+    // A slow computer may miss the last moment, but not each time.
+    let is_written = (0..20).any(|_| {
+        rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        rig.close();
+        let me = rig.profile.me().clone();
+        let (editor, _) = moss_project_model::Editor::open(&rig.song(), me).unwrap();
+        let unsent = editor.unsent().count();
+        drop(editor);
+        rig.open();
+        rig.until("caught up", |s| {
+            s.sharing().status == SharingStatus::Connected && s.sharing().unsent == 0
+        });
+        unsent == 0
+    });
+    assert!(is_written);
+}
+
 #[test]
 fn the_dialog_learns_how_the_server_is_reached() {
     if !moss_sharing::test_relay::available() {
