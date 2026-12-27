@@ -49,7 +49,7 @@ impl StartWindow {
             .flex_col()
             .px(px(16.))
             .pt(px(16.))
-            .child(heading("Sessions").h(px(22.)).mx(px(8.)).mb(px(10.)))
+            .child(heading(t!("Sessions")).h(px(22.)).mx(px(8.)).mb(px(10.)))
             .child(self.session_list(window, cx));
         div()
             .flex_1()
@@ -74,12 +74,12 @@ impl StartWindow {
             .mb(px(12.))
             .text_size(px(29.))
             .font_weight(FontWeight::BOLD)
-            .child("Join");
+            .child(t!("Join"));
         let label = match names_copy {
-            true => heading("Folder Name").mt(px(6.)),
+            true => heading(t!("Folder Name")).mt(px(6.)),
             false => (div().flex_none())
                 .text_color(rgb(0xacb0b2))
-                .child("Invitation or server link"),
+                .child(t!("Invitation or server link")),
         };
         let leave_session = cx.listener(|this, _, _, cx| this.leave_session(cx));
         let field = div()
@@ -88,17 +88,17 @@ impl StartWindow {
             .on_mouse_down(MouseButton::Left, leave_session)
             .child(self.field().clone());
         let button = if names_copy {
-            green_button("choose-project", "Join")
+            green_button("choose-project", t!("Join"))
                 .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)))
         } else {
             // The green one is that of the chosen session, as soon as there are any.
             let button = match self.sessions().next() {
-                Some(_) => small_button("continue-link", "Continue").text_size(px(13.)),
-                None => green_button("continue-link", "Continue"),
+                Some(_) => small_button("continue-link", t!("Continue")).text_size(px(13.)),
+                None => green_button("continue-link", t!("Continue")),
             };
             button.on_click(cx.listener(|this, _, window, cx| this.follow_link(window, cx)))
         };
-        let checking = dim("Checking the server…".into()).into_any_element();
+        let checking = dim(t!("Checking the server…").into()).into_any_element();
         let message = match self.is_checking() {
             true => Some(checking),
             false => self.message().map(|it| it.into_any_element()),
@@ -216,10 +216,12 @@ impl StartWindow {
                 .child(dim(text).text_size(px(13.)))
         };
         if self.groups.is_empty() {
-            let server = "A server link shows all listed songs of a server. Whoever has the \
-                          server finds it in Settings › Sharing › Copy Link.";
+            let server = t!(
+                "A server link shows all listed songs of a server. Whoever has the server finds it \
+                 in Settings › Sharing › Copy Link."
+            );
             return list
-                .child(line("An invitation opens one song.".into()))
+                .child(line(t!("An invitation opens one song.").into()))
                 .child(line(server.into()));
         }
         let footer = if self.has_footer(cx) { FOOTER } else { 0. };
@@ -239,17 +241,19 @@ impl StartWindow {
                     .text_size(px(12.))
                     .text_color(theme::cycle())
                     .child(reason.clone());
-                let retry = widgets::button(format!("retry-sessions-{i}"), "Try Again")
+                let retry = widgets::button(format!("retry-sessions-{i}"), t!("Try Again"))
                     .on_click(cx.listener(move |this, _, _, cx| this.fetch(i, cx)));
                 let error = div().px(px(8.)).pb(px(7.)).flex().items_center().gap_2();
                 list = list.child(error.child(reason).child(retry));
             } else if group.sessions.is_empty() {
                 let message = if group.server.link().is_none() {
-                    "Add this server with a key to see its sessions."
+                    t!("Add this server with a key to see its sessions.")
                 } else if group.request.is_some() {
-                    "Loading sessions…"
+                    t!("Loading sessions…")
                 } else {
-                    "No sessions on this server yet. Projects that are shared through it appear here."
+                    t!(
+                        "No sessions on this server yet. Projects that are shared through it appear here."
+                    )
                 };
                 list = list.child(line(message.into()));
             }
@@ -277,7 +281,7 @@ impl StartWindow {
         let info = if rejoins {
             widgets::text(
                 "rejoin-warning",
-                "Rejoining will send changes made since you left to everyone.",
+                t!("Rejoining will send changes made since you left to everyone."),
             )
             .text_size(px(12.))
         } else if song.people.is_empty() {
@@ -290,8 +294,8 @@ impl StartWindow {
         };
         let local = copy.map(|(_, left)| {
             let text = match left {
-                true => "On this Mac · You left",
-                false => "On this Mac",
+                true => t!("On this Mac · You left"),
+                false => t!("On this Mac"),
             };
             let color = rgb(0xacb0b2);
             widgets::findable(div().relative(), "session-local", text)
@@ -398,9 +402,9 @@ fn session_button(
     cx: &Context<StartWindow>,
 ) -> Stateful<Div> {
     let label = match left {
-        None => "Join",
-        Some(false) => "Open",
-        Some(true) => "Rejoin",
+        None => t!("Join"),
+        Some(false) => t!("Open"),
+        Some(true) => t!("Rejoin"),
     };
     let button = match is_chosen {
         true => green_button("choose-project", label),
@@ -430,11 +434,11 @@ fn changed(song: &ListedSession) -> String {
 
 fn names(song: &ListedSession) -> String {
     let names: Vec<_> = song.people.iter().map(|it| &*it.name).collect();
-    names.join(", ")
+    names.join(t!(", " as list))
 }
 
 fn online(song: &ListedSession) -> String {
-    format!("{} online", names(song))
+    t!("{names} online", names = names(song))
 }
 
 /// One for each person, and one for whoever joins them.
@@ -466,7 +470,7 @@ fn people_lanes(people: &[PersonData]) -> Div {
                 note(format!("+{rest}")).debug_selector(|| "lane-more".into())
             }
             Some(person) => person_region(person, height),
-            None if i == people.len() => note("You".into())
+            None if i == people.len() => note(t!("You" as who).into())
                 .debug_selector(|| format!("lane-you-{i}"))
                 .rounded(px(4.))
                 .border_1()

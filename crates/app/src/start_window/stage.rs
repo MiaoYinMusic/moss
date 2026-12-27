@@ -137,7 +137,9 @@ impl StartWindow {
             return place.when(!is_told, |place| place.child(problem));
         }
         let is_damaged = picture.is_some_and(|it| it.as_ref().is_ok_and(|it| it.is_damaged));
-        let damaged = "The end of this song is damaged. Opening it keeps the damaged part in a separate file.";
+        let damaged = t!(
+            "The end of this song is damaged. Opening it keeps the damaged part in a separate file."
+        );
         let damaged = widgets::text("stage-problem", damaged);
         let damaged = damaged.flex_none().pl(px(SIGNS)).pt(px(9.));
         let lanes = self.arrangement(&recent.path);
@@ -165,7 +167,7 @@ impl StartWindow {
         let picture = self.pictures.get(&recent.path);
         let picture = picture.and_then(|it| it.as_ref().ok());
         let facts = match picture {
-            _ if recent.missing => vec![(None, "Not found".into())],
+            _ if recent.missing => vec![(None, t!("Not found").into())],
             Some(picture) => picture.facts(),
             None => Vec::new(),
         };
@@ -244,7 +246,7 @@ impl StartWindow {
     fn stage_button(&self, recent: &Recent, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let path = recent.path.clone();
         if recent.missing {
-            return widgets::button("forget-stage", "Remove from List")
+            return widgets::button("forget-stage", t!("Remove from List"))
                 .h(px(32.))
                 .px(px(16.))
                 .rounded(px(7.))
@@ -258,7 +260,7 @@ impl StartWindow {
         } else {
             "⌘↩"
         };
-        widgets::frame("open-stage", "Open")
+        widgets::frame("open-stage", t!("Open"))
             .h(px(32.))
             .px(px(16.))
             .gap(px(18.))
@@ -281,8 +283,8 @@ impl StartWindow {
         if names.is_empty() {
             return None;
         }
-        let all = names.join(", ");
-        let with = format!("Shared with {all}");
+        let all = names.join(t!(", " as list));
+        let with = t!("Shared with {all}", all);
         // Many names need the room for themselves.
         let shown = if names.len() > 2 { all } else { with.clone() };
         let row = div().w_full().flex().items_center().gap(px(9.));
@@ -326,7 +328,7 @@ impl StartWindow {
         let row = row
             .children(badges)
             .when(more > 0, |row| row.child(badge(more_people(more))));
-        (!names.is_empty()).then(|| row.tooltip(widgets::tip(names.join(", "))))
+        (!names.is_empty()).then(|| row.tooltip(widgets::tip(names.join(t!(", " as list)))))
     }
 }
 
@@ -373,8 +375,12 @@ impl Picture {
         };
         let mut facts = vec![(Some(Icon::Metronome), tempo.into())];
         if let Some(key) = self.key {
-            let mode = if key.is_minor() { "minor" } else { "major" };
-            facts.push((None, format!("{} {mode}", key.tonic()).into()));
+            let tonic = key.tonic();
+            let key = match key.is_minor() {
+                true => t!("{tonic} minor", tonic),
+                false => t!("{tonic} major", tonic),
+            };
+            facts.push((None, key.into()));
         }
         let seconds = self.seconds.round() as u64;
         let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -383,10 +389,7 @@ impl Picture {
             _ => format!("{hours}:{minutes:02}:{seconds:02}"),
         };
         facts.push((Some(Icon::Clock), length.into()));
-        let tracks = match self.tracks {
-            1 => "1 track".into(),
-            count => format!("{count} tracks"),
-        };
+        let tracks = t!(self.tracks, "{n} track" | "{n} tracks");
         facts.push((Some(Icon::Tracks), tracks.into()));
         facts
     }
@@ -490,7 +493,7 @@ fn paint(
         paint_lane(lane, waves.get(i), lane_area, window, cx);
     }
     if tracks > count {
-        let more = format!("and {} more tracks", tracks - count);
+        let more = t!(tracks - count, "and {n} more track" | "and {n} more tracks");
         text(
             more,
             // As the numbers of the bars, beside a playhead at the beginning.

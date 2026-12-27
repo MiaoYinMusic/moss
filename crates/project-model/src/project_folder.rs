@@ -159,17 +159,17 @@ impl fmt::Display for FolderError {
         let name = |path: &Path| {
             let name = path.file_name().unwrap_or(path.as_os_str());
             let name = name.to_string_lossy();
-            format!("“{}”", name.strip_suffix(".moss").unwrap_or(&name))
+            name.strip_suffix(".moss").unwrap_or(&name).to_owned()
         };
         match self {
             Self::AlreadyExists(path) => {
-                write!(f, "{} exists already; choose another name", name(path))
+                write!(f, "“{}” exists already; choose another name", name(path))
             }
-            Self::NotAProject(path) => write!(f, "{} is not a Moss project", name(path)),
-            Self::Damaged(path) => write!(f, "{} is damaged", name(path)),
+            Self::NotAProject(path) => write!(f, "“{}” is not a Moss project", name(path)),
+            Self::Damaged(path) => write!(f, "“{}” is damaged", name(path)),
             Self::InUse(path) => write!(
                 f,
-                "{} is open in another copy of Moss; close it there first",
+                "“{}” is open in another copy of Moss; close it there first",
                 name(path)
             ),
             Self::TooNew => ChangeError::TooNew.fmt(f),

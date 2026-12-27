@@ -209,21 +209,21 @@ impl Table {
     /// its full stop for a place in another one.
     fn known(&self, context: &str, english: &str) -> Option<String> {
         let patterns = self.patterns.get(context)?;
-        let find = |english: &str, is_capital| {
+        let find = |english: &str, is_capital, is_exact| {
             let bare = english.strip_suffix('.');
             let other = bare.map_or_else(|| format!("{english}."), str::to_owned);
             let ends = [english, &other];
-            // Exact ones first, as a pattern that ends with a value takes the full stop in.
-            let exact = ends.iter().find_map(|end| {
-                let entry = self.find(context, end)?;
-                Some((end, entry, vec![("n", "1".into())]))
-            });
-            let (end, entry, values) = exact.or_else(|| {
+            let (end, entry, values) = if is_exact {
+                ends.iter().find_map(|end| {
+                    let entry = self.find(context, end)?;
+                    Some((end, entry, vec![("n", "1".into())]))
+                })
+            } else {
                 let of = |it: &Pattern| {
                     (ends.iter()).find_map(|end| Some((end, it.entry, it.values(end)?)))
                 };
                 patterns.iter().find_map(of)
-            })?;
+            }?;
             let said = self.fill(entry, &values, is_capital);
             if *end == english {
                 return Some(said);
@@ -234,8 +234,11 @@ impl Table {
                 None => said.strip_suffix(stop).unwrap_or(&said).to_owned(),
             })
         };
-        let small = || with_first(english, |c| c.to_lowercase().collect());
-        find(english, false).or_else(|| find(&small(), true))
+        let small = with_first(english, |c| c.to_lowercase().collect());
+        // Exact ones first, as a pattern with a value at one end takes in what stands there.
+        [true, false].into_iter().find_map(|is_exact| {
+            find(english, false, is_exact).or_else(|| find(&small, true, is_exact))
+        })
     }
 
     /// Several messages can come joined. As few sentences as possible stay English, and the
@@ -497,12 +500,13 @@ macro_rules! t {
 /// - `n!("Save")` gives a [`Text`](crate::words::Text).
 /// - `n!("Check {file}", file = name)` gives the English as a `String`, such as for an error that
 ///   the log gets, too. The window passes it to [`say`](crate::words::say).
+/// - `n!("{name} is gone" as why, name = name)` is for a value `{why}` in another text.
 #[macro_export]
 macro_rules! n {
     ($text:literal) => {
         $crate::words::Text($text)
     };
-    ($text:literal, $($name:ident = $value:expr),+ $(,)?) => {
+    ($text:literal $(as $context:ident)?, $($name:ident = $value:expr),+ $(,)?) => {
         format!(concat!($text), $($name = $value),+)
     };
 }
@@ -680,6 +684,16 @@ msgstr "这台 Mac 上没有安装“{name}”。"
     }
 
     #[test]
+    fn an_exact_text_goes_before_a_pattern_also_with_a_capital_letter() {
+        let table = table(
+            "msgid \"the scan result is damaged\"\nmsgstr \"扫描结果已损坏\"\n\n\
+             msgid \"{name} is damaged\"\nmsgstr \"{name}已损坏\"\n",
+        );
+        assert_eq!(table.say("The scan result is damaged."), "扫描结果已损坏。");
+        assert_eq!(table.say("“Kit” is damaged."), "“Kit”已损坏。");
+    }
+
+    #[test]
     fn a_name_is_never_changed() {
         let table = table(
             "msgid \"Record\"\nmsgstr \"录音\"\n\n\
@@ -805,6 +819,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         assert_eq!(t!("Key" as sampler), "Key");
         assert_eq!((n!("Save").0, n!("Save").look_up()), ("Save", "Save"));
         assert_eq!(n!("{name} is on", name = "Kit"), "Kit is on");
+        assert_eq!(n!("{name} is on" as why, name = "Kit"), "Kit is on");
         assert_eq!(t!("{name} was removed", name), "Kit was removed");
         assert_eq!(
             t!("{b} {name}, {b} dB", name, b = format_args!("{db:+.1}")),
@@ -845,11 +860,78 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  server's owner."
             ),
             format!("{server}It stopped answering."),
+            format!(
+                "{server}Moss could not verify the certificate of 1.2. The local network may be \
+                 interfering. Check the network or ask the owner to check the server certificate."
+            ),
             format!("{server}This project has too many open connections on the sharing server."),
             format!("{mac}(It stopped answering.)"),
             format!("{mac}(Connection closed. Check the invite and reconnect.)"),
         ] {
             let said = table.say(&english).replace("Moss", "").replace("1.caf", "");
+            let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(!is_english, "{said}");
+        }
+    }
+
+    #[test]
+    fn why_a_server_cannot_be_added_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let network = "The local network may be interfering. Check the network or ask the owner \
+            to check the server certificate.";
+        for english in [
+            &format!("Moss could not verify the certificate of 1.2. {network}"),
+            &format!("The certificate of 1.2 is not valid for that name. {network}"),
+            "This server needs its server key to share a new project. Enter it in Settings → \
+             Sharing.",
+            "Enter a server key with exactly 64 hexadecimal characters.",
+        ] {
+            let said = table.say(english).replace("Moss", "");
+            let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(!is_english, "{said}");
+        }
+    }
+
+    /// Only the end of these is the end of a text of Moss.
+    #[test]
+    fn unknown_messages_stay_english_as_a_whole() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for english in [
+            "The list of something new is damaged. Move it aside.",
+            "Nothing new is a Moss project, and this is not a Moss project.",
+        ] {
+            assert_eq!(table.say(english), english);
+        }
+    }
+
+    #[test]
+    fn a_name_that_somebody_gave_stays_even_if_it_is_a_word_of_the_window() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let said = table.say("Making “Song” from the template “Empty”…");
+        assert_eq!(said, "正在用模板“Empty”创建“Song”…");
+        let said = table.say("This project connects to Key. Connect?");
+        assert_eq!(said, "这个项目通过 Key 共享。要连接吗？");
+    }
+
+    #[test]
+    fn why_a_plug_in_or_an_update_failed_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for english in [
+            "“1” on “2” does not run. It did not start: 1 changed since you allowed it. Answer in \
+             the Moss window. After a decline, let it ask again in Settings → Agents.",
+            "“1” on “2” does not run. It did not start: A new build of 1 arrived.",
+            "It did not start: 1 was removed.",
+            "It did not start: Moss could not check 1. 2. See Settings → Plug-ins.",
+            "Moss 0.3.0 is out. Quit Moss, move it to the Applications folder in the Finder and \
+             open it there. Where it is now, it cannot be updated.",
+            "Moss 0.3.0 could not be installed. The new version could not be copied",
+            "Moss could not get the new version. It took too long",
+        ] {
+            let said = table.say(english).replace("Moss", "");
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
         }

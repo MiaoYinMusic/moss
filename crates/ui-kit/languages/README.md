@@ -1,6 +1,6 @@
 # Languages of the window
 
-English stands in the code. Every other language is one file here, in the `.po` format of gettext, which programs for translators open. Until every window is translated, only a driven Moss can start in another language, with `--language zh-Hans`.
+English stands in the code. Every other language is one file here, in the `.po` format of gettext, which programs for translators open. For now only a driven Moss can start in another language, with `--language zh-Hans`.
 
 What Moss saves, shares, logs or tells an agent stays in English in every language. The history is translated only where the window shows it.
 
@@ -11,7 +11,7 @@ What Moss saves, shares, logs or tells an agent stays in English in every langua
 3. Run `python3 scripts/check-words.py --add`. It puts the missing entries into each file here.
 4. Translate them. An empty translation or a lost value ends the build with the line.
 
-A value stays as it is, so a track with the name Record is never translated. Only if its name is also a context, such as `{who}`, is it looked up there. So hand it over in English.
+A value stays as it is, so a track with the name Record is never translated. Only if its name is also a context, such as `{who}`, is it looked up there. So hand it over in English, marked with `n!("{name} is gone" as why, name = name)` if it comes from the window itself. And give no context the name of a value that people name, such as `{template}`.
 
 Crates below the window know no languages. They return finished English, and the window passes it to `words::say`, which finds the entry again. A text there only needs its entry, with a name for each value: `{file} is gone`. `{n}` stands for a number only, so `Parameter {n}` takes no other sentence for a parameter. For a label without values, `words::text("", label)` is fast enough while drawing. If fewer than six letters stand beside the values, as in `Input {n}`, the window needs a `t!` of its own.
 
@@ -21,7 +21,7 @@ If the check takes something for a text that nobody reads in the window, add a l
 
 ## See it in the window
 
-`MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories` plays the [stories](../../../docs/en/development/ui-tests.md#texts-in-other-languages) with invisible marks around each text that was looked up. A story fails if marks reach an id, the song, a file or an agent. `unmarked.txt` beside its pictures lists what the window showed without marks, and `stderr.log` names those that have a translation. With `long`, texts are 40% longer. Look at the pictures for words that are cut off.
+`MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories` plays the [stories](../../../docs/en/development/ui-tests.md#texts-in-other-languages) with invisible marks around each text that was looked up. A story fails if marks reach an id, the song, a file or an agent. `unmarked.txt` beside its pictures lists what the window showed without marks. If one of these texts has a translation, the story fails, too, and `stderr.log` names it. With `long`, texts are 40% longer. Look at the pictures for words that are cut off.
 
 ## Add a language
 
@@ -55,7 +55,17 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | people in the project | `成员` |
 | invitation, sharing server | `邀请`, `共享服务器` |
 | call | `通话` |
+| Join, Rejoin a shared project | `加入`, `重新加入` |
 | Leave a shared project | `离开` |
+| server key | `服务器密钥` |
+| agent, client | `智能体`, `客户端` |
+| bundle, build of a plug-in | `插件包`, `构建版本` |
+| Allow, Decline, Not Now | `允许`, `拒绝`, `以后` |
+| Settings → Sharing, in a sentence | `“设置 > 共享”` |
+| Maker of a plug-in | `生产企业` |
+| Software Monitoring | `软件监听`, like the other kinds of monitoring |
+| Recent Projects | `最近使用的项目` |
+| Empty, in the list of templates | `空项目` |
 | Autopunch | `自动插入` |
 | reverse | `倒转` |
 | normalize | `正常化` |

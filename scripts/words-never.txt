@@ -3,12 +3,44 @@
 
 # Only agents read these.
 crates/app/src/agents/mcp.rs
+crates/app/src/agents/mod.rs "Access was declined or disconnected. Ask the person before connecting again."
+crates/app/src/agents/mod.rs "Agents are off or the project closed. Open the project and check Settings → Agents."
+crates/app/src/agents/mod.rs "Disconnect an agent in Settings first."
 crates/app/src/agents/plugins/files.rs "Cancelled"
 crates/app/src/agents/plugins/files.rs "Give an absolute path to a .clap, .vst3 or .component folder outside the Moss profile."
 crates/app/src/agents/plugins/files.rs "Invalid plug-in record."
 crates/app/src/agents/plugins/files.rs "Keep every link and file inside the bundle."
 crates/app/src/agents/plugins/files.rs "Keep the bundle below 500 MB and 20,000 entries."
 crates/app/src/agents/plugins/files.rs "Plug-ins are not available on Linux yet."
+crates/app/src/agents/plugins/mod.rs "A bounce or freeze has to end first."
+crates/app/src/agents/plugins/mod.rs "Cancelled"
+crates/app/src/agents/plugins/mod.rs "Check permissions for Plug-ins. {e}"
+crates/app/src/agents/plugins/mod.rs "Check the Plug-ins folder permissions and reopen Moss."
+crates/app/src/agents/plugins/mod.rs "Check the bundle and try again. {e}"
+crates/app/src/agents/plugins/mod.rs "Check the bundle path. {e}"
+crates/app/src/agents/plugins/mod.rs "Choose a plug-in from plugin look."
+crates/app/src/agents/plugins/mod.rs "Could not save settings for {place}. The person can restart the plug-in in its slot and try again."
+crates/app/src/agents/plugins/mod.rs "Declined. Ask the person before trying again."
+crates/app/src/agents/plugins/mod.rs "Eight adds are waiting. Wait for a job to finish."
+crates/app/src/agents/plugins/mod.rs "Export between one and sixteen plug-ins in a bundle."
+crates/app/src/agents/plugins/mod.rs "Fix the scan failure and rebuild. {}\n{}"
+crates/app/src/agents/plugins/mod.rs "Give a unique plug-in id from plugin look."
+crates/app/src/agents/plugins/mod.rs "Moss could not make a key. {e}"
+crates/app/src/agents/plugins/mod.rs "Plug-in check"
+crates/app/src/agents/plugins/mod.rs "Reopen the plug-in library."
+crates/app/src/agents/plugins/mod.rs "Saving settings for {place}."
+crates/app/src/agents/plugins/mod.rs "The bundle changed. Finish building before adding it."
+crates/app/src/agents/plugins/mod.rs "The check stopped. Rebuild and try again."
+crates/app/src/agents/plugins/mod.rs "The former bundle was removed. Ask before adding it again."
+crates/app/src/agents/plugins/mod.rs "The installed build changed since the person allowed it, so Moss did not load it to compare settings."
+crates/app/src/agents/plugins/mod.rs "The path changed. Ask again."
+crates/app/src/agents/plugins/mod.rs "The person must allow this in the Moss window."
+crates/app/src/agents/plugins/mod.rs "The recording has to end first."
+crates/app/src/agents/plugins/mod.rs "This build no longer has {} ({}), which songs may use. Keep its id, build the new plug-in at another path, or remove the old one first."
+crates/app/src/agents/plugins/mod.rs "Use plugin guide in the MCP helper."
+crates/app/src/agents/plugins/mod.rs "Use plugin look and choose an added plug-in by name or id."
+crates/app/src/agents/plugins/mod.rs "Wait and try again. {e}"
+crates/app/src/agents/plugins/mod.rs "{} already belongs to another plug-in. Choose a new unique id or rebuild at its original path."
 crates/app/src/agents/tools.rs
 crates/app/src/agents/wire.rs
 crates/plugin-host/src/plugin_check.rs
@@ -16,10 +48,16 @@ crates/plugin-host/src/process/client.rs "cannot start a plugin process: {why}"
 crates/plugin-host/src/process/client.rs "the plugin {how}"
 
 # The command line, the report for GitHub, a benchmark, and what a wrong language file says
-# in the build.
+# in the build. On Linux also why there cannot be a window.
 crates/app/src/args.rs
 crates/app/src/benchmark/mod.rs
 crates/app/src/issue_report.rs
+crates/app/src/macos_linux.rs ", "
+crates/app/src/macos_linux.rs "DISPLAY"
+crates/app/src/macos_linux.rs "Install the Vulkan driver for your graphics card."
+crates/app/src/macos_linux.rs "Moss found no Vulkan GPU to draw with. {ADVICE}"
+crates/app/src/macos_linux.rs "Moss found no Vulkan GPU, only {} drawing on the CPU. {ADVICE}"
+crates/app/src/macos_linux.rs "Moss needs a Wayland or X11 desktop, and none of {} is set."
 crates/ui-kit/src/words/plural.rs
 
 # Drawings, a font, and the names of places where keys work.
@@ -47,9 +85,16 @@ crates/app/src/project_window/inspector.rs "{text} ms"
 crates/app/src/project_window/new_stack.rs "FX"
 crates/app/src/project_window/people_panel.rs "0 dB"
 crates/app/src/project_window/people_panel.rs "{:+.0} dB"
+crates/app/src/start_window/stage.rs "{slow} BPM"
+crates/app/src/start_window/stage.rs "{slow}–{fast} BPM"
 
-# The name of a file.
+# Names of files and projects, and of a thread.
+crates/app/src/presenters/projects.rs "Untitled"
+crates/app/src/presenters/projects.rs "{} Copy.moss"
 crates/app/src/project_window/export_dialog.rs "Audio"
+crates/app/src/start_window.rs "Moss sessions"
+crates/app/src/start_window.rs "Untitled"
+crates/app/src/start_window.rs "Untitled {number}"
 
 # Units.
 crates/effects/src/parameter.rs "12 dB/oct"
@@ -102,14 +147,18 @@ crates/plugin-host/src/vst3/editor.rs "IPlugView::attached"
 crates/plugin-host/src/vst3/factory.rs "Audio Module Class"
 
 # A unit, and what stays as it is in Logic Pro.
+crates/app/src/agents/mod.rs "AI"
 crates/app/src/audio_editor/paint.rs "{}    {ms:+.1} ms"
 crates/app/src/audio_editor/pitch.rs "{:+.1} ms"
 crates/app/src/audio_editor/pitch.rs "{:+} st"
+crates/app/src/effect_panel/paint.rs "−∞ dB"
 crates/app/src/menus/mod.rs "EqP"
 crates/app/src/mixer/channel_strip.rs "-inf"
 crates/app/src/mixer/channel_strip.rs "{} dB"
 crates/app/src/mixer/channel_strip.rs "{} · {} dB"
 crates/app/src/presenters/mixing.rs "SC · {}"
+crates/app/src/settings/window.rs "{ms:.1} ms"
+crates/app/src/settings/window.rs "{} kHz"
 crates/app/src/timeline/gain.rs "{} dB"
 crates/app/src/timeline/track_header.rs "Latch"
 crates/app/src/timeline/track_header.rs "Read"
@@ -129,3 +178,28 @@ crates/app/src/timeline/global_tracks/sections_and_markers.rs "Outro"
 crates/app/src/timeline/global_tracks/sections_and_markers.rs "Verse"
 crates/app/src/timeline/paint.rs "Take {take}"
 crates/app/src/timeline/paint.rs "Take {}"
+
+# Files, commands, addresses, a font and a short name, for Settings and updates. Also whose
+# name a new profile has, and that a thread ended too early.
+crates/app/src/agents/plugins/mod.rs "The check stopped."
+crates/app/src/settings/mod.rs "Musician"
+crates/app/src/settings/mod.rs "USER"
+crates/app/src/settings/plugins_tab.rs "AU"
+crates/app/src/settings/window.rs " --profile {}"
+crates/app/src/settings/window.rs "Claude Code"
+crates/app/src/settings/window.rs "Codex"
+crates/app/src/settings/window.rs "claude mcp add --scope user --transport stdio moss --"
+crates/app/src/settings/window.rs "codex mcp add moss --"
+crates/app/src/settings/window.rs "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+crates/app/src/settings/window.rs "{prefix} {} mcp{profile}"
+crates/app/src/updates/bundle.rs ".Moss update.app"
+crates/app/src/updates/bundle.rs "\npid=$1 app=$2\nshift 2\nwhile kill -0 \"$pid\" 2>/dev/null; do sleep 0.1; done\nexec /usr/bin/open -n \"$app\" --args \"$@\"\n"
+crates/app/src/updates/mod.rs "Contents/MacOS/moss"
+crates/app/src/updates/mod.rs "Release Notes.txt"
+crates/app/src/updates/release.rs "MiaoYinMusic/moss"
+crates/app/src/updates/release.rs "Moss {version}"
+crates/app/src/updates/release.rs "Moss.app"
+crates/app/src/updates/release.rs "Moss.zip"
+crates/app/src/updates/release.rs "application/vnd.github+json"
+crates/app/src/updates/release.rs "repos/{REPOSITORY}/releases/{page}"
+crates/app/src/updates/window.rs "Menlo"

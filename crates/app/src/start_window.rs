@@ -18,7 +18,7 @@ use crate::{widgets, widgets::theme};
 use moss_project_model::PersonId;
 use moss_project_session::{Profile, SavedServer, SharedCopy, Template};
 use moss_sharing::{Invite, ListedSession, ServerLink};
-use moss_ui_kit::words::Text;
+use moss_ui_kit::words::{self, Text};
 use picture::{Picture, Stamp};
 use std::rc::Rc;
 use std::time::Duration;
@@ -283,7 +283,7 @@ impl StartWindow {
             field
         });
         let invite = cx.new(|cx| {
-            let mut field = TextField::new("Paste a link", cx);
+            let mut field = TextField::new(t!("Paste a link"), cx);
             field.set_sensitive(true);
             field.set_tall(33.);
             field
@@ -406,7 +406,8 @@ impl StartWindow {
     }
 
     pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(error.into());
+        let error: SharedString = error.into();
+        self.error = Some(words::say(&error).into());
         self.note = None;
         cx.notify();
     }
@@ -745,12 +746,12 @@ impl StartWindow {
     fn folder_name(&mut self, field: &Entity<TextField>, cx: &mut Context<Self>) -> Option<String> {
         let name = field.read(cx).text().trim().to_owned();
         let why = if name.is_empty() {
-            "Enter a name."
+            t!("Enter a name.")
         } else if matches!(name.as_str(), "." | "..")
             || name.contains(['/', ':'])
             || name.chars().any(char::is_control)
         {
-            "Enter a name without a slash or colon."
+            t!("Enter a name without a slash or colon.")
         } else {
             return Some(name);
         };
@@ -778,7 +779,7 @@ impl StartWindow {
         } else if text.starts_with("moss") {
             self.set_error(why, cx);
         } else {
-            self.set_error("Paste an invitation or a server link.", cx);
+            self.set_error(t!("Paste an invitation or a server link."), cx);
         }
     }
 
@@ -1177,7 +1178,7 @@ impl StartWindow {
             Err(reason) => return self.set_error(reason, cx),
         };
         let Some(profile) = self.profile.clone() else {
-            return self.set_error("Open a Moss profile to add a server.", cx);
+            return self.set_error(t!("Open a Moss profile to add a server."), cx);
         };
         let server = SavedServer::from(link);
         let tls = profile.tls_options();
@@ -1246,7 +1247,7 @@ impl StartWindow {
                 let _ = send.send(result);
             });
         if let Err(error) = worker {
-            group.error = Some(format!("Couldn’t check this server. {error}"));
+            group.error = Some(t!("Couldn’t check this server. {error}", error));
             return;
         }
         group.error = None;
@@ -1257,7 +1258,7 @@ impl StartWindow {
                 match receive.try_recv() {
                     Ok(result) => break result,
                     Err(TryRecvError::Disconnected) => {
-                        break Err("Couldn’t check this server.".into());
+                        break Err(t!("Couldn’t check this server.").into());
                     }
                     Err(TryRecvError::Empty) => {
                         cx.background_executor()
@@ -1406,12 +1407,15 @@ impl StartWindow {
     }
 }
 
-/// A server that refuses a key speaks to whoever shares a project there.
+/// In the language of the window. A server that refuses a key speaks to whoever shares a project
+/// there.
 fn said_by_server(error: &std::io::Error) -> String {
     let reason = error.to_string();
     match reason.contains("needs its server key") {
-        true => "The server key is not right. Ask the owner of the server for a new link.".into(),
-        false => reason,
+        true => {
+            t!("The server key is not right. Ask the owner of the server for a new link.").into()
+        }
+        false => words::say(&reason),
     }
 }
 

@@ -50,9 +50,12 @@ fn gpu_problem(specs: Option<GpuSpecs>) -> Option<String> {
     }
 }
 
-/// Never deletes: removing a plug-in fails until Linux has a trash to move it to.
+/// Never deletes: removing a plug-in fails until Linux has a trash to move it to. An agent reads
+/// the error, too, so it is in English.
 pub(crate) fn trash(_path: &std::path::Path) -> Result<(), String> {
-    Err("Moving to the Trash is not available on Linux yet.".into())
+    Err(n!("Moving to the Trash is not available on Linux yet.")
+        .0
+        .into())
 }
 
 pub fn list_windows_in(_title: &str) {}
@@ -70,7 +73,8 @@ pub enum MicrophoneAccess {
     Denied,
 }
 
-pub const MICROPHONE_DENIED: &str = "Moss may not use the microphone.";
+/// See the one of the Mac.
+pub const MICROPHONE_DENIED: &str = n!("Moss may not use the microphone.").0;
 
 /// Linux has no permission to ask for; opening the input decides.
 pub fn microphone() -> MicrophoneAccess {
