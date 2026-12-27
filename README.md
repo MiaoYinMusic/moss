@@ -129,7 +129,7 @@ Issues are public. Omit invitations (`moss://…` or `moss+tls://…`) and serve
 
 ### Share an arrangement
 
-Work on the verse while your collaborator records a chorus. Listen independently or use **Play Together** to follow the same playhead and cycle range. `⌘Z` undoes your own edits. Moss skips the undo if it would overwrite the other person's work.
+Work on the verse while your collaborator records a chorus. Listen on your own or click **Together** to follow the same playhead and cycle range. `⌘Z` undoes your own edits. Moss skips the undo if it would overwrite the other person's work.
 
 ![Two copies of Moss showing the same arrangement in a shared project](docs/images/together.png)
 
@@ -191,7 +191,7 @@ To duck a bass line, open **Compressor** on Bass and choose the kick under **Sid
 
 </details>
 
-![Mixer channel strips with plug-in slots, pan controls and volume faders](docs/images/mixer.png)
+![Mixer channel strips with plug-in slots, pan controls and volume faders below tracks with volume automation](docs/images/mixer.png)
 
 ## Working together
 
