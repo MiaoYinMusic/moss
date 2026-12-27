@@ -93,11 +93,18 @@ fn half_width(on: bool, others: usize, shows: Shows) -> f32 {
     match (on, shows) {
         (false, Shows::Halves) => 44.0,
         (false, _) => 50.0,
-        (true, Shows::Halves) => WORD + end,
-        (true, Shows::Number) => WORD + FACE + end,
+        (true, Shows::Halves) => word() + end,
+        (true, Shows::Number) => word() + FACE + end,
         // With nobody there it waits, which takes the same place as one face.
-        (true, _) => WORD + hand_width(others) + end,
+        (true, _) => word() + hand_width(others) + end,
     }
+}
+
+/// Up to the first face. The bar has to know it before it draws, and in Chinese the word is
+/// half as long.
+fn word() -> f32 {
+    let is_short = t!("Together").chars().count() < 4;
+    if is_short { WORD - 27.0 } else { WORD }
 }
 
 fn hand_width(count: usize) -> f32 {
@@ -263,9 +270,10 @@ impl Together {
     ) -> Stateful<Div> {
         let (id, width) = match on {
             false => ("people-alone", 48.0),
-            true => ("people-together", 68.0),
+            true => ("people-together", (word() + 1.0).max(48.0)),
         };
-        self.choice(id, on, choose).h(px(24.0)).w(px(width))
+        let half = self.choice(id, on, choose);
+        half.h(px(24.0)).min_w(px(width)).px_1()
     }
 
     /// In the control bar.
@@ -294,7 +302,7 @@ impl Together {
         let row = div()
             .debug_selector(|| "together-faces".to_owned())
             .absolute()
-            .left(px(WORD))
+            .left(px(word()))
             .h_full()
             .flex()
             .items_center();

@@ -1816,9 +1816,9 @@ pub(crate) mod preview {
                             moving: name == "share-on-its-way",
                             missing: if name == "share-ask-files" { 2 } else { 0 },
                             not_moved: (name == "share-not-moved").then(|| {
-                                not_moved(
+                                moss_ui_kit::words::say(&not_moved(
                                     "Could not reach studio.moss.test:8443. Check the server.",
-                                )
+                                ))
                             }),
                         },
                         cx,

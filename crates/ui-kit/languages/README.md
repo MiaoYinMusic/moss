@@ -48,6 +48,12 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | bounce in place | `原位并轨` |
 | Share | `共享` |
 | session, a shared project on a server | `共享项目` |
+| Alone, Together (two halves of one switch) | `单独`, `一起` |
+| Play Together, Play Alone | `一起播放`, `单独播放` |
+| people in the project | `成员` |
+| invitation, sharing server | `邀请`, `共享服务器` |
+| call | `通话` |
+| Leave a shared project | `离开` |
 | Autopunch | `自动插入` |
 | reverse | `倒转` |
 | normalize | `正常化` |
