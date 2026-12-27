@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::super::project_folder::Scratch;
 use super::*;
-use crate::Document;
 use crate::alternatives::with_largest;
 use crate::project_folder::ProjectFolder;
+use crate::{AllSongs, Document};
 
 struct Versions {
     s: Session,
@@ -243,6 +243,17 @@ impl Versions {
         before
     }
 
+    /// Whether somebody who only looks sees in each what opens there.
+    fn look_at_all(&self, e: &Editor) {
+        let all = AllSongs::read(e.folder().unwrap().path()).unwrap();
+        let ids = e.alternatives().into_iter().map(|it| it.id);
+        assert!(all.last_changes().eq(ids.map(|id| (id, e.last_change(id)))));
+        for (id, _) in all.last_changes() {
+            let there = e.look_into(id).unwrap();
+            assert_eq!(all.song(id).as_ref(), Some(there.project()));
+        }
+    }
+
     /// Whether Moss shows the same after it is started again.
     fn restart(&mut self, who: usize) {
         self.restarts += 1;
@@ -254,6 +265,7 @@ impl Versions {
         let log = old.folder().unwrap().read_again().unwrap();
         let read = Editor::read(old.me(), 1, clock.clone(), log, old.alternative()).unwrap();
         assert_same(&old, &read);
+        self.look_at_all(&old);
         drop(old);
         let (new, repaired) = Editor::open_with(path, person(who), session, clock).unwrap();
         assert_eq!(repaired, None);

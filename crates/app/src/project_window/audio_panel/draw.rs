@@ -11,7 +11,7 @@ use moss_ui_kit::words;
 use super::*;
 use crate::commands::{ImportAudio, PlayProjectAudio, hint};
 use crate::project_window::history_panel::file_time;
-use crate::project_window::layout::CONTROL_BAR_HEIGHT;
+use crate::project_window::layout::BARS_HEIGHT;
 use crate::project_window::workspace::person_colour;
 use crate::timeline::files::MovingFile;
 use crate::widgets::icons::{Icon, icon};
@@ -416,6 +416,8 @@ impl AudioPanel {
             format!("{:.1} MB", overview.facts.bytes as f64 / 1_000_000.)
         } else {
             match uses {
+                // Another alternative needs it.
+                0 if audio.is_used() => t!("Not used here").into(),
                 0 => t!("Unused").into(),
                 n => t!(n, "{n} use" | "{n} uses"),
             }
@@ -455,7 +457,7 @@ impl AudioPanel {
             false,
         )
         .w(px(20.))
-        // An unused file has nothing to show.
+        // A file that is not used here has nothing to show.
         .when(audio.uses() == 0, |d| d.invisible())
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
@@ -759,8 +761,7 @@ impl Render for AudioPanel {
                 .child(widgets::panel_title(t!("Project Audio")))
                 .child(self.empty(cx));
         }
-        let large =
-            window.viewport_size().height >= px(CONTROL_BAR_HEIGHT + HEADER + 3. * LINE + DETAIL);
+        let large = window.viewport_size().height >= px(BARS_HEIGHT + HEADER + 3. * LINE + DETAIL);
         let mut body = div()
             .flex_1()
             .min_h_0()

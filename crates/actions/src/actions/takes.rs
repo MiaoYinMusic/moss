@@ -156,6 +156,7 @@ impl ActionRunner {
         region: &str,
         number: usize,
     ) -> Result<(ClipId, TakeId), Problem> {
+        self.check_alternative(session, self.alternative())?;
         let by = Agent {
             name: self.agent.clone(),
             task: 0,

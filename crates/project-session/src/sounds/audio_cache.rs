@@ -856,6 +856,11 @@ impl Files {
         Some(self.sound(hash)?.peaks.clone())
     }
 
+    pub fn all_peaks(&self) -> impl Iterator<Item = (FileHash, Arc<Peaks>)> {
+        let hashes = self.files.keys();
+        hashes.filter_map(|hash| Some((*hash, self.peaks(*hash)?)))
+    }
+
     pub fn samples_for(
         &self,
         zones: impl IntoIterator<Item = moss_project_model::Zone>,

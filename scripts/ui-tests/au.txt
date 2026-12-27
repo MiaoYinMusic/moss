@@ -1,6 +1,6 @@
 # MOSS_DRIVE_APPLE_AU=1 MOSS_TEST_HIDDEN_EDITOR=1 scripts/ui-tests/run-one-window.sh target/au scripts/ui-tests/au.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
 choose Unit.moss
 key cmd-shift-s

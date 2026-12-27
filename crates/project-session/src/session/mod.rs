@@ -1,5 +1,7 @@
 //! The open project: its life, its edits, and the order in which the parts work.
 
+pub(crate) mod alternatives;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -415,11 +417,11 @@ impl Session {
             check_media_tree(&folder.files())?;
         }
         self.stop_file();
-        let frozen = self.core.freeze_folder();
+        let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
-        if let Some((from, to)) = frozen.zip(self.core.freeze_folder())
-            && let Err(error) = freeze::copy_all(&from, &to)
+        if let Some(from) = before
+            && let Err(error) = freeze::copy_all(&from, path, &self.core.editor)
         {
             self.core.notice(format!(
                 "Some tracks are not frozen in the copy, because their files could not be \
@@ -473,7 +475,9 @@ impl Session {
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
-        self.automation.close(&mut self.core);
+        if let Err(error) = self.automation.close(&mut self.core) {
+            self.core.notice(error.to_string());
+        }
         self.core.engine.stop();
         let mut lost = self.recording.lost();
         lost.extend(self.close_sounds());

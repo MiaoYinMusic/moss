@@ -14,6 +14,7 @@ use gpui::{
     MissingGlyphSink, OwnedMenu, OwnedMenuItem, Pixels, PlatformTextSystem, RenderGlyphParams,
     Result, Size, TextRenderingMode,
 };
+use moss_project_model::{ChangeId, Editor};
 use moss_project_session::{Effect, Instrument, MidiEffect};
 use moss_ui_kit::words::{self, MARKS};
 
@@ -87,7 +88,14 @@ pub fn never_translated(markdown: &str) {
 }
 
 fn song(cx: &App) -> Option<String> {
-    application::project(cx).map(|it| format!("{:#?}", it.read(cx).project()))
+    application::project(cx).map(|it| text_of(it.read(cx).session().editor()))
+}
+
+/// The project does not say what the alternatives are called. Moss names only Main.
+fn text_of(editor: &Editor) -> String {
+    let mut alternatives = editor.alternatives();
+    alternatives.retain(|it| it.id != ChangeId::MAIN);
+    format!("{:#?}\n{alternatives:#?}", editor.project())
 }
 
 /// After each picture and before each step of a script.
@@ -350,6 +358,7 @@ impl PlatformTextSystem for Watched {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moss_project_model::{Person, PersonId};
 
     #[test]
     fn a_forgotten_text_is_noted_and_a_translation_in_the_wrong_place_is_a_mistake() {
@@ -410,6 +419,28 @@ mod tests {
         found.shown("\u{2063}Delete \u{2064}Bass\u{2063} now\u{2064}");
         found.note_names("");
         assert_eq!(Vec::from_iter(&found.unmarked), ["Volume"]);
+    }
+
+    #[test]
+    fn the_names_of_closed_alternatives_are_names_too() {
+        let folder = std::env::temp_dir().join(format!("moss-names-{}", std::process::id()));
+        let me = Person {
+            id: PersonId::generate(),
+            name: "Anna".into(),
+            colour: None,
+        };
+        let mut editor = Editor::create(&folder, me).unwrap();
+        editor.new_alternative("Chorus").unwrap();
+        editor.new_alternative("Verse").unwrap();
+        let mut found = Found::new(&MARKS[..2]);
+        // Nobody has given the name Main.
+        for name in ["Chorus", "Verse", "Main"] {
+            found.shown(name);
+        }
+        found.note_names(&text_of(&editor));
+        drop(editor);
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(Vec::from_iter(&found.unmarked), ["Main"]);
     }
 
     #[test]

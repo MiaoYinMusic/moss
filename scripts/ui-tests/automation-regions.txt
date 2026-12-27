@@ -1,25 +1,25 @@
 # scripts/ui-tests/run-one-window.sh target/automation-regions scripts/ui-tests/automation-regions.txt --demo --clips 0
 window main
-size 1440,900
+size 1440,928
 wait-idle
 key alt-cmd-s
 wait-idle
 click #tool-pencil
-drag 595,150 835,150
+drag 595,178 835,178
 wait-idle
 click #tool-pointer
 key a
 wait-idle
 # A ride under the region in bar 2 that goes on behind it.
-double 595,163
-double 655,190
-double 715,150
-double 775,200
-double 835,163
+double 595,191
+double 655,218
+double 715,178
+double 775,228
+double 835,191
 wait-state "61440 −0.4 dB, 92160 −19.7 dB, 122880 +6.0 dB, 153600 −36.6 dB, 184320 −0.4 dB"
 
 # Nothing moves before the answer. The old place is a line then.
-drag 650,141 1010,141
+drag 650,169 1010,169
 wait-for #automation-yes
 wait-state "start 61440 length 61440"
 shot question.png
@@ -31,7 +31,7 @@ key cmd-z
 wait-state "61440 −0.4 dB, 92160 −19.7 dB, 122880 +6.0 dB, 153600 −36.6 dB, 184320 −0.4 dB"
 wait-state "start 61440 length 61440"
 
-click 650,141
+click 650,169
 key cmd-x
 wait-for #automation-no "Leave Automation"
 key escape
@@ -39,7 +39,7 @@ wait-gone #automation-no
 
 # Onto a track without a curve. It has its old value again behind the copy.
 key cmd-c
-click 303,228
+click 303,256
 key cmd-v
 wait-for #automation-yes
 key enter
@@ -47,7 +47,7 @@ wait-state "0 −0.4 dB, 30720 −19.7 dB, 61440 +6.0 dB, 61440 0.0 dB"
 shot pasted.png
 
 # From now on without a question.
-click 650,141
+click 650,169
 key cmd-r
 wait-for #automation-remember
 click #automation-remember
@@ -56,26 +56,26 @@ shot remember.png
 click #automation-yes
 wait-state "122880 +6.0 dB, 122880 −0.4 dB, 153600 −19.7 dB, 184320 +6.0 dB, 184320 −0.4 dB"
 shot repeated.png
-right 1200,163
+right 1200,191
 wait-for "Move Track Automation with Regions"
 shot menu.png
 key escape
 wait-gone "Move Track Automation with Regions"
 
 # The send of the first track has nowhere to go on the second.
-click 303,143
+click 303,171
 click #new-send
 wait-for "New Bus"
 click "New Bus"
 wait-idle
-click 351,193
+click 351,221
 wait-for "Send to Bus 1"
 click "Send to Bus 1"
 wait-idle
-double 595,163
-double 655,190
+double 595,191
+double 655,218
 wait-idle
-drag 650,141 650,225
+drag 650,169 650,253
 wait-for "Send to Bus 1 did not go along. Inst 1 has no matching control that can take it."
 shot left-behind.png
 key cmd-,

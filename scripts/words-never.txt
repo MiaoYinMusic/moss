@@ -88,12 +88,13 @@ crates/app/src/project_window/inspector.rs "{text} ms"
 crates/app/src/project_window/new_stack.rs "FX"
 crates/app/src/project_window/people_panel.rs "0 dB"
 crates/app/src/project_window/people_panel.rs "{:+.0} dB"
-crates/app/src/start_window/stage.rs "{slow} BPM"
-crates/app/src/start_window/stage.rs "{slow}–{fast} BPM"
+crates/app/src/song_picture.rs "{slow} BPM"
+crates/app/src/song_picture.rs "{slow}–{fast} BPM"
 
-# Names of files and projects, and of a thread.
+# Names of files, projects and alternatives, and of a thread.
 crates/app/src/presenters/projects.rs "Untitled"
 crates/app/src/presenters/projects.rs "{} Copy.moss"
+crates/app/src/project_window/alternatives.rs "Alternative {n}"
 crates/app/src/project_window/export_dialog.rs "Audio"
 crates/app/src/start_window.rs "Moss sessions"
 crates/app/src/start_window.rs "Untitled"

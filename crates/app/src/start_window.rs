@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::presenters::projects::ProjectStore;
 use crate::project_window::people_panel::PersonData;
 use crate::project_window::workspace::free_colour;
+use crate::song_picture::{self, Picture, Stamp};
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::{Editor, Floating, MenuKeys, MenuLine, Menus};
 use crate::{widgets, widgets::theme};
@@ -19,7 +20,6 @@ use moss_project_model::{PersonId, file_name};
 use moss_project_session::{Profile, SavedServer, SharedCopy, Template};
 use moss_sharing::{Invite, ListedSession, ServerLink};
 use moss_ui_kit::words::{self, Text};
-use picture::{Picture, Stamp};
 use std::rc::Rc;
 use std::time::Duration;
 use waves::Waves;
@@ -30,7 +30,6 @@ mod frame;
 mod join;
 mod new_project;
 mod online;
-mod picture;
 mod recents;
 #[cfg(feature = "capture")]
 mod samples;
@@ -264,8 +263,6 @@ pub struct StartWindow {
     is_about_new: bool,
     /// What Moss does or has done, until there is something else to say.
     note: Option<SharedString>,
-    /// The toolbar is pressed, and moves the window with the pointer.
-    is_grabbed: bool,
 }
 
 impl EventEmitter<StartEvent> for StartWindow {}
@@ -339,7 +336,6 @@ impl StartWindow {
             error: None,
             is_about_new: false,
             note: None,
-            is_grabbed: false,
         };
         this.read_pictures(cx);
         this
@@ -558,8 +554,9 @@ impl StartWindow {
                 this.read_with(cx, |this, _| this.unread().map(Path::to_owned))
             {
                 let song = path.clone();
-                let picture = cx
-                    .background_spawn(async move { (picture::stamp(&song), Picture::read(&song)) });
+                let picture = cx.background_spawn(async move {
+                    (song_picture::stamp(&song), Picture::read(&song))
+                });
                 let (stamp, picture) = picture.await;
                 let _ = this.update(cx, |this, cx| {
                     if this.waves.as_ref().is_some_and(|it| it.song == path) {
@@ -597,7 +594,7 @@ impl StartWindow {
         let changed = cx.background_spawn(async move {
             let changed = known
                 .into_iter()
-                .filter(|(path, stamp)| picture::stamp(path) != *stamp);
+                .filter(|(path, stamp)| song_picture::stamp(path) != *stamp);
             changed.map(|(path, _)| path).collect::<Vec<_>>()
         });
         self.looking = Some(cx.spawn(async move |this, cx| {
@@ -1913,6 +1910,7 @@ pub(crate) mod preview {
                             by_invitation: false,
                             listing_error: None,
                             target,
+                            cannot_share: None,
                             from_here: is_host || name == "share-moving-new",
                             moving: name == "share-on-its-way",
                             missing: if name == "share-ask-files" { 2 } else { 0 },

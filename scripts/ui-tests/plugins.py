@@ -120,7 +120,7 @@ def story():
     build(code, command)
     bundle = work / "Name.clap"
 
-    anna.do("size 1560,900", "key cmd-,", "wait-idle", "window settings", 'click "Agents"',
+    anna.do("size 1560,928", "key cmd-,", "wait-idle", "window settings", 'click "Agents"',
             "size 640,480", "wait-idle", "click #allow-agents", "key cmd-w",
             "window main")
     anna.agents()

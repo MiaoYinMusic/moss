@@ -230,7 +230,8 @@ fn the_stack_dialog_gives_the_keys_back(cx: &mut TestAppContext) {
     for leave in [
         (|r: &mut Rig| r.press("escape", false)) as fn(&mut Rig),
         |r| r.click_widget("cancel-track"),
-        |r| r.click(point(px(5.), px(5.))),
+        // Below the title row, which moves the window.
+        |r| r.click(point(px(5.), px(TITLE_ROW_HEIGHT + 5.))),
         |r| r.cx.simulate_keystrokes("tab escape"),
     ] {
         r.open_stack_dialog();
@@ -404,12 +405,12 @@ fn many_long_names_do_not_change_the_stack_dialog(cx: &mut TestAppContext) {
     let all = r.all_tracks();
     assert_eq!(all.len(), 11);
     (r.document).update(r.cx, |w, cx| w.select_tracks(all[0], &all, false, cx));
-    r.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    r.cx.simulate_resize(MIN_WINDOW);
     r.open_stack_dialog();
     let [dialog, names, cancel] =
         ["new-stack", "stack-tracks", "cancel-track"].map(|id| r.cx.debug_bounds(id).unwrap());
     assert_eq!(dialog.size, few);
-    assert!(dialog.top() >= px(0.0) && dialog.bottom() <= px(480.0));
+    assert!(dialog.top() >= px(0.0) && dialog.bottom() <= MIN_WINDOW.height);
     assert!(names.left() > dialog.left() && names.right() < cancel.left());
     let new = r.makes_one(|r| r.press("f", false));
     assert_eq!(r.about_stack(new).2, all);

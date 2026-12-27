@@ -18,13 +18,13 @@ def select(name):
     anna.do("wait-idle", "shot " + name + ".png")
 
 
-together("size 1440,900", "size 1440,900")
+together("size 1440,928", "size 1440,928")
 (anna.folder / "riff.mid").write_bytes(riff())
 anna.do("key enter", "choose riff.mid", "key cmd-i", "wait-idle", "shot start.png")
 expect('"Line" Instrument')
-anna.do("click 300,844", "key enter")
+anna.do("click 300,872", "key enter")
 select("Synth")
-ben.do("click 300,844", "click #instrument-slot", "drag #knob-2001 #knob-2001+0,-16", "click #effect-close")
+ben.do("click 300,872", "click #instrument-slot", "drag #knob-2001 #knob-2001+0,-16", "click #effect-close")
 agree()
 anna.do("click #instrument-presets", "click #preset-3", "click #effect-close",
         "click #instrument-slot+41,0", "type Drums", "key enter")
@@ -37,29 +37,29 @@ with wave.open(str(anna.folder / "pluck.wav"), "wb") as f:
     f.setparams((1, 2, 48000, 0, "NONE", ""))
     f.writeframes(b"".join(struct.pack("<h", round(12500 * math.exp(-i/11500) *
                     math.sin(i * math.tau * 262 / 48000))) for i in range(48000)))
-anna.do("click 299,246", "key enter", "choose pluck.wav", "key cmd-shift-i")
+anna.do("click 299,274", "key enter", "choose pluck.wav", "key cmd-shift-i")
 anna.until('region "pluck"')
 anna.do("wait-idle", "shot imported.png")
-anna.do("drag 515,260 320,832")
+anna.do("drag 515,288 320,860")
 anna.until("here sample Ready")
 anna.do("shot after.png")
 ben.until("here sample Ready")
-anna.do("click 300,842", "click #instrument-slot")
+anna.do("click 300,870", "click #instrument-slot")
 anna.do("click #sampler-Loop", "wait-idle", "drag #sample-3 #sample-3+-145,0", "wait-idle",
-        "drag #sample-4 #sample-4+-85,0", "wait-idle", "move 410,120", "shot Sampler.png",
+        "drag #sample-4 #sample-4+-85,0", "wait-idle", "move 410,148", "shot Sampler.png",
         "click #tab-2040-1")
 expect('knob "" "Mode" One Shot')
 # Release a One Shot while it is playing, then switch to Classic with a loop.
 anna.do("click #zone-0", "click #tab-2040-0", "click #effect-close")
 agree()
 # Remove the old audio region. Only Sampler should be heard in the bounce.
-anna.do("click 515,260", "key backspace")
+anna.do("click 515,288", "key backspace")
 agree()
-ben.do("click 300,844", "click #instrument-slot", "click #knob-2000", 'click "Low Pass"',
+ben.do("click 300,872", "click #instrument-slot", "click #knob-2000", 'click "Low Pass"',
        "drag #knob-2001 #knob-2001+0,18", "click #effect-close")
 before = expect('knob "" "Filter" Low Pass')
 assert 'knob "" "Cutoff"' in before and 'region "pluck"' not in before
-ben.do("double 504,845", "wait-idle", "click #roll-pencil", "click 620,735", "shot notes.png")
+ben.do("double 504,873", "wait-idle", "click #roll-pencil", "click 620,763", "shot notes.png")
 after = agree()
 assert after.count("    note ") > before.count("    note "), after
 for command in ("key cmd-b", "choose shared.wav", "click #bounce-ok"):

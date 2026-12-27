@@ -68,6 +68,7 @@ pub(crate) enum Message {
     Instrument(TrackKey, u64, Option<Box<dyn AudioProcessor>>),
     Insert(TrackKey, usize, Option<Box<dyn AudioProcessor>>),
     Bypass(TrackKey, usize, bool),
+    Curves(TrackKey, usize),
     Preview(Option<Box<dyn AudioProcessor>>),
     Play,
     Stop(u64),
@@ -495,6 +496,11 @@ impl Renderer {
                 Message::Bypass(key, slot, bypassed) => {
                     if let Some(track) = self.track(key) {
                         track.set_bypass(slot, bypassed);
+                    }
+                }
+                Message::Curves(key, slot) => {
+                    if let Some(track) = self.track(key) {
+                        track.send_curves_again(slot);
                     }
                 }
                 Message::Preview(new) => self.replace_preview(new),

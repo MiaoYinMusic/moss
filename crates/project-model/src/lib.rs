@@ -42,7 +42,7 @@ pub use project::sampler_zones::{
     slice_set,
 };
 
-pub use alternatives::Alternative;
+pub use alternatives::{AllSongs, Alternative};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT};
 pub use change_table::Document;
 pub use conflicts::{EditConflict, Outcome};
@@ -53,7 +53,7 @@ pub use edit::{
     PitchTarget, QuantizeOptions, RegionAutomation, Retimed, Retiming, SavedMidiTake, Standing,
     Step, Stroke, begins_behind, passed_controls,
 };
-pub use editor::{Clock, EditError, Editor};
+pub use editor::{Clock, EditError, Editor, ReadAlternative};
 pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};
 pub use playback::freeze_key::{FreezeKey, LONGEST_TAIL_SECONDS};
 pub use playback::instrument_renders::{Fit, RenderJob};

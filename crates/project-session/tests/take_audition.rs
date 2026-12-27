@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bpm, Choice, ClipId, ClipTarget, Field, FileHash, FlexMode, FlexPoint, Loop,
-    NewMidiTake, NewNote, NewTake, NewTakes, OverlappingMidi, PitchNote, SlotId, Stroke,
+    Automated, Bpm, ChangeId, Choice, ClipId, ClipTarget, Field, FileHash, FlexMode, FlexPoint,
+    Loop, NewMidiTake, NewNote, NewTake, NewTakes, OverlappingMidi, PitchNote, SlotId, Stroke,
     TICKS_PER_QUARTER as Q, TakeId, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
@@ -468,6 +468,17 @@ fn a_take_replaces_only_its_track_until_release() {
         assert_eq!(rig.advance(MOMENT), other.advance(MOMENT));
     });
     assert_eq!(files(&rig.song()), saved);
+}
+
+#[test]
+fn a_take_that_is_tried_out_stays_in_its_alternative() {
+    let (mut rig, clip, id) = notes();
+    rig.new_alternative("Slow").unwrap();
+    rig.play_from(0);
+    rig.audition_take(clip, id, None, true).unwrap();
+    assert!(rig.auditioned_take().is_some());
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    assert!(rig.auditioned_take().is_none() && rig.transport().playing);
 }
 
 #[test]

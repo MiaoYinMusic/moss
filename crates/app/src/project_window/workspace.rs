@@ -76,8 +76,8 @@ pub struct Workspace {
     /// The first click of a double click has already collapsed the selection.
     before_name_click: Option<(TrackId, Vec<TrackId>)>,
     pub notices: Notices,
-    /// My step that undo has just refused.
-    blocked_undo: Option<ChangeId>,
+    /// My step that undo has just refused, and the alternative.
+    blocked_undo: Option<(ChangeId, ChangeId)>,
     lanes: HashMap<TrackId, Vec<Entry>>,
     locked: HashMap<SourceId, PersonId>,
     aliases: HashSet<ClipId>,
@@ -510,6 +510,12 @@ impl Workspace {
         self.session().peaks(file).or_else(demo)
     }
 
+    pub fn all_peaks(&self) -> HashMap<FileHash, Arc<Peaks>> {
+        let demo = self.demo_peaks.iter();
+        let demo = demo.map(|(file, peaks)| (*file, peaks.clone()));
+        demo.chain(self.session().all_peaks()).collect()
+    }
+
     /// The recordings of the demo are never missing.
     pub fn file_state(&self, file: FileHash) -> FileState {
         #[cfg(any(test, feature = "capture"))]
@@ -871,7 +877,10 @@ impl Workspace {
         let refused = self.blocked_undo.take();
         let mut blocked = None;
         self.change(cx, |session| {
-            let next = |session: &Session| session.editor().next_undo(SCOPE);
+            let next = |session: &Session| {
+                let editor = session.editor();
+                Some((editor.alternative(), editor.next_undo(SCOPE)?))
+            };
             let is_blocked =
                 |result: &Result<_, _>| matches!(result, Err(EditError::UndoBlocked { .. }));
             let mut result = session.undo(SCOPE);
@@ -1403,5 +1412,37 @@ fn a_blocked_step_is_in_the_way_of_undo_only_once(cx: &mut gpui::TestAppContext)
         assert_eq!(names(w), ["Organ", "Lead"]);
         w.redo(cx);
         assert_eq!(names(w), ["Organ", "Solo"]);
+    });
+}
+
+/// Somebody was told about the step in one alternative. Undo in another one asks again.
+#[cfg(test)]
+#[gpui::test]
+fn a_blocked_step_is_in_the_way_of_undo_in_each_alternative(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support::Rig;
+    use gpui::AppContext;
+    let rig = Rig::without_project("Anna");
+    let session = Session::create(&rig.song(), rig.setup()).unwrap();
+    let document = cx.new(|_| Workspace::new(session));
+    document.update(cx, |w, cx| {
+        w.edit(cx, |e| {
+            let keys = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_track(TrackKind::Instrument, "Lead", None)?;
+            e.rename_track(keys, "Piano")?;
+            e.set_agent(Some(moss_project_model::Agent {
+                task: 1,
+                name: "Helper".into(),
+            }));
+            e.rename_track(keys, "Organ")?;
+            e.set_agent(None);
+            Ok(())
+        })
+        .unwrap();
+        w.undo(cx);
+        w.session_mut().new_alternative("Slow").unwrap();
+        w.undo(cx);
+        assert_eq!(w.project().tracks_in_order().len(), 2);
+        w.undo(cx);
+        assert_eq!(w.project().tracks_in_order().len(), 1);
     });
 }

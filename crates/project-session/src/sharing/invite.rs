@@ -97,6 +97,12 @@ fn open_copy(
     }) {
         return Err(FolderError::AlreadyExists(path.to_owned()).into());
     }
+    if editor.alternatives().len() > 1 {
+        return Err(SessionError::say(
+            "Your copy of this song has alternatives, and Moss cannot share those yet. Move it \
+             to another folder and join again, to get a new copy.",
+        ));
+    }
     Ok(editor)
 }
 

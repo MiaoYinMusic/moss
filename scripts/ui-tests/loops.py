@@ -6,8 +6,8 @@ scripts/ui-tests/run-two-windows.sh target/loops scripts/ui-tests/loops.py
 import re
 
 BAR = 61_440
-# At 1600 x 960 with the global tracks, zoomed out three times. Each track is 84 high.
-VOCALS = 304 + 6 * 84
+# At 1600 x 988 with the global tracks, zoomed out three times. Each track is 84 high.
+VOCALS = 332 + 6 * 84
 
 
 def at(bar, part, pixels=0):
@@ -43,8 +43,8 @@ def bounce(name):
 
 
 print("1  Anna sings two bars and trims them with the lower half of the edge")
-both("size 1600,960")
-anna.do("click 359,688", "microphone 330", "key enter", "key cmd-k", "key r")
+both("size 1600,988")
+anna.do("click 359,716", "microphone 330", "key enter", "key cmd-k", "key r")
 anna.until("recording true")
 anna.do("wait 6.8", "key space", "wait-recorded", "microphone off", "key cmd-k", "key enter")
 anna.until("recording false")

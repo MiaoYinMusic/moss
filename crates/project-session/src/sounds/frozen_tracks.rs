@@ -108,14 +108,17 @@ impl Frozen {
 }
 
 impl FrozenTracks {
-    /// Once, when the project is there.
+    /// Once, when the project is there, and when another alternative is open.
     pub fn open(&mut self, core: &mut Core) {
+        let mut before = std::mem::take(&mut self.tracks);
         let files = core.freeze_folder().map(|folder| files_in(&folder));
         let project = core.editor.project();
         for (track, key, _) in files.and_then(Result::ok).unwrap_or_default() {
-            let mut frozen = Frozen::new(key, None);
+            // What both play goes on.
+            let sound = before.remove(&track).filter(|it| it.key == key);
+            let mut frozen = Frozen::new(key, sound.and_then(|it| it.sound));
             frozen.look_at(project, track);
-            if !frozen.fits {
+            if !frozen.fits || why_in_use(core, track).is_some() {
                 frozen.plays = Plays::Live;
             }
             self.tracks.insert(track, frozen);
@@ -123,7 +126,7 @@ impl FrozenTracks {
         self.tell(core);
     }
 
-    /// The project goes on in another folder, with copies of the files.
+    /// The song goes on in another project or alternative, with copies of the files.
     pub fn store_changed(&mut self, core: &mut Core) {
         let files = core.freeze_folder().map(|folder| files_in(&folder));
         let files = files.and_then(Result::ok).unwrap_or_default();
@@ -143,10 +146,7 @@ impl FrozenTracks {
         sounds: &Sounds,
         around: &Surroundings,
     ) -> Vec<TrackId> {
-        for track in core.editor.take_edited() {
-            // Otherwise an undo much later could freeze it by surprise.
-            self.give_up(core, track);
-        }
+        self.give_up_edited(core);
         let before: Vec<_> = self
             .tracks
             .iter()
@@ -298,6 +298,13 @@ impl FrozenTracks {
         }
         frozen.is_deleted = true;
         Ok(())
+    }
+
+    /// Otherwise an undo much later could freeze them by surprise.
+    pub fn give_up_edited(&mut self, core: &mut Core) {
+        for track in core.editor.take_edited() {
+            self.give_up(core, track);
+        }
     }
 
     /// Never plays this file again, even if it cannot be deleted.

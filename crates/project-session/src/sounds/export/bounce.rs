@@ -21,6 +21,7 @@ use crate::playback_plan::Need;
 use crate::sharing::Sharing;
 use crate::sounds::Sounds;
 use crate::sounds::background_task::Task;
+use crate::sounds::freeze;
 use crate::sounds::shared_renders::silence_nonsense;
 use crate::sounds::temporary_file::TemporaryFile;
 use crate::state::{Core, file_hash};
@@ -96,7 +97,7 @@ fn freeze_folder(core: &Core) -> Result<PathBuf, SessionError> {
     let folder = core
         .freeze_folder()
         .ok_or_else(|| SessionError::say("Save the project first."))?;
-    project_file::directory(&folder)
+    freeze::make(&folder)
         .map_err(|e| SessionError::Io("Moss cannot write into the folder of the project", e))?;
     Ok(folder)
 }

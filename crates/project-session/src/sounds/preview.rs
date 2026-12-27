@@ -56,7 +56,7 @@ impl Preview {
 }
 
 impl Core {
-    pub(super) fn end_preview(&mut self) {
+    pub(crate) fn end_preview(&mut self) {
         self.changed.files.extend(self.preview.file());
         if !matches!(self.preview, Preview::None) {
             self.preview = Preview::None;

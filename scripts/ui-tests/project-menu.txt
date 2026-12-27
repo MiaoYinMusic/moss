@@ -18,7 +18,7 @@ key cmd-a
 type Duet
 key enter
 window main
-size 1440,900
+size 1440,928
 wait-state "Duet"
 wait-idle
 # A shared project with a recording.

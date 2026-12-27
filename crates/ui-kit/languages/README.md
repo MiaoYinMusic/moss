@@ -57,6 +57,8 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | English | Chinese |
 | --- | --- |
 | project | `项目` |
+| Project Alternatives, alternative | `项目备选`, `备选` |
+| Main, the first alternative | `主版本` |
 | region | `片段` |
 | take, comp | `分段`, `合成` |
 | bounce | `并轨` |

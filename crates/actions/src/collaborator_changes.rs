@@ -61,7 +61,10 @@ impl ActionRunner {
         if left > 0 {
             others.insert("yours_more".into(), left.into());
         }
-        if let Some(start) = self.told.replace(s.editor().history_len()) {
+        let open = s.editor().alternative();
+        if let Some((of, start)) = self.told.replace((open, s.editor().history_len()))
+            && of == open
+        {
             self.news(s, start, &mut others);
         }
         (!others.is_empty()).then(|| others.into())
