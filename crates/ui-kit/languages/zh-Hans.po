@@ -54,6 +54,10 @@ msgctxt "month"
 msgid "Apr"
 msgstr "4月"
 
+msgctxt "search"
+msgid "Arpeggiator"
+msgstr "自动琶音器"
+
 msgid "As Played"
 msgstr "按演奏"
 
@@ -251,6 +255,10 @@ msgstr "重新打开这个项目后，请再次选择“共享”。"
 msgid "Choose another project folder. {error}"
 msgstr "请选择其他项目文件夹。{error}"
 
+msgctxt "search"
+msgid "Chord"
+msgstr "和弦"
+
 msgid "Chromatic"
 msgstr "半音阶"
 
@@ -284,6 +292,10 @@ msgstr "仍要关闭吗？"
 
 msgid "Closed Hat"
 msgstr "合音踏钹"
+
+msgctxt "search"
+msgid "Compressor"
+msgstr "压缩器"
 
 msgid "Configure Global Tracks…"
 msgstr "配置全局轨道…"
@@ -374,6 +386,10 @@ msgstr "深邃房间"
 msgid "Delay"
 msgstr "延迟"
 
+msgctxt "search"
+msgid "Delay"
+msgstr "延迟"
+
 msgid "Delay Ticks"
 msgstr "延迟音位"
 
@@ -453,6 +469,10 @@ msgstr "将音频文件或片段拖到这里来载入采样"
 msgid "Drum"
 msgstr "鼓"
 
+msgctxt "search"
+msgid "Drums"
+msgstr "鼓机"
+
 msgid "Dry"
 msgstr "干声"
 
@@ -463,6 +483,10 @@ msgstr "干爽律动"
 msgid "Dynamics"
 msgstr "动态"
 
+msgid "EQ"
+msgstr "均衡器"
+
+msgctxt "search"
 msgid "EQ"
 msgstr "均衡器"
 
@@ -599,8 +623,16 @@ msgstr "功能"
 msgid "Gain"
 msgstr "增益"
 
+msgctxt "search"
+msgid "Gain"
+msgstr "增益"
+
 msgid "Gain / Slope"
 msgstr "增益 / 斜率"
+
+msgctxt "search"
+msgid "Gate"
+msgstr "噪声门 门限"
 
 msgid "Generator"
 msgstr "发生器"
@@ -781,6 +813,10 @@ msgstr "长度"
 msgid "Level"
 msgstr "电平"
 
+msgctxt "search"
+msgid "Limiter"
+msgstr "限制器"
+
 msgid "Listen"
 msgstr "监听"
 
@@ -841,7 +877,7 @@ msgid "Making “{name}” from the template “{template}”…"
 msgstr "正在用模板“{template}”创建“{name}”…"
 
 msgid "Manufacturer"
-msgstr "厂商"
+msgstr "生产企业"
 
 msgid "Map from C1"
 msgstr "从 C1 映射"
@@ -1046,6 +1082,10 @@ msgstr "其他人有些文件已经传不过来了。再保存一次，就会略
 msgid "Note"
 msgstr "音符"
 
+msgctxt "search"
+msgid "Note Repeater"
+msgstr "音符重复"
+
 msgid "Nothing in this group fits this slot"
 msgstr "这个组里没有适合此插槽的插件"
 
@@ -1247,6 +1287,10 @@ msgstr "仍要退出吗？"
 msgid "Random"
 msgstr "随机"
 
+msgctxt "search"
+msgid "Randomizer"
+msgstr "随机化"
+
 msgid "Range"
 msgstr "范围"
 
@@ -1359,6 +1403,10 @@ msgstr "修复"
 msgid "Reverb"
 msgstr "混响"
 
+msgctxt "search"
+msgid "Reverb"
+msgstr "混响"
+
 msgid "Reverse"
 msgstr "倒转"
 
@@ -1392,6 +1440,10 @@ msgstr "橡胶贝斯"
 msgid "Sample"
 msgstr "采样"
 
+msgid "Sampler"
+msgstr "采样器"
+
+msgctxt "search"
 msgid "Sampler"
 msgstr "采样器"
 
@@ -1697,6 +1749,10 @@ msgstr "同步"
 msgid "Synth"
 msgstr "合成器"
 
+msgctxt "search"
+msgid "Synth"
+msgstr "合成器"
+
 msgid "Take Folder"
 msgstr "分段文件夹"
 
@@ -1869,6 +1925,10 @@ msgstr "移调 −1 个八度"
 msgid "Transpose −1 Semitone"
 msgstr "移调 −1 个半音"
 
+msgctxt "search"
+msgid "Transposer"
+msgstr "移调"
+
 msgid "Triangle"
 msgstr "三角波"
 
@@ -1927,6 +1987,10 @@ msgstr "“Plug-ins”必须是一个真正的文件夹。"
 msgid "Vel Filter"
 msgstr "力度滤音"
 
+msgid "Velocity"
+msgstr "力度"
+
+msgctxt "search"
 msgid "Velocity"
 msgstr "力度"
 

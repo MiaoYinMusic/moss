@@ -27,15 +27,11 @@ crates/ui-kit/src/text_field/mod.rs "Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText"
 
-# Names of effects and instruments, and units.
+# Units.
 crates/effects/src/parameter.rs "12 dB/oct"
 crates/effects/src/parameter.rs "24 dB/oct"
 crates/effects/src/parameter.rs "48 dB/oct"
-crates/effects/src/parameter.rs "Compressor"
-crates/effects/src/parameter.rs "Gate"
-crates/effects/src/parameter.rs "Limiter"
 crates/effects/src/parameter.rs "RMS"
-crates/instruments/src/parameters.rs "Drums"
 crates/sound-kit/src/lib.rs " Hz"
 crates/sound-kit/src/lib.rs " beats"
 crates/sound-kit/src/lib.rs " dB"

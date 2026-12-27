@@ -63,5 +63,13 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Play Surface | `弹奏表面` |
 | Key and Time in the control bar | `调`, `拍号` |
 | Div and Division in the control bar | `等份` for both |
+| Favorites, of plug-ins | `个人收藏` |
+| Attack, Decay, Sustain, Release | `起音`, `衰减`, `延音`, `释音` |
+| Filter, Cutoff, Resonance | `滤音器`, `截频`, `共振` |
+| Amp, the envelope of the volume | `振幅` |
+| Threshold | `阈值` |
+| Voice, of a synthesizer or a chord | `声部` |
+| slice, transient | `切片`, `瞬变` |
+| tick | `音位` |
 
-These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor.
+These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor. Their entries with the context `search` are only what a search in the plug-in menu finds, too. Several words can stand there.

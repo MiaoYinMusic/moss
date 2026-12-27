@@ -39,6 +39,14 @@ impl PluginChoice {
         self.built_in.is_some() || self.native.is_some() || self.midi.is_some()
     }
 
+    /// What a search finds beside the name of Moss's own, which stays English.
+    fn search_words(&self) -> &'static str {
+        let name = (self.built_in.map(Effect::name))
+            .or(self.native.map(Instrument::name))
+            .or(self.midi.map(MidiEffect::name));
+        name.map_or("", |name| words::text("search", name))
+    }
+
     fn format(&self) -> Option<Format> {
         Some(self.key.parse::<PluginId>().ok()?.format)
     }
@@ -965,6 +973,7 @@ fn matches_query(choice: &PluginChoice, query: &str) -> bool {
     // In both languages.
     let text = [
         &choice.name,
+        choice.search_words(),
         vendor,
         vendor_label(vendor),
         category,
