@@ -34,7 +34,7 @@ This comparison is for Logic Pro users and people designing the Moss interface. 
 - **Menus** include Moss, File, Edit, Track, Navigate, Record, Mix, Functions, View and Window. The Tracks area also has Edit, Functions and View. With notes selected, transposing from the menu changes only those notes. Unavailable commands such as Cut appear gray.
 - **Minimize** with ⌘M.
 - **Focus** in the mixer still lets Space play. Cut and Delete leave regions alone. Click the Tracks area to resume editing there. Settings opens in its own window, where single letters leave the project alone.
-- **The interface** currently uses English only. The Chinese edition uses the terms below for the documentation and a future Chinese interface. This table gives their English equivalents.
+- **The interface** is in English or Simplified Chinese and [follows the computer](../../../README.md#language) unless you choose. The Chinese window and the Chinese edition of these documents use the terms of Logic Pro in Chinese. This table gives their English equivalents.
 
 ## Terminology
 

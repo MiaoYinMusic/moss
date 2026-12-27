@@ -233,7 +233,7 @@ With Cycle off, put the playhead at bar 2 and press R. If the count-in is on, it
 - Moss keeps only the part you record inside the range. Start inside to record from there. If you press R while playing past the range and Cycle brings you back to it, recording waits for the next pass. If playback can’t reach the range, Moss refuses R. Stop before reaching it and nothing is added. Finish recording before changing Autopunch.
 - After ending the recording, press ⇧R to keep what you played on an instrument and the punch left out. What you recorded inside the range stays as it is. Pressing R clears what you played before it. If you never pressed R, ⇧R ignores the range.
 - With Cycle on, each pass records only the part of the range it reaches. Each complete audio pass becomes a take, even if the range is shorter than a bar. MIDI follows your choice of Merge or Take Folder.
-- A held key starts at the left end. A note struck up to a sixteenth early moves there too. Notes stop at the right end. Input Quantize keeps attacks inside the range.
+- A held key starts at the left end. A note struck up to a sixteenth early moves there too. Notes stop at the right end. MIDI Quantize keeps attacks inside the range.
 
 ### What becomes a take
 
@@ -249,7 +249,7 @@ With Cycle off, put the playhead at bar 2 and press R. If the count-in is on, it
 Choose **Take Folder** under Overlapping MIDI Recordings to keep each performance apart, notes, pedals and controllers included.
 
 - **With cycle on**, each pass in which you play something becomes a take. A pass spent listening or just letting go of a pedal or pitch wheel adds nothing. **With cycle off**, one recording is one take. An existing region becomes Take 1, even an empty one. A pass in which you only move a pedal or a wheel is kept as a take too, but does not play if another pass has notes.
-- **An early first beat.** With Autopunch and Input Quantize both off, a note that you strike up to a 32nd before the cycle jumps back moves to the first beat of the next pass, if you hold it longer after the jump than before it and play in that pass. Otherwise it stays at the end of its own pass and stops at the jump. At the edge between two regions, the same comparison counts, see below.
+- **An early first beat.** With Autopunch and MIDI Quantize both off, a note that you strike up to a 32nd before the cycle jumps back moves to the first beat of the next pass, if you hold it longer after the jump than before it and play in that pass. Otherwise it stays at the end of its own pass and stops at the jump. At the edge between two regions, the same comparison counts, see below.
 - While you record, you hear only what you play now on that track. The region and the passes before it are silent until you stop. With Autopunch this applies only inside the range.
 - The newest take plays. If you stop less than a bar into a later pass, Moss keeps that take but plays the one before it. A region that you only reached in that short pass goes on playing what it had.
 - A take holds all of the region. Outside the part you record, the first pass keeps what the region played, and each later pass keeps the pass before it. So you still hear a lead-in from before the cycle and, if you stop early, the end of the previous pass. Plug-in knob movements go into the take that plays.
