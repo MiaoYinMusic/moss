@@ -8,6 +8,7 @@ use gpui::{
 };
 use moss_project_model::{Bars, TICKS_PER_WHOLE, TempoMap, Ticks};
 use moss_project_session::{BounceRange, Format};
+use moss_ui_kit::words;
 
 use crate::musical_time::{Position, parse_position};
 use crate::project_window::workspace::Workspace;
@@ -72,8 +73,8 @@ impl BounceDialog {
         let (start, end) = self.proposed;
         match (read(&self.start, start), read(&self.end, end)) {
             (Some(start), Some(end)) if start < end => Ok((start, end)),
-            (Some(_), Some(_)) => Err("The end must come after the start.".into()),
-            _ => Err("Enter a bar, or bar, beat, division and tick: 9 1 1 1".into()),
+            (Some(_), Some(_)) => Err(t!("The end must come after the start.").into()),
+            _ => Err(t!("Enter a bar, or bar, beat, division and tick: 9 1 1 1").into()),
         }
     }
 
@@ -107,7 +108,7 @@ impl BounceDialog {
                 }
                 Ok(None) => {}
                 Err(problem) => {
-                    this.problem = Some(problem.into());
+                    this.problem = Some(words::say(&problem).into());
                     cx.notify();
                 }
             });
@@ -123,7 +124,7 @@ impl BounceDialog {
             // The control bar shows how far it is.
             Ok(_) => cx.emit(DismissEvent),
             Err(error) => {
-                self.problem = Some(error.to_string().into());
+                self.problem = Some(words::say(&error.to_string()).into());
                 cx.notify();
             }
         }
@@ -162,8 +163,8 @@ fn row(label: &'static str, content: impl IntoElement) -> Div {
 impl Render for BounceDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let formats = [
-            (Format::Pcm24, "bounce-24", "24-bit"),
-            (Format::Float32, "bounce-32", "32-bit float"),
+            (Format::Pcm24, "bounce-24", t!("24-bit")),
+            (Format::Float32, "bounce-32", t!("32-bit float")),
         ]
         .map(|(format, id, label)| {
             let is_chosen = self.format == format;
@@ -188,11 +189,11 @@ impl Render for BounceDialog {
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Bounce"),
+                    .child(t!("Bounce")),
             )
-            .child(row("Start", self.start.clone()))
-            .child(row("End", self.end.clone()))
-            .child(row("WAV file", div().flex().gap_1().children(formats)))
+            .child(row(t!("Start"), self.start.clone()))
+            .child(row(t!("End"), self.end.clone()))
+            .child(row(t!("WAV file"), div().flex().gap_1().children(formats)))
             .child(
                 div()
                     .text_xs()
@@ -201,9 +202,11 @@ impl Render for BounceDialog {
                         None => theme::text_dim(),
                     })
                     .child(self.problem.clone().unwrap_or_else(|| {
-                        "48 kHz, stereo. The level stays as it is, and the tail after the end \
-                         is kept."
-                            .into()
+                        t!(
+                            "48 kHz, stereo. The level stays as it is, and the tail after the end \
+                             is kept."
+                        )
+                        .into()
                     })),
             )
             .child(
@@ -212,11 +215,11 @@ impl Render for BounceDialog {
                     .justify_end()
                     .gap_2()
                     .child(
-                        widgets::button("bounce-cancel", "Cancel")
+                        widgets::button("bounce-cancel", t!("Cancel"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
-                        widgets::primary("bounce-ok", "Bounce…")
+                        widgets::primary("bounce-ok", t!("Bounce…"))
                             .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
                     ),
             );

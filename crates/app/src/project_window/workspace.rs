@@ -239,8 +239,11 @@ impl Workspace {
             self.agents.collect(session);
         }
         for (agent, name) in self.agents.take_saved_templates() {
-            self.notices
-                .tell(format!("{agent} saved the template “{name}”."));
+            self.notices.tell(n!(
+                "{agent} saved the template “{name}”.",
+                agent = agent,
+                name = name
+            ));
             crate::application::look_for_templates(cx);
             cx.notify();
         }
@@ -628,7 +631,7 @@ impl Workspace {
             })
         {
             self.complain(
-                "Select an audio or software instrument track to record.",
+                n!("Select an audio or software instrument track to record.").0,
                 cx,
             );
             return;
@@ -724,7 +727,7 @@ impl Workspace {
             .session()
             .audio_tracks(&self.session().selected_strips(track));
         let Some(lead) = tracks.iter().find(|&&t| t == track).or(tracks.first()) else {
-            return self.complain("Select an audio track to monitor its input.", cx);
+            return self.complain(n!("Select an audio track to monitor its input.").0, cx);
         };
         let on = !self.session().track_state(*lead).monitoring;
         let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
@@ -764,7 +767,7 @@ impl Workspace {
         });
         let Some(&lead) = tracks.iter().find(|&&t| t == track).or(tracks.first()) else {
             return self.complain(
-                "Choose an audio track or an instrument of your own to record, or use Take Over.",
+                n!("Choose an audio track or an instrument of your own to record, or use Take Over.").0,
                 cx,
             );
         };
@@ -884,8 +887,9 @@ impl Workspace {
             }
             result.map_err(|error| match blocked {
                 Some(_) => SessionError::Say(format!(
-                    "{} Undo again to leave it as it is and undo your step before it.",
-                    SessionError::from(error)
+                    "{} {}",
+                    SessionError::from(error),
+                    n!("Undo again to leave it as it is and undo your step before it.").0
                 )),
                 None => error.into(),
             })
@@ -929,8 +933,8 @@ impl Workspace {
     /// The button takes all that have changed, not only those of the newest message.
     pub fn offer_label(&self, offer: &Offer) -> SharedString {
         match offer {
-            Offer::MonitorAnyway => "Monitor Anyway".into(),
-            Offer::Unfreeze(_) => "Unfreeze".into(),
+            Offer::MonitorAnyway => t!("Monitor Anyway").into(),
+            Offer::Unfreeze(_) => t!("Unfreeze").into(),
             Offer::FreezeAgain => freeze_again(self.session().changed_since_freeze().len()),
         }
     }

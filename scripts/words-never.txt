@@ -23,6 +23,10 @@ crates/app/src/issue_report.rs
 crates/ui-kit/src/words/plural.rs
 
 # Drawings, a font, and the names of places where keys work.
+crates/app/src/project_window/mod.rs "Daw FirstTrack"
+crates/app/src/project_window/mod.rs "Daw TextField"
+crates/app/src/project_window/mod.rs "Daw"
+
 crates/app/src/audio_editor/paint.rs "AudioEditor TextField"
 crates/app/src/piano_roll/paint.rs "PianoRoll TextField"
 crates/app/src/timeline/paint.rs ".SystemUIFont"
@@ -31,6 +35,21 @@ crates/ui-kit/src/icons.rs
 crates/ui-kit/src/text_field/mod.rs "Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText Composing"
 crates/ui-kit/src/text_field/mod.rs "TextField EditingText"
+
+# Units, what stays as it is in Logic Pro, and the id of a button.
+crates/app/src/project_window/audio_panel/draw.rs "{:.1} MB"
+crates/app/src/project_window/audio_panel/draw.rs "{} · {} kHz{bits} · {channels} · {mb:.1} MB"
+crates/app/src/project_window/export_dialog.rs "LUFS"
+crates/app/src/project_window/inspector.rs "EqP"
+crates/app/src/project_window/inspector.rs "Out"
+crates/app/src/project_window/inspector.rs "{text} dB"
+crates/app/src/project_window/inspector.rs "{text} ms"
+crates/app/src/project_window/new_stack.rs "FX"
+crates/app/src/project_window/people_panel.rs "0 dB"
+crates/app/src/project_window/people_panel.rs "{:+.0} dB"
+
+# The name of a file.
+crates/app/src/project_window/export_dialog.rs "Audio"
 
 # Units.
 crates/effects/src/parameter.rs "12 dB/oct"

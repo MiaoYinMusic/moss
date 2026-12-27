@@ -1567,6 +1567,8 @@ impl Session {
             && !self.core.is_offline
         {
             let output = new.output.clone();
+            // An error can leave nothing that plays, and the window says why.
+            self.core.changed.devices = true;
             self.core.engine.set_output(output, new.buffer_frames)?;
         }
         self.core.preferences = new;

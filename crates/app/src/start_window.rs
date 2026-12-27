@@ -1497,7 +1497,9 @@ pub(crate) mod preview {
     use crate::project_window::people_panel::{
         CallData, PeopleData, PeoplePanel, PersonData, Transfer, TransferKind, VoiceData,
     };
-    use crate::project_window::share_dialog::{ShareData, ShareDialog, ShareState, share_button};
+    use crate::project_window::share_dialog::{
+        ShareData, ShareDialog, ShareState, not_moved, share_button,
+    };
     use gpui::{AnyView, App, HeadlessAppContext, size};
     use moss_project_session::ShareTarget;
     use std::{
@@ -1698,6 +1700,7 @@ pub(crate) mod preview {
                                 saved: i % 4 == 0,
                                 conflict: i == 2,
                                 can_undo: i % 4 != 0 && i % 3 == 0,
+                                by_agent: false,
                             })
                             .collect();
                         view.set_data(lines, cx);
@@ -1813,7 +1816,9 @@ pub(crate) mod preview {
                             moving: name == "share-on-its-way",
                             missing: if name == "share-ask-files" { 2 } else { 0 },
                             not_moved: (name == "share-not-moved").then(|| {
-                                "Could not reach studio.moss.test:8443. Check the server.".into()
+                                moss_ui_kit::words::say(&not_moved(
+                                    "Could not reach studio.moss.test:8443. Check the server.",
+                                ))
                             }),
                         },
                         cx,
