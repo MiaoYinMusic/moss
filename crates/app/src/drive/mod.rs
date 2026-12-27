@@ -857,7 +857,10 @@ impl Driver {
                         break;
                     }
                     if start.elapsed() >= timeout {
-                        fs::write("last-state.txt", now)?;
+                        // It stays there, so without the invitation.
+                        let public = now.lines().filter(|line| !line.starts_with("invite "));
+                        let public = public.collect::<Vec<_>>().join("\n");
+                        let _ = fs::write("last-state.txt", public);
                         bail!(
                             "State contains {text:?} {found} times instead of {count}. \
                              See last-state.txt."
@@ -1209,10 +1212,9 @@ impl Driver {
         let steps = (duration.as_millis().div_ceil(16) as u32).max(4);
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
+            // Also when it is late, the sound goes on between two steps.
             let delay = duration.mul_f32(t).saturating_sub(start.elapsed());
-            if !delay.is_zero() {
-                pause(delay, cx).await;
-            }
+            pause(delay.max(Duration::from_millis(5)), cx).await;
             self.move_to(from + (to - from) * t, mods, cx)?;
         }
         self.button(to, MouseButton::Left, false, 1, mods, cx)?;
@@ -1558,7 +1560,7 @@ mod tests {
         for _ in 0..4 {
             cx.run_until_parked();
             assert!(!finished.get());
-            cx.executor().advance_clock(FRAME);
+            cx.executor().advance_clock(Duration::from_millis(5));
         }
         cx.run_until_parked();
         assert!(finished.get());
