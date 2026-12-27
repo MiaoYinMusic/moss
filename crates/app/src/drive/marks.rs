@@ -1,6 +1,6 @@
 //! With `--language test` or `long`, every text that has been looked up carries marks. Scripts
-//! do not see them. What the window shows without them has been forgotten, and where nobody may
-//! read a translation, such as in the song, they are a mistake.
+//! do not see them. With `test`, what the window shows without them has been forgotten, and where
+//! nobody may read a translation, such as in the song, they are a mistake.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -14,7 +14,7 @@ use gpui::{
     MissingGlyphSink, OwnedMenu, OwnedMenuItem, Pixels, PlatformTextSystem, RenderGlyphParams,
     Result, Size, TextRenderingMode,
 };
-use moss_ui_kit::words::MARKS;
+use moss_ui_kit::words::{self, MARKS};
 
 use crate::{application, widgets};
 
@@ -22,6 +22,7 @@ use crate::{application, widgets};
 static FOUND: Mutex<Option<Found>> = Mutex::new(None);
 
 struct Found {
+    /// Two around each text, or the only one of `long`, which is a letter that a name can have.
     marks: &'static [char],
     /// What the window has shown without marks.
     unmarked: BTreeSet<String>,
@@ -92,6 +93,9 @@ pub fn look_around(cx: &App) {
 pub fn report(profile: &Path, code: ExitCode) -> ExitCode {
     let mut code = code;
     with(|found| {
+        if found.marks.len() == 1 {
+            return;
+        }
         let here = std::env::current_dir().unwrap_or_default();
         let is_story = |parent: &&Path| parent.canonicalize().is_ok_and(|it| it == here);
         let folder = profile.parent().filter(is_story).unwrap_or(profile);
@@ -110,6 +114,15 @@ pub fn report(profile: &Path, code: ExitCode) -> ExitCode {
         for mistake in &found.mistakes {
             eprintln!("{mistake}");
             code = ExitCode::FAILURE;
+        }
+        // It can come from a file of the window that is not done yet.
+        let is_done =
+            !include_str!("../../../../scripts/words-later.txt").contains("\ncrates/app/");
+        for text in found.unmarked.iter().filter(|text| words::is_known(text)) {
+            eprintln!("The window shows “{text}” in English, but it has a translation.");
+            if is_done {
+                code = ExitCode::FAILURE;
+            }
         }
     });
     code
@@ -133,14 +146,22 @@ impl Found {
     }
 
     fn shown(&mut self, text: &str) {
-        let mut pairs = text.as_bytes().windows(2);
-        let is_text = pairs.any(|pair| pair.iter().all(u8::is_ascii_alphabetic));
-        if is_text && !text.contains(self.marks) {
-            self.unmarked.insert(text.replace('\n', " "));
+        let [_, last] = self.marks else { return };
+        // A line can begin inside a text.
+        let first = text.chars().find(|c| self.marks.contains(c));
+        let begins_inside = usize::from(first == Some(*last));
+        for piece in text.split(self.marks).skip(begins_inside).step_by(2) {
+            let mut pairs = piece.as_bytes().windows(2);
+            if pairs.any(|pair| pair.iter().all(u8::is_ascii_alphabetic)) {
+                self.unmarked.insert(piece.trim().replace('\n', " "));
+            }
         }
     }
 
     fn keep_out(&mut self, place: &str, text: &str) {
+        if self.marks.len() == 1 {
+            return;
+        }
         for line in text.lines() {
             let clean = self.clean(line);
             if clean != line {
@@ -300,7 +321,13 @@ mod tests {
             })],
             disabled: false,
         }]);
-        assert_eq!(Vec::from_iter(&found.unmarked), ["Recent", "Rename", "øre"]);
+        // A sentence with two values, the end of a line, and a text that was cut off.
+        found.shown("\u{2063}to \u{2064}play\u{2063} for \u{2064}Anna");
+        found.shown("last words\u{2064}   Space\u{2063}and mo…");
+        assert_eq!(
+            Vec::from_iter(&found.unmarked),
+            ["Anna", "Recent", "Rename", "Space", "play", "øre"]
+        );
 
         let name = "\u{2063}New Group\u{2064}";
         let folder = std::env::temp_dir().join(format!("moss-marks-{}", std::process::id()));
@@ -330,16 +357,16 @@ mod tests {
 
     #[test]
     fn scripts_see_controls_without_marks_but_ids_and_fields_must_not_have_any() {
-        let mut found = Found::new(&MARKS[2..]);
+        let mut found = Found::new(&MARKS[..2]);
         let control = |id: &str, text: &str| widgets::Control {
             id: id.to_owned().into(),
             text: text.to_owned().into(),
             bounds: Bounds::default(),
         };
         let mut controls = [
-            control("save", "Saveøø"),
-            control("row-Saveøø", "Kit"),
-            control("text-field", "Mixø"),
+            control("save", "\u{2063}Save\u{2064}"),
+            control("row-\u{2063}Save\u{2064}", "Kit"),
+            control("text-field", "\u{2063}Mix\u{2064}"),
         ];
         found.controls(&mut controls);
         let clean = controls.map(|it| format!("{} {}", it.id, it.text));
@@ -351,5 +378,9 @@ mod tests {
                 "An id has what only the window may show: row-Save",
             ]
         );
+        let mut long = Found::new(&MARKS[2..]);
+        long.keep_out("The song", "Søren");
+        assert_eq!(long.clean("Saveøø"), "Save");
+        assert!(long.mistakes.is_empty());
     }
 }

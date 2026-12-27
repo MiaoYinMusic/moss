@@ -64,9 +64,9 @@ MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 Both launchers start Moss with this `--language`. With `test`, stories run as in English, because the driver takes the marks off before a script sees a text, an ID, a menu or a window title. When a hidden Moss quits, it does two things:
 
 - It fails if marks have reached a place that must stay English. These are IDs, text fields, the project, names proposed for new files, answers to agents and all files in the output directory. `stderr.log` names each place and text.
-- It lists every text that the window showed without marks in `unmarked.txt`. Names of files, plug-ins and people belong there. Anything else has not been marked in the code or has no translation yet. This list never fails a story.
+- It lists every text that the window showed without marks in `unmarked.txt`, also English values inside a marked sentence. Names of files, plug-ins and people belong there. Anything else has not been marked in the code or has no translation yet. This list never fails a story. But if one of its texts has a translation, the look-up was forgotten, and `stderr.log` says so. Once `scripts/words-later.txt` names no file of the app any more, that fails the story, too.
 
-With `long`, look at the screenshots for texts that are cut off. This run looks for lost marks too, but not in files that are not plain text, such as the project.
+With `long`, look at the screenshots for texts that are cut off. This run checks nothing else.
 
 To add a text or a language, see [Languages of the window](../../../crates/ui-kit/languages/README.md).
 
@@ -202,7 +202,7 @@ A computer can stall for half a second at any moment, above all the virtual Macs
 
 ## On GitHub
 
-`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs and in one part on Linux. It also packages `Moss.app` with `scripts/bundle.sh` and builds the Linux program. Changes that touch only documents skip these parts, except changes to `README.md`, because the Linux part takes its package list from there. `docs.yml` checks the documents and the texts of the window each time.
+`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs and in one part on Linux, where the stories run with `MOSS_DRIVE_LANGUAGE=test`. It also packages `Moss.app` with `scripts/bundle.sh` and builds the Linux program. Changes that touch only documents skip these parts, except changes to `README.md`, because the Linux part takes its package list from there. `docs.yml` checks the documents and the texts of the window each time.
 
 Open the failed part in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. The workflows have no keys and may only read, because anybody can open a pull request.
 

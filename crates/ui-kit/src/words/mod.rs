@@ -109,6 +109,13 @@ pub fn filled(english: &str, values: &[(&str, &dyn Display)]) -> Option<String> 
     Some(table.fill(entry, &values, false))
 }
 
+/// Whether a file has it, with any context. A driven Moss asks that about English that it shows.
+#[cfg(feature = "drive")]
+pub fn is_known(english: &str) -> bool {
+    let mut texts = CHOSEN.get().into_iter().flat_map(|it| it.texts.keys());
+    texts.any(|(_, it)| *it == english)
+}
+
 /// For a text that comes as finished English, from below the window or from another computer.
 /// What is not known stays as it is. That takes a while, so ask when the text arrives and not
 /// when it is drawn.
@@ -366,10 +373,14 @@ impl Language {
     }
 }
 
-/// Between two marks without a width, so that a text that nobody has looked up is seen.
+/// Its own words between two marks without a width, so that a text that nobody has looked up is
+/// seen, also as a value.
 #[cfg(any(test, feature = "drive"))]
 fn marked(text: &str) -> String {
-    format!("{}{text}{}", MARKS[0], MARKS[1])
+    let [first, last, _] = MARKS;
+    let text = text.replace('{', &format!("{last}{{"));
+    let text = text.replace('}', &format!("}}{first}"));
+    format!("{first}{text}{last}")
 }
 
 /// Two letters more for every five, at the ends of the words, so that lines break as before.
@@ -690,6 +701,11 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             }
         }
         assert_eq!(test.say("Save"), "\u{2063}Save\u{2064}");
+        // A value is outside, so that English in it is seen.
+        assert_eq!(
+            test.say("the file a.wav is gone"),
+            "\u{2063}the file \u{2064}a.wav\u{2063} is gone\u{2064}"
+        );
         assert_eq!(test.say("Unknown"), "Unknown");
         assert_eq!(longer("Save As… {name}, “OK”"), "Saveøø Asø… {name}, “OKø”");
         let sentence = "Projects that began with it stay as they are.";

@@ -64,9 +64,9 @@ MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 两个启动器都会用这个 `--language` 启动 Moss。设为 `test` 时，故事照英文的写法跑，因为脚本看到的文字、ID、菜单和窗口标题都已去掉标记。隐藏的 Moss 退出时会做两件事：
 
 - 标记进了必须保持英文的地方就算失败，包括 ID、文本框、工程、建议的新文件名、给智能体的回答，以及输出目录里的所有文件。`stderr.log` 写明每一处和它的文字。
-- 窗口里没有标记的文字都列在 `unmarked.txt` 里。文件、插件和人的名字本来就该在里面，其余的是代码里还没标记或还没有译文的。有这份清单不算失败。
+- 窗口里没有标记的文字都列在 `unmarked.txt` 里，有标记的句子里填进去的英文也算。文件、插件和人的名字本来就该在里面，其余的是代码里还没标记或还没有译文的。有这份清单不算失败。但如果其中某段文字已经有译文，就是忘了查，`stderr.log` 会指出来。等 `scripts/words-later.txt` 里不再有应用的文件，这也算失败。
 
-设为 `long` 时，看截图里有没有文字被截断。这时也会找漏出去的标记，但不查工程这类不是纯文本的文件。
+设为 `long` 时，看截图里有没有文字被截断。这时不查别的。
 
 怎样添加文字或语言，见[窗口的语言](../../../crates/ui-kit/languages)（英文）。
 
@@ -202,7 +202,7 @@ MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 
 ## 在 GitHub 上
 
-每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，在四台 Mac 上分四份同时跑，在 Linux 上再跑一份。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`，并编译一次 Linux 版程序。只改文档时跳过这五份，但改 `README.md` 不跳过，因为 Linux 那份从它读取要装的包。`docs.yml` 每次都检查文档和窗口里的文字。
+每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，在四台 Mac 上分四份同时跑，在 Linux 上再跑一份，那里的故事带着 `MOSS_DRIVE_LANGUAGE=test` 跑。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`，并编译一次 Linux 版程序。只改文档时跳过这五份，但改 `README.md` 不跳过，因为 Linux 那份从它读取要装的包。`docs.yml` 每次都检查文档和窗口里的文字。
 
 在 pull request 里打开失败的那一份，能看到同样的 `PASS` 和 `FAIL`。日志和截图在这次运行的页面下方 **Artifacts** 里，保留 7 天。谁都能开 pull request，所以这里没有任何密钥，权限也只有读取。
 
