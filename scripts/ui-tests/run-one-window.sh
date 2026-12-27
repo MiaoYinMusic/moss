@@ -22,12 +22,17 @@ import subprocess
 import sys
 
 binary, folder, script, *options = sys.argv[1:]
+if language := os.getenv("MOSS_DRIVE_LANGUAGE"):
+    options += ["--language", language]
 args = [os.path.abspath(binary), "--mute", "--drive", script, *options]
 if os.getenv("MOSS_DRIVE_VISIBLE") != "1":
     args.append("--drive-hidden")
 if os.getenv("MOSS_DRIVE_STRICT", "1") != "0":
     args.append("--drive-strict")
 os.chdir(folder)
+# Moss adds to it, because a story can start it more than once.
+if os.path.exists("unmarked.txt"):
+    os.remove("unmarked.txt")
 with open("stdout.log", "wb") as out, open("stderr.log", "wb") as err:
     child = subprocess.Popen(args, stdout=out, stderr=err)
     try:

@@ -65,6 +65,9 @@ jobs:
         run: cargo fetch --locked
       - name: scripts/test-all.sh ${{ matrix.checks }}
         timeout-minutes: 65
+        env:
+          # The same stories, which then also find a translation where none may be.
+          MOSS_DRIVE_LANGUAGE: ${{ runner.os == 'Linux' && 'test' || '' }}
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} scripts/test-all.sh ${{ matrix.checks }}
       - name: The app as for a release, without its signature
         if: matrix.part == 'lints and app'

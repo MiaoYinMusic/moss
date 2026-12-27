@@ -126,6 +126,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 - **文件面板**都经过 `file_dialogs.rs`，脚本才能替用户选文件。用脚本操作 Moss 的方法见 [界面测试](ui-tests.md)。
 - **图标**全部自己画，在 `ui-kit/src/icons.rs`。
 - **颜色**在 `ui-kit/src/theme.rs`。
+- 窗口里的**文字**用 `t!` 标记，译文在 `ui-kit/languages`。怎样添加文字或语言，见那里的[说明](../../../crates/ui-kit/languages)（英文）。
 - **参数面板**从[铃声示例](../../../crates/ui-kit/examples/bell.rs)开始。把参数表、当前值和自动化标记交给一个 `Parameters` 实体。用行、卡片和包络图排好控件，订阅 `Edit`。控件库负责拖动和输入。应用补上插槽，处理撤销，保留均衡器的频段规则、波形和切片。
 
 ### 选择与联动

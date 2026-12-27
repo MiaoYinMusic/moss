@@ -188,8 +188,8 @@ fn a_long_menu_scrolls_to_the_marked_line(cx: &mut TestAppContext) {
         let list = r.cx.debug_bounds("menu-view-list").unwrap();
         list.contains(&r.center(line))
     };
-    let first = Command::of::<ToggleCatch>().label;
-    let last = Command::of::<ZoomVerticalOut>().label;
+    let first = Command::of::<ToggleCatch>().label();
+    let last = Command::of::<ZoomVerticalOut>().label();
     assert!(is_seen(&mut r, first) && !is_seen(&mut r, last));
     r.press("up", false);
     r.frames();

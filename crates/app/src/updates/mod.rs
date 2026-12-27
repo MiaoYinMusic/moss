@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{App, AppContext, Global};
+use moss_ui_kit::words;
 
 use self::bundle::Bundle;
 use self::release::{Problem, SIGNER, Source, Staged};
@@ -192,11 +193,12 @@ pub fn take_news(cx: &mut App) -> Vec<String> {
 /// Moss > Check for Updates.
 pub fn check(cx: &mut App) {
     if !cx.has_global::<Updates>() {
-        let detail = format!(
+        let detail = t!(
             "It was built from source and does not update itself. The releases are on \
-             github.com/{REPOSITORY}/releases."
+             github.com/{repository}/releases.",
+            repository = REPOSITORY
         );
-        let message = format!("This is Moss {}.", Version::current());
+        let message = t!("This is Moss {version}.", version = Version::current());
         return application::tell_in_dialog(&message, &detail, cx);
     }
     if ready(cx).is_some() {
@@ -278,7 +280,8 @@ fn finish(result: Result<Option<Staged>, Problem>, cx: &mut App) {
                 window::refresh_offer(cx);
             }
             if is_awaited {
-                let message = format!("Moss {} is the newest version.", Version::current());
+                let version = Version::current();
+                let message = t!("Moss {version} is the newest version.", version);
                 application::tell_in_dialog(&message, "", cx);
             }
         }
@@ -287,7 +290,8 @@ fn finish(result: Result<Option<Staged>, Problem>, cx: &mut App) {
             let is_new = updates.problem.as_ref() != Some(&text);
             if is_awaited {
                 updates.problem = Some(text.clone());
-                application::tell_in_dialog("Moss could not be updated.", &text, cx);
+                let detail = words::say(&text);
+                application::tell_in_dialog(t!("Moss could not be updated."), &detail, cx);
             } else if is_new && matches!(problem, Problem::Lasting(_)) {
                 updates.problem = Some(text.clone());
                 say(text, cx);

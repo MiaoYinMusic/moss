@@ -147,7 +147,14 @@ impl StartWindow {
                         false => it.children(people),
                     }),
             )
-            .child(dim(when).flex_none().w(px(when_room)).text_right())
+            .child(
+                // A date is longer in other languages.
+                dim(when)
+                    .debug_selector(move || format!("recent-when-{i}"))
+                    .flex_none()
+                    .min_w(px(when_room))
+                    .text_right(),
+            )
             .cursor_pointer()
             .hover(|style| style.bg(theme::card()))
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {

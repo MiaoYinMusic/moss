@@ -578,16 +578,16 @@ fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut T
         labels,
         [
             "Capture as Recording",
-            OVERLAPPING_AUDIO,
+            OVERLAPPING_AUDIO.0,
             "Take Folder",
             "New Region",
-            OVERLAPPING_MIDI,
+            OVERLAPPING_MIDI.0,
             "Take Folder",
             "Merge"
         ]
     );
     // The heading is no button.
-    r.click_widget(OVERLAPPING_AUDIO);
+    r.click_widget(OVERLAPPING_AUDIO.0);
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
     r.click_widget("New Region");
     assert_eq!(r.shell(|s| s.open_popup), None);
@@ -598,7 +598,7 @@ fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut T
     r.frames();
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
     // The group for notes has an item with the same name. This one is above New Region.
-    let [heading, below] = [OVERLAPPING_AUDIO, "New Region"].map(|it| r.center(it));
+    let [heading, below] = [OVERLAPPING_AUDIO.0, "New Region"].map(|it| r.center(it));
     r.click(point(below.x, (heading.y + below.y) / 2.0));
     assert_eq!(chosen(&mut r), TakeFolder);
     assert!(!r.transport().recording && !r.is_playing());
@@ -795,7 +795,7 @@ fn whether_notes_become_takes_is_chosen_in_the_same_menus(cx: &mut TestAppContex
     let button = r.center("record");
     r.right_click(button);
     // The group for audio has an item with the same name. This one is above Merge.
-    let [heading, below] = [OVERLAPPING_MIDI, "Merge"].map(|it| r.center(it));
+    let [heading, below] = [OVERLAPPING_MIDI.0, "Merge"].map(|it| r.center(it));
     r.click(point(below.x, (heading.y + below.y) / 2.0));
     assert_eq!(chosen(&mut r), OverlappingMidi::TakeFolder);
     r.right_click(button);

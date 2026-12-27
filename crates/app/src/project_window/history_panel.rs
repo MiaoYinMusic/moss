@@ -314,11 +314,25 @@ impl Render for HistoryPanel {
 
 pub(crate) fn local_time(time: SystemTime) -> (String, String) {
     let Some([_, min, hour, day, month, year, ..]) = local_fields(time) else {
-        return ("Unknown date".into(), "—".into());
+        return (t!("Unknown date").into(), "—".into());
     };
-    let month = &MONTHS[month as usize][..3];
+    let month = [
+        t!("Jan" as month),
+        t!("Feb" as month),
+        t!("Mar" as month),
+        t!("Apr" as month),
+        t!("May" as month),
+        t!("Jun" as month),
+        t!("Jul" as month),
+        t!("Aug" as month),
+        t!("Sep" as month),
+        t!("Oct" as month),
+        t!("Nov" as month),
+        t!("Dec" as month),
+    ][month as usize];
+    let year = i64::from(year) + 1900;
     (
-        format!("{month} {day}, {}", i64::from(year) + 1900),
+        t!("{month} {day}, {year}", month, day, year),
         format!("{hour:02}:{min:02}"),
     )
 }

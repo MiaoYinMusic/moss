@@ -22,7 +22,7 @@ scripts/test-all.sh
 
 日志在 `target/test-all/名字.log`，截图和并轨文件在旁边的 `target/test-all/名字/`，再跑同一项时会清空。设了 `CARGO_TARGET_DIR` 就放在那里面。
 
-为了每次测的都一样，它不理会手动试验留下的 `MOSS_*` 环境变量，只认 `MOSS_DRIVE_TIMEOUT`（每个故事最多多少秒，默认 300）。故事用的是它先编译好的发布版，编译不过就不跑故事。
+为了每次测的都一样，它不理会手动试验留下的 `MOSS_*` 环境变量，只认 `MOSS_DRIVE_TIMEOUT`（每个故事最多多少秒，默认 300）和 `MOSS_DRIVE_LANGUAGE`（见[下文](#其他语言的文字)）。故事用的是它先编译好的发布版，编译不过就不跑故事。
 
 中途停掉时，正在跑的那一项也会一起结束。每项检查和每次编译最多跑一小时。截图和脚本没检查的状态要自己看。
 
@@ -41,7 +41,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 两个启动器的默认超时时间都是 300 秒。超时后最多再给 30 秒收尾，然后强制结束还在运行的子进程，返回 124。时限用 `MOSS_DRIVE_TIMEOUT=600` 改。设 `MOSS_DRIVE_BUILD=0` 就不再编译，例如同时启动两个 Moss 时。`run-one-window.sh` 还可设 `MOSS_DRIVE_VISIBLE=1` 和 `MOSS_DRIVE_STRICT=0`。
 
-也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。
+也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。`--language zh-Hans` 以中文启动 Moss。`--language test` 在每条查过译文的文字两端加上看不见的标记，`--language long` 把这些文字加长 40%。正式发布的 Moss 没有这个选项。
 
 直接运行时配置文件夹在临时目录，可用 `--profile` 或 `MOSS_DRIVE_SETTINGS` 指定。新工程的默认位置是配置文件夹里的 `Projects/`，不会碰 `~/Music`。
 
@@ -54,6 +54,21 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 隐藏时不用声卡，Moss 按时钟离线渲染。电脑卡住一会儿以后，Moss 把缺的声音和麦克风信号一块一块按顺序补上，所以电脑慢也不会把一遍录音切成几段。设了 `MOSS_DRIVE_VISIBLE=1` 就用真实的声卡，这时卡顿可能打断录音。
 
 隐藏时不创建插件窗口，`state` 里仍记为 `window open`。设了 `MOSS_TEST_HIDDEN_EDITOR=1` 时，Audio Unit 会真的创建编辑器，但不显示在屏幕上。
+
+## 其他语言的文字
+
+```sh
+MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
+```
+
+两个启动器都会用这个 `--language` 启动 Moss。设为 `test` 时，故事照英文的写法跑，因为脚本看到的文字、ID、菜单和窗口标题都已去掉标记。隐藏的 Moss 退出时会做两件事：
+
+- 标记进了必须保持英文的地方就算失败，包括 ID、文本框、工程、建议的新文件名、给智能体的回答，以及输出目录里的所有文件。`stderr.log` 写明每一处和它的文字。
+- 窗口里没有标记的文字都列在 `unmarked.txt` 里，有标记的句子里填进去的英文也算。文件、插件和人的名字本来就该在里面，其余的是代码里还没标记或还没有译文的。有这份清单不算失败。但如果其中某段文字已经有译文，就是忘了查，`stderr.log` 会指出来。等 `scripts/words-later.txt` 里不再有应用的文件，这也算失败。M、S 这样只有一个字母的标签不会列出来。
+
+设为 `long` 时，看截图里有没有文字被截断。这时不查别的。
+
+怎样添加文字或语言，见[窗口的语言](../../../crates/ui-kit/languages)（英文）。
 
 ## 示例
 
@@ -187,7 +202,7 @@ MOSS_INSTRUMENT="乐器名" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 
 ## 在 GitHub 上
 
-每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，在四台 Mac 上分四份同时跑，在 Linux 上再跑一份。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`，并编译一次 Linux 版程序。只改文档时跳过这五份，但改 `README.md` 不跳过，因为 Linux 那份从它读取要装的包。`docs.yml` 每次都检查文档。
+每个 pull request 和 `main` 上的每次修改，`.github/workflows/tests.yml` 都会跑 `scripts/test-all.sh`，在四台 Mac 上分四份同时跑，在 Linux 上再跑一份，那里的故事带着 `MOSS_DRIVE_LANGUAGE=test` 跑。它还用 `scripts/bundle.sh` 打包一次 `Moss.app`，并编译一次 Linux 版程序。只改文档时跳过这五份，但改 `README.md` 不跳过，因为 Linux 那份从它读取要装的包。`docs.yml` 每次都检查文档和窗口里的文字。
 
 在 pull request 里打开失败的那一份，能看到同样的 `PASS` 和 `FAIL`。日志和截图在这次运行的页面下方 **Artifacts** 里，保留 7 天。谁都能开 pull request，所以这里没有任何密钥，权限也只有读取。
 
@@ -222,9 +237,9 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 
 ## 同时维护两种语言
 
-修改文档时同时更新中英文。`scripts/test-all.sh docs` 先跑 `python3 scripts/check-docs.py --self-test`，再跑 `python3 scripts/check-docs.py`。
+修改文档时同时更新中英文。`scripts/test-all.sh docs` 先跑 `python3 scripts/check-docs.py --self-test`，再跑 `python3 scripts/check-docs.py`。然后用 `scripts/check-words.py` 同样跑两遍，找出窗口里没有标记或没有译文的文字。
 
-它核对两种语言的文件、标题层级、代码块语言、表格行数、列表项和图片数，也检查相对链接、锚点、跨语言链接、英文正文、操作清单和源码中的文档路径。还检查段落内的粗体标记是否成对、标题和代码块前是否空行。
+`check-docs.py` 核对两种语言的文件、标题层级、代码块语言、表格行数、列表项和图片数，也检查相对链接、锚点、跨语言链接、英文正文、操作清单和源码中的文档路径。还检查段落内的粗体标记是否成对、标题和代码块前是否空行。
 
 ## 故事和截图
 

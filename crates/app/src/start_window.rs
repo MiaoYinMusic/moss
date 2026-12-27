@@ -2395,6 +2395,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_long_date_is_not_cut_off(cx: &mut TestAppContext) {
+        let (view, cx) = with_a_long_song(cx);
+        cx.simulate_resize(size(px(976.), px(640.)));
+        let width = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.debug_bounds("recent-when-0").unwrap().size.width
+        };
+        let english = width(cx);
+        view.update(cx, |view, cx| {
+            view.data.recents[0].when = "2026年12月24日 · 10:30, and longer".into();
+            cx.notify();
+        });
+        assert!(width(cx) > english, "{english:?}");
+    }
+
+    #[gpui::test]
     fn a_message_moves_nothing(cx: &mut TestAppContext) {
         let long = "Moss couldn’t save recent projects. Check permissions on the folder of the                     profile, or choose another one, and then open this project again. The disk                     says that it is full.";
         let (view, cx) = with_a_long_song(cx);

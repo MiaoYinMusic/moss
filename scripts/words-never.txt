@@ -1,0 +1,27 @@
+# What scripts/check-words.py takes for a text of the interface and is none: a file or a folder
+# as a whole, or a file and one text. Everybody sees the English there.
+
+# Only agents read these.
+crates/app/src/agents/mcp.rs
+crates/app/src/agents/plugins/files.rs "Cancelled"
+crates/app/src/agents/plugins/files.rs "Give an absolute path to a .clap, .vst3 or .component folder outside the Moss profile."
+crates/app/src/agents/plugins/files.rs "Invalid plug-in record."
+crates/app/src/agents/plugins/files.rs "Keep every link and file inside the bundle."
+crates/app/src/agents/plugins/files.rs "Keep the bundle below 500 MB and 20,000 entries."
+crates/app/src/agents/plugins/files.rs "Plug-ins are not available on Linux yet."
+crates/app/src/agents/tools.rs
+crates/app/src/agents/wire.rs
+
+# The command line, the report for GitHub, a benchmark, and what a wrong language file says
+# in the build.
+crates/app/src/args.rs
+crates/app/src/benchmark/mod.rs
+crates/app/src/issue_report.rs
+crates/ui-kit/src/words/plural.rs
+
+# Drawings, a font, and the names of places where keys work.
+crates/ui-kit/src/editor_paint.rs ".SystemUIFont"
+crates/ui-kit/src/icons.rs
+crates/ui-kit/src/text_field/mod.rs "Composing"
+crates/ui-kit/src/text_field/mod.rs "TextField EditingText Composing"
+crates/ui-kit/src/text_field/mod.rs "TextField EditingText"

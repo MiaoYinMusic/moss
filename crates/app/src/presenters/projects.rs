@@ -536,12 +536,15 @@ fn offer_recording(
     cx: &mut App,
 ) -> Task<Recovery> {
     let (day, time) = local_time(take.when);
-    let message = format!("Moss stopped while recording “{}”.", take.track);
-    let detail = format!(
-        "{day} at {time} · {:.1} seconds. Recover this recording where it started?",
-        take.seconds
+    let track = &take.track;
+    let message = t!("Moss stopped while recording “{track}”.", track);
+    let detail = t!(
+        "{day} at {time} · {seconds} seconds. Recover this recording where it started?",
+        day,
+        time,
+        seconds = format_args!("{:.1}", take.seconds)
     );
-    let buttons = &["Recover", "Later", "Discard"];
+    let buttons = &[n!("Recover"), n!("Later"), n!("Discard")];
     let answer = file_dialogs::ask(&message, Some(&detail), buttons, window, cx);
     let path = take.path.clone();
     cx.spawn(async move |_| match answer.await {

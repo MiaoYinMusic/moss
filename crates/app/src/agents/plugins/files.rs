@@ -264,7 +264,8 @@ impl Home {
     pub fn open(root: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&root)?;
         if !root.symlink_metadata()?.is_dir() {
-            return Err(io::Error::other("Use a real Plug-ins folder."));
+            // The Settings show it.
+            return Err(io::Error::other(n!("Use a real Plug-ins folder.").0));
         }
         let root = root.canonicalize()?;
         let mut records = vec![];

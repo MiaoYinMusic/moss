@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, PathPromptOptions, PromptLevel, Task, Window};
+use gpui::{App, PathPromptOptions, PromptButton, PromptLevel, Task, Window};
+use moss_ui_kit::words::Text;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wanted {
@@ -46,6 +47,7 @@ pub fn open(wanted: Wanted, cx: &App) -> Task<Result<Vec<PathBuf>, String>> {
 pub fn save(folder: &Path, name: &str, cx: &App) -> Task<Result<Option<PathBuf>, String>> {
     #[cfg(feature = "drive")]
     if let Some(answer) = crate::drive::panel_answer(cx) {
+        crate::drive::marks::keep_out("The name for a new file", name);
         // Like the macOS panel, give Bounce a path with a parent folder.
         return cx.spawn(async move |_| {
             std::path::absolute(answer.await)
@@ -61,21 +63,51 @@ pub fn save(folder: &Path, name: &str, cx: &App) -> Task<Result<Option<PathBuf>,
     })
 }
 
-/// Returns the index of the button, or `None` if nobody can answer any more.
+/// Returns the index of the button, or `None` if nobody can answer any more. A script answers
+/// with the English of a button.
 pub fn ask(
     message: &str,
     detail: Option<&str>,
-    buttons: &'static [&'static str],
+    buttons: &'static [Text],
     window: &mut Window,
     cx: &mut App,
 ) -> Task<Option<usize>> {
     #[cfg(feature = "drive")]
     if let Some(answer) = crate::drive::panel_answer(cx) {
+        let labels = buttons.iter().map(|it| it.look_up());
+        for text in labels.chain(detail).chain([message]) {
+            crate::drive::marks::shown(text);
+        }
         return cx.spawn(async move |_| {
             let answer = answer.await;
-            buttons.iter().position(|button| *button == answer)
+            buttons.iter().position(|button| button.0 == answer)
         });
     }
-    let answer = window.prompt(PromptLevel::Warning, message, detail, buttons, cx);
+    let labels = buttons.iter().map(|it| button(it.0, it.look_up()));
+    let labels: Vec<_> = labels.collect();
+    let answer = window.prompt(PromptLevel::Warning, message, detail, &labels, cx);
     cx.spawn(async move |_| answer.await.ok())
+}
+
+/// GPUI gives Escape only to a button that says “Cancel”, if nobody tells it which one it is.
+fn button(english: &str, label: &'static str) -> PromptButton {
+    match english {
+        "OK" => PromptButton::ok(label),
+        "Cancel" => PromptButton::cancel(label),
+        _ => PromptButton::new(label),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_cancels_in_every_language() {
+        assert!(button("Cancel", "取消").is_cancel());
+        assert!(!button("Discard", "放弃").is_cancel());
+        for english in ["OK", "Cancel", "Discard"] {
+            assert_eq!(button(english, english), english.into());
+        }
+    }
 }

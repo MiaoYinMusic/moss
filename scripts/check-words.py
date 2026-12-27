@@ -1,0 +1,640 @@
+#!/usr/bin/env python3
+"""Check that each text of the interface is marked in the code and is in every language file.
+
+It reads the modules of a released Moss, so no tests and no tools for developers. What a language
+file can have wrong in itself, such as the order or a lost value, ends the build instead.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+LANGUAGES = Path('crates/ui-kit/languages')
+# Their texts are marked with t! or n!.
+WINDOW = [Path('crates/app/src'), Path('crates/ui-kit/src')]
+# These know no languages, and the window looks up what they say. So a translation is enough.
+BELOW = [Path('crates') / name / 'src' for name in (
+    'audio-engine', 'effects', 'instruments', 'media-files', 'midi-input', 'plugin-host',
+    'project-model', 'project-session', 'sharing', 'sharing-network', 'sound-kit', 'voice-chat')]
+# These have no texts for people. What crates/actions says is only for agents.
+WITHOUT = [Path('crates') / name / 'src' for name in ('actions', 'test-support', 'time-stretch')]
+LATER = Path('scripts/words-later.txt')
+NEVER = Path('scripts/words-never.txt')
+
+TOKEN = re.compile(r'''
+    (?P<gap>\s+|//[^\n]*)
+  | (?P<comment>/\*)
+  | (?P<raw>[bc]?r(?P<signs>\#*)"(?P<inside>.*?)"(?P=signs))
+  | (?P<text>[bc]?"(?:[^"\\]|\\.)*")
+  | (?P<char>'(?:[^'\\]|\\(?:u\{[^}]*\}|x..|.))')
+  | (?P<name>'?\w+)
+  | (?P<sign>=>|->|==|!=|::|.)
+''', re.X | re.S)
+ESCAPE = re.compile(r'\\(?:\n\s*|u\{([^}]*)\}|x(..)|(.))', re.S)
+PUB = r'(pub(\([^)]*\))?\s+)?'
+ITEM = re.compile(PUB + r'((async|const|unsafe|extern(\s+"C")?)\s+)*'
+                  r'(fn|impl|struct|enum|trait|mod)\b')
+LINE = re.compile(PUB + r'(let|use|const|static|type)\b')
+# A released Moss has none of these.
+FEATURES = {'capture', 'drive', 'offscreen', 'test-relay'}
+
+# What these get is not for people, however deep it stands in there.
+SILENT = {f'{name}!' for name in (
+    'assert assert_eq assert_ne concat debug_assert debug_assert_eq eprint eprintln include_bytes '
+    'include_str json matches option_env panic print println todo unreachable').split()}
+# The same, but not for the blocks in there.
+QUIET = {'Command::new', 'KeyBinding::new', *(
+    'arg args contains debug_selector ends_with env expect find group_hover id join '
+    'key_context predicate replace rsplit_once split split_once starts_with strip_prefix '
+    'strip_suffix trim_end_matches trim_start_matches var var_os').split()}
+# Nobody writes these for people: ids and paths, constants, options and addresses, keys, names in
+# code, endings of files, lines of a settings file. Moss has the same name everywhere.
+WORD = re.compile(r'''
+    [a-z0-9_]+([-.:/_][a-z0-9_{}]*)* | [A-Z0-9]+_[A-Z0-9_]+ | (--|/|https?:)\S+
+  | ((cmd|ctrl|alt|shift)-)+\S | [a-z]+[A-Z]\w* | ([A-Z][a-z]+){2,} | \{\w*\}[._]\w+
+  | [a-z_-]+(\.\S+)?\ =\ .* | Moss
+''', re.X)
+# words::say looks for no pattern with fewer letters beside its values, unless it has a context.
+LETTERS = 6
+# What stands between names in the window.
+GLUE = re.compile(r',\s|\s\w+\s')
+
+
+def place(path, source, at):
+    return f'{path}:{source.count(chr(10), 0, at) + 1}'
+
+
+def plain(text):
+    """Without escapes, which a language file has like Rust."""
+    def one(found):
+        code = found[1] or found[2]
+        if code:
+            return chr(int(code.replace('_', ''), 16))
+        return {'n': '\n', 't': '\t', 'r': '\r', '0': '\0'}.get(found[3], found[3] or '')
+    return ESCAPE.sub(one, text)
+
+
+def lex(path, source):
+    """All tokens as (kind, value, position). The value of a text is what it says."""
+    tokens, at = [], 0
+    while at < len(source):
+        found = TOKEN.match(source, at)
+        kind, value = found.lastgroup, found[0]
+        if kind == 'comment':
+            depth = 0
+            for edge in re.compile(r'/\*|\*/').finditer(source, at):
+                depth += 1 if edge[0] == '/*' else -1
+                if not depth:
+                    break
+            at = edge.end()
+            continue
+        if value == '"':
+            sys.exit(f'{place(path, source, at)}: check-words.py cannot read this')
+        if kind in ('raw', 'text'):
+            # Bytes and texts for C are not for people.
+            kind = 'bytes' if value[0] in 'bc' else 'text'
+            value = found['inside'] or '' if found['raw'] else plain(value[1:-1])
+        if kind != 'gap':
+            tokens.append((kind, value, at))
+        at = found.end()
+    return tokens
+
+
+def depth_of(token):
+    """How many brackets are open after it, compared with before."""
+    kind, value, _ = token
+    return 0 if kind != 'sign' else 1 if value in '([{' else -1 if value in ')]}' else 0
+
+
+def closing(tokens, i):
+    depth = 0
+    for j in range(i, len(tokens)):
+        depth += depth_of(tokens[j])
+        if not depth:
+            return j
+    sys.exit(f'check-words.py finds no end of {tokens[i]}')
+
+
+def parts(tokens):
+    """What stands between the commas."""
+    found, depth = [[]], 0
+    for token in tokens:
+        depth += depth_of(token)
+        if token[:2] == ('sign', ',') and not depth:
+            found.append([])
+        else:
+            found[-1].append(token)
+    return [part for part in found if part]
+
+
+def is_released(condition):
+    """Whether what #[cfg(…)] is in front of can be in a released Moss on some system."""
+    name = condition[0][1]
+    if name in ('all', 'any', 'not'):
+        inside = [is_released(part) for part in parts(condition[2:-1])]
+        return {'all': all(inside), 'any': any(inside), 'not': True}[name]
+    return name != 'test' and not (name == 'feature' and condition[2][1] in FEATURES)
+
+
+def end_of_item(source, tokens, i):
+    """Behind the item, statement, field or arm that begins here."""
+    at = tokens[i][2]
+    is_item = ITEM.match(source, at)
+    is_line = not is_item and LINE.match(source, at)
+    while i < len(tokens) and depth_of(tokens[i]) >= 0:
+        _, value, _ = tokens[i]
+        if depth_of(tokens[i]):
+            i = closing(tokens, i)
+            if value == '{' and not is_line:
+                return i + 1
+        elif value == ';' or value == ',' and not (is_item or is_line):
+            return i + 1
+        i += 1
+    return i
+
+
+def read(path, is_root):
+    """The source, its tokens without attributes and what they leave out, and its modules."""
+    source = path.read_text(encoding='utf8')
+    tokens = lex(path, source)
+    folder = path.parent if is_root or path.name == 'mod.rs' else path.parent / path.stem
+    kept, modules, paths = [], [], []
+    i = 0
+    while i < len(tokens):
+        if tokens[i][1] == '#' and '[' in (tokens[i + 1][1], tokens[i + 2][1]):
+            start = i + 1 if tokens[i + 1][1] == '[' else i + 2
+            i = closing(tokens, start) + 1
+            name, *inside = tokens[start + 1:i - 1]
+            is_test = 'test' in (name[1], *(value for _, value, _ in inside[1:2]))
+            if is_test or name[1] == 'cfg' and not is_released(inside[1:-1]):
+                while tokens[i][1] == '#':
+                    i = closing(tokens, i + 1) + 1
+                i = end_of_item(source, tokens, i)
+            else:
+                paths += [(name[1], value[1]) for word, _, value
+                          in zip([name, *inside], inside, inside[1:]) if word[1] == 'path']
+            continue
+        if tokens[i][1] == 'mod' and tokens[i + 2][1] == ';':
+            modules += [(path.parent / file, True) for _, file in paths]
+            if 'path' not in [attribute for attribute, _ in paths]:
+                name = tokens[i + 1][1]
+                beside = folder / f'{name}.rs'
+                modules.append((beside if beside.is_file() else folder / name / 'mod.rs', False))
+        if tokens[i][1] in ('mod', ';'):
+            paths = []
+        kept.append(tokens[i])
+        i += 1
+    return source, kept, modules
+
+
+def crate(folder):
+    """The source and the tokens of each file."""
+    files = {}
+    # A crate without the usual file has moved, and nobody would notice.
+    names = [name for name in ('lib.rs', 'main.rs') if (folder / name).is_file()] or ['lib.rs']
+    wanted = [(folder / name, True) for name in names]
+    while wanted:
+        path, is_root = wanted.pop()
+        path = Path(os.path.normpath(path))
+        if path not in files:
+            source, tokens, modules = read(path, is_root)
+            files[path] = source, tokens
+            wanted += modules
+    return files
+
+
+def called(tokens, i):
+    """What the bracket belongs to, such as format!, child, Command::new or command::<>."""
+    if i and tokens[i - 1][:2] == ('sign', '!'):
+        return tokens[i - 2][1] + '!'
+    if not i or tokens[i][1] != '(':
+        return ''
+    kinds, words = zip(*((kind, value) for kind, value, _ in tokens[max(i - 3, 0):i]))
+    if words[-1] == '>':
+        depth = 0
+        while i > 3 and tokens[i - 1][1] not in ('(', ')', ';', '{', '}'):
+            i -= 1
+            depth += (tokens[i][1] == '>') - (tokens[i][1] == '<')
+            if not depth:
+                return tokens[i - 2][1] + '::<>' if tokens[i - 1][1] == '::' else ''
+        return ''
+    if kinds[-1] != 'name':
+        return ''
+    return ''.join(words) if words[1:-1] == ('::',) and kinds[0] == 'name' else words[-1]
+
+
+def values(text):
+    return re.findall(r'\{([^{}]*)\}', text)
+
+
+def without_names(text):
+    return re.sub(r'\{[^{}]*\}', '{}', text)
+
+
+def looked_up(tokens, i):
+    """Of a t! with this bracket: its key as (context, text, text for many), the names of its
+    values and the positions of the texts."""
+    first, *rest = parts(tokens[i + 1:closing(tokens, i)])
+    names = [part[0][1] for part in rest]
+    if [kind for kind, _, _ in first] == ['text']:
+        return ('', first[0][1], ''), names, [first[0][2]]
+    if [kind for kind, _, _ in first] == ['text', 'name', 'name']:
+        return (first[2][1], first[0][1], ''), names, [first[0][2]]
+    if rest and [kind for kind, _, _ in rest[0]] == ['text', 'sign', 'text']:
+        one, _, many = rest[0]
+        return ('', one[1], many[1]), names[1:] + ['n'], [one[2], many[2]]
+    # The macro itself.
+    return None, [], []
+
+
+def texts(path, source, tokens, errors):
+    """The keys that are marked, and what else looks like a text, both with their place."""
+    marked, others, done = [], [], set()
+    # What each open bracket belongs to, and whether that is silent or quiet.
+    stack = [('', False, False)]
+    for i, (kind, value, at) in enumerate(tokens):
+        change = depth_of(tokens[i])
+        if change < 0:
+            stack.pop()
+        elif change:
+            name = called(tokens, i)
+            silent = stack[-1][1] or name in SILENT
+            quiet = silent or name in QUIET or stack[-1][2] and value != '{'
+            stack.append((name, silent, quiet))
+            if name == 't!':
+                key, names, found = looked_up(tokens, i)
+                done.update(found)
+                if key:
+                    marked.append((key, place(path, source, at)))
+                    wrong = set(names) ^ set(values(key[1] + key[2]))
+                    for name in sorted(wrong - {'n'} if key[2] else wrong):
+                        errors.append(f'{place(path, source, at)}: {{{name}}} must be both in the '
+                                      'text and among its values')
+        elif kind == 'text' and at not in done:
+            name, _, is_quiet = stack[-1]
+            if name in ('n!', 'command::<>') and tokens[i - 1][1] == '(':
+                marked.append((('', value, ''), place(path, source, at)))
+                errors += [f'{place(path, source, at)}: {{{name}}} needs a name'
+                           for name in values(value) if not re.fullmatch(r'\w+', name)]
+                continue
+            # In a pattern, or compared.
+            j = i + 1
+            while tokens[j][0] == 'text' or tokens[j][1] in ('|', ')'):
+                j += 1
+            beside = {tokens[i - 1][1], tokens[i + 1][1]}
+            is_used = beside & {'==', '!=', 'extern'} or tokens[j][1] == '=>'
+            is_glue = name == 'join' and GLUE.fullmatch(value)
+            is_read = re.search('[A-Za-z]{2}', without_names(value)) and not WORD.fullmatch(value)
+            if is_glue or is_read and not (is_quiet or is_used):
+                others.append((value, place(path, source, at)))
+    return marked, others
+
+
+def is_short(text):
+    return '{' in text and len(re.findall(r'[^\W\d_]', without_names(text))) < LETTERS
+
+
+def read_language(path):
+    """The number of forms, and the line of each key."""
+    text = path.read_text(encoding='utf8')
+    return int(re.search(r'nplurals=\s*(\d+)', text)[1]), read_keys(text)
+
+
+def read_keys(text):
+    keys, fields, line = {}, {}, 1
+    for n, row in enumerate([*text.splitlines(), ''], 1):
+        found = re.match(r'\s*(msg\S+)?\s*"(.*)"\s*$', row)
+        if found:
+            field = found[1] or field
+            line = line if fields else n
+            fields[field] = fields.get(field, '') + plain(found[2])
+        elif not row.strip():
+            if fields.get('msgid'):
+                key = tuple(fields.get(it, '') for it in ('msgctxt', 'msgid', 'msgid_plural'))
+                keys[key] = line
+            fields = {}
+    return keys
+
+
+def order(key):
+    """As the build wants it."""
+    return key[1], key[0]
+
+
+def add(path, forms, keys):
+    """Puts entries where they belong. The build then asks for each translation."""
+    entries, last = [], ('', '')
+    for block in path.read_text(encoding='utf8').rstrip('\n').split('\n\n'):
+        # The header stays the first one, and a comment on its own where it is.
+        last = next(map(order, read_keys(block)), last)
+        entries.append((last, block))
+    entries += [(order(key), entry(key, forms)) for key in keys]
+    entries.sort(key=lambda it: it[0])
+    path.write_text('\n\n'.join(block for _, block in entries) + '\n', encoding='utf8')
+
+
+def entry(key, forms):
+    context, one, many = key
+    lines = [f'msgctxt {quoted(context)}'] if context else []
+    lines.append(f'msgid {quoted(one)}')
+    if many:
+        lines.append(f'msgid_plural {quoted(many)}')
+    lines += [f'msgstr[{form}] ""' for form in range(forms)] if many else ['msgstr ""']
+    return '\n'.join(lines)
+
+
+def in_words(text):
+    """The text of a crate below the window as a key, where each value has a name."""
+    count = iter(range(1, 100))
+    return re.sub(r'\{(\w*)[^{}]*\}', lambda it: f'{{{it[1] or next(count)}}}', text)
+
+
+def read_list(path):
+    lines = [line.strip() for line in path.read_text(encoding='utf8').splitlines()]
+    return [line for line in lines if line and not line.startswith('#')]
+
+
+def line_for(path, lines):
+    """The line with this file, or with a folder around it."""
+    path = path.as_posix()
+    around = (it for it in lines if it == path or it.endswith('/') and path.startswith(it))
+    return next(around, None)
+
+
+def longer(later):
+    """What the list has now and did not have before. On GitHub, HEAD^ is main."""
+    before = subprocess.run(['git', 'show', f'HEAD^:{LATER.as_posix()}'], capture_output=True,
+                            encoding='utf8')
+    if before.returncode:
+        return []
+    old = [line.strip() for line in before.stdout.splitlines()]
+    # A file can have a new name.
+    gone = [line for line in old if line and not line.startswith('#') and not Path(line).exists()]
+    new = [line for line in later if not line_for(Path(line), old) and line not in old]
+    return new[len(gone):]
+
+
+def quoted(text):
+    return json.dumps(text, ensure_ascii=False)
+
+
+def check():
+    """The problems, and for each language file its number of forms and the missing keys."""
+    errors, marked, below = [], {}, {}
+    later, never, unfinished, used = read_list(LATER), read_list(NEVER), set(), set()
+    languages = {path: read_language(path) for path in sorted(LANGUAGES.glob('*.po'))}
+    # What a text from below is compared with. One that counts often has its “1” in the code.
+    known = {path: {without_names(text) for _, one, many in keys
+                    for text in (one, one.replace('{n}', '1'), many)}
+             for path, (_, keys) in languages.items()}
+    errors += [f'{folder} is a new crate. Name it at the top of scripts/check-words.py'
+               for folder in sorted(Path('crates').glob('*/src'))
+               if folder not in WINDOW + BELOW + WITHOUT]
+    for folder in WINDOW + BELOW:
+        for path, (source, tokens) in sorted(crate(folder).items()):
+            for found in re.finditer(r'\bwords::start\b', source):
+                if later and any(at == found.start() for _, _, at in tokens):
+                    errors.append(f'{place(path, source, found.start())}: only a driven Moss may '
+                                  f'start in another language until {LATER} is empty')
+            keys, others = texts(path, source, tokens, errors)
+            for key, where in keys:
+                marked.setdefault(key, where)
+            if keys and line_for(path, never):
+                errors.append(f'{NEVER}: {path} has marked texts, so name the others one by one')
+            for text, where in others:
+                exception = line_for(path, never) or f'{path.as_posix()} {quoted(text)}'
+                line = line_for(path, later)
+                if exception in never:
+                    used.add(exception)
+                elif folder in WINDOW and line:
+                    unfinished.add(line)
+                elif folder in WINDOW:
+                    errors.append(f'{where}: {quoted(text)} is not marked with t! or n!')
+                elif not GLUE.fullmatch(text):
+                    if line and any(without_names(text) not in it for it in known.values()):
+                        unfinished.add(line)
+                    below.setdefault(without_names(text), (text, where, line))
+    errors += [f'{LATER}: {line} is done or gone, take its line away'
+               for line in later if line not in unfinished]
+    errors += [f'{LATER}: {line} is new, and this list may only get shorter'
+               for line in longer(later)]
+    errors += [f'{NEVER}: nothing needs the line {line}' for line in never if line not in used]
+    # The window can look up a short text by itself, or in the context of a value.
+    found = [text for _, *both in marked for text in both]
+    found += [key[1] for _, keys in languages.values() for key in keys if key[0]]
+    found = {without_names(text) for text in found}
+    wanted = {}
+    for text, (written, where, line) in below.items():
+        if is_short(text) and not line and text not in found:
+            errors.append(f'{where}: {quoted(in_words(written))} is too short for words::say. '
+                          'Look it up with t! in the window')
+        elif not line:
+            wanted[text] = ('', in_words(written), ''), where
+    missing = {}
+    for path, (forms, keys) in languages.items():
+        for key, line in keys.items():
+            if key not in marked and not {without_names(it) for it in key[1:]} & below.keys():
+                errors.append(f'{path}:{line}: nobody says {quoted(key[1])} any more')
+        lacking = [(key, where) for key, where in marked.items() if key not in keys]
+        lacking += [it for text, it in wanted.items() if text not in known[path]]
+        errors += [f'{where}: {path.name} has no {quoted(key[1])}' for key, where in lacking]
+        if lacking:
+            missing[path] = forms, sorted({key for key, _ in lacking}, key=order)
+    return errors, missing
+
+
+def self_test():
+    # With them, git would work on the repository whose rebase or hook runs this.
+    for name in [name for name in os.environ if name.startswith('GIT_')]:
+        del os.environ[name]
+
+    def put(path, body):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding='utf8')
+        return path
+
+    def git(*arguments):
+        # Whoever runs this may sign commits, or have no name yet.
+        subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test', '-c',
+                        'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *arguments],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    def answer():
+        errors, missing = check()
+        return '\n'.join(errors + [entry(key, forms) for forms, keys in missing.values()
+                                   for key in keys])
+
+    here = Path.cwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        for folder in WINDOW + BELOW:
+            put(folder / 'lib.rs', '')
+        kit = Path('crates/ui-kit/src/lib.rs')
+        engine = Path('crates/audio-engine/src/lib.rs')
+        put(engine, """fn e() {
+            ("No device", "1 file is lost", format!("{} files are lost", 2));
+            format!("{} loses {n:.1} dB", 3);
+            format!("Take {}", 4)
+        }""")
+        put('crates/app/src/main.rs', """
+            mod window;
+            #[cfg_attr(target_os = "linux", path = "linux.rs")]
+            mod mac;
+            #[cfg(test)]
+            mod tests;
+        """)
+        window = put('crates/app/src/window/mod.rs', r"""
+            mod part;
+            mod old;
+            // "One comment" /* /* "Two comments" */ "Still one" */
+            #[doc = "For developers"]
+            #[cfg(all(test, unix))]
+            #[allow(dead_code)]
+            pub(crate) fn in_a_test<A, B>() -> [u8; 2] { "In a test" }
+            #[cfg(feature = "drive")]
+            const DRIVEN: [&str; 2] = ["Driven Moss", "Driven too"];
+            #[gpui::test]
+            async fn of_gpui() { "Test of GPUI" }
+            fn all<'a>() {
+                t!("Say \"{name}\"\u{2026} \
+                    and more", name);
+                t!(r#"A "raw" text"#);
+                t!("Open" as button);
+                t!(files, "{n} file by {who}" | "{n} files by {who}", who = "me".to_owned());
+                t!(files, "One file" | "Many files");
+                command::<Undo>("Undo", "cmd-z");
+                n!("In {n} s", n = 5);
+                t!("Take {n}", n);
+                println!("For {} developers", if x { "In There" } else { "And there" });
+                if x == "Is Compared" || matches!(x, "Is Matched") {}
+                match x { "Is Read" | "Too" => 'a', _ => '"' };
+                x.id("Id of a row").when(x, |x| x.child("open-song").child("{who} {n}"));
+                (b"For a file", c"For C", br"Raw\", "Moss", "--option", "NAME_OF", "cmd-shift-Z");
+                names.join("/");
+            }
+        """)
+        put('crates/app/src/window/part.rs', 'fn p() { t!("In a part"); }')
+        old = put('crates/app/src/window/old.rs', 'fn o() { "Is not marked"; }')
+        put('crates/app/src/mac.rs', 'fn m() { t!("On a Mac"); }')
+        put('crates/app/src/linux.rs', 'fn l() { t!("On Linux"); "Not for people"; }')
+        put('crates/app/src/tests.rs', 'fn t() { "In all tests" }')
+        keys = [('', key, '') for key in (
+            'A "raw" text', 'In a part', 'In {n} s', 'No device', 'On Linux', 'On a Mac',
+            'Say "{name}"\u2026 and more', 'Take {n}', 'Undo', '{part} loses {n} dB')]
+        keys += [('button', 'Open', ''), ('', '{n} file by {who}', '{n} files by {who}'),
+                 ('', 'One file', 'Many files'), ('', '{n} file is lost', '{n} files are lost')]
+        language = put(LANGUAGES / 'xx.po', '\n'.join(
+            ['msgid ""\nmsgstr ""\n"Plural-Forms: nplurals=2; plural=n > 1;\\n"\n',
+             *(entry(key, 2) + '\n' for key in keys)]))
+        later = put(LATER, f'# Later\n{old}\n')
+        never = put(NEVER, '# Never\ncrates/app/src/linux.rs "Not for people"\n')
+        translated = language.read_text(encoding='utf8')
+        clean = answer()
+        if clean:
+            sys.exit('Invalid self-test fixture: ' + clean)
+
+        no_mark = 'is not marked with t! or n!'
+        for path, change, expected in [
+            (window, 'fn f() { "Not Marked" }', f'mod.rs:31: "Not Marked" {no_mark}'),
+            (kit, 'fn f() { r##"A "#raw"# one"## }', no_mark),
+            (window, "x!('\"', \"One b\");", no_mark),
+            (window, r'fn f() { "\u{41}b\x63 \"d\"" }', no_mark),
+            (window, 'x!("One b" /* " */);', no_mark),
+            (window, '/* /* */ */ const A: &str = "One b";', no_mark),
+            (window, 'fn f() { x.id(if y { "One b" } else { z }) }', no_mark),
+            (window, 'fn f() { x.child(format!("{n} Bars")) }', no_mark),
+            (window, 'fn f() { names.join(", ") }', f'", " {no_mark}'),
+            (window, 'fn f() { match x { y => "One b" } }', no_mark),
+            (window, '#[cfg(not(target_os = "linux"))] const A: &str = "One b";', no_mark),
+            (window, '#[cfg(test)] use a::{b, c}; const A: &str = "One b";', no_mark),
+            (window, '#[cfg(test)] mod tests { fn f() { "}" } } x!("One b");', no_mark),
+            (window, 'fn f() { t!("{n} left") }', '{n} must be both'),
+            (window, 'fn f() { t!("Open" as button, n) }', '{n} must be both'),
+            (window, 'const A: &str = n!("{} left");', '{} needs a name'),
+            (window, 'fn f() { t!("New") }', 'xx.po has no "New"'),
+            (window, r't!("A \"b\"\n" as c);', 'msgctxt "c"\nmsgid "A \\"b\\"\\n"\nmsgstr ""'),
+            (window, 't!(n, "{n} bar" | "{n} bars");',
+             'msgid "{n} bar"\nmsgid_plural "{n} bars"\nmsgstr[0] ""\nmsgstr[1] ""'),
+            (window, 'fn f() { command::<Redo>("Redo", "cmd-Z") }', 'msgid "Redo"'),
+            (engine, 'const A: &str = "Too loud";', 'msgid "Too loud"'),
+            (engine, 'x!("{} is in {song:?} at {:.1}");', 'msgid "{1} is in {song} at {2}"'),
+            (engine, 'x!("Input {}");', '"Input {1}" is too short for words::say'),
+            (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:54: nobody says "Gone" any more'),
+            (language, 'msgctxt "menu"\nmsgid "Undo"\nmsgstr "x"', 'nobody says "Undo"'),
+            (window, 'fn f() { words::start("xx") }', 'only a driven Moss'),
+            (later, 'crates/app/src/window/part.rs', 'part.rs is done or gone'),
+            (later, 'crates/app/src/window/gone.rs', 'gone.rs is done or gone'),
+            (later, 'crates/audio-engine/src/', 'audio-engine/src/ is done or gone'),
+            (never, 'crates/app/src/mac.rs', 'nothing needs the line crates/app/src/mac.rs'),
+            (never, 'crates/app/src/mac.rs "Gone"', 'nothing needs the line'),
+            (never, 'crates/app/src/window/part.rs', 'part.rs has marked texts'),
+            # These are right.
+            (window, '#[cfg(feature = "drive")] fn f() { words::start("xx") }', None),
+            (window, '#[cfg(test)] mod tests { fn f() { "}" } }', None),
+            (window, '#[cfg(test)] const A: &str = b! { 1 }.of("In a test");', None),
+            (window, 'fn f() { n!("Open") }', 'xx.po has no "Open"'),
+            (engine, '#[cfg(test)] mod tests { fn f() { "In a test" } }', None),
+        ]:
+            before = path.read_text(encoding='utf8')
+            path.write_text(f'{before}\n{change}\n', encoding='utf8')
+            found = answer()
+            if expected not in found if expected else found:
+                sys.exit(f'Self-test: {change!r} in {path} gives {found!r}, not {expected!r}')
+            path.write_text(before, encoding='utf8')
+
+        looper = put('crates/looper/src/lib.rs', '')
+        if f'{looper.parent} is a new crate' not in answer():
+            sys.exit('Self-test: a new crate is not seen')
+        shutil.rmtree(looper.parents[1])
+
+        part = Path('crates/app/src/window/part.rs')
+        before = part.read_text(encoding='utf8')
+        put(part, 'fn p() { t!("In a part"); t!("A new one" as menu); t!(n, "{n} bar" | "{n} bars"); }')
+        for path, (forms, keys) in check()[1].items():
+            add(path, forms, keys)
+        keys = [*read_language(language)[1]]
+        if answer() or keys != sorted(keys, key=order) or len(keys) != 16:
+            sys.exit(f'Self-test: --add leaves {keys} and {answer()!r}')
+        put(part, before)
+        put(language, translated)
+
+        # Only with the commit before can the list be seen to grow.
+        git('init', '-q')
+        git('add', '.')
+        git('commit', '-qm', 'one')
+        git('commit', '-qm', 'two', '--allow-empty')
+        new = put('crates/app/src/window/part.rs', 'fn p() { t!("In a part"); "Not yet"; }')
+        put(LATER, f'{old}\n{new}\n')
+        if f'{new} is new' not in answer():
+            sys.exit('Self-test: a line more is not seen')
+        # But a file can have a new name.
+        put(new, 'fn p() { t!("In a part"); }')
+        put(LATER, f'{old.rename("crates/app/src/window/new.rs")}\n')
+        put(window, window.read_text(encoding='utf8').replace('mod old;', 'mod new;'))
+        if answer():
+            sys.exit('Self-test: a new name counts as a line more: ' + answer())
+        os.chdir(here)
+    print('Self-test of the texts passed')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--self-test']:
+        self_test()
+    else:
+        os.chdir(Path(__file__).resolve().parents[1])
+        problems, missing = check()
+        if sys.argv[1:] == ['--add']:
+            for path, (forms, keys) in missing.items():
+                add(path, forms, keys)
+                print(f'Translate the {len(keys)} new entries in {path}')
+            problems, missing = check()
+        for problem in problems:
+            print(problem)
+        if missing:
+            print('With --add, this script puts the missing entries into the language files.')
+        sys.exit(int(bool(problems)))

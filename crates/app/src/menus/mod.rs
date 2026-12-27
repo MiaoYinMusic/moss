@@ -11,6 +11,7 @@ use moss_project_model::{
     SendId, SlotId, TakeId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::FreezeState;
+use moss_ui_kit::words;
 
 use crate::audio_editor::AudioEvent;
 use crate::commands::*;
@@ -252,7 +253,7 @@ impl Item {
 fn command<A: Action + Default>(checked: bool) -> Item {
     let command = Command::of::<A>();
     Item {
-        label: command.label.into(),
+        label: command.label().into(),
         key: command.key_hint(),
         action: Some(command.action),
         checked,
@@ -1084,11 +1085,15 @@ impl ProjectWindow {
         let preferences = self.document.read(cx).session().preferences();
         let now = preferences.overlapping_audio;
         let choices = OverlappingAudio::ALL.map(|overlapping| {
-            choice(overlapping.label(), overlapping == now, move |shell, cx| {
-                shell.set_overlapping_audio(overlapping, cx);
-            })
+            choice(
+                words::text("", overlapping.label()),
+                overlapping == now,
+                move |shell, cx| {
+                    shell.set_overlapping_audio(overlapping, cx);
+                },
+            )
         });
-        [heading(OVERLAPPING_AUDIO)]
+        [heading(OVERLAPPING_AUDIO.look_up())]
             .into_iter()
             .chain(choices)
             .collect()
@@ -1098,11 +1103,15 @@ impl ProjectWindow {
         let preferences = self.document.read(cx).session().preferences();
         let now = preferences.overlapping_midi;
         let choices = OverlappingMidi::ALL.map(|overlapping| {
-            choice(overlapping.label(), overlapping == now, move |shell, cx| {
-                shell.set_overlapping_midi(overlapping, cx);
-            })
+            choice(
+                words::text("", overlapping.label()),
+                overlapping == now,
+                move |shell, cx| {
+                    shell.set_overlapping_midi(overlapping, cx);
+                },
+            )
         });
-        [heading(OVERLAPPING_MIDI)]
+        [heading(OVERLAPPING_MIDI.look_up())]
             .into_iter()
             .chain(choices)
             .collect()

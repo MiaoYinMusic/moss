@@ -63,9 +63,9 @@ impl TemplateDialog {
         let Some(template) = template.existing() else {
             return self.copy(&template, false, window, cx);
         };
-        let question = format!("Replace the template “{}”?", template.name);
-        let detail = "Projects that began with the old one stay as they are.";
-        let buttons = &["Replace", "Cancel"];
+        let question = t!("Replace the template “{name}”?", name = template.name);
+        let detail = t!("Projects that began with the old one stay as they are.");
+        let buttons = &[n!("Replace"), n!("Cancel")];
         let answer = file_dialogs::ask(&question, Some(detail), buttons, window, cx);
         self.asking = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
@@ -97,7 +97,11 @@ impl TemplateDialog {
         if files == 0 {
             return self.save(copy, replace, false, cx);
         }
-        let answer = ask_to_wait(files, "template", window, cx);
+        let detail = t!(
+            "Without them, their regions stay silent in the template for good. \
+             Moss can wait, and then save the template by itself."
+        );
+        let answer = ask_to_wait(files, detail, window, cx);
         self.asking = Some(cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
