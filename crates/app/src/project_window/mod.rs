@@ -75,7 +75,7 @@ use crate::project_window::history_panel::{HistoryEvent, HistoryPanel};
 use crate::project_window::inspector::{Quantize, RegionEvent};
 use crate::project_window::job_progress::JobProgress;
 use crate::project_window::layout::{
-    BARS_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side,
+    BARS_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side, TITLE_ROW_HEIGHT,
 };
 use crate::project_window::people_panel::{PeopleEvent, PeoplePanel};
 use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
@@ -1807,7 +1807,7 @@ impl ProjectWindow {
         let globals = self.timeline.read(cx).globals.height();
         let top = BANNER_TOP + globals;
         let top = match self.shows_bubble() {
-            true => top.max(together_popup::BELOW_BUBBLE),
+            true => top.max(TITLE_ROW_HEIGHT + together_popup::BELOW_BUBBLE),
             false => top,
         };
         let banner = div()
