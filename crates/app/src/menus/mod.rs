@@ -1,5 +1,6 @@
 //! The tracks area menu bar, and the menus that open inside the window.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -1368,6 +1369,15 @@ impl ProjectWindow {
         let is_alias = w.selection().regions.iter().any(|id| w.is_alias(*id));
         let is_muted = w.selected_regions().all(|clip| clip.muted);
         let is_looped = (w.selected_regions()).all(|clip| clip.looped != Loop::Off);
+        // Two on one track are joined with each other.
+        let mut tracks = BTreeSet::new();
+        let only_loops = w
+            .selected_regions()
+            .all(|clip| clip.repeats() && tracks.insert(clip.track));
+        let join = match only_loops {
+            true => renamed::<Join>(t!("Join Loops into One Region")),
+            false => command::<Join>(false),
+        };
         let mut more = vec![
             switch::<MuteRegions>("Mute", is_muted),
             switch::<LoopRegions>("Loop", is_looped),
@@ -1450,7 +1460,7 @@ impl ProjectWindow {
             vec![
                 command::<RenameRegions>(false),
                 command::<Split>(false),
-                command::<Join>(false),
+                join,
                 command::<Repeat>(false),
                 command::<MoveToPlayhead>(false),
             ],

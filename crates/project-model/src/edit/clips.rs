@@ -1076,7 +1076,7 @@ impl Editor {
         clips.dedup_by_key(|c| c.id);
         let first = match clips.as_slice() {
             [first, _, ..] => first,
-            [one] if one.repeats_until > one.end() => one,
+            [one] if one.repeats() => one,
             _ => return Err(EditError::Impossible(SELECT_TO_JOIN)),
         };
         if clips.iter().any(|c| c.track != first.track) {

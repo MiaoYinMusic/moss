@@ -762,11 +762,11 @@ impl Act for Split {
     }
 }
 
-/// Join at least two regions per track in one step. MIDI and unchanged consecutive
-/// parts of one recording join at once. For other audio, send this action alone
-/// without "as" and read regions from the job. The new recording sounds the same.
-/// It includes all loops, gains, fades, crossfades, Flex and pitch edits.
-/// Undo to change them individually.
+/// Join at least two regions, or one looped region, per track in one step. MIDI and
+/// unchanged consecutive parts of one recording join at once. For other audio, send
+/// this action alone without "as" and read regions from the job. The new recording
+/// sounds the same. It includes all loops, gains, fades, crossfades, Flex and pitch
+/// edits. Undo to change them individually.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Join {

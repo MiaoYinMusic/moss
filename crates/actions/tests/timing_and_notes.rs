@@ -269,10 +269,15 @@ fn joining_cannot_silence_the_other_region() {
     );
 }
 fn join_and_undo(d: &mut ActionRunner, r: &mut Rig) {
-    let request = serde_json::from_value(json!({
-        "label":"Join","actions":[{"do":"join_regions","regions":["r1","r2"]}]
-    }))
-    .unwrap();
+    let done = join_in_a_job(d, r, &json!([{"do":"join_regions","regions":["r1","r2"]}]));
+    d.undo(r, done["result"]["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(r.project().clips().len(), 2);
+}
+
+/// One region is left.
+fn join_in_a_job(d: &mut ActionRunner, r: &mut Rig, actions: &Value) -> Value {
+    let request = json!({"label":"Join","actions":actions});
+    let request = serde_json::from_value(request).unwrap();
     let Outcome::Done(answer) = d.perform(r, &Pointing::default(), &request).unwrap() else {
         panic!("the join should start at once")
     };
@@ -283,8 +288,50 @@ fn join_and_undo(d: &mut ActionRunner, r: &mut Rig) {
     let done = d.job(r, job).unwrap();
     assert!(done["error"].is_null(), "{done}");
     assert_eq!(r.project().clips().len(), 1);
-    d.undo(r, done["result"]["step"].as_u64().unwrap()).unwrap();
-    assert_eq!(r.project().clips().len(), 2);
+    done
+}
+
+const NEEDS_LOOP: &str = "or one that repeats with Loop";
+
+#[test]
+fn one_looped_midi_region_joins_at_once() {
+    let (mut d, mut r) = keys();
+    let join = json!({"do":"join_regions","regions":"r1","as":"joined"});
+    refused(&mut d, &mut r, join.clone(), &["r1:", NEEDS_LOOP]);
+    let done = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"set_region","regions":"r1","loop_until":"3.3"},
+            join,
+            {"do":"transpose","regions":"joined","semitones":12}
+        ]),
+    )
+    .unwrap();
+    let region = done[1]["region"].as_str().unwrap();
+    let read = d.read_region(&r, region, 0).unwrap();
+    let starts = read["events"].as_array().unwrap().iter().map(|e| &e[0]);
+    assert!(starts.eq(["1.2", "2.2", "3.2"]), "{read}");
+    let mut clips = r.project().clips();
+    assert_eq!(clips.next().unwrap().end(), 10 * BEAT);
+    assert!(clips.next().is_none());
+}
+
+#[test]
+fn one_looped_recording_joins_in_a_job() {
+    let (mut d, mut r) = audio();
+    let join = json!([{"do":"join_regions","regions":"r1"}]);
+    refused(&mut d, &mut r, join[0].clone(), &["r1:", NEEDS_LOOP]);
+    let looped = json!([{"do":"set_region","regions":"r1","loop_until":"4"}]);
+    perform(&mut d, &mut r, looped).unwrap();
+    let old = r.project().clips().next().unwrap().id;
+    let done = join_in_a_job(&mut d, &mut r, &join);
+    let new = r.project().clips().next().unwrap();
+    assert_ne!(new.id, old);
+    assert_eq!((new.start, new.end()), (0, 12 * BEAT));
+    d.undo(&mut r, done["result"]["step"].as_u64().unwrap())
+        .unwrap();
+    assert_eq!(r.project().clips().next().unwrap().id, old);
 }
 
 #[test]

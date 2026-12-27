@@ -148,7 +148,7 @@ fn choose(random: &mut SplitMix64, project: &Project, track: TrackId) -> (bool, 
     if ids.len() > 2 && random.below(8) == 0 {
         ids.remove(1);
     }
-    let mut loops = clips.iter().filter(|c| c.repeats_until > c.end());
+    let mut loops = clips.iter().filter(|c| c.repeats());
     if random.below(3) == 0
         && let Some(looped) = loops.next()
     {

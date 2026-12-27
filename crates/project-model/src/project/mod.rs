@@ -316,6 +316,11 @@ impl Clip {
         self.start + self.length
     }
 
+    /// Whether it loops and has room for that. The last repeat can be cut off.
+    pub fn repeats(&self) -> bool {
+        self.repeats_until > self.end()
+    }
+
     /// Whether nobody has edited it. A new tempo alone changes the length of what
     /// does not follow it.
     pub fn is_same_but_for_tempo(&self, other: &Self) -> bool {
