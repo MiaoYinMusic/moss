@@ -163,7 +163,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
             name: session
                 .editor()
                 .zone_name(id)
-                .unwrap_or("Sample")
+                .unwrap_or(t!("Sample"))
                 .to_owned(),
             samples: session.frames(zone.file),
             peaks: session.peaks(zone.file),

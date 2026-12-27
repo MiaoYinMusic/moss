@@ -48,10 +48,10 @@ impl Side {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Audio => "Project Audio",
-            Self::People => "People",
-            Self::History => "History",
-            Self::Messages => "Messages",
+            Self::Audio => t!("Project Audio"),
+            Self::People => t!("People"),
+            Self::History => t!("History"),
+            Self::Messages => t!("Messages"),
         }
     }
 }

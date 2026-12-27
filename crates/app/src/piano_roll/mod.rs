@@ -114,11 +114,11 @@ pub fn placement_end(
     looped: bool,
 ) -> Result<Ticks, &'static str> {
     if start < region.0 || start < offset {
-        return Err("Move the playhead to the start of the MIDI region or later.");
+        return Err(n!("Move the playhead to the start of the MIDI region or later.").0);
     }
     let last = start + notes.length();
     if last > MAX_TIME || last - offset > MAX_TIME {
-        return Err("Move the notes earlier so they fit in the project.");
+        return Err(n!("Move the notes earlier so they fit in the project.").0);
     }
     // Only a start outside the pass asks to move its edge.
     let last = if looped {
@@ -131,10 +131,10 @@ pub fn placement_end(
     }
     let end = bars.at(last - 1).end;
     if end > MAX_TIME || end - offset > MAX_TIME {
-        return Err("Move the notes earlier so the last bar fits in the project.");
+        return Err(n!("Move the notes earlier so the last bar fits in the project.").0);
     }
     if end > limit {
-        return Err("Move the notes earlier or make room before the next region.");
+        return Err(n!("Move the notes earlier or make room before the next region.").0);
     }
     Ok(end)
 }

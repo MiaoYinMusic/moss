@@ -2,6 +2,7 @@
 //! being dragged is sent, so a remote change to another control survives.
 use super::*;
 use moss_project_model::{EditError, Editor, PitchEdit, PitchNote, PitchScale};
+use moss_ui_kit::words::Text;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,7 +32,7 @@ impl PitchAction {
                 c,
                 *notes
                     .first()
-                    .ok_or(EditError::Impossible("select a note to split"))?,
+                    .ok_or(EditError::Impossible(n!("select a note to split").0))?,
                 *at,
             ),
             Self::Join => e.join_pitch_notes(c, notes),
@@ -397,7 +398,7 @@ impl AudioEditor {
                 for note in &drag.notes {
                     shift = shift.clamp(-2400 - note.shift, 2400 - note.shift);
                 }
-                drag.label = format!("Fine Pitch  {:+} ¢", n.shift + shift);
+                drag.label = cents_tag(n!("Fine Pitch"), n.shift + shift);
                 drag.action = Some(PitchAction::Shift(shift));
             } else if h == Handle::Body {
                 let shift = (dy / self.pitch_height()).round() as i32 * 100;
@@ -406,12 +407,17 @@ impl AudioEditor {
             } else {
                 let edit = h.edit(n, dy.round() as i32, false);
                 drag.label = match h {
-                    Handle::Gain => format!("Gain  {:+.1} dB", edit.gain.unwrap_or(0) as f32 / 10.),
-                    Handle::Vibrato => format!("Vibrato  {}%", edit.vibrato.unwrap_or(100)),
-                    Handle::Formant => format!("Formant  {:+} ¢", edit.formant.unwrap_or(0)),
-                    Handle::In => format!("Drift In  {:+} ¢", edit.drift_in.unwrap_or(0)),
-                    Handle::Out => format!("Drift Out  {:+} ¢", edit.drift_out.unwrap_or(0)),
-                    _ => format!("Fine Pitch  {:+} ¢", edit.shift.unwrap_or(0)),
+                    Handle::Gain => {
+                        let db = edit.gain.unwrap_or(0) as f32 / 10.;
+                        t!("Gain  {db} dB", db = format_args!("{db:+.1}"))
+                    }
+                    Handle::Vibrato => {
+                        t!("Vibrato  {percent}%", percent = edit.vibrato.unwrap_or(100))
+                    }
+                    Handle::Formant => cents_tag(n!("Formant"), edit.formant.unwrap_or(0)),
+                    Handle::In => cents_tag(n!("Drift In"), edit.drift_in.unwrap_or(0)),
+                    Handle::Out => cents_tag(n!("Drift Out"), edit.drift_out.unwrap_or(0)),
+                    _ => cents_tag(n!("Fine Pitch"), edit.shift.unwrap_or(0)),
                 };
                 drag.action = Some(PitchAction::Tune(edit));
             }
@@ -510,4 +516,9 @@ impl AudioEditor {
         cx.notify();
         true
     }
+}
+
+/// Next to the pointer.
+fn cents_tag(what: Text, cents: i32) -> String {
+    format!("{}  {cents:+} ¢", what.look_up())
 }

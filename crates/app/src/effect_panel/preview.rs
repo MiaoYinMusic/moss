@@ -27,11 +27,12 @@ impl SamplePreview {
             .seconds
             .map_or_else(|| "…".into(), |s| format!("{s:.3} s"));
         let label = if self.invalid {
-            format!("Cannot import {}", self.name)
+            t!("Cannot import {file}", file = self.name)
         } else {
-            format!(
-                "Preview   ·   {}    {duration}    ·    Drop to load",
-                self.name
+            t!(
+                "Preview   ·   {file}    {duration}    ·    Drop to load",
+                file = self.name,
+                duration
             )
         };
         let height = if empty { 349. } else { 209. };

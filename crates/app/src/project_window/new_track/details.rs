@@ -68,8 +68,8 @@ impl NewTrack {
                     .mx(px(-2.0))
                     .group_hover(ID, |sign| sign.text_color(hover)),
             )
-            .child("Details");
-        widgets::findable(button, ID, "Details")
+            .child(t!("Details"));
+        widgets::findable(button, ID, t!("Details"))
     }
 
     pub(super) fn render_details(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -87,13 +87,17 @@ impl NewTrack {
             .gap(px(12.0))
             .child(row(
                 30.0,
-                cards::labelled(LEFT, "Name", name),
-                cards::labelled(RIGHT, "Color", self.render_colours(cx)),
+                cards::labelled(LEFT, t!("Name"), name),
+                cards::labelled(RIGHT, t!("Color"), self.render_colours(cx)),
             ))
             .child(row(
                 30.0,
-                cards::labelled(LEFT, "Output", self.render_output(cx)),
-                cards::labelled(RIGHT, "Number of Tracks", self.render_number(window, cx)),
+                cards::labelled(LEFT, t!("Output"), self.render_output(cx)),
+                cards::labelled(
+                    RIGHT,
+                    t!("Number of Tracks"),
+                    self.render_number(window, cx),
+                ),
             ))
             .child(self.render_checks(cx))
     }
@@ -169,9 +173,19 @@ impl NewTrack {
             .flex()
             .rounded(px(6.0))
             .bg(rgb(0x3b3f41))
-            .child(step("fewer-tracks", "Fewer Tracks", Icon::Minus, count - 1))
+            .child(step(
+                "fewer-tracks",
+                t!("Fewer Tracks"),
+                Icon::Minus,
+                count - 1,
+            ))
             .child(number)
-            .child(step("more-tracks", "More Tracks", Icon::Plus, count + 1))
+            .child(step(
+                "more-tracks",
+                t!("More Tracks"),
+                Icon::Plus,
+                count + 1,
+            ))
     }
 
     /// Only what means something for this kind of track.
@@ -179,13 +193,13 @@ impl NewTrack {
         let card = self.draft.card;
         let is_off = self.cannot_record();
         let is_on = self.draft.monitoring;
-        let monitoring = check("new-monitoring", "Input Monitoring", is_on, is_off).on_click(
+        let monitoring = check("new-monitoring", t!("Input Monitoring"), is_on, is_off).on_click(
             cx.listener(move |this, _, _, cx| {
                 this.change(cx, |draft| draft.monitoring ^= !is_off);
             }),
         );
         let is_on = self.draft.armed;
-        let armed = check("new-record-enable", "Record Enable", is_on, is_off).on_click(
+        let armed = check("new-record-enable", t!("Record Enable"), is_on, is_off).on_click(
             cx.listener(move |this, _, _, cx| {
                 this.change(cx, |draft| draft.armed ^= !is_off);
             }),
