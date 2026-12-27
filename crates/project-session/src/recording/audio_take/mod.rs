@@ -288,7 +288,10 @@ impl AudioTake {
 }
 
 fn not_written(error: io::Error) -> SessionError {
-    SessionError::Io("The recording could not be written, so check the disk", error)
+    SessionError::Io(
+        "The recording could not be written, so check the disk",
+        error,
+    )
 }
 
 /// On a thread of its own, because disks can be slow.
