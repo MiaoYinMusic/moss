@@ -316,13 +316,16 @@ impl Session {
                 && local_server::is_host_of(profile, &it.project)
         });
         let others = (!is_host).then_some(true);
-        let all = [changes, files, recordings, others];
+        let glance = ProjectFolder::glance(path);
+        // Nobody else gets to see them.
+        let alternatives = glance.as_ref().ok().map(|it| !it.has_alternatives);
+        let all = [changes, files, recordings, others, alternatives];
         let sent = match () {
             () if all.contains(&Some(false)) => Sent::NotAll,
             () if all.contains(&None) => Sent::Unknown,
             () => Sent::All,
         };
-        let is_alone = ProjectFolder::glance(path).is_ok_and(|it| {
+        let is_alone = glance.is_ok_and(|it| {
             let me = it.local.map(|local| local.person);
             !it.is_damaged && it.project.people().all(|person| Some(person.id) == me)
         });

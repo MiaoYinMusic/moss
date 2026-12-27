@@ -350,7 +350,7 @@ impl Alternatives {
         }
     }
 
-    fn read_list(&mut self, change: &Change) {
+    pub fn read_list(&mut self, change: &Change) {
         if !change.is_of_list() {
             return;
         }
