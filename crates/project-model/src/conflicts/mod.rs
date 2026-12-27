@@ -1388,6 +1388,10 @@ impl Editor {
     /// Takes back changes of mine, the oldest first: what replaces it is a part of what
     /// replaces the newer ones.
     fn take_back(&mut self, ids: &[ChangeId]) -> Result<(), EditError> {
+        if ids.is_empty() {
+            // Or every look at what has come would go through the whole history.
+            return Ok(());
+        }
         // What I have renewed of them goes, too. See `renew_written_over`.
         let renewed = self.history.steps.iter().filter(|step| {
             let mut origins = step.change.writes.iter().filter_map(|write| write.origin);
