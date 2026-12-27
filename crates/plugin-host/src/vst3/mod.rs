@@ -1,6 +1,6 @@
 //! A plugin's component and controller, from creation to termination.
 
-#[cfg_attr(target_os = "linux", path = "bundle_linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "bundle_linux.rs")]
 pub(super) mod bundle;
 pub(super) mod com;
 #[cfg(target_os = "macos")]
@@ -28,7 +28,7 @@ use vst3::Steinberg::Vst::{
     IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController,
     IEditControllerTrait, MediaType, ProcessSetup, SpeakerArr, SpeakerArrangement,
 };
-use vst3::Steinberg::{IPluginBase, IPluginBaseTrait, TUID, kResultOk};
+use vst3::Steinberg::{IPluginBase, IPluginBaseTrait, TUID, int32, kResultOk};
 use vst3::com_scrape_types::Inherits;
 use vst3::{ComPtr, ComWrapper, Interface};
 
@@ -103,7 +103,7 @@ impl Instance {
             active: false,
             midi: MidiMapping::default(),
             playback: crate::parameters::playback_values::Playback::default(),
-            process_mode: kRealtime as i32,
+            process_mode: kRealtime as int32,
             event_buses: [false; 2],
             has_sound: true,
             _factory: factory,
@@ -142,16 +142,16 @@ impl Instance {
         outputs: u16,
     ) -> Result<Buses, HostError> {
         self.set_up_buses(side_chain, outputs);
-        self.process_mode = if offline { kOffline } else { kRealtime } as i32;
+        self.process_mode = if offline { kOffline } else { kRealtime } as int32;
         let mut setup = ProcessSetup {
             processMode: self.process_mode,
-            symbolicSampleSize: kSample32 as i32,
+            symbolicSampleSize: kSample32 as int32,
             maxSamplesPerBlock: MAX_BLOCK as i32,
             sampleRate: sample_rate,
         };
         // SAFETY: main thread, on an inactive component.
         unsafe {
-            if self.processor.canProcessSampleSize(kSample32 as i32) != kResultOk {
+            if self.processor.canProcessSampleSize(kSample32 as int32) != kResultOk {
                 return Err(HostError::Unsupported("32-bit processing"));
             }
             HostError::check(
@@ -175,7 +175,7 @@ impl Instance {
 
     fn auxiliary(&self) -> Option<i32> {
         (0..self.bus_count(AUDIO, INPUT)).find(|&i| {
-            self.bus_info(INPUT, i).busType == vst3::Steinberg::Vst::BusTypes_::kAux as i32
+            self.bus_info(INPUT, i).busType == vst3::Steinberg::Vst::BusTypes_::kAux as int32
         })
     }
 
@@ -279,7 +279,7 @@ impl Instance {
     /// nothing but a sidechain input, which must not get the track's signal.
     fn main_bus(&self, direction: BusDirection) -> Option<i32> {
         (0..self.bus_count(AUDIO, direction))
-            .find(|index| self.bus_info(direction, *index).busType == kMain as i32)
+            .find(|index| self.bus_info(direction, *index).busType == kMain as int32)
     }
 
     fn bus_count(&self, media: MediaType, direction: BusDirection) -> i32 {

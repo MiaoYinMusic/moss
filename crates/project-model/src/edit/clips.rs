@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::midi_takes::NoteCopies;
 use super::{Made, check_kind, check_range, finite, title};
 use crate::conflicts::SPLIT;
-use crate::playback::heard::{can_replace, same_sound};
+use crate::playback::heard::{Heard, can_replace, same_sound};
 use crate::project::takes::SEAM_MS;
 use crate::project::value::{Birth, RecordingBirth};
 use crate::{
@@ -40,6 +40,9 @@ pub struct NewRecording {
     /// Whether it is stretched when the tempo changes.
     pub follow_tempo: bool,
 }
+
+const SELECT_TO_JOIN: &str =
+    "Select at least two regions on each track, or one that repeats with Loop.";
 
 /// No edit makes a clip shorter. Merging can.
 pub(super) const SHORTEST: Ticks = TICKS_PER_SHOWN_TICK;
@@ -1075,13 +1078,15 @@ impl Editor {
         right
     }
 
-    /// At least two on one track, in the order of time.
+    /// At least two on one track, in the order of time, or one that repeats.
     fn clips_to_join(&self, ids: &[ClipId]) -> Result<Vec<Clip>, EditError> {
         let mut clips = self.find_clips(ids)?;
         clips.sort_by_key(|c| (c.start, c.id));
         clips.dedup_by_key(|c| c.id);
-        let [first, .., _] = clips.as_slice() else {
-            return Err(EditError::Impossible("select at least two regions to join"));
+        let first = match clips.as_slice() {
+            [first, _, ..] => first,
+            [one] if one.repeats() => one,
+            _ => return Err(EditError::Impossible(SELECT_TO_JOIN)),
         };
         if clips.iter().any(|c| c.track != first.track) {
             return Err(EditError::Impossible(
@@ -1128,14 +1133,15 @@ impl Editor {
         Err(needs_recording(muted))
     }
 
-    /// Makes one region of several on the same track. Notes that were cut off at
-    /// an edge stay cut off, and loops become real notes. Audio needs a new recording if
-    /// one could hear the difference.
+    /// Makes one region of several on the same track, or of one with its repetitions. Notes
+    /// that were cut off at an edge stay cut off, and loops become real notes. Audio needs a
+    /// new recording if one could hear the difference.
     pub fn join_clips(&mut self, clips: &[ClipId]) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Join Regions", |editor| {
             let clips = editor.clips_to_join(clips)?;
             let (first, others) = (&clips[0], &clips[1..]);
-            if clips.windows(2).all(|pair| continues(&pair[0], &pair[1])) {
+            let mut pairs = clips.windows(2);
+            if !others.is_empty() && pairs.all(|pair| continues(&pair[0], &pair[1])) {
                 return editor.unheard(&clips, |e| Ok(e.reunite(&clips)));
             }
             if first.kind == TrackKind::Audio {
@@ -1144,6 +1150,11 @@ impl Editor {
             if clips.iter().any(|clip| clip.chosen.is_some()) {
                 return Err(EditError::Impossible(
                     "Flatten the take folders before joining these regions.",
+                ));
+            }
+            if clips.iter().any(|clip| clip.pinned.is_some()) {
+                return Err(EditError::Impossible(
+                    "A region is pinned to a version. Set its Version to Automatic before joining.",
                 ));
             }
             if others
@@ -1248,6 +1259,10 @@ impl Editor {
                 old.iter().any(|c| c.follow_tempo),
             );
             if let Some(last) = before.iter().find(|h| h.is_selected && h.span.end == end) {
+                let goes_on = |h: &Heard| h.span.start == end && h.span.seam_before;
+                if last.span.seam_after && !before.iter().any(goes_on) {
+                    return Err(EditError::Impossible(ON_SEAM));
+                }
                 e.keep_join_edge(joined, &last.span);
             }
             for clip in &old {
@@ -1339,7 +1354,13 @@ impl Editor {
         // distances between them.
         let parents: Vec<_> = clips.iter().map(|clip| clip.id.0).collect();
         let places = clips.iter().flat_map(|c| [c.start, c.placement().zero()]);
-        let places = places.map(|at| (at - first.start) as u64);
+        let mut places: Vec<_> = places.collect();
+        if let [one] = clips {
+            // Other ends make other music. Several regions must keep the numbers that they
+            // have in older versions.
+            places.extend([one.end(), one.repeats_until]);
+        }
+        let places = places.iter().map(|at| (at - first.start) as u64);
         let place = places.fold(0, |all: u64, it| all.wrapping_mul(0x0100_0000_01b3) ^ it);
         let joined = ClipId(self.bear_once(Made::Joined, &parents, place, Birth::Clip));
         self.put(joined, Field::SOURCE, Value::Object(source.0));
@@ -1858,6 +1879,9 @@ fn written_value(editor: &Editor, clip: ClipId, field: Field) -> Value {
 
 const AMONG: &str = "Another region lies among these. Select it too, or move it away.";
 const NEXT: &str = "Another region would sound different. Select it too, or move it away.";
+/// The take before a seam goes on longer behind it than a region does behind its end.
+const ON_SEAM: &str = "The loop ends where the comp changes takes. \
+    Move the end of the loop a little, then try again.";
 const UNMUTE: &str = "Unmute the muted regions or leave them out before joining.";
 
 /// Nobody could hear what is in it if the regions are muted.
@@ -1871,7 +1895,7 @@ fn needs_recording(muted: bool) -> EditError {
 /// Whether they were one region before somebody split it.
 fn continues(a: &Clip, b: &Clip) -> bool {
     (a.source, a.chosen) == (b.source, b.chosen)
-        && a.sound_from == b.sound_from
+        && (a.sound_from, a.pinned) == (b.sound_from, b.pinned)
         && a.looped == Loop::Off
         && b.looped == Loop::Off
         && a.follow_tempo == b.follow_tempo

@@ -439,14 +439,17 @@ fn unwritable_inputs_leave_both_arms_untouched() {
         json!({"do":"arm_tracks","tracks":["A","B"],"on":true}),
     )
     .unwrap();
-    let moved = s.folder().join("Moved.moss");
-    std::fs::rename(s.song(), &moved).unwrap();
+    // Nothing can take the place of a folder.
+    let (local, moved) = (s.song().join("local"), s.folder().join("local"));
+    std::fs::rename(&local, &moved).unwrap();
+    std::fs::create_dir(&local).unwrap();
     let result = perform(
         &mut d,
         &mut s,
         json!({"do":"set_track_inputs","tracks":["A"],"first":2}),
     );
-    std::fs::rename(moved, s.song()).unwrap();
+    std::fs::remove_dir(&local).unwrap();
+    std::fs::rename(moved, local).unwrap();
     assert!(result.is_err());
     let ids = s.project().tracks_in_order();
     assert_eq!(s.track_input(ids[0].id).first, 0);

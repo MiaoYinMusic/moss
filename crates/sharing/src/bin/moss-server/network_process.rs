@@ -17,7 +17,7 @@ fn identity(folder: &Path) -> io::Result<[u8; 32]> {
     let path = folder.join("door.key");
     let mut key = [0; 32];
     if !path.try_exists()? {
-        File::open("/dev/urandom")?.read_exact(&mut key)?;
+        moss_sharing::random(&mut key)?;
         let tmp = folder.join(format!("door.key.{}.tmp", std::process::id()));
         let mut file = OpenOptions::new()
             .create_new(true)

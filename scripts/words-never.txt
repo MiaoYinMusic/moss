@@ -10,6 +10,7 @@ crates/app/src/agents/plugins/files.rs "Cancelled"
 crates/app/src/agents/plugins/files.rs "Give an absolute path to a .clap, .vst3 or .component folder outside the Moss profile."
 crates/app/src/agents/plugins/files.rs "Invalid plug-in record."
 crates/app/src/agents/plugins/files.rs "Plug-ins are not available on Linux yet."
+crates/app/src/agents/plugins/files.rs "Plug-ins are not available on Windows yet."
 crates/app/src/agents/plugins/mod.rs "A bounce or freeze has to end first."
 crates/app/src/agents/plugins/mod.rs "Cancelled"
 crates/app/src/agents/plugins/mod.rs "Check permissions for Plug-ins. {e}"
@@ -41,9 +42,13 @@ crates/app/src/agents/plugins/mod.rs "Wait and try again. {e}"
 crates/app/src/agents/plugins/mod.rs "{} already belongs to another plug-in. Choose a new unique id or rebuild at its original path."
 crates/app/src/agents/tools.rs
 crates/app/src/agents/wire.rs
+crates/app/src/agents/wire_windows.rs
 crates/plugin-host/src/plugin_check.rs
 crates/plugin-host/src/process/client.rs "cannot start a plugin process: {why}"
 crates/plugin-host/src/process/client.rs "the plugin {how}"
+
+# Windows never refuses the microphone.
+crates/app/src/macos_windows.rs "Moss may not use the microphone."
 
 # The command line, the report for GitHub, a benchmark, and what a wrong language file says
 # in the build. On Linux also why there cannot be a window.
@@ -181,6 +186,7 @@ crates/app/src/timeline/paint.rs "Take {}"
 # name a new profile has.
 crates/app/src/settings/mod.rs "Musician"
 crates/app/src/settings/mod.rs "USER"
+crates/app/src/settings/mod.rs "USERNAME"
 crates/app/src/settings/plugins_tab.rs "AU"
 crates/app/src/settings/window.rs " --profile {}"
 crates/app/src/settings/window.rs "Claude Code"
@@ -199,6 +205,7 @@ crates/app/src/updates/release.rs "Moss.app"
 crates/app/src/updates/release.rs "Moss.zip"
 crates/app/src/updates/release.rs "application/vnd.github+json"
 crates/app/src/updates/release.rs "repos/{REPOSITORY}/releases/{page}"
+crates/app/src/updates/window.rs "Consolas"
 crates/app/src/updates/window.rs "Menlo"
 
 # Only agents get these from an edit: what their undo checks that the undo of a person does not.
@@ -389,3 +396,12 @@ crates/sharing/src/lib.rs "moss+server://{}/{}"
 crates/sharing/src/lib.rs "moss+tls"
 crates/sharing/src/transfers.rs "Moss download"
 crates/sharing/src/transfers.rs "{}.{}.part"
+
+# Names that Windows keeps for itself, and a folder that is there only for a moment.
+crates/project-model/src/file_name.rs "AUX"
+crates/project-model/src/file_name.rs "COM"
+crates/project-model/src/file_name.rs "CON"
+crates/project-model/src/file_name.rs "LPT"
+crates/project-model/src/file_name.rs "NUL"
+crates/project-model/src/file_name.rs "PRN"
+crates/project-model/src/project_file.rs ".moss-aside-"

@@ -469,7 +469,7 @@ impl PluginsTab {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn shown(&self) -> Vec<(&str, &str)> {
         let rows = self.rows.iter();
         rows.map(|row| (row.state.0, row.detail.as_str())).collect()

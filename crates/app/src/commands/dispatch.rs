@@ -315,12 +315,13 @@ impl ProjectWindow {
         let project = w.project();
         let has_markers = audio && ids.iter().any(|id| audio::has_markers(project, *id));
         let is_flexed = audio && ids.iter().any(|id| audio::is_flexed(project, *id));
-        let mut counts: BTreeMap<_, usize> = BTreeMap::new();
+        let mut tracks: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for clip in w.selected_regions() {
-            *counts.entry(clip.track).or_default() += 1;
+            tracks.entry(clip.track).or_default().push(clip);
         }
-        let can_join = !counts.is_empty() && counts.values().all(|&n| n >= 2);
-        let can_pack = audio && can_join && counts.len() == 1;
+        let can_join = !tracks.is_empty()
+            && (tracks.values()).all(|clips| clips.len() > 1 || clips[0].repeats());
+        let can_pack = audio && tracks.len() == 1 && tracks.values().all(|clips| clips.len() > 1);
         let has_takes = w.selected_regions().any(|clip| clip.chosen.is_some());
         let has_audio_takes = w.has_audio_takes();
         let with_takes = |root: Div| {

@@ -148,6 +148,12 @@ fn choose(random: &mut SplitMix64, project: &Project, track: TrackId) -> (bool, 
     if ids.len() > 2 && random.below(8) == 0 {
         ids.remove(1);
     }
+    let mut loops = clips.iter().filter(|c| c.repeats());
+    if random.below(3) == 0
+        && let Some(looped) = loops.next()
+    {
+        ids = vec![looped.id];
+    }
     (false, ids)
 }
 
@@ -180,7 +186,7 @@ fn try_song(seed: u64) -> Option<Tried> {
     let chosen: Vec<_> = ids.iter().filter_map(|&id| p.clip(id)).collect();
     let frames = |a, b| p.tempo().frames_between(a, b);
     let is_short = |a, b| frames(a, b) < SHORTEST;
-    if !merges && ids.len() < 2
+    if chosen.is_empty()
         || (p.audio_spans(track).iter()).any(|s| is_short(s.start, s.end))
         || p.clips_on(track).any(|c| is_short(c.start, c.end()))
     {

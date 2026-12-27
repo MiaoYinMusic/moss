@@ -1,5 +1,5 @@
-//! Device latency on Linux. Not read from PipeWire yet, so it is unknown, and no
-//! output is known to be the computer's own speakers.
+//! Device latency on Linux and Windows. Not read from PipeWire or WASAPI yet, so it is
+//! unknown, and no output is known to be the computer's own speakers.
 
 use std::time::Duration;
 

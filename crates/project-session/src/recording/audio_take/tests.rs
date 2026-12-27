@@ -536,7 +536,9 @@ fn recording_notes_never_follow_a_stale_link() {
     let path = folder.path().join("voice.caf");
     let outside = folder.path().join("private");
     fs::write(&outside, "unchanged").unwrap();
-    std::os::unix::fs::symlink(&outside, path.with_extension("new")).unwrap();
+    if !crate::links::symlink(&outside, &path.with_extension("new")) {
+        return;
+    }
     let facts = Facts::of_lost_file(48_000.0, Bpm::default());
     write_note(&path, &facts).unwrap();
     assert_eq!(fs::read(outside).unwrap(), b"unchanged");

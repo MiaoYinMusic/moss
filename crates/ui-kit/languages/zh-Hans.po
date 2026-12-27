@@ -88,6 +88,9 @@ msgstr "已经在服务器上的项目会留在那里，即使你在这里移除
 msgid "A recording is being recovered. Try again in a moment."
 msgstr "正在恢复一个录音。请稍后再试。"
 
+msgid "A region is pinned to a version. Set its Version to Automatic before joining."
+msgstr "有片段固定了版本。请先将它的“版本”设为“自动”，再接合。"
+
 msgid "A selected region lies outside the range. Choose Song or adjust the cycle."
 msgstr "有选中的片段在范围之外。请选取“整首歌曲”，或调整循环范围。"
 
@@ -363,6 +366,9 @@ msgstr "音频含有无效的采样值。请检查输入或插件。"
 
 msgid "Audio files can't be read on Linux yet."
 msgstr "在 Linux 上还不能读取音频文件。"
+
+msgid "Audio files can't be read on Windows yet."
+msgstr "在 Windows 上还不能读取音频文件。"
 
 msgid "Audio has stopped responding. Save the project and start Moss again."
 msgstr "音频没有响应。请保存项目，然后重新启动 Moss。"
@@ -1761,8 +1767,14 @@ msgstr "请输入有效的数值。"
 msgid "Enter a name for the plug-in group."
 msgstr "请输入插件组的名称。"
 
+msgid "Enter a name for the template."
+msgstr "请输入模板的名称。"
+
 msgid "Enter a name without a slash or colon."
 msgstr "请输入不含斜杠和冒号的名称。"
+
+msgid "Enter a name without a slash, a colon or one of these: \\ * ? \" < > |"
+msgstr "请输入不含斜杠、冒号和以下字符的名称：\\ * ? \" < > |"
 
 msgid "Enter a name without line breaks or tabs."
 msgstr "名称中不能有换行或制表符。"
@@ -1796,9 +1808,6 @@ msgstr "请输入较短且不含空字符的值。"
 
 msgid "Enter a template name that does not begin with a period."
 msgstr "请输入不以句点开头的模板名称。"
-
-msgid "Enter a template name without a slash or colon."
-msgstr "请输入不含斜杠和冒号的模板名称。"
 
 msgid "Enter a tempo from 1 to 1000 BPM."
 msgstr "请输入 1 到 1000 BPM 之间的速度。"
@@ -2451,6 +2460,9 @@ msgstr "加入"
 msgid "Join   ⌘J"
 msgstr "加入   ⌘J"
 
+msgid "Join Loops into One Region"
+msgstr "将循环接合为一个片段"
+
 msgid "Join Notes"
 msgstr "接合音符"
 
@@ -2765,6 +2777,9 @@ msgstr "导入 MIDI 文件“{name}”时略过了 {skipped}。"
 
 msgid "MIDI keyboards are not available on Linux yet."
 msgstr "在 Linux 上还不能使用 MIDI 键盘。"
+
+msgid "MIDI keyboards are not available on Windows yet."
+msgstr "在 Windows 上还不能使用 MIDI 键盘。"
 
 msgid "Main cannot be renamed or deleted"
 msgstr "主版本不能重新命名或删除"
@@ -3340,6 +3355,9 @@ msgstr "移动 {n} 个轨道"
 
 msgid "Moves what you play on MIDI keyboards and with Musical Typing. You hear and record the new notes."
 msgstr "为 MIDI 键盘和“音乐键入”弹奏的音符移调。你听到和录下的都是移调后的音符。"
+
+msgid "Moving to the Recycle Bin is not available on Windows yet."
+msgstr "Windows 上还不能移到回收站。"
 
 msgid "Moving to the Trash is not available on Linux yet."
 msgstr "在 Linux 上还不能移到废纸篓。"
@@ -4411,6 +4429,9 @@ msgstr "录音"
 msgid "Recording Delay"
 msgstr "录音延迟"
 
+msgid "Recording audio is not available on Windows yet."
+msgstr "在 Windows 上还不能录制音频。"
+
 msgid "Recording is on. Press R to end it."
 msgstr "正在录音。按下 R 可以结束。"
 
@@ -4912,8 +4933,8 @@ msgstr "请先选择一个现有的采样。"
 msgid "Select an unmuted audio region."
 msgstr "请选择一个没有静音的音频片段。"
 
-msgid "Select at least two regions on each track."
-msgstr "请在每个轨道上选择至少两个片段。"
+msgid "Select at least two regions on each track, or one that repeats with Loop."
+msgstr "请在每个轨道上选择至少两个片段，或一个打开了“循环”的片段。"
 
 msgid "Select audio regions to join."
 msgstr "请选择要接合的音频片段。"
@@ -4932,6 +4953,9 @@ msgstr "请选择一个要转换的音频片段。"
 
 msgid "Select regions on one audio track."
 msgstr "请选择同一音频轨道上的片段。"
+
+msgid "Select the regions to join."
+msgstr "请选择要接合的片段。"
 
 msgctxt "label"
 msgid "Select {name}"
@@ -5090,6 +5114,9 @@ msgstr "短钢弦"
 msgid "Show Automation"
 msgstr "显示自动化"
 
+msgid "Show Templates in File Explorer"
+msgstr "在文件资源管理器中显示模板"
+
 msgid "Show Templates in Files"
 msgstr "在“文件”中显示模板"
 
@@ -5098,6 +5125,9 @@ msgstr "在访达中显示模板"
 
 msgid "Show Track"
 msgstr "显示轨道"
+
+msgid "Show in File Explorer"
+msgstr "在文件资源管理器中显示"
 
 msgid "Show in Files"
 msgstr "在“文件”中显示"
@@ -5675,6 +5705,9 @@ msgstr "文件无法保存"
 msgid "The file for “{name}” is damaged. Restore it from a good copy."
 msgstr "“{name}”的文件已损坏。请从完好的副本恢复。"
 
+msgid "The file has just been replaced."
+msgstr "这个文件刚刚被替换了。"
+
 msgid "The file has not arrived yet. Wait a moment and try again."
 msgstr "文件还没有传到。请稍等一会儿再试。"
 
@@ -5764,6 +5797,9 @@ msgstr "一个等份的长度"
 
 msgid "The list of favorite plug-ins is damaged. Move {path} aside to start a new list."
 msgstr "插件的个人收藏列表已损坏。将 {path} 移到别处，就会开始一个新的列表。"
+
+msgid "The loop ends where the comp changes takes. Move the end of the loop a little, then try again."
+msgstr "循环的结尾正好在合成切换分段的位置。请稍微移动循环的结尾，再试一次。"
 
 msgid "The media folder is a symbolic link. Replace it with a real files folder and reopen the project."
 msgstr "媒体文件夹是一个符号链接。请换成真正的 files 文件夹，然后重新打开项目。"
@@ -6633,6 +6669,9 @@ msgstr "文件扩展名请使用 1–32 个字母或数字，不含点。"
 msgid "Use a real Plug-ins folder."
 msgstr "“Plug-ins”必须是一个真正的文件夹。"
 
+msgid "Use your computer keyboard (⌘K)."
+msgstr "请使用电脑键盘（⌘K）。"
+
 msgid "Vel Filter"
 msgstr "力度滤音"
 
@@ -6801,6 +6840,9 @@ msgstr "宽度"
 
 msgid "Window"
 msgstr "窗口"
+
+msgid "Windows keeps this name for itself. Enter another one."
+msgstr "Windows 保留了这个名称。请输入其他名称。"
 
 msgid "With {who}"
 msgstr "在 {who} 那里"
@@ -7586,8 +7628,11 @@ msgctxt "kind"
 msgid "plug-in sound"
 msgstr "插件声音"
 
-msgid "plug-ins are not available on Linux yet"
-msgstr "Linux 上还不能使用插件"
+msgid "plug-ins are not available on Windows yet"
+msgstr "Windows 上还不能使用插件"
+
+msgid "plug-ins are not available on this system yet"
+msgstr "此系统上还不能使用插件"
 
 msgid "plugins must be used from the main thread"
 msgstr "插件只能在主线程上使用"
@@ -7659,9 +7704,6 @@ msgstr "请选择一个音频片段"
 
 msgid "select an audio track to change Flex mode"
 msgstr "要更改 Flex 模式，请选择一个音频轨道"
-
-msgid "select at least two regions to join"
-msgstr "请至少选择两个要接合的片段"
 
 msgid "select at least two regions to make a take folder of them"
 msgstr "要创建分段文件夹，请至少选择两个片段"
@@ -8264,6 +8306,9 @@ msgctxt "mine"
 msgid "your “{label}” and another edit"
 msgid_plural "your “{label}” and {n} other edits"
 msgstr[0] "你的“{label}”和另外 {n} 个编辑"
+
+msgid "{1} is being replaced again and again."
+msgstr "{1} 一直在被反复替换。"
 
 msgid "{action}   Position  {position}     Length  {length} ticks"
 msgstr "{action}  ·  位置  {position}     长度  {length} 音位"

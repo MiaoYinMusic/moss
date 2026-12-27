@@ -392,7 +392,6 @@ impl FileImport {
 }
 
 fn open_visible(path: &Path) -> Result<File, SessionError> {
-    use std::os::unix::fs::MetadataExt;
     let refused =
         || SessionError::say("Give the absolute path of a regular file outside hidden folders.");
     let visible = |p: &Path| {
@@ -410,10 +409,10 @@ fn open_visible(path: &Path) -> Result<File, SessionError> {
     let file = File::open(&resolved).map_err(|_| refused())?;
     let meta = file.metadata().map_err(|_| refused())?;
     let check = resolved.canonicalize().map_err(|_| refused())?;
-    let found = check.metadata().map_err(|_| refused())?;
+    let found = project_file::id_at(&check).map_err(|_| refused())?;
     if check != resolved
         || !meta.is_file()
-        || (found.dev(), found.ino()) != (meta.dev(), meta.ino())
+        || found != project_file::id_of(&file).map_err(|_| refused())?
     {
         return Err(refused());
     }

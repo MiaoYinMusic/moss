@@ -23,7 +23,6 @@ use crate::{AgentEdit, FileState, Job, JobKind, Session, SessionError};
 
 const CHANGED: &str = "The regions changed. Join them again.";
 const CANCELLED: &str = "The join was cancelled.";
-const SELECT: &str = "Select at least two regions on each track.";
 
 #[derive(Debug)]
 pub enum Joined {
@@ -81,18 +80,19 @@ impl Session {
             tracks.entry(c.track).or_default().push(c);
         }
         if tracks.is_empty() {
-            return Err(SessionError::say(SELECT));
+            return Err(SessionError::say("Select the regions to join."));
         }
         let mut groups = Vec::new();
         for track in p.track_order() {
             if let Some(clips) = tracks.remove(&track.id) {
-                groups.push(Group::new(&clips, &track.name, How::Join));
+                let name = match clips[..] {
+                    [one] => &one.name,
+                    _ => &track.name,
+                };
+                groups.push(Group::new(&clips, name, How::Join));
             }
         }
         for group in &mut groups {
-            if group.ids.len() < 2 {
-                return Err(SessionError::say(SELECT));
-            }
             if !self.core.editor.joins_at_once(&group.ids)? {
                 group.how = How::Record;
             }

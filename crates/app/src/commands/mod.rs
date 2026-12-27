@@ -193,9 +193,12 @@ pub struct NewFromTemplate {
     pub template: Template,
 }
 
-const SHOW_TEMPLATES: Text = match cfg!(target_os = "macos") {
-    true => n!("Show Templates in Finder"),
-    false => n!("Show Templates in Files"),
+const SHOW_TEMPLATES: Text = if cfg!(target_os = "macos") {
+    n!("Show Templates in Finder")
+} else if cfg!(windows) {
+    n!("Show Templates in File Explorer")
+} else {
+    n!("Show Templates in Files")
 };
 
 /// What the setting is called here and at the Record button.

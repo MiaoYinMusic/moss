@@ -2,6 +2,9 @@
 //! for which track it is and how that sounded. No other list says which tracks are frozen,
 //! so nothing half done may ever have such a name.
 
+// See scripts/windows-skips.txt.
+#![cfg(unix)]
+
 #[path = "support/freezing.rs"]
 mod freezing;
 mod support;
