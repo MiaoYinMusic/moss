@@ -8,7 +8,7 @@
   Audio thread  RemoteProcessor ─ shared RAM ► Audio thread  Processor
 ```
 
-Moss starts the same executable again with the environment variable `MOSS_PLUGIN_PROCESS`. That is why `moss_plugin_host::run_child_if_requested()` must be the first call in `main()`.
+Moss starts the same executable again with the environment variable `MOSS_PLUGIN_PROCESS`. That is why `moss_plugin_host::run_child_if_requested()` must be the first call in `main()`. On a Mac, plug-in and scan children also get `-AppleLanguages (en)`. Otherwise Apple’s Audio Units would name their parameters in the language of the Mac, and these names go into the shared song.
 
 Before opening a project, Moss tries to raise its own soft open-file limit to 2,048. Each instance keeps three descriptors in the app for one socket and its read and write copies. Even 300 live instances and 300 more for a bounce leave 248 descriptors for recordings, saves and other work. CPU, memory and process limits can reduce the number of plug-ins that run well.
 

@@ -8,7 +8,7 @@
   音频线程  RemoteProcessor ── 共享内存 ──► 音频线程  Processor
 ```
 
-插件进程就是同一个可执行文件，带着环境变量 `MOSS_PLUGIN_PROCESS` 再启动一次。所以 `main()` 的第一行必须是 `moss_plugin_host::run_child_if_requested()`。
+插件进程就是同一个可执行文件，带着环境变量 `MOSS_PLUGIN_PROCESS` 再启动一次。所以 `main()` 的第一行必须是 `moss_plugin_host::run_child_if_requested()`。在 Mac 上，插件进程和扫描进程还会带上参数 `-AppleLanguages (en)`。不然 Apple 的音频单元会用这台 Mac 的语言给参数起名，而这些名字会写进共享的歌曲。
 
 打开项目前，Moss 会尝试把自身同时打开文件数的软上限提高到 2,048。每个插件实例在 app 中占用三个文件描述符，分别用于一个 socket 和它的读写副本。即使实时播放用 300 个实例，导出混音再用 300 个副本，也还剩 248 个描述符可用于录音、保存等操作。实际能顺畅运行的插件数量还取决于 CPU、内存和进程数限制。
 
