@@ -1665,9 +1665,9 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ),
             (
                 "“Kit.wav” was not imported. Unsupported or damaged audio. Re-export it as WAV or \
-                 CAF. (AudioToolbox 1954115647).",
+                 CAF. AudioToolbox reported error 1954115647.",
                 "“Kit.wav”未导入。音频的格式不受支持，或者音频已损坏。请重新导出为 WAV 或 CAF。\
-                 （AudioToolbox 1954115647）。",
+                 AudioToolbox 报告了错误 1954115647。",
             ),
             (
                 "A file could not be sent to the others. “Kit.wav” — Check /Song.moss/files/1.caf \

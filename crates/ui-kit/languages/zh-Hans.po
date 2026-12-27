@@ -16,9 +16,6 @@ msgctxt "list"
 msgid " and "
 msgstr "、"
 
-msgid "(AudioToolbox {status})"
-msgstr "（AudioToolbox {status}）"
-
 msgid "(you)"
 msgstr "（你）"
 
@@ -418,6 +415,9 @@ msgstr "已取消导入音频。"
 
 msgid "AudioComponentRegister failed. Check the Audio Unit codes and access to AudioToolbox."
 msgstr "AudioComponentRegister 失败。请检查音频单元的代码和对 AudioToolbox 的访问。"
+
+msgid "AudioToolbox reported error {status}"
+msgstr "AudioToolbox 报告了错误 {status}"
 
 msgctxt "month"
 msgid "Aug"
@@ -7797,7 +7797,7 @@ msgid "plug-in sound"
 msgstr "插件声音"
 
 msgid "plug-ins are not available on Windows yet"
-msgstr "Windows 上还不能使用插件"
+msgstr "在 Windows 上还不能使用插件"
 
 msgid "plug-ins are not available on this system yet"
 msgstr "此系统上还不能使用插件"
