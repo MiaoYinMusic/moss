@@ -30,11 +30,44 @@ msgstr "8月"
 msgid "Auto Input Monitoring"
 msgstr "自动输入监听"
 
+msgid "Autopunch"
+msgstr "自动插入"
+
 msgid "Autopunch Mode"
 msgstr "自动插入模式"
 
+msgid "Bar"
+msgstr "小节"
+
+msgid "Bar, beat, division and tick, or minutes:seconds"
+msgstr "小节、节拍、等份和音位，或者“分:秒”"
+
+msgid "Bass"
+msgstr "低音"
+
+msgid "Beat"
+msgstr "节拍"
+
+msgid "Beats"
+msgstr "节拍"
+
+msgid "Beats & Project"
+msgstr "节拍与项目"
+
+msgid "Beats & Time"
+msgstr "节拍与时间"
+
+msgid "Beats per bar, and the note value of a beat: 7/8"
+msgstr "每小节的拍数和一拍的音符时值：7/8"
+
+msgid "Beats per minute, from 20 to 400"
+msgstr "每分钟的拍数，从 20 到 400"
+
 msgid "Bounce"
 msgstr "并轨"
+
+msgid "CPU"
+msgstr "CPU"
 
 msgid "Cancel"
 msgstr "取消"
@@ -44,6 +77,9 @@ msgstr "采集为录音"
 
 msgid "Catch Playhead Position"
 msgstr "跟随播放头位置"
+
+msgid "Change the key at the playhead"
+msgstr "更改播放头处的调"
 
 msgid "Check for Updates…"
 msgstr "检查更新…"
@@ -56,6 +92,12 @@ msgstr "重新打开这个项目后，请再次选择“共享”。"
 
 msgid "Choose another project folder. {error}"
 msgstr "请选择其他项目文件夹。{error}"
+
+msgid "Chord at {position}"
+msgstr "位于 {position} 的和弦"
+
+msgid "Click"
+msgstr "节拍器"
 
 msgid "Close"
 msgstr "关闭"
@@ -117,6 +159,9 @@ msgstr "创建 Track Stack…"
 msgid "Cut"
 msgstr "剪切"
 
+msgid "Cycle"
+msgstr "循环"
+
 msgid "Cycle Mode"
 msgstr "循环模式"
 
@@ -157,8 +202,23 @@ msgstr "放弃"
 msgid "Discard Recording"
 msgstr "放弃录音"
 
+msgid "Display"
+msgstr "显示屏"
+
+msgid "Div"
+msgstr "等份"
+
+msgid "Division"
+msgstr "等份"
+
+msgid "Dropouts"
+msgstr "中断"
+
 msgid "Edit"
 msgstr "编辑"
+
+msgid "Editor"
+msgstr "编辑器"
 
 msgid "Export"
 msgstr "导出"
@@ -168,6 +228,9 @@ msgstr "向下扩展轨道选择"
 
 msgid "Extend Track Selection Up"
 msgstr "向上扩展轨道选择"
+
+msgid "Extensions"
+msgstr "延伸"
 
 msgctxt "month"
 msgid "Feb"
@@ -218,11 +281,20 @@ msgstr "跳到最后一个片段的结尾"
 msgid "Go to Next Marker and Set Locators"
 msgstr "跳到下一个标记并设定定位符"
 
+msgid "Go to Position"
+msgstr "跳到位置"
+
 msgid "Go to Position…"
 msgstr "跳到位置…"
 
 msgid "Go to Previous Marker and Set Locators"
 msgstr "跳到上一个标记并设定定位符"
+
+msgid "History"
+msgstr "历史记录"
+
+msgid "Hr"
+msgstr "时"
 
 msgid "Import"
 msgstr "导入"
@@ -232,6 +304,9 @@ msgstr "导入音频文件…"
 
 msgid "Input Monitoring"
 msgstr "输入监听"
+
+msgid "Inspector"
+msgstr "检查器"
 
 msgid "It was built from source and does not update itself. The releases are on github.com/{repository}/releases."
 msgstr "这个版本是从源代码构建的，不会自动更新。正式发布的版本在 github.com/{repository}/releases。"
@@ -254,6 +329,16 @@ msgctxt "month"
 msgid "Jun"
 msgstr "6月"
 
+msgid "Key"
+msgstr "按键"
+
+msgctxt "music"
+msgid "Key"
+msgstr "调"
+
+msgid "Key Signature at Bar {bar}"
+msgstr "第 {bar} 小节的调号"
+
 msgid "Keyboard Transpose +1 Semitone"
 msgstr "键盘移调 +1 个半音"
 
@@ -269,12 +354,18 @@ msgstr "循环片段"
 msgid "MIDI File…"
 msgstr "MIDI 文件…"
 
+msgid "Major"
+msgstr "大调"
+
 msgid "Making “{name}” from the template “{template}”…"
 msgstr "正在用模板“{template}”创建“{name}”…"
 
 msgctxt "month"
 msgid "Mar"
 msgstr "3月"
+
+msgid "Master volume, only on this Mac"
+msgstr "主音量，仅影响这台 Mac"
 
 msgctxt "month"
 msgid "May"
@@ -292,11 +383,23 @@ msgstr "节拍器咔哒声"
 msgid "Microphone On/Off in Call"
 msgstr "开/关通话麦克风"
 
+msgid "Min"
+msgstr "分"
+
 msgid "Minimize"
 msgstr "最小化"
 
+msgid "Minor"
+msgstr "小调"
+
 msgid "Mix"
 msgstr "混音"
+
+msgid "Mixer"
+msgstr "混音器"
+
+msgid "Mode"
+msgstr "模式"
 
 msgid "Moss connects them from this Mac. Until you open the project again, everybody works on a copy of their own. Then all changes come together."
 msgstr "大家是通过这台 Mac 连接的。你离开后，每个人先在自己的副本上继续工作。等你再次打开项目，所有更改会合并到一起。"
@@ -338,6 +441,9 @@ msgstr "要将模板“{name}”移到废纸篓吗？"
 msgid "Move to Trash"
 msgstr "移到废纸篓"
 
+msgid "Ms"
+msgstr "毫秒"
+
 msgid "Mute Regions"
 msgstr "静音片段"
 
@@ -371,6 +477,9 @@ msgstr "新建…"
 msgid "No Templates"
 msgstr "没有模板"
 
+msgid "None"
+msgstr "无"
+
 msgid "Normalize Region Gain…"
 msgstr "正常化片段增益…"
 
@@ -389,6 +498,9 @@ msgstr "向右挪动片段位置"
 
 msgid "OK"
 msgstr "好"
+
+msgid "OK closes this and changes nothing."
+msgstr "点按“好”会关闭这里，不作任何更改。"
 
 msgctxt "month"
 msgid "Oct"
@@ -415,6 +527,9 @@ msgstr "粘贴"
 msgid "People"
 msgstr "成员"
 
+msgid "Play"
+msgstr "播放"
+
 msgid "Play from Selection"
 msgstr "从选择位置播放"
 
@@ -423,6 +538,9 @@ msgstr "播放或停止"
 
 msgid "Play or Stop Selected Audio File"
 msgstr "播放或停止所选音频文件"
+
+msgid "Project Audio"
+msgstr "项目音频"
 
 msgid "Project or Section…"
 msgstr "项目或部分…"
@@ -505,6 +623,9 @@ msgstr "仍要重启吗？"
 msgid "Rewind"
 msgstr "倒回"
 
+msgid "Root"
+msgstr "根音"
+
 msgid "Save"
 msgstr "保存"
 
@@ -528,6 +649,9 @@ msgstr "已保存模板“{name}”。"
 
 msgid "Search Project Audio"
 msgstr "搜索项目音频"
+
+msgid "Sec"
+msgstr "秒"
 
 msgid "Select All"
 msgstr "全选"
@@ -667,6 +791,15 @@ msgstr "在播放头位置拆分片段"
 msgid "Stay Offline"
 msgstr "保持离线"
 
+msgid "Stop"
+msgstr "停止"
+
+msgid "Stop. Again, Go to Beginning"
+msgstr "停止。再按一次，跳到开头"
+
+msgid "Tab for the next chord, Shift-Tab for the previous one."
+msgstr "按 Tab 键到下一个和弦，按 Shift-Tab 到上一个。"
+
 msgid "Take Folder"
 msgstr "分段文件夹"
 
@@ -676,11 +809,23 @@ msgstr "接手乐器"
 msgid "Takes"
 msgstr "分段"
 
+msgid "Tempo"
+msgstr "速度"
+
+msgid "Tempo from {position}"
+msgstr "从 {position} 起的速度"
+
+msgid "The chord before this one was deleted."
+msgstr "前一个和弦已被删除。"
+
 msgid "The current recording hasn’t reached the server."
 msgstr "当前的录音还没有传到服务器。"
 
 msgid "The latest plug-in settings files and their edits may not reach the server."
 msgstr "最新的插件设置文件和相关更改可能来不及传到服务器。"
+
+msgid "The length of a division"
+msgstr "一个等份的长度"
 
 msgid "The project was closed before all files of the others were here."
 msgstr "其他人的文件还没有全部传到，项目就关闭了。"
@@ -697,14 +842,36 @@ msgstr "找不到模板“{name}”。"
 msgid "The template “{name}” was not saved. {why}"
 msgstr "未能保存模板“{name}”。{why}"
 
+msgid "This chord was deleted."
+msgstr "这个和弦已被删除。"
+
 msgid "This is Moss {version}."
 msgstr "当前版本是 Moss {version}。"
+
+msgid "This key signature is no longer here."
+msgstr "这个调号已经不在这里了。"
 
 msgid "This project connects to {server}. Connect?"
 msgstr "这个项目通过 {server} 共享。要连接吗？"
 
 msgid "This project is still in the server's session list."
 msgstr "这个项目还列在服务器的共享项目列表里。"
+
+msgid "This time signature is no longer here."
+msgstr "这个拍号已经不在这里了。"
+
+msgid "Tick"
+msgstr "音位"
+
+msgid "Time"
+msgstr "时间"
+
+msgctxt "music"
+msgid "Time"
+msgstr "拍号"
+
+msgid "Time Signature at Bar {bar}"
+msgstr "第 {bar} 小节的拍号"
 
 msgid "Toggle Channel Strip Mute"
 msgstr "开关通道条静音"
@@ -724,11 +891,17 @@ msgstr "移调 +1 个八度"
 msgid "Transpose +1 Semitone"
 msgstr "移调 +1 个半音"
 
+msgid "Transpose Chords"
+msgstr "移调和弦"
+
 msgid "Transpose −1 Octave"
 msgstr "移调 −1 个八度"
 
 msgid "Transpose −1 Semitone"
 msgstr "移调 −1 个半音"
+
+msgid "Type"
+msgstr "类型"
 
 msgid "Undo"
 msgstr "撤销"
@@ -759,6 +932,9 @@ msgstr "显示"
 
 msgid "Wait"
 msgstr "等待"
+
+msgid "What the display shows"
+msgstr "显示屏显示的内容"
 
 msgid "What's New in Moss"
 msgstr "Moss 新功能"
@@ -796,6 +972,9 @@ msgstr "{command}：{way}"
 msgid "{day} at {time} · {seconds} seconds. Recover this recording where it started?"
 msgstr "{day} {time} · {seconds} 秒。要把这段录音恢复到原来的位置吗？"
 
+msgid "{device}\n{khz} kHz, {frames} frames, {ms} ms\n{dropouts} dropouts"
+msgstr "{device}\n{khz} kHz，{frames} 个采样，{ms} 毫秒\n中断 {dropouts} 次"
+
 msgid "{month} {day}, {year}"
 msgstr "{year}年{month}{day}日"
 
@@ -811,6 +990,12 @@ msgstr[0] "{names} 还在编辑这个项目。"
 
 msgid "{pending} {anyway}"
 msgstr "{pending}{anyway}"
+
+msgid "{tonic}maj"
+msgstr "{tonic}大调"
+
+msgid "{tonic}min"
+msgstr "{tonic}小调"
 
 msgid "“{name}” is not a Moss project. Choose a folder that ends in .moss."
 msgstr "“{name}”不是 Moss 项目。请选择以 .moss 结尾的文件夹。"

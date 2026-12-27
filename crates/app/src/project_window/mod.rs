@@ -30,8 +30,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, DismissEvent, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, StyleRefinement,
-    Task, Window, div, prelude::*, px,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
+    StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
@@ -40,6 +40,7 @@ use moss_project_session::{
     Audition, Changed, KEYBOARD_TRANSPOSE, Meters, Notice, Offer, Session, ShareTarget,
     SharingStatus,
 };
+use moss_ui_kit::words;
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
 use crate::benchmark::Bench;
@@ -122,6 +123,8 @@ pub struct ProjectWindow {
     last_dropout: Option<Instant>,
     /// The sound was interrupted a short while ago.
     pub has_dropouts: bool,
+    /// Why there is no sound, in the language of the window.
+    pub output_problem: Option<SharedString>,
     /// What else the control bar shows about the engine.
     pub status: Status,
     /// What takes time now.
@@ -356,6 +359,7 @@ impl ProjectWindow {
             meters: Meters::default(),
             last_dropout: None,
             has_dropouts: false,
+            output_problem: output_problem(w.session()),
             status: Status::default(),
             jobs: JobProgress::new(w.session().jobs()),
             number_drag: None,
@@ -511,6 +515,7 @@ impl ProjectWindow {
             self.keep_live_settings(cx);
         }
         if changed.devices {
+            self.output_problem = output_problem(self.document.read(cx).session());
             self.show_transpose(cx);
         }
         if changed.devices
@@ -1786,6 +1791,11 @@ impl ProjectWindow {
                 .child(banner),
         )
     }
+}
+
+/// Looked up here and not where it is drawn, which is in every frame.
+fn output_problem(session: &Session) -> Option<SharedString> {
+    (session.output_problem()).map(|problem| words::say(problem).into())
 }
 
 /// Puts back what the window had when the project was closed.

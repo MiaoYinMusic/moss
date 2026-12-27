@@ -5,6 +5,7 @@ use moss_project_model::{
     Chord, ChordKind, ChordSpan, EditError, Editor, Extension, KeySignature, MAX_TIME, NoteName,
     Project, Ticks,
 };
+use moss_ui_kit::words::{self, Text};
 
 use super::Subject;
 use crate::project_window::ProjectWindow;
@@ -135,10 +136,10 @@ impl ProjectWindow {
             return;
         }
         entry.gone = (!entry.music.refresh(w.project())).then_some(match entry.subject {
-            Subject::After { .. } => "The chord before this one was deleted.",
-            Subject::Chord { .. } => "This chord was deleted.",
-            Subject::Key { .. } => "This key signature is no longer here.",
-            _ => "This time signature is no longer here.",
+            Subject::After { .. } => n!("The chord before this one was deleted."),
+            Subject::Chord { .. } => n!("This chord was deleted."),
+            Subject::Key { .. } => n!("This key signature is no longer here."),
+            _ => n!("This time signature is no longer here."),
         });
     }
 
@@ -290,8 +291,8 @@ impl ProjectWindow {
                 ..
             } => {
                 let keys = KeySignature::all().filter(|k| k.is_minor() == key.is_minor());
-                let tonics = keys.map(|k| (note(k.tonic()), k == key, k.to_string()));
-                let modes = [("Major", false), ("Minor", true)].map(|(name, minor)| {
+                let tonics = keys.map(|k| (Label::Name(note(k.tonic())), k == key, k.to_string()));
+                let modes = [(n!("Major"), false), (n!("Minor"), true)].map(|(name, minor)| {
                     let tonic = key.tonic();
                     let other = KeySignature::all()
                         .filter(|k| {
@@ -299,14 +300,18 @@ impl ProjectWindow {
                         })
                         .min_by_key(|k| (k.tonic() != tonic, k.fifths().abs()))
                         .unwrap_or(key);
-                    (name.to_owned(), key.is_minor() == minor, other.to_string())
+                    (
+                        Label::Text(name),
+                        key.is_minor() == minor,
+                        other.to_string(),
+                    )
                 });
                 let transpose_chords = has_chords(project, start);
-                let mode = row("Mode", modes, cx).when(transpose_chords, |line| {
+                let mode = row(n!("Mode"), "", modes, cx).when(transpose_chords, |line| {
                     line.child(
                         widgets::checkbox("transpose-chords", transpose)
                             .ml_3()
-                            .child("Transpose Chords")
+                            .child(t!("Transpose Chords"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(entry) = &mut this.entry
                                     && let Music::Key { transpose, .. } = &mut entry.music
@@ -322,7 +327,7 @@ impl ProjectWindow {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(row("Key", tonics, cx))
+                        .child(row(n!("Key"), "music", tonics, cx))
                         .child(mode),
                 )
             }
@@ -369,7 +374,7 @@ fn chord_buttons(key: KeySignature, chord: Chord, cx: &mut Context<ProjectWindow
         .chain(other)
         .map(|root| {
             (
-                note(root),
+                Label::Name(note(root)),
                 root == chord.root,
                 Chord { root, ..chord }.symbol(),
             )
@@ -385,7 +390,7 @@ fn chord_buttons(key: KeySignature, chord: Chord, cx: &mut Context<ProjectWindow
     ]
     .map(|(name, kind)| {
         (
-            name.to_owned(),
+            Label::Name(name.to_owned()),
             kind == chord.kind,
             Chord { kind, ..chord }.symbol(),
         )
@@ -395,7 +400,7 @@ fn chord_buttons(key: KeySignature, chord: Chord, cx: &mut Context<ProjectWindow
         let on = old.has(ext);
         let extensions = if on { old.without(ext) } else { old.with(ext) };
         (
-            ext.name().replace('#', "♯").replace('b', "♭"),
+            Label::Name(ext.name().replace('#', "♯").replace('b', "♭")),
             on,
             Chord {
                 extensions,
@@ -407,7 +412,7 @@ fn chord_buttons(key: KeySignature, chord: Chord, cx: &mut Context<ProjectWindow
     let bass_notes = notes.map(|n| Some(chord.bass.map_or(n, |b| spelled(n, b))));
     let bass = std::iter::once(None).chain(bass_notes).map(|bass| {
         (
-            bass.map_or_else(|| "None".to_owned(), note),
+            bass.map_or(Label::Text(n!("None")), |bass| Label::Name(note(bass))),
             bass == chord.bass,
             Chord { bass, ..chord }.symbol(),
         )
@@ -416,24 +421,37 @@ fn chord_buttons(key: KeySignature, chord: Chord, cx: &mut Context<ProjectWindow
         .flex()
         .flex_col()
         .gap_2()
-        .child(row("Root", roots, cx))
-        .child(row("Type", kinds, cx))
-        .child(row("Extensions", extensions, cx))
-        .child(row("Bass", bass, cx))
+        .child(row(n!("Root"), "", roots, cx))
+        .child(row(n!("Type"), "", kinds, cx))
+        .child(row(n!("Extensions"), "", extensions, cx))
+        .child(row(n!("Bass"), "", bass, cx))
 }
 
+/// What a button says.
+enum Label {
+    /// The same in every language, such as the name of a note.
+    Name(String),
+    Text(Text),
+}
+
+/// `context` belongs to the name, as in `t!`.
 fn row(
-    name: &'static str,
-    values: impl IntoIterator<Item = (String, bool, String)>,
+    name: Text,
+    context: &str,
+    values: impl IntoIterator<Item = (Label, bool, String)>,
     cx: &mut Context<ProjectWindow>,
 ) -> Div {
     let buttons = values.into_iter().map(|(label, on, value)| {
-        let width = if label.chars().count() > 2 {
+        let (english, shown) = match label {
+            Label::Name(name) => (name.clone(), name),
+            Label::Text(text) => (text.0.to_owned(), text.look_up().to_owned()),
+        };
+        let width = if english.chars().count() > 2 {
             45.0
         } else {
             28.0
         };
-        widgets::toggle(format!("{name}-{label}"), label, on)
+        widgets::toggle(format!("{}-{english}", name.0), shown, on)
             .px(px(1.0))
             .w(px(width))
             .text_size(px(12.0))
@@ -449,7 +467,7 @@ fn row(
                 .flex_none()
                 .text_xs()
                 .text_color(theme::text_dim())
-                .child(name),
+                .child(words::text(context, name.0)),
         )
         .children(buttons)
 }
