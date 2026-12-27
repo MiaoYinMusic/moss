@@ -2,6 +2,7 @@
 //! regions.
 
 use std::fs;
+use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -507,13 +508,18 @@ fn put_away(recorder: Recorder, path: &Path, facts: &Facts, copied: Result<u64, 
     }
 }
 
-/// A name that no other recording has, also from an earlier run of Moss.
+/// A name that no other recording has, also from an earlier run of Moss or another computer.
+/// What it creates in a project is known by it, see [`moss_project_model::Editor::land_as`].
 pub(super) fn new_name(extension: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let number = NEXT.fetch_add(1, Relaxed);
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     let millis = since.unwrap_or_default().as_millis();
-    format!("{millis}-{}-{number}.{extension}", std::process::id())
+    let random = RandomState::new().hash_one(number);
+    format!(
+        "{millis}-{}-{number}-{random:016x}.{extension}",
+        std::process::id()
+    )
 }
 
 /// Where the note about a file is.

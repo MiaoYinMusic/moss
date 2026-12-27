@@ -417,6 +417,8 @@ impl Session {
             check_media_tree(&folder.files())?;
         }
         self.stop_file();
+        // This song stays behind, and nobody asks the disk for it any more.
+        self.recording.finish_copies(&mut self.core);
         let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
@@ -435,7 +437,13 @@ impl Session {
                     store.put_file(path)?;
                 }
             }
-            remove_temporary(&temporary);
+            match flush_song(&mut self.core.editor) {
+                Ok(()) => remove_temporary(&temporary),
+                Err(_) => self.core.notice(
+                    "The disk did not confirm the new project. Check the disk, and then save the \
+                     project again.",
+                ),
+            }
         }
         self.core.store = store;
         self.recording.project_moved(&self.core);
@@ -1670,7 +1678,10 @@ impl Session {
         if dirty.time {
             self.sharing.song_changed(core);
         }
-        let changes = core.editor.take_outgoing();
+        let changes = match self.recording.holds_back() {
+            true => Vec::new(),
+            false => core.editor.take_outgoing(),
+        };
         let missing = self.sounds.missing();
         self.sharing.show_recording(self.recording.main_tracks());
         self.sharing.send(core, changes, &missing);
@@ -1865,6 +1876,15 @@ fn temporary_folder() -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("moss-untitled-{}-{number}", std::process::id()))
+}
+
+/// Waits until the disk has the song with its audio files.
+fn flush_song(editor: &mut Editor) -> std::io::Result<()> {
+    let Some(folder) = editor.folder_mut() else {
+        return Ok(());
+    };
+    moss_project_model::project_file::sync_folder(&folder.files())?;
+    folder.flush()
 }
 
 fn remove_temporary(folder: &Path) {

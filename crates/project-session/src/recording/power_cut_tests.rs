@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use moss_audio_engine::host_time_from_nanos;
 use moss_midi_input::Message;
@@ -11,7 +11,9 @@ use moss_project_model::{OverlappingMidi, Project, TICKS_PER_QUARTER as BEAT, Ti
 
 use super::capture_tests::send;
 use super::*;
-use crate::support::{Rig, TICK, TempFolder};
+use crate::state::media_hash;
+use crate::support::{Rig, TICK, TempFolder, until};
+use crate::test_server::TestServer;
 use crate::{AutomationMode, ParameterEdit, Session};
 
 const BAR: Ticks = 4 * BEAT;
@@ -19,12 +21,69 @@ const BAR: Ticks = 4 * BEAT;
 /// A disk that takes its time: a flush ends when the test says how.
 #[derive(Default)]
 pub(super) struct SlowDisk {
-    answers: Mutex<VecDeque<bool>>,
+    state: Mutex<DiskState>,
+    has_news: Condvar,
+}
+
+#[derive(Default)]
+struct DiskState {
+    /// How many flushes there were.
+    asked: usize,
+    is_waiting: bool,
+    answers: VecDeque<bool>,
+    /// The test is over.
+    is_free: bool,
 }
 
 impl SlowDisk {
+    /// On the thread that flushes, before it does so.
+    pub fn wait(&self) -> Result<(), SessionError> {
+        let mut state = self.state.lock().unwrap();
+        state.asked += 1;
+        state.is_waiting = true;
+        while state.answers.is_empty() && !state.is_free {
+            state = self.has_news.wait(state).unwrap();
+        }
+        state.is_waiting = false;
+        match state.answers.pop_front().unwrap_or(true) {
+            true => Ok(()),
+            false => Err(SessionError::say("The disk is broken.")),
+        }
+    }
+
     fn answer(&self, is_done: bool) {
-        self.answers.lock().unwrap().push_back(is_done);
+        self.state.lock().unwrap().answers.push_back(is_done);
+        self.has_news.notify_all();
+    }
+
+    fn asked(&self) -> usize {
+        self.state.lock().unwrap().asked
+    }
+}
+
+/// Lets the disk go before the song closes, also after a panic.
+struct Held(Arc<SlowDisk>);
+
+impl Held {
+    fn by(rig: &mut Rig) -> Self {
+        let disk = Arc::<SlowDisk>::default();
+        rig.recording.copies.disk = Some(disk.clone());
+        Self(disk)
+    }
+}
+
+impl std::ops::Deref for Held {
+    type Target = SlowDisk;
+
+    fn deref(&self) -> &SlowDisk {
+        &self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().is_free = true;
+        self.0.has_news.notify_all();
     }
 }
 
@@ -54,18 +113,18 @@ fn all_kinds() -> impl Iterator<Item = (What, How)> {
         .flat_map(move |what| hows.map(|how| (what, how)))
 }
 
+/// The disk has all that was there before the recording, and nothing of what comes.
 struct Player {
+    disk: Held,
     rig: Rig,
     microphone: Option<OfflineInput>,
     what: What,
-    disk: Arc<SlowDisk>,
     /// How much of the log is surely on the disk.
     on_disk: u64,
     before: Vec<String>,
 }
 
 impl Player {
-    /// Everything until now is on the disk.
     fn new(what: What, how: How) -> Self {
         let mut rig = Rig::new("Ben");
         rig.set_preferences(Preferences {
@@ -101,23 +160,15 @@ impl Player {
             How::Punch => rig.set_punch(Some((BEAT, 7 * BEAT)), true).unwrap(),
         }
         rig.tick();
-        let mut player = Self {
+        rig.save().unwrap();
+        Self {
             before: music(rig.project()),
-            on_disk: 0,
-            disk: Arc::default(),
+            on_disk: log_length(&rig),
+            disk: Held::by(&mut rig),
             rig,
             microphone,
             what,
-        };
-        player.hold_disk();
-        player
-    }
-
-    /// All that is in the log now is on the disk, and nothing that comes.
-    fn hold_disk(&mut self) {
-        self.rig.save().unwrap();
-        self.on_disk = log_length(&self.rig);
-        self.rig.recording.disk = Some(self.disk.clone());
+        }
     }
 
     /// Two bars and a half, with a key and a turn of the knob in each beat.
@@ -170,6 +221,18 @@ impl Player {
         }
     }
 
+    /// Tells the disk what to say to the flush that runs, and waits until Moss knows.
+    fn answer(&mut self, is_done: bool) {
+        let disk = self.disk.0.clone();
+        let is_waiting = || disk.state.lock().unwrap().is_waiting;
+        self.rig.until("the disk is asked", |_| is_waiting());
+        let asked = disk.asked();
+        disk.answer(is_done);
+        (self.rig).until("Moss knows", |s| {
+            !s.recording.copies.is_flushing() || disk.asked() > asked
+        });
+    }
+
     /// Until the take is in the song.
     fn stop(&mut self) {
         self.rig.stop();
@@ -211,6 +274,13 @@ fn music(project: &Project) -> Vec<String> {
     }
     all.sort();
     all
+}
+
+/// The safety copies, with the facts about those of audio.
+fn copies(rig: &Rig) -> Vec<PathBuf> {
+    let files = fs::read_dir(rig.song().join("unfinished")).unwrap();
+    let files = files.map(|file| file.unwrap().path());
+    files.filter(|path| path.is_file()).collect()
 }
 
 fn log_length(rig: &Rig) -> u64 {
@@ -272,6 +342,13 @@ fn check(rig: &Rig, log: u64, left: Left, take: &[String], case: &str) {
     }
     next.until("it is recovered", |s| !s.has_pending_recording());
     assert_eq!(music(next.project()), take, "{case}");
+    assert!(copies(&next).is_empty(), "{case}");
+    for clip in next.project().clips() {
+        if let Some(recording) = next.project().recording(clip.source) {
+            let store = &next.core.store;
+            assert!(store.contains(&media_hash(recording.file)), "{case}");
+        }
+    }
     next.open();
     assert_eq!(music(next.project()), take, "{case}");
     assert!(next.interrupted_recordings().is_empty(), "{case}");
@@ -325,8 +402,7 @@ fn a_cut_right_after_recover_leaves_the_take() {
             s.recording.is_refused() || !s.interrupted_recordings().is_empty()
         });
         let mut next = after_a_cut(&player.rig, player.on_disk);
-        let disk = Arc::<SlowDisk>::default();
-        next.recording.disk = Some(disk);
+        let _disk = Held::by(&mut next);
         for take in next.interrupted_recordings().to_vec() {
             next.recover_recording(&take.path).unwrap();
         }
@@ -345,7 +421,7 @@ fn a_cut_while_the_song_closes_leaves_the_take() {
         let mut player = Player::new(what, how);
         player.record();
         // Before the disk has answered, it is as if it had refused.
-        player.disk.answer(false);
+        (0..2).for_each(|_| player.disk.answer(false));
         let session = &mut *player.rig;
         session.recording.close(&mut session.core);
         let take = music(player.rig.project());
@@ -368,7 +444,7 @@ fn a_cut_right_after_save_as_leaves_the_take_in_the_old_song() {
         let mut player = Player::new(what, how);
         player.record();
         player.stop();
-        player.disk.answer(false);
+        (0..2).for_each(|_| player.disk.answer(false));
         let copy = player.rig.folder().join("Copy.moss");
         player.rig.save_as(&copy).unwrap();
         let take = music(player.rig.project());
@@ -381,4 +457,163 @@ fn a_cut_right_after_save_as_leaves_the_take_in_the_old_song() {
         );
         check(&player.rig, player.on_disk, Left::Offered, &take, &case);
     }
+}
+
+#[test]
+fn a_copy_that_outlives_the_flush_goes_without_a_word() {
+    for (what, how) in all_kinds() {
+        let case = format!("{what:?} {how:?}");
+        let mut player = Player::new(what, how);
+        player.record();
+        player.stop();
+        let take = music(player.rig.project());
+        let left = player.rig.folder().join("left");
+        let unfinished = player.rig.song().join("unfinished");
+        copy_folder(&unfinished, &left);
+        player.answer(true);
+        assert!(copies(&player.rig).is_empty(), "{case}");
+        let whole = log_length(&player.rig);
+        check(&player.rig, whole, Left::InSong, &take, &case);
+        // The disk had not written yet that it is gone.
+        copy_folder(&left, &unfinished);
+        check(&player.rig, whole, Left::InSong, &take, &case);
+        // Nor that the audio file has its name.
+        let files = player.rig.song().join("files");
+        for file in fs::read_dir(&files).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|it| it == "caf") {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        check(&player.rig, whole, Left::InSong, &take, &case);
+    }
+}
+
+#[test]
+fn a_disk_that_refuses_costs_no_copy_and_moss_says_it_once() {
+    for (what, how) in all_kinds() {
+        let case = format!("{what:?} {how:?}");
+        let mut player = Player::new(what, how);
+        player.record();
+        player.stop();
+        let take = music(player.rig.project());
+        let count = copies(&player.rig).len();
+        for again in 0..3 {
+            player.answer(false);
+            assert_eq!(copies(&player.rig).len(), count, "{case}");
+            let told = "The disk did not confirm the last recording. Moss keeps a safety copy \
+                        and tries again. Check the disk.";
+            assert_eq!(player.rig.notices(), [told], "{case}");
+            let on_disk = player.on_disk;
+            check(&player.rig, on_disk, Left::Offered, &take, &case);
+            player.rig.advance(Duration::from_secs(9));
+            player.rig.tick();
+            assert_eq!(player.disk.asked(), again + 1, "{case}");
+            player.rig.advance(Duration::from_secs(2));
+            player.rig.tick();
+        }
+        player.answer(true);
+        assert!(copies(&player.rig).is_empty(), "{case}");
+        assert_eq!(player.disk.asked(), 4, "{case}");
+        check(
+            &player.rig,
+            log_length(&player.rig),
+            Left::InSong,
+            &take,
+            &case,
+        );
+    }
+}
+
+#[test]
+fn many_takes_in_a_row_ask_for_two_flushes() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let mut lengths = Vec::new();
+    for nth in 1..=5 {
+        player.record();
+        player.stop();
+        lengths.push(log_length(&player.rig));
+        assert_eq!(copies(&player.rig).len(), nth);
+    }
+    let all = music(player.rig.project());
+    // The first flush is only about the first take.
+    player.answer(true);
+    assert_eq!(copies(&player.rig).len(), 4);
+    let mut next = after_a_cut(&player.rig, lengths[0]);
+    assert_eq!(next.interrupted_recordings().len(), 4);
+    for take in next.interrupted_recordings().to_vec() {
+        next.recover_recording(&take.path).unwrap();
+    }
+    let notes = |rig: &Rig| {
+        let track = rig.project().tracks_in_order()[0].id;
+        rig.project().performance(track).notes.len()
+    };
+    assert_eq!(notes(&next), notes(&player.rig));
+    player.answer(true);
+    assert!(copies(&player.rig).is_empty());
+    assert_eq!(player.disk.asked(), 2);
+    let whole = log_length(&player.rig);
+    check(&player.rig, whole, Left::InSong, &all, "five takes");
+}
+
+/// Of a file without its last lines, the rest is offered.
+#[test]
+fn a_safety_copy_that_is_not_whole_is_still_offered() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    player.record();
+    player.stop();
+    for path in copies(&player.rig) {
+        let file = File::options().write(true).open(&path).unwrap();
+        let length = file.metadata().unwrap().len();
+        file.set_len(length * 2 / 3).unwrap();
+    }
+    let mut next = after_a_cut(&player.rig, player.on_disk);
+    let path = next.interrupted_recordings()[0].path.clone();
+    next.recover_recording(&path).unwrap();
+    let track = next.project().tracks_in_order()[0].id;
+    let notes = next.project().performance(track).notes.len();
+    assert!((3..10).contains(&notes), "{notes}");
+    // With the whole log, the short copy does not count.
+    let take = music(player.rig.project());
+    let whole = log_length(&player.rig);
+    check(&player.rig, whole, Left::InSong, &take, "a short copy");
+}
+
+/// If the power goes before the disk has the take, it is offered here. Then nobody else may
+/// have it already.
+#[test]
+fn the_others_get_a_take_when_the_disk_has_it_or_takes_too_long() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let server = TestServer::start();
+    player.rig.use_server(&server);
+    player.rig.share().unwrap();
+    let invite = player.rig.sharing().invite.clone().unwrap();
+    let mut partner = Rig::without_project("Carla");
+    partner.use_server(&server);
+    partner.join(&invite);
+    let all = |rigs: &mut [&mut Rig; 2]| {
+        let [here, there] = rigs.each_ref().map(|rig| music(rig.project()));
+        here == there && !there.is_empty()
+    };
+    let track = player.rig.project().tracks_in_order()[0].id;
+    let add = |e: &mut moss_project_model::Editor| e.add_midi_clip(track, 8 * BAR, BAR, "");
+    player.rig.edit(add).unwrap();
+    until([&mut player.rig, &mut partner], "connected", all);
+    let before = music(partner.project());
+
+    player.record();
+    player.stop();
+    for _ in 0..50 {
+        player.rig.tick();
+        partner.tick();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(music(partner.project()), before);
+    player.answer(true);
+    until([&mut player.rig, &mut partner], "the first take", all);
+
+    player.record();
+    player.stop();
+    until([&mut player.rig, &mut partner], "the second take", all);
+    assert!(player.rig.recording.copies.is_flushing());
 }

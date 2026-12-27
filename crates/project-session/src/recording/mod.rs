@@ -31,6 +31,7 @@ mod notes;
 pub(crate) use notes::control_of;
 mod punch;
 mod recovery;
+mod safety_copies;
 mod take_placement;
 
 use std::cell::RefCell;
@@ -63,6 +64,7 @@ use notes::{Beginning, HeldMidiInput, NoteTake, Unsaved};
 use punch::Punch;
 use recovery::Unfinished;
 pub(crate) use recovery::is_left_in;
+use safety_copies::SafetyCopies;
 use take_placement::Facts;
 
 /// How long closing a project waits for the last samples, and then for the disk.
@@ -136,12 +138,10 @@ pub(crate) struct Recording {
     /// For tests: the disk refuses everything.
     #[cfg(test)]
     disk_is_full: bool,
-    /// For tests: the disk answers when they say so.
-    #[cfg(test)]
-    disk: Option<std::sync::Arc<power_cut_tests::SlowDisk>>,
     /// Files of earlier sessions, on their way into the project.
     recovering: Vec<AudioTake>,
     interrupted: Vec<InterruptedRecording>,
+    copies: SafetyCopies,
 
     previews: Vec<RecordingPreview>,
     /// The tracks of takes of notes that wait for the audio files of the same recording.
@@ -191,8 +191,28 @@ impl Recording {
         self.live = Some(live);
         (core.keyboards).set_transpose(core.preferences.keyboard_transpose);
         if let Some(folder) = core.unfinished_folder() {
-            self.interrupted = recovery::find(&folder, &core.editor);
+            let landed;
+            (self.interrupted, landed) = recovery::find(&folder, &core.editor);
+            if !landed.is_empty()
+                && let Some(folder) = core.editor.folder()
+            {
+                folder.doubt_the_disk();
+            }
+            for (path, take) in landed {
+                self.copies.landed(core, &path, take.file);
+            }
+            self.look_at_copies(core);
         }
+    }
+
+    /// Lets the safety copies go that the disk does not need any more.
+    fn look_at_copies(&mut self, core: &mut Core) {
+        self.written.extend(self.copies.look(core));
+    }
+
+    /// See [`SafetyCopies::holds_back`].
+    pub fn holds_back(&self) -> bool {
+        self.copies.holds_back()
     }
 
     /// Takes what was played since the last tick, updates the preview, and puts
@@ -210,15 +230,10 @@ impl Recording {
         self.look_at_finishing(core);
         let mut recovering = std::mem::take(&mut self.recovering);
         for take in recovering.extract_if(.., AudioTake::look) {
-            self.arrive(
-                core,
-                Takes {
-                    notes: Vec::new(),
-                    audio: vec![take],
-                },
-            );
+            self.recovered(core, take);
         }
         self.recovering = recovering;
+        self.look_at_copies(core);
         self.unwanted.retain_mut(|take| !take.is_put_away());
         self.look_at_input(core);
         self.check_monitor(core);
@@ -699,10 +714,8 @@ impl Recording {
         for notes in &mut self.running.notes {
             notes.rides = core.note_rides.remove(&notes.track);
             notes.finish_rides();
-            // A crash while the last samples are on the way must not lose the last keys.
-            if !self.running.audio.is_empty() {
-                let _ = notes.save();
-            }
+            // Until the disk has the take, this is the only copy that is surely complete.
+            let _ = notes.save();
         }
         self.finishing = std::mem::take(&mut self.running);
         if self.finishing.audio.is_empty() {
@@ -848,6 +861,7 @@ impl Recording {
         let tracks = tracks.chain(takes.audio.iter().map(|take| take.facts.track));
         let tracks: Vec<_> = tracks.collect();
         let regions = self.arrive(core, takes);
+        self.look_at_copies(core);
         if !self.is_undone {
             Self::recorded(core, tracks, &regions);
         }
@@ -902,12 +916,15 @@ impl Recording {
             let notes = takes
                 .notes
                 .iter()
-                .map(|take| take.land_with_rides(editor))
+                .map(|take| editor.land_as(take.path(), |editor| take.land_with_rides(editor)))
                 .collect::<Vec<_>>();
             let audio = takes
                 .audio
                 .iter_mut()
-                .map(|take| take.place(editor))
+                .map(|take| {
+                    let path = take.path.clone();
+                    editor.land_as(Some(&path), |editor| take.place(editor))
+                })
                 .collect::<Vec<_>>();
             #[cfg(test)]
             if self.disk_is_full {
@@ -932,7 +949,9 @@ impl Recording {
                     if std::mem::take(&mut retried) && !self.is_undone {
                         core.notice("The last recording is in the project now.");
                     }
-                    take.remove_file();
+                    if let Some(path) = take.path() {
+                        self.copies.landed(core, path, None);
+                    }
                     for message in notices {
                         core.notice(message);
                     }
@@ -1009,7 +1028,7 @@ impl Recording {
                         Some(facts) => self.keep_without_place(core, &take.path, &facts),
                         None => {
                             unplugged |= written.was_unplugged;
-                            audio_take::remove(&take.path);
+                            self.copies.landed(core, &take.path, Some(written.file));
                         }
                     }
                 }
@@ -1521,6 +1540,7 @@ impl Recording {
     /// The project is a copy now. What was interrupted goes with it, and the old one
     /// keeps its own.
     pub fn project_moved(&mut self, core: &Core) {
+        self.copies.song_moved();
         let Some(folder) = core.unfinished_folder() else {
             return;
         };
@@ -1537,6 +1557,10 @@ impl Recording {
     pub fn recover(&mut self, core: &mut Core, path: &Path) -> Result<(), SessionError> {
         let place = self.place_of(path)?;
         let failed = |error| SessionError::Io("The recording could not be recovered", error);
+        if self.has_landed(core, path) {
+            self.interrupted.remove(place);
+            return Ok(());
+        }
         if recovery::has_notes(path) {
             let mut take = notes::read(path, &core.editor).map_err(failed)?;
             // It may fit later, and there is no other copy.
@@ -1547,15 +1571,17 @@ impl Recording {
             {
                 return Err(SessionError::say(NO_PLUGIN));
             }
-            let (clips, notices) = core.editor.land(|editor| take.land_with_rides(editor))?;
+            let (clips, notices) = core
+                .editor
+                .land(|editor| editor.land_as(Some(path), |editor| take.land_with_rides(editor)))?;
             if only_rides && clips.is_empty() {
                 return Err(SessionError::Say(format!("{} {KEPT}", notices.join(" "))));
             }
             for message in notices {
                 core.notice(message);
             }
-            // What cannot be removed is offered after the next start.
-            let _ = std::fs::remove_file(path);
+            self.copies.landed(core, path, None);
+            self.look_at_copies(core);
             self.interrupted.remove(place);
             return Ok(());
         }
@@ -1565,6 +1591,25 @@ impl Recording {
         self.recovering.push(take);
         self.interrupted.remove(place);
         Ok(())
+    }
+
+    fn recovered(&mut self, core: &mut Core, take: AudioTake) {
+        if !self.has_landed(core, &take.path) {
+            let audio = vec![take];
+            let notes = Vec::new();
+            self.arrive(core, Takes { notes, audio });
+        }
+    }
+
+    /// Somebody else can have had it, and has sent it back meanwhile. Then only the safety copy
+    /// is left to do.
+    fn has_landed(&mut self, core: &mut Core, path: &Path) -> bool {
+        let landed = core.editor.landed(path);
+        if let Some(take) = landed {
+            self.copies.landed(core, path, take.file);
+            self.look_at_copies(core);
+        }
+        landed.is_some()
     }
 
     pub fn discard(&mut self, _core: &mut Core, path: &Path) -> Result<(), SessionError> {
@@ -1603,14 +1648,9 @@ impl Recording {
         let mut recovering = std::mem::take(&mut self.recovering);
         wait(&mut recovering, until(LAST_FILE));
         for take in recovering {
-            self.arrive(
-                core,
-                Takes {
-                    notes: Vec::new(),
-                    audio: vec![take],
-                },
-            );
+            self.recovered(core, take);
         }
+        self.finish_copies(core);
         let mut unwanted = std::mem::take(&mut self.unwanted);
         unwanted.retain_mut(|take| !take.is_put_away());
         wait(&mut unwanted, until(LAST_FILE));
@@ -1619,6 +1659,11 @@ impl Recording {
         }
         self.input = None;
         self.played = None;
+    }
+
+    /// Before the song closes or goes to another folder, waits until the disk has all takes.
+    pub fn finish_copies(&mut self, core: &mut Core) {
+        self.copies.finish(core);
     }
 
     /// What the disk has refused until the end, with the names of the tracks. It is

@@ -237,18 +237,18 @@ impl NoteTake {
         self.diary.file.as_ref().map(|(_, path)| &**path)
     }
 
+    /// There is nothing in it.
+    pub fn remove_file(&self) {
+        // What cannot be removed is looked at after the next start.
+        let _ = self.path().map(fs::remove_file);
+    }
+
     /// From now on it cannot be written, as if the disk were full.
     #[cfg(test)]
     pub fn break_file(&mut self) {
         if let Some((file, path)) = &mut self.diary.file {
             *file = File::open(path).unwrap();
         }
-    }
-
-    /// The recording is in the project, or there is nothing in it.
-    pub fn remove_file(&self) {
-        // What cannot be removed is offered after the next start.
-        let _ = self.path().map(fs::remove_file);
     }
 }
 

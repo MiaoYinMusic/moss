@@ -5768,6 +5768,12 @@ msgstr "共享这个项目的 Moss 没有响应。你可以继续工作。Moss �
 msgid "The current recording hasn’t reached the server."
 msgstr "当前的录音还没有传到服务器。"
 
+msgid "The disk did not confirm the last recording. Moss keeps a safety copy and tries again. Check the disk."
+msgstr "磁盘没有确认上一次的录音。Moss 会保留一份安全副本并再次尝试。请检查磁盘。"
+
+msgid "The disk did not confirm the new project. Check the disk, and then save the project again."
+msgstr "磁盘没有确认新保存的项目。请检查磁盘，然后再次保存项目。"
+
 msgid "The disk is full, so the last recording is not in the project yet. Free some disk space, or save the project on another disk."
 msgstr "磁盘已满，所以上一次的录音还不在项目中。请释放一些磁盘空间，或将项目保存到其他磁盘。"
 

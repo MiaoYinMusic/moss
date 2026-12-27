@@ -72,7 +72,7 @@ impl Disk {
             project_file::options().read(true).write(true),
         )?;
         if project_file::id_of(&own)? != project_file::id_of(log)? {
-            return Err(io::Error::other("the project is being replaced"));
+            return Err(io::ErrorKind::ResourceBusy.into());
         }
         Ok(Arc::new(Mutex::new(Self {
             log: own,
@@ -112,7 +112,7 @@ impl Disk {
             rest = &rest[RECORD_HEADER + record.len()..];
         }
         if !rest.is_empty() {
-            return Err(io::Error::other("the end of the project is damaged"));
+            return Err(io::ErrorKind::InvalidData.into());
         }
         self.log.seek(SeekFrom::Start(self.confirmed))?;
         self.log.write_all(&end)
