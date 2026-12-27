@@ -187,8 +187,27 @@ fn first_name() -> String {
     std::env::var("USER").unwrap_or_else(|_| "Musician".into())
 }
 
+/// The languages of the computer, for [`start_language`].
+pub fn of_computer() -> Vec<String> {
+    // Without a locale, gettext does not look at LANGUAGE, but sys-locale does.
+    if cfg!(target_os = "linux") && has_no_locale(|name| std::env::var(name).ok()) {
+        return Vec::new();
+    }
+    sys_locale::get_locales()
+        .filter(|it| !it.is_empty())
+        .collect()
+}
+
+/// It is C then, as for `LC_ALL=C moss`.
+fn has_no_locale(var: impl Fn(&str) -> Option<String>) -> bool {
+    let set = [var("LC_ALL"), var("LC_MESSAGES"), var("LANG")];
+    let mut set = set.into_iter().flatten().filter(|it| !it.is_empty());
+    let locale = set.next().unwrap_or_default();
+    matches!(locale.split('.').next(), Some("" | "C" | "POSIX"))
+}
+
 /// Before Moss reads the rest of the settings, as that can already have to say something.
-pub fn start_language(computer: &str, folder: Option<&Path>) {
+pub fn start_language(computer: Vec<String>, folder: Option<&Path>) {
     words::follow(computer);
     words::start(words::chosen(folder.and_then(language).as_deref()));
 }
@@ -583,6 +602,26 @@ call.hear = false",
         );
         assert_eq!(Settings::load(&dir).unwrap().0, loaded);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn without_a_locale_linux_speaks_english() {
+        for (set, is_none) in [
+            (&[][..], true),
+            (&[("LANGUAGE", "zh_CN:zh")], true),
+            (&[("LANG", "C")], true),
+            (&[("LANG", "C.UTF-8")], true),
+            (&[("LC_ALL", "POSIX"), ("LANG", "zh_CN.UTF-8")], true),
+            (&[("LC_ALL", ""), ("LANG", "zh_CN.UTF-8")], false),
+            (&[("LC_MESSAGES", "zh_CN.UTF-8"), ("LANG", "C")], false),
+            (&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "zh_CN")], false),
+        ] {
+            let value = |name: &str| {
+                let found = set.iter().find(|(it, _)| *it == name);
+                found.map(|(_, value)| (*value).to_owned())
+            };
+            assert_eq!(has_no_locale(value), is_none, "{set:?}");
+        }
     }
 
     #[test]

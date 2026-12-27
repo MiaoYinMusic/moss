@@ -267,7 +267,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
     marks::start(args.language.as_deref());
     let folder = args.profile.clone().unwrap_or_else(settings_folder);
     if args.language.as_deref() == Some(AS_SET) {
-        settings::start_language("en", Some(&folder));
+        settings::start_language(vec!["en".into()], Some(&folder));
     }
     let (mut parts, notice) = match Parts::open(&args, &folder) {
         Ok(parts) => parts,

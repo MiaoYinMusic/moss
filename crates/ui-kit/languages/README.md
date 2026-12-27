@@ -48,7 +48,7 @@ A driven Moss speaks English, whatever the computer or its profile says, so that
    - `X-Name` is what the language calls itself. The settings show it so in every language.
    - `X-System` says which computers get it: how the names of their languages begin, such as `zh yue` for `zh-Hant-TW`. The longest one counts if two files fit.
    - `X-Stop` is the full stop, if it is another one than in English.
-   - `X-Fonts` names fonts of macOS for a Mac with another language, if it takes some letters from the wrong one there, such as Chinese ones from a Japanese font.
+   - `X-Fonts` names fonts of macOS, if it takes some letters from the font of another language, such as Chinese ones from a Japanese font. Moss uses them only on a Mac that has Japanese or Korean in its list, and before Chinese.
 3. Translate. One message can have several forms, `msgstr[0]` and so on, as the rule says.
 
 Some places have only the room that English and Chinese need: the half Together and the other words of the control bar, the bubble below it, the cards of Create Track Stack and the sort button of Project Audio. Start Moss with `--language long` to see them. If your words are longer, give them more room in the code.

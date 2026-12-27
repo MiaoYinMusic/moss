@@ -96,7 +96,7 @@ fn main() -> ExitCode {
         && code != drive::AS_SET
     {
         use moss_ui_kit::words;
-        words::follow(code);
+        words::follow(vec![code.clone()]);
         if !words::start(code) {
             eprintln!("There is no language {code}.");
             return ExitCode::FAILURE;
@@ -174,8 +174,7 @@ fn main() -> ExitCode {
     // Whatever ends before this line speaks English, and so does a driven Moss: no story may depend
     // on the computer.
     if !is_told {
-        let computer = sys_locale::get_locale().unwrap_or_default();
-        settings::start_language(&computer, folder.as_deref().ok());
+        settings::start_language(settings::of_computer(), folder.as_deref().ok());
     }
     let parts = folder.and_then(|folder| Parts::open(&args, &folder));
     let (parts, notice) = match parts {

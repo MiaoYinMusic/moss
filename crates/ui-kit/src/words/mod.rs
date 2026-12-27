@@ -22,8 +22,11 @@ const ENGLISH: (&str, &str) = ("en", "English");
 /// Unset is English.
 static CHOSEN: OnceLock<Table> = OnceLock::new();
 
-/// What fits the computer. Unset is English, too, so no test depends on where it runs.
-static SYSTEM: OnceLock<&str> = OnceLock::new();
+/// The languages of the computer. Unset is English, too, so no test depends on where it runs.
+static COMPUTER: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Macs with these languages have fonts for them with many Chinese letters, but not with all.
+const WITH_CHINESE_LETTERS: [&str; 2] = ["ja", "ko"];
 
 /// A pattern with fewer letters of its own, such as “{what}. {why}”, would match everything,
 /// unless a context says where it is looked for.
@@ -108,15 +111,16 @@ pub fn languages() -> impl Iterator<Item = (&'static str, &'static str)> {
     std::iter::once(ENGLISH).chain(files)
 }
 
-/// The language of the computer, as it names the one that its user likes best, such as
-/// `zh-Hant-TW` or `en_GB.UTF-8`. Only before [`start`].
-pub fn follow(computer: &str) {
-    let _ = SYSTEM.set(fitting(computer, LANGUAGES));
+/// The languages of the computer, as it names them, such as `zh-Hant-TW` or `en_GB.UTF-8`. Its
+/// user likes the first one best. Only before [`start`].
+pub fn follow(computer: Vec<String>) {
+    let _ = COMPUTER.set(computer);
 }
 
 /// The code of the language that fits the computer.
 pub fn system() -> &'static str {
-    SYSTEM.get().copied().unwrap_or(ENGLISH.0)
+    let best = COMPUTER.get().and_then(|computer| computer.first());
+    best.map_or(ENGLISH.0, |best| fitting(best, LANGUAGES))
 }
 
 /// The code of the language to start with. Without a choice, and if only another Moss knows it,
@@ -130,17 +134,19 @@ pub fn chosen(choice: Option<&str>) -> &'static str {
 /// The language whose beginning fits best, so that a file for `zh-Hant` can come beside one for
 /// `zh`.
 fn fitting(computer: &str, languages: &[Language]) -> &'static str {
-    let tag = computer.split(['.', '@']).next().unwrap_or_default();
-    let tag = tag.replace('_', "-").to_lowercase();
-    let fits = |beginning: &&&str| {
-        let rest = tag.strip_prefix(&beginning.to_lowercase());
-        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-    };
     let longest = languages.iter().filter_map(|it| {
-        let beginnings = it.system.iter().filter(fits);
+        let beginnings = it.system.iter().filter(|it| is_one_of(computer, it));
         Some((beginnings.map(|it| it.len()).max()?, it.code))
     });
     (longest.max_by_key(|(letters, _)| *letters)).map_or(ENGLISH.0, |(_, code)| code)
+}
+
+/// Whether what the computer calls a language begins like this.
+fn is_one_of(computer: &str, beginning: &str) -> bool {
+    let tag = computer.split(['.', '@']).next().unwrap_or_default();
+    let tag = tag.replace('_', "-").to_lowercase();
+    let rest = tag.strip_prefix(&beginning.to_lowercase());
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
 }
 
 /// The code of the language that the window has now.
@@ -148,12 +154,24 @@ pub fn running() -> &'static str {
     CHOSEN.get().map_or(ENGLISH.0, |table| table.language.code)
 }
 
-/// Where macOS looks first for the letters that its own font does not have. None if the computer
-/// speaks this language itself: macOS has a font for small Chinese texts then, without a name. And
-/// none in English, so a Chinese name looks there as macOS wants it.
+/// Where macOS looks first for the letters that its own font does not have. Mostly it knows best and
+/// needs no name: for small Chinese texts it has a font without one. And there is none in English,
+/// so a Chinese name looks there as macOS wants it.
 pub fn fonts() -> &'static [&'static str] {
     let language = CHOSEN.get().map(|table| table.language);
-    language.map_or(&[], |it| if it.code == system() { &[] } else { it.fonts })
+    let computer = COMPUTER.get().map_or(&[][..], Vec::as_slice);
+    language.map_or(&[], |it| if mixes(computer, &it) { it.fonts } else { &[] })
+}
+
+/// Whether a Mac takes some letters of this language from the font of another one. That stands
+/// before it in the list then, or this language is not there.
+fn mixes(computer: &[String], language: &Language) -> bool {
+    let is_any = |computer: &str, all: &[&str]| all.iter().any(|it| is_one_of(computer, it));
+    let first = (computer.iter()).find_map(|it| match is_any(it, &WITH_CHINESE_LETTERS) {
+        true => Some(true),
+        false => is_any(it, language.system).then_some(false),
+    });
+    first.unwrap_or_default()
 }
 
 /// Before anything is shown, and only once. Returns false if there is no such language.
@@ -1008,7 +1026,10 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                 "Undo Move Region: Ann has deleted it",
                 "撤销“移动片段”：Ann 把它删除了",
             ),
-            ("For Codex: Check the disk.", "Codex：请检查磁盘。"),
+            (
+                "For Codex: Check the disk.",
+                "Codex：请检查磁盘。",
+            ),
         ] {
             assert_eq!(table.say("", english), expected);
         }
@@ -1722,6 +1743,26 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("zh-HK", "zh-Hans"),
         ] {
             assert_eq!(fitting(computer, &languages), code, "{computer}");
+        }
+    }
+
+    /// Asked of CoreText on macOS 27: which fonts it takes for Chinese with these languages.
+    #[test]
+    fn a_font_has_a_name_only_where_macos_mixes_them() {
+        for (computer, is_mixed) in [
+            (&["en"][..], false),
+            (&["en-US", "zh-Hans-US"], false),
+            (&["de", "vi"], false),
+            (&["zh-Hans-CN", "ja"], false),
+            (&["en", "yue-Hant-HK", "ja-JP"], false),
+            (&["en", "zh-Hans", "ko"], false),
+            (&["ja-JP"], true),
+            (&["en", "ja"], true),
+            (&["en", "ja", "zh-Hans"], true),
+            (&["ko-KR", "zh-Hant"], true),
+        ] {
+            let list: Vec<_> = computer.iter().map(|it| (*it).to_owned()).collect();
+            assert_eq!(mixes(&list, &LANGUAGES[0]), is_mixed, "{computer:?}");
         }
     }
 
