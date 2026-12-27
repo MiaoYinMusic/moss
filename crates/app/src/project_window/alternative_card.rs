@@ -13,10 +13,10 @@ use moss_project_model::{Alternative, ChangeId};
 
 use super::ProjectWindow;
 use super::alternative_pictures::{Known, rows_of};
-use super::alternatives::small;
+use super::alternatives::{shown_name, small};
 use super::history_panel::file_time;
 use crate::musical_time::short_number;
-use crate::song_picture::{Picture, Scale, counted};
+use crate::song_picture::{Picture, Scale};
 use crate::timeline::grid::bars_apart;
 use crate::widgets::Floating;
 use crate::{widgets, widgets::theme};
@@ -52,36 +52,31 @@ fn difference(it: &Picture, main: &Picture) -> Option<String> {
         false => 0,
     };
     let tracks = it.tracks as i64 - main.tracks as i64;
-    let count = |by: i64, thing| counted(by.unsigned_abs() as usize, thing);
-    let word = |is_more, more, less| if is_more { more } else { less };
     let bpm = short_number(tempo.abs());
     let parts = [
-        (bpm != "0").then(|| format!("{bpm} BPM {}", word(tempo > 0.0, "faster", "slower"))),
-        (bars != 0).then(|| {
-            format!(
-                "{} {}",
-                count(bars, "bar"),
-                word(bars > 0, "longer", "shorter")
-            )
+        (bpm != "0").then(|| match tempo > 0.0 {
+            true => t!("{bpm} BPM faster", bpm),
+            false => t!("{bpm} BPM slower", bpm),
         }),
-        (tracks != 0).then(|| {
-            format!(
-                "{} {}",
-                count(tracks, "track"),
-                word(tracks > 0, "more", "fewer")
-            )
+        (bars != 0).then(|| match bars > 0 {
+            true => t!(bars, "{n} bar longer" | "{n} bars longer"),
+            false => t!(bars.abs(), "{n} bar shorter" | "{n} bars shorter"),
+        }),
+        (tracks != 0).then(|| match tracks > 0 {
+            true => t!(tracks, "{n} track more" | "{n} tracks more"),
+            false => t!(tracks.abs(), "{n} track fewer" | "{n} tracks fewer"),
         }),
     ];
     let parts: Vec<_> = parts.into_iter().flatten().collect();
-    let than = parts.split_last().map(|(last, before)| match before {
-        [] => format!("{last} than Main"),
-        _ => format!("{} and {last} than Main", before.join(", ")),
+    let changes = parts.split_last().map(|(last, before)| match before {
+        [] => last.clone(),
+        _ => before.join(t!(", " as list)) + t!(" and " as comparison) + last,
     });
     let keys = it.key_text().zip(main.key_text());
-    match (keys.filter(|(it, main)| it != main), than) {
-        (Some((key, _)), Some(than)) => Some(format!("In {key}, {than}")),
-        (Some((key, main)), None) => Some(format!("In {key} instead of {main}")),
-        (None, than) => than,
+    match (keys.filter(|(it, main)| it != main), changes) {
+        (Some((key, _)), Some(changes)) => Some(t!("In {key}, {changes} than Main", key, changes)),
+        (Some((key, main)), None) => Some(t!("In {key} instead of {main}", key, main)),
+        (None, changes) => changes.map(|changes| t!("{changes} than Main", changes)),
     }
 }
 
@@ -185,7 +180,7 @@ impl ProjectWindow {
             .flex()
             .items_baseline()
             .gap_3()
-            .child(div().flex_1().min_w_0().child(it.name.clone()))
+            .child(div().flex_1().min_w_0().child(shown_name(it)))
             .child(time.font_weight(FontWeight::NORMAL));
         let facts = known.map(|it| {
             let song = &it.picture;
@@ -222,7 +217,7 @@ impl ProjectWindow {
             )
             .children(known.map(|it| picture(it, main)))
             .children(facts);
-        let card = widgets::findable(card, "alternative-card", it.name.clone());
+        let card = widgets::findable(card, "alternative-card", shown_name(it));
         let card = anchored()
             .anchor(Anchor::TopCenter)
             .offset(point(px(0.0), px(DISTANCE)))

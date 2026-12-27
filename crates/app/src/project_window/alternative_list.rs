@@ -10,10 +10,11 @@ use gpui::{
 };
 use moss_project_model::{Alternative, ChangeId, Editor, TrackId};
 use moss_project_session::{Session, SessionError};
+use moss_ui_kit::words;
 
 use super::alternative_card::date;
 use super::alternative_pictures::{AlternativePictures, Known, paint_line, rows_of};
-use super::alternatives::{problem, small};
+use super::alternatives::{problem, shown_name, small};
 use crate::project_window::workspace::Workspace;
 use crate::song_picture::{Picture, Scale, clock_text};
 use crate::widgets::icons::{Icon, icon};
@@ -200,7 +201,7 @@ impl AlternativeList {
         edit: impl FnOnce(&mut Session) -> Result<(), SessionError>,
     ) -> bool {
         let result = self.document.update(cx, |w, cx| w.attempt(cx, edit));
-        self.problem = result.err().map(|problem| problem.to_string().into());
+        self.problem = (result.err()).map(|problem| words::say(&problem.to_string()).into());
         self.rows = rows(self.document.read(cx).session().editor());
         cx.notify();
         self.problem.is_none()
@@ -289,17 +290,14 @@ impl AlternativeList {
             .text_size(px(11.0))
             .text_color(theme::accent())
             .child(icon(Icon::Check, 12.0, theme::accent()))
-            .child("Open");
+            .child(t!("Open" as alternatives));
         let name = div().min_w_0().truncate().text_size(px(14.0));
         div()
             .h(px(22.0))
             .flex()
             .items_center()
             .gap_2()
-            .child(
-                name.font_weight(FontWeight::SEMIBOLD)
-                    .child(it.name.clone()),
-            )
+            .child(name.font_weight(FontWeight::SEMIBOLD).child(shown_name(it)))
             .when(it.id == self.open, |name| name.child(open))
     }
 
@@ -310,7 +308,8 @@ impl AlternativeList {
             let restore = cx.listener(move |this, _, _, cx| {
                 this.edit(cx, |session| session.restore_alternative(id));
             });
-            return buttons.child(row_button("restore", index, "Restore", true).on_click(restore));
+            return buttons
+                .child(row_button("restore", index, t!("Restore"), true).on_click(restore));
         }
         if id == ChangeId::MAIN {
             return buttons;
@@ -319,9 +318,9 @@ impl AlternativeList {
         let delete = cx.listener(move |this, _, window, cx| this.delete(id, window, cx));
         let can_delete = self.can_delete(id);
         buttons
-            .child(row_button("rename", index, "Rename", true).on_click(rename))
+            .child(row_button("rename", index, t!("Rename"), true).on_click(rename))
             .child(
-                row_button("delete", index, "Delete", can_delete)
+                row_button("delete", index, t!("Delete"), can_delete)
                     .when(can_delete, |button| button.on_click(delete)),
             )
     }
@@ -355,7 +354,7 @@ impl AlternativeList {
                 facts(&it.picture, main, &second)
             }))
             .when(it.needs_update, |text| {
-                text.child(small("Needs a newer Moss"))
+                text.child(small(t!("Needs a newer Moss")))
             })
             .child(small(time.clone()).text_size(px(11.0)).mt(px(2.0)));
         let line = div().absolute().top_0().left_0().right_0().h(px(1.0));
@@ -399,7 +398,7 @@ impl AlternativeList {
                     .children(known.map(|it| pictures.draw(it))),
             )
             .child(self.render_buttons(index, it, cx).ml(px(16.0)));
-        widgets::findable(row, format!("alternative-{index}"), it.name.clone())
+        widgets::findable(row, format!("alternative-{index}"), shown_name(it))
     }
 
     fn render_foot(&self, cx: &Context<Self>) -> Div {
@@ -421,7 +420,7 @@ impl AlternativeList {
                 .text_color(theme::text().opacity(0.8))
                 .cursor_pointer()
                 .child(icon(sign, 12.0, theme::text().opacity(0.8)))
-                .child("Deleted Alternatives")
+                .child(t!("Deleted Alternatives"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.shows_deleted = !this.shows_deleted;
                     if this.shows_deleted {
@@ -429,9 +428,9 @@ impl AlternativeList {
                     }
                     cx.notify();
                 }));
-            widgets::findable(title, "alternatives-deleted", "Deleted Alternatives")
+            widgets::findable(title, "alternatives-deleted", t!("Deleted Alternatives"))
         });
-        let done = widgets::primary("alternatives-done", "Done")
+        let done = widgets::primary("alternatives-done", t!("Done"))
             .w(px(84.0))
             .h(px(28.0))
             .rounded(px(7.0))
@@ -562,7 +561,7 @@ impl Render for AlternativeList {
             .pt(px(16.0))
             .text_size(px(17.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .child("Edit Alternatives")
+            .child(t!("Edit Alternatives"))
             .child(pictures.ruler().font_weight(FontWeight::NORMAL));
         let room = f32::from(window.viewport_size().height) - HEAD - FOOT - 2.0 * AROUND;
         let list = div()

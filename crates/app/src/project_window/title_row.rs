@@ -9,9 +9,9 @@ use gpui::{
 };
 use moss_project_model::{Alternative, ChangeId};
 
-use super::ProjectWindow;
 use super::alternative_card::Card;
 use super::layout::TITLE_ROW_HEIGHT;
+use super::{ProjectWindow, shown_name};
 use crate::commands::{NewAlternative, OpenAlternative};
 use crate::menus::{OpenMenu, Popup};
 use crate::widgets::icons::{Icon, icon};
@@ -182,13 +182,13 @@ impl ProjectWindow {
                 is_kept: true,
             },
             is_open => Width {
-                name: width_of(&it.name, weight(is_open), window),
+                name: width_of(&shown_name(it), weight(is_open), window),
                 around: 2.0 * PADDING + if is_open { ARROW } else { 0.0 },
                 is_kept: is_open,
             },
         });
         let widths: Vec<_> = widths.collect();
-        let more = |count: usize| format!("{count} More");
+        let more = |count: usize| t!("{count} More", count);
         let more_width = width_of(&more(all.len()), FontWeight::NORMAL, window);
         let (shown, longest) = fit(&widths, room, more_width + MORE);
         let rest = all.iter().enumerate();
@@ -235,10 +235,10 @@ impl ProjectWindow {
             .cursor_pointer()
             .hover(|style| style.bg(theme::capsule()))
             .when(!can_add, |add| add.opacity(0.45))
-            .tooltip(widgets::tip("New Alternative…"))
+            .tooltip(widgets::tip(t!("New Alternative…")))
             .child(icon(Icon::Plus, 16.0, theme::text().opacity(0.8)))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewAlternative), cx));
-        let add = widgets::findable(add, "add-alternative", "New Alternative…");
+        let add = widgets::findable(add, "add-alternative", t!("New Alternative…"));
         row.child(line)
             .children(tabs)
             .children(more)
@@ -263,7 +263,7 @@ impl ProjectWindow {
             .flex()
             .items_center()
             .rounded(px(5.0));
-        let tab = widgets::findable(tab, format!("alternative-tab-{place}"), it.name.clone());
+        let tab = widgets::findable(tab, format!("alternative-tab-{place}"), shown_name(it));
         if let Some((_, editor)) = (self.title_row.renaming.as_ref()).filter(|it| it.0 == id) {
             let field = div()
                 .id("alternative-tab-name")
@@ -279,7 +279,7 @@ impl ProjectWindow {
         }
         let name = (div().flex_1().min_w_0().truncate())
             .font_weight(weight(is_open))
-            .child(it.name.clone());
+            .child(shown_name(it));
         let popup = Popup::OpenAlternative;
         let menu = (is_open && self.open_popup == Some(popup)).then(|| {
             let menu = self.render_popup(popup, window, cx);
@@ -349,7 +349,7 @@ impl ProjectWindow {
         keeps_the_press(widgets::findable(
             arrow,
             "alternative-menu",
-            "Alternative Menu",
+            t!("Alternative Menu"),
         ))
     }
 

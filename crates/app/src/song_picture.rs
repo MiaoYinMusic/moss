@@ -173,7 +173,7 @@ impl Picture {
     }
 
     pub fn bars_text(&self) -> String {
-        counted(self.bar_count as usize, "bar")
+        t!(self.bar_count, "{n} bar" | "{n} bars")
     }
 
     pub fn tracks_text(&self) -> String {
@@ -213,11 +213,6 @@ impl Picture {
         };
         canvas(|_, _, _| (), paint).size_full()
     }
-}
-
-pub(crate) fn counted(count: usize, thing: &str) -> String {
-    let s = if count == 1 { "" } else { "s" };
-    format!("{count} {thing}{s}")
 }
 
 /// Minutes and seconds, and hours if there are any.
