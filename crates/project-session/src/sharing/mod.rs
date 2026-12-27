@@ -1174,8 +1174,13 @@ impl Sharing {
             && start.elapsed() < FAREWELL
         {
             for event in client.poll() {
-                if let Event::Acknowledged { id, .. } = event {
-                    self.unsent.remove(&ChangeId::from_bytes(id));
+                if let Event::Acknowledged { id, number } = event {
+                    let id = ChangeId::from_bytes(id);
+                    self.unsent.remove(&id);
+                    if let Some(core) = original.as_deref_mut() {
+                        // If the disk refuses it, the server says it again the next time.
+                        let _ = core.editor.acknowledged(id, number);
+                    }
                 } else if let Event::Listed(name) = event {
                     if self.listing_wish == Some(name.is_some()) && !client.unlisting_pending() {
                         self.listing_wish = None;
