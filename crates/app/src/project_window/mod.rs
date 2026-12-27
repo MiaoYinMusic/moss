@@ -687,7 +687,7 @@ impl ProjectWindow {
                 let track = TrackId::from_raw(track);
                 let channels = self.document.read(cx).session().input_channels();
                 if channels == 0 {
-                    let problem = "No input device is connected. Choose one in the settings.";
+                    let problem = n!("No input device is connected. Choose one in the settings.").0;
                     return self.document.update(cx, |w, cx| w.complain(problem, cx));
                 }
                 (Popup::Inputs { track, channels }, at)
@@ -979,10 +979,9 @@ impl ProjectWindow {
             self.complain(problem, cx);
         } else {
             self.document.update(cx, |w, cx| {
-                w.notices.tell(if on {
-                    "Auto Input Monitoring on"
-                } else {
-                    "Auto Input Monitoring off"
+                w.notices.tell(match on {
+                    true => n!("Auto Input Monitoring on").0,
+                    false => n!("Auto Input Monitoring off").0,
                 });
                 cx.notify();
             });
@@ -1209,8 +1208,11 @@ impl ProjectWindow {
                     };
                     if let Err(error) = result {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        self.import_errors
-                            .push(format!("“{name}” was not imported. {error}"));
+                        self.import_errors.push(n!(
+                            "“{name}” was not imported. {error}",
+                            name = name,
+                            error = error
+                        ));
                     }
                 }
                 Ok::<_, moss_project_session::SessionError>(())
@@ -1260,7 +1262,10 @@ impl ProjectWindow {
                     let path = midi_path(&chosen);
                     if path != chosen && path.exists() {
                         this.complain(
-                            "That MIDI file already exists. Choose its full name to replace it.",
+                            n!(
+                                "That MIDI file already exists. Choose its full name to replace it."
+                            )
+                            .0,
                             cx,
                         );
                         return;

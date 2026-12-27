@@ -43,6 +43,15 @@ msgstr "将效果尾音添加到文件"
 msgid "Add Effects Tail to Region"
 msgstr "将效果尾音添加到片段"
 
+msgid "Add at Playhead"
+msgstr "添加到播放头处"
+
+msgid "Add at Playhead   ⌘↩"
+msgstr "添加到播放头处   ⌘↩"
+
+msgid "All"
+msgstr "全部"
+
 msgid "All Equally"
 msgstr "全部统一"
 
@@ -75,6 +84,12 @@ msgstr "8月"
 msgid "Auto Input Monitoring"
 msgstr "自动输入监听"
 
+msgid "Auto Input Monitoring off"
+msgstr "自动输入监听已关闭"
+
+msgid "Auto Input Monitoring on"
+msgstr "自动输入监听已打开"
+
 msgid "Automatic"
 msgstr "自动"
 
@@ -86,6 +101,18 @@ msgstr "自动插入模式"
 
 msgid "Bar"
 msgstr "小节"
+
+msgid "Bar {bar}"
+msgstr "第 {bar} 小节"
+
+msgid "Bar {bar}, on a new track"
+msgstr "第 {bar} 小节，在新轨道上"
+
+msgid "Bar {bar}, on a new track below {track}"
+msgstr "第 {bar} 小节，在 {track} 下方的新轨道上"
+
+msgid "Bar {bar}, on {track}"
+msgstr "第 {bar} 小节，在 {track} 上"
 
 msgid "Bar, beat, division and tick, or minutes:seconds"
 msgstr "小节、节拍、等份和音位，或者“分:秒”"
@@ -263,6 +290,9 @@ msgstr "循环"
 
 msgid "Cycle Mode"
 msgstr "循环模式"
+
+msgid "Damaged"
+msgstr "已损坏"
 
 msgctxt "month"
 msgid "Dec"
@@ -484,11 +514,17 @@ msgstr "导入"
 msgid "Import Audio File…"
 msgstr "导入音频文件…"
 
+msgid "Imported by {who} · {date}"
+msgstr "由 {who} 导入 · {date}"
+
 msgid "Importing {job}"
 msgstr "正在导入 {job}"
 
 msgid "In Curve"
 msgstr "渐强曲线"
+
+msgid "In {name}"
+msgstr "在“{name}”中"
 
 msgid "Include Audio Tail"
 msgstr "包括音频尾音"
@@ -570,6 +606,9 @@ msgstr "保留"
 msgid "Leave Automation"
 msgstr "保留自动化"
 
+msgid "Length"
+msgstr "长度"
+
 msgid "Lime"
 msgstr "青柠色"
 
@@ -636,6 +675,9 @@ msgstr "小调"
 msgid "Mint"
 msgstr "薄荷色"
 
+msgid "Missing"
+msgstr "缺失"
+
 msgid "Mix"
 msgstr "混音"
 
@@ -647,6 +689,9 @@ msgstr "模式"
 
 msgid "Monitor Anyway"
 msgstr "仍要监听"
+
+msgid "Mono"
+msgstr "单声道"
 
 msgid "More"
 msgstr "更多"
@@ -740,6 +785,9 @@ msgstr "新建轨道…"
 msgid "New from Template"
 msgstr "从模板新建"
 
+msgid "Newest First"
+msgstr "最新的在前"
+
 msgid "New…"
 msgstr "新建…"
 
@@ -751,6 +799,21 @@ msgstr "未选择"
 
 msgid "No Templates"
 msgstr "没有模板"
+
+msgid "No audio in this song yet."
+msgstr "这首歌曲还没有音频。"
+
+msgid "No audio matches “{query}”"
+msgstr "没有与“{query}”匹配的音频"
+
+msgid "No input device is connected. Choose one in the settings."
+msgstr "没有连接输入设备。请在设置中选取一个。"
+
+msgid "No unused audio files."
+msgstr "没有未使用的音频文件。"
+
+msgid "No unused audio matches “{query}”"
+msgstr "没有与“{query}”匹配的未使用音频"
 
 msgid "None"
 msgstr "无"
@@ -766,6 +829,9 @@ msgstr "正常化片段增益…"
 
 msgid "Not all files of the others can arrive any more. Save it again to go without them."
 msgstr "其他人有些文件已经传不过来了。再保存一次，就会略过缺少的文件。"
+
+msgid "Not in {name}"
+msgstr "不在“{name}”中"
 
 msgctxt "month"
 msgid "Nov"
@@ -842,6 +908,9 @@ msgstr "打开最近使用"
 msgid "Open…"
 msgstr "打开…"
 
+msgid "Other takes"
+msgstr "其他分段"
+
 msgctxt "fade"
 msgid "Out"
 msgstr "出"
@@ -888,8 +957,14 @@ msgstr "粉色"
 msgid "Play"
 msgstr "播放"
 
+msgid "Play from Here to the End"
+msgstr "从这里播放到结尾"
+
 msgid "Play from Selection"
 msgstr "从选择位置播放"
+
+msgid "Play from here"
+msgstr "从这里播放"
 
 msgid "Play or Stop"
 msgstr "播放或停止"
@@ -948,11 +1023,20 @@ msgstr "范围"
 msgid "Receiving {job}"
 msgstr "正在接收 {job}"
 
+msgid "Receiving {percent}%"
+msgstr "正在接收 {percent}%"
+
 msgid "Record"
 msgstr "录音"
 
 msgid "Record Enable"
 msgstr "录音启用"
+
+msgid "Record on an audio track, or drag audio files here."
+msgstr "请在音频轨道上录音，或将音频文件拖到这里。"
+
+msgid "Recorded by {who} · {date}"
+msgstr "由 {who} 录制 · {date}"
 
 msgid "Recover"
 msgstr "恢复"
@@ -1038,6 +1122,9 @@ msgstr "倒回"
 msgid "Root"
 msgstr "根音"
 
+msgid "Sampler"
+msgstr "采样器"
+
 msgid "Save"
 msgstr "保存"
 
@@ -1061,6 +1148,9 @@ msgstr "保存为模板…"
 
 msgid "Saved the template “{name}”."
 msgstr "已保存模板“{name}”。"
+
+msgid "Search"
+msgstr "搜索"
 
 msgid "Search Project Audio"
 msgstr "搜索项目音频"
@@ -1089,6 +1179,9 @@ msgstr "选择上一个分段或合成"
 msgid "Select Previous Track"
 msgstr "选择上一个轨道"
 
+msgid "Select an audio file."
+msgstr "请选择一个音频文件。"
+
 msgid "Select an audio or software instrument track to record."
 msgstr "要录音，请选择一个音频轨道或软件乐器轨道。"
 
@@ -1100,6 +1193,12 @@ msgstr "所选轨道为音频文件…"
 
 msgid "Selected Tracks in Place…"
 msgstr "原位并轨所选轨道…"
+
+msgid "Selected take"
+msgstr "所选分段"
+
+msgid "Selected takes"
+msgstr "所选分段"
 
 msgid "Selection as MIDI File…"
 msgstr "所选内容为 MIDI 文件…"
@@ -1146,6 +1245,9 @@ msgstr "在“文件”中显示模板"
 
 msgid "Show Templates in Finder"
 msgstr "在访达中显示模板"
+
+msgid "Show uses"
+msgstr "显示使用位置"
 
 msgid "Show/Hide All Plug-in Windows"
 msgstr "显示/隐藏所有插件窗口"
@@ -1230,8 +1332,14 @@ msgstr "开始"
 msgid "Stay Offline"
 msgstr "保持离线"
 
+msgid "Stereo"
+msgstr "立体声"
+
 msgid "Stop"
 msgstr "停止"
+
+msgid "Stop recording first"
+msgstr "请先停止录音"
 
 msgid "Stop. Again, Go to Beginning"
 msgstr "停止。再按一次，跳到开头"
@@ -1267,6 +1375,9 @@ msgstr "速度"
 msgid "Tempo from {position}"
 msgstr "从 {position} 起的速度"
 
+msgid "That MIDI file already exists. Choose its full name to replace it."
+msgstr "这个 MIDI 文件已经存在。要替换它，请选取它的完整名称。"
+
 msgid "The chord before this one was deleted."
 msgstr "前一个和弦已被删除。"
 
@@ -1275,6 +1386,12 @@ msgstr "当前的录音还没有传到服务器。"
 
 msgid "The end must come after the start."
 msgstr "结束位置必须在开始位置之后。"
+
+msgid "The file is damaged"
+msgstr "文件已损坏"
+
+msgid "The file is missing"
+msgstr "文件缺失"
 
 msgid "The input device is not connected. Press Create again to go on without it."
 msgstr "输入设备没有连接。再按一次“创建”，可以不用它继续。"
@@ -1406,6 +1523,9 @@ msgstr "解开分段文件夹"
 msgid "Unpack Take Folder to New Tracks"
 msgstr "将分段文件夹解开到新轨道"
 
+msgid "Unused"
+msgstr "未使用"
+
 msgid "Update to Moss {version}…"
 msgstr "更新到 Moss {version}…"
 
@@ -1430,6 +1550,12 @@ msgstr "WAV 文件"
 msgid "Wait"
 msgstr "等待"
 
+msgid "Wait for the file to arrive"
+msgstr "请等待文件传来"
+
+msgid "Wait for the file to load"
+msgstr "请等待文件载入"
+
 msgid "Waiting"
 msgstr "等待中"
 
@@ -1444,6 +1570,9 @@ msgstr "Moss 新功能"
 
 msgid "Window"
 msgstr "窗口"
+
+msgid "With {who}"
+msgstr "在 {who} 处"
 
 msgid "Without effects · "
 msgstr "无效果 · "
@@ -1493,6 +1622,10 @@ msgstr "{day} {time} · {seconds} 秒。要把这段录音恢复到原来的位�
 msgid "{device}\n{khz} kHz, {frames} frames, {ms} ms\n{dropouts} dropouts"
 msgstr "{device}\n{khz} kHz，{frames} 个采样，{ms} 毫秒\n中断 {dropouts} 次"
 
+msgid "{found} of {n} file"
+msgid_plural "{found} of {n} files"
+msgstr[0] "{found} / {n} 个文件"
+
 msgid "{input} and following"
 msgstr "从 {input} 起依次"
 
@@ -1517,6 +1650,9 @@ msgid "{n} Track: {names}"
 msgid_plural "{n} Tracks: {names}"
 msgstr[0] "{n} 个轨道：{names}"
 
+msgid "{n} channels"
+msgstr "{n} 个通道"
+
 msgid "{n} input"
 msgid_plural "{n} inputs"
 msgstr[0] "{n} 个输入"
@@ -1525,9 +1661,19 @@ msgid "{n} region"
 msgid_plural "{n} regions"
 msgstr[0] "{n} 个片段"
 
+msgid "{n} takes"
+msgstr "{n} 个分段"
+
 msgid "{n} track"
 msgid_plural "{n} tracks"
 msgstr[0] "{n} 个轨道"
+
+msgid "{n} use"
+msgid_plural "{n} uses"
+msgstr[0] "使用 {n} 次"
+
+msgid "{n}-bit"
+msgstr "{n} 位"
 
 msgid "{pending} {anyway}"
 msgstr "{pending}{anyway}"
@@ -1540,3 +1686,6 @@ msgstr "{tonic}小调"
 
 msgid "“{name}” is not a Moss project. Choose a folder that ends in .moss."
 msgstr "“{name}”不是 Moss 项目。请选择以 .moss 结尾的文件夹。"
+
+msgid "“{name}” was not imported. {error}"
+msgstr "“{name}”未导入。{error}"
