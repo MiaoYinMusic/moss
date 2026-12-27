@@ -1,0 +1,13 @@
+msgid ""
+msgstr ""
+"Language: zh_Hans\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"X-Stop: 。\n"
+
+msgctxt "list"
+msgid ", "
+msgstr "、"
+
+msgid "{names} and {last}"
+msgstr "{names} 和 {last}"

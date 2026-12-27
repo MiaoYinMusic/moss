@@ -7,6 +7,7 @@ mod menu_keys;
 pub mod parameters;
 pub mod text_field;
 pub mod theme;
+pub mod words;
 
 use gpui::{
     AnyView, App, Bounds, Canvas, CursorStyle, Div, Focusable, FontFeatures, FontWeight,
