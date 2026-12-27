@@ -83,17 +83,20 @@ pub fn ask() {
     INNER.with_borrow(|inner| resize(&outside(inner.as_ref().unwrap()), 700., 500.));
 }
 
-/// The size and the place of the plug-in's own view, the size of the host's
-/// view around it, and the size that the plug-in was told last.
+/// The size and the place of the plug-in's own view, the sizes of the host's
+/// view around it and of its window, and the size that the plug-in was told last.
 pub fn shown() -> String {
-    let (NSRect { origin, size }, host) = INNER.with_borrow(|inner| {
+    let (NSRect { origin, size }, host, window) = INNER.with_borrow(|inner| {
         let inner = inner.as_ref().unwrap();
-        (inner.frame(), outside(&outside(inner)).frame().size)
+        let content = inner.window().and_then(|it| it.contentView()).unwrap();
+        let host = outside(&outside(inner)).frame().size;
+        (inner.frame(), host, content.frame().size)
     });
     let text = |size: NSSize| format!("{} x {}", size.width, size.height);
-    let (size, host, told) = (text(size), text(host), text(TOLD.get()));
+    let (size, host, window) = (text(size), text(host), text(window));
+    let told = text(TOLD.get());
     format!(
-        "{size} at {}, {} of {host}, told {told}",
+        "{size} at {}, {} of {host} in {window}, told {told}",
         origin.x, origin.y
     )
 }
