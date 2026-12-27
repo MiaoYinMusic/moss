@@ -1168,7 +1168,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         }
     }
 
-    /// macOS and Linux have different words and numbers. Each is asked for its own.
+    /// macOS and Linux have different words and numbers. Each is asked for its own. Windows
+    /// answers in the language of its user, so what it says in English stands here.
     #[test]
     fn what_the_system_says_about_files_and_connections_is_in_chinese_too() {
         let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
@@ -1190,9 +1191,38 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ErrorKind::NetworkUnreachable,
             ErrorKind::HostUnreachable,
         ];
-        let all = (1..140).map(io::Error::from_raw_os_error);
-        let numbered: Vec<_> = all.filter(|it| wanted.contains(&it.kind())).collect();
-        assert!(numbered.len() >= wanted.len(), "{numbered:?}");
+        let windows = [
+            "The system cannot find the file specified. (os error 2)",
+            "The system cannot find the path specified. (os error 3)",
+            "Access is denied. (os error 5)",
+            "The media is write protected. (os error 19)",
+            "The process cannot access the file because it is being used by another process. (os \
+             error 32)",
+            "There is not enough space on the disk. (os error 112)",
+            "The filename, directory name, or volume label syntax is incorrect. (os error 123)",
+            "The filename or extension is too long. (os error 206)",
+            "The file size exceeds the limit allowed and cannot be saved. (os error 223)",
+            "A socket operation encountered a dead network. (os error 10050)",
+            "A socket operation was attempted to an unreachable network. (os error 10051)",
+            "An established connection was aborted by the software in your host machine. (os error \
+             10053)",
+            "An existing connection was forcibly closed by the remote host. (os error 10054)",
+            "A connection attempt failed because the connected party did not properly respond after \
+             a period of time, or established connection failed because connected host has failed \
+             to respond. (os error 10060)",
+            "No connection could be made because the target machine actively refused it. (os error \
+             10061)",
+            "A socket operation was attempted to an unreachable host. (os error 10065)",
+        ];
+        let mut errors: Vec<_> = windows.map(String::from).into();
+        if cfg!(unix) {
+            let all = (1..140).map(io::Error::from_raw_os_error);
+            let numbered: Vec<_> = all.filter(|it| wanted.contains(&it.kind())).collect();
+            for kind in wanted {
+                assert!(numbered.iter().any(|it| it.kind() == kind), "{kind:?}");
+            }
+            errors.extend(numbered.iter().map(io::Error::to_string));
+        }
         let unknown = io::Error::from_raw_os_error(9999).kind();
         let plain = [
             ErrorKind::UnexpectedEof,
@@ -1200,7 +1230,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ErrorKind::InvalidData,
             unknown,
         ];
-        for error in numbered.into_iter().chain(plain.map(io::Error::from)) {
+        errors.extend(plain.map(|it| io::Error::from(it).to_string()));
+        for error in errors {
             let said = table.say("", &format!("The file could not be saved: {error}."));
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
