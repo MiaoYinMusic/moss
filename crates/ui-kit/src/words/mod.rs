@@ -1296,6 +1296,72 @@ msgstr "这台 Mac 上没有安装“{name}”。"
     }
 
     #[test]
+    fn what_an_agent_called_its_change_leaves_the_sentence_in_chinese() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (english, expected) in [
+            (
+                "“Undo 让鼓更轻” is not possible: Ben has changed the track “Low” since.",
+                "无法执行“撤销‘让鼓更轻’”：Ben 之后更改了轨道“Low”。",
+            ),
+            (
+                "“Undo Drums: less” is not possible: Codex, for Ben has also deleted it.",
+                "无法执行“撤销‘Drums: less’”：Ben 的 Codex 也删除了它。",
+            ),
+            (
+                "“Clean up the mix” is too large to be shared, so the others do not get it. Undo \
+                 it, and do it again in several smaller steps.",
+                "“Clean up the mix”太大，无法共享，所以其他人收不到。请撤销它，再分成几个小步骤重做。",
+            ),
+            (
+                "“Copy 2 Regions” is too large to be shared, so the others do not get it. Undo \
+                 it, and do it again in several smaller steps.",
+                "“拷贝 2 个片段”太大，无法共享，所以其他人收不到。请撤销它，再分成几个小步骤重做。",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
+    /// Each name in a list was looked up twice, and in that one the rest of the list again.
+    #[test]
+    fn a_long_list_is_in_chinese_at_once() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let (english, said): (Vec<_>, Vec<_>) = (1..=40)
+            .map(|n| {
+                (
+                    format!("the file “{n:02}. Kit.wav”"),
+                    format!("文件“{n:02}. Kit.wav”"),
+                )
+            })
+            .unzip();
+        let begin = std::time::Instant::now();
+        assert_eq!(
+            table.say(
+                "",
+                &format!(
+                    "This could not be saved, because the disk refuses it: {}.",
+                    english.join(", ")
+                )
+            ),
+            format!("磁盘拒绝写入，以下内容无法保存：{}。", said.join("、"))
+        );
+        let names: Vec<_> = (1..=40).map(|n| format!("“{n:02}. Kit”")).collect();
+        assert_eq!(
+            table.say(
+                "",
+                &format!(
+                    "{} and “Bass” are frozen. Unfreeze them first.",
+                    names.join(", ")
+                )
+            ),
+            format!("{}和“Bass”已冻结。请先解冻。", names.join("、"))
+        );
+        assert!(begin.elapsed().as_secs() < 5, "{:?}", begin.elapsed());
+    }
+
+    #[test]
     fn what_a_bounce_or_a_recording_reports_is_in_chinese_too() {
         let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
         let table = Table::new(*chinese);
