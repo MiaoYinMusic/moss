@@ -67,5 +67,10 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | slice, Slicing | `切片` |
 | tempo point, ramp | `速度点`, `渐变` |
 | tick | `音位` |
+| Expression, Channel Pressure | `表达`, `通道压力` |
+| Vibrato, Formant | `颤音`, `共振峰` |
+| Scale Quantize, Pitch Correction | `音阶量化`, `音高修正` |
+| Bypassed, Frozen, Late | `已旁通`, `已冻结`, `超时` |
+| Thin Out | `精简` |
 
 These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor.
