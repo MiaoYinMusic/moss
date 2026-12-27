@@ -23,6 +23,9 @@ static CHOSEN: OnceLock<Table> = OnceLock::new();
 /// unless a context says where it is looked for.
 const LETTERS: usize = 6;
 
+/// Enough if a text of Moss itself stands behind a name, as in “For {agent}: {why}”.
+const LETTERS_BEFORE_TEXT: usize = 3;
+
 /// No text has more sentences, not even with a value that has some. Unknown messages can have
 /// dozens, and each piece of them is compared with every pattern.
 const SENTENCES: usize = 10;
@@ -34,6 +37,13 @@ const LABEL: &str = "label";
 /// it is looked up like any other text, and in the context of its name only if it needs another
 /// translation there or has too few letters.
 const TEXTS: [&str; 4] = ["error", LABEL, "reason", "why"];
+
+/// A value with one of these names comes from Moss as well and always has an entry in the context
+/// of its name. Where something else stands, it is another message: “It {how}.” is not “It
+/// changes when you quit.”
+const CLOSED: [&str; 10] = [
+    "advice", "apart", "because", "event", "gap", "how", "items", "lost", "moved", "place",
+];
 
 /// What `build.rs` writes for a file.
 #[derive(Clone, Copy)]
@@ -119,7 +129,7 @@ pub fn filled(english: &str, values: &[(&str, &dyn Display)]) -> Option<String> 
     let values: Vec<_> = (values.iter())
         .map(|(name, value)| (*name, value.to_string()))
         .collect();
-    Some(table.fill(entry, &values, false))
+    Some(table.fill(entry, &values, false).1)
 }
 
 /// Whether a file has it, also with its values filled in. A driven Moss asks that about English
@@ -210,7 +220,8 @@ impl Table {
         self.find("", english).is_some() || self.say("", english) != english
     }
 
-    fn fill(&self, entry: &Entry, values: &[(&str, String)], is_capital: bool) -> String {
+    /// Also returns how many texts among the values stay English, at least in part.
+    fn fill(&self, entry: &Entry, values: &[(&str, String)], is_capital: bool) -> (usize, String) {
         let form = match entry.forms {
             [form] => form,
             forms => {
@@ -224,41 +235,49 @@ impl Table {
         // `build.rs` has seen that the braces come in pairs.
         let mut pieces = capital.as_deref().unwrap_or(form).split(['{', '}']);
         let mut text = pieces.next().unwrap_or_default().to_owned();
+        let mut unknown = 0;
         while let (Some(name), Some(part)) = (pieces.next(), pieces.next()) {
             let value = self.value(name, values);
-            let value = self.language.quoted(name, value, &text);
+            unknown += usize::from(value.0);
+            let value = self.language.quoted(name, value.1, &text);
             add(&mut text, &value);
             add(&mut text, part);
         }
-        text
+        (unknown, text)
     }
 
     /// A value stays as it is, for example a track with the name “Record”, unless its name is
-    /// a context, too. A translation can write `{what:dative}` for another context.
-    fn value(&self, field: &str, values: &[(&str, String)]) -> String {
+    /// a context, too. A translation can write `{what:dative}` for another context. Also returns
+    /// whether it is a text that stays English.
+    fn value(&self, field: &str, values: &[(&str, String)]) -> (bool, String) {
         let (name, case) = field.split_once(':').unwrap_or((field, field));
         let value = values.iter().find(|(it, _)| *it == name);
         let value = value.map_or("", |(_, value)| value);
         if TEXTS.contains(&name) {
-            return self.say(name, value);
+            let (wrong, said) = self.said(name, value);
+            return (wrong > 0, said);
         }
         let known = [case, name].iter().find_map(|it| self.known(it, value));
-        known.map_or_else(|| value.to_owned(), |(_, said)| said)
+        (
+            false,
+            known.map_or_else(|| value.to_owned(), |(_, said)| said),
+        )
     }
 
-    /// Also returns how many stops there are in its names. `SessionError` gives a text without
-    /// them a capital letter and a full stop, and a text loses its full stop for a place in
-    /// another one.
+    /// Also returns how many stops there are in its names, and how many texts in its values stay
+    /// English. `SessionError` gives a text a capital letter and a full stop, and a text loses its
+    /// full stop for a place in another one.
     fn known(&self, context: &str, english: &str) -> Option<(usize, String)> {
         let patterns = self.patterns.get(context)?;
         let find = |english: &str, is_capital, is_exact| {
             let bare = english.strip_suffix('.');
             let other = bare.map_or_else(|| format!("{english}."), str::to_owned);
-            let mut best = None;
+            let mut best: Option<(usize, &str, String)> = None;
             if is_exact {
                 best = [english, &other].iter().find_map(|end| {
-                    let values = vec![("n", "1".into())];
-                    Some((0, *end, self.find(context, end)?, values))
+                    let values = [("n", "1".to_owned())];
+                    let (_, said) = self.fill(self.find(context, end)?, &values, is_capital);
+                    Some((0, *end, said))
                 });
             } else {
                 for pattern in patterns {
@@ -273,25 +292,31 @@ impl Table {
                     let Some((end, values)) = found else {
                         continue;
                     };
-                    // The words of a label are so few that its values have to fit.
+                    // The words of a label are so few that all its values have to fit.
                     let is_unknown = |(name, value): &(&str, String)| {
                         let is_text = TEXTS.contains(name) || !self.patterns.contains_key(name);
                         !is_text && self.known(name, value).is_none()
                     };
-                    if context == LABEL && values.iter().any(is_unknown) {
+                    let mut wanted = (values.iter())
+                        .filter(|(name, _)| context == LABEL || CLOSED.contains(name));
+                    if wanted.any(is_unknown) {
                         continue;
                     }
                     let stops = stops_in_names(&values);
-                    if best.as_ref().is_none_or(|(least, ..)| stops < *least) {
-                        best = Some((stops, end, pattern.entry, values));
+                    let least = best.as_ref().map_or(usize::MAX, |(least, ..)| *least);
+                    if stops >= least {
+                        continue;
                     }
-                    if stops == 0 {
+                    let (unknown, said) = self.fill(pattern.entry, &values, is_capital);
+                    if stops + unknown < least {
+                        best = Some((stops + unknown, end, said));
+                    }
+                    if stops + unknown == 0 {
                         break;
                     }
                 }
             }
-            let (stops, end, entry, values) = best?;
-            let said = self.fill(entry, &values, is_capital);
+            let (stops, end, said) = best?;
             if end == english {
                 return Some((stops, said));
             }
@@ -304,14 +329,30 @@ impl Table {
         };
         let small = with_first(english, |c| c.to_lowercase().collect());
         // Exact ones first, as a pattern with a value at one end takes in what stands there.
-        [true, false].into_iter().find_map(|is_exact| {
+        let found = [true, false].into_iter().find_map(|is_exact| {
             let found = find(english, false, is_exact);
             if let Some((0, _)) = found {
                 return found;
             }
             let found = found.into_iter().chain(find(&small, true, is_exact));
             found.min_by_key(|(stops, _)| *stops)
-        })
+        });
+        found.or_else(|| self.failed(english))
+    }
+
+    /// What did not work and why, as `SessionError::Io` puts them together: “The file could not
+    /// be saved: No space left on device.” Only the first one has an entry of its own.
+    fn failed(&self, english: &str) -> Option<(usize, String)> {
+        let (what, why) = english.split_once(": ")?;
+        let what = self.find("", what).filter(|_| what.contains(' '))?;
+        let colon = if self.language.stop == "。" {
+            "："
+        } else {
+            ": "
+        };
+        let (wrong, why) = self.said("error", why);
+        let said = format!("{}{colon}{why}", what.forms[0]);
+        Some((wrong.min(1), said))
     }
 
     fn label(&self, english: &str, given: &str) -> String {
@@ -326,14 +367,18 @@ impl Table {
         }
     }
 
+    fn say(&self, context: &str, english: &str) -> String {
+        self.said(context, english).1
+    }
+
     /// Several messages can come joined. As few sentences as possible stay English or go into a
     /// name, and the others become as many pieces as possible, so that no value takes the next
-    /// message in.
-    fn say(&self, context: &str, english: &str) -> String {
+    /// message in. Also returns how much is wrong, which is nothing if all of it is known.
+    fn said(&self, context: &str, english: &str) -> (usize, String) {
         if context == LABEL {
             // It is always a single one, and its names can have stops.
             let said = self.known(context, english);
-            return said.map_or_else(|| english.to_owned(), |(_, said)| said);
+            return said.unwrap_or_else(|| (1, english.to_owned()));
         }
         let sentences = sentences(english);
         // From each sentence on: what is wrong and minus the pieces, the first piece in the other
@@ -372,7 +417,7 @@ impl Table {
             }
             at = *next;
         }
-        said
+        (best[0].0.0, said)
     }
 }
 
@@ -388,9 +433,14 @@ impl Language {
 }
 
 /// A translation writes a space between Chinese and a value, for a name such as “Ann”. Between
-/// two Chinese words it goes away.
+/// two Chinese words it goes away. Behind an English sentence, such as an error of the system,
+/// there is always one.
 fn add(text: &mut String, more: &str) {
     let is_chinese = |c: char| matches!(c, '\u{3400}'..='\u{9fff}');
+    let is_start = |c: char| c.is_alphabetic() && !c.is_lowercase();
+    if text.ends_with('.') && more.starts_with(is_start) {
+        text.push(' ');
+    }
     let (before, after) = (text.trim_end_matches(' '), more.trim_start_matches(' '));
     if before.ends_with(is_chinese) && after.starts_with(is_chinese) {
         text.truncate(before.len());
@@ -416,10 +466,15 @@ fn sentences(text: &str) -> Vec<Range<usize>> {
     sentences
 }
 
-/// As few as possible, as a name with one has probably taken in another message.
+/// As few as possible, as a name with one has probably taken in another message. A quotation that
+/// ends in it and has not begun there is one, too.
 fn stops_in_names(values: &[(&str, String)]) -> usize {
     let names = values.iter().filter(|(name, _)| !TEXTS.contains(name));
-    let stops = |name: &str| sentences(name).len() - 1 + name.matches(": ").count();
+    let goes_on = |name: &str| (name.split_once('”')).is_some_and(|(it, _)| !it.contains('“'));
+    let stops = |name: &str| {
+        let sentences = sentences(name).len() - 1;
+        sentences + name.matches(": ").count() + usize::from(goes_on(name))
+    };
     names.map(|(_, value)| stops(value)).sum()
 }
 
@@ -452,7 +507,13 @@ impl Pattern {
             pattern.parts.push(part);
         }
         let is_exact = pattern.names.is_empty() && english == entry.english;
-        let is_rare = !entry.context.is_empty() || pattern.letters() >= LETTERS;
+        let has_text = pattern.names.len() > 1 && pattern.names.iter().any(|it| TEXTS.contains(it));
+        let wanted = if has_text {
+            LETTERS_BEFORE_TEXT
+        } else {
+            LETTERS
+        };
+        let is_rare = !entry.context.is_empty() || pattern.letters() >= wanted;
         (!is_exact && is_rare).then_some(pattern)
     }
 
@@ -780,6 +841,47 @@ msgstr "这台 Mac 上没有安装“{name}”。"
     }
 
     #[test]
+    fn what_failed_is_found_without_the_error_of_the_system_behind_it() {
+        let mut entries = [
+            ("", "The file could not be saved", "文件无法保存"),
+            (
+                "",
+                "“{name}” was not frozen. {error}",
+                "“{name}”没有冻结。{error}",
+            ),
+            ("", "Check the disk.", "请检查磁盘。"),
+            ("", "Undo {label}: {why}", "撤销“{label}”：{why}"),
+            ("", "For {agent}: {why}", "{agent}：{why}"),
+            ("", "Move Region", "移动片段"),
+            ("", "{who} has deleted it", "{who} 把它删除了"),
+        ];
+        entries.sort_by_key(|(_, english, _)| *english);
+        let entries = entries
+            .map(|(_, english, chinese)| format!("msgid \"{english}\"\nmsgstr \"{chinese}\"\n\n"));
+        let table = table(&entries.concat());
+        for (english, expected) in [
+            (
+                "The file could not be saved: No space left. Check the disk.",
+                "文件无法保存：No space left. 请检查磁盘。",
+            ),
+            (
+                "“Kit” was not frozen. The file could not be saved: No space (os error 28). Check \
+                 the disk.",
+                "“Kit”没有冻结。文件无法保存：No space (os error 28). 请检查磁盘。",
+            ),
+            ("Something else: No space.", "Something else: No space."),
+            // Few letters, but one of the values is a text of Moss.
+            (
+                "Undo Move Region: Ann has deleted it",
+                "撤销“移动片段”：Ann 把它删除了",
+            ),
+            ("For Codex: Check the disk.", "Codex：请检查磁盘。"),
+        ] {
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
+    #[test]
     fn joined_messages_are_found_one_by_one() {
         let table = table(
             "msgid \"The file is damaged. Replace it.\"\nmsgstr \"文件已损坏。请替换。\"\n\n\
@@ -889,7 +991,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         let entry = table.find("", "{n} file of {name}").unwrap();
         for (n, expected) in [(1, "plik Kit"), (2, "2 pliki Kit"), (5, "5 plików Kit")] {
             let values = [("name", "Kit".to_owned()), ("n", n.to_string())];
-            assert_eq!(table.fill(entry, &values, false), expected);
+            assert_eq!(table.fill(entry, &values, false).1, expected);
             let files = if n == 1 { "file" } else { "files" };
             assert_eq!(table.say("", &format!("{n} {files} of Kit")), expected);
         }
@@ -1083,6 +1185,124 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             let said = table.say("", english).replace("Moss", "");
             let is_english = said.contains(|c: char| c.is_ascii_alphabetic());
             assert!(!is_english, "{said}");
+        }
+    }
+
+    #[test]
+    fn what_others_have_done_to_an_edit_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let crossed = "Ann did “Change Output” at the same moment as your “Move Region”.";
+        for (english, expected) in [
+            (
+                "“Undo Move Region” is not possible: Ann Lee has changed the region “Kit” since.",
+                "无法执行“撤销‘移动片段’”：Ann Lee 之后更改了片段“Kit”。",
+            ),
+            (
+                "“Undo New Buses” is not possible: You have put the region “Kit” on that track.",
+                "无法执行“撤销‘新建总线’”：你之后在那个轨道上放了片段“Kit”。",
+            ),
+            (
+                "“Undo Mute Track” is not possible: Codex, for Ann moved the track “Kit” into the \
+                 track “Drums”.",
+                "无法执行“撤销‘静音轨道’”：Ann 的 Codex 之后将轨道“Kit”移到了轨道“Drums”中。",
+            ),
+            (
+                "Undo Delete Region: You have also deleted it",
+                "撤销“删除片段”：你也删除了它",
+            ),
+            (
+                "Undo Delete Region: Restored at its old position because Ann removed its section.",
+                "撤销“删除片段”：Ann 移除了它所在的段落，因此恢复到了原来的位置。",
+            ),
+            (
+                "“Alchemy”, which plays these notes, belongs to Ann; copy the region to an \
+                 instrument track of your own, or choose Take Over if you have the plug-in.",
+                "演奏这些音符的“Alchemy”属于 Ann。请将片段拷贝到你自己的乐器轨道；如果你有这个插件，也可以选取“接手”。",
+            ),
+            (
+                &format!(
+                    "{crossed} All of yours was taken back because both wrote the volume of the \
+                     track “Kit” around bar 5. Check the mix before trying again."
+                ),
+                "Ann 的“更改输出”与你的“移动片段”同时发生。因为两者都在第 5 小节附近写入了轨道“Kit”的音量，你的整个编辑已收回。再试之前请检查混音。",
+            ),
+            (
+                "You did “Delete 2 Tracks” on another computer at the same moment as your “Move \
+                 Region” and 2 other edits. Yours is not in the song now: the track “Kit” was \
+                 deleted. It comes back if you undo that. Otherwise look at the song and repeat it.",
+                "你在另一台电脑上的“删除 2 个轨道”与你的“移动片段”和另外 2 个编辑同时发生。你的编辑现在不在歌曲里：轨道“Kit”已删除。如果你撤销那项更改，它就会回来。否则请查看歌曲，再做一遍。",
+            ),
+            (
+                &format!(
+                    "For Codex: {crossed} Yours was not changed, but the song around it was: the \
+                     region “Kit” is at bar 5, which was in “Verse” and is outside of the \
+                     arrangement now. So it is for one other thing. Move it if it belongs \
+                     somewhere else."
+                ),
+                "Codex：Ann 的“更改输出”与你的“移动片段”同时发生。你的编辑没有改变，但它周围的歌曲变了：片段“Kit”在第 5 小节，这里以前在“Verse”里，现在在编配之外。另外 1 处也是这样。如果它应该在别的位置，请移动它。",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
+    #[test]
+    fn what_a_bounce_or_a_recording_reports_is_in_chinese_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (english, expected) in [
+            (
+                "Exported “Kit.wav”. There is no sound in “Bass.wav”. “Kit” clipped. Try Overload \
+                 Protection Only. “Bass” exported alone. Absent from the mix (Drums: muted by \
+                 automation).",
+                "已导出“Kit.wav”。“Bass.wav”中没有声音。“Kit”削波了。请试试“仅过载保护”。“Bass”已\
+                 单独导出，但混音中听不到它（Drums：已被自动化静音）。",
+            ),
+            (
+                "Bounced to “Song”. Not in it, because the sound is missing here: “Alchemy”, \
+                 “Keys” and 2 more.",
+                "已并轨到“Song”。这里缺少以下声音，所以其中没有它们：“Alchemy”、“Keys”和另外 2 个。",
+            ),
+            (
+                "“Kit” was not bounced. Nothing was changed. “Dr. Bass” crashed (signal 11). Try \
+                 again. If that does not help, bypass the plug-in.",
+                "“Kit”未并轨。没有更改任何内容。“Dr. Bass”已崩溃（signal 11）。请再试一次。如果还不\
+                 行，请将这个插件旁通。",
+            ),
+            (
+                "“Kit” was not frozen. The file could not be saved: No space left on device (os \
+                 error 28). Check the free space on the disk, then freeze the track again.",
+                "“Kit”未冻结。文件无法保存：No space left on device (os error 28). 请检查磁盘的可用\
+                 空间，然后重新冻结轨道。",
+            ),
+            (
+                "“Kit” gave no usable sound for 40 ms when “Keys” was rendered, so others can \
+                 hear a gap there. Choose Track > Render Track for Others to try again.",
+                "渲染“Keys”时，“Kit”有 40 毫秒没有给出可用的声音，所以其他人可能会听到一处空白。要\
+                 再试一次，请选取“轨道 > 为其他人渲染轨道”。",
+            ),
+            (
+                "MIDI import of “Song.mid” left out tempo events (3), key signatures (1), tracks \
+                 without notes (2).",
+                "导入 MIDI 文件“Song.mid”时略过了 3 个速度事件、1 个调号、2 个没有音符的轨道。",
+            ),
+            (
+                "This could not be saved, because the disk refuses it: the file “Kit.wav”, the \
+                 recording on “Bass”.",
+                "磁盘拒绝写入，以下内容无法保存：文件“Kit.wav”、“Bass”上的录音。",
+            ),
+            (
+                "Recording “Kit” is downloading (0%). Wait and try again. If it stays at 0%, ask \
+                 somebody who has the file to come online.",
+                "录音“Kit”正在下载 (0%)。请稍等一会儿再试。如果一直是 0%，请让有这个文件的人上线。",
+            ),
+            (
+                "“Kit”, “Bass” and “Keys” are frozen. Unfreeze them first.",
+                "“Kit”、“Bass”和“Keys”已冻结。请先解冻。",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
         }
     }
 

@@ -49,7 +49,7 @@ SILENT = {f'{name}!' for name in (
 # The same, but not for the blocks in there.
 QUIET = {'Command::new', 'KeyBinding::new', *(
     'arg args contains debug_selector ends_with env expect find group_hover id join '
-    'key_context predicate replace rsplit_once split split_once starts_with strip_prefix '
+    'key_context predicate replace replacen rsplit_once split split_once starts_with strip_prefix '
     'strip_suffix trim_end_matches trim_start_matches var var_os').split()}
 # Nobody writes these for people: ids and paths, constants, options and addresses, keys, names in
 # code, endings of files, lines of a settings file. Moss has the same name everywhere.
@@ -59,7 +59,12 @@ WORD = re.compile(r'''
   | [a-z_-]+(\.\S+)?\ =\ .* | Moss
 ''', re.X)
 # words::say looks for no pattern with fewer letters beside its values, unless it has a context.
-LETTERS = 6
+# The second number is for one with several values, if one of them is a text of Moss itself.
+LETTERS, LETTERS_BEFORE_TEXT = 6, 3
+TEXTS = {'error', 'label', 'reason', 'why'}
+# What somebody has done. Moss puts a name in front of it, or “You”, which changes the verb.
+DONE = re.compile(r'(has|uses|moved)(?= )')
+AFTER_YOU = {'has': 'have', 'uses': 'use', 'moved': 'moved'}
 # What stands between names in the window.
 GLUE = re.compile(r',\s|\s\w+\s')
 
@@ -295,8 +300,22 @@ def texts(path, source, tokens, errors):
     return marked, others
 
 
+def letters(text):
+    return len(re.findall(r'[^\W\d_]', without_names(text)))
+
+
 def is_short(text):
-    return '{' in text and len(re.findall(r'[^\W\d_]', without_names(text))) < LETTERS
+    names = values(text)
+    has_text = len(names) > 1 and TEXTS & set(names)
+    return bool(names) and letters(text) < (LETTERS_BEFORE_TEXT if has_text else LETTERS)
+
+
+def spoken(text):
+    """The sentences that a text from below stands for."""
+    done = DONE.match(text)
+    if not done:
+        return [text]
+    return ['{who} ' + text, 'You ' + AFTER_YOU[done[0]] + text[done.end():]]
 
 
 def read_language(path):
@@ -421,9 +440,10 @@ def check():
                 elif folder in WINDOW:
                     errors.append(f'{where}: {quoted(text)} is not marked with t! or n!')
                 elif not GLUE.fullmatch(text):
-                    if line and any(without_names(text) not in it for it in known.values()):
-                        unfinished.add(line)
-                    below.setdefault(without_names(text), (text, where, line))
+                    for text in spoken(text):
+                        if line and any(without_names(text) not in it for it in known.values()):
+                            unfinished.add(line)
+                        below.setdefault(without_names(text), (text, where, line))
     errors += [f'{LATER}: {line} is done or gone, take its line away'
                for line in later if line not in unfinished]
     errors += [f'{LATER}: {line} is new, and this list may only get shorter'
@@ -435,7 +455,7 @@ def check():
     found = {without_names(text) for text in found}
     wanted = {}
     for text, (written, where, line) in below.items():
-        if is_short(text) and not line and text not in found:
+        if is_short(in_words(written)) and not line and text not in found:
             errors.append(f'{where}: {quoted(in_words(written))} is too short for words::say. '
                           'Look it up with t! in the window')
         elif not line:
@@ -444,7 +464,8 @@ def check():
     for path, (forms, keys) in languages.items():
         for key, line in keys.items():
             is_below = {without_names(it) for it in key[1:]} & below.keys()
-            is_word = key[0] and key[1] in words
+            # A word from below, or how names stand beside each other, such as {kind} “{name}”.
+            is_word = key[0] and (key[1] in words or not letters(key[1]))
             if not (key in marked or is_below or is_word):
                 errors.append(f'{path}:{line}: nobody says {quoted(key[1])} any more')
         lacking = [(key, where) for key, where in marked.items() if key not in keys]
@@ -575,6 +596,10 @@ def self_test():
             (engine, 'const A: &str = "Too loud";', 'msgid "Too loud"'),
             (engine, 'x!("{} is in {song:?} at {:.1}");', 'msgid "{1} is in {song} at {2}"'),
             (engine, 'x!("Input {}");', '"Input {1}" is too short for words::say'),
+            (engine, 'x!("For {who}: {why}");', 'msgid "For {who}: {why}"'),
+            (engine, 'x!("has cut {}");', 'msgid "{who} has cut {1}"'),
+            (engine, 'x!("uses it in {}");', 'msgid "You use it in {1}"'),
+            (language, 'msgid "{kind} “{name}”"\nmsgstr "x"', 'nobody says'),
             (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:54: nobody says "Gone" any more'),
             (language, 'msgctxt "menu"\nmsgid "Undo"\nmsgstr "x"', 'nobody says "Undo"'),
             (language, 'msgid "damaged"\nmsgstr "x"', 'nobody says "damaged"'),
@@ -591,6 +616,8 @@ def self_test():
             (window, '#[cfg(test)] const A: &str = b! { 1 }.of("In a test");', None),
             (window, 'fn f() { n!("Open") }', 'xx.po has no "Open"'),
             (language, 'msgctxt "why"\nmsgid "damaged"\nmsgstr "x"', None),
+            (language, 'msgctxt "thing"\nmsgid "{kind} “{name}”"\nmsgstr "x"', None),
+            (engine, 'text.replacen("Undo It", "Undo Part of It", 1);', None),
             (engine, '#[cfg(test)] mod tests { fn f() { "In a test" } }', None),
         ]:
             before = path.read_text(encoding='utf8')

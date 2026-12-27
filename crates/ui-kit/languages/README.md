@@ -19,6 +19,13 @@ What a change is called in the history goes to `words::label`. It is a verb with
 
 Crates below the window know no languages. They return finished English, and the window passes it to `words::say`, which finds the entry again. A text there only needs its entry, with a name for each value: `{file} is gone`. `{n}` stands for a number only, so `Parameter {n}` takes no other sentence for a parameter. For a label without values, `words::text("", label)` is fast enough while drawing. If fewer than six letters stand beside the values, as in `Input {n}`, the window needs a `t!` of its own.
 
+So write whole sentences in those crates, each in one literal, and join finished ones with a space. Everything else that the window cannot take apart again stays half English:
+
+- A part that is one of a few, such as how a plug-in ended, is a value whose name is a context: `It {how} in a render.` The names in `CLOSED` in [words](../src/words/mod.rs) always have an entry there.
+- `SessionError::Io("The file could not be saved", error)` needs an entry for its first part only. What the system says stays English.
+- Why an undo is not possible begins with who did something. A literal that starts with `has`, `uses` or `moved` needs two entries: `{who} has changed {thing} since` and `You have changed {thing} since`.
+- A list, such as `“{name}”, {items}`, has no letters. That is fine with a context.
+
 `cargo test -p moss-ui-kit` fills in every entry, also as a value in another one, and fails if one of them does not find itself. Then two entries differ only in the names of their values, or one takes in the end of another.
 
 An id must not be a translated text. Whatever goes into the song, a file or an answer to an agent must not be one either.
@@ -110,5 +117,16 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Undo X, Keep X, Take Back X | `撤销“X”`, `保留“X”`, `收回“X”` |
 | Hand Over, Take Over a plug-in | `移交`, `接手` |
 | alternative of a project | `备选` |
+| freeze, unfreeze | `冻结`, `解冻` |
+| join regions, flatten, pack, unpack | `接合`, `展平`, `打包`, `解开` |
+| alias, loop | `替身`, `循环` |
+| record enable, input monitoring | `录音启用`, `输入监听` |
+| punch range, cycle range | `插入范围`, `循环范围` |
+| listen to a take or a file | `试听` |
+| side chain, pre-fader send | `侧链`, `推子前发送` |
+| render, print of a track | `渲染`, `并轨结果` |
+| clipped, peak | `削波`, `峰值` |
+| a newer Moss | `更高版本的 Moss` |
+| marker, signature, key of the song | `标记`, `拍号`, `调号` |
 
 These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor. Their entries with the context `search` are only what a search in the plug-in menu finds, too. Several words can stand there.

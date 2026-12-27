@@ -129,12 +129,13 @@ fn mistakes(table: &Table) -> Vec<String> {
     for entry in language.entries.iter().filter(|it| !has_text(it)) {
         let mut names = NAMES.iter();
         let filled = fill(language, entry, |name| {
-            let mut words = language.entries.iter().filter(|it| it.context == name);
-            match words.find(|it| fields(it.english).next().is_none()) {
-                Some(word) => Filled {
-                    english: word.english.to_owned(),
-                    said: word.forms[0].to_owned(),
-                },
+            let words = language.entries.iter().filter(|it| it.context == name);
+            // Nothing but an entry can stand for some, even if it has names itself.
+            let most = usize::from(CLOSED.contains(&name));
+            let mut simple = (0..=most)
+                .flat_map(|n| (words.clone()).filter(move |it| fields(it.english).count() == n));
+            match simple.next() {
+                Some(word) => fill(language, word, |_| Filled::name("Xz0")).swap_remove(0),
                 None => Filled::name(names.next().unwrap()),
             }
         });
@@ -208,8 +209,11 @@ fn mistakes(table: &Table) -> Vec<String> {
                 name if name == text => message.clone(),
                 name => value(name),
             });
+            // Two words can make another text, such as “Undo History”.
             for filled in filled {
-                expect(entry.context, &filled);
+                if table.find(entry.context, &filled.english).is_none() {
+                    expect(entry.context, &filled);
+                }
             }
         }
     }
