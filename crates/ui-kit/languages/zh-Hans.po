@@ -1053,6 +1053,9 @@ msgstr "删除所有轨道自动化"
 msgid "Delete All {controller}"
 msgstr "删除所有 {controller} 事件"
 
+msgid "Delete Alternative “{name}”"
+msgstr "删除备选“{name}”"
+
 msgid "Delete Automation"
 msgstr "删除自动化"
 
@@ -2523,6 +2526,9 @@ msgstr "从不"
 msgid "New Alternative"
 msgstr "新建备选"
 
+msgid "New Alternative “{name}”"
+msgstr "新建备选“{name}”"
+
 msgid "New Alternative…"
 msgstr "新建备选…"
 
@@ -3421,6 +3427,9 @@ msgstr "从列表中移除"
 msgid "Rename"
 msgstr "重新命名"
 
+msgid "Rename Alternative “{old}” to “{name}”"
+msgstr "将备选“{old}”重新命名为“{name}”"
+
 msgid "Rename Comp"
 msgstr "给合成重新命名"
 
@@ -3541,6 +3550,9 @@ msgstr "修复"
 
 msgid "Restore"
 msgstr "恢复"
+
+msgid "Restore Alternative “{name}”"
+msgstr "恢复备选“{name}”"
 
 msgid "Restore Defaults"
 msgstr "恢复默认"
@@ -4067,6 +4079,9 @@ msgstr "有些文件没有共享"
 
 msgid "Some plug-ins are waiting for a licence window."
 msgstr "有些插件正在等待授权窗口。"
+
+msgid "Some tracks are not frozen in the new alternative, because their files could not be copied: {error}."
+msgstr "有些轨道在新备选中没有冻结，因为无法拷贝它们的文件：{error}。"
 
 msgctxt "who"
 msgid "Somebody"

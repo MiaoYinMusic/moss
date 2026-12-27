@@ -256,6 +256,11 @@ impl Session {
         self.sharing.is_by_invitation()
     }
 
+    /// Why this song cannot be shared, wherever it would go.
+    pub fn check_sharing(&self) -> Result<(), SessionError> {
+        super::check_alternatives(&self.core.editor)
+    }
+
     pub fn share_target(&self) -> ShareTarget {
         match self.sharing.belongs_to(&self.core) {
             Some(moss_sharing::Address::Local(_)) => return ShareTarget::AgainHere,
@@ -316,7 +321,7 @@ impl Session {
                 && local_server::is_host_of(profile, &it.project)
         });
         let others = (!is_host).then_some(true);
-        let glance = ProjectFolder::glance(path);
+        let glance = ProjectFolder::glance_at_main(path);
         // Nobody else gets to see them.
         let alternatives = glance.as_ref().ok().map(|it| !it.has_alternatives);
         let all = [changes, files, recordings, others, alternatives];

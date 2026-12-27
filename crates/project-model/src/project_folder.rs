@@ -225,6 +225,17 @@ pub struct Glance {
     pub has_alternatives: bool,
 }
 
+impl Glance {
+    fn of(contents: Contents) -> Self {
+        Self {
+            project: Project::of(&contents.document()),
+            has_alternatives: contents.has_alternatives(),
+            local: contents.local,
+            is_damaged: contents.is_damaged,
+        }
+    }
+}
+
 /// The alternative that was open last.
 pub(crate) fn last_open(log: &[Logged]) -> ChangeId {
     let mut log = log.iter().rev();
@@ -439,13 +450,14 @@ impl ProjectFolder {
     /// The project in this folder, even while somebody has it open. Nothing is written there,
     /// not even to repair it.
     pub fn glance(path: &Path) -> Result<Glance, FolderError> {
-        let contents = Self::read(path)?;
-        Ok(Glance {
-            project: Project::of(&contents.document()),
-            has_alternatives: contents.has_alternatives(),
-            local: contents.local,
-            is_damaged: contents.is_damaged,
-        })
+        Self::read(path).map(Glance::of)
+    }
+
+    /// The same for Main, whatever was open last. The others can only have joined that one.
+    pub fn glance_at_main(path: &Path) -> Result<Glance, FolderError> {
+        let mut contents = Self::read(path)?;
+        contents.open = ChangeId::MAIN;
+        Ok(Glance::of(contents))
     }
 
     /// Nobody can open the project before this is dropped. Fails if somebody has it open.

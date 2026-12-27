@@ -6,6 +6,7 @@ use gpui::{
     prelude::*,
 };
 use moss_project_model::{Alternative, ChangeId};
+use moss_project_session::Session;
 use moss_ui_kit::words;
 
 use super::alternative_list::{AlternativeList, Kept};
@@ -160,6 +161,13 @@ pub(crate) fn shown_name(it: &Alternative) -> SharedString {
 pub(super) fn small(text: impl Into<SharedString>) -> Div {
     let color = theme::text_dim();
     div().text_xs().text_color(color).child(text.into())
+}
+
+/// Below the list of a shared song, which has only Main.
+pub(super) fn why_only_main(session: &Session) -> Option<Div> {
+    let why = (!session.can_have_alternatives()).then(|| session.check_leaving().err())??;
+    let hint = small(words::say(&why.to_string()));
+    Some(hint.debug_selector(|| "alternatives-hint".into()))
 }
 
 pub(super) fn problem(text: SharedString) -> Div {

@@ -14,7 +14,7 @@ use moss_ui_kit::words;
 
 use super::alternative_card::date;
 use super::alternative_pictures::{AlternativePictures, Known, paint_line, rows_of};
-use super::alternatives::{problem, shown_name, small};
+use super::alternatives::{problem, shown_name, small, why_only_main};
 use crate::project_window::workspace::Workspace;
 use crate::song_picture::{Picture, Scale, clock_text};
 use crate::widgets::icons::{Icon, icon};
@@ -448,7 +448,11 @@ impl AlternativeList {
             .border_t_1()
             .border_color(theme::divider())
             .children(deleted)
-            .child(middle.children(self.problem.clone().map(problem)))
+            .child(
+                middle
+                    .children(self.problem.clone().map(problem))
+                    .children(why_only_main(self.document.read(cx).session())),
+            )
             .child(done)
     }
 }
