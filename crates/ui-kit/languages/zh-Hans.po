@@ -1180,14 +1180,14 @@ msgstr "打包分段文件夹"
 msgid "Pan"
 msgstr "声像"
 
-msgid "Parameter {id}"
-msgstr "参数 {id}"
-
 msgid "Parameter {id} is unavailable."
 msgstr "参数 {id} 不可用。"
 
 msgid "Parameter {id} is unavailable. Refresh the parameter list."
 msgstr "参数 {id} 不可用。请刷新参数列表。"
+
+msgid "Parameter {n}"
+msgstr "参数 {n}"
 
 msgid "Parts"
 msgstr "份数"
@@ -2102,9 +2102,6 @@ msgctxt "why"
 msgid "cannot encode the Audio Unit settings"
 msgstr "音频单元的设置无法编码"
 
-msgid "cannot start a plugin process: {why}"
-msgstr "无法启动插件进程：{why}"
-
 msgctxt "what"
 msgid "compatible CLAP entry"
 msgstr "兼容的 CLAP 入口"
@@ -2261,9 +2258,6 @@ msgstr "插件没有 {what}"
 msgctxt "why"
 msgid "the plugin has no {what}"
 msgstr "插件没有 {what}"
-
-msgid "the plugin {how}"
-msgstr "插件 {how}"
 
 msgid "the saved plugin state is invalid: {why}"
 msgstr "存储的插件设置无效：{why}"

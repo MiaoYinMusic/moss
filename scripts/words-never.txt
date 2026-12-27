@@ -12,6 +12,8 @@ crates/app/src/agents/plugins/files.rs "Plug-ins are not available on Linux yet.
 crates/app/src/agents/tools.rs
 crates/app/src/agents/wire.rs
 crates/plugin-host/src/plugin_check.rs
+crates/plugin-host/src/process/client.rs "cannot start a plugin process: {why}"
+crates/plugin-host/src/process/client.rs "the plugin {how}"
 
 # The command line, the report for GitHub, a benchmark, and what a wrong language file says
 # in the build.
