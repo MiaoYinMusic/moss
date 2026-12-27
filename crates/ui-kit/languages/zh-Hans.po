@@ -63,6 +63,15 @@ msgstr "小节"
 msgid "Beat"
 msgstr "节拍"
 
+msgid "Beats"
+msgstr "节拍"
+
+msgid "Beats & Project"
+msgstr "节拍与项目"
+
+msgid "Beats & Time"
+msgstr "节拍与时间"
+
 msgid "Bend  {percent} %"
 msgstr "弯曲  {percent} %"
 
@@ -1236,6 +1245,9 @@ msgstr "这个项目通过 {server} 共享。要连接吗？"
 
 msgid "This project is still in the server's session list."
 msgstr "这个项目还列在服务器的共享项目列表里。"
+
+msgid "Time"
+msgstr "时间"
 
 msgid "Time Signature Change Here…"
 msgstr "在此更改拍号…"

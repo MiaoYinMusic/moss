@@ -1,6 +1,6 @@
 //! Shapes and labels shared by editors.
 
-use crate::theme;
+use crate::{theme, words};
 use gpui::{
     App, Bounds, Hsla, PathBuilder, Pixels, Point, ShapedLine, TextAlign, TextRun, Window, fill,
     font, point, px, size,
@@ -90,10 +90,15 @@ pub fn label_width(text: &str, window: &Window) -> Pixels {
     shaped(text.into(), theme::text(), window).width
 }
 
-/// Of a box with such a label and `margins` on both sides together. The guess from the number of
-/// letters is wide enough in English, and keeps the box still while they change.
+/// Of a box with such a label and `margins` on both sides together. In English the guess is wide
+/// enough. In other languages the box grows in steps, so that it is still while numbers change.
 pub fn tag_width(text: &str, guess: f32, margins: f32, window: &Window) -> Pixels {
-    px(guess).max(label_width(text, window) + px(margins))
+    const STEP: Pixels = px(12.0);
+    let needed = label_width(text, window) + px(margins);
+    match words::is_english() {
+        true => needed.max(px(guess)),
+        false => STEP * (needed / STEP).ceil(),
+    }
 }
 
 /// What is being dragged, in words next to the pointer.
