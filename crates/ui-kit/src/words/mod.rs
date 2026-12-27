@@ -1291,16 +1291,16 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         for (english, expected) in [
             (
                 "“Undo Move Region” is not possible: Ann Lee has changed the region “Kit” since.",
-                "无法执行“撤销‘移动片段’”：Ann Lee 之后更改了片段“Kit”。",
+                "无法执行“撤销‘移动片段’”：Ann Lee 后来更改了片段“Kit”。",
             ),
             (
                 "“Undo New Buses” is not possible: You have put the region “Kit” on that track.",
-                "无法执行“撤销‘新建总线’”：你之后在那个轨道上放了片段“Kit”。",
+                "无法执行“撤销‘新建总线’”：你后来在那个轨道上放了片段“Kit”。",
             ),
             (
                 "“Undo Mute Track” is not possible: Codex, for Ann moved the track “Kit” into the \
                  track “Drums”.",
-                "无法执行“撤销‘静音轨道’”：Ann 的 Codex 之后将轨道“Kit”移到了轨道“Drums”中。",
+                "无法执行“撤销‘静音轨道’”：Ann 的 Codex 后来将轨道“Kit”移到了轨道“Drums”中。",
             ),
             (
                 "Undo Delete Region: You have also deleted it",
@@ -1309,6 +1309,16 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             (
                 "Undo Delete Region: Restored at its old position because Ann removed its section.",
                 "撤销“删除片段”：Ann 移除了它所在的段落，因此恢复到了原来的位置。",
+            ),
+            (
+                "Undo Delete Region: Restored at its old position because somebody removed its section.",
+                "撤销“删除片段”：某人移除了它所在的段落，因此恢复到了原来的位置。",
+            ),
+            (
+                "Codex, for you, did “Change Tempo” on another computer at the same moment as your \
+                 “Move Region”. All of yours was taken back because both wrote the tempo around \
+                 bar 5. Check the mix before trying again.",
+                "你的 Codex 在另一台电脑上的“更改速度”与你的“移动片段”同时发生。因为两者都在第 5 小节附近写入了速度，你的整个编辑已收回。再试之前请检查混音。",
             ),
             (
                 "“Alchemy”, which plays these notes, belongs to Ann; copy the region to an \
@@ -1349,7 +1359,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         for (english, expected) in [
             (
                 "“Undo 让鼓更轻” is not possible: Ben has changed the track “Low” since.",
-                "无法执行“撤销‘让鼓更轻’”：Ben 之后更改了轨道“Low”。",
+                "无法执行“撤销‘让鼓更轻’”：Ben 后来更改了轨道“Low”。",
             ),
             (
                 "“Undo Drums: less” is not possible: Codex, for Ben has also deleted it.",
@@ -1378,7 +1388,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         for (english, expected) in [
             (
                 "“Undo Add synth bass” is not possible: Ben has changed the track “Low” since.",
-                "无法执行“撤销‘Add synth bass’”：Ben 之后更改了轨道“Low”。",
+                "无法执行“撤销‘Add synth bass’”：Ben 后来更改了轨道“Low”。",
             ),
             (
                 "Codex, for Ann did “Add synth bass” at the same moment as your “Move Region”.",
@@ -1438,6 +1448,10 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  automation).",
                 "已导出“Kit.wav”。“Bass.wav”中没有声音。“Kit”削波了。请试试“仅过载保护”。“Bass”已\
                  单独导出，但混音中听不到它（Drums：已被自动化静音）。",
+            ),
+            (
+                "“Bass” exported alone. Absent from the mix (Drums: muted).",
+                "“Bass”已单独导出，但混音中听不到它（Drums：已静音）。",
             ),
             (
                 "Bounced to “Song”. Not in it, because the sound is missing here: “Alchemy”, \

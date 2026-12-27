@@ -1430,10 +1430,11 @@ impl Editor {
                 ..
             }) if ids.contains(&other) => {
                 let why = "The song still uses part of this step. Undo the related edits together.";
-                let (who, what) = why.split_at(why.find("still").unwrap_or_default());
+                // The error puts the two together again.
+                let (who, what) = why.split_once(' ').unwrap_or((why, ""));
                 Err(EditError::UndoBlocked {
                     label: label.to_owned(),
-                    who: who.trim_end().to_owned(),
+                    who: who.to_owned(),
                     what: what.to_owned(),
                     blocking: None,
                 })

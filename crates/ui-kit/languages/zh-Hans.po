@@ -929,7 +929,7 @@ msgid "Choose a server in Settings → Sharing first."
 msgstr "请先在“设置 > 共享”中选取服务器。"
 
 msgid "Choose a writable folder"
-msgstr "请选择可以写入的文件夹"
+msgstr "无法写入这个文件夹，请检查磁盘或换一个文件夹"
 
 msgid "Choose a writable project folder. {error}"
 msgstr "请选择可以写入的项目文件夹。{error}"
@@ -1753,10 +1753,10 @@ msgid "Enter a finite parameter value between 0 and 1."
 msgstr "请输入 0 到 1 之间的参数值。"
 
 msgid "Enter a finite target level."
-msgstr "请输入有限的目标电平。"
+msgstr "请输入有效的目标电平。"
 
 msgid "Enter a finite value."
-msgstr "请输入有限的数值。"
+msgstr "请输入有效的数值。"
 
 msgid "Enter a name for the plug-in group."
 msgstr "请输入插件组的名称。"
@@ -2405,7 +2405,7 @@ msgid "It has everything that the project has now, and none of its history. Find
 msgstr "模板包含项目现在的全部内容，但不包含历史记录。可在“文件 > 从模板新建”中找到它。"
 
 msgid "It is kept as an interrupted recording, so you can try again."
-msgstr "它已作为中断的录音保留，你可以再试一次。"
+msgstr "它已作为未完成的录音保留。下次打开项目时，你可以再试一次。"
 
 msgid "It is not installed on this Mac, so you hear the bus without it."
 msgstr "这台 Mac 上没有安装它，所以你听到的总线不含它的效果。"
@@ -5652,10 +5652,10 @@ msgid "The end must come after the start."
 msgstr "结束位置必须在开始位置之后。"
 
 msgid "The end of the project was damaged, {size} bytes. Moss opened what comes before it and put the rest into {file}"
-msgstr "项目的末尾已损坏（{size} 字节）。Moss 打开了之前的部分，并把其余部分放进了 {file}"
+msgstr "项目文件的末尾已损坏（{size} 字节），最近的一些更改可能丢失。请检查歌曲是否完整。Moss 打开了损坏处之前的内容，并把其余部分放进了 {file}"
 
 msgid "The end of this song is damaged. Opening it keeps the damaged part in a separate file."
-msgstr "这首歌曲的末尾已损坏。打开后，损坏的部分会保存在单独的文件里。"
+msgstr "这首歌曲的项目文件末尾已损坏，最近的一些更改可能丢失。打开后，损坏的部分会保存在单独的文件里。"
 
 msgid "The export could not be finished."
 msgstr "导出未能完成。"
@@ -5865,7 +5865,7 @@ msgid "The recording changed. Measure it again."
 msgstr "录音已更改。请重新测量。"
 
 msgid "The recording could not be put away"
-msgstr "录音无法移走"
+msgstr "无法放弃这段录音"
 
 msgid "The recording could not be put into the project. {error}"
 msgstr "录音无法放进项目。{error}"
@@ -5877,19 +5877,19 @@ msgid "The recording could not be recovered"
 msgstr "录音无法恢复"
 
 msgid "The recording could not be written"
-msgstr "录音无法写入"
+msgstr "录音无法写入，请检查磁盘"
 
 msgid "The recording does not fit. Check the region ends."
 msgstr "录音长度不符。请检查片段的结尾。"
 
 msgid "The recording file changed. Recover the unfinished take before recording again."
-msgstr "录音文件被改动过。再次录音之前，请先恢复未完成的分段。"
+msgstr "录音文件被改动过。再次录音之前，请重新打开项目，恢复未完成的录音。"
 
 msgid "The recording file disappeared. Check the project folder before recording again."
 msgstr "录音文件不见了。再次录音之前，请检查项目文件夹。"
 
 msgid "The recording writer stopped unexpectedly. Check the unfinished recordings."
-msgstr "写入录音的过程意外停止。请检查未完成的录音。"
+msgstr "写入录音的过程意外停止。请重新打开项目，检查未完成的录音。"
 
 msgid "The region changed. Measure it again."
 msgstr "片段已更改。请重新测量。"
@@ -6291,7 +6291,7 @@ msgid "This track has been deleted."
 msgstr "这个轨道已删除。"
 
 msgid "This undo is too large to share. Undo fewer steps at a time."
-msgstr "这次撤销太大，无法共享。请减少一次撤销的步骤。"
+msgstr "这次撤销太大，无法共享。请每次少撤销几步。"
 
 msgid "Those who have joined on this Mac need the new one, too. What they have not sent yet stays only in their own copies."
 msgstr "在这台 Mac 上加入的人也需要新的邀请。他们还没有发送的内容只会留在各自的副本里。"
@@ -6502,7 +6502,7 @@ msgid "Undo Part of {label}"
 msgstr "撤销“{label}”的一部分"
 
 msgid "Undo again to leave it as it is and undo your step before it."
-msgstr "再撤销一次，会保留它不变，并撤销你在它之前的一步。"
+msgstr "再撤销一次会跳过这一步，改为撤销你更早的一步。"
 
 msgctxt "label"
 msgid "Undo {label}"
@@ -6717,10 +6717,10 @@ msgid "Wait for a parameter value or draw a point first."
 msgstr "请先等参数有了值，或先画一个点。"
 
 msgid "Wait for recording or shared playback to end before using local transport."
-msgstr "请等录音或共享播放结束，再使用本机的走带控制。"
+msgstr "请等录音或一起播放结束，再单独播放。"
 
 msgid "Wait for shared playback to end before you listen to a file."
-msgstr "请等共享播放结束，再试听文件。"
+msgstr "请等一起播放结束，再试听文件。"
 
 msgid "Wait for the current scan to finish."
 msgstr "请等待当前扫描完成。"
@@ -6870,19 +6870,19 @@ msgid "You have also deleted it"
 msgstr "你也删除了它"
 
 msgid "You have changed {thing} since"
-msgstr "你之后更改了{thing}"
+msgstr "你后来更改了{thing}"
 
 msgid "You have deleted the track of {thing}"
-msgstr "你之后删除了{thing}所在的轨道"
+msgstr "你后来删除了{thing}所在的轨道"
 
 msgid "You have put {thing} on that track"
-msgstr "你之后在那个轨道上放了{thing}"
+msgstr "你后来在那个轨道上放了{thing}"
 
 msgid "You have recorded another take"
-msgstr "你之后录制了另一个分段"
+msgstr "你后来录制了另一个分段"
 
 msgid "You have sent {thing} into that bus"
-msgstr "你之后将{thing}送到了那条总线"
+msgstr "你后来将{thing}送到了那条总线"
 
 msgid "You hear it as it was before the last changes. The new sound follows."
 msgstr "你听到的是最近更改之前的声音。新声音随后就到。"
@@ -6903,7 +6903,7 @@ msgid "You monitor this input without {items}. Only recorded regions can use ano
 msgstr "你监听的输入不经过{items}。只有录好的片段才能使用其他人的插件。"
 
 msgid "You moved {thing} into {stack}"
-msgstr "你之后将{thing}移到了{stack:thing}中"
+msgstr "你后来将{thing}移到了{stack:thing}中"
 
 msgid "You played for so long that only the newest part was captured."
 msgstr "你弹奏得太久，只采集到了最近的部分。"
@@ -7112,7 +7112,7 @@ msgid "cannot encode the Audio Unit settings"
 msgstr "音频单元的设置无法编码"
 
 msgid "cannot use {path}: {error}"
-msgstr "无法使用 {path}：{error}"
+msgstr "{error}，无法使用 {path}"
 
 msgid "check the key, velocity and sample ranges. Keep the loop inside the sample and its crossfade within half the loop"
 msgstr "请检查按键、力度和采样的范围。循环必须在采样之内，交叉渐变不能超过循环的一半"
@@ -7472,7 +7472,7 @@ msgid "macOS could not open the window. {error}"
 msgstr "macOS 无法打开窗口。{error}"
 
 msgid "make aliases on other instruments independent before changing these plug-ins"
-msgstr "其他乐器上有替身。请先让它们独立，再更改这些插件"
+msgstr "其他乐器上有替身。请先选取“将替身转换为片段拷贝”，再更改这些插件"
 
 msgid "match Fine Tune (fine_tune)"
 msgstr "请先让“微调”一致"
@@ -8182,7 +8182,7 @@ msgid "turn off Reverse before packing takes"
 msgstr "请先关闭“倒转”，再打包分段"
 
 msgid "turn off the region loop or make its repeats independent first"
-msgstr "请先关闭片段的循环，或让重复的部分独立"
+msgstr "请先关闭片段的循环，或把重复的部分变成单独的片段"
 
 msgid "turn on a MIDI effect on the region’s track first"
 msgstr "请先启用片段所在轨道上的 MIDI 效果"
@@ -8671,19 +8671,19 @@ msgid "{who} has also deleted it"
 msgstr "{who} 也删除了它"
 
 msgid "{who} has changed {thing} since"
-msgstr "{who} 之后更改了{thing}"
+msgstr "{who} 后来更改了{thing}"
 
 msgid "{who} has deleted the track of {thing}"
-msgstr "{who} 之后删除了{thing}所在的轨道"
+msgstr "{who} 后来删除了{thing}所在的轨道"
 
 msgid "{who} has put {thing} on that track"
-msgstr "{who} 之后在那个轨道上放了{thing}"
+msgstr "{who} 后来在那个轨道上放了{thing}"
 
 msgid "{who} has recorded another take"
-msgstr "{who} 之后录制了另一个分段"
+msgstr "{who} 后来录制了另一个分段"
 
 msgid "{who} has sent {thing} into that bus"
-msgstr "{who} 之后将{thing}送到了那条总线"
+msgstr "{who} 后来将{thing}送到了那条总线"
 
 msgid "{who} has taken over {items} on “{track}”."
 msgstr "{who} 接手了“{track}”上的{items}。"
@@ -8692,7 +8692,7 @@ msgid "{who} is recording on “{track}”. Wait until the recording is finished
 msgstr "{who} 正在“{track}”上录音。请等录音结束。"
 
 msgid "{who} moved {thing} into {stack}"
-msgstr "{who} 之后将{thing}移到了{stack:thing}中"
+msgstr "{who} 后来将{thing}移到了{stack:thing}中"
 
 msgctxt "moved"
 msgid "{who} removed its section"
