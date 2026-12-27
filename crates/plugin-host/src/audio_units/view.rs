@@ -20,6 +20,14 @@ use std::{
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
 };
 
+/// Offered to every view, and taken for one without a size of its own. It must
+/// not be empty: AppKit gives the VST3 plug-in in Steinberg's wrapper only a
+/// third of a view that grows from nothing.
+const FALLBACK_SIZE: Size = Size {
+    width: 640,
+    height: 480,
+};
+
 pub(super) struct Editor {
     pub window: EditorWindow,
     view: Retained<NSView>,
@@ -54,10 +62,7 @@ impl Editor {
             .and_then(|c| size(c.preferredContentSize()));
         let initial = preferred
             .or_else(|| size(view.frame().size))
-            .unwrap_or(Size {
-                width: 640,
-                height: 480,
-            });
+            .unwrap_or(FALLBACK_SIZE);
         let window = EditorWindow::open(title, initial, main, keys, |_| false);
         if v3
             || view
@@ -127,7 +132,7 @@ fn cocoa(unit: AudioUnit) -> Option<(Retained<NSView>, Retained<AnyObject>)> {
         unsafe {
             let factory: Retained<AnyObject> = msg_send![class, new];
             let view: Option<Retained<NSView>> =
-                msg_send![&*factory,uiViewForAudioUnit:unit,withSize:NSSize::new(0.,0.)];
+                msg_send![&*factory,uiViewForAudioUnit:unit,withSize:NSSize::from(FALLBACK_SIZE)];
             if let Some(view) = view {
                 return Some((view, factory));
             }
