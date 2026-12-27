@@ -5,6 +5,10 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Stop: 。\n"
 
+msgctxt "list"
+msgid " and "
+msgstr "、"
+
 msgid "(you)"
 msgstr "（你）"
 
@@ -214,7 +218,7 @@ msgid "Cannot join. Check the invite and try again."
 msgstr "无法加入。请检查邀请，然后再试。"
 
 msgid "Cannot save the listing. Ask the owner to check the server folder and its permissions."
-msgstr "无法保存是否在列表中显示。请让服务器的所有者检查服务器文件夹及其权限。"
+msgstr "无法保存“在列表中显示”的设置。请让服务器的所有者检查服务器上的文件夹及其权限。"
 
 msgid "Capture as Recording"
 msgstr "采集为录音"
@@ -244,7 +248,7 @@ msgid "Choose Share again when you reopen this project."
 msgstr "重新打开这个项目后，请再次选择“共享”。"
 
 msgid "Choose Together. Others join automatically unless they’re playing or recording."
-msgstr "选“一起”，其他人会自动加入，除非正在播放或录音。"
+msgstr "选“一起”，其他人会自动加入，正在播放或录音的人除外。"
 
 msgid "Choose a server in Settings → Sharing first."
 msgstr "请先在“设置 > 共享”中选取服务器。"
@@ -688,6 +692,10 @@ msgstr "乐器"
 msgid "It has everything that the project has now, and none of its history. Find it in File > New from Template."
 msgstr "模板包含项目现在的全部内容，但不包含历史记录。可在“文件 > 从模板新建”中找到它。"
 
+msgctxt "reason"
+msgid "It stopped answering."
+msgstr "对方没有响应。"
+
 msgid "It was built from source and does not update itself. The releases are on github.com/{repository}/releases."
 msgstr "这个版本是从源代码构建的，不会自动更新。正式发布的版本在 github.com/{repository}/releases。"
 
@@ -751,7 +759,7 @@ msgid "Later"
 msgstr "稍后"
 
 msgid "Leading · {who}"
-msgstr "由 {who} 带领"
+msgstr "上次播放操作：{who}"
 
 msgid "Leave"
 msgstr "保留"
@@ -820,7 +828,7 @@ msgstr "5月"
 
 msgctxt "job"
 msgid "Measure Region Levels"
-msgstr "片段电平"
+msgstr "用于测量电平的片段"
 
 msgid "Merge"
 msgstr "合并"
@@ -863,6 +871,10 @@ msgstr "混音器"
 
 msgid "Mode"
 msgstr "模式"
+
+msgctxt "music"
+msgid "Mode"
+msgstr "调式"
 
 msgid "Monitor Anyway"
 msgstr "仍要监听"
@@ -1026,10 +1038,10 @@ msgid "Nobody else is here right now."
 msgstr "现在没有其他人在线。"
 
 msgid "Nobody else plays together right now."
-msgstr "现在没有其他人在一起播放。"
+msgstr "现在没有其他人选“一起”。"
 
 msgid "Nobody plays together right now."
-msgstr "现在没有人在一起播放。"
+msgstr "现在没有人选“一起”。"
 
 msgid "None"
 msgstr "无"
@@ -1168,7 +1180,7 @@ msgid "Other windows will disconnect. They’ll keep their local copies."
 msgstr "其他窗口会断开连接，但会保留各自的本地副本。"
 
 msgid "Others can arrange and record. They hear your plug-ins as audio and cannot change their settings."
-msgstr "其他人可以编曲和录音。你的插件在他们那里是渲染好的音频，设置不能更改。"
+msgstr "其他人可以编曲和录音。他们能听到你的插件的声音，但不能更改插件的设置。"
 
 msgctxt "fade"
 msgid "Out"
@@ -1202,13 +1214,13 @@ msgid "People"
 msgstr "成员"
 
 msgid "Per Region"
-msgstr "每个片段"
+msgstr "每个片段一个"
 
 msgid "Per Track"
-msgstr "每个轨道"
+msgstr "每个轨道一个"
 
 msgid "Per Track Equally"
-msgstr "每个轨道统一"
+msgstr "按轨道统一"
 
 msgid "Pink"
 msgstr "粉色"
@@ -1352,7 +1364,7 @@ msgid "Region"
 msgstr "片段"
 
 msgid "Regions Individually"
-msgstr "每个片段单独"
+msgstr "按片段单独"
 
 msgid "Regions as Audio Files…"
 msgstr "片段为音频文件…"
@@ -1425,9 +1437,6 @@ msgstr "倒回"
 
 msgid "Root"
 msgstr "根音"
-
-msgid "Sampler"
-msgstr "采样器"
 
 msgid "Save"
 msgstr "保存"
@@ -1764,8 +1773,8 @@ msgstr "前一个和弦已被删除。"
 msgid "The copy of Moss that shares this project does not answer at {1}. Open the project there, and then join again."
 msgstr "共享这个项目的 Moss 在 {1} 没有响应。请在那里打开项目，然后重新加入。"
 
-msgid "The copy of Moss that shares this project does not answer. You can go on working. Moss tries again by itself, and then everybody gets what is new."
-msgstr "共享这个项目的 Moss 没有响应。你可以继续工作。Moss 会自动重试，连接后大家都会得到新的内容。"
+msgid "The copy of Moss that shares this project does not answer. You can go on working. Moss tries again by itself, and then everybody gets what is new. ({reason})"
+msgstr "共享这个项目的 Moss 没有响应。你可以继续工作。Moss 会自动重试，连接后大家都会得到新的内容。（{reason}）"
 
 msgid "The current recording hasn’t reached the server."
 msgstr "当前的录音还没有传到服务器。"
@@ -1836,6 +1845,10 @@ msgstr "与共享服务器的连接断开了。你可以继续工作，Moss 会�
 msgid "The sharing server is full. Ask its owner to make room."
 msgstr "共享服务器已满。请让服务器的所有者腾出空间。"
 
+msgctxt "reason"
+msgid "The sharing server is full. Ask its owner to make room."
+msgstr "共享服务器已满。请让服务器的所有者腾出空间。"
+
 msgid "The sharing server stopped answering. Check the connection."
 msgstr "共享服务器没有响应。请检查网络连接。"
 
@@ -1891,6 +1904,14 @@ msgstr "这个项目在共享服务器上的更改数量已达上限。请让服
 msgid "This project has reached its space on the sharing server. Ask the server's owner."
 msgstr "这个项目在共享服务器上的空间已用完。请联系服务器的所有者。"
 
+msgctxt "reason"
+msgid "This project has reached its space on the sharing server. Ask the server's owner."
+msgstr "这个项目在共享服务器上的空间已用完。请联系服务器的所有者。"
+
+msgid "This project has too many open connections on the sharing server."
+msgstr "这个项目在共享服务器上的连接太多。"
+
+msgctxt "reason"
 msgid "This project has too many open connections on the sharing server."
 msgstr "这个项目在共享服务器上的连接太多。"
 
@@ -2079,13 +2100,13 @@ msgid "Window"
 msgstr "窗口"
 
 msgid "With {who}"
-msgstr "在 {who} 处"
+msgstr "在 {who} 那里"
 
 msgid "Without a server, only copies of Moss on this Mac can join."
 msgstr "没有服务器时，只有这台 Mac 上的 Moss 才能加入。"
 
 msgid "Without effects · "
-msgstr "无效果 · "
+msgstr "不含效果 · "
 
 msgid "Without them, their regions stay silent in the copy for good. Moss can wait, and then save the copy by itself."
 msgstr "缺少这些文件，副本里对应的片段会一直没有声音。Moss 可以等文件传齐，再自动保存副本。"
@@ -2101,7 +2122,7 @@ msgid "You"
 msgstr "你"
 
 msgid "You and {names} play together."
-msgstr "你和 {names} 在一起播放。"
+msgstr "你和 {names} 都选了“一起”。"
 
 msgid "You are not connected to the others right now."
 msgstr "你现在没有和其他人连接。"
@@ -2125,7 +2146,7 @@ msgid "You join {who} at the next start."
 msgstr "下次播放时和 {who} 一起开始。"
 
 msgid "You, {names} play together."
-msgstr "你、{names} 在一起播放。"
+msgstr "你、{names} 都选了“一起”。"
 
 msgid "Your microphone is off because its input has changed or was disconnected. Click the microphone to talk again."
 msgstr "输入已更改或断开连接，所以你的麦克风已关闭。点按麦克风可以继续通话。"
@@ -2199,7 +2220,7 @@ msgid_plural "{found} of {n} files"
 msgstr[0] "{found} / {n} 个文件"
 
 msgid "{input} and following"
-msgstr "从 {input} 起依次"
+msgstr "从 {input} 起依次分配"
 
 msgid "{month} {day}, {year}"
 msgstr "{year}年{month}{day}日"
@@ -2221,7 +2242,7 @@ msgid_plural "{names} are still working on this project."
 msgstr[0] "{names} 还在编辑这个项目。"
 
 msgid "{names} play together without you."
-msgstr "{names} 在一起播放，你不在其中。"
+msgstr "{names} 都选了“一起”。你在单独听。"
 
 msgid "{n} Region"
 msgid_plural "{n} Regions"

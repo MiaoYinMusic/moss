@@ -88,9 +88,6 @@ const OTHER_SERVER: &str = "Another choice has been made in Settings → Sharing
 
 const LOCAL_START_FAILED: &str = "Moss could not start sharing on this Mac. Try again.";
 
-const UNREACHABLE: &str = "The copy of Moss that shares this project does not answer. You can \
-    go on working. Moss tries again by itself, and then everybody gets what is new.";
-
 #[derive(Default)]
 pub(crate) struct Sharing {
     state: SharingState,
@@ -637,7 +634,9 @@ impl Sharing {
                         "The sharing server disconnected. You can go on working. Moss will try again automatically. {reason}"
                     )
                 } else {
-                    format!("{UNREACHABLE} ({reason})")
+                    format!(
+                        "The copy of Moss that shares this project does not answer. You can go on working. Moss tries again by itself, and then everybody gets what is new. ({reason})"
+                    )
                 };
                 self.state.status = SharingStatus::Offline(why);
                 core.changed.sharing = true;

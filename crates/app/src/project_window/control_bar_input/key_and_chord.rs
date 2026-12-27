@@ -307,7 +307,7 @@ impl ProjectWindow {
                     )
                 });
                 let transpose_chords = has_chords(project, start);
-                let mode = row(n!("Mode"), "", modes, cx).when(transpose_chords, |line| {
+                let mode = row(n!("Mode"), "music", modes, cx).when(transpose_chords, |line| {
                     line.child(
                         widgets::checkbox("transpose-chords", transpose)
                             .ml_3()

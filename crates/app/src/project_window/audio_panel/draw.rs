@@ -5,7 +5,7 @@ use gpui::{
     uniform_list,
 };
 use moss_project_model::SAMPLE_RATE;
-use moss_project_session::FileState;
+use moss_project_session::{FileState, Instrument};
 
 use super::*;
 use crate::commands::{ImportAudio, PlayProjectAudio, hint};
@@ -566,7 +566,7 @@ impl AudioPanel {
             .filter(|s| !s.is_empty())
             .unwrap_or(&t.name);
         let label = clip.map_or_else(
-            || t!("Sampler").to_owned(),
+            || Instrument::Sampler.name().to_owned(),
             |c| t!("Bar {bar}", bar = project.bars().at(c.start).index + 1),
         );
         let button = line
