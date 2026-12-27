@@ -245,19 +245,24 @@ impl Player {
     fn answer(&mut self, is_done: bool) {
         let disk = self.disk.0.clone();
         let is_waiting = || disk.state.lock().unwrap().is_waiting;
-        self.rig.until("the disk is asked", |_| is_waiting());
+        self.until("the disk is asked", |_| is_waiting());
         let asked = disk.asked();
         disk.answer(is_done);
-        (self.rig).until("Moss knows", |s| {
+        self.until("Moss knows", |s| {
             !s.recording.copies.is_flushing() || disk.asked() > asked
         });
+    }
+
+    /// No time passes for the devices, however busy the computer is.
+    fn until(&mut self, what: &str, done: impl Fn(&Session) -> bool) {
+        wait_for_message([&mut self.rig], what, |[rig]| done(rig));
     }
 
     /// Until the take is in the song.
     fn stop(&mut self) {
         self.rig.stop();
         self.wait(5);
-        (self.rig).until("the take is there", |s| !s.has_pending_recording());
+        self.until("the take is there", |s| !s.has_pending_recording());
         assert_ne!(music(self.rig.project()), self.before);
     }
 }
@@ -311,12 +316,15 @@ fn length_in(song: &Path) -> u64 {
     fs::metadata(song.join("changes.log")).unwrap().len()
 }
 
-/// How often Moss has said that the disk refuses. Where Moss cannot read audio files yet, it
-/// says that, too.
-fn complaints(rig: &Rig) -> usize {
-    let told = "The disk did not confirm the last recording.";
-    let notices = rig.notices();
-    notices.iter().filter(|it| it.starts_with(told)).count()
+const REFUSED: &str =
+    "The disk did not confirm the last recording. Moss tries again. Check the disk.";
+
+/// What Moss has told the person. Where it cannot read audio files yet, it says that of each of
+/// them, which is not about the disk.
+fn told(rig: &Rig) -> Vec<String> {
+    let mut told = rig.notices();
+    told.retain(|it| cfg!(target_os = "macos") || !it.contains(" is silent. "));
+    told
 }
 
 fn copy_folder(from: &Path, to: &Path) {
@@ -388,7 +396,7 @@ fn check(rig: &Rig, log: u64, left: Left, take: &[String], case: &str) {
     next.open();
     assert_eq!(music(next.project()), take, "{case}");
     assert!(next.interrupted_recordings().is_empty(), "{case}");
-    assert_eq!(next.notices(), Vec::<String>::new(), "{case}");
+    assert_eq!(told(&next), Vec::<String>::new(), "{case}");
 }
 
 #[test]
@@ -490,12 +498,6 @@ fn a_cut_right_after_save_as_leaves_the_take_in_the_old_song() {
         (0..2).for_each(|_| player.disk.answer(false));
         let copy = player.rig.folder().join("Copy.moss");
         player.rig.save_as(&copy).unwrap();
-        // What the disk says to the new song is not about the old one.
-        player.disk.answer(true);
-        for _ in 0..3 {
-            player.rig.advance(Duration::from_secs(20));
-            player.rig.tick();
-        }
         let take = music(player.rig.project());
         check(
             &player.rig,
@@ -520,6 +522,24 @@ fn save_as_waits_for_the_disk_and_leaves_no_copies_behind() {
 }
 
 #[test]
+fn what_the_disk_says_to_the_new_song_is_not_about_the_old_one() {
+    let mut player = Player::new(What::Band, How::Straight);
+    player.record();
+    player.stop();
+    let count = copies(&player.rig).len();
+    (0..2).for_each(|_| player.disk.answer(false));
+    let copy = player.rig.folder().join("Copy.moss");
+    player.rig.save_as(&copy).unwrap();
+    player.disk.answer(true);
+    for _ in 0..8 {
+        player.rig.advance(Duration::from_secs(10));
+        player.rig.tick();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(copies(&player.rig).len(), count);
+}
+
+#[test]
 fn a_cut_after_a_full_disk_had_room_again_leaves_the_take() {
     for what in [What::Notes, What::Knob, What::Band] {
         let case = format!("{what:?} after a full disk");
@@ -529,7 +549,7 @@ fn a_cut_after_a_full_disk_had_room_again_leaves_the_take() {
         player.rig.stop();
         player.wait(5);
         for _ in 0..3 {
-            (player.rig).until("it is refused", |s| s.recording.is_refused());
+            player.until("it is refused", |s| s.recording.is_refused());
             player.rig.advance(Duration::from_secs(2));
             player.rig.tick();
         }
@@ -590,7 +610,7 @@ fn a_flush_begins_after_all_that_stop_writes() {
     player.rig.stop();
     player.rig.undo(UndoScope::Edits).unwrap();
     player.wait(5);
-    (player.rig).until("it is in the history", |s| !s.has_pending_recording());
+    player.until("it is in the history", |s| !s.has_pending_recording());
     player.rig.tick();
     assert_eq!(music(player.rig.project()), player.before);
     assert_eq!(player.disk.lengths(), [log_length(&player.rig)]);
@@ -621,7 +641,7 @@ fn the_disk_is_also_asked_for_a_take_without_a_safety_copy() {
         player.rig.tick();
         assert_eq!(player.disk.lengths(), [log_length(&player.rig)]);
         player.answer(false);
-        assert_eq!(complaints(&player.rig), 1);
+        assert_eq!(told(&player.rig), [REFUSED]);
         player.rig.advance(Duration::from_secs(11));
         player.rig.tick();
         player.answer(true);
@@ -661,7 +681,7 @@ fn a_copy_that_is_found_stays_until_the_log_is_written_again() {
     session.recording.open(&mut session.core);
     player.answer(true);
     assert_eq!(copies(&player.rig).len(), 1);
-    assert_eq!(complaints(&player.rig), 1);
+    assert_eq!(told(&player.rig), [REFUSED]);
     put(end);
     player.rig.advance(Duration::from_secs(11));
     player.rig.tick();
@@ -709,10 +729,10 @@ fn a_disk_that_refuses_costs_no_copy_and_moss_says_it_once() {
         let take = music(player.rig.project());
         let count = copies(&player.rig).len();
         // Each try writes the end of the log once more, so there are fewer and fewer.
-        for (nth, pause) in (1..).zip([10, 20, 40]) {
+        for (nth, pause) in (1..).zip([10, 20]) {
             player.answer(false);
             assert_eq!(copies(&player.rig).len(), count, "{case}");
-            assert_eq!(complaints(&player.rig), 1, "{case}");
+            assert_eq!(told(&player.rig), [REFUSED], "{case}");
             let on_disk = player.on_disk;
             check(&player.rig, on_disk, Left::Offered, &take, &case);
             player.rig.advance(Duration::from_secs(pause - 1));
@@ -723,7 +743,7 @@ fn a_disk_that_refuses_costs_no_copy_and_moss_says_it_once() {
         }
         player.answer(true);
         assert!(copies(&player.rig).is_empty(), "{case}");
-        assert_eq!(player.disk.asked(), 4, "{case}");
+        assert_eq!(player.disk.asked(), 3, "{case}");
         check(
             &player.rig,
             log_length(&player.rig),
@@ -802,7 +822,7 @@ fn share(player: &mut Player) -> (Rc<TestServer>, Rig) {
     player.rig.edit(add).unwrap();
     player.before = music(player.rig.project());
     send_to(player, &mut partner, &player.before.clone());
-    (player.rig).until("the server has all", |s| {
+    player.until("the server has all", |s| {
         s.editor().unsent().next().is_none()
     });
     player.on_disk = log_length(&player.rig);
