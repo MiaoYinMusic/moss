@@ -41,7 +41,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 两个启动器的默认超时时间都是 300 秒。超时后最多再给 30 秒收尾，然后强制结束还在运行的子进程，返回 124。时限用 `MOSS_DRIVE_TIMEOUT=600` 改。设 `MOSS_DRIVE_BUILD=0` 就不再编译，例如同时启动两个 Moss 时。`run-one-window.sh` 还可设 `MOSS_DRIVE_VISIBLE=1` 和 `MOSS_DRIVE_STRICT=0`。
 
-也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。
+也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。`--language zh-Hans` 以中文启动 Moss。`--language test` 在每条查过译文的文字两端加上看不见的标记，`--language long` 把这些文字加长 40%。正式发布的 Moss 没有这个选项。
 
 直接运行时配置文件夹在临时目录，可用 `--profile` 或 `MOSS_DRIVE_SETTINGS` 指定。新工程的默认位置是配置文件夹里的 `Projects/`，不会碰 `~/Music`。
 

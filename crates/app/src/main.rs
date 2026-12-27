@@ -84,6 +84,13 @@ fn main() -> ExitCode {
         }
     };
     #[cfg(feature = "drive")]
+    if let Some(code) = &args.language
+        && !moss_ui_kit::words::start(code)
+    {
+        eprintln!("There is no language {code}.");
+        return ExitCode::FAILURE;
+    }
+    #[cfg(feature = "drive")]
     if let Some(script) = drive {
         return drive::run(script, args);
     }
