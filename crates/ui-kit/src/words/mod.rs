@@ -80,6 +80,10 @@ pub fn start(code: &str) -> bool {
     language.is_some_and(|it| CHOSEN.set(Table::new(it)).is_ok())
 }
 
+pub fn is_english() -> bool {
+    CHOSEN.get().is_none()
+}
+
 /// A text that `n!` has marked. As it cannot be drawn, nobody forgets to look it up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Text(
@@ -109,11 +113,12 @@ pub fn filled(english: &str, values: &[(&str, &dyn Display)]) -> Option<String> 
     Some(table.fill(entry, &values, false))
 }
 
-/// Whether a file has it, with any context. A driven Moss asks that about English that it shows.
+/// Whether a file has it, also with its values filled in. A driven Moss asks that about English
+/// that it shows. An entry with a context does not count, as the text can be right in another
+/// place, such as the name of an automation mode.
 #[cfg(feature = "drive")]
 pub fn is_known(english: &str) -> bool {
-    let mut texts = CHOSEN.get().into_iter().flat_map(|it| it.texts.keys());
-    texts.any(|(_, it)| *it == english)
+    CHOSEN.get().is_some_and(|table| table.has(english))
 }
 
 /// For a text that comes as finished English, from below the window or from another computer.
@@ -164,6 +169,11 @@ impl Table {
         self.texts.get(&(context, english)).copied()
     }
 
+    #[cfg(any(test, feature = "drive"))]
+    fn has(&self, english: &str) -> bool {
+        self.find("", english).is_some() || self.say(english) != english
+    }
+
     fn fill(&self, entry: &Entry, values: &[(&str, String)], is_capital: bool) -> String {
         let form = match entry.forms {
             [form] => form,
@@ -195,27 +205,37 @@ impl Table {
         known.unwrap_or_else(|| value.to_owned())
     }
 
-    /// Also with the capital letter that `SessionError` gives to a text without one.
+    /// `SessionError` gives a text without them a capital letter and a full stop, and a text loses
+    /// its full stop for a place in another one.
     fn known(&self, context: &str, english: &str) -> Option<String> {
         let patterns = self.patterns.get(context)?;
         let find = |english: &str, is_capital| {
-            if let Some(entry) = self.find(context, english) {
-                return Some(self.fill(entry, &[("n", "1".into())], is_capital));
+            let bare = english.strip_suffix('.');
+            let other = bare.map_or_else(|| format!("{english}."), str::to_owned);
+            let ends = [english, &other];
+            // Exact ones first, as a pattern that ends with a value takes the full stop in.
+            let exact = ends.iter().find_map(|end| {
+                let entry = self.find(context, end)?;
+                Some((end, entry, vec![("n", "1".into())]))
+            });
+            let (end, entry, values) = exact.or_else(|| {
+                let of = |it: &Pattern| {
+                    (ends.iter()).find_map(|end| Some((end, it.entry, it.values(end)?)))
+                };
+                patterns.iter().find_map(of)
+            })?;
+            let said = self.fill(entry, &values, is_capital);
+            if *end == english {
+                return Some(said);
             }
-            patterns
-                .iter()
-                .find_map(|it| Some(self.fill(it.entry, &it.values(english)?, is_capital)))
+            let stop = self.language.stop;
+            Some(match bare {
+                Some(_) => said + stop,
+                None => said.strip_suffix(stop).unwrap_or(&said).to_owned(),
+            })
         };
         let small = || with_first(english, |c| c.to_lowercase().collect());
         find(english, false).or_else(|| find(&small(), true))
-    }
-
-    /// Also with the full stop that `SessionError` puts behind it.
-    fn sentence(&self, english: &str) -> Option<String> {
-        self.known("", english).or_else(|| {
-            let said = self.known("", english.strip_suffix('.')?)?;
-            Some(said + self.language.stop)
-        })
     }
 
     /// Several messages can come joined. As few sentences as possible stay English, and the
@@ -235,7 +255,7 @@ impl Table {
                 let is_message = sentences.len() == 1 || piece.contains(' ');
                 if is_message
                     && (unknown, pieces - 1) < best[at].0
-                    && let Some(said) = self.sentence(piece)
+                    && let Some(said) = self.known("", piece)
                 {
                     best[at] = ((unknown, pieces - 1), Some(said), next);
                 }
@@ -248,7 +268,9 @@ impl Table {
             let after = sentences.get(*next).map_or(english.len(), |it| it.start);
             let space = &english[sentences[next - 1].end..after];
             // “。” is as wide as a full stop with its space.
-            let is_wide = self.language.stop != "." && !said.ends_with(|c: char| c.is_ascii());
+            let is_wide = self.language.stop != "."
+                && piece.is_some()
+                && !said.ends_with(|c: char| c.is_ascii());
             if space != " " || !is_wide {
                 said += space;
             }
@@ -374,13 +396,17 @@ impl Language {
 }
 
 /// Its own words between two marks without a width, so that a text that nobody has looked up is
-/// seen, also as a value.
+/// seen, also as a value. The last full stop is behind them, as a text can lose it.
 #[cfg(any(test, feature = "drive"))]
 fn marked(text: &str) -> String {
     let [first, last, _] = MARKS;
+    let (text, stop) = match text.strip_suffix('.') {
+        Some(text) => (text, "."),
+        None => (text, ""),
+    };
     let text = text.replace('{', &format!("{last}{{"));
     let text = text.replace('}', &format!("}}{first}"));
-    format!("{first}{text}{last}")
+    format!("{first}{text}{last}{stop}")
 }
 
 /// Two letters more for every five, at the ends of the words, so that lines break as before.
@@ -581,6 +607,55 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         assert_eq!(table(CHINESE).say(error), "文件“a.wav”不见了。");
     }
 
+    /// As the errors of the plug-in host come, whose last full stop is cut off for the place
+    /// behind a colon.
+    #[test]
+    fn a_full_stop_too_much_or_too_few_does_not_matter() {
+        let mut entries = [
+            ("", "it did not start: {why}.", "未能启动：{why}。"),
+            ("", "the plugin has no {what}", "插件没有 {what}"),
+            ("", "the plugin has no editor", "插件没有自己的窗口"),
+            ("what", "CLAP factory", "CLAP 工厂"),
+            ("", "the plugin is broken: {reason}", "插件已损坏：{reason}"),
+            (
+                "why",
+                "the plugin is broken: {reason}",
+                "插件已损坏：{reason}",
+            ),
+            ("reason", "it failed", "它失败了"),
+            ("reason", "Check the codes.", "请检查代码。"),
+            ("", "Parameter {n}", "参数 {n}"),
+            (
+                "",
+                "Parameter {id} is gone. Refresh.",
+                "参数 {id} 不见了。请刷新。",
+            ),
+        ];
+        entries.sort_by_key(|(context, english, _)| (*english, *context));
+        let entries = entries.map(|(context, english, chinese)| {
+            format!("msgctxt \"{context}\"\nmsgid \"{english}\"\nmsgstr \"{chinese}\"\n\n")
+        });
+        let table = table(&entries.concat());
+        for (english, expected) in [
+            ("The plugin has no editor.", "插件没有自己的窗口。"),
+            ("The plugin has no CLAP factory.", "插件没有 CLAP 工厂。"),
+            ("The plugin is broken: it failed.", "插件已损坏：它失败了。"),
+            (
+                "The plugin is broken: Check the codes.",
+                "插件已损坏：请检查代码。",
+            ),
+            (
+                "It did not start: the plugin is broken: Check the codes.",
+                "未能启动：插件已损坏：请检查代码。",
+            ),
+            ("Parameter 7 is gone. Refresh", "参数 7 不见了。请刷新"),
+            ("Parameter 7", "参数 7"),
+            ("Parameter lists are long.", "Parameter lists are long."),
+        ] {
+            assert_eq!(table.say(english), expected);
+        }
+    }
+
     #[test]
     fn joined_messages_are_found_one_by_one() {
         let table = table(
@@ -600,6 +675,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             table.say(&format!("{import} {kit}")),
             "未导入“a. b”。No space. Free some. 文件已损坏。请替换。“Kit”没有片段。静音的不算。"
         );
+        let unknown = "Still looking… Try again later.";
+        assert_eq!(table.say(unknown), unknown);
     }
 
     #[test]
@@ -707,6 +784,11 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             "\u{2063}the file \u{2064}a.wav\u{2063} is gone\u{2064}"
         );
         assert_eq!(test.say("Unknown"), "Unknown");
+        // What a driven Moss names if it is shown without marks.
+        for forgotten in ["Save", "the file a.wav is gone", "The file a.wav is gone."] {
+            assert!(test.has(forgotten), "{forgotten}");
+        }
+        assert!(!test.has("Unknown"));
         assert_eq!(longer("Save As… {name}, “OK”"), "Saveøø Asø… {name}, “OKø”");
         let sentence = "Projects that began with it stay as they are.";
         let letters = |text: &str| text.chars().filter(|c| c.is_alphabetic()).count();

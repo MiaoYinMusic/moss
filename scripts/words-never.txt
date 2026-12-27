@@ -11,6 +11,9 @@ crates/app/src/agents/plugins/files.rs "Keep the bundle below 500 MB and 20,000 
 crates/app/src/agents/plugins/files.rs "Plug-ins are not available on Linux yet."
 crates/app/src/agents/tools.rs
 crates/app/src/agents/wire.rs
+crates/plugin-host/src/plugin_check.rs
+crates/plugin-host/src/process/client.rs "cannot start a plugin process: {why}"
+crates/plugin-host/src/process/client.rs "the plugin {how}"
 
 # The command line, the report for GitHub, a benchmark, and what a wrong language file says
 # in the build.
@@ -23,6 +26,10 @@ crates/ui-kit/src/words/plural.rs
 crates/app/src/project_window/mod.rs "Daw FirstTrack"
 crates/app/src/project_window/mod.rs "Daw TextField"
 crates/app/src/project_window/mod.rs "Daw"
+
+crates/app/src/audio_editor/paint.rs "AudioEditor TextField"
+crates/app/src/piano_roll/paint.rs "PianoRoll TextField"
+crates/app/src/timeline/paint.rs ".SystemUIFont"
 crates/ui-kit/src/editor_paint.rs ".SystemUIFont"
 crates/ui-kit/src/icons.rs
 crates/ui-kit/src/text_field/mod.rs "Composing"
@@ -43,3 +50,82 @@ crates/app/src/project_window/people_panel.rs "{:+.0} dB"
 
 # The name of a file.
 crates/app/src/project_window/export_dialog.rs "Audio"
+
+# Units.
+crates/effects/src/parameter.rs "12 dB/oct"
+crates/effects/src/parameter.rs "24 dB/oct"
+crates/effects/src/parameter.rs "48 dB/oct"
+crates/effects/src/parameter.rs "RMS"
+crates/sound-kit/src/lib.rs " Hz"
+crates/sound-kit/src/lib.rs " beats"
+crates/sound-kit/src/lib.rs " dB"
+crates/sound-kit/src/lib.rs " kHz"
+crates/sound-kit/src/lib.rs " ms"
+crates/sound-kit/src/lib.rs " st"
+
+# Ids, and what a search for a format finds.
+crates/app/src/effect_panel/waveform.rs "sampler-Slice"
+crates/app/src/mixer/plugin_menu.rs "Audio Units AU"
+crates/app/src/mixer/plugin_menu.rs "menu-Favorites"
+crates/app/src/mixer/plugin_menu.rs "menu-Moss"
+
+# What plug-ins, their files and the system name so, and the log of the plug-in process.
+crates/plugin-host/src/audio_units/parameters.rs "CC"
+crates/plugin-host/src/audio_units/parameters.rs "Hz"
+crates/plugin-host/src/audio_units/registry.rs "Fx|Audio Units"
+crates/plugin-host/src/audio_units/registry.rs "Instrument|Audio Units"
+crates/plugin-host/src/clap/bundle.rs "Fx"
+crates/plugin-host/src/clap/bundle.rs "MIDI"
+crates/plugin-host/src/clap/host.rs "CLAP: {text}"
+crates/plugin-host/src/clap/mod.rs "CLAP restart failed: {e}\n"
+crates/plugin-host/src/library/mod.rs "CFBundleExecutable"
+crates/plugin-host/src/library/mod.rs "CID"
+crates/plugin-host/src/library/mod.rs "Classes"
+crates/plugin-host/src/library/mod.rs "Contents/Resources/moduleinfo.json"
+crates/plugin-host/src/library/mod.rs "Factory Info"
+crates/plugin-host/src/library/mod.rs "Moss plug-in scan"
+crates/plugin-host/src/library/mod.rs "Name"
+crates/plugin-host/src/library/mod.rs "Sub Categories"
+crates/plugin-host/src/library/mod.rs "Vendor"
+crates/plugin-host/src/library/mod.rs "Version"
+crates/plugin-host/src/library/scan.rs "main() must call run_child_if_requested() first"
+crates/plugin-host/src/library/scan_process.rs "@moss-child"
+crates/plugin-host/src/plugin_info.rs "CLAP"
+crates/plugin-host/src/plugin_info.rs "VST3"
+crates/plugin-host/src/plugin_info.rs "clap\u0000"
+crates/plugin-host/src/process/client.rs "main() must call run_child_if_requested() first"
+crates/plugin-host/src/process/server.rs "processing audio"
+crates/plugin-host/src/process/shared_memory.rs "mapped at address zero"
+crates/plugin-host/src/vst3/controller.rs "a reload"
+crates/plugin-host/src/vst3/controller.rs "new buses"
+crates/plugin-host/src/vst3/editor.rs "IPlugView::attached"
+crates/plugin-host/src/vst3/factory.rs "Audio Module Class"
+
+# A unit, and what stays as it is in Logic Pro.
+crates/app/src/audio_editor/paint.rs "{}    {ms:+.1} ms"
+crates/app/src/audio_editor/pitch.rs "{:+.1} ms"
+crates/app/src/audio_editor/pitch.rs "{:+} st"
+crates/app/src/menus/mod.rs "EqP"
+crates/app/src/mixer/channel_strip.rs "-inf"
+crates/app/src/mixer/channel_strip.rs "{} dB"
+crates/app/src/mixer/channel_strip.rs "{} · {} dB"
+crates/app/src/presenters/mixing.rs "SC · {}"
+crates/app/src/timeline/gain.rs "{} dB"
+crates/app/src/timeline/track_header.rs "Latch"
+crates/app/src/timeline/track_header.rs "Read"
+crates/app/src/timeline/track_header.rs "Touch"
+crates/app/src/timeline/track_header.rs "Write"
+
+# The keys of a computer keyboard that play notes.
+crates/app/src/musical_typing.rs "asdfghjkl;'"
+crates/app/src/musical_typing.rs "awsedftgyhujkolp;'"
+
+# Names of groups, sections and takes in the song.
+crates/app/src/mixer/mod.rs "Group {n}"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Bridge"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Chorus"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Intro"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Outro"
+crates/app/src/timeline/global_tracks/sections_and_markers.rs "Verse"
+crates/app/src/timeline/paint.rs "Take {take}"
+crates/app/src/timeline/paint.rs "Take {}"

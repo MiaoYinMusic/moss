@@ -13,7 +13,7 @@ What Moss saves, shares, logs or tells an agent stays in English in every langua
 
 A value stays as it is, so a track with the name Record is never translated. Only if its name is also a context, such as `{who}`, is it looked up there. So hand it over in English.
 
-Crates below the window know no languages. They return finished English, and the window passes it to `words::say`, which finds the entry again. A text there only needs its entry, with a name for each value: `{file} is gone`. For a label without values, `words::text("", label)` is fast enough while drawing. If fewer than six letters stand beside the values, as in `Input {n}`, the window needs a `t!` of its own.
+Crates below the window know no languages. They return finished English, and the window passes it to `words::say`, which finds the entry again. A text there only needs its entry, with a name for each value: `{file} is gone`. `{n}` stands for a number only, so `Parameter {n}` takes no other sentence for a parameter. For a label without values, `words::text("", label)` is fast enough while drawing. If fewer than six letters stand beside the values, as in `Input {n}`, the window needs a `t!` of its own.
 
 An id must not be a translated text. Whatever goes into the song, a file or an answer to an agent must not be one either.
 
@@ -74,5 +74,22 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Play Surface | `弹奏表面` |
 | Key and Time in the control bar | `调`, `拍号` |
 | Div and Division in the control bar | `等份` for both |
+| Favorites, of plug-ins | `个人收藏` |
+| Attack, Decay, Sustain, Release | `起音`, `衰减`, `延音`, `释音` |
+| Filter, Cutoff, Resonance | `滤音器`, `截频`, `共振` |
+| Amp, the envelope of the volume | `振幅` |
+| Threshold | `阈值` |
+| Voice, of a synthesizer or a chord | `声部` |
+| slice (also Slicing), transient | `切片`, `瞬变` |
+| tick | `音位` |
+| Tune and Tone of a drum | `音高`, `音色` |
+| Latch of the Arpeggiator | `保持`. As an automation mode it stays English |
+| section of the Arrangement track | `段落` |
+| tempo point, ramp | `速度点`, `渐变` |
+| Expression, Channel Pressure | `表达式`, `通道压力` |
+| Vibrato, Formant | `颤音`, `共振峰` |
+| Scale Quantize, Pitch Correction | `音阶量化`, `音高修正` |
+| Bypassed, Frozen, Late | `已旁通`, `已冻结`, `超时` |
+| Thin Out | `精简` |
 
-These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor.
+These stay in English: Moss, Flex, MIDI, Track Stack and the names of effects and instruments, such as Compressor. Their entries with the context `search` are only what a search in the plug-in menu finds, too. Several words can stand there.

@@ -23,16 +23,22 @@ impl Panel {
                 .child(self.chord(cx)),
             Transposer => body
                 .child(params.row(area(12., 52., 468., 88.), &[3020, 3021, 3022]))
-                .child(hint("Shift first, then round to the nearest scale tone.")),
+                .child(hint(t!(
+                    "Shift first, then round to the nearest scale tone."
+                ))),
             Velocity => body
                 .child(params.row(area(12., 52., 468., 88.), &[3030, 3031, 3032, 3033, 3034]))
-                .child(hint("Fixed at 0 uses Scale. Key Track pivots at C3.")),
+                .child(hint(t!("Fixed at 0 uses Scale. Key Track pivots at C3."))),
             NoteRepeater => body
                 .child(params.row(area(12., 52., 468., 88.), &[3040, 3041, 3042, 3043]))
-                .child(hint("Pitch and velocity changes add up with each repeat.")),
+                .child(hint(t!(
+                    "Pitch and velocity changes add up with each repeat."
+                ))),
             Randomizer => body
                 .child(params.row(area(12., 52., 468., 88.), &[3050, 3051, 3052, 3053]))
-                .child(hint("Delay is in ticks, with 960 ticks per quarter note.")),
+                .child(hint(t!(
+                    "Delay is in ticks, with 960 ticks per quarter note."
+                ))),
         }
     }
 
@@ -110,16 +116,21 @@ impl Panel {
             .collect::<Vec<_>>()
             .join("  ");
         group = group.child(
-            widgets::button("store-chord", "Store for Key")
+            widgets::button("store-chord", t!("Store for Key"))
                 .px_2()
                 .on_click(cx.listener(move |p, _, _, cx| {
                     cx.emit(PanelEvent::Chord(p.data.slot, key, pitches.clone()));
                 })),
         );
-        let notes = if label.is_empty() { "Silent" } else { &label };
+        let notes = if label.is_empty() {
+            t!("Silent")
+        } else {
+            &label
+        };
         let display = area(12., 204., 588., 78.)
             .bg(theme::lcd())
             .rounded(px(6.))
+            .px_2()
             .flex()
             .flex_col()
             .items_center()
@@ -130,9 +141,9 @@ impl Panel {
                     .text_color(theme::accent())
                     .child(format!("{}    →    {notes}", key_name(key))),
             )
-            .child(div().text_color(theme::text_dim()).child(
-                "25 st turns a voice off. Store for Key saves these pitches for this input only.",
-            ));
+            .child(div().text_color(theme::text_dim()).child(t!(
+                "25 st turns a voice off. Store for Key saves these pitches for this input only."
+            )));
         div().child(group).child(display)
     }
 }

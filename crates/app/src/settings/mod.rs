@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use moss_midi_input::InputId;
 use moss_project_model::{InputChannels, OverlappingAudio, OverlappingMidi, PersonId};
 use moss_project_session::{KEYBOARD_TRANSPOSE, MOST_VOLUME_DB};
+use moss_ui_kit::words::Text;
 
 pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 pub const COLORS: usize = crate::widgets::theme::TRACK_COLOURS;
@@ -66,11 +67,11 @@ pub enum MoveAutomation {
 impl MoveAutomation {
     pub const ALL: [Self; 3] = [Self::Never, Self::Always, Self::Ask];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            Self::Never => "Never",
-            Self::Always => "Always",
-            Self::Ask => "Ask",
+            Self::Never => n!("Never"),
+            Self::Always => n!("Always"),
+            Self::Ask => n!("Ask"),
         }
     }
 

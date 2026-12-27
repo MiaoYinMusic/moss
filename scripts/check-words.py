@@ -301,7 +301,7 @@ def is_short(text):
 def read_language(path):
     """The number of forms, and the line of each key."""
     text = path.read_text(encoding='utf8')
-    return int(re.search(r'nplurals=(\d+)', text)[1]), read_keys(text)
+    return int(re.search(r'nplurals=\s*(\d+)', text)[1]), read_keys(text)
 
 
 def read_keys(text):
@@ -386,6 +386,8 @@ def check():
     """The problems, and for each language file its number of forms and the missing keys."""
     errors, marked, below = [], {}, {}
     later, never, unfinished, used = read_list(LATER), read_list(NEVER), set(), set()
+    # From below, such as “incomplete”. It can be a name in code, or a value with a context.
+    words = set()
     languages = {path: read_language(path) for path in sorted(LANGUAGES.glob('*.po'))}
     # What a text from below is compared with. One that counts often has its “1” in the code.
     known = {path: {without_names(text) for _, one, many in keys
@@ -400,6 +402,9 @@ def check():
                 if later and any(at == found.start() for _, _, at in tokens):
                     errors.append(f'{place(path, source, found.start())}: only a driven Moss may '
                                   f'start in another language until {LATER} is empty')
+            if folder in BELOW:
+                words.update(value for kind, value, _ in tokens
+                             if kind == 'text' and WORD.fullmatch(value))
             keys, others = texts(path, source, tokens, errors)
             for key, where in keys:
                 marked.setdefault(key, where)
@@ -437,7 +442,9 @@ def check():
     missing = {}
     for path, (forms, keys) in languages.items():
         for key, line in keys.items():
-            if key not in marked and not {without_names(it) for it in key[1:]} & below.keys():
+            is_below = {without_names(it) for it in key[1:]} & below.keys()
+            is_word = key[0] and key[1] in words
+            if not (key in marked or is_below or is_word):
                 errors.append(f'{path}:{line}: nobody says {quoted(key[1])} any more')
         lacking = [(key, where) for key, where in marked.items() if key not in keys]
         lacking += [it for text, it in wanted.items() if text not in known[path]]
@@ -479,7 +486,8 @@ def self_test():
         put(engine, """fn e() {
             ("No device", "1 file is lost", format!("{} files are lost", 2));
             format!("{} loses {n:.1} dB", 3);
-            format!("Take {}", 4)
+            format!("Take {}", 4);
+            State("damaged")
         }""")
         put('crates/app/src/main.rs', """
             mod window;
@@ -566,6 +574,7 @@ def self_test():
             (engine, 'x!("Input {}");', '"Input {1}" is too short for words::say'),
             (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:54: nobody says "Gone" any more'),
             (language, 'msgctxt "menu"\nmsgid "Undo"\nmsgstr "x"', 'nobody says "Undo"'),
+            (language, 'msgid "damaged"\nmsgstr "x"', 'nobody says "damaged"'),
             (window, 'fn f() { words::start("xx") }', 'only a driven Moss'),
             (later, 'crates/app/src/window/part.rs', 'part.rs is done or gone'),
             (later, 'crates/app/src/window/gone.rs', 'gone.rs is done or gone'),
@@ -578,6 +587,7 @@ def self_test():
             (window, '#[cfg(test)] mod tests { fn f() { "}" } }', None),
             (window, '#[cfg(test)] const A: &str = b! { 1 }.of("In a test");', None),
             (window, 'fn f() { n!("Open") }', 'xx.po has no "Open"'),
+            (language, 'msgctxt "why"\nmsgid "damaged"\nmsgstr "x"', None),
             (engine, '#[cfg(test)] mod tests { fn f() { "In a test" } }', None),
         ]:
             before = path.read_text(encoding='utf8')
