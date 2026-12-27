@@ -434,7 +434,9 @@ mod tests {
         editor.new_alternative("Verse").unwrap();
         let mut found = Found::new(&MARKS[..2]);
         // Nobody has given the name Main.
-        ["Chorus", "Verse", "Main"].map(|name| found.shown(name));
+        for name in ["Chorus", "Verse", "Main"] {
+            found.shown(name);
+        }
         found.note_names(&text_of(&editor));
         drop(editor);
         fs::remove_dir_all(&folder).unwrap();
