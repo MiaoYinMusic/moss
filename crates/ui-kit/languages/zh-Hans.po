@@ -4646,7 +4646,7 @@ msgid "Track Color…"
 msgstr "轨道颜色…"
 
 msgid "Tracks choose their own in the channel strip."
-msgstr "每条轨道可以在通道条中选取自己的输入。"
+msgstr "每个轨道可以在通道条中选取自己的输入。"
 
 msgid "Transfers"
 msgstr "传输"
