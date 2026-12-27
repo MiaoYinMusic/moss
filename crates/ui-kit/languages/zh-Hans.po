@@ -16,6 +16,9 @@ msgstr[0] "其他人还有 {n} 个文件没有传到。"
 msgid "All Tracks as Audio Files…"
 msgstr "所有轨道为音频文件…"
 
+msgid "All its recordings go with it. Until you empty the Trash, you can put it back."
+msgstr "项目里的所有录音也会一起移走。清空废纸篓之前，你都可以把它放回原处。"
+
 msgctxt "month"
 msgid "Apr"
 msgstr "4月"
@@ -298,6 +301,9 @@ msgstr "最小化"
 msgid "Mix"
 msgstr "混音"
 
+msgid "Moss cannot tell whether the others have all changes and files of this copy."
+msgstr "Moss 无法确定，这个副本里的更改和文件是否都已经传给其他人。"
+
 msgid "Moss connects them from this Mac. Until you open the project again, everybody works on a copy of their own. Then all changes come together."
 msgstr "大家是通过这台 Mac 连接的。你离开后，每个人先在自己的副本上继续工作。等你再次打开项目，所有更改会合并到一起。"
 
@@ -332,11 +338,17 @@ msgstr "Moss {version} 已是最新版本。"
 msgid "Move Region to Playhead Position"
 msgstr "将片段移到播放头位置"
 
+msgid "Move the project “{name}” to the Trash?"
+msgstr "要将项目“{name}”移到废纸篓吗？"
+
 msgid "Move the template “{name}” to the Trash?"
 msgstr "要将模板“{name}”移到废纸篓吗？"
 
 msgid "Move to Trash"
 msgstr "移到废纸篓"
+
+msgid "Move to Trash…"
+msgstr "移到废纸篓…"
 
 msgid "Mute Regions"
 msgstr "静音片段"
@@ -349,6 +361,9 @@ msgstr "新建音频轨道"
 
 msgid "New Comp"
 msgstr "新建合成"
+
+msgid "New Project from Template"
+msgstr "用模板新建项目"
 
 msgid "New Region"
 msgstr "新片段"
@@ -463,6 +478,9 @@ msgstr "片段为音频文件…"
 msgid "Regions in Place…"
 msgstr "原位并轨片段…"
 
+msgid "Remove from List"
+msgstr "从列表中移除"
+
 msgid "Rename Marker…"
 msgstr "给标记重新命名…"
 
@@ -474,6 +492,9 @@ msgstr "给分段或合成重新命名…"
 
 msgid "Rename Track…"
 msgstr "给轨道重新命名…"
+
+msgid "Rename…"
+msgstr "重新命名…"
 
 msgid "Render Track for Others"
 msgstr "为其他人渲染轨道"
@@ -596,6 +617,12 @@ msgstr "在“文件”中显示模板"
 msgid "Show Templates in Finder"
 msgstr "在访达中显示模板"
 
+msgid "Show in Files"
+msgstr "在文件管理器中显示"
+
+msgid "Show in Finder"
+msgstr "在访达中显示"
+
 msgid "Show/Hide All Plug-in Windows"
 msgstr "显示/隐藏所有插件窗口"
 
@@ -653,6 +680,9 @@ msgstr "吸附到网格"
 msgid "Some changes haven’t reached the server."
 msgstr "有些更改还没有传到服务器。"
 
+msgid "Some changes or files in this copy may not have reached the others. If so, only you have them."
+msgstr "这个副本里可能有些更改或文件还没有传给其他人，只有你这里有。"
+
 msgctxt "who"
 msgid "Somebody"
 msgstr "某人"
@@ -675,6 +705,9 @@ msgstr "接手乐器"
 
 msgid "Takes"
 msgstr "分段"
+
+msgid "The copies of the others and on the server stay."
+msgstr "其他人的副本和服务器上的副本不受影响。"
 
 msgid "The current recording hasn’t reached the server."
 msgstr "当前的录音还没有传到服务器。"
@@ -812,5 +845,20 @@ msgstr[0] "{names} 还在编辑这个项目。"
 msgid "{pending} {anyway}"
 msgstr "{pending}{anyway}"
 
+msgid "“{name}” has been moved or replaced. Moss has left everything as it is."
+msgstr "“{name}”已被移走或替换。Moss 没有改动任何文件。"
+
 msgid "“{name}” is not a Moss project. Choose a folder that ends in .moss."
 msgstr "“{name}”不是 Moss 项目。请选择以 .moss 结尾的文件夹。"
+
+msgid "“{name}” is not a Moss project. Moss has left the folder as it is."
+msgstr "“{name}”不是 Moss 项目。Moss 没有改动这个文件夹。"
+
+msgid "“{name}” is open. Close it and try again."
+msgstr "“{name}”正打开着。请先关闭它，再试一次。"
+
+msgid "“{name}” is still in {folder}. Open it there to see it in the list again."
+msgstr "“{name}”还在 {folder} 里。从那里打开它，它就会回到列表中。"
+
+msgid "“{name}” is still where it was. {error}"
+msgstr "“{name}”还在原处。{error}"

@@ -270,8 +270,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Not among the projects of the user.
+    // Not among the projects of the user, and not in their Trash.
     parts.store.projects = folder.join("Projects");
+    parts.store.trash = Some(folder.join("Trash"));
     let hidden = options.hidden;
     if hidden {
         parts.plugins = Rc::new(WithoutWindows(parts.plugins));
@@ -1722,6 +1723,7 @@ mod tests {
             store: crate::presenters::projects::ProjectStore {
                 profile: folder.clone(),
                 projects: folder.join("Projects"),
+                trash: None,
             },
         };
         cx.update(|cx| open(script, args, parts, None, cx));

@@ -6,7 +6,7 @@ use gpui::{
     KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful,
     Window, div, linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::presenters::projects::ProjectStore;
@@ -18,6 +18,7 @@ use crate::{widgets, widgets::theme};
 use moss_project_model::PersonId;
 use moss_project_session::{Profile, SavedServer, SharedCopy, Template};
 use moss_sharing::{Invite, ListedSession, ServerLink};
+use moss_ui_kit::words::Text;
 use picture::{Picture, Stamp};
 use std::rc::Rc;
 use std::time::Duration;
@@ -39,6 +40,8 @@ mod welcome;
 
 pub struct Recent {
     pub path: PathBuf,
+    /// See [`moss_project_model::ProjectFolder::local_id_at`].
+    pub id: Option<String>,
     pub name: String,
     pub when: String,
     pub shared_with: Vec<String>,
@@ -120,6 +123,11 @@ pub enum StartEvent {
         name: String,
     },
     TrashTemplate(Template),
+    /// The one that had this id in the list, and no other that is there now.
+    TrashProject {
+        path: PathBuf,
+        id: Option<String>,
+    },
     Open {
         path: PathBuf,
     },
@@ -154,6 +162,13 @@ impl StartEvent {
                 | Self::ChooseFolder
         )
     }
+}
+
+/// What the right button was pressed on.
+enum Subject {
+    Template(Template),
+    /// Where a recent project is.
+    Project(PathBuf),
 }
 
 type SessionKey = (String, moss_sharing::Id);
@@ -234,8 +249,8 @@ pub struct StartWindow {
     waves: Option<Waves>,
     scroll: ScrollHandle,
     template_scroll: ScrollHandle,
-    /// The menu of a template, and where the pointer was.
-    menu: Option<(Template, Point<Pixels>)>,
+    /// The open menu, and where the pointer was.
+    menu: Option<(Subject, Point<Pixels>)>,
     menu_keys: MenuKeys,
     renaming: Option<(Template, Editor)>,
     /// The last one that got another name, before and after that.
@@ -409,6 +424,7 @@ impl StartWindow {
     pub fn begin(&mut self, wish: &StartEvent, cx: &mut Context<Self>) {
         self.is_about_new = wish.is_about_new();
         self.error = None;
+        self.note = None;
         cx.notify();
     }
 
@@ -441,6 +457,7 @@ impl StartWindow {
         let place = self.place_on_stage();
         self.data = data;
         self.keep_stage(place);
+        self.let_go();
         if is_moved {
             self.suggest_again(window, cx);
         }
@@ -465,7 +482,7 @@ impl StartWindow {
     }
 
     /// Somebody may have renamed or removed a song, or no longer shares it.
-    fn look_for_songs(&mut self, cx: &mut Context<Self>) {
+    pub fn look_for_songs(&mut self, cx: &mut Context<Self>) {
         let Some(data) = crate::application::start_data(cx) else {
             return;
         };
@@ -481,9 +498,23 @@ impl StartWindow {
         self.data.recents = data.recents;
         self.data.copies = data.copies;
         self.keep_stage(place);
+        self.let_go();
         self.read_pictures(cx);
         self.read_waves(cx);
         cx.notify();
+    }
+
+    /// Of songs that have left the lists. Another one can come to the same place.
+    fn let_go(&mut self) {
+        let recents = self.data.recents.iter().map(|it| &it.path);
+        let copies = self.data.copies.iter().map(|it| &it.0);
+        let templates = self.data.templates.iter().map(|it| &it.path);
+        let listed: HashSet<_> = recents.chain(copies).chain(templates).collect();
+        self.pictures.retain(|path, _| listed.contains(path));
+        self.stamps.retain(|path, _| listed.contains(path));
+        if matches!(&self.menu, Some((Subject::Project(path), _)) if !listed.contains(path)) {
+            self.menu = None;
+        }
     }
 
     /// The next one has moved up to the `place` of a song that is gone.
@@ -963,7 +994,7 @@ impl StartWindow {
         !self.is_about_new && matches!(self.page, Page::New)
     }
 
-    fn template_menu(&self, cx: &Context<Self>) -> Option<Div> {
+    fn open_menu(&self, cx: &Context<Self>) -> Option<Div> {
         let (_, at) = self.menu.as_ref()?;
         let list = div()
             .p_1()
@@ -973,6 +1004,23 @@ impl StartWindow {
             .children(self.menu_rows(cx));
         let close = cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_menu(window, cx));
         Some(widgets::popup_at(*at, list, close))
+    }
+
+    /// Chooses the project, too, as the Finder does.
+    fn open_project_menu(
+        &mut self,
+        path: &Path,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if widgets::wants_menu(event) {
+            // The focus stays where the next lines put it.
+            window.prevent_default();
+            self.stage = Some(path.to_owned());
+            self.give_keys(true, window, cx);
+            self.menu = Some((Subject::Project(path.to_owned()), event.position));
+        }
     }
 
     /// Its line becomes a field.
@@ -1012,56 +1060,23 @@ impl StartWindow {
     }
 }
 
-const SHOW: &str = match cfg!(target_os = "macos") {
-    true => "Show in Finder",
-    false => "Show in Files",
+const SHOW: Text = match cfg!(target_os = "macos") {
+    true => n!("Show in Finder"),
+    false => n!("Show in Files"),
 };
 
-/// What the right button opens on a template.
+/// What the right button opens on a template or a recent project.
 impl Menus for StartWindow {
     fn menu_lines(&self, _: &App) -> Vec<MenuLine<Self>> {
-        let Some((template, _)) = self.menu.clone() else {
-            return Vec::new();
-        };
-        let (renamed, shown) = (template.clone(), template.path.clone());
-        vec![
-            MenuLine::new(
-                "template-new",
-                "New Project from Template",
-                false,
-                |this: &mut Self, _, cx| {
-                    this.menu = None;
-                    this.create(cx);
-                },
-            ),
-            MenuLine::new(
-                "template-rename",
-                "Rename…",
-                false,
-                move |this: &mut Self, window, cx| {
-                    this.menu = None;
-                    this.rename(renamed.clone(), window, cx);
-                },
-            ),
-            MenuLine::new(
-                "template-show",
-                SHOW,
-                false,
-                move |this: &mut Self, _, cx| {
-                    this.menu = None;
-                    cx.reveal_path(&shown);
-                },
-            ),
-            MenuLine::new(
-                "template-trash",
-                "Move to Trash…",
-                false,
-                move |this: &mut Self, _, cx| {
-                    this.menu = None;
-                    cx.emit(StartEvent::TrashTemplate(template.clone()));
-                },
-            ),
-        ]
+        match &self.menu {
+            Some((Subject::Template(template), _)) => Self::template_lines(template.clone()),
+            Some((Subject::Project(path), _)) => {
+                let mut recents = self.data.recents.iter();
+                let recent = recents.find(|it| it.path == *path);
+                recent.map(Self::project_lines).unwrap_or_default()
+            }
+            None => Vec::new(),
+        }
     }
 
     fn menu_keys(&self) -> &MenuKeys {
@@ -1076,6 +1091,79 @@ impl Menus for StartWindow {
 }
 
 impl StartWindow {
+    fn template_lines(template: Template) -> Vec<MenuLine<Self>> {
+        let (renamed, shown) = (template.clone(), template.path.clone());
+        vec![
+            MenuLine::new(
+                "template-new",
+                t!("New Project from Template"),
+                false,
+                |this: &mut Self, _, cx| {
+                    this.menu = None;
+                    this.create(cx);
+                },
+            ),
+            MenuLine::new(
+                "template-rename",
+                t!("Rename…"),
+                false,
+                move |this: &mut Self, window, cx| {
+                    this.menu = None;
+                    this.rename(renamed.clone(), window, cx);
+                },
+            ),
+            Self::show_line("template-show", shown),
+            MenuLine::new(
+                "template-trash",
+                t!("Move to Trash…"),
+                false,
+                move |this: &mut Self, _, cx| {
+                    this.menu = None;
+                    cx.emit(StartEvent::TrashTemplate(template.clone()));
+                },
+            ),
+        ]
+    }
+
+    /// Nothing but the list knows a missing one.
+    fn project_lines(recent: &Recent) -> Vec<MenuLine<Self>> {
+        let (path, id) = (recent.path.clone(), recent.id.clone());
+        let forgotten = path.clone();
+        let forget = MenuLine::new(
+            "project-forget",
+            t!("Remove from List"),
+            false,
+            move |this: &mut Self, _, cx| {
+                this.menu = None;
+                let path = forgotten.clone();
+                cx.emit(StartEvent::Forget { path });
+            },
+        );
+        if recent.missing {
+            return vec![forget];
+        }
+        let show = Self::show_line("project-show", path.clone());
+        let mut trash = MenuLine::new(
+            "project-trash",
+            t!("Move to Trash…"),
+            false,
+            move |this: &mut Self, _, cx| {
+                this.menu = None;
+                let (path, id) = (path.clone(), id.clone());
+                cx.emit(StartEvent::TrashProject { path, id });
+            },
+        );
+        trash.is_apart = true;
+        vec![show, forget, trash]
+    }
+
+    fn show_line(id: &'static str, path: PathBuf) -> MenuLine<Self> {
+        MenuLine::new(id, SHOW.look_up(), false, move |this: &mut Self, _, cx| {
+            this.menu = None;
+            cx.reveal_path(&path);
+        })
+    }
+
     fn add_link(&mut self, link: Result<ServerLink, &'static str>, cx: &mut Context<Self>) {
         let link = match link {
             Ok(link) => link,
@@ -1377,7 +1465,7 @@ fn message(id: &'static str, text: &SharedString) -> Stateful<Div> {
 const MESSAGE: f32 = 42.;
 
 /// As one says it: without the way to the home folder.
-fn shown(folder: &Path) -> String {
+pub fn shown(folder: &Path) -> String {
     let home = std::env::home_dir().unwrap_or_default();
     match folder.strip_prefix(&home) {
         Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
@@ -1481,7 +1569,7 @@ impl Render for StartWindow {
             .text_size(px(13.0))
             .text_color(theme::text())
             .child(chooser)
-            .children(self.template_menu(cx))
+            .children(self.open_menu(cx))
     }
 }
 
@@ -1846,6 +1934,7 @@ mod tests {
         let recents = titles.iter().map(|title| Recent {
             name: (*title).into(),
             path: Path::new("Music").join(title),
+            id: None,
             missing: *title == "Chorus",
             shared: None,
             when: "Today".into(),
@@ -2217,6 +2306,62 @@ mod tests {
         assert!(
             matches!(events.try_recv(), Ok(StartEvent::FromTemplate { name, .. }) if name == "Song")
         );
+    }
+
+    #[gpui::test]
+    fn the_right_button_opens_the_menu_of_a_project(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        cx.simulate_resize(size(px(976.), px(640.)));
+        let mut events = cx.events(&view);
+        let stage = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).stage.clone());
+        press(cx, "recent-2", MouseButton::Right, 1);
+        assert_eq!(stage(cx), Some("Music/Bridge".into()));
+        // Escape is for the menu, and not for the window.
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("project-trash").is_none());
+        assert!(events.try_recv().is_err(), "nothing has opened");
+
+        press(cx, "recent-2", MouseButton::Right, 1);
+        let [show, forget, trash] =
+            ["project-show", "project-forget", "project-trash"].map(|id| cx.debug_bounds(id));
+        let gap = trash.unwrap().top() - forget.unwrap().bottom();
+        assert!(gap > forget.unwrap().top() - show.unwrap().bottom() + px(4.));
+        click(cx, "project-forget");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::Forget { path }) if path == Path::new("Music/Bridge"))
+        );
+        press(cx, "recent-2", MouseButton::Right, 1);
+        cx.simulate_keystrokes("up enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::TrashProject { path, .. }) if path == Path::new("Music/Bridge"))
+        );
+
+        // Nothing but the list knows the missing one.
+        press(cx, "recent-1", MouseButton::Right, 1);
+        for id in ["project-show", "project-trash"] {
+            assert!(cx.debug_bounds(id).is_none(), "{id}");
+        }
+        cx.simulate_keystrokes("down enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::Forget { path }) if path == Path::new("Music/Chorus"))
+        );
+
+        // The picture on the stage has it, too, also with Control.
+        click(cx, "recent-0");
+        let position = cx.debug_bounds("stage").unwrap().center();
+        let modifiers = gpui::Modifiers::control();
+        cx.simulate_mouse_down(position, MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(position, MouseButton::Left, modifiers);
+        assert!(cx.debug_bounds("project-trash").is_some());
+        view.update_in(cx, |this, window, cx| {
+            this.set_data(with_songs(&["Bridge"]), window, cx);
+        });
+        assert!(
+            cx.debug_bounds("project-trash").is_none(),
+            "it is gone from the list"
+        );
+        assert!(events.try_recv().is_err());
     }
 
     #[gpui::test]
@@ -2882,6 +3027,7 @@ mod session_tests {
         let store = ProjectStore {
             profile: rig.profile.folder().to_owned(),
             projects: rig.folder().to_owned(),
+            trash: None,
         };
         std::fs::create_dir(rig.song()).unwrap();
         let data = store.start_data(None).unwrap();
@@ -3027,6 +3173,7 @@ mod session_tests {
         data.recents.push(Recent {
             name: "Local".into(),
             path: "Local.moss".into(),
+            id: None,
             when: String::new(),
             missing: false,
             shared_with: vec![],

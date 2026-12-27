@@ -217,7 +217,8 @@ impl StartWindow {
                             window.prevent_default();
                             this.template = Some(template.clone());
                             this.give_keys(false, window, cx);
-                            this.menu = Some((template.clone(), event.position));
+                            this.menu =
+                                Some((super::Subject::Template(template.clone()), event.position));
                         }
                     },
                 ))
