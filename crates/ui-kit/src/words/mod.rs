@@ -195,27 +195,37 @@ impl Table {
         known.unwrap_or_else(|| value.to_owned())
     }
 
-    /// Also with the capital letter that `SessionError` gives to a text without one.
+    /// `SessionError` gives a text without them a capital letter and a full stop, and a text loses
+    /// its full stop for a place in another one.
     fn known(&self, context: &str, english: &str) -> Option<String> {
         let patterns = self.patterns.get(context)?;
         let find = |english: &str, is_capital| {
-            if let Some(entry) = self.find(context, english) {
-                return Some(self.fill(entry, &[("n", "1".into())], is_capital));
+            let bare = english.strip_suffix('.');
+            let other = bare.map_or_else(|| format!("{english}."), str::to_owned);
+            let ends = [english, &other];
+            // Exact ones first, as a pattern that ends with a value takes the full stop in.
+            let exact = ends.iter().find_map(|end| {
+                let entry = self.find(context, end)?;
+                Some((end, entry, vec![("n", "1".into())]))
+            });
+            let (end, entry, values) = exact.or_else(|| {
+                let of = |it: &Pattern| {
+                    (ends.iter()).find_map(|end| Some((end, it.entry, it.values(end)?)))
+                };
+                patterns.iter().find_map(of)
+            })?;
+            let said = self.fill(entry, &values, is_capital);
+            if *end == english {
+                return Some(said);
             }
-            patterns
-                .iter()
-                .find_map(|it| Some(self.fill(it.entry, &it.values(english)?, is_capital)))
+            let stop = self.language.stop;
+            Some(match bare {
+                Some(_) => said + stop,
+                None => said.strip_suffix(stop).unwrap_or(&said).to_owned(),
+            })
         };
         let small = || with_first(english, |c| c.to_lowercase().collect());
         find(english, false).or_else(|| find(&small(), true))
-    }
-
-    /// Also with the full stop that `SessionError` puts behind it.
-    fn sentence(&self, english: &str) -> Option<String> {
-        self.known("", english).or_else(|| {
-            let said = self.known("", english.strip_suffix('.')?)?;
-            Some(said + self.language.stop)
-        })
     }
 
     /// Several messages can come joined. As few sentences as possible stay English, and the
@@ -235,7 +245,7 @@ impl Table {
                 let is_message = sentences.len() == 1 || piece.contains(' ');
                 if is_message
                     && (unknown, pieces - 1) < best[at].0
-                    && let Some(said) = self.sentence(piece)
+                    && let Some(said) = self.known("", piece)
                 {
                     best[at] = ((unknown, pieces - 1), Some(said), next);
                 }
@@ -374,13 +384,17 @@ impl Language {
 }
 
 /// Its own words between two marks without a width, so that a text that nobody has looked up is
-/// seen, also as a value.
+/// seen, also as a value. The last full stop is behind them, as a text can lose it.
 #[cfg(any(test, feature = "drive"))]
 fn marked(text: &str) -> String {
     let [first, last, _] = MARKS;
+    let (text, stop) = match text.strip_suffix('.') {
+        Some(text) => (text, "."),
+        None => (text, ""),
+    };
     let text = text.replace('{', &format!("{last}{{"));
     let text = text.replace('}', &format!("}}{first}"));
-    format!("{first}{text}{last}")
+    format!("{first}{text}{last}{stop}")
 }
 
 /// Two letters more for every five, at the ends of the words, so that lines break as before.
