@@ -52,7 +52,9 @@ impl ProjectWindow {
         if self.shows_together_help() {
             return;
         }
-        let person = self.document.read(cx).project().person(by);
+        // The project does not know somebody new yet.
+        let people = self.document.read(cx).session().people();
+        let person = people.iter().find(|person| person.id == by);
         let by = together::called(person.map_or("", |person| &person.name));
         self.together_popup = Some(TogetherPopup::BroughtIn { by, until: None });
         cx.notify();
