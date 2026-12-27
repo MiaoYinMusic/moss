@@ -28,18 +28,18 @@ pub fn open(wanted: Wanted, cx: &App) -> Task<Result<Vec<PathBuf>, String>> {
         multiple: media,
         prompt: Some(
             match wanted {
-                Wanted::Project => "Open",
-                Wanted::Folder => "Choose",
-                Wanted::Audio => "Import",
-                Wanted::Midi => "Import MIDI",
+                Wanted::Project => t!("Open"),
+                Wanted::Folder => t!("Choose"),
+                Wanted::Audio => t!("Import"),
+                Wanted::Midi => t!("Import MIDI"),
             }
             .into(),
         ),
     });
     cx.spawn(async move |_| match paths.await {
         Ok(Ok(paths)) => Ok(paths.unwrap_or_default()),
-        Ok(Err(error)) => Err(format!("macOS could not open its file panel. {error}")),
-        Err(_) => Err("The file panel was closed. Try again.".into()),
+        Ok(Err(error)) => Err(t!("macOS could not open its file panel. {error}", error)),
+        Err(_) => Err(t!("The file panel was closed. Try again.").into()),
     })
 }
 
@@ -58,8 +58,8 @@ pub fn save(folder: &Path, name: &str, cx: &App) -> Task<Result<Option<PathBuf>,
     let path = cx.prompt_for_new_path(folder, Some(name));
     cx.spawn(async move |_| match path.await {
         Ok(Ok(path)) => Ok(path),
-        Ok(Err(error)) => Err(format!("macOS could not open its file panel. {error}")),
-        Err(_) => Err("The file panel was closed. Try again.".into()),
+        Ok(Err(error)) => Err(t!("macOS could not open its file panel. {error}", error)),
+        Err(_) => Err(t!("The file panel was closed. Try again.").into()),
     })
 }
 

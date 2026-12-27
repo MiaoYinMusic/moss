@@ -69,6 +69,7 @@ unsafe extern "C" {
     fn send_at(receiver: Object, selector: Object, argument: Object, at: Place) -> Object;
 }
 
+/// An agent reads the error, too, so it is in English.
 pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
     let path =
         std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
@@ -97,7 +98,7 @@ pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
             let why = send(error, sel_registerName(c"localizedDescription".as_ptr()));
             let why = send(why, sel_registerName(c"UTF8String".as_ptr()));
             if why.is_null() {
-                return Err("Check permissions to move this to the Trash.".into());
+                return Err(n!("Check permissions to move this to the Trash.").0.into());
             }
             let why = std::ffi::CStr::from_ptr(why.cast());
             return Err(why.to_string_lossy().into_owned());
@@ -247,8 +248,12 @@ pub enum MicrophoneAccess {
     Denied,
 }
 
-pub const MICROPHONE_DENIED: &str = "Moss may not use the microphone. Allow it in System \
-    Settings > Privacy & Security > Microphone, and try again.";
+/// In English, as an agent reads it, too.
+pub const MICROPHONE_DENIED: &str = n!(
+    "Moss may not use the microphone. Allow it in System Settings > Privacy & Security > \
+     Microphone, and try again."
+)
+.0;
 
 /// Checking authorization never requests it or starts a capture session.
 pub fn microphone() -> MicrophoneAccess {

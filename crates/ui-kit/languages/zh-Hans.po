@@ -66,6 +66,9 @@ msgid "A file of the others is still on its way."
 msgid_plural "{n} files of the others are still on their way."
 msgstr[0] "其他人还有 {n} 个文件没有传到。"
 
+msgid "A server link shows all listed songs of a server. Whoever has the server finds it in Settings › Sharing › Copy Link."
+msgstr "用服务器链接可以看到服务器上列出的所有歌曲。服务器的所有者可以在“设置 > 共享 > 拷贝链接”中找到它。"
+
 msgid "Add"
 msgstr "添加"
 
@@ -92,6 +95,9 @@ msgstr "添加到播放头处"
 
 msgid "Add at Playhead   ⌘↩"
 msgstr "添加到播放头处   ⌘↩"
+
+msgid "Add this server with a key to see its sessions."
+msgstr "要查看这台服务器上的共享项目，请用密钥添加它。"
 
 msgid "Add to Favorites"
 msgstr "添加到个人收藏"
@@ -140,6 +146,9 @@ msgstr "振幅释音"
 
 msgid "Amp Sustain"
 msgstr "振幅延音"
+
+msgid "An invitation opens one song."
+msgstr "用邀请可以打开一首歌曲。"
 
 msgid "Analysing pitch…"
 msgstr "正在分析音高…"
@@ -258,6 +267,9 @@ msgstr "自动插入模式"
 
 msgid "BPM"
 msgstr "BPM"
+
+msgid "Back"
+msgstr "返回"
 
 msgid "Balance"
 msgstr "平衡"
@@ -438,6 +450,9 @@ msgstr "无法导入 {name}"
 msgid "Cannot join. Check the invite and try again."
 msgstr "无法加入。请检查邀请，然后再试。"
 
+msgid "Cannot list sessions. Ask the owner to check the server folder and its permissions."
+msgstr "无法列出共享项目。请让所有者检查服务器上的文件夹及其权限。"
+
 msgid "Cannot save the listing. Ask the owner to check the server folder and its permissions."
 msgstr "无法保存“在列表中显示”的设置。请让服务器的所有者检查服务器上的文件夹及其权限。"
 
@@ -496,6 +511,9 @@ msgstr "检查更新…"
 msgid "Check permissions on {file}. {error}"
 msgstr "请检查“{file}”的权限。{error}"
 
+msgid "Check permissions to move this to the Trash."
+msgstr "无法移到废纸篓。请检查权限。"
+
 msgctxt "reason"
 msgid "Check that this Audio Unit is installed and available on this Mac."
 msgstr "请检查这个音频单元是否已安装并能在这台 Mac 上使用。"
@@ -513,12 +531,18 @@ msgstr "请检查 --server-root 指定的共享证书文件。{error}"
 msgid "Checking files…"
 msgstr "正在检查文件…"
 
+msgid "Checking the server…"
+msgstr "正在检查服务器…"
+
 msgctxt "preset"
 msgid "Chiming Bell"
 msgstr "清脆铃铛"
 
 msgid "Choke"
 msgstr "专用组"
+
+msgid "Choose"
+msgstr "选取"
 
 msgid "Choose Server…"
 msgstr "选取服务器…"
@@ -532,8 +556,17 @@ msgstr "选“一起”，其他人会自动加入，正在播放或录音的人
 msgid "Choose a group"
 msgstr "选择组"
 
+msgid "Choose a project folder ending in .moss."
+msgstr "请选择以 .moss 结尾的项目文件夹。"
+
+msgid "Choose a project folder."
+msgstr "请选择项目文件夹。"
+
 msgid "Choose a server in Settings → Sharing first."
 msgstr "请先在“设置 > 共享”中选取服务器。"
+
+msgid "Choose a writable project folder. {error}"
+msgstr "请选择可以写入的项目文件夹。{error}"
 
 msgid "Choose an audio track or an instrument of your own to record, or use Take Over."
 msgstr "要录音，请选取一个音频轨道或你自己的乐器，或者使用“接手”。"
@@ -543,6 +576,9 @@ msgstr "请选择其他项目文件夹。{error}"
 
 msgid "Choose velocity or a controller"
 msgstr "选择力度或控制器"
+
+msgid "Choose…"
+msgstr "选取…"
 
 msgid "Chord"
 msgstr "和弦"
@@ -632,6 +668,9 @@ msgctxt "reason"
 msgid "Connection closed. Check the invite and reconnect."
 msgstr "连接已关闭。请检查邀请并重新连接。"
 
+msgid "Continue"
+msgstr "继续"
+
 msgid "Controller {number}"
 msgstr "控制器 {number}"
 
@@ -679,6 +718,9 @@ msgstr[0] "将 {n} 个段落拷贝到  {position}"
 msgid "Coral"
 msgstr "珊瑚色"
 
+msgid "Could not establish TLS with {host}. The local network may be blocking the connection. Check the network and server address."
+msgstr "无法与 {host} 建立 TLS 连接。本地网络可能阻止了连接。请检查网络和服务器地址。"
+
 msgid "Could not reach the sharing server {self}. Check the internet connection, or ask the owner whether the server is running."
 msgstr "无法连接到共享服务器 {self}。请检查网络连接，或者问问服务器的所有者它是否在运行。"
 
@@ -691,6 +733,12 @@ msgstr "未能记住并轨设置。{error}"
 
 msgid "Could not save the recent plug-ins list. {error}"
 msgstr "无法保存最近使用的插件列表。{error}"
+
+msgid "Couldn’t check this server."
+msgstr "无法检查这台服务器。"
+
+msgid "Couldn’t check this server. {error}"
+msgstr "无法检查这台服务器。{error}"
 
 msgid "Count-in"
 msgstr "预备拍"
@@ -1027,6 +1075,10 @@ msgstr "编辑器"
 msgid "Empty"
 msgstr "空"
 
+msgctxt "template"
+msgid "Empty"
+msgstr "空项目"
+
 msgid "End"
 msgstr "结束"
 
@@ -1039,14 +1091,35 @@ msgstr "请输入小节，或者小节、节拍、等份和音位：9 1 1 1"
 msgid "Enter a finite parameter value between 0 and 1."
 msgstr "请输入 0 到 1 之间的参数值。"
 
+msgid "Enter a name without a slash or colon."
+msgstr "请输入不含斜杠和冒号的名称。"
+
+msgid "Enter a name."
+msgstr "请输入名称。"
+
 msgid "Enter a number for Target Level."
 msgstr "请为“目标电平”输入一个数字。"
+
+msgid "Enter a project name."
+msgstr "请输入项目名称。"
+
+msgid "Enter a shorter template name."
+msgstr "请输入较短的模板名称。"
 
 msgid "Enter a shorter value without null characters."
 msgstr "请输入较短且不含空字符的值。"
 
+msgid "Enter a template name that does not begin with a period."
+msgstr "请输入不以句点开头的模板名称。"
+
+msgid "Enter a template name without a slash or colon."
+msgstr "请输入不含斜杠和冒号的模板名称。"
+
 msgid "Enter at most 127 UTF-16 units without null characters."
 msgstr "请最多输入 127 个 UTF-16 单位，且不含空字符。"
+
+msgid "Enter the server’s DNS name and port, such as relay.moss.test:8443."
+msgstr "请输入服务器的 DNS 名称和端口，例如 relay.moss.test:8443。"
 
 msgid "Env Depth"
 msgstr "包络深度"
@@ -1059,6 +1132,9 @@ msgstr "所有人"
 
 msgid "Everyone who has joined the server can open this project."
 msgstr "加入了服务器的人都能打开这个项目。"
+
+msgid "Expected a Moss sharing server. Check the address and port."
+msgstr "这不是 Moss 共享服务器。请检查地址和端口。"
 
 msgid "Export"
 msgstr "导出"
@@ -1209,6 +1285,9 @@ msgstr "长笛风琴"
 
 msgid "Fn"
 msgstr "功能"
+
+msgid "Folder Name"
+msgstr "文件夹名称"
 
 msgid "Folder Stack"
 msgstr "文件夹堆栈"
@@ -1388,6 +1467,9 @@ msgstr "导入"
 msgid "Import Audio File…"
 msgstr "导入音频文件…"
 
+msgid "Import MIDI"
+msgstr "导入 MIDI"
+
 msgid "Imported by {who} · {date}"
 msgstr "由 {who} 导入 · {date}"
 
@@ -1447,6 +1529,9 @@ msgstr "乐器"
 msgid "Interval"
 msgstr "间隔"
 
+msgid "Invalid list of sessions. Ask the server owner to check the server."
+msgstr "共享项目列表无效。请让服务器的所有者检查服务器。"
+
 msgid "Invalid or read-only parameter"
 msgstr "参数无效或只读"
 
@@ -1458,6 +1543,9 @@ msgstr "反转左声道"
 
 msgid "Invert Right"
 msgstr "反转右声道"
+
+msgid "Invitation or server link"
+msgstr "邀请或服务器链接"
 
 msgid "It has everything that the project has now, and none of its history. Find it in File > New from Template."
 msgstr "模板包含项目现在的全部内容，但不包含历史记录。可在“文件 > 从模板新建”中找到它。"
@@ -1482,6 +1570,12 @@ msgstr "1月"
 msgctxt "month"
 msgid "January"
 msgstr "1月"
+
+msgid "Join"
+msgstr "加入"
+
+msgid "Join   ⌘J"
+msgstr "加入   ⌘J"
 
 msgid "Join Notes"
 msgstr "接合音符"
@@ -1640,11 +1734,17 @@ msgstr "自己单独听。其他人继续一起播放。"
 msgid "Loading sample   {percent}%"
 msgstr "正在载入采样   {percent}%"
 
+msgid "Loading sessions…"
+msgstr "正在载入共享项目…"
+
 msgid "Loading {job}"
 msgstr "正在载入 {job}"
 
 msgid "Loading…"
 msgstr "正在载入…"
+
+msgid "Location"
+msgstr "位置"
 
 msgid "Locked by {who}"
 msgstr "由 {who} 锁定"
@@ -1852,6 +1952,9 @@ msgstr "大家是通过这台 Mac 连接的。你离开后，每个人先在自�
 msgid "Moss could not be updated."
 msgstr "无法更新 Moss。"
 
+msgid "Moss could not check the media folder"
+msgstr "Moss 无法检查媒体文件夹"
+
 msgid "Moss could not make the folder for templates. {error}"
 msgstr "Moss 无法创建模板文件夹。{error}"
 
@@ -1866,6 +1969,21 @@ msgstr "无法在这台 Mac 上开始共享。请再试一次。"
 
 msgid "Moss could not start the call. Close the project and open it again."
 msgstr "无法开始通话。请关闭项目再重新打开。"
+
+msgid "Moss could not verify the certificate of {host}."
+msgstr "Moss 无法验证 {host} 的证书。"
+
+msgid "Moss couldn’t check {path}. Choose another folder. {error}"
+msgstr "Moss 无法检查 {path}。请选择其他文件夹。{error}"
+
+msgid "Moss couldn’t read {path}. Check the folder permissions. {error}"
+msgstr "Moss 无法读取 {path}。请检查文件夹的权限。{error}"
+
+msgid "Moss couldn’t remember this folder. Choose a folder with a Unicode name."
+msgstr "Moss 无法记住这个文件夹。请选择名称为 Unicode 的文件夹。"
+
+msgid "Moss couldn’t save recent projects. Check permissions on {path}. {error}"
+msgstr "Moss 无法保存最近使用的项目列表。请检查 {path} 的权限。{error}"
 
 msgid "Moss has had nothing to say so far."
 msgstr "Moss 还没有消息要告诉你。"
@@ -1887,6 +2005,12 @@ msgstr "共享还没有准备好。"
 
 msgid "Moss knows of nobody else who has this project. The server keeps a copy. Unless that is in the session list, only the invitation opens it, so copy the invitation first."
 msgstr "据 Moss 所知，还没有其他人加入这个项目。服务器会保留一份副本，但如果它不在共享项目列表里，就只有用邀请才能打开，所以请先拷贝邀请。"
+
+msgid "Moss may not use the microphone."
+msgstr "Moss 没有使用麦克风的权限。"
+
+msgid "Moss may not use the microphone. Allow it in System Settings > Privacy & Security > Microphone, and try again."
+msgstr "Moss 没有使用麦克风的权限。请在“系统设置 > 隐私与安全性 > 麦克风”中允许，然后再试一次。"
 
 msgid "Moss sends this project to {address} and makes a new invitation, which also works on other computers. The old one stops working."
 msgstr "Moss 会把这个项目发送到 {address}，并生成新的邀请，在其他电脑上也能使用。旧的邀请会失效。"
@@ -1973,6 +2097,9 @@ msgid "Move {n} Section   to  {position}"
 msgid_plural "Move {n} Sections   to  {position}"
 msgstr[0] "将 {n} 个段落移到  {position}"
 
+msgid "Moving to the Trash is not available on Linux yet."
+msgstr "在 Linux 上还不能移到废纸篓。"
+
 msgid "Moving to the server…"
 msgstr "正在移到服务器…"
 
@@ -2024,6 +2151,9 @@ msgstr "新建组"
 
 msgid "New Group…"
 msgstr "新建组…"
+
+msgid "New Project"
+msgstr "新建项目"
 
 msgid "New Project from Template"
 msgstr "用模板新建项目"
@@ -2118,6 +2248,12 @@ msgstr "还没有人加入。"
 msgid "No parameter values"
 msgstr "没有参数值"
 
+msgid "No recent projects."
+msgstr "没有最近使用的项目。"
+
+msgid "No sessions on this server yet. Projects that are shared through it appear here."
+msgstr "这台服务器上还没有共享项目。通过它共享的项目会显示在这里。"
+
 msgid "No transfers in progress."
 msgstr "没有正在进行的传输。"
 
@@ -2162,6 +2298,9 @@ msgstr "未连接。{reason}"
 
 msgid "Not everything has arrived from the others yet. Wait a moment, and try again."
 msgstr "其他人的内容还没有全部传到。请稍等一会儿再试。"
+
+msgid "Not found"
+msgstr "找不到"
 
 msgid "Not in {name}"
 msgstr "不在“{name}”中"
@@ -2240,6 +2379,12 @@ msgstr "旧声音 · "
 msgid "On"
 msgstr "开"
 
+msgid "On this Mac"
+msgstr "在这台 Mac 上"
+
+msgid "On this Mac · You left"
+msgstr "在这台 Mac 上 · 你已离开"
+
 msgid "One File"
 msgstr "一个文件"
 
@@ -2304,6 +2449,9 @@ msgstr "只有 {inputs}。这些轨道保持使用 {default}。"
 msgid "Only {who} can play this instrument"
 msgstr "只有 {who} 能演奏这个乐器"
 
+msgid "Open"
+msgstr "打开"
+
 msgctxt "preset"
 msgid "Open Fifth"
 msgstr "空五度"
@@ -2313,6 +2461,9 @@ msgstr "开音踏钹"
 
 msgid "Open Recent"
 msgstr "打开最近使用"
+
+msgid "Open a Moss profile to add a server."
+msgstr "要添加服务器，请先打开一个 Moss 配置文件夹。"
 
 msgid "Open a project to test the microphone."
 msgstr "请打开一个项目来测试麦克风。"
@@ -2419,6 +2570,12 @@ msgstr "粘贴片段"
 
 msgid "Paste Tempo Points"
 msgstr "粘贴速度点"
+
+msgid "Paste a link"
+msgstr "粘贴链接"
+
+msgid "Paste an invitation or a server link."
+msgstr "请粘贴邀请或服务器链接。"
 
 msgid "Peak"
 msgstr "峰值"
@@ -2589,6 +2746,9 @@ msgstr "项目音频"
 msgid "Project BPM"
 msgstr "项目 BPM"
 
+msgid "Project on this Mac"
+msgstr "这台 Mac 上的项目"
+
 msgid "Project or Section…"
 msgstr "项目或部分…"
 
@@ -2684,6 +2844,9 @@ msgstr "正在接收 {percent}%"
 msgid "Recent"
 msgstr "最近使用"
 
+msgid "Recent Projects"
+msgstr "最近使用的项目"
+
 msgid "Record"
 msgstr "录音"
 
@@ -2739,6 +2902,12 @@ msgstr "片段为音频文件…"
 msgid "Regions in Place…"
 msgstr "原位并轨片段…"
 
+msgid "Rejoin"
+msgstr "重新加入"
+
+msgid "Rejoining will send changes made since you left to everyone."
+msgstr "重新加入后，你离开以后所做的更改会发送给所有人。"
+
 msgid "Release"
 msgstr "释音"
 
@@ -2753,6 +2922,9 @@ msgstr "移除最后一个乐器输出"
 
 msgid "Remove Overlaps"
 msgstr "移除重叠"
+
+msgid "Remove a server first. Moss can remember up to 16 servers."
+msgstr "请先移除一台服务器。Moss 最多能记住 16 台服务器。"
 
 msgid "Remove from Favorites"
 msgstr "从个人收藏移除"
@@ -2818,8 +2990,14 @@ msgstr "为其他人渲染"
 msgid "Rendering {job}"
 msgstr "正在渲染 {job}"
 
+msgid "Reopen Last Project"
+msgstr "重新打开上次的项目"
+
 msgid "Reopen Moss to change the favorites."
 msgstr "重新打开 Moss 后才能更改个人收藏。"
+
+msgid "Reopen Moss to update recent projects."
+msgstr "重新打开 Moss 后才能更新最近使用的项目列表。"
 
 msgid "Repeat Notes"
 msgstr "重复音符"
@@ -3078,6 +3256,9 @@ msgstr "9月"
 msgid "Server"
 msgstr "服务器"
 
+msgid "Sessions"
+msgstr "共享项目"
+
 msgid "Set Locators by Marker and Enable Cycle"
 msgstr "按标记设定定位符并启用循环"
 
@@ -3143,6 +3324,9 @@ msgstr "在这台 Mac 上共享"
 
 msgid "Share this project first. Then everybody in it can talk."
 msgstr "请先共享这个项目。这样项目里的人就都能通话。"
+
+msgid "Shared with {all}"
+msgstr "与 {all} 共享"
 
 msgid "Shares keys with others"
 msgstr "与其他采样共用按键"
@@ -3501,6 +3685,9 @@ msgstr "磁带"
 msgid "Target Level"
 msgstr "目标电平"
 
+msgid "Templates"
+msgstr "模板"
+
 msgid "Tempo"
 msgstr "速度"
 
@@ -3527,6 +3714,9 @@ msgstr "音频单元没有及时启动。请再试一次。"
 msgid "The Audio Unit refused the value ({status}). Choose another value."
 msgstr "音频单元拒绝了这个值（{status}）。请选择其他值。"
 
+msgid "The certificate of {host} is not valid for that name."
+msgstr "{host} 的证书与这个名称不符。"
+
 msgid "The chord before this one was deleted."
 msgstr "前一个和弦已被删除。"
 
@@ -3545,11 +3735,20 @@ msgstr "当前的录音还没有传到服务器。"
 msgid "The end must come after the start."
 msgstr "结束位置必须在开始位置之后。"
 
+msgid "The end of the project was damaged, {size} bytes. Moss opened what comes before it and put the rest into {file}"
+msgstr "项目的末尾已损坏（{size} 字节）。Moss 打开了之前的部分，并把其余部分放进了 {file}"
+
+msgid "The end of this song is damaged. Opening it keeps the damaged part in a separate file."
+msgstr "这首歌曲的末尾已损坏。打开后，损坏的部分会保存在单独的文件里。"
+
 msgid "The file is damaged"
 msgstr "文件已损坏"
 
 msgid "The file is missing"
 msgstr "文件缺失"
+
+msgid "The file panel was closed. Try again."
+msgstr "文件面板已关闭。请再试一次。"
 
 msgid "The input device is not connected. Press Create again to go on without it."
 msgstr "输入设备没有连接。再按一次“创建”，可以不用它继续。"
@@ -3574,6 +3773,9 @@ msgstr "最新的插件设置文件和相关更改可能来不及传到服务器
 
 msgid "The length of a division"
 msgstr "一个等份的长度"
+
+msgid "The media folder is a symbolic link. Replace it with a real files folder and reopen the project."
+msgstr "媒体文件夹是一个符号链接。请换成真正的 files 文件夹，然后重新打开项目。"
 
 msgid "The others are playing. You join at the next start."
 msgstr "其他人正在播放。下次播放时你会加入。"
@@ -3620,11 +3822,17 @@ msgstr "插件已插入。请检查最近使用的插件列表的权限。{error
 msgid "The processor refused the edit. Check the parameter value and try again."
 msgstr "插件没有接受这次更改。请检查参数值，然后再试一次。"
 
+msgid "The profile was damaged, and Moss has made a new one. In projects that you have shared, you are now another person. The old file is {path}."
+msgstr "配置文件已损坏，Moss 新建了一个。在你共享过的项目里，你现在是另一个人。旧文件是 {path}。"
+
 msgid "The project is still shared on this Mac."
 msgstr "项目仍在这台 Mac 上共享。"
 
 msgid "The project was closed before all files of the others were here."
 msgstr "其他人的文件还没有全部传到，项目就关闭了。"
+
+msgid "The recent projects list is damaged. Move {path} aside to start a new list."
+msgstr "最近使用的项目列表已损坏。请将 {path} 移到别处，Moss 会新建一个列表。"
 
 msgid "The selected tracks or regions are gone. Choose others."
 msgstr "所选的轨道或片段已经不在了。请选取其他的。"
@@ -3635,6 +3843,9 @@ msgstr "服务器缺少部分更改。请检查项目和服务器的备份。"
 msgid "The server is missing part of this project's history. Stop using the old invitation. Compare everyone's copies for missing edits and recordings that haven't arrived. In a verified copy, choose File → Save As… and share the new project. Send a new invitation."
 msgstr "服务器缺少这个项目的部分历史记录。请不要再使用旧的邀请。请比较大家的副本，看看有没有缺少的编辑和没有传到的录音。然后在核对过的副本中选取“文件 > 保存为…”，共享新的项目，并发送新的邀请。"
 
+msgid "The server key is not right. Ask the owner of the server for a new link."
+msgstr "服务器密钥不正确。请向服务器的所有者要一个新的链接。"
+
 msgid "The server refused the connection. Open Share to see why and reconnect."
 msgstr "服务器拒绝了连接。请打开“共享”查看原因并重新连接。"
 
@@ -3643,6 +3854,9 @@ msgstr "服务器运行的 Moss 版本不同。请把两边的 Moss 都更新。
 
 msgid "The sharing server disconnected. You can go on working. Moss will try again automatically. {reason}"
 msgstr "与共享服务器的连接断开了。你可以继续工作，Moss 会自动重试。{reason}"
+
+msgid "The sharing server is busy listing sessions. Try again in a moment."
+msgstr "共享服务器正忙于列出共享项目。请稍后再试。"
 
 msgid "The sharing server is full. Ask its owner to make room."
 msgstr "共享服务器已满。请让服务器的所有者腾出空间。"
@@ -3661,17 +3875,32 @@ msgstr "共享服务器没有响应。请检查网络连接。"
 msgid "The sound file of this recording is not on this Mac yet, so Moss cannot look for the hits in it."
 msgstr "这个录音的声音文件还不在这台 Mac 上，所以 Moss 无法查找其中的瞬变。"
 
+msgid "The template could not be renamed"
+msgstr "无法给模板重新命名"
+
+msgid "The template “{name}” comes from a newer version of Moss. Update Moss and try again."
+msgstr "模板“{name}”来自更新版本的 Moss。请更新 Moss，然后再试一次。"
+
+msgid "The template “{name}” is damaged. Move it to the Trash and save a new one."
+msgstr "模板“{name}”已损坏。请将它移到废纸篓，然后保存一个新的。"
+
 msgid "The template “{name}” is not saved yet. {anyway}"
 msgstr "模板“{name}”还没有保存好。{anyway}"
 
 msgid "The template “{name}” is not there any more."
 msgstr "找不到模板“{name}”。"
 
+msgid "The template “{name}” is open as a project. Close it and try again."
+msgstr "模板“{name}”正作为项目打开。请关闭它，然后再试一次。"
+
 msgid "The template “{name}” was not saved. {why}"
 msgstr "未能保存模板“{name}”。{why}"
 
 msgid "There are no redundant automation points."
 msgstr "没有多余的自动化点。"
+
+msgid "There is already a template named “{name}”. Choose another name."
+msgstr "已经有名为“{name}”的模板。请换一个名称。"
 
 msgid "There is no audio on this track yet."
 msgstr "这个轨道上还没有音频。"
@@ -3703,11 +3932,20 @@ msgstr "这个和弦已被删除。"
 msgid "This copy will stop syncing. Others can keep working on the server. Choose Share to reconnect."
 msgstr "这个副本会停止同步，其他人可以继续在服务器上工作。选取“共享”可以重新连接。"
 
+msgid "This folder now holds another project. Choose a session again from the refreshed list."
+msgstr "这个文件夹里现在是另一个项目。请从更新后的列表中重新选择共享项目。"
+
 msgid "This input is no longer connected. Choose another one."
 msgstr "这个输入已经断开连接。请选取另一个。"
 
+msgid "This invitation is not complete. Copy the full moss:// or moss+tls:// link from Share Project."
+msgstr "这个邀请不完整。请从“共享项目”中拷贝完整的 moss:// 或 moss+tls:// 链接。"
+
 msgid "This invitation is not valid, or not any more. Ask for a new one."
 msgstr "这个邀请无效或已失效。请向对方要一个新的邀请。"
+
+msgid "This invite is for a Moss on another computer without encryption. Ask the owner to share through a server (Settings → Sharing)."
+msgstr "这个邀请来自另一台电脑上的 Moss，但连接没有加密。请让对方通过服务器共享（“设置 > 共享”）。"
 
 msgid "This is Moss {version}."
 msgstr "当前版本是 Moss {version}。"
@@ -3767,6 +4005,15 @@ msgstr "这个项目以前在这台 Mac 上共享过。到了服务器上会有�
 
 msgid "This project was shared through {address} before. It goes back there, with the same people and the same invitation."
 msgstr "这个项目以前通过 {address} 共享过。它会回到那里，成员和邀请都不变。"
+
+msgid "This server has no server key, so it cannot list its sessions. Ask the owner to configure a server key or send a project invitation."
+msgstr "这台服务器没有服务器密钥，所以无法列出共享项目。请让所有者设置服务器密钥，或者发给你一个项目邀请。"
+
+msgid "This server link is not complete. Copy the full moss+server:// link from the server owner."
+msgstr "这个服务器链接不完整。请让服务器的所有者重新发送完整的 moss+server:// 链接。"
+
+msgid "This server runs an older version of Moss, without a list of sessions. Ask the owner to update the sharing server."
+msgstr "这台服务器运行的 Moss 版本较旧，没有共享项目列表。请让所有者更新共享服务器。"
 
 msgid "This sharing server is too old for calls. Ask its owner to update it and start it again."
 msgstr "这台共享服务器的版本太旧，不支持通话。请让服务器的所有者更新并重新启动它。"
@@ -4085,6 +4332,9 @@ msgctxt "preset"
 msgid "Warm Pulse Pad"
 msgstr "温暖脉冲背景音"
 
+msgid "Welcome to\nMoss"
+msgstr "欢迎使用\nMoss"
+
 msgid "Wet"
 msgstr "湿声"
 
@@ -4204,11 +4454,21 @@ msgstr "垂直缩小"
 msgid "Zoom to Fit Selection or All Contents"
 msgstr "缩放以适合所选内容或所有内容"
 
+msgid "a change of the project is damaged"
+msgstr "项目的一项更改已损坏"
+
+msgid "a newer Moss has added something to this project; update Moss and try again"
+msgstr "更新版本的 Moss 在这个项目中添加了内容，请更新 Moss 再试一次"
+
 msgid "a track"
 msgstr "某个轨道"
 
 msgid "and {more} more"
 msgstr "还有 {more} 个"
+
+msgid "and {n} more track"
+msgid_plural "and {n} more tracks"
+msgstr[0] "还有 {n} 个轨道"
 
 msgid "another musician"
 msgstr "另一位音乐人"
@@ -4228,6 +4488,9 @@ msgstr "bundleEntry 失败"
 msgctxt "why"
 msgid "cannot encode the Audio Unit settings"
 msgstr "音频单元的设置无法编码"
+
+msgid "cannot use {path}: {error}"
+msgstr "无法使用 {path}：{error}"
 
 msgid "choose a version of this region"
 msgstr "请选择这个片段的一个版本"
@@ -4297,6 +4560,9 @@ msgstr "它没有插件工厂"
 msgctxt "reason"
 msgid "it is not a bundle"
 msgstr "它不是一个包"
+
+msgid "macOS could not open its file panel. {error}"
+msgstr "macOS 无法打开文件面板。{error}"
 
 msgid "macOS could not open the window. {error}"
 msgstr "macOS 无法打开窗口。{error}"
@@ -4421,6 +4687,9 @@ msgstr "分段已更改或在此处缺失。请重新拷贝分段文件夹，或
 
 msgid "this is outside of the region. Move the playhead into it, or choose an earlier place"
 msgstr "这个位置在片段之外。请将播放头移到片段内，或选择更靠前的位置"
+
+msgid "this project was edited with a newer version of Moss; update Moss to open it"
+msgstr "这个项目用更新版本的 Moss 编辑过，请更新 Moss 再打开"
 
 msgctxt "reason"
 msgid "too many CLAP descriptors"
@@ -4564,6 +4833,9 @@ msgid "{names} is still working on this project."
 msgid_plural "{names} are still working on this project."
 msgstr[0] "{names} 还在编辑这个项目。"
 
+msgid "{names} online"
+msgstr "{names} 在线"
+
 msgid "{names} play together without you."
 msgstr "{names} 都选了“一起”。你在单独听。"
 
@@ -4575,6 +4847,18 @@ msgstr "{name}  ·  位于  {position}"
 
 msgid "{name}   until  {position}"
 msgstr "{name}  ·  结束于  {position}"
+
+msgid "{name} exists already; choose another name"
+msgstr "{name}已经存在，请换一个名称"
+
+msgid "{name} is damaged"
+msgstr "{name}已损坏"
+
+msgid "{name} is not a Moss project"
+msgstr "{name}不是 Moss 项目"
+
+msgid "{name} is open in another copy of Moss; close it there first"
+msgstr "{name}已在另一个 Moss 中打开，请先在那里关闭它"
 
 msgid "{name} · {n} region selected"
 msgid_plural "{name} · {n} regions selected"
@@ -4644,6 +4928,12 @@ msgstr "{span} 拍"
 msgid "{span} ms"
 msgstr "{span} ms"
 
+msgid "{tonic} major"
+msgstr "{tonic} 大调"
+
+msgid "{tonic} minor"
+msgstr "{tonic} 小调"
+
 msgid "{tonic}maj"
 msgstr "{tonic}大调"
 
@@ -4662,6 +4952,9 @@ msgstr "{who} 打开了“一起播放”。"
 
 msgid "“{1}” is too large to be shared, so the others do not get it. Undo it, and do it again in several smaller steps."
 msgstr "“{1}”太大，无法共享，所以其他人收不到。请撤销它，再分成几个小步骤重做。"
+
+msgid "“{name}” already exists here. Choose another name."
+msgstr "这里已经有“{name}”。请换一个名称。"
 
 msgid "“{name}” at bar {bar}"
 msgstr "第 {bar} 小节的“{name}”"

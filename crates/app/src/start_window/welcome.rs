@@ -44,15 +44,19 @@ impl StartWindow {
             .text_size(px(33.))
             .line_height(relative(1.14))
             .font_weight(FontWeight::BOLD)
-            .child("Welcome to")
-            .child("Moss");
-        let open = large_button("open-panel", Icon::Folder, "Open…", "Project on this Mac")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenPanel)));
+            .child(t!("Welcome to\nMoss"));
+        let open = large_button(
+            "open-panel",
+            Icon::Folder,
+            t!("Open…"),
+            t!("Project on this Mac"),
+        )
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenPanel)));
         let join = large_button(
             "join-invite",
             Icon::People,
-            "Join",
-            "Invitation or server link",
+            t!("Join"),
+            t!("Invitation or server link"),
         )
         .on_click(cx.listener(|this, _, window, cx| this.show_join(window, cx)));
         let buttons = div()

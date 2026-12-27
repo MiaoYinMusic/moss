@@ -16,10 +16,16 @@ crates/plugin-host/src/process/client.rs "cannot start a plugin process: {why}"
 crates/plugin-host/src/process/client.rs "the plugin {how}"
 
 # The command line, the report for GitHub, a benchmark, and what a wrong language file says
-# in the build.
+# in the build. On Linux also why there cannot be a window.
 crates/app/src/args.rs
 crates/app/src/benchmark/mod.rs
 crates/app/src/issue_report.rs
+crates/app/src/macos_linux.rs ", "
+crates/app/src/macos_linux.rs "DISPLAY"
+crates/app/src/macos_linux.rs "Install the Vulkan driver for your graphics card."
+crates/app/src/macos_linux.rs "Moss found no Vulkan GPU to draw with. {ADVICE}"
+crates/app/src/macos_linux.rs "Moss found no Vulkan GPU, only {} drawing on the CPU. {ADVICE}"
+crates/app/src/macos_linux.rs "Moss needs a Wayland or X11 desktop, and none of {} is set."
 crates/ui-kit/src/words/plural.rs
 
 # Drawings, a font, and the names of places where keys work.
@@ -47,9 +53,16 @@ crates/app/src/project_window/inspector.rs "{text} ms"
 crates/app/src/project_window/new_stack.rs "FX"
 crates/app/src/project_window/people_panel.rs "0 dB"
 crates/app/src/project_window/people_panel.rs "{:+.0} dB"
+crates/app/src/start_window/stage.rs "{slow} BPM"
+crates/app/src/start_window/stage.rs "{slow}–{fast} BPM"
 
-# The name of a file.
+# Names of files and projects, and of a thread.
+crates/app/src/presenters/projects.rs "Untitled"
+crates/app/src/presenters/projects.rs "{} Copy.moss"
 crates/app/src/project_window/export_dialog.rs "Audio"
+crates/app/src/start_window.rs "Moss sessions"
+crates/app/src/start_window.rs "Untitled"
+crates/app/src/start_window.rs "Untitled {number}"
 
 # Units.
 crates/effects/src/parameter.rs "12 dB/oct"
