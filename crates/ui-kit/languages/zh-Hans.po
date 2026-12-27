@@ -7112,7 +7112,7 @@ msgid "cannot encode the Audio Unit settings"
 msgstr "音频单元的设置无法编码"
 
 msgid "cannot use {path}: {error}"
-msgstr "{error}，无法使用 {path}"
+msgstr "无法使用 {path}：{error}"
 
 msgid "check the key, velocity and sample ranges. Keep the loop inside the sample and its crossfade within half the loop"
 msgstr "请检查按键、力度和采样的范围。循环必须在采样之内，交叉渐变不能超过循环的一半"
