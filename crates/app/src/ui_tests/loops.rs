@@ -1,5 +1,6 @@
 //! Looping a region at its edge, and pasting regions one after the other.
 
+use gpui::{App, Window};
 use moss_project_model::{Clip, Loop};
 
 use super::*;
@@ -43,6 +44,103 @@ fn starts(r: &mut Rig) -> Vec<Ticks> {
 
 fn looped(r: &mut Rig, id: ClipId) -> (Loop, Ticks) {
     r.project(|p| p.clip(id).map(|c| (c.looped, c.repeats_until)).unwrap())
+}
+
+/// How the menu of these regions names what ⌘J does.
+fn join_entry(r: &mut Rig, ids: &[ClipId]) -> String {
+    r.document
+        .update(r.cx, |w, cx| w.select(None, ids.to_vec(), cx));
+    let labels = r.labels(Popup::Region);
+    let mut joins = labels.into_iter().filter(|label| label.starts_with("Join"));
+    let label = joins.next().unwrap();
+    assert_eq!(joins.next(), None);
+    label
+}
+
+fn can_join(r: &mut Rig) -> bool {
+    r.frames();
+    r.cx.update(|window, cx| window.is_action_available(&crate::commands::Join, cx))
+}
+
+fn set_loop(r: &mut Rig, id: ClipId, looped: Loop) {
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.loop_clips(&[id], looped)).unwrap();
+    });
+}
+
+const LOOPS: &str = "Join Loops into One Region";
+
+#[gpui::test]
+fn the_menu_joins_the_loops_of_notes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    let next = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_midi_clip(TRACK, 5 * BAR, BAR, "Next"))
+            .unwrap()
+    });
+    assert_eq!(join_entry(&mut r, &[id]), "Join Regions");
+    set_loop(&mut r, id, Loop::UntilNext);
+    assert_eq!(join_entry(&mut r, &[id]), LOOPS);
+    // Loop is on, but ends before anything repeats.
+    set_loop(&mut r, next, Loop::Until(6 * BAR));
+    assert_eq!(join_entry(&mut r, &[next]), "Join Regions");
+    set_loop(&mut r, next, Loop::Until(7 * BAR));
+    assert_eq!(join_entry(&mut r, &[id, next]), "Join Regions", "one track");
+    let elsewhere = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let track = e.add_track(TrackKind::Instrument, "Other", None)?;
+            e.add_midi_clip(track, 0, BAR, "Elsewhere")
+        })
+        .unwrap()
+    });
+    assert_eq!(join_entry(&mut r, &[id, elsewhere]), "Join Regions");
+    set_loop(&mut r, elsewhere, Loop::Until(2 * BAR));
+    assert_eq!(join_entry(&mut r, &[id, elsewhere]), "Join Regions");
+    assert!(r.labels(Popup::Edit).iter().any(|l| l == "Join Regions"));
+
+    let at = r.at(BAR * 3 / 2, 0);
+    r.right_click(at);
+    r.click_widget("Join Regions");
+    let [joined, _] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_eq!(looped(&mut r, joined), (Loop::Off, 5 * BAR));
+    assert_eq!(starts(&mut r), [BAR, 5 * BAR]);
+    r.press("cmd-z", false);
+    assert_eq!(looped(&mut r, id), (Loop::UntilNext, 5 * BAR));
+
+    // The key does the same, and nothing for a region that stands alone.
+    join_entry(&mut r, &[id]);
+    r.frames();
+    r.press("cmd-j", false);
+    let joined = r.selected()[0];
+    assert_eq!(looped(&mut r, joined), (Loop::Off, 5 * BAR));
+    assert!(!can_join(&mut r));
+}
+
+#[gpui::test]
+fn the_menu_joins_the_loops_of_a_recording(cx: &mut TestAppContext) {
+    let (mut r, drums) = audio::drums(cx);
+    let (track, start) = r.clip(drums);
+    assert_eq!(join_entry(&mut r, &[drums]), "Join Regions");
+    let end = r.project(|p| p.clip(drums).unwrap().end()) + BAR;
+    set_loop(&mut r, drums, Loop::Until(end));
+    assert_eq!(join_entry(&mut r, &[drums]), LOOPS);
+    assert!(can_join(&mut r));
+    let packs = |window: &mut Window, cx: &mut App| {
+        window.is_action_available(&crate::commands::PackTakes, cx)
+    };
+    assert!(!r.cx.update(packs), "a take folder needs two");
+    let at = r.at(start + BAR / 4, 0);
+    r.right_click(at);
+    r.click_widget(LOOPS);
+    takes::finish_join(&mut r);
+    let [joined] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_ne!(joined, drums);
+    assert_eq!(r.clip(joined), (track, start));
+    assert_eq!(looped(&mut r, joined), (Loop::Off, end));
 }
 
 #[gpui::test]

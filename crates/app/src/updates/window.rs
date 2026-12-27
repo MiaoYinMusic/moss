@@ -5,6 +5,7 @@ use gpui::{
     InteractiveText, KeyDownEvent, LineFragment, Render, StyledText, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
+use moss_ui_kit::words::Text;
 
 use super::notes::{self, Block, Kind};
 use super::{Updates, Version};
@@ -87,7 +88,7 @@ pub(super) fn open(offer: Option<Version>, mut blocks: Vec<Block>, cx: &mut App)
         return;
     }
     if blocks.is_empty() {
-        blocks = notes::parse("No release notes are available for this version.");
+        blocks = notes::parse(t!("No release notes are available for this version."));
     }
     if let Some(handle) = handle(cx) {
         let same = handle.update(cx, |view, window, _| {
@@ -105,8 +106,8 @@ pub(super) fn open(offer: Option<Version>, mut blocks: Vec<Block>, cx: &mut App)
     }
     cx.global_mut::<Opening>().busy = true;
     let title = match offer {
-        Some(version) => format!("Moss {version} is ready."),
-        None => format!("What's New in Moss {}", Version::current()),
+        Some(version) => t!("Moss {version} is ready.", version),
+        None => t!("What's New in Moss {version}", version = Version::current()),
     };
     let bounds = size(px(WIDTH), height(&blocks, cx));
     let options = WindowOptions {
@@ -270,14 +271,15 @@ fn row(index: usize, block: &Block) -> Div {
 }
 
 impl NotesWindow {
-    fn default_button(&self) -> &'static str {
+    fn default_button(&self) -> Text {
         if self.offer.is_some() {
-            "Restart Now"
+            n!("Restart Now")
         } else {
-            "OK"
+            n!("OK")
         }
     }
 
+    /// By the English name of the button.
     fn answer(&self, name: &str, window: &mut Window, cx: &mut App) {
         window.remove_window();
         if self.offer.is_some() && self.offer == super::ready(cx) {
@@ -293,11 +295,12 @@ impl NotesWindow {
 impl Render for NotesWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let default = self.default_button();
+        let later = n!("When I Quit");
         div()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "enter" => view.answer(default, window, cx),
+                    "enter" => view.answer(default.0, window, cx),
                     "escape" => window.remove_window(),
                     "w" if event.keystroke.modifiers.platform => window.remove_window(),
                     _ => return,
@@ -345,14 +348,14 @@ impl Render for NotesWindow {
                     .px_6()
                     .py_4()
                     .when(self.offer.is_some(), |bar| {
-                        bar.child(
-                            widgets::button("later", "When I Quit").on_click(cx.listener(
-                                |view, _, window, cx| view.answer("When I Quit", window, cx),
-                            )),
-                        )
+                        bar.child(widgets::button("later", later.look_up()).on_click(
+                            cx.listener(move |view, _, window, cx| {
+                                view.answer(later.0, window, cx)
+                            }),
+                        ))
                     })
-                    .child(widgets::primary("accept", default).on_click(
-                        cx.listener(move |view, _, window, cx| view.answer(default, window, cx)),
+                    .child(widgets::primary("accept", default.look_up()).on_click(
+                        cx.listener(move |view, _, window, cx| view.answer(default.0, window, cx)),
                     )),
             )
     }

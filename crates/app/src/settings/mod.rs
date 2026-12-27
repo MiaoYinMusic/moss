@@ -210,9 +210,9 @@ impl Settings {
         settings.save(folder)?;
         Ok((
             settings,
-            Some(format!(
-                "Moss restored the defaults. The damaged settings are in {}.",
-                backup.display()
+            Some(t!(
+                "Moss restored the defaults. The damaged settings are in {file}.",
+                file = backup.display()
             )),
         ))
     }
@@ -221,7 +221,7 @@ impl Settings {
         if !self.valid() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Invalid settings",
+                n!("Invalid settings").0,
             ));
         }
         fs::create_dir_all(folder)?;

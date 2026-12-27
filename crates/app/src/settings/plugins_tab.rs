@@ -12,9 +12,10 @@ use gpui::{
 };
 use moss_plugin_host::{BundleState, Format, PluginLibrary, ScanError, ScanProgress};
 use moss_project_session::PluginFavorites;
+use moss_ui_kit::words::{self, Text};
 
 use crate::favorites::{self, FavoritesMenu, Named, Subject};
-use crate::mixer::plugin_menu::PluginCatalog;
+use crate::mixer::plugin_menu::{PluginCatalog, matches_query};
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{
     agents::plugins::{self, Home},
@@ -37,9 +38,9 @@ pub(crate) fn show_skipped(skipped: &[PathBuf], cx: &mut App) {
             .iter()
             .map(|p| p.display().to_string())
             .collect::<Vec<_>>();
-        cx.set_global(HomeError(format!(
-            "Skipped {}. Check permissions or add the original bundle again.",
-            paths.join(", ")
+        cx.set_global(HomeError(t!(
+            "Skipped {files}. Check permissions or add the original bundle again.",
+            files = paths.join(t!(", " as list))
         )));
     }
 }
@@ -90,16 +91,19 @@ pub fn install(args: &crate::args::Args, folder: &Path, cx: &mut App) {
                     cx.set_global(home);
                 }
                 Err(e) => {
-                    cx.set_global(HomeError(format!(
-                        "Check the Plug-ins folder in this profile. {e}"
+                    let error = words::say(&e.to_string());
+                    cx.set_global(HomeError(t!(
+                        "Check the Plug-ins folder in this profile. {error}",
+                        error
                     )));
                 }
             }
             share(library, cx)
         }
-        Err(e) => cx.set_global(Installed(Err(format!(
-            "Cannot open the plug-in library. Check permissions on {} and reopen Moss. {e}",
-            file.display()
+        Err(e) => cx.set_global(Installed(Err(t!(
+            "Cannot open the plug-in library. Check permissions on {file} and reopen Moss. {error}",
+            file = file.display(),
+            error = words::say(&e.to_string())
         )))),
     }
 }
@@ -124,13 +128,13 @@ pub(crate) fn share(library: PluginLibrary, cx: &mut App) {
 
 struct Row {
     path: PathBuf,
-    /// None before a bundle has been scanned.
+    /// None before a bundle has been scanned, like `kind`.
     key: Option<String>,
     name: String,
     maker: String,
     format: &'static str,
-    kind: &'static str,
-    state: &'static str,
+    kind: Option<Text>,
+    state: Text,
     enabled: bool,
     comes_with_moss: bool,
     warning: bool,
@@ -179,10 +183,7 @@ fn moss_rows(query: &str) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let choices = PluginCatalog::default().choices.into_iter();
     let mut rows: Vec<_> = choices
-        .filter(|choice| {
-            let text = format!("{} moss {}", choice.name, choice.category).to_lowercase();
-            query.split_whitespace().all(|word| text.contains(word))
-        })
+        .filter(|choice| matches_query(choice, &query))
         .map(|choice| Row {
             // Only tells the rows apart.
             path: PathBuf::from(&choice.key),
@@ -190,19 +191,19 @@ fn moss_rows(query: &str) -> Vec<Row> {
             name: choice.name,
             maker: choice.vendor,
             format: "—",
-            kind: if choice.midi.is_some() {
-                "MIDI FX"
+            kind: Some(if choice.midi.is_some() {
+                n!("MIDI FX")
             } else if choice.instrument {
-                "Instrument"
+                n!("Instrument")
             } else {
-                "Audio FX"
-            },
-            state: "Ready",
+                n!("Audio FX")
+            }),
+            state: n!("Ready"),
             enabled: true,
             comes_with_moss: true,
             warning: false,
             can_retry: false,
-            detail: "Comes with Moss.".into(),
+            detail: t!("Comes with Moss.").into(),
         })
         .collect();
     rows.sort_by_cached_key(|row| row.name.to_lowercase());
@@ -219,15 +220,15 @@ fn add_rows(
     use BundleState::*;
     let file = path.file_stem().unwrap_or_default().to_string_lossy();
     let state = match status {
-        Ready(_) => "Ready",
-        Waiting => "Waiting",
-        Scanning => "Scanning…",
-        SwitchedOff => "Off",
+        Ready(_) => n!("Ready"),
+        Waiting => n!("Waiting"),
+        Scanning => n!("Scanning…"),
+        SwitchedOff => n!("Off"),
         NeedsAttention { reason } => match reason {
-            ScanError::TimedOut => "⚠ Licence window?",
-            ScanError::Crashed(_) => "Crashed",
-            ScanError::WrongArchitecture => "Incompatible",
-            ScanError::Failed(_) => "Needs Attention",
+            ScanError::TimedOut => n!("⚠ Licence window?"),
+            ScanError::Crashed(_) => n!("Crashed"),
+            ScanError::WrongArchitecture => n!("Incompatible"),
+            ScanError::Failed(_) => n!("Needs Attention"),
         },
     };
 
@@ -235,29 +236,33 @@ fn add_rows(
         let class = classes.get(index);
         let name = class.map_or(file.as_ref(), |p| &p.name);
         let maker = class.map_or("—", |p| &p.vendor);
-        let kind = match class {
-            Some(p) if p.is_instrument() => "Instrument",
-            Some(_) => "Audio FX",
-            None => "—",
-        };
+        let kind = class.map(|p| match p.is_instrument() {
+            true => n!("Instrument"),
+            false => n!("Audio FX"),
+        });
         let standard = class.map_or_else(|| bundle_format(path), |p| p.id.format);
         let format = standard.name();
-        let text = format!("{name} {maker} {file} {kind} {state} {format}").to_lowercase();
+        // The words of Moss in both languages.
+        let shown = kind.into_iter().chain([state]);
+        let shown: String = shown
+            .flat_map(|word| [" ", word.0, " ", word.look_up()])
+            .collect();
+        let text = format!("{name} {maker} {file} {format}{shown}").to_lowercase();
         if !query.split_whitespace().all(|word| text.contains(word)) {
             continue;
         }
         let detail = match status {
             NeedsAttention {
                 reason: ScanError::TimedOut,
-            } => "Timed out. Check the licence and choose Scan Again.".into(),
-            NeedsAttention { reason } => reason.to_string(),
+            } => t!("Timed out. Check the licence and choose Scan Again.").into(),
+            NeedsAttention { reason } => words::say(&reason.to_string()),
             _ if standard == Format::AudioUnit => {
-                "Audio Units · Updated automatically by macOS".into()
+                t!("Audio Units · Updated automatically by macOS").into()
             }
-            _ if classes.len() > 1 => format!(
-                "{}   ·   Switching affects all {} plug-ins in this bundle.",
-                path.file_name().unwrap_or_default().to_string_lossy(),
-                classes.len()
+            _ if classes.len() > 1 => t!(
+                "{file}   ·   Switching affects all {count} plug-ins in this bundle.",
+                file = path.file_name().unwrap_or_default().to_string_lossy(),
+                count = classes.len()
             ),
             _ => path.display().to_string(),
         };
@@ -371,7 +376,7 @@ pub struct PluginsTab {
 
 impl PluginsTab {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new("Search Plug-ins", cx));
+        let search = cx.new(|cx| TextField::new(t!("Search Plug-ins"), cx));
         cx.subscribe(&search, |this, _, event, cx| {
             if let TextFieldEvent::Changed = event {
                 this.kept.clear();
@@ -446,14 +451,14 @@ impl PluginsTab {
             if let Some(home) = cx.try_global::<Home>() {
                 for row in &mut self.rows {
                     if let Some(agent) = home.added_by(&row.path) {
-                        row.maker = format!("Added by {agent}");
+                        row.maker = t!("Added by {agent}", agent);
                         row.detail = format!("{} · {}", row.maker, row.path.display());
                         row.can_retry = false;
                     }
                     if let Some((state, detail)) = home.blocked(&row.path) {
                         row.state = state;
                         row.warning = true;
-                        row.detail = detail.into();
+                        row.detail = detail.look_up().into();
                     }
                 }
             }
@@ -467,7 +472,7 @@ impl PluginsTab {
     #[cfg(all(test, unix))]
     pub(crate) fn shown(&self) -> Vec<(&str, &str)> {
         let rows = self.rows.iter();
-        rows.map(|row| (row.state, row.detail.as_str())).collect()
+        rows.map(|row| (row.state.0, row.detail.as_str())).collect()
     }
 
     fn selected_row(&self) -> Option<&Row> {
@@ -493,28 +498,29 @@ impl PluginsTab {
     /// How many plug-ins there are in what the table shows, or how far the scan is.
     pub(crate) fn status(&self, library: &PluginLibrary) -> String {
         let progress = library.progress();
-        let plugins = |count| match count {
-            1 => "1 plug-in".to_owned(),
-            count => format!("{count} plug-ins"),
-        };
+        let plugins = |count: usize| t!(count, "{n} plug-in" | "{n} plug-ins");
         if matches!(self.shown, Shown::Favorites | Shown::Group(_)) {
             match self.count {
                 (all, 0) => plugins(all),
-                (all, gone) => format!("{}, {gone} not available", plugins(all)),
+                (all, gone) => t!(
+                    all,
+                    "{n} plug-in, {gone} not available" | "{n} plug-ins, {gone} not available",
+                    gone
+                ),
             }
         } else if self.shown == Shown::Moss {
             plugins(moss_rows("").len())
         } else if progress.other_copy {
-            "Scanning in another copy of Moss…".into()
+            t!("Scanning in another copy of Moss…").into()
         } else if progress.done < progress.total {
-            let action = if progress.paused {
-                "Paused"
-            } else {
-                "Scanning"
-            };
-            format!("{action}   {} of {} bundles", progress.done, progress.total)
+            let ScanProgress { done, total, .. } = progress;
+            match progress.paused {
+                true => t!("Paused   {done} of {total} bundles", done, total),
+                false => t!("Scanning   {done} of {total} bundles", done, total),
+            }
         } else {
-            format!("{} available", plugins(library.plugins().len()))
+            let count = library.plugins().len();
+            t!(count, "{n} plug-in available" | "{n} plug-ins available")
         }
     }
 
@@ -580,9 +586,9 @@ impl PluginsTab {
     /// What the table shows, and a button for its group and for new ones.
     fn choice(&self, cx: &Context<Self>) -> Div {
         let mut choices = vec![
-            (Shown::Installed, "Installed".to_owned()),
+            (Shown::Installed, t!("Installed").to_owned()),
             (Shown::Moss, "Moss".into()),
-            (Shown::Favorites, "Favorites".into()),
+            (Shown::Favorites, t!("Favorites").into()),
         ];
         let favorites = favorites::current(cx);
         let groups = favorites.groups().iter().map(|group| group.name());
@@ -605,7 +611,7 @@ impl PluginsTab {
             Shown::Group(name) => Some(name.clone()),
             _ => None,
         };
-        let edit = widgets::button("edit-plugin-groups", "Groups…").on_click(cx.listener(
+        let edit = widgets::button("edit-plugin-groups", t!("Groups…")).on_click(cx.listener(
             move |this, event: &ClickEvent, window, cx| {
                 this.open_menu(Subject::Groups(group.clone()), event.position(), window, cx);
             },
@@ -626,9 +632,10 @@ impl PluginsTab {
             self.error = library.update(cx, |library, cx| {
                 let result = edit(library);
                 cx.notify();
-                result
-                    .err()
-                    .map(|e| format!("Couldn’t update the plug-in library. {e}"))
+                result.err().map(|error| {
+                    let error = words::say(&error.to_string());
+                    t!("Couldn’t update the plug-in library. {error}", error)
+                })
             });
             cx.notify();
         }
@@ -656,7 +663,8 @@ impl PluginsTab {
         let star = row.key.clone().map(|key| {
             let is_on = favorites::current(cx).is_starred(&key);
             let toggle = cx.listener(move |this, _, _, cx| {
-                this.error = favorites::toggle_star(&key, cx).err();
+                let error = favorites::toggle_star(&key, cx).err();
+                this.error = error.map(|error| words::say(&error));
                 cx.notify();
             });
             favorites::star(&row.name, is_on, selected, 14., name.clone(), toggle)
@@ -707,11 +715,11 @@ impl PluginsTab {
             .child(name_cell().child(row.name.clone()))
             .child(maker_cell().child(row.maker.clone()))
             .child(format_cell().child(row.format))
-            .child(kind_cell().child(row.kind))
+            .child(kind_cell().child(row.kind.map_or("—", Text::look_up)))
             .child(
                 state_cell()
                     .when(row.warning, |d| d.text_color(theme::cycle()))
-                    .child(row.state),
+                    .child(row.state.look_up()),
             )
             .child(star_cell().children(star))
     }
@@ -722,14 +730,14 @@ impl PluginsTab {
         let has_none = is_empty && self.search.read(cx).text().trim().is_empty();
         match self.shown {
             Shown::Favorites if has_none => {
-                "Choose Installed or Moss above, then click the star of a plug-in to add it."
+                t!("Choose Installed or Moss above, then click the star of a plug-in to add it.")
             }
             Shown::Group(_) if has_none => {
-                "Choose Installed or Moss above, then right-click a plug-in to add it."
+                t!("Choose Installed or Moss above, then right-click a plug-in to add it.")
             }
-            _ if progress.total == 0 => "After installing a plug-in, scan for new plug-ins.",
-            _ if is_empty => "Try a different name or maker.",
-            _ => "Select a plug-in to see its location or scan it again.",
+            _ if progress.total == 0 => t!("After installing a plug-in, scan for new plug-ins."),
+            _ if is_empty => t!("Try a different name or maker."),
+            _ => t!("Select a plug-in to see its location or scan it again."),
         }
     }
 
@@ -742,24 +750,25 @@ impl PluginsTab {
                     .is_some_and(|home| home.added_by(&row.path).is_some()) =>
             {
                 let folder = row.path.parent().unwrap().to_owned();
-                widgets::button("remove-plugin", "Move Bundle to Trash").on_click(cx.listener(
+                widgets::button("remove-plugin", t!("Move Bundle to Trash")).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        this.error = plugins::remove(&folder, cx).err();
+                        let error = plugins::remove(&folder, cx).err();
+                        this.error = error.map(|error| words::say(&error));
                         cx.notify();
                     },
                 ))
             }
             Some(row) if row.can_retry && !progress.other_copy => {
                 let path = row.path.clone();
-                widgets::button("scan-again", "Scan Again").on_click(cx.listener(
+                widgets::button("scan-again", t!("Scan Again")).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.change(cx, |library| library.rescan(std::slice::from_ref(&path)));
                     },
                 ))
             }
-            _ => widgets::placeholder("scan-again", "Scan Again"),
+            _ => widgets::placeholder("scan-again", t!("Scan Again")),
         };
-        let label = "Scan New and Failed Plug-ins";
+        let label = t!("Scan New and Failed Plug-ins");
         let all = if progress.scanning == 0 && !progress.other_copy {
             widgets::button("scan-failed", label).on_click(cx.listener(|this, _, _, cx| {
                 this.change(cx, PluginLibrary::scan_new_and_failed);
@@ -821,26 +830,23 @@ impl Render for PluginsTab {
             return div().text_color(theme::cycle()).child(
                 error
                     .cloned()
-                    .unwrap_or_else(|| "Plug-in library unavailable.".into()),
+                    .unwrap_or_else(|| t!("Plug-in library unavailable.").into()),
             );
         };
         let library = library.read(cx);
         let progress = library.progress();
         let status = self.status(library);
-        let error = self
-            .error
-            .as_deref()
-            .or(library.error())
-            .or_else(|| cx.try_global::<HomeError>().map(|e| e.0.as_str()))
-            .map(str::to_owned)
-            .or_else(|| favorites::problem(cx));
+        let error = (self.error.clone())
+            .or_else(|| library.error().map(words::say))
+            .or_else(|| cx.try_global::<HomeError>().map(|error| error.0.clone()))
+            .or_else(|| favorites::problem(cx).map(|error| words::say(&error)));
         let nothing = match self.shown {
-            _ if !self.search.read(cx).text().trim().is_empty() => "No matching plug-ins.",
-            Shown::Installed if progress.total == 0 => "No plug-ins installed.",
-            Shown::Installed | Shown::Moss => "No matching plug-ins.",
-            _ if self.count.0 > 0 => "None of these plug-ins is available.",
-            Shown::Favorites => "No favorites.",
-            Shown::Group(_) => "Nothing in this group.",
+            _ if !self.search.read(cx).text().trim().is_empty() => t!("No matching plug-ins."),
+            Shown::Installed if progress.total == 0 => t!("No plug-ins installed."),
+            Shown::Installed | Shown::Moss => t!("No matching plug-ins."),
+            _ if self.count.0 > 0 => t!("None of these plug-ins is available."),
+            Shown::Favorites => t!("No favorites."),
+            Shown::Group(_) => t!("Nothing in this group."),
         };
         let list = uniform_list(
             "library",
@@ -865,12 +871,12 @@ impl Render for PluginsTab {
                 line()
                     .bg(theme::control())
                     .text_xs()
-                    .child(div().w(px(30.)).flex_none().child("Use"))
-                    .child(name_cell().child("Name"))
-                    .child(maker_cell().child("Maker"))
-                    .child(format_cell().child("Format"))
-                    .child(kind_cell().child("Kind"))
-                    .child(state_cell().child("State"))
+                    .child(div().w(px(30.)).flex_none().child(t!("Use")))
+                    .child(name_cell().child(t!("Name")))
+                    .child(maker_cell().child(t!("Maker")))
+                    .child(format_cell().child(t!("Format")))
+                    .child(kind_cell().child(t!("Kind")))
+                    .child(state_cell().child(t!("State")))
                     .child(star_cell()),
             )
             .child(
@@ -918,15 +924,13 @@ impl Render for PluginsTab {
                         .child(
                             div()
                                 .text_color(theme::cycle())
-                                .child("Some plug-ins are waiting for a licence window."),
+                                .child(t!("Some plug-ins are waiting for a licence window.")),
                         )
-                        .child(
-                            widgets::button("continue-scan", "Continue").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.change(cx, PluginLibrary::resume);
-                                },
-                            )),
-                        ),
+                        .child(widgets::button("continue-scan", t!("Continue")).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.change(cx, PluginLibrary::resume);
+                            }),
+                        )),
                 )
             })
             .child(table)

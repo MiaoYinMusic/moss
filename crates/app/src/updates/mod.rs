@@ -106,8 +106,10 @@ impl Updates {
             self.installed_notes = release.notes.clone();
             self.show_notes = previous.is_none();
             if self.show_notes {
-                self.news
-                    .push(format!("Moss was updated to version {current}."));
+                (self.news).push(n!(
+                    "Moss was updated to version {version}.",
+                    version = current
+                ));
             }
             if let Err(error) = fs::write(saved, format!("{current}\n{}", self.installed_notes)) {
                 eprintln!("Could not save the release notes. {error}");
@@ -231,12 +233,17 @@ pub fn look(cx: &mut App) {
             return cx.update(|cx| finish(Ok(ready), cx));
         }
         if let Some(obstacle) = bundle.obstacle() {
-            let text = format!("Moss {} is out. {obstacle}", release.version);
+            let is_out = n!("Moss {version} is out.", version = release.version);
+            let text = format!("{is_out} {obstacle}");
             return cx.update(|cx| finish(Err(Problem::Lasting(text)), cx));
         }
         cx.update(|cx| {
             if cx.global::<Updates>().is_awaited {
-                say(format!("Moss downloads version {}.", release.version), cx);
+                let text = n!(
+                    "Moss downloads version {version}.",
+                    version = release.version
+                );
+                say(text, cx);
             }
         });
         let staged = cx.background_spawn(async move { source.fetch(&release) });
@@ -264,9 +271,10 @@ fn finish(result: Result<Option<Staged>, Problem>, cx: &mut App) {
             if is_awaited {
                 offer(cx);
             } else if is_new && application::updates_by_itself(cx) {
-                let text = format!(
+                let text = n!(
                     "Moss {version} is ready. You get it when you quit, or at once with \
-                     Moss > Update to Moss {version}."
+                     Moss > Update to Moss {version}.",
+                    version = version
                 );
                 say(text, cx);
             }
@@ -306,7 +314,7 @@ fn show_what_is_ready(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// In the project, or in the next one that is opened.
+/// In the project, or in the next one that is opened. The text is in English.
 fn say(text: String, cx: &mut App) {
     match application::project(cx).cloned() {
         Some(workspace) => workspace.update(cx, |workspace, cx| {
@@ -355,7 +363,12 @@ pub fn at_quit(cx: &App) {
         && (updates.is_wanted || application::updates_by_itself(cx))
         && let Err(problem) = updates.change_places(staged)
     {
-        let problem = format!("Moss {} could not be installed. {problem}", staged.version);
+        // In English, as the next Moss can have another language.
+        let failed = n!(
+            "Moss {version} could not be installed.",
+            version = staged.version
+        );
+        let problem = format!("{failed} {problem}");
         eprintln!("{problem}");
         let _ = fs::create_dir_all(&updates.source.folder);
         let _ = fs::write(updates.report(), problem);

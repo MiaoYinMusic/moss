@@ -11,7 +11,7 @@ use std::time::Duration;
 use freezing::*;
 use moss_media_files::write_wav;
 use moss_project_model::{
-    ClipId, NewTake, NewTakes, Plugin, StackKind, TrackId, TrackKind, UndoScope,
+    ClipId, Loop, NewTake, NewTakes, Plugin, StackKind, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
     BounceRange, BounceSource, Destination, Effect, ExportOptions, Format, FreezeState, GainMethod,
@@ -582,6 +582,10 @@ fn regions_of_a_frozen_track_are_neither_joined_nor_changed() {
     let mut rig = Rig::new("Anna");
     let (line, _) = bass(&mut rig);
     play_notes(&mut rig, line, BAR, BAR);
+    let last = rig.project().clips_on(line).find(|clip| clip.start == BAR);
+    let last = last.unwrap().id;
+    rig.edit(|e| e.loop_clips(&[last], Loop::Until(3 * BAR)))
+        .unwrap();
     let (voice, file) = sing(&mut rig);
     let clip = rig.project().clips_on(voice).next().unwrap().id;
     rig.edit(|e| e.split_clips(&[clip], BAR / 2)).unwrap();
@@ -609,6 +613,7 @@ fn regions_of_a_frozen_track_are_neither_joined_nor_changed() {
     let (notes, parts) = (on(&rig, line), on(&rig, voice));
     assert_eq!((notes.len(), parts.len()), (2, 2));
     assert_frozen(rig.join_regions(&notes, None).map(drop), "Bass");
+    assert_frozen(rig.join_regions(&[last], None).map(drop), "Bass");
     assert_frozen(rig.join_regions(&parts, None).map(drop), "Voice");
     assert_frozen(rig.flatten_and_merge(&[folder], None).map(drop), "Voice");
     let target = GainTarget {

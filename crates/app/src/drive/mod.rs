@@ -317,6 +317,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
                         window.draw(cx).clear(cx);
                     });
                 }
+                cx.update(|cx| marks::note_names(cx));
             }
         }
     }
@@ -330,6 +331,8 @@ fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx
     cx.set_global(Ending(script.outcome.clone()));
     if script.options.hidden {
         parts.output = moss_project_session::Output::Offline;
+        // The name of its audio device.
+        marks::never_translated("Offline");
         cx.set_global(Hidden);
     }
     // While this is there, no plugins are looked for that the script has not named.
@@ -825,6 +828,8 @@ impl Driver {
     }
 
     async fn execute(&mut self, action: Action<'_>, cx: &mut AsyncApp) -> Result<String> {
+        // It can close the song before the next picture.
+        cx.update(|cx| marks::note_names(cx));
         match action {
             Action::Windows => {
                 return Ok(windows(cx)?
@@ -893,6 +898,7 @@ impl Driver {
             Action::Key(verb, stroke) => self.press(verb, stroke, cx).await?,
             Action::Menu(path) => self.choose_in_menu(path, cx).await?,
             Action::Type(text) => {
+                marks::never_translated(text);
                 self.frame(cx)?;
                 self.update(cx, |w, cx| type_text(w, cx, text))??;
             }
@@ -916,6 +922,7 @@ impl Driver {
             }
             Action::Offer(version, path) => {
                 let notes = fs::read_to_string(self.script.with_file_name(path))?;
+                marks::never_translated(&notes);
                 cx.update(|cx| crate::updates::show_offer(version, &notes, cx));
             }
             Action::Choose(answer) => {

@@ -521,14 +521,12 @@ fn handshake(
             use rustls::CertificateError::{NotValidForName, NotValidForNameContext};
             let reason = match error {
                 rustls::Error::InvalidCertificate(NotValidForName | NotValidForNameContext { .. }) =>
-                    format!("The certificate of {host} is not valid for that name."),
+                    format!("The certificate of {host} is not valid for that name. The local network may be interfering. Check the network or ask the owner to check the server certificate."),
                 rustls::Error::InvalidCertificate(_) =>
-                    format!("Moss could not verify the certificate of {host}."),
+                    format!("Moss could not verify the certificate of {host}. The local network may be interfering. Check the network or ask the owner to check the server certificate."),
                 _ => return invalid(format!("Could not establish TLS with {host}. The local network may be blocking the connection. Check the network and server address.")),
             };
-            io::Error::new(io::ErrorKind::InvalidData, CertificateError(format!(
-                "{reason} The local network may be interfering. Check the network or ask the owner to check the server certificate."
-            )))
+            io::Error::new(io::ErrorKind::InvalidData, CertificateError(reason))
         })?;
     }
 }
