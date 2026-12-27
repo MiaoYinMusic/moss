@@ -209,21 +209,21 @@ impl Table {
     /// its full stop for a place in another one.
     fn known(&self, context: &str, english: &str) -> Option<String> {
         let patterns = self.patterns.get(context)?;
-        let find = |english: &str, is_capital| {
+        let find = |english: &str, is_capital, is_exact| {
             let bare = english.strip_suffix('.');
             let other = bare.map_or_else(|| format!("{english}."), str::to_owned);
             let ends = [english, &other];
-            // Exact ones first, as a pattern that ends with a value takes the full stop in.
-            let exact = ends.iter().find_map(|end| {
-                let entry = self.find(context, end)?;
-                Some((end, entry, vec![("n", "1".into())]))
-            });
-            let (end, entry, values) = exact.or_else(|| {
+            let (end, entry, values) = if is_exact {
+                ends.iter().find_map(|end| {
+                    let entry = self.find(context, end)?;
+                    Some((end, entry, vec![("n", "1".into())]))
+                })
+            } else {
                 let of = |it: &Pattern| {
                     (ends.iter()).find_map(|end| Some((end, it.entry, it.values(end)?)))
                 };
                 patterns.iter().find_map(of)
-            })?;
+            }?;
             let said = self.fill(entry, &values, is_capital);
             if *end == english {
                 return Some(said);
@@ -234,8 +234,11 @@ impl Table {
                 None => said.strip_suffix(stop).unwrap_or(&said).to_owned(),
             })
         };
-        let small = || with_first(english, |c| c.to_lowercase().collect());
-        find(english, false).or_else(|| find(&small(), true))
+        let small = with_first(english, |c| c.to_lowercase().collect());
+        // Exact ones first, as a pattern with a value at one end takes in what stands there.
+        [true, false].into_iter().find_map(|is_exact| {
+            find(english, false, is_exact).or_else(|| find(&small, true, is_exact))
+        })
     }
 
     /// Several messages can come joined. As few sentences as possible stay English, and the
@@ -857,6 +860,10 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  server's owner."
             ),
             format!("{server}It stopped answering."),
+            format!(
+                "{server}Moss could not verify the certificate of 1.2. The local network may be \
+                 interfering. Check the network or ask the owner to check the server certificate."
+            ),
             format!("{server}This project has too many open connections on the sharing server."),
             format!("{mac}(It stopped answering.)"),
             format!("{mac}(Connection closed. Check the invite and reconnect.)"),
@@ -897,6 +904,16 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         ] {
             assert_eq!(table.say(english), english);
         }
+    }
+
+    #[test]
+    fn a_name_that_somebody_gave_stays_even_if_it_is_a_word_of_the_window() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        let said = table.say("Making “Song” from the template “Empty”…");
+        assert_eq!(said, "正在用模板“Empty”创建“Song”…");
+        let said = table.say("This project connects to Key. Connect?");
+        assert_eq!(said, "这个项目通过 Key 共享。要连接吗？");
     }
 
     #[test]

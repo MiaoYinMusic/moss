@@ -218,7 +218,7 @@ impl Settings {
         if !self.valid() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                t!("Invalid settings"),
+                n!("Invalid settings").0,
             ));
         }
         fs::create_dir_all(folder)?;

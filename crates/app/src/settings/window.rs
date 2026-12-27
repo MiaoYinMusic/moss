@@ -1561,7 +1561,7 @@ impl SettingsWindow {
         if !link {
             form = form
                 .child(
-                    row(t!("Key" as server))
+                    row(t!("Key" as server_key))
                         .child(
                             widgets::findable(div().relative(), "server-key", "")
                                 .debug_selector(|| "server-key".into())

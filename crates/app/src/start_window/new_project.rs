@@ -162,7 +162,7 @@ impl StartWindow {
         let is_chosen = self.template.as_ref() == template;
         let (id, name) = match template {
             Some(template) => ("template", template.name.clone()),
-            None => ("template-empty", t!("Empty" as template).into()),
+            None => ("template-empty", t!("Empty" as tile).into()),
         };
         let selector = match i {
             0 => id.into(),

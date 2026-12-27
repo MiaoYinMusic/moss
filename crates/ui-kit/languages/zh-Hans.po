@@ -1229,7 +1229,7 @@ msgstr "编辑器"
 msgid "Empty"
 msgstr "空"
 
-msgctxt "template"
+msgctxt "tile"
 msgid "Empty"
 msgstr "空项目"
 
@@ -1256,6 +1256,9 @@ msgstr "请为“目标电平”输入一个数字。"
 
 msgid "Enter a project name."
 msgstr "请输入项目名称。"
+
+msgid "Enter a server key with exactly 64 hexadecimal characters."
+msgstr "请输入完整的服务器密钥，它正好有 64 个十六进制字符。"
 
 msgid "Enter a shorter template name."
 msgstr "请输入较短的模板名称。"
@@ -1834,7 +1837,7 @@ msgctxt "music"
 msgid "Key"
 msgstr "调"
 
-msgctxt "server"
+msgctxt "server_key"
 msgid "Key"
 msgstr "密钥"
 
@@ -2247,8 +2250,12 @@ msgstr "无法在这台 Mac 上开始共享。请再试一次。"
 msgid "Moss could not start the call. Close the project and open it again."
 msgstr "无法开始通话。请关闭项目再重新打开。"
 
-msgid "Moss could not verify the certificate of {host}."
-msgstr "Moss 无法验证 {host} 的证书。"
+msgid "Moss could not verify the certificate of {host}. The local network may be interfering. Check the network or ask the owner to check the server certificate."
+msgstr "Moss 无法验证 {host} 的证书。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
+
+msgctxt "reason"
+msgid "Moss could not verify the certificate of {host}. The local network may be interfering. Check the network or ask the owner to check the server certificate."
+msgstr "Moss 无法验证 {host} 的证书。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
 
 msgid "Moss couldn’t check {path}. Choose another folder. {error}"
 msgstr "Moss 无法检查 {path}。请选择其他文件夹。{error}"
@@ -4216,8 +4223,12 @@ msgstr "音频单元拒绝了这个值（{status}）。请选择其他值。"
 msgid "The app that should be {name} is another version."
 msgstr "这个应为 {name} 的 app 是另一个版本。"
 
-msgid "The certificate of {host} is not valid for that name."
-msgstr "{host} 的证书与这个名称不符。"
+msgid "The certificate of {host} is not valid for that name. The local network may be interfering. Check the network or ask the owner to check the server certificate."
+msgstr "{host} 的证书与这个名称不符。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
+
+msgctxt "reason"
+msgid "The certificate of {host} is not valid for that name. The local network may be interfering. Check the network or ask the owner to check the server certificate."
+msgstr "{host} 的证书与这个名称不符。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
 
 msgid "The chord before this one was deleted."
 msgstr "前一个和弦已被删除。"
@@ -4534,6 +4545,9 @@ msgstr "这台服务器没有服务器密钥，所以无法列出共享项目。
 
 msgid "This server link is not complete. Copy the full moss+server:// link from the server owner."
 msgstr "这个服务器链接不完整。请让服务器的所有者重新发送完整的 moss+server:// 链接。"
+
+msgid "This server needs its server key to share a new project. Enter it in Settings → Sharing."
+msgstr "要在这台服务器上共享新项目，需要正确的服务器密钥。请在“设置 > 共享”中输入。"
 
 msgid "This server runs an older version of Moss, without a list of sessions. Ask the owner to update the sharing server."
 msgstr "这台服务器运行的 Moss 版本较旧，没有共享项目列表。请让所有者更新共享服务器。"
@@ -5438,18 +5452,6 @@ msgctxt "why"
 msgid "{name} changed since you allowed it. Answer in the Moss window. After a decline, let it ask again in Settings → Agents"
 msgstr "{name} 在你允许之后有了改动。请在 Moss 窗口中回答。如果你拒绝了，可以在“设置 > 智能体”中允许它再次询问"
 
-msgid "{name} exists already; choose another name"
-msgstr "{name}已经存在，请换一个名称"
-
-msgid "{name} is damaged"
-msgstr "{name}已损坏"
-
-msgid "{name} is not a Moss project"
-msgstr "{name}不是 Moss 项目"
-
-msgid "{name} is open in another copy of Moss; close it there first"
-msgstr "{name}已在另一个 Moss 中打开，请先在那里关闭它"
-
 msgid "{name} wants to work in this project"
 msgstr "{name} 想在这个项目中工作"
 
@@ -5579,8 +5581,14 @@ msgstr "这里已经有“{name}”。请换一个名称。"
 msgid "“{name}” at bar {bar}"
 msgstr "第 {bar} 小节的“{name}”"
 
+msgid "“{name}” exists already; choose another name"
+msgstr "“{name}”已经存在，请换一个名称"
+
 msgid "“{name}” has been moved or replaced. Moss has left everything as it is."
 msgstr "“{name}”已被移走或替换。Moss 没有改动任何文件。"
+
+msgid "“{name}” is damaged"
+msgstr "“{name}”已损坏"
 
 msgid "“{name}” is damaged or not a Moss project. Moss has left the folder as it is."
 msgstr "“{name}”已损坏，或者不是 Moss 项目。Moss 没有改动这个文件夹。"
@@ -5588,11 +5596,17 @@ msgstr "“{name}”已损坏，或者不是 Moss 项目。Moss 没有改动这�
 msgid "“{name}” is in the Trash. {error}"
 msgstr "“{name}”已移到废纸篓。{error}"
 
+msgid "“{name}” is not a Moss project"
+msgstr "“{name}”不是 Moss 项目"
+
 msgid "“{name}” is not a Moss project. Choose a folder that ends in .moss."
 msgstr "“{name}”不是 Moss 项目。请选择以 .moss 结尾的文件夹。"
 
 msgid "“{name}” is off the list, but not deleted. Open it again from {folder}."
 msgstr "“{name}”已从列表中移除，但没有删除。可以从 {folder} 重新打开。"
+
+msgid "“{name}” is open in another copy of Moss; close it there first"
+msgstr "“{name}”已在另一个 Moss 中打开，请先在那里关闭它"
 
 msgid "“{name}” is open. Close it and try again."
 msgstr "“{name}”正打开着。请先关闭它，再试一次。"
