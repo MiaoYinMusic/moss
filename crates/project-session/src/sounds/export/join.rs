@@ -6,7 +6,7 @@ use moss_audio_engine::{FRAME_EPSILON, PlanClip};
 use moss_media_files::{Format, MediaError, Peaks, Sound, Store, write_wav};
 use moss_project_model::{
     AudioSpan, Bpm, Clip, ClipId, EditError, Editor, FileHash, MAX_TIME, NewRecording, Project,
-    SAMPLE_RATE, SELECT_TO_JOIN, Ticks, TrackId, TrackKind,
+    SAMPLE_RATE, Ticks, TrackId, TrackKind,
 };
 
 use super::bounce_in_place::same_region;
@@ -80,12 +80,16 @@ impl Session {
             tracks.entry(c.track).or_default().push(c);
         }
         if tracks.is_empty() {
-            return Err(SessionError::say(SELECT_TO_JOIN));
+            return Err(SessionError::say("Select the regions to join."));
         }
         let mut groups = Vec::new();
         for track in p.track_order() {
             if let Some(clips) = tracks.remove(&track.id) {
-                groups.push(Group::new(&clips, &track.name, How::Join));
+                let name = match clips[..] {
+                    [one] => &one.name,
+                    _ => &track.name,
+                };
+                groups.push(Group::new(&clips, name, How::Join));
             }
         }
         for group in &mut groups {
