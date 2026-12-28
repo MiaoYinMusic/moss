@@ -16,6 +16,7 @@ use moss_project_model::{
 
 use super::background_task::{Signals, Task};
 use super::export::offline_plugins::{Ensemble, Part, Problem};
+use super::plugins::built_in_effects::unknown_in;
 use super::plugins::slots::{WhyNot, why_not_here};
 use super::temporary_file::TemporaryFile;
 use super::{Sounds, Surroundings};
@@ -359,8 +360,9 @@ impl Renders {
         let notes = notes.into_iter().map(Work::Notes);
         let matches_build = |id: &SlotId| {
             project.slot(*id).is_some_and(|slot| {
-                slot.owner.is_none_or(|owner| owner == me)
-                    || slot.plugin_build == core.plugins.build(&slot.device).map(|(hash, _)| hash)
+                let build = || core.plugins.build(&slot.device).map(|(hash, _)| hash);
+                unknown_in(slot, project).is_none()
+                    && (slot.owner.is_none_or(|owner| owner == me) || slot.plugin_build == build())
             })
         };
         notes
@@ -623,6 +625,10 @@ impl Renders {
                 "“{}” needs a newer Moss.",
                 slot.device.name()
             )));
+        }
+        let mut slots = project.slots(track).iter().filter(|slot| !slot.bypassed);
+        if let Some(why) = slots.find_map(|slot| unknown_in(slot, project)) {
+            return Err(SessionError::Say(why));
         }
         let name = &found.name;
         let of_notes = project.first_segment(track);

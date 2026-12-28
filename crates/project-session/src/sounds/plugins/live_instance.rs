@@ -54,6 +54,8 @@ pub(in crate::sounds) struct Live {
     /// Of one of Moss's own effects.
     pub zones: Vec<moss_instruments::Sample>,
     pub knobs: Vec<(u16, f64)>,
+    /// Why this version cannot play it, see [`built_in_effects::unknown_in`].
+    pub unknown: Option<String>,
     /// The parameters of a plug-in that the project moves.
     curves: BTreeSet<u32>,
 
@@ -165,6 +167,7 @@ impl Live {
             first_is_due: false,
             zones: Vec::new(),
             knobs: Vec::new(),
+            unknown: None,
             curves: BTreeSet::new(),
             phase: Phase::Waiting,
             seat: ProcessorConnection::Nowhere,
@@ -429,6 +432,10 @@ impl Live {
         if !matches!(self.phase, Phase::Waiting) || !self.device.has_knobs() {
             return;
         };
+        if let Some(why) = self.unknown.clone() {
+            self.phase = Phase::Failed(why);
+            return;
+        }
         match built_in_effects::load(&self.device, &self.knobs, self.zones.clone()) {
             Ok((loaded, own)) => {
                 self.run(loaded);

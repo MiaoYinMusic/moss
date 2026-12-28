@@ -303,6 +303,9 @@ impl Sounds {
         if slot.device.needs_update() {
             return format!("“{name}” needs a newer Moss.");
         }
+        if let Some(why) = plugins::built_in_effects::unknown_in(slot, project) {
+            return why;
+        }
         if let SlotStatus::Crashed(why) = self.slot_state(core, slot.id).status {
             return format!("“{name}” failed. {why}");
         }

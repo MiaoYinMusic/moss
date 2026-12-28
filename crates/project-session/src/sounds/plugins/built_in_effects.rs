@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 
 use moss_effects::Parameter;
 use moss_plugin_host::{Health, KeyPress, Timing};
-use moss_project_model::{Automated, Device, Slot, SlotId};
+use moss_project_model::{Automated, Device, Project, Slot, SlotId};
 
 use super::live_instance::Loaded;
 use super::{LoadedPlugin, Reply};
 use crate::SAMPLE_RATE;
-use crate::effects::{effect_of, instrument_of};
+use crate::effects::{effect_of, instrument_of, parameter, parameters};
 use crate::state::Core;
 
 /// The engine may play by an old plan for this long.
@@ -33,6 +33,29 @@ impl Controls {
     }
 }
 
+/// What to say if this version cannot play one of Moss's own devices as the song wants it: it
+/// does not know the device, one of its knobs or an item of a list. What it knows alone would be
+/// a wrong sound, so then the slot is silent.
+pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<String> {
+    let has_knobs = slot.device.has_knobs() && slot.device.midi_effect().is_none();
+    let knows = |id, value| parameter(slot, id).is_some_and(|it| it.knows(value));
+    let knows_curve = |of| match (of, project.heard_curve(of)) {
+        (Automated::Knob(_, id), Some(curve)) => parameter(slot, id).is_some_and(|it| {
+            let mut points = curve.points().iter();
+            it.items().is_none() || points.all(|point| it.knows(it.from_unit(point.1)))
+        }),
+        _ => true,
+    };
+    let is_known = parameters(&slot.device).is_some()
+        && slot.knobs.iter().all(|(id, value)| knows(*id, *value))
+        && project.automated_knobs(slot.id).all(knows_curve);
+    (has_knobs && !is_known).then(|| update_to_use(&slot.device))
+}
+
+fn update_to_use(device: &Device) -> String {
+    format!("Update Moss to use “{}”.", device.name())
+}
+
 pub(in crate::sounds) fn load(
     device: &Device,
     knobs: &[(u16, f64)],
@@ -45,7 +68,7 @@ pub(in crate::sounds) fn load(
         let (processor, c) = moss_effects::create(effect, SAMPLE_RATE, knobs);
         (processor, Controls::Effect(c), effect.parameters())
     } else {
-        return Err(format!("Update Moss to use “{}”.", device.name()));
+        return Err(update_to_use(device));
     };
     let plugin = Own {
         latency: processor.latency(),
@@ -77,7 +100,16 @@ impl BuiltInEffect {
         let has_curve: BTreeSet<_> = (project.automated(slot.track).into_iter())
             .filter(|of| project.heard_curve(*of).is_some())
             .collect();
-        for parameter in self.parameters {
+        // An amount of a modulation counts as soon as it is or was in use.
+        let mut ids: BTreeSet<_> = self.parameters.iter().map(|it| it.id).collect();
+        ids.extend(self.set.keys());
+        ids.extend(slot.knobs.keys());
+        let moved = has_curve.iter().chain(core.mix.held.keys());
+        ids.extend(moved.filter_map(|of| match of {
+            Automated::Knob(of, id) if *of == slot.id => Some(*id),
+            _ => None,
+        }));
+        for parameter in ids.into_iter().filter_map(|id| parameter(slot, id)) {
             let of = Automated::Knob(slot.id, parameter.id);
             let held = core.mix.held.get(&of);
             let wanted = match held {
