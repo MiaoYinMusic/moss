@@ -72,6 +72,15 @@ struct Link {
     input: Ramp,
     /// How much of the sound is the effect.
     amount: Ramp,
+    /// The loudest that lately came in, and that went out.
+    peaks: [f32; 2],
+    /// How much softer the effect makes the sound.
+    softer: f32,
+    /// Makes it as much softer while the effect is away for a new order or type. It stays where
+    /// the effect was until that is back, so that nothing on the way hears a jump.
+    stand_in: Ramp,
+    /// The place in `links` of the one behind it, or `COUNT` for the end.
+    behind: usize,
 }
 
 impl Effects {
@@ -85,6 +94,10 @@ impl Effects {
             there: 0,
             input: Ramp::default(),
             amount: Ramp::default(),
+            peaks: [0.; 2],
+            softer: 1.,
+            stand_in: Ramp::still(1.),
+            behind: COUNT,
         };
         Self {
             links: [
@@ -122,14 +135,21 @@ impl Effects {
         if moves == 0 {
             (self.order, self.places) = (order, places);
         }
-        for (i, link) in self.links.iter_mut().enumerate() {
-            link.next(&now, self.fade, is_new, moves >> i & 1 == 1);
+        let moves = |i: usize| moves >> i & 1 == 1;
+        // From the last to the first.
+        let mut behind = COUNT;
+        for i in self.order.into_iter().rev() {
+            let link = &mut self.links[i];
+            let stays = link.there > 0 && !moves(i);
+            link.next(&now, self.fade, is_new, moves(i), behind);
+            behind = if stays { i } else { behind };
         }
     }
 
     /// Those that have to go away, or stay away, until this can be the order, as bits. As few
     /// as possible, and of two that change places the one whose knob was turned. But not the
-    /// compressor: the sound could be much louder without it.
+    /// compressor: echoes from before it would come out behind it, much too loud. So what it
+    /// passes goes away, and comes back empty.
     fn moves(&self, order: [usize; COUNT], places: [f64; COUNT]) -> usize {
         if order == self.order {
             return 0;
@@ -162,9 +182,11 @@ impl Effects {
         let Some(transport) = &self.transport else {
             return;
         };
-        for i in self.order {
-            let link = &mut self.links[i];
-            if link.runs {
+        for i in self.order.into_iter().chain([COUNT]) {
+            for link in self.links.iter().filter(|link| link.behind == i) {
+                link.stand_in(done, [&mut *left, &mut *right]);
+            }
+            if let Some(link) = self.links.get_mut(i).filter(|link| link.runs) {
                 link.run(transport, done, [&mut *left, &mut *right]);
             }
         }
@@ -177,13 +199,14 @@ impl Effects {
     pub fn silence(&mut self) {
         for link in &mut self.links {
             (link.runs, link.there) = (false, 0);
+            (link.softer, link.stand_in) = (1., Ramp::still(1.));
         }
         self.transport = None;
     }
 }
 
 impl Link {
-    fn next(&mut self, now: &Moment, fade: u32, is_new: bool, moves: bool) {
+    fn next(&mut self, now: &Moment, fade: u32, is_new: bool, moves: bool, behind: usize) {
         let knobs = now.knobs;
         let is_on = knobs.of(self.id) != 0.;
         let is_heard = self.there > 0;
@@ -191,6 +214,23 @@ impl Link {
             // It comes on, or has moved. Echoes from before a compressor would be too loud
             // behind it.
             self.effect.silence();
+        }
+        if self.there == fade {
+            // Nobody hears the stand-in yet. It never makes anything louder, and what is softer
+            // by 26 dB is as good as silent.
+            let [before, after] = self.peaks;
+            self.softer = match after / before {
+                softer if is_on && softer < 1. => softer.max(0.05),
+                _ => 1.,
+            };
+            self.behind = behind;
+            // They fall by 6 dB in 50 ms, which is longer than the lowest tones take.
+            self.peaks = self.peaks.map(|x| if x < 1e-9 { 0. } else { 0.99 * x });
+        } else {
+            self.peaks = [0.; 2];
+            if !is_on {
+                self.softer = (self.softer + 1. / fade as f32).min(1.);
+            }
         }
         let waits = self.effect.waits(now) && is_heard;
         // The last step of a fade begins where it is still heard.
@@ -208,11 +248,15 @@ impl Link {
         let mix = self.mix.map_or(1., |id| knobs.of(id) * 0.01);
         let input = if self.is_echo { there } else { 1. } as f32;
         let amount = (there * mix) as f32;
+        // As far as the effect is there, it does its part itself.
+        let softer = f64::from(self.softer);
+        let stand_in = (softer / (1. - there + there * softer)) as f32;
         (self.input, self.amount) = if is_new {
             (Ramp::still(input), Ramp::still(amount))
         } else {
             (self.input.to(input), self.amount.to(amount))
         };
+        self.stand_in = self.stand_in.to(stand_in);
         if self.runs {
             self.effect.next(now, is_heard);
         }
@@ -228,10 +272,24 @@ impl Link {
         }
         let [left, right] = &mut wet;
         (self.effect).run(transport, done, &mut left[..n], &mut right[..n]);
+        let [before, after] = &mut self.peaks;
         for (wet, side) in wet.iter().zip(sides) {
             for (i, (wet, x)) in wet.iter().zip(side).enumerate() {
                 let amount = self.amount.at(2 * (done + i));
+                *before = before.max(x.abs());
                 *x = *x * (1. - amount) + wet * amount;
+                *after = after.max(x.abs());
+            }
+        }
+    }
+
+    fn stand_in(&self, done: usize, sides: [&mut [f32]; 2]) {
+        if self.stand_in == Ramp::still(1.) {
+            return;
+        }
+        for side in sides {
+            for (i, x) in side.iter_mut().enumerate() {
+                *x *= self.stand_in.at(2 * (done + i));
             }
         }
     }
