@@ -3,12 +3,14 @@
 
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful,
-    Window, div, linear_color_stop, linear_gradient, prelude::*, px, relative,
+    KeyDownEvent, LineFragment, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
+    SharedString, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
+    relative,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::commands::as_mac;
 use crate::presenters::projects::ProjectStore;
 use crate::project_window::people_panel::PersonData;
 use crate::project_window::workspace::free_colour;
@@ -856,7 +858,7 @@ impl StartWindow {
             return;
         }
         let key = event.keystroke.key.as_str();
-        let modifiers = event.keystroke.modifiers;
+        let modifiers = as_mac(event.keystroke.modifiers);
         if modifiers == gpui::Modifiers::command() {
             match key {
                 "w" => cx.emit(StartEvent::Close),
@@ -980,12 +982,13 @@ impl StartWindow {
     }
 
     /// What went wrong with the form, or what Moss does or has done.
-    fn message(&self) -> Option<Stateful<Div>> {
+    fn message(&self, width: f32, window: &Window) -> Option<Stateful<Div>> {
         if let Some(error) = self.error.as_ref().filter(|_| !self.is_about_song()) {
-            return Some(message("start-error", error).text_color(theme::alarm()));
+            let error = message("start-error", error, width, window);
+            return Some(error.text_color(theme::alarm()));
         }
-        let note = self.note.as_ref()?;
-        Some(message("start-note", note).text_color(theme::text_dim()))
+        let note = message("start-note", self.note.as_ref()?, width, window);
+        Some(note.text_color(theme::text_dim()))
     }
 
     /// Whether the error is read on the stage.
@@ -1459,12 +1462,12 @@ fn dim(text: String) -> Div {
 }
 
 /// It never takes more than three lines, so there is always a place for it. The whole of it is
-/// in a tip.
-fn message(id: &'static str, text: &SharedString) -> Stateful<Div> {
+/// in a tip. `width` is what its place has.
+fn message(id: &'static str, text: &SharedString, width: f32, window: &Window) -> Stateful<Div> {
     let tip = widgets::tip(text.to_string());
-    let text = widgets::text(id, text.clone())
+    let text = widgets::text(id, without_middle(text, width, window))
         .w_full()
-        .text_size(px(11.5))
+        .text_size(px(MESSAGE_SIZE))
         .line_height(px(MESSAGE / 3.))
         .text_ellipsis()
         .line_clamp(3);
@@ -1473,6 +1476,35 @@ fn message(id: &'static str, text: &SharedString) -> Stateful<Div> {
 
 /// How high the place for a message is.
 const MESSAGE: f32 = 42.;
+const MESSAGE_SIZE: f32 = 11.5;
+/// How wide its places are.
+const ON_STAGE: f32 = 414.;
+const BESIDE_CREATE: f32 = 181.;
+const BELOW_LINK: f32 = 244.;
+
+/// What does not fit into three lines of a message loses its middle, mostly the way to a file.
+/// It begins with what went wrong, and ends with the reason, which gets two of them.
+fn without_middle(text: &SharedString, width: f32, window: &Window) -> SharedString {
+    let system = window.text_system();
+    let mut wrapper = system.line_wrapper(widgets::font(), px(MESSAGE_SIZE));
+    let mut fits = |text: &str| {
+        let text = [LineFragment::text(text)];
+        let breaks = wrapper.wrap_line(&text, px(width), Default::default());
+        breaks.count() < 3
+    };
+    if fits(text) {
+        return text.clone();
+    }
+    let letters: Vec<char> = text.chars().collect();
+    let shortened = |kept: usize| {
+        let (start, end) = (kept / 3, letters.len() - (kept - kept / 3));
+        let [start, end] = [&letters[..start], &letters[end..]].map(String::from_iter);
+        format!("{}…{}", start.trim_end(), end.trim_start())
+    };
+    let kept: Vec<usize> = (0..letters.len()).collect();
+    let most = kept.partition_point(|kept| fits(&shortened(*kept)));
+    shortened(most.saturating_sub(1)).into()
+}
 
 /// As one says it: without the way to the home folder. Windows has no sign for that folder.
 pub fn shown(folder: &Path) -> String {
@@ -1574,12 +1606,16 @@ impl Render for StartWindow {
             .child(self.toolbar(cx))
             .child(page)
             .when(self.has_footer(cx), |it| it.child(self.footer(cx)));
-        div()
+        #[cfg(target_os = "linux")]
+        let chooser = crate::app_menu_linux::above(chooser);
+        let window = div()
             .size_full()
+            .font(widgets::font())
             .text_size(px(13.0))
             .text_color(theme::text())
             .child(chooser)
-            .children(self.open_menu(cx))
+            .children(self.open_menu(cx));
+        widgets::below_questions(window)
     }
 }
 
@@ -1750,7 +1786,7 @@ pub(crate) mod preview {
                                 people,
                                 together: Some(Together::pretend(Me::Here, &["Jamie"], 1)),
                                 call: Some(CallData {
-                                    on: true,
+                                    on: Some(true),
                                     problem: None,
                                 }),
                                 started_by: Some("Jamie Rivera".into()),
@@ -1938,6 +1974,7 @@ pub(crate) mod preview {
 mod tests {
     use super::*;
     use crate::presenters::support::Rig;
+    use crate::project_window::layout::MENUS_HEIGHT;
     use gpui::{ClipboardItem, EntityInputHandler, TestAppContext, VisualTestContext, size};
     use std::path::Path;
 
@@ -1990,7 +2027,7 @@ mod tests {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
         let mut events = cx.events(&view);
-        cx.simulate_resize(size(px(800.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470. + MENUS_HEIGHT)));
         cx.simulate_keystrokes("down down enter");
         assert!(events.try_recv().is_err());
         assert!(cx.debug_bounds("forget-1").is_none(), "it is on the stage");
@@ -2048,7 +2085,7 @@ mod tests {
     fn a_project_begins_from_the_chosen_template(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(800.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470. + MENUS_HEIGHT)));
         let mut events = cx.events(&view);
         let mut begins = |name: &str, from: &str| {
             let event = events.try_recv();
@@ -2090,7 +2127,7 @@ mod tests {
     fn a_song_and_a_template_are_two_choices(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.simulate_resize(size(px(800.), px(600. + MENUS_HEIGHT)));
         let mut events = cx.events(&view);
         press(cx, "template-1", MouseButton::Left, 1);
         press(cx, "recent-2", MouseButton::Left, 1);
@@ -2137,7 +2174,7 @@ mod tests {
     fn command_return_opens_the_song_and_creates_nothing(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.simulate_resize(size(px(800.), px(600. + MENUS_HEIGHT)));
         let mut events = cx.events(&view);
         let mut opens = |name: &str| {
             let event = events.try_recv();
@@ -2148,22 +2185,22 @@ mod tests {
             assert!(events.try_recv().is_err());
         };
         // The newest one, while the name has the keys.
-        cx.simulate_keystrokes("cmd-enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-enter"));
         opens("Verse");
         cx.simulate_input("Song");
         press(cx, "template-1", MouseButton::Left, 1);
-        cx.simulate_keystrokes("cmd-enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-enter"));
         opens("Verse");
         press(cx, "recent-2", MouseButton::Left, 1);
-        cx.simulate_keystrokes("cmd-enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-enter"));
         opens("Bridge");
 
         // A missing one stays closed.
         let mut events = cx.events(&view);
-        cx.simulate_keystrokes("up cmd-enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("up cmd-enter"));
         // A held key opens nothing, and the input method keeps the keys that are for it.
         cx.simulate_keystrokes("up up");
-        let held = gpui::Keystroke::parse("cmd-enter").unwrap();
+        let held = crate::commands::pressed_keystroke("cmd-enter");
         cx.simulate_event(KeyDownEvent {
             keystroke: held,
             is_held: true,
@@ -2174,7 +2211,7 @@ mod tests {
                 name.replace_and_mark_text_in_range(None, "ni", None, window, cx)
             });
         });
-        cx.simulate_keystrokes("cmd-enter enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-enter enter"));
         assert!(events.try_recv().is_err());
     }
 
@@ -2202,7 +2239,7 @@ mod tests {
         let recents: Vec<_> = data.recents.iter().map(|it| it.path.clone()).collect();
         let templates: Vec<_> = data.templates.iter().map(|it| it.path.clone()).collect();
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, false, window, cx));
-        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.simulate_resize(size(px(800.), px(600. + MENUS_HEIGHT)));
         view.update(cx, |this, cx| {
             assert!(this.pictures.values().all(|it| it.is_ok()));
             assert_eq!(this.pictures.len(), 2 + templates.len());
@@ -2233,7 +2270,7 @@ mod tests {
             view.reading = Some(cx.spawn(async |_, _| std::future::pending().await));
             view
         });
-        cx.simulate_resize(size(px(800.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470. + MENUS_HEIGHT)));
         let events = Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|_, cx| {
             let events = events.clone();
@@ -2243,7 +2280,7 @@ mod tests {
             .detach();
         });
         click(cx, "choose-project");
-        cx.simulate_keystrokes("cmd-enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-enter"));
         view.read_with(cx, |this, _| assert!(this.pictures.is_empty()));
         assert!(matches!(
             &events.borrow()[..],
@@ -2290,7 +2327,7 @@ mod tests {
     fn the_right_button_opens_the_menu_of_a_template(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(800.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470. + MENUS_HEIGHT)));
         let mut events = cx.events(&view);
         press(cx, "template-1", MouseButton::Right, 1);
         // Escape is for the menu, and not for the window.
@@ -2328,7 +2365,7 @@ mod tests {
     fn the_right_button_opens_the_menu_of_a_project(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
-        cx.simulate_resize(size(px(976.), px(640.)));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
         let mut events = cx.events(&view);
         let stage = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).stage.clone());
         press(cx, "recent-2", MouseButton::Right, 1);
@@ -2407,7 +2444,7 @@ mod tests {
             ..data()
         };
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, true, window, cx));
-        cx.simulate_resize(size(px(800.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470. + MENUS_HEIGHT)));
         let mut events = cx.events(&view);
         press(cx, "template-1", MouseButton::Right, 1);
         click(cx, "template-rename");
@@ -2416,7 +2453,7 @@ mod tests {
             ("a/b", "without a slash"),
             (".hidden", "period"),
         ] {
-            cx.simulate_keystrokes("cmd-a");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
             cx.simulate_input(name);
             cx.simulate_keystrokes("enter");
             let told = cx.read(|cx| view.read(cx).error().unwrap_or_default().to_owned());
@@ -2427,7 +2464,7 @@ mod tests {
             assert!(cx.debug_bounds("return-creates").is_none());
             assert!(events.try_recv().is_err());
         }
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         cx.simulate_input("Metal");
         cx.simulate_keystrokes("enter");
         assert!(
@@ -2454,7 +2491,7 @@ mod tests {
     fn the_message_about_a_name_goes_with_the_next_letter(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(800.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470. + MENUS_HEIGHT)));
         press(cx, "template-1", MouseButton::Right, 1);
         click(cx, "template-rename");
         cx.simulate_input("a/b");
@@ -2472,7 +2509,7 @@ mod tests {
         };
         let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(many, true, window, cx));
         for height in [470., 640., 1200.] {
-            cx.simulate_resize(size(px(800.), px(height)));
+            cx.simulate_resize(size(px(800.), px(height + MENUS_HEIGHT)));
             // The templates have two columns.
             for (list, first, below) in [
                 ("recents", "recent-0", "recent-1"),
@@ -2541,7 +2578,7 @@ mod tests {
     fn what_is_long_stays_on_the_stage(cx: &mut TestAppContext) {
         let (_, cx) = with_a_long_song(cx);
         for (width, height) in [(976., 640.), (800., 470.), (800., 640.), (1440., 900.)] {
-            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_resize(size(px(width), px(height + MENUS_HEIGHT)));
             let [stage, about, button, facts, name] =
                 ["stage", "about", "open-stage", "facts", "stage-name"]
                     .map(|id| cx.debug_bounds(id).unwrap());
@@ -2566,7 +2603,7 @@ mod tests {
     #[gpui::test]
     fn the_name_of_a_song_has_most_of_a_narrow_row(cx: &mut TestAppContext) {
         let (_, cx) = with_a_long_song(cx);
-        cx.simulate_resize(size(px(800.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470. + MENUS_HEIGHT)));
         let name = cx.debug_bounds("recent-name-0").unwrap();
         assert!(name.size.width >= px(150.), "{name:?}");
     }
@@ -2574,7 +2611,7 @@ mod tests {
     #[gpui::test]
     fn a_long_date_is_not_cut_off(cx: &mut TestAppContext) {
         let (view, cx) = with_a_long_song(cx);
-        cx.simulate_resize(size(px(976.), px(640.)));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
         let width = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             cx.debug_bounds("recent-when-0").unwrap().size.width
@@ -2592,7 +2629,7 @@ mod tests {
         let long = "Moss couldn’t save recent projects. Check permissions on the folder of the                     profile, or choose another one, and then open this project again. The disk                     says that it is full.";
         let (view, cx) = with_a_long_song(cx);
         for (width, height) in [(976., 640.), (800., 470.)] {
-            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_resize(size(px(width), px(height + MENUS_HEIGHT)));
             for is_about_new in [true, false] {
                 let ids = [
                     "stage",
@@ -2632,6 +2669,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_long_error_always_says_its_reason(cx: &mut TestAppContext) {
+        let (_, cx) = with_a_long_song(cx);
+        let reason = ": Permission denied (os error 13)";
+        for folders in [0, 1, 5, 30] {
+            let way = "/Another Folder".repeat(folders);
+            let error = SharedString::from(format!("cannot use {way}/Song.moss{reason}"));
+            for width in [BESIDE_CREATE, BELOW_LINK, ON_STAGE] {
+                let shown = cx.update(|window, _| without_middle(&error, width, window));
+                assert!(shown.starts_with("cannot use /"), "{shown}");
+                assert!(shown.ends_with(reason), "{shown}");
+                assert!(shown == error || shown.contains('…'), "{shown}");
+                // Twice is not shorter.
+                let again = cx.update(|window, _| without_middle(&shown, width, window));
+                assert_eq!(again, shown);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_message_knows_how_wide_its_place_is(cx: &mut TestAppContext) {
+        let (view, cx) = with_a_long_song(cx);
+        let long = "cannot use /Another Folder/Song.moss: Permission denied. ".repeat(9);
+        for (width, height) in [(976., 640.), (800., 470.), (1440., 900.)] {
+            cx.simulate_resize(size(px(width), px(height + MENUS_HEIGHT)));
+            let is_as_wide = |place: f32, cx: &mut VisualTestContext| {
+                view.update(cx, |view, cx| view.set_error(long.clone(), cx));
+                cx.run_until_parked();
+                let shown = cx.debug_bounds("start-error").unwrap();
+                assert_eq!(shown.size.width, px(place), "at {width} x {height}");
+            };
+            view.update(cx, |view, cx| {
+                let path = view.data.recents[0].path.clone();
+                view.begin(&StartEvent::Open { path }, cx);
+            });
+            is_as_wide(ON_STAGE, cx);
+            view.update(cx, |view, _| view.is_about_new = true);
+            is_as_wide(BESIDE_CREATE, cx);
+            view.update_in(cx, |view, window, cx| view.show_join(window, cx));
+            is_as_wide(BELOW_LINK, cx);
+            view.update_in(cx, |view, window, cx| view.show_new(window, cx));
+        }
+    }
+
+    #[gpui::test]
     fn an_error_is_read_only_once(cx: &mut TestAppContext) {
         let (view, cx) = with_a_long_song(cx);
         view.update(cx, |view, cx| {
@@ -2658,7 +2739,7 @@ mod tests {
             cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
         let mut events = cx.events(&view);
         let mut says = |text: &str, cx: &mut VisualTestContext| {
-            cx.simulate_keystrokes("cmd-a backspace");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
             cx.simulate_input(text);
             cx.simulate_keystrokes("enter");
             assert!(events.try_recv().is_err());
@@ -2666,7 +2747,7 @@ mod tests {
         };
         assert_eq!(says("", cx), "Enter a name.");
         assert_eq!(Some(&*says("a/b", cx)), file_name::problem("a/b"));
-        cx.simulate_keystrokes("cmd-j");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-j"));
         for text in ["", "https://moss.test"] {
             assert_eq!(says(text, cx), "Paste an invitation or a server link.");
         }
@@ -2679,9 +2760,9 @@ mod tests {
         let songs: Vec<_> = songs.iter().map(|it| it.as_str()).collect();
         let (_, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_songs(&songs), true, window, cx));
-        cx.simulate_resize(size(px(976.), px(1000.)));
+        cx.simulate_resize(size(px(976.), px(1000. + MENUS_HEIGHT)));
         click(cx, "recent-10");
-        cx.simulate_resize(size(px(976.), px(640.)));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
         cx.run_until_parked();
         let [list, row] = ["recents", "recent-10"].map(|id| cx.debug_bounds(id).unwrap());
         assert!(
@@ -2717,7 +2798,7 @@ mod tests {
     fn return_stands_on_the_button_that_it_presses(cx: &mut TestAppContext) {
         let (_, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_templates(), true, window, cx));
-        cx.simulate_resize(size(px(800.), px(470.)));
+        cx.simulate_resize(size(px(800.), px(470. + MENUS_HEIGHT)));
         let is_on_create = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             cx.debug_bounds("return-creates").is_some()
@@ -2740,12 +2821,12 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, true, window, cx));
         for (width, height, stage) in [(976., 640., 230.), (800., 470., 120.), (1600., 1200., 230.)]
         {
-            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_resize(size(px(width), px(height + MENUS_HEIGHT)));
             view.update(cx, |view, cx| view.set_error("Choose another name.", cx));
             cx.run_until_parked();
             assert_eq!(cx.debug_bounds("stage").unwrap().size.height, px(stage));
             let footer = cx.debug_bounds("start-footer").unwrap();
-            assert_eq!(footer.bottom(), px(height));
+            assert_eq!(footer.bottom(), px(height + MENUS_HEIGHT));
             for id in [
                 "open-panel",
                 "join-invite",
@@ -2772,7 +2853,7 @@ mod tests {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
         let mut events = cx.events(&view);
-        cx.simulate_keystrokes("down down enter cmd-enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("down down enter cmd-enter"));
         assert!(cx.debug_bounds("open-stage").is_none());
         assert!(events.try_recv().is_err());
         click(cx, "forget-stage");
@@ -2852,10 +2933,10 @@ mod tests {
             ["choose-project", "continue-link", "back-to-invite"]
                 .map(|id| cx.debug_bounds(id).is_some())
         };
-        cx.simulate_keystrokes("cmd-j");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-j"));
         assert_eq!(there(cx), [false, true, false]);
         cx.write_to_clipboard(ClipboardItem::new_string(invite));
-        cx.simulate_keystrokes("cmd-v enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-v enter"));
         assert_eq!(there(cx), [true, false, true]);
         cx.simulate_keystrokes("escape");
         assert_eq!(there(cx), [false, true, false]);
@@ -2872,7 +2953,7 @@ mod tests {
         let songs: Vec<_> = songs.iter().map(|it| it.as_str()).collect();
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(with_songs(&songs), true, window, cx));
-        cx.simulate_resize(size(px(976.), px(640.)));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
         let place = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             let place = cx.read(|cx| view.read(cx).place_on_stage().unwrap());
@@ -2921,6 +3002,21 @@ mod tests {
     }
 
     #[gpui::test]
+    fn command_w_closes_and_command_arrows_do_not_browse(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
+        let mut events = cx.events(&view);
+        cx.simulate_resize(size(px(425.), px(420. + MENUS_HEIGHT)));
+        cx.simulate_keystrokes(&crate::commands::pressed("down cmd-down enter"));
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::Open { path }) if path == Path::new("Music/Verse"))
+        );
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-w"));
+        assert!(matches!(events.try_recv(), Ok(StartEvent::Close)));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
     fn default_name_and_no_escape_without_a_project(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(data(), false, window, cx));
@@ -2954,19 +3050,19 @@ mod tests {
             invite.replace("4050", "0"),
         ] {
             cx.write_to_clipboard(ClipboardItem::new_string(bad));
-            cx.simulate_keystrokes("cmd-v enter");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-v enter"));
             assert!(cx.read(|cx| view.read(cx).error.is_some()));
             assert!(events.try_recv().is_err());
         }
         cx.write_to_clipboard(ClipboardItem::new_string(format!(" {invite}\n")));
-        cx.simulate_keystrokes("cmd-v enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-v enter"));
         assert!(cx.debug_bounds("back-to-invite").is_some());
         assert!(events.try_recv().is_err());
         cx.simulate_input("../test");
         cx.simulate_keystrokes("enter");
         assert!(cx.read(|cx| view.read(cx).error.is_some()));
         assert!(events.try_recv().is_err());
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         cx.simulate_input("duet");
         click(cx, "choose-project");
         assert!(
@@ -3075,7 +3171,7 @@ mod session_tests {
                 key,
             };
             cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
-            cx.simulate_keystrokes("cmd-a cmd-v enter");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-v enter"));
             cx.run_until_parked();
             if key != link.key {
                 assert_eq!(rig.profile.servers().len(), 1);
@@ -3185,7 +3281,7 @@ mod session_tests {
             "cd".repeat(32)
         );
         cx.write_to_clipboard(ClipboardItem::new_string(invite.clone()));
-        cx.simulate_keystrokes("cmd-v enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-v enter"));
         cx.simulate_input("Duet");
         cx.simulate_keystrokes("down enter");
         assert!(

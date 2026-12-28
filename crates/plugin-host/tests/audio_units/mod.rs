@@ -105,6 +105,13 @@ pub(super) fn apple(_: &Plugins) {
     }
 }
 
+/// Whatever the Mac speaks, as the names of parameters go into the shared song.
+pub(super) fn plugins_speak_english(_: &Plugins) {
+    let rig = load(&fixture_unit(*b"lang"), false);
+    let list = wait_for(rig.process.parameters(), LONG).unwrap().unwrap();
+    assert_eq!(list[0].title, "en");
+}
+
 pub(super) fn fixture_unit(code: [u8; 4]) -> PluginInfo {
     PluginInfo {
         id: moss_plugin_host::PluginId::audio_unit(component::id(code)),

@@ -73,7 +73,8 @@ const LAST_FILE: Duration = Duration::from_millis(700);
 /// refused them.
 const RETRY_NANOS: u64 = 1_000_000_000;
 
-const KEPT: &str = "It is kept as an interrupted recording, so you can try again.";
+const KEPT: &str = "It is kept as an interrupted recording. You can try again the next time you \
+                    open the project.";
 const NO_PLUGIN: &str = "This recording has only knob movements, and their plug-in is gone \
                          from the track or belongs to someone else. Put the plug-in back or take \
                          it over, then open the project again to recover the recording.";
@@ -1023,8 +1024,9 @@ impl Recording {
             });
         } else if lost > 0.0 {
             core.notice(format!(
-                "{lost:.2} seconds of the recording are silent, because the Mac was too busy. \
-                 Close other apps or choose a larger buffer."
+                "{lost:.2} seconds of the recording are silent, because the {computer} was too busy. \
+                 Close other apps or choose a larger buffer.",
+                computer = crate::computer!()
             ));
         }
     }

@@ -84,7 +84,8 @@ impl Recorder {
         })?;
         if !self.is_at_its_path(&open, &saved)? || open.len() != 64 + self.data_size as u64 {
             return Err(MediaError::Invalid(
-                "The recording file changed. Recover the unfinished take before recording again.",
+                "The recording file changed. Open the project again and recover the unfinished \
+                 recording before you record again.",
             ));
         }
         Ok(())

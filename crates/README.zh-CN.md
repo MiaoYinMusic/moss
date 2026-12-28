@@ -24,4 +24,4 @@
 | [moss-sharing-network](sharing-network/README.zh-CN.md) | 让不同网络里的 Moss 直接连到分享服务器，必要时通过中继连接。 |
 | [测试共用代码](test-support/README.zh-CN.md) | 几个 crate 的测试共用的代码，不在 Moss 里。 |
 
-在 Linux 上，有些模块用同目录下的另一个文件代替 macOS 的实现。上级模块里的 `#[cfg_attr(target_os = "linux", path = "name_linux.rs")]` 一行让编译器选用 `name_linux.rs`，而不是 `name.rs`。voice-chat 里由 `opus/linux.rs` 代替 `opus` 模块。用 `rg 'target_os = "linux", path'` 可以找到所有这样的地方。
+在 Linux 上，有些模块用同目录下的另一个文件代替 macOS 的实现。上级模块里的 `#[cfg_attr(target_os = "linux", path = "name_linux.rs")]` 一行让编译器选用 `name_linux.rs`，而不是 `name.rs`。voice-chat 里由 `opus/linux.rs` 代替 `opus` 模块。用 `rg 'target_os = "linux", path'` 可以找到所有这样的地方。app 里还有两个只在 Linux 上使用、没有对应 macOS 文件的模块：`app/src/menus/app_menu_linux.rs` 在窗口里画出菜单栏，`app/src/commands/keys_linux.rs` 把 Mac 的快捷键换成 Linux 上的按键。

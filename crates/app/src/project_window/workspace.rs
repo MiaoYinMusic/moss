@@ -1106,9 +1106,10 @@ impl Workspace {
     /// What the mark means, in a sentence.
     pub fn sound_hint(&self, clip: &Clip) -> Option<String> {
         Some(match self.sound_mark(clip)? {
-            SoundMark::Waiting => {
-                t!("Its sound file is not on this Mac yet. It arrives by itself.").to_owned()
-            }
+            SoundMark::Waiting => t!(
+                "Its sound file is not on this {computer} yet. It arrives by itself.",
+                computer = computer!()
+            ),
             SoundMark::Older => {
                 t!("You hear it as it was before the last changes. The new sound follows.")
                     .to_owned()

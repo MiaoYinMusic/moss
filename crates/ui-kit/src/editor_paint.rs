@@ -3,7 +3,7 @@
 use crate::{theme, words};
 use gpui::{
     App, Bounds, Hsla, PathBuilder, Pixels, Point, ShapedLine, TextAlign, TextRun, Window, fill,
-    font, point, px, size,
+    point, px, size,
 };
 
 type Rect = Bounds<Pixels>;
@@ -75,7 +75,7 @@ pub fn label(
 fn shaped(text: String, color: Hsla, window: &Window) -> ShapedLine {
     let run = TextRun {
         len: text.len(),
-        font: font(".SystemUIFont"),
+        font: crate::font(),
         color,
         background_color: None,
         underline: None,

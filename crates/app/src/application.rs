@@ -3,6 +3,7 @@
 //! Projects are opened and closed here and nowhere else: the old one lets go of
 //! the keyboards, the sound card and its folder before the next one takes them.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,7 +27,7 @@ use crate::presenters::devices::SessionDevices;
 use crate::presenters::library::Library;
 use crate::presenters::projects::{self, Outcome, ProjectStore};
 use crate::project_window::ProjectWindow;
-use crate::project_window::layout::{SavedWindow, TITLE_ROW_HEIGHT};
+use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SavedWindow};
 use crate::project_window::workspace::Workspace;
 use crate::settings::Settings;
 use crate::start_window::{self, BUTTONS, StartData, StartEvent, StartWindow};
@@ -35,10 +36,10 @@ use crate::{
 };
 
 pub const DEMO_SEED: u64 = 7;
-pub const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0 + TITLE_ROW_HEIGHT));
-pub const MIN_WINDOW: Size<Pixels> = size(px(1120.0), px(480.0 + TITLE_ROW_HEIGHT));
-const START_WINDOW: Size<Pixels> = size(px(976.0), px(640.0));
-const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0));
+pub const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0 + BELOW_TITLE_ROW));
+pub const MIN_WINDOW: Size<Pixels> = size(px(1120.0), px(480.0 + BELOW_TITLE_ROW));
+const START_WINDOW: Size<Pixels> = size(px(976.0), px(640.0 + MENUS_HEIGHT));
+const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0 + MENUS_HEIGHT));
 /// How often Moss looks for files that the Finder has passed on.
 const REQUESTS_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -1116,7 +1117,10 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
                     show_alternatives(&workspace, cx);
                 }
                 Err(error) => {
+                    #[cfg(not(target_os = "linux"))]
                     let problem = t!("macOS could not open the window. {error}", error);
+                    #[cfg(target_os = "linux")]
+                    let problem = t!("The window could not be opened. {error}", error);
                     return show_start(Some(problem), cx);
                 }
             }
@@ -1207,7 +1211,7 @@ pub(crate) fn ask_to_leave(leaving: Leaving, cx: &mut App, then: impl FnOnce(&mu
         return then(cx);
     };
     let answer = window.update(cx, |_, window, cx| {
-        file_dialogs::ask(&question, Some(detail), leaving.buttons(), window, cx)
+        file_dialogs::ask(&question, Some(&detail), leaving.buttons(), window, cx)
     });
     let Ok(answer) = answer else { return };
     after(answer, window.into(), cx, then);
@@ -1263,13 +1267,14 @@ fn ask_to_end(leaving: Leaving, cx: &mut App, then: impl FnOnce(&mut App) + 'sta
     });
 }
 
-fn leave_question(session: &mut Session, leaving: Leaving) -> Option<(String, &'static str)> {
+fn leave_question(session: &mut Session, leaving: Leaving) -> Option<(String, Cow<'static, str>)> {
     if session.sharing().is_host {
         let detail = t!(
-            "Moss connects them from this Mac. Until you open the project again, \
-             everybody works on a copy of their own. Then all changes come together."
+            "Moss connects them from this {computer}. Until you open the project again, \
+             everybody works on a copy of their own. Then all changes come together.",
+            computer = computer!()
         );
-        return Some((who_is_left(&session.people())?, detail));
+        return Some((who_is_left(&session.people())?, detail.into()));
     }
     let pending = session.prepare_to_disconnect()?;
     let sharing = session.sharing();
@@ -1284,7 +1289,7 @@ fn leave_question(session: &mut Session, leaving: Leaving) -> Option<(String, &'
         t!("Moss will resume syncing when you reopen this project and connect to the server.")
     };
     let (pending, anyway) = (words::say(&pending), leaving.anyway());
-    Some((t!("{pending} {anyway}", pending, anyway), detail))
+    Some((t!("{pending} {anyway}", pending, anyway), detail.into()))
 }
 
 fn who_is_left(people: &[PersonState]) -> Option<String> {
@@ -1345,11 +1350,20 @@ pub fn quit(cx: &mut App) {
 }
 
 /// Quits, and opens the same project in the new version.
+pub fn update(cx: &mut App) {
+    restart_as(true, cx);
+}
+
+/// Quits, and opens the same project again. Only an update changes the version.
 pub fn restart(cx: &mut App) {
-    ask_to_end(Leaving::Restart, cx, |cx| {
+    restart_as(false, cx);
+}
+
+fn restart_as(is_update: bool, cx: &mut App) {
+    ask_to_end(Leaving::Restart, cx, move |cx| {
         let path = project(cx).and_then(|workspace| workspace.read(cx).session().path());
         let options = cx.global::<Application>().args.for_restart(path);
-        updates::restart_with(options, cx);
+        updates::restart_with(options, is_update, cx);
         quit_now(cx);
     });
 }
@@ -1397,6 +1411,7 @@ pub fn explain(problem: String) {
                 .flex_col()
                 .justify_between()
                 .bg(theme::panel())
+                .font(widgets::font())
                 .text_color(theme::text())
                 .text_size(px(13.0))
                 .child(self.0.clone())
@@ -2310,6 +2325,65 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_restart_for_the_language_leaves_a_waiting_update_alone(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &["--mute"], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(|cx| {
+            assert!(updates_by_itself(cx));
+            place.stage_with_notes("Louder.", cx);
+            restart(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None, "it is closed and saved");
+        let song = rig.folder().join("Song.moss").into_os_string();
+        let options = cx.update(Place::take_restart).unwrap();
+        assert_eq!(options, ["--mute".into(), song]);
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+        // The next Moss has it, and changes to it when it quits.
+        cx.update(|cx| {
+            place.reopen(cx);
+            assert_eq!(updates::ready(cx).unwrap().to_string(), "99.1.0");
+            updates::at_quit(cx);
+        });
+        assert_eq!(place.installed_version(), "Moss 99.1.0 (abc1234)");
+    }
+
+    #[gpui::test]
+    fn a_restart_for_the_language_keeps_the_promise_of_an_update(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        cx.update(|cx| {
+            settings_window::change_settings(cx, |s| s.update_by_itself = false).unwrap();
+            place.stage_with_notes("Louder.", cx);
+            updates::check(cx);
+        });
+        cx.run_until_parked();
+        updates::tests::click(cx, "later");
+        cx.run_until_parked();
+        cx.update(restart);
+        cx.run_until_parked();
+        assert!(cx.update(Place::take_restart).is_some());
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 99.1.0 (abc1234)");
+    }
+
+    #[gpui::test]
+    fn what_nobody_can_open_again_only_quits(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(|cx| {
+            assert!(!updates::can_restart(cx));
+            restart(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+        cx.update(|cx| updates::at_quit(cx));
+    }
+
+    #[gpui::test]
     fn a_manual_check_joins_the_automatic_one(cx: &mut TestAppContext) {
         let (rig, place) = (Rig::without_project("Ann"), Place::new());
         begin(&rig, &[], cx);
@@ -2387,10 +2461,18 @@ mod tests {
         cx.run_until_parked();
         updates::tests::click(cx, "accept");
         cx.run_until_parked();
-        assert!(cx.pending_prompt().unwrap().0.contains("Ben"));
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
-        assert!(cx.update(Place::take_restart).is_none());
+        // For another language, Moss asks the same.
+        for is_for_the_language in [false, true] {
+            if is_for_the_language {
+                cx.update(restart);
+                cx.run_until_parked();
+            }
+            let question = cx.pending_prompt().unwrap().0;
+            assert!(question.contains("Ben"), "{question}");
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            assert!(cx.update(Place::take_restart).is_none());
+        }
         assert!(
             cx.update(|cx| project(cx) == Some(&open) && open.read(cx).session().sharing().is_host)
         );
@@ -2574,7 +2656,7 @@ mod tests {
         window.simulate_input("a/b");
         window.simulate_keystrokes("enter");
         assert!(window.debug_bounds("template").is_some(), "no such name");
-        window.simulate_keystrokes("cmd-a");
+        window.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         window.simulate_input("Rock");
         window.simulate_keystrokes("enter");
         window.run_until_parked();
@@ -2648,7 +2730,7 @@ mod tests {
         let mut window = in_project_window(cx);
         window.dispatch_action(commands::NewAlternative);
         assert!(window.debug_bounds("alternative-warning").is_some());
-        window.simulate_keystrokes("cmd-a backspace enter");
+        window.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace enter"));
         assert!(window.debug_bounds("new-alternative").is_some(), "no name");
         window.simulate_input("Slow");
         window.simulate_keystrokes("enter");
@@ -2731,7 +2813,7 @@ mod tests {
 
         window.simulate_keystrokes("down");
         click(&mut window, "alternative-rename-1");
-        window.simulate_keystrokes("cmd-a backspace enter");
+        window.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace enter"));
         window.simulate_input("Slower");
         window.simulate_keystrokes("enter");
         let all = ["Main", "Slower", "✓ Short"];
@@ -2783,7 +2865,7 @@ mod tests {
     fn save_as_template(name: &str, answers: &[&str], cx: &mut TestAppContext) {
         let mut window = in_project_window(cx);
         window.dispatch_action(commands::SaveAsTemplate);
-        window.simulate_keystrokes("cmd-a");
+        window.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         window.simulate_input(name);
         window.simulate_keystrokes("enter");
         for answer in answers {

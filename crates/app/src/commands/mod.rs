@@ -4,6 +4,8 @@
 //! means something there must not do anything else here.
 
 pub(super) mod dispatch;
+#[cfg(target_os = "linux")]
+pub(crate) mod keys_linux;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -434,6 +436,32 @@ pub const COMMANDS: &[Command] = &[
     command::<Quit>("Quit Moss", "cmd-q"),
 ];
 
+/// The key to bind for the Mac key `mac`.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn bound(mac: &str) -> std::borrow::Cow<'_, str> {
+    std::borrow::Cow::Borrowed(mac)
+}
+#[cfg(target_os = "linux")]
+pub(crate) use keys_linux::bound;
+
+/// What a test presses for the Mac keys `mac`, separated by spaces: the same
+/// keys on a Mac, and the keys bound in their place elsewhere.
+#[cfg(test)]
+pub(crate) fn pressed(mac: &str) -> String {
+    mac.split(' ').map(bound).collect::<Vec<_>>().join(" ")
+}
+
+/// The keystroke a test presses for the Mac key `mac`, as [`pressed`] has it.
+#[cfg(test)]
+pub(crate) fn pressed_keystroke(mac: &str) -> Keystroke {
+    let os = if cfg!(target_os = "linux") {
+        gpui::OperatingSystem::Linux
+    } else {
+        gpui::OperatingSystem::Mac
+    };
+    Keystroke::parse_with_os(&bound(mac), os).expect("a valid key")
+}
+
 /// What a command is called, and its key.
 pub fn hint<A: Action + Default>() -> String {
     let command = Command::of::<A>();
@@ -505,33 +533,57 @@ impl Command {
 
     /// The key as menus write it, such as ⇧⌘Z.
     pub fn key_hint(&self) -> String {
-        let mut hint = String::new();
-        let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
-            return hint;
-        };
-        for (is_down, symbol) in [
-            (modifiers.control, '⌃'),
-            (modifiers.alt, '⌥'),
-            (modifiers.shift, '⇧'),
-            (modifiers.platform, '⌘'),
-        ] {
-            if is_down {
-                hint.push(symbol);
-            }
+        match self.key {
+            "" => String::new(),
+            key => written(key),
         }
-        match key.as_str() {
-            "space" => hint.push_str(t!("Space" as key)),
-            "enter" => hint.push('↩'),
-            "backspace" => hint.push('⌫'),
-            "left" => hint.push('←'),
-            "right" => hint.push('→'),
-            "up" => hint.push('↑'),
-            "down" => hint.push('↓'),
-            other => hint.push_str(&other.to_uppercase()),
-        }
-        hint
     }
 }
+
+/// The Mac key `mac` as menus and tips write it, such as ⇧⌘Z.
+#[cfg(not(target_os = "linux"))]
+pub fn written(mac: &str) -> String {
+    let Keystroke { modifiers, key, .. } =
+        Keystroke::parse_with_os(mac, gpui::OperatingSystem::Mac).expect("a valid key");
+    let mut text = held(modifiers);
+    match key.as_str() {
+        "space" => text.push_str(t!("Space" as key)),
+        "enter" => text.push('↩'),
+        "backspace" => text.push('⌫'),
+        "left" => text.push('←'),
+        "right" => text.push('→'),
+        "up" => text.push('↑'),
+        "down" => text.push('↓'),
+        "-" => text.push('−'),
+        other => text.push_str(&other.to_uppercase()),
+    }
+    text
+}
+
+/// Modifier keys of a Mac as tips write them, such as ⌃⌥.
+#[cfg(not(target_os = "linux"))]
+pub fn held(mac: Modifiers) -> String {
+    let signs = [
+        (mac.control, '⌃'),
+        (mac.alt, '⌥'),
+        (mac.shift, '⇧'),
+        (mac.platform, '⌘'),
+    ];
+    (signs.into_iter())
+        .filter_map(|(is_down, sign)| is_down.then_some(sign))
+        .collect()
+}
+
+/// What the modifiers of a pressed key are on a Mac, for views that read Command keys themselves.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn as_mac(pressed: Modifiers) -> Modifiers {
+    pressed
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use keys_linux::as_mac;
+#[cfg(target_os = "linux")]
+pub use keys_linux::{held, written};
 
 /// The command of a key that types a character.
 pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
@@ -546,8 +598,8 @@ pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
     };
     COMMANDS.iter().find(|command| {
         command.is_plain()
-            && (command.keystroke())
-                .is_some_and(|wanted| wanted.key == key && wanted.modifiers == keystroke.modifiers)
+            && Keystroke::parse_with_os(&bound(command.key), gpui::OperatingSystem::Mac)
+                .is_ok_and(|wanted| wanted.key == key && wanted.modifiers == keystroke.modifiers)
     })
 }
 
@@ -647,28 +699,46 @@ pub fn bind_keys(cx: &mut App) {
                 key if key.ends_with("backspace") => Some(outside_the_list.clone()),
                 _ => Some(in_window.clone()),
             };
-            KeyBinding::load(command.key, (command.action)(), context, false, None, cx)
-                .expect("the keys in the list are valid")
+            KeyBinding::load(
+                &bound(command.key),
+                (command.action)(),
+                context,
+                false,
+                None,
+                cx,
+            )
+            .expect("the keys in the list are valid")
         })
         .collect();
     cx.bind_keys(bindings);
+    let alias = |key: &'static str, action: Box<dyn Action>, context: &'static str| {
+        KeyBinding::load(
+            &bound(key),
+            action,
+            Some(predicate(context)),
+            false,
+            None,
+            cx,
+        )
+        .expect("the keys in the list are valid")
+    };
     cx.bind_keys([
-        KeyBinding::new("cmd-f", SearchProjectAudio, Some("AudioSearch")),
-        KeyBinding::new("cmd-。", DiscardRecording, Some("Daw && !TextField")),
-        KeyBinding::new("cmd-，", Settings, Some("!TextField")),
+        alias("cmd-f", Box::new(SearchProjectAudio), "AudioSearch"),
+        alias("cmd-。", Box::new(DiscardRecording), "Daw && !TextField"),
+        alias("cmd-，", Box::new(Settings), "!TextField"),
         // As in most Mac apps. "+" often needs ⇧, and without it the key is "=".
-        KeyBinding::new("cmd-=", ZoomIn, Some("Daw && !TextField")),
-        KeyBinding::new("cmd-+", ZoomIn, Some("Daw && !TextField")),
-        KeyBinding::new("cmd--", ZoomOut, Some("Daw && !TextField")),
-        KeyBinding::new(
+        alias("cmd-=", Box::new(ZoomIn), "Daw && !TextField"),
+        alias("cmd-+", Box::new(ZoomIn), "Daw && !TextField"),
+        alias("cmd--", Box::new(ZoomOut), "Daw && !TextField"),
+        alias(
             "delete",
-            DeleteSelection,
-            Some("Daw && !TextField && !PianoRoll"),
+            Box::new(DeleteSelection),
+            "Daw && !TextField && !PianoRoll",
         ),
-        KeyBinding::new(
+        alias(
             "cmd-delete",
-            DeleteTrack,
-            Some("Daw && !TextField && !AudioList"),
+            Box::new(DeleteTrack),
+            "Daw && !TextField && !AudioList",
         ),
     ]);
 }
@@ -1043,6 +1113,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "linux"))]
     fn midi_file_menus_and_shortcuts() {
         let file = app_menus(&[], &[], &[], None, Default::default())
             .into_iter()
@@ -1079,21 +1150,28 @@ mod tests {
             "Selected Tracks in Place…",
             &BounceTrack
         ));
-        assert_eq!(Command::of::<ExportTrack>().key_hint(), "⌘E");
-        assert_eq!(Command::of::<ExportAllTracks>().key_hint(), "⇧⌘E");
-        assert_eq!(Command::of::<BounceRegions>().key_hint(), "⌃B");
-        assert_eq!(Command::of::<BounceTrack>().key_hint(), "⌃⌘B");
-        assert_eq!(Command::of::<ExportMidi>().key_hint(), "⌥⌘E");
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(Command::of::<ExportTrack>().key_hint(), "⌘E");
+            assert_eq!(Command::of::<ExportAllTracks>().key_hint(), "⇧⌘E");
+            assert_eq!(Command::of::<BounceRegions>().key_hint(), "⌃B");
+            assert_eq!(Command::of::<BounceTrack>().key_hint(), "⌃⌘B");
+            assert_eq!(Command::of::<ExportMidi>().key_hint(), "⌥⌘E");
+        }
     }
 
     #[test]
     fn no_key_has_two_meanings() {
         let mut keys = HashSet::new();
-        for command in COMMANDS {
-            if let Some(keystroke) = command.keystroke() {
-                assert!(keys.insert(keystroke), "{}", command.key);
+        let mut clashes = Vec::new();
+        for command in COMMANDS.iter().filter(|command| !command.key.is_empty()) {
+            let key = bound(command.key);
+            let keystroke = Keystroke::parse_with_os(&key, gpui::OperatingSystem::Mac).unwrap();
+            if !keys.insert(keystroke) {
+                clashes.push(key);
             }
         }
+        assert!(clashes.is_empty(), "{clashes:?}");
     }
 
     #[test]
@@ -1174,8 +1252,11 @@ mod tests {
                 "Transpose −1 Octave"
             ]
         );
-        assert_eq!(Command::of::<TransposeOctaveUp>().key_hint(), "⌥⇧↑");
-        assert_eq!(Command::of::<TransposeOctaveDown>().key_hint(), "⌥⇧↓");
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(Command::of::<TransposeOctaveUp>().key_hint(), "⌥⇧↑");
+            assert_eq!(Command::of::<TransposeOctaveDown>().key_hint(), "⌥⇧↓");
+        }
         // As with the semitones, the Piano Roll reads these keys itself.
         for command in [
             Command::of::<TransposeDown>(),
@@ -1187,6 +1268,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "linux"))]
     fn hints_look_like_those_in_menus() {
         assert_eq!(hint::<ToggleAutopunch>(), "Autopunch Mode   ⌃⌥⌘P");
         assert_eq!(Command::of::<Redo>().key_hint(), "⇧⌘Z");

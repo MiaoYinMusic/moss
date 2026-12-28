@@ -2,11 +2,12 @@
 
 [中文](../zh/README.md)
 
-Choose a topic by task. Settings and menu names match the English labels in Moss.
+Choose a topic by task. Settings and menu names are those of Moss in English. If your window is in Chinese, press ⌘, to open the settings, choose **English** under **Language** in the first tab and click the button beside it. If there is no button, start Moss again. [More about languages](../../README.md#language).
 
 ## Use Moss
 
 - [Key commands and mouse gestures](guide/key-commands.md) covers transport, recording, editing and mixing by area of the window.
+- [Moss on Linux](guide/linux.md) covers building from source, real-time audio priority, missing output devices and what is not available on Linux yet.
 
 ## Set up sharing
 

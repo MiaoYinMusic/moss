@@ -159,7 +159,9 @@ impl<'a> Song<'a> {
 fn a_refused_edit_offers_to_unfreeze_the_tracks_that_it_needs(cx: &mut TestAppContext) {
     let mut song = Song::frozen(cx);
     let (tracks, regions) = (song.tracks, song.regions);
-    song.rig.cx.simulate_keystrokes("cmd-a backspace");
+    song.rig
+        .cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
     assert_eq!(song.rig.project(|p| p.clips().count()), 2);
     let (text, offer) = song.banner().expect("it says why");
     assert_eq!(text, "“Bass” and “Keys” are frozen. Unfreeze them first.");
@@ -177,7 +179,9 @@ fn a_refused_edit_offers_to_unfreeze_the_tracks_that_it_needs(cx: &mut TestAppCo
 #[gpui::test]
 fn a_notice_offers_only_what_is_left_to_do(cx: &mut TestAppContext) {
     let mut song = Song::frozen(cx);
-    song.rig.cx.simulate_keystrokes("cmd-a backspace");
+    song.rig
+        .cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
     song.rig.frames();
     assert!(song.rig.is_shown("unfreeze"));
     let tracks = song.tracks;
@@ -194,7 +198,9 @@ fn a_message_offers_nothing_in_another_alternative(cx: &mut TestAppContext) {
     song.change(|s| s.new_alternative("Slow").unwrap());
     song.wait_for([FreezeState::Frozen; 2]);
     song.rig.click_widget("side-messages");
-    song.rig.cx.simulate_keystrokes("cmd-a backspace");
+    song.rig
+        .cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
     song.rig.frames();
     assert!(song.rig.is_shown("message-unfreeze"));
     let main = OpenAlternative { id: ChangeId::MAIN };

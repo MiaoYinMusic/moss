@@ -17,6 +17,16 @@ use gpui::{
 };
 use moss_ui_kit::words;
 
+/// The key that turns the Pointer into the Pencil, and back.
+#[cfg(not(target_os = "linux"))]
+const PENCIL_KEY: &str = "⌘";
+#[cfg(target_os = "linux")]
+const PENCIL_KEY: &str = "Super";
+
+pub(super) fn pointer_tip() -> String {
+    t!("Pointer tool. {key} gives the Pencil", key = PENCIL_KEY)
+}
+
 /// As Logic Pro shows it: the middle C is C3.
 pub fn key_name(key: u8) -> String {
     let pitch = [
@@ -353,14 +363,14 @@ impl PianoRoll {
                         "roll-pointer",
                         t!("Pointer"),
                         Icon::Pointer,
-                        t!("Pointer tool. ⌘ gives the Pencil"),
+                        pointer_tip(),
                         false,
                     ))
                     .child(tool(
                         "roll-pencil",
                         t!("Pencil"),
                         Icon::Pencil,
-                        t!("Pencil tool. Adds notes and draws controllers"),
+                        t!("Pencil tool. Adds notes and draws controllers").to_owned(),
                         true,
                     )),
             )

@@ -15,6 +15,7 @@ use moss_plugin_host::{Format, PluginId};
 use moss_project_model::{BuiltIn, Device, MidiEffect};
 use moss_project_session::{Effect, Instrument, PluginFavorites, PluginGroup, catalog_key};
 
+use crate::commands::as_mac;
 use crate::favorites::{self, FavoritesMenu, Subject};
 use crate::mixer::channel_strip::{SlotData, SlotState, StripEvent};
 use crate::widgets::Floating;
@@ -247,11 +248,10 @@ impl Row {
 }
 
 /// What makers of plug-ins write themselves is not among them.
-const CATEGORIES: [Text; 33] = [
+const CATEGORIES: [Text; 32] = [
     n!("Analyzer"),
     n!("Audio FX"),
     n!("Audio Units"),
-    n!("Bass"),
     n!("Channel Strip"),
     n!("Delay"),
     n!("Distortion"),
@@ -293,6 +293,10 @@ fn category(choice: &PluginChoice) -> &str {
 
 /// As the window shows it.
 fn category_label(category: &str) -> &str {
+    if category == "Bass" {
+        // The instrument, and not the note below a chord.
+        return t!("Bass" as category);
+    }
     let known = CATEGORIES.iter().find(|known| known.0 == category);
     known.map_or(category, |known| known.look_up())
 }
@@ -622,7 +626,7 @@ impl PluginMenu {
         }
         let in_browser = matches!(self.purpose, Purpose::NewTrack { .. });
         match event.keystroke.key.as_str() {
-            "d" if event.keystroke.modifiers == Modifiers::command() => {
+            "d" if as_mac(event.keystroke.modifiers) == Modifiers::command() => {
                 if !event.is_held {
                     self.star_selected(cx);
                 }

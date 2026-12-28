@@ -46,7 +46,11 @@ impl fmt::Display for MediaError {
             Self::Invalid(reason) => f.write_str(reason),
             // A sentence of its own, so that the window finds the translation of each.
             Self::Decode { reason, status } => {
-                write!(f, "{reason} {}", format_args!("(AudioToolbox {status})"))
+                write!(
+                    f,
+                    "{reason} {}",
+                    format_args!("AudioToolbox reported error {status}")
+                )
             }
         }
     }

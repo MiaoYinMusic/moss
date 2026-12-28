@@ -221,7 +221,8 @@ fn nearest(name: &str, names: impl Iterator<Item = String>) -> String {
 pub(crate) fn somebody_elses(editor: &moss_project_model::Editor, id: SlotId) -> Option<Problem> {
     let owner = editor.name_of(editor.slot_locked_by(id)?);
     let text = format!(
-        "This plug-in belongs to {owner}. Ask {owner} to change it, or use the fader, its automation or an effect of your own. If this Mac has the plug-in, use take_over first."
+        "This plug-in belongs to {owner}. Ask {owner} to change it, or use the fader, its automation or an effect of your own. If this {computer} has the plug-in, use take_over first.",
+        computer = moss_project_session::computer!()
     );
     Some(Problem {
         owner: Some(owner),

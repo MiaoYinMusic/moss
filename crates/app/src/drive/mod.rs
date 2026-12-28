@@ -28,7 +28,7 @@ use moss_project_session::{OfflineInput, Session};
 
 use crate::application::{self, OpenRequests, Parts};
 use crate::drive::plugins::WithoutWindows;
-use crate::{Args, widgets};
+use crate::{Args, settings, widgets};
 
 const FRAME: Duration = Duration::from_millis(16);
 /// How long a command waits for a window, for example while a project opens.
@@ -36,6 +36,9 @@ const WINDOW_LIMIT: Duration = Duration::from_secs(15);
 /// How long it looks for what a command should click.
 const TARGET_LIMIT: Duration = Duration::from_secs(3);
 type Position = Point<Pixels>;
+/// With `--language settings`, Moss starts in the language that its profile names. It takes the
+/// computer for an English one.
+pub const AS_SET: &str = "settings";
 
 #[derive(Default)]
 pub struct Options {
@@ -263,6 +266,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
     };
     marks::start(args.language.as_deref());
     let folder = args.profile.clone().unwrap_or_else(settings_folder);
+    if args.language.as_deref() == Some(AS_SET) {
+        settings::start_language(vec!["en".into()], Some(&folder));
+    }
     let (mut parts, notice) = match Parts::open(&args, &folder) {
         Ok(parts) => parts,
         Err(error) => {
@@ -435,6 +441,16 @@ fn key(text: &str) -> Result<Keystroke> {
     let key = Keystroke::parse_with_os(text, OperatingSystem::Mac)?;
     ensure!(!key.key.is_empty(), "Supply a key.");
     Ok(key)
+}
+
+/// Scripts name Mac keys. This is the key bound in its place here.
+#[cfg(target_os = "linux")]
+fn bound_here(mac: &Keystroke) -> Keystroke {
+    let linux = crate::commands::bound(&mac.unparse(OperatingSystem::Mac)).into_owned();
+    Keystroke {
+        key_char: mac.key_char.clone(),
+        ..Keystroke::parse_with_os(&linux, OperatingSystem::Linux).expect("a bound key is valid")
+    }
 }
 
 fn modifiers(text: &str) -> Result<Modifiers> {
@@ -738,9 +754,9 @@ fn draw(window: &mut Window, cx: &mut App) -> Vec<widgets::Control> {
 }
 
 impl Target<'_> {
-    fn resolve(&self, controls: &[widgets::Control]) -> Option<Position> {
+    fn resolve(&self, controls: &[widgets::Control], top: Pixels) -> Option<Position> {
         let (control, offset) = match self {
-            Self::Point(p) => return Some(*p),
+            Self::Point(p) => return Some(point(p.x, p.y + top)),
             Self::Id(id, offset) => (controls.iter().rev().find(|c| c.id.as_ref() == *id), offset),
             Self::Text(text, offset) => (
                 controls.iter().rev().find(|c| c.text.as_ref() == *text),
@@ -825,6 +841,21 @@ impl Driver {
         window.update(cx, |_, window, cx| run(window, cx))
     }
 
+    /// Where the content of the window begins. Scripts give the places and
+    /// sizes of a Mac, where the menu bar is not in the window.
+    fn top(&self) -> Pixels {
+        #[cfg(target_os = "linux")]
+        if let Some(window) = self.window
+            && matches!(
+                window.root_entity_type_name().rsplit("::").next(),
+                Some("ProjectWindow" | "StartWindow")
+            )
+        {
+            return px(crate::app_menu_linux::STRIP_HEIGHT);
+        }
+        px(0.)
+    }
+
     fn frame(&self, cx: &mut AsyncApp) -> Result<Vec<widgets::Control>> {
         self.update(cx, draw)
     }
@@ -845,14 +876,21 @@ impl Driver {
             Action::State(count, text, timeout) => {
                 let start = Instant::now();
                 loop {
-                    let found = cx.update(state).matches(text).count();
+                    let now = cx.update(state);
+                    let found = now.matches(text).count();
                     if is_enough(found, count) {
                         break;
                     }
-                    ensure!(
-                        start.elapsed() < timeout,
-                        "State contains {text:?} {found} times instead of {count}."
-                    );
+                    if start.elapsed() >= timeout {
+                        // It stays there, so without the invitation.
+                        let public = now.lines().filter(|line| !line.starts_with("invite "));
+                        let public = public.collect::<Vec<_>>().join("\n");
+                        let _ = fs::write("last-state.txt", public);
+                        bail!(
+                            "State contains {text:?} {found} times instead of {count}. \
+                             See last-state.txt."
+                        );
+                    }
                     pause(FRAME, cx).await;
                 }
             }
@@ -888,7 +926,14 @@ impl Driver {
                     fs::write(path, project)?;
                 }
                 "clock" => fs::write(path, cx.update(|cx| clock(cx))?)?,
-                "text" => fs::write(path, dump(&self.frame(cx)?))?,
+                "text" => {
+                    let top = self.top();
+                    let mut controls = self.frame(cx)?;
+                    for control in &mut controls {
+                        control.bounds.origin.y -= top;
+                    }
+                    fs::write(path, dump(&controls))?
+                }
                 _ => self.update(cx, |w, cx| {
                     draw(w, cx);
                     let mut image = w.render_to_image()?;
@@ -916,8 +961,9 @@ impl Driver {
                 self.press("key", key("cmd-v")?, cx).await?;
             }
             Action::Size(size) => {
+                let top = self.top();
                 self.update(cx, |w, cx| {
-                    w.resize(gpui::size(size.x, size.y));
+                    w.resize(gpui::size(size.x, size.y + top));
                     // Hidden windows do not notice by themselves.
                     w.bounds_changed(cx);
                 })?;
@@ -1100,6 +1146,8 @@ impl Driver {
     }
 
     async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let stroke = bound_here(&stroke);
         self.frame(cx)?;
         self.update(cx, |w, cx| {
             change_modifiers(w, cx, stroke.modifiers);
@@ -1137,7 +1185,7 @@ impl Driver {
             let mut positions = [Position::default(); N];
             let mut missing = None;
             for (target, pos) in targets.iter().zip(&mut positions) {
-                if let Some(point) = target.resolve(&controls) {
+                if let Some(point) = target.resolve(&controls, self.top()) {
                     *pos = point;
                 } else {
                     missing = Some(target);
@@ -1199,10 +1247,9 @@ impl Driver {
         let steps = (duration.as_millis().div_ceil(16) as u32).max(4);
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
+            // Also when it is late, the sound goes on between two steps.
             let delay = duration.mul_f32(t).saturating_sub(start.elapsed());
-            if !delay.is_zero() {
-                pause(delay, cx).await;
-            }
+            pause(delay.max(Duration::from_millis(5)), cx).await;
             self.move_to(from + (to - from) * t, mods, cx)?;
         }
         self.button(to, MouseButton::Left, false, 1, mods, cx)?;
@@ -1404,6 +1451,20 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_key_of_a_script_keeps_fn_and_what_it_types() {
+        for (mac, linux) in [
+            ("fn-r", "fn-r"),
+            ("cmd-shift-z", "ctrl-shift-z"),
+            ("shift-'", "\""),
+            ("a->ä", "a->ä"),
+        ] {
+            let linux = Keystroke::parse_with_os(linux, OperatingSystem::Linux).unwrap();
+            assert_eq!(bound_here(&key(mac).unwrap()), linux, "{mac}");
+        }
+    }
+
     #[test]
     fn zero_means_that_nothing_is_left() {
         assert!(is_enough(0, 0));
@@ -1529,6 +1590,31 @@ mod tests {
         assert!(finished.get());
     }
 
+    /// On a busy Mac all steps would otherwise be at the same moment of the song.
+    #[gpui::test]
+    fn a_late_drag_still_takes_one_step_after_the_other(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        let finished = Rc::new(Cell::new(false));
+        let done = finished.clone();
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                let action = parse("drag 300,560 340,560 0").unwrap();
+                driver.execute(action, cx).await.unwrap();
+                done.set(true);
+            })
+            .detach();
+        });
+        for _ in 0..4 {
+            cx.run_until_parked();
+            assert!(!finished.get());
+            cx.executor().advance_clock(Duration::from_millis(5));
+        }
+        cx.run_until_parked();
+        assert!(finished.get());
+    }
+
     #[gpui::test]
     fn dropping_a_file_releases_the_drag_modifiers(cx: &mut gpui::TestAppContext) {
         let cx = start_window(cx);
@@ -1594,7 +1680,7 @@ mod tests {
             invite,
             format!("moss+server://relay.moss.test:8443/{secret}"),
         ] {
-            cx.simulate_keystrokes("cmd-a");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
             cx.simulate_input(&text);
             let text = cx.update(|window, cx| dump(&draw(window, cx)));
             assert!(!text.contains(&secret));

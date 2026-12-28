@@ -56,6 +56,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>moss</string>
     <key>CFBundleIdentifier</key><string>com.miaoyinmusic.moss</string>
     <key>CFBundleName</key><string>Moss</string>
@@ -93,6 +94,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+python3 scripts/app-languages.py "$app"
 
 # This comes last, because it seals everything above. Every build has the same
 # limits as a release, so that a plug-in does not fail only in the release.

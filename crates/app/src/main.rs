@@ -2,10 +2,15 @@
 //!
 //! Moss, a digital audio workstation for macOS on which people work together.
 
+#[macro_use(computer)]
+extern crate moss_project_session;
 #[macro_use(n, t)]
 extern crate moss_ui_kit;
 
 pub(crate) mod agents;
+#[cfg(target_os = "linux")]
+#[path = "menus/app_menu_linux.rs"]
+mod app_menu_linux;
 
 mod application;
 mod args;
@@ -93,10 +98,14 @@ fn main() -> ExitCode {
     };
     #[cfg(feature = "drive")]
     if let Some(code) = &args.language
-        && !moss_ui_kit::words::start(code)
+        && code != drive::AS_SET
     {
-        eprintln!("There is no language {code}.");
-        return ExitCode::FAILURE;
+        use moss_ui_kit::words;
+        words::follow(vec![code.clone()]);
+        if !words::start(code) {
+            eprintln!("There is no language {code}.");
+            return ExitCode::FAILURE;
+        }
     }
     #[cfg(feature = "drive")]
     if let Some(script) = drive {
@@ -162,9 +171,20 @@ fn main() -> ExitCode {
         eprintln!("{problem}");
         return ExitCode::FAILURE;
     }
-    let parts = args
-        .profile_folder()
-        .and_then(|folder| Parts::open(&args, &folder));
+    let folder = args.profile_folder();
+    #[cfg(feature = "drive")]
+    let is_told = args
+        .language
+        .as_deref()
+        .is_some_and(|code| code != drive::AS_SET);
+    #[cfg(not(feature = "drive"))]
+    let is_told = false;
+    // Whatever ends before this line speaks English, and so does a driven Moss: no story may depend
+    // on the computer.
+    if !is_told {
+        settings::start_language(settings::of_computer(), folder.as_deref().ok());
+    }
+    let parts = folder.and_then(|folder| Parts::open(&args, &folder));
     let (parts, notice) = match parts {
         Ok(parts) => parts,
         Err(error) => {
@@ -181,6 +201,7 @@ fn main() -> ExitCode {
     });
     app.run(move |cx| {
         let profile = parts.store.profile.clone();
+        file_dialogs::install(cx);
         application::install(args, parts, cx);
         updates::install(&profile, cx);
         application::start(requests, notice, cx);

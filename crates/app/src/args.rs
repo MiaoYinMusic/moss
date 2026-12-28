@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use moss_project_model::demo;
 
-const USAGE: &str = "\
+const USAGE: &str = concat!(
+    "\
 usage: moss [options] [PROJECT.moss]
   --profile DIR   settings, recent projects and shared data in this folder, for a
                   second Moss next to the first
@@ -17,7 +18,10 @@ usage: moss [options] [PROJECT.moss]
   --play          start playing at once
   --mute          process audio but keep the speakers silent
   --bench         measure scrolling and zooming, print the result, quit
-  --version       print the version of Moss and of this Mac, quit";
+  --version       print the version of Moss and of this ",
+    moss_project_session::computer!(),
+    ", quit"
+);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Args {
@@ -38,7 +42,8 @@ pub struct Args {
     pub capture: Option<(PathBuf, std::time::Duration)>,
     #[cfg(feature = "capture")]
     pub show: Option<String>,
-    /// The name of a file in `ui-kit/languages`, `test` or `long`.
+    /// The name of a file in `ui-kit/languages`, `test`, `long`, or `settings` for what the
+    /// profile says.
     #[cfg(feature = "drive")]
     pub language: Option<String>,
 }
@@ -235,14 +240,25 @@ mod tests {
         assert!(parse(&["--nonsense"]).is_err());
     }
 
-    /// Until every window has its translation, only a driven Moss can start in another language.
+    /// It has a setting instead.
     #[test]
-    fn a_released_moss_knows_no_languages() {
+    fn a_released_moss_takes_no_language_as_an_option() {
         let args = parse(&["--language", "zh-Hans"]);
         #[cfg(feature = "drive")]
         assert_eq!(args.unwrap().language.as_deref(), Some("zh-Hans"));
         #[cfg(not(feature = "drive"))]
         assert_eq!(args, Err(USAGE.to_owned()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn usage_on_linux_names_this_computer() {
+        let usage = parse(&["--nonsense"]).unwrap_err();
+
+        assert!(
+            usage.ends_with("print the version of Moss and of this computer, quit"),
+            "{usage}"
+        );
     }
 
     #[cfg(target_os = "linux")]

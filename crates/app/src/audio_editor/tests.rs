@@ -292,7 +292,8 @@ fn a_marker_goes_away_by_a_double_click_or_the_delete_key(cx: &mut TestAppContex
     assert_eq!(rig.apply(), []);
     assert!(rig.passed_on.borrow().is_empty());
     // Without a marker, the key is about the region again.
-    rig.cx.simulate_keystrokes("backspace cmd-right");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("backspace cmd-right"));
     assert_eq!(*rig.passed_on.borrow(), ["delete"]);
 }
 
@@ -598,7 +599,8 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
             ..
         }]
     ));
-    rig.cx.simulate_keystrokes("cmd-a");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     rig.drag(
         at,
         at - point(px(0.), px(13.)),
@@ -624,7 +626,8 @@ fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAp
         e.bar(r, r.notes().next().unwrap(), 0).center()
     });
     rig.click(at, 1);
-    rig.cx.simulate_keystrokes("cmd-a");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     rig.take();
     // As from the menus, and by key.
     rig.cx.dispatch_action(crate::commands::TransposeOctaveUp);
@@ -641,6 +644,14 @@ fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAp
         })
         .collect();
     assert_eq!(shifts, [(1200, 2), (-1200, 2), (1200, 2), (100, 2)]);
+
+    #[cfg(target_os = "linux")]
+    {
+        // Super is the key of the desktop, and Ctrl+Alt stands for the Control of a Mac.
+        let others = "ctrl-alt-up ctrl-alt-shift-down ctrl-alt-left super-alt-up super-j";
+        rig.cx.simulate_keystrokes(others);
+        assert_eq!(rig.take(), []);
+    }
 }
 
 #[gpui::test]
@@ -885,9 +896,11 @@ fn command_plus_zooms_in_here_and_not_in_the_tracks(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     rig.click(rig.at(24_000, 0.25), 1);
     let before = rig.read(|e| e.viewport.ticks_per_px());
-    rig.cx.simulate_keystrokes("cmd-=");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-="));
     assert!(rig.read(|e| e.viewport.ticks_per_px()) < before);
-    rig.cx.simulate_keystrokes("cmd--");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd--"));
     assert!((rig.read(|e| e.viewport.ticks_per_px()) - before).abs() < 0.001);
     assert!(rig.passed_on.borrow().is_empty());
 }

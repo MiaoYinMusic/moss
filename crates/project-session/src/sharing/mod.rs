@@ -95,7 +95,11 @@ fn check_alternatives(editor: &Editor) -> Result<(), SessionError> {
     }
 }
 
-const LOCAL_START_FAILED: &str = "Moss could not start sharing on this Mac. Try again.";
+const LOCAL_START_FAILED: &str = concat!(
+    "Moss could not start sharing on this ",
+    crate::computer!(),
+    ". Try again."
+);
 
 #[derive(Default)]
 pub(crate) struct Sharing {
@@ -946,7 +950,11 @@ impl Sharing {
         let is_shared_here = (self.invite.as_ref())
             .is_some_and(|invite| self.creating.is_none() && is_from_here(core, invite));
         if !is_shared_here {
-            return Err(SessionError::say("This project is not shared on this Mac."));
+            return Err(SessionError::say(concat!(
+                "This project is not shared on this ",
+                crate::computer!(),
+                "."
+            )));
         }
         check_alternatives(&core.editor)?;
         self.move_soon(core, listed, without)
@@ -1102,9 +1110,11 @@ impl Sharing {
         from: Option<From>,
     ) -> Result<(), SessionError> {
         if core.profile.server_unsaved() {
-            return Err(SessionError::say(
-                "Sharing settings are not saved. In Settings → Sharing, enter a valid server or select This Mac only.",
-            ));
+            return Err(SessionError::say(concat!(
+                "Sharing settings are not saved. In Settings → Sharing, enter a valid server or select This ",
+                crate::computer!(Title),
+                " only."
+            )));
         }
         if from.is_some() && core.profile.chosen_server().is_none() {
             return Err(SessionError::say(NO_SERVER));
@@ -1430,7 +1440,13 @@ fn close_here(core: &Core, invite: &Invite) -> Result<Option<Closed>, SessionErr
         return Ok(None);
     }
     let closed = host.close_project(&invite.project).map_err(|error| {
-        SessionError::Io("Moss could not stop sharing the project on this Mac", error)
+        SessionError::Io(
+            concat!(
+                "Moss could not stop sharing the project on this ",
+                crate::computer!()
+            ),
+            error,
+        )
     })?;
     // Something can have come in between.
     Ok((closed.changes() == seen).then_some(closed))

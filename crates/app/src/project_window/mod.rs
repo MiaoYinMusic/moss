@@ -75,7 +75,7 @@ use crate::project_window::history_panel::{HistoryEvent, HistoryPanel};
 use crate::project_window::inspector::{Quantize, RegionEvent};
 use crate::project_window::job_progress::JobProgress;
 use crate::project_window::layout::{
-    BARS_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side, TITLE_ROW_HEIGHT,
+    BARS_HEIGHT, BELOW_TITLE_ROW, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side,
 };
 use crate::project_window::people_panel::{PeopleEvent, PeoplePanel};
 use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
@@ -684,7 +684,15 @@ impl ProjectWindow {
         self.save_window(window, cx);
         self.keep_live_settings(cx);
         self.save_live_settings(cx);
+        self.release_notes(cx);
+    }
+
+    /// Lets go of the notes being played, also when the keys go to the menu bar or a question.
+    pub fn release_notes(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
+            if w.is_closed() {
+                return;
+            }
             let typing = self.typing.as_ref();
             (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);
         });
@@ -1245,13 +1253,7 @@ impl ProjectWindow {
         });
     }
 
-    fn midi_actions(&self, root: Div, cx: &Context<Self>) -> Div {
-        if self.timeline.read(cx).dialog.is_some()
-            || self.entry.is_some()
-            || self.bounce_dialog.is_some()
-        {
-            return root;
-        }
+    pub(crate) fn midi_actions(&self, root: Div, cx: &Context<Self>) -> Div {
         let selected = self.document.read(cx).midi_selection().next().is_some();
         root.on_action(cx.listener(|this, _: &commands::ImportMidi, window, cx| {
             this.close_menus(window, cx);
@@ -1641,6 +1643,10 @@ impl ProjectWindow {
     /// A question or menu gets the keys before whatever has the focus. The
     /// focus decides what the commands in a menu are about.
     fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if crate::app_menu_linux::has_taken_key(cx) {
+            return cx.stop_propagation();
+        }
         if matches!(
             self.timeline.read(cx).dialog,
             Some(track_dialogs::Dialog::Automation(..))
@@ -1810,7 +1816,7 @@ impl ProjectWindow {
         let globals = self.timeline.read(cx).globals.height();
         let top = BANNER_TOP + globals;
         let top = match self.shows_bubble() {
-            true => top.max(TITLE_ROW_HEIGHT + together_popup::BELOW_BUBBLE),
+            true => top.max(BELOW_TITLE_ROW + together_popup::BELOW_BUBBLE),
             false => top,
         };
         let banner = div()
@@ -2054,15 +2060,22 @@ impl Render for ProjectWindow {
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 this.typing_key(event, cx);
             }));
-        let root = self.midi_actions(root, cx);
-        let root = self.audio_file_actions(root, cx);
-        let root = self.alternative_actions(root, cx);
-        self.with_actions(root, window, cx)
+        #[cfg(target_os = "linux")]
+        let root = {
+            let shell = cx.weak_entity();
+            let opened = move |cx: &mut App| {
+                let _ = shell.update(cx, Self::release_notes);
+            };
+            crate::app_menu_linux::with_strip(root, opened, window, cx)
+        };
+        let root = self
+            .with_actions(root, window, cx)
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme::window())
+            .font(widgets::font())
             .text_color(theme::text())
             .text_size(px(13.0))
             .child(self.watch_buttons())
@@ -2101,7 +2114,8 @@ impl Render for ProjectWindow {
             .children(self.render_dialog(cx))
             .children(self.bounce_dialog.clone())
             .children(self.share_dialog.clone())
-            .children(self.render_handle(cx))
+            .children(self.render_handle(cx));
+        widgets::below_questions(root)
     }
 }
 
@@ -2217,7 +2231,8 @@ mod midi_tests {
                     break;
                 }
                 if let Some(text) = banner {
-                    assert!(text.contains("still shared on this Mac"), "{text}");
+                    let still = concat!("still shared on this ", moss_project_session::computer!());
+                    assert!(text.contains(still), "{text}");
                     assert!(text.contains("localhost:1"), "{text}");
                     break;
                 }
@@ -2286,7 +2301,7 @@ mod midi_tests {
         assert!(cx.update(available));
         assert_eq!(cx.update(audio_commands), [true; 5]);
         for key in ["cmd-e", "cmd-shift-e", "ctrl-b", "ctrl-cmd-b"] {
-            cx.simulate_keystrokes(key);
+            cx.simulate_keystrokes(&commands::pressed(key));
             cx.run_until_parked();
             assert!(cx.debug_bounds("audio-ok").is_some(), "{key}");
             assert_eq!(cx.update(audio_commands), [false; 5]);

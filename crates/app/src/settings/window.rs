@@ -21,7 +21,14 @@ const LINK_HINT: Text = n!(
 );
 /// Short, and for everybody. It leads to the long one for a Linux server.
 const SERVER_GUIDE: &str = "docs/en/guide/sharing-server.md";
+const LINUX_GUIDE: &str = "docs/en/guide/linux.md";
+const REALTIME_SECTION: &str = "real-time-audio-priority";
+const REALTIME_NOTE: Text = n!(
+    "Moss did not get real-time priority for audio in this project, so sound may drop out when \
+     the computer is busy."
+);
 
+use crate::commands::{Command, ToggleMusicalTyping, as_mac};
 use crate::macos::{self, MicrophoneAccess};
 use crate::musical_typing;
 use crate::piano_roll::key_name;
@@ -31,7 +38,7 @@ use crate::settings::{
 };
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::{TextField, TextFieldEvent};
-use crate::{widgets, widgets::theme};
+use crate::{application, updates, widgets, widgets::theme};
 
 const WIDTH: f32 = 720.0;
 /// Two rows. More inputs than that are reached by scrolling.
@@ -64,6 +71,10 @@ pub trait Devices {
     }
     fn midi_problem(&self) -> Option<&str> {
         None
+    }
+    /// The system refused real-time priority to the audio of the open project.
+    fn realtime_denied(&self, _: &App) -> bool {
+        false
     }
     fn outputs(&self) -> Vec<DeviceInfo>;
     fn inputs(&self) -> Vec<DeviceInfo>;
@@ -276,7 +287,7 @@ enum Tab {
 impl Tab {
     fn height(self) -> f32 {
         match self {
-            Self::General => 344.0,
+            Self::General => 432.0,
             Self::Automation => 130.0,
             Self::Audio => 600.0,
             Self::Midi => 416.0,
@@ -308,6 +319,7 @@ pub(crate) struct SettingsWindow {
     latency: Option<f64>,
     roundtrip: Option<f64>,
     output_problem: Option<String>,
+    realtime_denied: bool,
     access: MicrophoneAccess,
     testing: bool,
     levels: Vec<f32>,
@@ -393,7 +405,10 @@ impl SettingsWindow {
             key,
             check: None,
             server_message: unsaved.then(|| {
-                t!("Settings not saved. Enter a server address or select This Mac only.").into()
+                t!(
+                    "Settings not saved. Enter a server address or select This {computer} only.",
+                    computer = computer!(Title)
+                )
             }),
             plugins: cx.new(PluginsTab::new),
             tab: Tab::General,
@@ -404,6 +419,7 @@ impl SettingsWindow {
             latency: None,
             roundtrip: None,
             output_problem: None,
+            realtime_denied: false,
             access: MicrophoneAccess::Unknown,
             testing: false,
             levels: Vec::new(),
@@ -570,10 +586,12 @@ impl SettingsWindow {
         let roundtrip = self.devices.roundtrip_ms(cx);
         let problem = self.devices.output_problem(cx);
         let problem = problem.map(|problem| words::say(&problem));
+        let realtime_denied = self.devices.realtime_denied(cx);
         let access = self.devices.microphone();
         if outputs != self.outputs
             || inputs != self.inputs
             || problem != self.output_problem
+            || realtime_denied != self.realtime_denied
             || latency != self.latency
             || roundtrip != self.roundtrip
             || access != self.access
@@ -583,6 +601,7 @@ impl SettingsWindow {
             self.latency = latency;
             self.roundtrip = roundtrip;
             self.output_problem = problem;
+            self.realtime_denied = realtime_denied;
             self.access = access;
             if access == MicrophoneAccess::Denied {
                 self.test(false, cx);
@@ -706,6 +725,53 @@ fn hint(label: impl Into<gpui::SharedString>) -> Div {
         .child(label.into())
 }
 
+fn realtime_note() -> Stateful<Div> {
+    let guide = div()
+        .id("realtime-guide")
+        .flex()
+        .items_center()
+        .gap_1()
+        .cursor_pointer()
+        .text_xs()
+        .text_color(theme::accent())
+        .hover(|link| link.underline())
+        .child(icon(Icon::Help, 14.0, theme::accent()))
+        .child(widgets::text(
+            "realtime-guide",
+            t!("How to allow real-time audio"),
+        ))
+        .tooltip(widgets::tip(t!("Opens the guide on GitHub")))
+        .on_click(|_, _, cx| cx.open_url(&realtime_guide()));
+    div()
+        .id("realtime-note")
+        .role(gpui::Role::Note)
+        .aria_label(REALTIME_NOTE.look_up())
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap_1()
+        .child(hint(REALTIME_NOTE.look_up()))
+        .child(guide)
+}
+
+fn realtime_guide() -> String {
+    format!("{}#{REALTIME_SECTION}", crate::updates::page(LINUX_GUIDE))
+}
+
+/// Elsewhere `midi_problem` says that there are none yet.
+const HAS_MIDI_INPUTS: bool = cfg!(target_os = "macos");
+
+fn no_midi_hint() -> String {
+    let key = Command::of::<ToggleMusicalTyping>().key_hint();
+    match HAS_MIDI_INPUTS {
+        true => t!(
+            "Connect a MIDI keyboard and turn it on, or use your computer keyboard ({key}).",
+            key
+        ),
+        false => t!("Use your computer keyboard ({key}).", key),
+    }
+}
+
 impl SettingsWindow {
     fn general(&self, cx: &Context<Self>) -> Div {
         let selected = self.current.read(cx).color;
@@ -734,7 +800,7 @@ impl SettingsWindow {
             }));
         section(t!("My Info"))
             .child(
-                row(t!("Name"))
+                row(t!("Name" as my_info))
                     .mt_2()
                     .child(div().w(px(272.0)).child(self.name.clone())),
             )
@@ -744,12 +810,51 @@ impl SettingsWindow {
                  If you choose none, you get one that nobody else has."
             ))))
             .child(div().h_4())
+            .child(section(t!("Language")))
+            .child(self.language(cx))
+            .child(div().h_4())
             .child(section(t!("Updates")))
             .child(row("").child(updates))
             .child(row("").child(hint(t!(
                 "This is Moss {version}. It changes to a new version when you quit.",
-                version = crate::updates::Version::current()
+                version = updates::Version::current()
             ))))
+    }
+
+    /// The names of the languages stay as they are, so that everybody finds the way back.
+    fn language(&self, cx: &Context<Self>) -> Div {
+        let choice = self.current.read(cx).language.as_deref();
+        let next = words::chosen(choice);
+        let languages: Vec<_> = words::languages().collect();
+        let of_system = languages.iter().find(|(code, _)| *code == words::system());
+        let system = of_system.map(|(_, name)| t!("System ({language})", language = name));
+        let mut choices = vec![(None, system.unwrap_or_default())];
+        choices.extend((languages.iter()).map(|(code, name)| (Some(*code), (*name).to_owned())));
+        // Another Moss may know the code. This one goes with the computer then.
+        let selected = choice.filter(|it| *it == next).map(|_| next);
+        let menu = self.menu("language", choices, &selected, cx, |this, code, cx| {
+            let before = this.current.read(cx).language.clone();
+            this.change(cx, |s| s.language = code.map(str::to_owned));
+            // The next Moss reads the file, so without it there is nothing to promise.
+            if this.message.is_some() || cx.global::<Preferences>().folder.is_none() {
+                this.current.update(cx, |s, _| s.language = before);
+            }
+        });
+        let row = row("").child(div().w(px(272.0)).child(menu));
+        if next == words::running() {
+            return row;
+        }
+        match updates::can_restart(cx) {
+            true => row.child(
+                widgets::button("restart", t!("Restart"))
+                    .on_click(|_, _, cx| cx.defer(application::restart)),
+            ),
+            false => row.child(
+                widgets::text("language-later", t!("Counts from the next start of Moss."))
+                    .text_xs()
+                    .text_color(theme::text_dim()),
+            ),
+        }
     }
 
     fn menu<T: PartialEq + Clone + 'static>(
@@ -1043,7 +1148,10 @@ impl SettingsWindow {
                     )
                     .child(row(t!("I/O Buffer Size")).child(div().w(px(150.0)).child(buffer)))
                     .children(trip)
-                    .child(row("").child(monitoring)),
+                    .child(row("").child(monitoring))
+                    .when(self.realtime_denied, |section| {
+                        section.child(row("").child(realtime_note()))
+                    }),
             )
             .child(
                 section(t!("Recording"))
@@ -1129,14 +1237,6 @@ impl SettingsWindow {
                 "Moves what you play on MIDI keyboards and with Musical Typing. You hear and \
                  record the new notes."
             ))));
-        // Elsewhere `midi_problem` says that there are none yet.
-        let has_inputs = cfg!(target_os = "macos");
-        let without = match has_inputs {
-            true => {
-                t!("Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K).")
-            }
-            false => t!("Use your computer keyboard (⌘K)."),
-        };
         let inputs = section(t!("Inputs"))
             .children(
                 self.devices
@@ -1146,9 +1246,9 @@ impl SettingsWindow {
             .child(list)
             .when(!self.midi.iter().any(|input| input.online), |section| {
                 let none = div().py_4().debug_selector(|| "no-midi".into());
-                section.child(none.child(without))
+                section.child(none.child(no_midi_hint()))
             })
-            .when(has_inputs, |section| {
+            .when(HAS_MIDI_INPUTS, |section| {
                 section.child(hint(t!(
                     "New keyboards are used automatically. Press a key or a pedal to see whether \
                      it arrives here."
@@ -1210,7 +1310,7 @@ impl Render for SettingsWindow {
                         return cx.stop_propagation();
                     }
                 }
-                if key.key == "escape" || (key.modifiers.platform && key.key == "w") {
+                if key.key == "escape" || (as_mac(key.modifiers).platform && key.key == "w") {
                     this.close(window, cx);
                     cx.stop_propagation();
                 }
@@ -1219,6 +1319,7 @@ impl Render for SettingsWindow {
             .flex()
             .flex_col()
             .bg(theme::panel())
+            .font(widgets::font())
             .text_size(px(13.0))
             .text_color(theme::text())
             .child(
@@ -1238,9 +1339,17 @@ impl Render for SettingsWindow {
                     .overflow_y_scroll()
                     .px_6()
                     .py_4()
-                    .child(contents)
-                    .children(notice.map(|s| hint(s.clone()).mt_3().text_color(theme::cycle()))),
+                    .child(contents),
             )
+            // Below what scrolls, so that nobody has to look for it.
+            .children(notice.map(|s| {
+                let problem = widgets::text("settings-problem", s.clone());
+                let problem = problem.flex_none().px_6().py_3().border_t_1();
+                problem
+                    .border_color(theme::border())
+                    .text_xs()
+                    .text_color(theme::cycle())
+            }))
     }
 }
 
@@ -1257,6 +1366,7 @@ mod fixtures {
         pub denied: Cell<bool>,
         /// No audio device can be opened.
         pub refuses: Cell<bool>,
+        pub realtime_denied: Cell<bool>,
         pub inputs: RefCell<Vec<InputInfo>>,
         pub disabled: RefCell<Vec<InputId>>,
     }
@@ -1301,6 +1411,10 @@ mod fixtures {
 
         fn output_latency_ms(&self, _: &App) -> Option<f64> {
             Some(4.8)
+        }
+
+        fn realtime_denied(&self, _: &App) -> bool {
+            self.realtime_denied.get()
         }
 
         fn apply_audio(&self, audio: &AudioSettings, _: &mut App) -> Result<(), String> {
@@ -1669,7 +1783,8 @@ impl SettingsWindow {
             return hint(t!("Open a Moss profile to change sharing settings."));
         };
         let servers = profile.servers();
-        let mut choices = vec![(String::new(), t!("This Mac only").to_owned())];
+        let only_here = t!("This {computer} only", computer = computer!(Title));
+        let mut choices = vec![(String::new(), only_here)];
         choices.extend(servers.iter().map(|s| {
             let address = s.address().to_string();
             (address.clone(), address)
@@ -1703,7 +1818,9 @@ impl SettingsWindow {
                 )
                 .child(hint(t!(
                     "A project that is on a server stays there, even if you remove the server \
-                     here. One that is shared on this Mac can move: click Share in its window."
+                     here. One that is shared on this {computer} can move: click Share in its \
+                     window.",
+                    computer = computer!()
                 )))
         });
         let keyed = servers.iter().any(|s| s.link().is_some());
@@ -1737,8 +1854,9 @@ impl SettingsWindow {
                 })
                 .when(is_empty && !self.adding, |page| {
                     page.child(hint(t!(
-                        "You can run one on a computer that stays on, also on this Mac. Or add the \
-                         link of a server that somebody has sent you."
+                        "You can run one on a computer that stays on, also on this {computer}. Or \
+                         add the link of a server that somebody has sent you.",
+                        computer = computer!()
                     )))
                 })
                 .when(self.adding, |page| page.child(self.server_form(cx)))
@@ -1790,7 +1908,10 @@ impl SettingsWindow {
             .cloned()
             .unwrap_or_default();
         let toggle = widgets::checkbox("allow-agents", on)
-            .child(t!("Let agents on this Mac work in Moss"))
+            .child(t!(
+                "Let agents on this {computer} work in Moss",
+                computer = computer!()
+            ))
             .on_click(cx.listener(|this, _, _, cx| this.change(cx, |s| s.agents = !s.agents)));
         let mut page = section(t!("Project Access"))
             .child(toggle)
@@ -1893,6 +2014,26 @@ mod tests {
     use super::*;
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn only_a_mac_is_told_to_connect_a_midi_keyboard() {
+        let hint = match std::env::consts::OS {
+            "macos" => {
+                "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K)."
+            }
+            "linux" => "Use your computer keyboard (Ctrl+K).",
+            _ => "Use your computer keyboard (⌘K).",
+        };
+        assert_eq!(no_midi_hint(), hint);
+    }
+
+    #[gpui::test]
+    fn command_w_closes_the_window(cx: &mut TestAppContext) {
+        let rig = Rig::new(cx);
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-w"));
+        assert!(rig.cx.windows().is_empty());
+    }
 
     #[test]
     fn claude_connects_in_every_folder() {
@@ -2013,6 +2154,18 @@ mod tests {
         fn saved(&self) -> Settings {
             Settings::load(&self.folder).unwrap().0
         }
+
+        /// How many times the window shows `label` to a screen reader.
+        fn labelled(&mut self, label: &str) -> usize {
+            let tree = self.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.debug_a11y_tree_json().unwrap()
+            });
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().values();
+            nodes.filter(|node| node["aria"]["label"] == label).count()
+        }
     }
 
     #[gpui::test]
@@ -2030,11 +2183,94 @@ mod tests {
         rig.click("server-key");
         rig.cx.simulate_input(&"ab".repeat(32));
         rig.click("server-address");
-        rig.cx.simulate_keystrokes("cmd-a backspace");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
         let profile = rig.devices.profile().unwrap();
         assert_eq!(profile.server_address(), "original.test:8443");
         assert!(profile.server_key().is_empty());
         assert_eq!(profile.servers().len(), 1);
+    }
+
+    /// Tests speak English, on every computer.
+    #[gpui::test]
+    fn another_language_waits_for_the_next_start(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        assert!(!rig.shows("restart") && !rig.shows("language-later"));
+        // Nobody can open this Moss again, as for one on Linux or without its app.
+        for (choice, code, is_later) in [
+            ("language-2", Some("zh-Hans"), true),
+            ("language-1", Some("en"), false),
+            ("language-2", Some("zh-Hans"), true),
+            ("language-0", None, false),
+        ] {
+            rig.click("language");
+            rig.click(choice);
+            assert_eq!(rig.saved().language.as_deref(), code);
+            assert_eq!(rig.shows("language-later"), is_later, "{choice}");
+            assert!(!rig.shows("restart"));
+        }
+        rig.cx.update(|_, cx| updates::tests::let_restart(cx));
+        rig.click("language");
+        rig.click("language-2");
+        assert!(rig.shows("restart") && !rig.shows("language-later"));
+    }
+
+    #[gpui::test]
+    fn a_language_that_is_not_saved_promises_nothing(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        let size = size(px(WIDTH), px(Tab::General.height()));
+        rig.cx.simulate_resize(size);
+        let file = rig.folder.join("settings.txt");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        rig.click("language");
+        rig.click("language-2");
+        assert_eq!(
+            rig.cx
+                .read(|cx| rig.view.read(cx).current.read(cx).language.clone()),
+            None
+        );
+        assert!(!rig.shows("language-later"));
+        let problem = rig.cx.debug_bounds("settings-problem").unwrap();
+        assert!(problem.bottom() <= size.height, "{problem:?}");
+        std::fs::remove_dir(&file).unwrap();
+        rig.click("language");
+        rig.click("language-2");
+        assert_eq!(rig.saved().language.as_deref(), Some("zh-Hans"));
+        assert!(rig.shows("language-later") && !rig.shows("settings-problem"));
+    }
+
+    #[gpui::test]
+    fn a_language_promises_nothing_when_the_settings_could_not_be_read(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        // As after a start that could not read them. Then nothing is saved.
+        rig.cx
+            .update(|_, cx| cx.global_mut::<Preferences>().folder = None);
+        rig.click("language");
+        rig.click("language-2");
+        let chosen = rig
+            .cx
+            .read(|cx| rig.view.read(cx).current.read(cx).language.clone());
+        assert_eq!(chosen, None);
+        assert!(!rig.shows("language-later"));
+    }
+
+    #[gpui::test]
+    fn the_language_of_another_moss_stays_until_there_is_a_choice(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        let change = |cx: &mut App| change_settings(cx, |s| s.language = Some("tlh".into()));
+        rig.cx.update(|_, cx| change(cx)).unwrap();
+        rig.cx.run_until_parked();
+        assert!(!rig.shows("language-later"));
+        rig.click("updates");
+        assert_eq!(rig.saved().language.as_deref(), Some("tlh"));
+        rig.click("language");
+        rig.click("language-1");
+        assert_eq!(rig.saved().language.as_deref(), Some("en"));
     }
 
     #[gpui::test]
@@ -2112,12 +2348,14 @@ mod tests {
         rig.click("add-server");
         rig.click("server-key");
         rig.cx.simulate_input(&"ab".repeat(32));
-        rig.cx.simulate_keystrokes("cmd-a backspace cmd-z");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace cmd-z"));
         assert!(
             rig.cx
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
         );
-        rig.cx.simulate_keystrokes("cmd-shift-z");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-shift-z"));
         assert!(
             rig.cx
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
@@ -2143,7 +2381,8 @@ mod tests {
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
         );
         rig.click("server-key");
-        rig.cx.simulate_keystrokes("cmd-z cmd-shift-z");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-z cmd-shift-z"));
         assert!(
             rig.cx
                 .read(|cx| rig.view.read(cx).key.read(cx).text().is_empty())
@@ -2169,7 +2408,8 @@ mod tests {
                 .contains("DNS")
         }));
         rig.click("server-address");
-        rig.cx.simulate_keystrokes("cmd-a");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         rig.cx.simulate_input("relay.moss.test:8443");
         let key = "ab".repeat(32);
         rig.cx
@@ -2189,7 +2429,8 @@ mod tests {
         rig.click("server-key");
         rig.cx
             .write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into()));
-        rig.cx.simulate_keystrokes("cmd-a cmd-c");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-c"));
         assert_eq!(
             rig.cx.read_from_clipboard().unwrap().text().unwrap(),
             "untouched"
@@ -2234,7 +2475,8 @@ mod tests {
         rig.click("text-field");
         rig.cx.simulate_input("nothing here");
         assert!(rig.cx.debug_bounds("empty-plugins").is_some());
-        rig.cx.simulate_keystrokes("cmd-a");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         rig.cx.simulate_input("sundial chorus");
         rig.click("use-0");
         let library = rig
@@ -2337,7 +2579,8 @@ mod tests {
         assert_eq!(names(&profile), ["Drums", "Vocals"]);
         rig.click("edit-plugin-groups");
         rig.click("rename-plugin-group");
-        rig.cx.simulate_keystrokes("cmd-a");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         rig.cx.simulate_input("Kit");
         rig.cx.simulate_keystrokes("enter");
         assert_eq!(names(&profile), ["Kit", "Vocals"]);
@@ -2377,7 +2620,8 @@ mod tests {
         rig.cx.simulate_keystrokes("down enter");
         assert_eq!(profile.plugin_favorites().current().starred().len(), 1);
         rig.click("text-field");
-        rig.cx.simulate_keystrokes("cmd-a backspace");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
 
         // Among the favorites a second click takes the first one back.
         rig.click("star-Air Chorus");
@@ -2526,9 +2770,36 @@ mod tests {
         rig.click("test-input");
         rig.click("General");
         rig.click("text-field");
-        rig.cx.simulate_keystrokes("cmd-w");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-w"));
         assert!(rig.cx.windows().is_empty());
         assert_eq!(*rig.devices.tests.borrow(), [true, false, true, false]);
+    }
+
+    #[gpui::test]
+    fn a_refused_real_time_priority_shows_one_note_on_the_audio_tab(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.cx.simulate_accessibility_activation();
+        rig.click("Audio");
+        for _ in 0..10 {
+            rig.tick();
+        }
+        assert_eq!(rig.labelled(REALTIME_NOTE.look_up()), 0);
+        rig.devices.realtime_denied.set(true);
+        for _ in 0..10 {
+            rig.tick();
+        }
+        assert_eq!(rig.labelled(REALTIME_NOTE.look_up()), 1);
+        rig.click("realtime-guide");
+        assert_eq!(
+            rig.cx.opened_url().unwrap(),
+            "https://github.com/MiaoYinMusic/moss/blob/main/docs/en/guide/linux.md\
+             #real-time-audio-priority"
+        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(LINUX_GUIDE).is_file());
+        rig.click("General");
+        assert_eq!(rig.labelled(REALTIME_NOTE.look_up()), 0);
     }
 
     #[gpui::test]

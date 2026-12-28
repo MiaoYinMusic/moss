@@ -6,7 +6,7 @@ use gpui::{
 };
 use moss_project_model::{Project, TrackKind};
 
-use super::frame::{FOOTER, TOOLBAR};
+use super::frame::{FOOTER, TOOLBAR, height_below_menus};
 use super::stage::{self, GAP, RULER, SIGNS, paint_grid, paint_playhead, paint_sign};
 use super::{StartEvent, StartWindow};
 use crate::widgets::icons::{Icon, icon};
@@ -35,7 +35,7 @@ impl StartWindow {
 
     pub(super) fn welcome(&self, window: &Window, cx: &Context<Self>) -> Div {
         let footer = if self.has_footer(cx) { FOOTER } else { 0. };
-        let height = f32::from(window.viewport_size().height) - TOOLBAR - BELOW - footer;
+        let height = height_below_menus(window) - TOOLBAR - BELOW - footer;
         let height = height.clamp(120., STAGE);
         let welcome = div()
             .flex_none()
@@ -49,7 +49,7 @@ impl StartWindow {
             "open-panel",
             Icon::Folder,
             t!("Open…"),
-            t!("Project on this Mac"),
+            t!("Project on this {computer}", computer = computer!()),
         )
         .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenPanel)));
         let join = large_button(
@@ -82,7 +82,7 @@ impl StartWindow {
                     .child(welcome)
                     .child(
                         self.blank_lanes(height - 32., cx)
-                            .children(self.why_not_opened())
+                            .children(self.why_not_opened(window))
                             .mr(px(23.)),
                     ),
             )
@@ -151,7 +151,7 @@ fn large_button(
     id: &'static str,
     shape: Icon,
     label: &'static str,
-    about: &'static str,
+    about: impl IntoElement,
 ) -> Stateful<Div> {
     let button = div().id(id).debug_selector(|| id.into()).relative();
     let title = div()
@@ -179,6 +179,7 @@ fn large_button(
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use crate::project_window::layout::MENUS_HEIGHT;
     use gpui::{TestAppContext, VisualTestContext, size};
 
     fn window(
@@ -192,7 +193,7 @@ mod tests {
         };
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(data, project_open, window, cx));
-        cx.simulate_resize(size(px(976.), px(640.)));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
         (view, cx)
     }
 
@@ -253,9 +254,9 @@ mod tests {
                 view.is_about_new = is_about_new;
                 view.set_error(long, cx);
             });
-            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_resize(size(px(width), px(height + MENUS_HEIGHT)));
             let footer = cx.debug_bounds("start-footer").unwrap();
-            assert_eq!(footer.bottom(), px(height));
+            assert_eq!(footer.bottom(), px(height + MENUS_HEIGHT));
             for id in ["open-panel", "join-invite", "start-error", "choose-project"] {
                 let place = cx.debug_bounds(id).unwrap();
                 assert!(

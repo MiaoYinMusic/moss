@@ -12,7 +12,7 @@ impl Rig<'_> {
     /// In the middle of the song, with room to zoom out and tracks above the view.
     fn in_the_middle(cx: &mut TestAppContext) -> Rig<'_> {
         let mut r = Rig::new(cx);
-        r.cx.simulate_keystrokes("cmd-down cmd-down");
+        r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-down cmd-down"));
         let at = r.at(BAR, 2);
         r.scroll(at, way(-500.0, -60.0), NONE);
         assert!(r.view().x_of(0.0) < 0.0 && r.view().y_of_track(0) < 0.0);

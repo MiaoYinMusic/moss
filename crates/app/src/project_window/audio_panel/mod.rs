@@ -19,6 +19,7 @@ use moss_project_session::{Changed, Listening, Session};
 use moss_ui_kit::words::Text;
 
 use super::workspace::Workspace;
+use crate::commands::as_mac;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::{MenuKey, MenuKeys};
 
@@ -448,7 +449,8 @@ impl AudioPanel {
             // The menu bar would delete the track or a marker.
             return cx.stop_propagation();
         }
-        if event.keystroke.modifiers == gpui::Modifiers::command() && event.keystroke.key == "enter"
+        if as_mac(event.keystroke.modifiers) == gpui::Modifiers::command()
+            && event.keystroke.key == "enter"
         {
             if let Some(file) = self.selected.filter(|_| !event.is_held) {
                 cx.emit(Request::Add(file));

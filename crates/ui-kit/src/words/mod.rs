@@ -16,8 +16,17 @@ use std::sync::OnceLock;
 
 const LANGUAGES: &[Language] = include!(concat!(env!("OUT_DIR"), "/languages.rs"));
 
+/// English is no file, as it stands in the code.
+const ENGLISH: (&str, &str) = ("en", "English");
+
 /// Unset is English.
 static CHOSEN: OnceLock<Table> = OnceLock::new();
+
+/// The languages of the computer. Unset is English, too, so no test depends on where it runs.
+static COMPUTER: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Macs with these languages have fonts for them with many Chinese letters, but not with all.
+const WITH_CHINESE_LETTERS: [&str; 2] = ["ja", "ko"];
 
 /// A pattern with fewer letters of its own, such as “{what}. {why}”, would match everything,
 /// unless a context says where it is looked for.
@@ -42,9 +51,22 @@ const TEXTS: [&str; 4] = ["error", LABEL, "reason", "why"];
 /// A value with one of these names comes from Moss as well and always has an entry in the context
 /// of its name. Where something else stands, it is another message: “It {how}.” is not “It
 /// changes when you quit.”
-const CLOSED: [&str; 10] = [
-    "advice", "apart", "because", "event", "gap", "how", "items", "lost", "moved", "place",
+const CLOSED: [&str; 11] = [
+    "advice",
+    "apart",
+    "because",
+    THIS_COMPUTER,
+    "event",
+    "gap",
+    "how",
+    "items",
+    "lost",
+    "moved",
+    "place",
 ];
+
+/// What this computer is called: “Mac”, or “computer” on Linux.
+const THIS_COMPUTER: &str = "computer";
 
 /// Among how many texts of a message stay English: so many that it is another message.
 const ANOTHER: usize = 1 << 20;
@@ -54,6 +76,12 @@ const ANOTHER: usize = 1 << 20;
 struct Language {
     /// The name of the file.
     code: &'static str,
+    /// In itself, and never translated.
+    name: &'static str,
+    /// The computers that get it speak a language that begins like this.
+    system: &'static [&'static str],
+    /// Where macOS looks first for letters that its own font does not have.
+    fonts: &'static [&'static str],
     /// Chooses among the forms, see [`plural`].
     plural: &'static str,
     /// Ends a sentence.
@@ -90,10 +118,79 @@ struct Pattern {
     names: Vec<&'static str>,
 }
 
+/// The code and the name of each language.
+pub fn languages() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let files = LANGUAGES.iter().map(|it| (it.code, it.name));
+    std::iter::once(ENGLISH).chain(files)
+}
+
+/// The languages of the computer, as it names them, such as `zh-Hant-TW` or `en_GB.UTF-8`. Its
+/// user likes the first one best. Only before [`start`].
+pub fn follow(computer: Vec<String>) {
+    let _ = COMPUTER.set(computer);
+}
+
+/// The code of the language that fits the computer.
+pub fn system() -> &'static str {
+    let best = COMPUTER.get().and_then(|computer| computer.first());
+    best.map_or(ENGLISH.0, |best| fitting(best, LANGUAGES))
+}
+
+/// The code of the language to start with. Without a choice, and if only another Moss knows it,
+/// that is the one of the computer.
+pub fn chosen(choice: Option<&str>) -> &'static str {
+    let mut codes = languages().map(|(code, _)| code);
+    let known = choice.and_then(|choice| codes.find(|code| *code == choice));
+    known.unwrap_or_else(system)
+}
+
+/// The language whose beginning fits best, so that a file for `zh-Hant` can come beside one for
+/// `zh`.
+fn fitting(computer: &str, languages: &[Language]) -> &'static str {
+    let longest = languages.iter().filter_map(|it| {
+        let beginnings = it.system.iter().filter(|it| is_one_of(computer, it));
+        Some((beginnings.map(|it| it.len()).max()?, it.code))
+    });
+    (longest.max_by_key(|(letters, _)| *letters)).map_or(ENGLISH.0, |(_, code)| code)
+}
+
+/// Whether what the computer calls a language begins like this.
+fn is_one_of(computer: &str, beginning: &str) -> bool {
+    let tag = computer.split(['.', '@']).next().unwrap_or_default();
+    let tag = tag.replace('_', "-").to_lowercase();
+    let rest = tag.strip_prefix(&beginning.to_lowercase());
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+/// The code of the language that the window has now.
+pub fn running() -> &'static str {
+    CHOSEN.get().map_or(ENGLISH.0, |table| table.language.code)
+}
+
+/// Where macOS looks first for the letters that its own font does not have. Mostly it knows best and
+/// needs no name: for small Chinese texts it has a font without one. And there is none in English,
+/// so a Chinese name looks there as macOS wants it.
+pub fn fonts() -> &'static [&'static str] {
+    let language = CHOSEN.get().map(|table| table.language);
+    let computer = COMPUTER.get().map_or(&[][..], Vec::as_slice);
+    language.map_or(&[], |it| if mixes(computer, &it) { it.fonts } else { &[] })
+}
+
+/// Whether a Mac takes some letters of this language from the font of another one. That stands
+/// before it in the list then, or this language is not there.
+fn mixes(computer: &[String], language: &Language) -> bool {
+    let is_any = |computer: &str, all: &[&str]| all.iter().any(|it| is_one_of(computer, it));
+    let first = (computer.iter()).find_map(|it| match is_any(it, &WITH_CHINESE_LETTERS) {
+        true => Some(true),
+        false => is_any(it, language.system).then_some(false),
+    });
+    first.unwrap_or_default()
+}
+
 /// Before anything is shown, and only once. Returns false if there is no such language.
 pub fn start(code: &str) -> bool {
     let language = match code {
-        "en" => return true,
+        code if code == ENGLISH.0 => return true,
         #[cfg(any(test, feature = "drive"))]
         "test" => LANGUAGES.first().map(|it| it.instead(marked)),
         #[cfg(any(test, feature = "drive"))]
@@ -373,15 +470,27 @@ impl Table {
     /// be saved: No space left on device.” Only the first one has an entry of its own.
     fn failed(&self, english: &str) -> Option<(usize, String)> {
         let (what, why) = english.split_once(": ")?;
-        let what = self.find("", what).filter(|_| what.contains(' '))?;
+        let what = match self.find("", what) {
+            Some(entry) => what.contains(' ').then(|| entry.forms[0].to_owned())?,
+            None => self.about_the_computer(what)?,
+        };
         let colon = if self.language.stop == "。" {
             "："
         } else {
             ": "
         };
         let (wrong, why) = self.said("error", why);
-        let said = format!("{}{colon}{why}", what.forms[0]);
+        let said = format!("{what}{colon}{why}");
         Some((wrong.min(1), said))
+    }
+
+    /// Of a text that has values otherwise, nobody knows where its name ends and the reason begins.
+    fn about_the_computer(&self, english: &str) -> Option<String> {
+        self.patterns[""].iter().find_map(|it| {
+            let values = (it.names == [THIS_COMPUTER]).then(|| it.values(english))??;
+            let (unknown, said) = self.fill("", it.entry, &values, false);
+            (unknown == 0).then_some(said)
+        })
     }
 
     fn label(&self, english: &str, given: &str) -> String {
@@ -492,16 +601,20 @@ impl Language {
 }
 
 /// A translation writes a space between Chinese and a value, for a name such as “Ann”. Between
-/// two Chinese words it goes away. Behind an English sentence, such as an error of the system,
-/// there is always one.
+/// two Chinese words it goes away, and between one and a quotation mark. Behind an English
+/// sentence, such as an error of the system, there is always one.
 fn add(text: &mut String, more: &str) {
     let is_chinese = |c: char| matches!(c, '\u{3400}'..='\u{9fff}');
+    let is_quote = |c: char| matches!(c, '“' | '”');
     let is_start = |c: char| c.is_alphabetic() && !c.is_lowercase();
     if text.ends_with('.') && more.starts_with(is_start) {
         text.push(' ');
     }
     let (before, after) = (text.trim_end_matches(' '), more.trim_start_matches(' '));
-    if before.ends_with(is_chinese) && after.starts_with(is_chinese) {
+    let [is_end, is_beginning] = [before.ends_with(is_chinese), after.starts_with(is_chinese)];
+    if is_end && (is_beginning || after.starts_with(is_quote))
+        || is_beginning && before.ends_with(is_quote)
+    {
         text.truncate(before.len());
         text.push_str(after);
     } else {
@@ -627,6 +740,7 @@ impl Language {
         });
         let entries: Vec<_> = entries.collect();
         Self {
+            code: ENGLISH.0,
             plural: "n != 1",
             stop: ".",
             entries: entries.leak(),
@@ -738,6 +852,8 @@ macro_rules! t {
 /// - `n!("Check {file}", file = name)` gives the English as a `String`, such as for an error that
 ///   the log gets, too. The window passes it to [`say`](crate::words::say).
 /// - `n!("{name} is gone" as why, name = name)` is for a value `{why}` in another text.
+/// - `n!(concat!("Only on this ", computer!()))` has the entry “Only on this {computer}”. Its English
+///   goes to [`say`](crate::words::say), as `look_up` finds no text with a value.
 #[macro_export]
 macro_rules! n {
     ($text:literal $(as $context:ident)?) => {
@@ -745,6 +861,9 @@ macro_rules! n {
     };
     ($text:literal $(as $context:ident)?, $($name:ident = $value:expr),+ $(,)?) => {
         format!(concat!($text), $($name = $value),+)
+    };
+    (concat!($($part:tt)+)) => {
+        $crate::words::Text(concat!($($part)+))
     };
 }
 
@@ -760,7 +879,7 @@ mod tests {
     /// As `build.rs` takes it in.
     pub(super) fn table(entries: &str) -> Table {
         Table::new(language(&format!(
-            "msgid \"\"\nmsgstr \"\"\n\"X-Stop: 。\\n\"\n\
+            "msgid \"\"\nmsgstr \"X-Name: 中文\\nX-System: zh\\n\"\n\"X-Stop: 。\\n\"\n\
              \"Plural-Forms: nplurals=1; plural=0;\\n\"\n\n{entries}"
         )))
     }
@@ -778,6 +897,9 @@ mod tests {
         });
         Language {
             code: "xx",
+            name: file.name.leak(),
+            system: &[],
+            fonts: &[],
             plural: file.plural.leak(),
             stop: file.stop.leak(),
             entries: entries.collect::<Vec<_>>().leak(),
@@ -845,7 +967,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
 
     #[test]
     fn a_capital_letter_and_a_full_stop_that_were_added_do_not_matter() {
-        let german = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
+        let german = "msgid \"\"\nmsgstr \"X-Name: Deutsch\\nX-System: de\\n\"\n\
+            \"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
             msgid \"the file {name} is gone\"\nmsgstr \"es gibt die Datei {name} nicht mehr\"\n";
         let german = Table::new(language(german));
         let error = "The file a.wav is gone.";
@@ -913,7 +1036,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ),
             ("", "Check the disk.", "请检查磁盘。"),
             ("", "Undo {label}: {why}", "撤销“{label}”：{why}"),
-            ("", "For {agent}: {why}", "{agent}：{why}"),
+            ("", "For {agent}: {why}", "给 {agent} 的消息：{why}"),
             ("", "Move Region", "移动片段"),
             ("", "{who} has deleted it", "{who} 把它删除了"),
         ];
@@ -937,7 +1060,58 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                 "Undo Move Region: Ann has deleted it",
                 "撤销“移动片段”：Ann 把它删除了",
             ),
-            ("For Codex: Check the disk.", "Codex：请检查磁盘。"),
+            (
+                "For Codex: Check the disk.",
+                "给 Codex 的消息：请检查磁盘。",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
+    /// The text is the same on every system, and only its value is another word.
+    #[test]
+    fn the_name_of_this_computer_is_found_in_every_text() {
+        let mut entries = [
+            ("computer", "Mac", "Mac"),
+            ("computer", "computer", "电脑"),
+            (
+                "",
+                "It is not on this {computer}.",
+                "它不在这台 {computer} 上。",
+            ),
+            ("", "Only on this {computer}", "仅在这台 {computer} 上"),
+            (
+                "",
+                "Choose This {computer} only.",
+                "请选取“仅这台 {computer}”。",
+            ),
+            (
+                "",
+                "“{name}” stays on this {computer}",
+                "“{name}”留在这台 {computer} 上",
+            ),
+        ];
+        entries.sort_by_key(|(context, english, _)| (*english, *context));
+        let entries = entries.map(|(context, english, chinese)| {
+            format!("msgctxt \"{context}\"\nmsgid \"{english}\"\nmsgstr \"{chinese}\"\n\n")
+        });
+        let table = table(&entries.concat());
+        for (english, expected) in [
+            ("It is not on this Mac.", "它不在这台 Mac 上。"),
+            ("It is not on this computer.", "它不在这台电脑上。"),
+            ("Choose This Computer only.", "请选取“仅这台电脑”。"),
+            ("Only on this Mac: No space.", "仅在这台 Mac 上：No space."),
+            (
+                "Only on this computer: No space.",
+                "仅在这台电脑上：No space.",
+            ),
+            // Nobody knows where the name ends.
+            (
+                "“Kit” stays on this Mac: No space.",
+                "“Kit” stays on this Mac: No space.",
+            ),
+            ("It is not on this Moon.", "It is not on this Moon."),
         ] {
             assert_eq!(table.say("", english), expected);
         }
@@ -1012,7 +1186,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         ] {
             assert_eq!(table.say("", english), expected);
         }
-        let german = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
+        let german = "msgid \"\"\nmsgstr \"X-Name: Deutsch\\nX-System: de\\n\"\n\
+            \"Plural-Forms: nplurals=2; plural=n != 1;\\n\"\n\n\
             msgid \"Nothing goes with {what}.\"\nmsgstr \"Mit {what:dative} geht nichts.\"\n\n\
             msgctxt \"what\"\nmsgid \"the bus\"\nmsgstr \"der Bus\"\n\n\
             msgctxt \"dative\"\nmsgid \"the track\"\nmsgstr \"der Spur\"\n\n\
@@ -1044,7 +1219,8 @@ msgstr "这台 Mac 上没有安装“{name}”。"
 
     #[test]
     fn the_rule_of_the_file_chooses_the_form() {
-        let polish = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=3; plural=n==1 ? 0 : \"\n\
+        let polish = "msgid \"\"\nmsgstr \"X-Name: Polski\\nX-System: pl\\n\"\n\
+            \"Plural-Forms: nplurals=3; plural=n==1 ? 0 : \"\n\
             \"n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2;\\n\"\n\n\
             msgid \"{n} file of {name}\"\nmsgid_plural \"{n} files of {name}\"\n\
             msgstr[0] \"plik {name}\"\nmsgstr[1] \"{n} pliki {name}\"\n\
@@ -1105,6 +1281,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         assert_eq!(t!("Key" as sampler), "Key");
         assert_eq!((n!("Save").0, n!("Save").look_up()), ("Save", "Save"));
         assert_eq!(n!("{name} is on", name = "Kit"), "Kit is on");
+        assert_eq!(n!(concat!("On this ", "Mac")).0, "On this Mac");
         assert_eq!(n!("{name} is on" as why, name = "Kit"), "Kit is on");
         assert_eq!(t!("{name} was removed", name), "Kit was removed");
         assert_eq!(
@@ -1270,6 +1447,37 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         }
     }
 
+    /// Only `Flex` needs a space there, and no quotation mark does.
+    #[test]
+    fn what_has_changed_stands_well_in_a_sentence() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (english, expected) in [
+            (
+                "Ann has changed the flex markers since",
+                "Ann 后来更改了 Flex 标记",
+            ),
+            (
+                "You have deleted the track of the pitch note",
+                "你后来删除了 Flex Pitch 音符所在的轨道",
+            ),
+            (
+                "You have changed the marker “Verse” since",
+                "你后来更改了标记“Verse”",
+            ),
+            (
+                "Ann uses an output of “Synth” on “Bass”",
+                "Ann 使用了“Bass”上的“Synth”的输出",
+            ),
+            (
+                "Ann uses an output of the plug-in “Synth”",
+                "Ann 使用了插件“Synth”的输出",
+            ),
+        ] {
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
     #[test]
     fn a_name_that_somebody_gave_stays_even_if_it_is_a_word_of_the_window() {
         let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
@@ -1389,7 +1597,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                      arrangement now. So it is for one other thing. Move it if it belongs \
                      somewhere else."
                 ),
-                "Codex：Ann 的“更改输出”与你的“移动片段”同时发生。你的编辑没有改变，但它周围的歌曲变了：片段“Kit”在第 5 小节，这里以前在“Verse”里，现在在编配之外。另外 1 处也是这样。如果它应该在别的位置，请移动它。",
+                "给 Codex 的消息：Ann 的“更改输出”与你的“移动片段”同时发生。你的编辑没有改变，但它周围的歌曲变了：片段“Kit”在第 5 小节，这里以前在“Verse”里，现在在编配之外。另外 1 处也是这样。如果它应该在别的位置，请移动它。",
             ),
         ] {
             assert_eq!(table.say("", english), expected);
@@ -1514,12 +1722,12 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             (
                 "Bounced to “Song”. Not in it, because the sound is missing here: “Alchemy”, \
                  “Keys” and 2 more.",
-                "已并轨到“Song”。这里缺少以下声音，所以其中没有它们：“Alchemy”、“Keys”和另外 2 个。",
+                "已并轨到“Song”。以下内容不在其中，因为这里缺少它们的声音：“Alchemy”、“Keys”和另外 2 个。",
             ),
             (
                 "“Kit” was not bounced. Nothing was changed. “Dr. Bass” crashed (signal 11). Try \
                  again. If that does not help, bypass the plug-in.",
-                "“Kit”未并轨。没有更改任何内容。“Dr. Bass”已崩溃（signal 11）。请再试一次。如果还不\
+                "“Kit”未并轨。没有更改任何内容。“Dr. Bass”崩溃了（signal 11）。请再试一次。如果还不\
                  行，请将这个插件旁通。",
             ),
             (
@@ -1536,9 +1744,9 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ),
             (
                 "“Kit.wav” was not imported. Unsupported or damaged audio. Re-export it as WAV or \
-                 CAF. (AudioToolbox 1954115647).",
+                 CAF. AudioToolbox reported error 1954115647.",
                 "“Kit.wav”未导入。音频的格式不受支持，或者音频已损坏。请重新导出为 WAV 或 CAF。\
-                 （AudioToolbox 1954115647）。",
+                 AudioToolbox 报告了错误 1954115647。",
             ),
             (
                 "A file could not be sent to the others. “Kit.wav” — Check /Song.moss/files/1.caf \
@@ -1559,7 +1767,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             (
                 "Recording “Kit” is downloading (0%). Wait and try again. If it stays at 0%, ask \
                  somebody who has the file to come online.",
-                "录音“Kit”正在下载 (0%)。请稍等一会儿再试。如果一直是 0%，请让有这个文件的人上线。",
+                "录音“Kit”正在下载（0%）。请稍等一会儿再试。如果一直是 0%，请让有这个文件的人上线。",
             ),
             (
                 "“Kit”, “Bass” and “Keys” are frozen. Unfreeze them first.",
@@ -1575,5 +1783,91 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         assert!(start("en"));
         assert!(!start("xx"));
         assert!(LANGUAGES.iter().any(|it| it.code == "zh-Hans"));
+    }
+
+    #[test]
+    fn only_a_chinese_computer_gets_chinese() {
+        for computer in [
+            "zh",
+            "zh-Hans-CN",
+            "zh-Hant-TW",
+            "zh-HK",
+            "zh_CN.UTF-8",
+            "zh_TW.UTF-8@radical",
+            "ZH-hans",
+            "yue-Hant",
+            "yue",
+        ] {
+            assert_eq!(fitting(computer, LANGUAGES), "zh-Hans", "{computer}");
+        }
+        for computer in [
+            "en-CN", "en", "ja", "ja-JP", "zha", "zhx-CN", "de_CH", "C", "",
+        ] {
+            assert_eq!(fitting(computer, LANGUAGES), "en", "{computer}");
+        }
+    }
+
+    #[test]
+    fn the_longest_beginning_wins() {
+        let file = |code, system| Language {
+            code,
+            system,
+            ..LANGUAGES[0]
+        };
+        let languages = [
+            file("zh-Hant", &["zh-Hant", "zh-TW", "yue"]),
+            file("zh-Hans", &["zh"]),
+        ];
+        for (computer, code) in [
+            ("zh-Hant-TW", "zh-Hant"),
+            ("zh_TW.UTF-8", "zh-Hant"),
+            ("yue-Hans", "zh-Hant"),
+            ("zh-Hans-TW", "zh-Hans"),
+            ("zh-HK", "zh-Hans"),
+        ] {
+            assert_eq!(fitting(computer, &languages), code, "{computer}");
+        }
+    }
+
+    /// Asked of CoreText on macOS 27: which fonts it takes for Chinese with these languages.
+    #[test]
+    fn a_font_has_a_name_only_where_macos_mixes_them() {
+        for (computer, is_mixed) in [
+            (&["en"][..], false),
+            (&["en-US", "zh-Hans-US"], false),
+            (&["de", "vi"], false),
+            (&["zh-Hans-CN", "ja"], false),
+            (&["en", "yue-Hant-HK", "ja-JP"], false),
+            (&["en", "zh-Hans", "ko"], false),
+            (&["ja-JP"], true),
+            (&["en", "ja"], true),
+            (&["en", "ja", "zh-Hans"], true),
+            (&["ko-KR", "zh-Hant"], true),
+        ] {
+            let list: Vec<_> = computer.iter().map(|it| (*it).to_owned()).collect();
+            assert_eq!(mixes(&list, &LANGUAGES[0]), is_mixed, "{computer:?}");
+        }
+    }
+
+    /// Here, the computer counts as English.
+    #[test]
+    fn a_choice_that_nobody_knows_is_none() {
+        for (choice, code) in [
+            (None, "en"),
+            (Some("en"), "en"),
+            (Some("zh-Hans"), "zh-Hans"),
+            (Some("zh-hans"), "en"),
+            (Some("tlh"), "en"),
+            (Some(""), "en"),
+        ] {
+            assert_eq!(chosen(choice), code, "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn every_language_has_a_name_for_the_setting() {
+        let languages: Vec<_> = languages().collect();
+        assert_eq!(languages, [("en", "English"), ("zh-Hans", "简体中文")]);
+        assert_eq!(LANGUAGES[0].fonts, ["PingFang SC"]);
     }
 }

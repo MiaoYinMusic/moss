@@ -121,7 +121,10 @@ fn new_track_keys(cx: &mut TestAppContext) {
 
         // Only plain keys count: ⌘S saves, and is off in a dialog.
         r.open_cards(place);
-        for key in ["cmd-s", "ctrl-s", "alt-s", "cmd-a", "cmd-b"] {
+        let keys = ["cmd-s", "ctrl-s", "alt-s", "cmd-a", "cmd-b"];
+        // On Linux, Ctrl+Alt+S stands for ⌥⌘S as well, which makes a track in an empty song.
+        let is_other = |key: &str| cfg!(target_os = "linux") && key == "ctrl-s";
+        for key in keys.into_iter().filter(|key| !is_other(key)) {
             r.makes_none(|r| r.press(key, false));
         }
         assert_eq!(r.chosen_card(), Some(0));
@@ -469,7 +472,7 @@ fn a_press_beside_the_dialog_only_closes_it(cx: &mut TestAppContext) {
     r.timeline.update(r.cx, |t, _| t.tool = Tool::Scissors);
     (r.document).update(r.cx, |w, cx| w.complain("Something", cx));
     r.open_cards(Place::Dialog);
-    r.click(point(px(5.), px(TITLE_ROW_HEIGHT + 5.)));
+    r.click(point(px(5.), px(BELOW_TITLE_ROW + 5.)));
     assert!(!r.has_dialog());
     assert_eq!(focus(&mut r), before);
     assert_eq!(r.timeline(|t| t.tool), Tool::Scissors);
@@ -627,7 +630,7 @@ fn rig_with_plugins<'a>(folder: &support::TempFolder, cx: &'a mut TestAppContext
     cx.update(|cx| plugins_tab::share(library, cx));
     let r = Rig::new(cx);
     // They all have room in the browser, also in an empty song.
-    r.cx.simulate_resize(size(px(1440.0), px(1000.0 + TITLE_ROW_HEIGHT)));
+    r.cx.simulate_resize(size(px(1440.0), px(1000.0 + BELOW_TITLE_ROW)));
     r
 }
 
@@ -722,7 +725,7 @@ fn the_browser_has_the_keys_for_itself(cx: &mut TestAppContext) {
         r.makes_none(|r| r.cx.simulate_keystrokes("s->s a->a b->b"));
         r.frames();
         assert!(r.is_shown("no-plugins"), "nothing is called sab");
-        r.cx.simulate_keystrokes("cmd-a");
+        r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         r.cx.simulate_input("strin");
         r.frames();
         assert!(r.is_shown("menu-Strings") && !r.is_shown("menu-Empty"));
@@ -1017,7 +1020,7 @@ fn the_first_of_many_new_tracks_is_in_view(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.open_details(Place::Dialog);
     r.click_widget("new-track-number");
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     // There are never more than 64.
     r.cx.simulate_input("99");
     let new = r.makes(64, |r| r.press("enter", false));
@@ -1029,7 +1032,7 @@ fn the_first_of_many_new_tracks_is_in_view(cx: &mut TestAppContext) {
     for typed in ["0", "x", "-"] {
         r.open_details(Place::Dialog);
         r.click_widget("new-track-number");
-        r.cx.simulate_keystrokes("cmd-a");
+        r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         r.cx.simulate_input(typed);
         r.makes_one(|r| r.press("enter", false));
     }

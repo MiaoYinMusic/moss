@@ -2,7 +2,7 @@
   <img src="docs/images/logo.png" width="112" alt="Moss logo">
 </p>
 <h1 align="center">Moss</h1>
-<p align="center">Moss is a Mac digital audio workstation (DAW). Two people can edit the same song at once, even if only one has the plug-ins.</p>
+<p align="center">Moss is a digital audio workstation (DAW) for the Mac, with early support for Linux. Two people can edit the same song at once, even if only one has the plug-ins.</p>
 <p align="center">
   <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="macOS 14 or later on Apple silicon only">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
@@ -52,7 +52,7 @@ scripts/bundle.sh --open
 
 ### Build on Linux
 
-Linux support is early. Moss builds and opens, but audio-file import, MIDI keyboards, voice calls and plug-ins are not available on Linux yet.
+Linux support is early. Moss builds and opens, but audio-file import, MIDI keyboards, voice calls and plug-ins are not available on Linux yet. The [Linux guide](docs/en/guide/linux.md) tells more, such as what else is not available on Linux yet and how Moss gets real-time audio priority.
 
 Moss plays sound through PipeWire and draws with Vulkan, so you need a running PipeWire and a Vulkan GPU driver. On Debian or Ubuntu, install the build packages.
 
@@ -73,6 +73,16 @@ target/release/moss
 
 - Moss lists registered Audio Units without loading them and scans installed VST3 and CLAP plug-ins. **Some plug-ins may open license windows.** Moss caches results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
 - **Open Moss.app for microphone access.** Launching the executable directly can prevent the macOS permission prompt. Expect another prompt after upgrading from 0.2.4 or earlier, and possibly after each local build. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
+
+### Language
+
+Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start.
+
+Some texts are English in both languages:
+
+- **Names in a song**, such as Audio 1 and Stereo Out. They belong to the project, so everyone who works on it reads the same.
+- **Names of effects and instruments**, such as Compressor and Sampler. Two people whose windows speak different languages still mean the same thing. A few terms of Logic Pro stay, too, such as Track Stack and Flex Time.
+- **Answers to agents and output on the command line.** An agent finds the same words whichever language your window has.
 
 ### Record a part
 

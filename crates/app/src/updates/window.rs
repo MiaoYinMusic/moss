@@ -1,7 +1,7 @@
 //! The same window before and after installation.
 
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, Font, FontStyle, FontWeight, Global, HighlightStyle,
+    App, Bounds, Context, Div, FocusHandle, FontStyle, FontWeight, Global, HighlightStyle,
     InteractiveText, KeyDownEvent, LineFragment, Render, StyledText, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
@@ -9,6 +9,7 @@ use moss_ui_kit::words::Text;
 
 use super::notes::{self, Block, Kind};
 use super::{Updates, Version};
+use crate::commands::as_mac;
 use crate::{application, widgets, widgets::theme};
 
 const WIDTH: f32 = 560.;
@@ -176,7 +177,7 @@ fn height(blocks: &[Block], cx: &App) -> gpui::Pixels {
         };
         let mut wrapper = cx
             .text_system()
-            .line_wrapper(Font::default(), px(font_size));
+            .line_wrapper(widgets::font(), px(font_size));
         let text: String = block.spans.iter().map(|s| s.text.as_str()).collect();
         let width = px(WIDTH - 48. - indent(block));
         height += px(spacing(block));
@@ -284,7 +285,7 @@ impl NotesWindow {
         window.remove_window();
         if self.offer.is_some() && self.offer == super::ready(cx) {
             match name {
-                "Restart Now" => cx.defer(application::restart),
+                "Restart Now" => cx.defer(application::update),
                 "When I Quit" => cx.global_mut::<Updates>().is_wanted = true,
                 _ => {}
             }
@@ -298,11 +299,12 @@ impl Render for NotesWindow {
         let later = n!("When I Quit");
         div()
             .track_focus(&self.focus)
+            .map(widgets::without_menu_key)
             .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "enter" => view.answer(default.0, window, cx),
                     "escape" => window.remove_window(),
-                    "w" if event.keystroke.modifiers.platform => window.remove_window(),
+                    "w" if as_mac(event.keystroke.modifiers).platform => window.remove_window(),
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -311,6 +313,7 @@ impl Render for NotesWindow {
             .flex()
             .flex_col()
             .bg(theme::window())
+            .font(widgets::font())
             .text_color(theme::text())
             .text_size(px(BODY))
             .child(

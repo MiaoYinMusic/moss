@@ -6,8 +6,10 @@ use gpui::{
 use moss_project_session::Template;
 
 use super::{
-    MESSAGE, StartEvent, StartWindow, folder, green_button, heading, small_button, soft, stage,
+    BESIDE_CREATE, MESSAGE, StartEvent, StartWindow, folder, green_button, heading, small_button,
+    soft, stage,
 };
+use crate::commands::written;
 use crate::song_picture::Picture;
 use crate::timeline::track_header::icon_of;
 use crate::widgets::icons::{Icon, icon};
@@ -108,7 +110,11 @@ impl StartWindow {
     }
 
     fn create_button(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let sign = || div().debug_selector(|| "return-creates".into()).child("↩");
+        let sign = || {
+            div()
+                .debug_selector(|| "return-creates".into())
+                .child(written("enter"))
+        };
         // Otherwise it opens a song, or accepts the new name of a template.
         let return_creates = !self.is_in_list(window) && self.renaming.is_none();
         let button = green_button("choose-project", t!("Create"))
@@ -126,7 +132,7 @@ impl StartWindow {
             .h(px(MESSAGE))
             .flex()
             .items_center()
-            .children(self.message());
+            .children(self.message(BESIDE_CREATE, window));
         div()
             .relative()
             .flex_none()

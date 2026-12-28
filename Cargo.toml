@@ -81,6 +81,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 serde_json = "1.0.157"
 schemars = "1.2.3"         # the parameters of an action, described from its Rust type
 
+# The language of the computer. It is in the lock file through GPUI on Linux already.
+sys-locale = "0.3.2"
+
 # Both are in the dependency tree through GPUI already.
 libc = "0.2.191"           # shared memory and real-time threads for plugin processes
 futures-channel = "0.3.34" # replies from plugin processes
