@@ -37,6 +37,8 @@ struct DiskState {
     lengths: Vec<u64>,
     is_waiting: bool,
     answers: VecDeque<bool>,
+    /// How much of each safety copy it was given while the recording ran.
+    copies: BTreeMap<PathBuf, u64>,
     /// The test is over.
     is_free: bool,
 }
@@ -60,6 +62,15 @@ impl SlowDisk {
     /// Before that thread begins.
     pub fn is_asked(&self, song: &Path) {
         self.state.lock().unwrap().lengths.push(length_in(song));
+    }
+
+    pub fn has(&self, copy: &Path, length: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.copies.insert(copy.to_owned(), length);
+    }
+
+    fn length_of(&self, copy: &Path) -> u64 {
+        *self.state.lock().unwrap().copies.get(copy).unwrap_or(&0)
     }
 
     fn answer(&self, is_done: bool) {
@@ -498,6 +509,7 @@ fn a_cut_while_the_song_closes_leaves_the_take() {
         player.disk.answer(false);
         let close = |rig: &mut Rig| {
             let session = &mut **rig;
+            session.sounds.end_note_rides(&mut session.core);
             session.recording.close(&mut session.core);
         };
         close(&mut player.rig);
@@ -836,6 +848,54 @@ fn a_safety_copy_that_is_not_whole_is_still_offered() {
     let take = music(player.rig.project());
     let whole = log_length(&player.rig);
     check(&player.rig, whole, Left::InSong, &take, "a short copy");
+}
+
+/// The system can keep all of a safety copy in memory, too. So Moss asks the disk for it while the
+/// recording runs.
+#[test]
+fn a_cut_costs_a_recording_only_its_end() {
+    for (what, count) in [(What::Notes, 1), (What::Voice, 1), (What::Band, 3)] {
+        let mut player = Player::new(what, How::Straight);
+        player.record();
+        let is = |path: &Path, kind| path.extension().is_some_and(|it| it == kind);
+        let mut files = copies(&player.rig);
+        files.retain(|path| is(path, "notes") || is(path, "caf"));
+        // The thread that writes the audio file reads the real clock.
+        player.until("half a megabyte of voice is written", |_| {
+            let mut files = files.iter();
+            files.all(|path| is(path, "notes") || fs::metadata(path).unwrap().len() > 500_000)
+        });
+        // The disk may be busy with less. After that, a second passes.
+        for ticks in [110, 0] {
+            player.until("the disk has it", |s| !s.recording.copies.is_syncing());
+            player.wait(ticks);
+        }
+        player.stop();
+        for path in files {
+            let synced = player.disk.length_of(&path);
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_len(synced).unwrap();
+        }
+        let mut next = after_a_cut(&player.rig, player.on_disk);
+        let offered = next.interrupted_recordings().to_vec();
+        assert_eq!(offered.len(), count, "{what:?}");
+        for take in offered {
+            next.recover_recording(&take.path).unwrap();
+        }
+        next.until("it is recovered", |s| !s.has_pending_recording());
+        for track in next.project().tracks_in_order() {
+            match track.kind {
+                TrackKind::Audio => {
+                    let clip = next.project().clips_on(track.id).next().unwrap();
+                    assert!(clip.length >= 5 * BEAT, "{what:?}");
+                }
+                _ => {
+                    let notes = next.project().performance(track.id).notes.len();
+                    assert!(notes >= 5, "{what:?}: {notes}");
+                }
+            }
+        }
+    }
 }
 
 /// Shares the song with somebody else, who has all of it then.

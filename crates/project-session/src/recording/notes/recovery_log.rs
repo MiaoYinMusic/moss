@@ -26,15 +26,12 @@ use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
-use moss_audio_engine::host_time_from_nanos;
 use moss_project_model::{ControlKind, Editor, OverlappingMidi, SourceId, Ticks, TrackId};
 
 use super::{BEFORE, Beginning, HeldMidiInput, Move, NoteTake, Place, Punch, SHORTEST};
 use crate::recording::audio_take::new_name;
 use crate::recording::recovery::NOTES;
 use crate::sounds::{RecordedAutomation, Sounds};
-
-const PAUSE_NANOS: u64 = 1_000_000_000;
 
 /// The file of a [`NoteTake`].
 #[derive(Default)]
@@ -45,8 +42,6 @@ pub(super) struct MidiRecoveryLog {
     length: u64,
     /// What is not.
     news: String,
-    /// When it was written, in host time.
-    written_at: u64,
     /// For a punch, how much input has been seen.
     strokes: usize,
     moves: usize,
@@ -100,16 +95,9 @@ impl NoteTake {
         self.save()
     }
 
-    /// In every tick. Writes down what is new from time to time.
-    pub fn write_down(
-        &mut self,
-        host_time: u64,
-        rides: Option<&mut RecordedAutomation>,
-        sounds: &mut Sounds,
-    ) {
-        let next = self.diary.written_at + host_time_from_nanos(PAUSE_NANOS);
-        if self.diary.file.is_some() && host_time >= next {
-            self.diary.written_at = host_time;
+    /// Writes down what is new, also what a hand is just doing to a plug-in.
+    pub fn write_down(&mut self, rides: Option<&mut RecordedAutomation>, sounds: &mut Sounds) {
+        if self.diary.file.is_some() {
             if let Some(rides) = rides {
                 rides.write_down(
                     Some(sounds),

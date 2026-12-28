@@ -18,6 +18,9 @@ use crate::SessionError;
 use crate::sounds::Task;
 use crate::state::{Core, file_hash, media_hash};
 
+/// How often a running recording is written down and the disk asked for it.
+const PAUSE_NANOS: u64 = 1_000_000_000;
+
 /// After the first refusal. Each try writes the end of the log once more, so the next pause is
 /// twice as long.
 const AGAIN_NANOS: u64 = 10_000_000_000;
@@ -47,6 +50,10 @@ pub(super) struct SafetyCopies {
     again_at: Option<u64>,
     /// How often the disk has refused since it last did what it was told.
     refusals: u32,
+    /// Asks the disk for the files of the recording that runs.
+    syncing: Option<Task<()>>,
+    /// When that began, in host time.
+    synced_at: u64,
     #[cfg(test)]
     pub disk: Option<std::sync::Arc<super::power_cut_tests::SlowDisk>>,
 }
@@ -58,6 +65,40 @@ struct Flushing {
 }
 
 impl SafetyCopies {
+    /// Whether to write down what was recorded, and then to [`sync`](Self::sync) it. While the
+    /// disk is busy with these files, writing to them would wait.
+    pub fn is_due(&mut self, core: &Core) -> bool {
+        self.syncing.take_if(|it| it.poll().is_some());
+        let next = self.synced_at + host_time_from_nanos(PAUSE_NANOS);
+        self.syncing.is_none() && core.engine.host_time() >= next
+    }
+
+    /// The system can keep in memory for many seconds what was written, even all of a recording,
+    /// and a power cut takes that. What the disk says does not matter: these are only copies.
+    pub fn sync(&mut self, core: &Core, copies: Vec<PathBuf>) {
+        self.synced_at = core.engine.host_time();
+        #[cfg(test)]
+        let disk = self.disk.clone();
+        let task = Task::start(move |_| {
+            for copy in &copies {
+                #[cfg(test)]
+                let length = std::fs::metadata(copy).map_or(0, |it| it.len());
+                let synced = project_file::sync(copy);
+                #[cfg(test)]
+                if let (Some(disk), Ok(())) = (&disk, &synced) {
+                    disk.has(copy, length);
+                }
+                drop(synced);
+            }
+            Ok(())
+        });
+        if self.answers_at_once(core) {
+            let _ = task.wait();
+        } else {
+            self.syncing = Some(task);
+        }
+    }
+
     /// The last edit has put the take of this copy into the song, or there was nothing in it.
     pub fn landed(&mut self, core: &Core, copy: Option<&Path>, file: Option<FileHash>) {
         if core.editor.folder().is_none() {
@@ -128,6 +169,11 @@ impl SafetyCopies {
     #[cfg(test)]
     pub fn is_flushing(&self) -> bool {
         self.flushing.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn is_syncing(&self) -> bool {
+        self.syncing.is_some()
     }
 
     fn wait(&mut self, core: &mut Core) -> Vec<FileHash> {

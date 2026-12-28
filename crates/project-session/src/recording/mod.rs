@@ -273,14 +273,19 @@ impl Recording {
         }
     }
 
-    /// Once both the keyboard and the plug-ins have reported this tick.
+    /// Once both the keyboard and the plug-ins have reported this tick. Writes down what is new
+    /// from time to time.
     pub fn write_down(&mut self, core: &mut Core, sounds: &mut crate::sounds::Sounds) {
-        if !self.running.notes.is_empty() {
-            let now = core.engine.host_time();
-            for take in &mut self.running.notes {
-                take.write_down(now, core.note_rides.get_mut(&take.track), sounds);
-            }
+        let Takes { notes, audio } = &mut self.running;
+        if notes.is_empty() && audio.is_empty() || !self.copies.is_due(core) {
+            return;
         }
+        for take in notes.iter_mut() {
+            take.write_down(core.note_rides.get_mut(&take.track), sounds);
+        }
+        let notes = notes.iter().filter_map(NoteTake::path);
+        let copies = notes.chain(audio.iter().map(|take| &*take.path));
+        self.copies.sync(core, copies.map(Path::to_owned).collect());
     }
 
     pub fn release_keys(&mut self) {
