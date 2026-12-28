@@ -223,6 +223,42 @@ fn a_new_level_is_not_heard() {
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
+/// Also at 100 %, FM leaves the wave more than its fundamental. With that alone, the table and
+/// its Position would only change how loud it is.
+#[test]
+fn a_loud_fm_does_not_take_the_wave_away() {
+    for (other, other_table, other_position) in waves() {
+        for amount in [-1., 0.7, 1.] {
+            // At 4189 Hz there is no room for more.
+            for &periods in &NOTES[..4] {
+                let sound = |position| {
+                    let aim = Aim {
+                        warp: Warp::Fm,
+                        amount,
+                        position,
+                        other_table,
+                        other_position,
+                        increment: [(periods as u32) << 18; UNISON],
+                        other_increment: [(periods as u32) << 18; UNISON],
+                        ..aim(0)
+                    };
+                    let aims = std::iter::repeat_n(aim, FRAMES / STEP);
+                    let [left, _] = play(&mut Oscillator::new(&[0], aim), aims, &[STEP]);
+                    left
+                };
+                let [sine, saw] = [SINE, SAW].map(sound);
+                // As loud as it comes closest.
+                let of = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+                let loud = of(&sine, &saw) / of(&sine, &sine);
+                let sine: Vec<_> = sine.iter().map(|x| x * loud).collect();
+                let there = apart(&saw, &sine);
+                let hz = hertz(periods);
+                assert!(there > -20., "{amount} {other} at {hz} Hz: {there:.1}");
+            }
+        }
+    }
+}
+
 /// A warp that has hardly begun must not take the high harmonics away.
 #[test]
 fn a_little_of_a_warp_is_nearly_none() {

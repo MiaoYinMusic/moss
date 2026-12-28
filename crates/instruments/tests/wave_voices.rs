@@ -238,8 +238,8 @@ fn samples_are_the_same_everywhere() {
         [0x01c068f682b256d7, 0x6cc19b67e3dfec3c],
         [0x51f5c1754a3e6301, 0x3a1e1139e541c3d5],
         [0x67a5e493706b1542, 0x9d1b4d18828547b8],
-        [0x3c6a69ef97b4ba7f, 0x69977bc1907802a1],
-        [0x995e2e0bcd60ebab, 0x0d343053d4325a32],
+        [0xea1c42115d0b9225, 0xc3c7f55925995ef6],
+        [0x2cce5622c13af682, 0xf37f06766b950585],
     ];
     assert_eq!(hashes, expected, "{hashes:#018x?}");
 }

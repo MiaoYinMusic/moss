@@ -434,13 +434,13 @@ impl Look {
         let plain = Level::new(|level| harmonics(level) as f32 * reach.pitch);
         let second = match warp {
             Warp::Mirror => (aim.table, plain),
-            // It depends on the pitch alone, so a moving amount does not change it. A sine is
-            // never too steep, and all the harmonics of its level, which it does not even have,
-            // would leave no room for this wave. So it gets as many as a saw.
+            // The two waves share the room: the other one gets as many harmonics as leave this
+            // one the same height, and at least its fundamental.
             Warp::Fm => {
                 let level = Level::blended(|level| {
                     let finest = harmonics(level) as f32 * reach.other;
-                    (2. * (reach.pitch + reach.swing(level)) + finest).max(8. * finest)
+                    let h = (finest / reach.pitch).max(1.);
+                    reach.of_fm(h, amount, reach.swing(level), finest)
                 });
                 (aim.other_table, level)
             }
@@ -537,12 +537,18 @@ impl<'a> Reach<'a> {
                 h + (speed + h * beyond(speed / h) - h) * root(amount)
             }
             Warp::Fm => {
-                let more = h * deviation(amount) * second.mean(|level| self.swing(level));
+                let swing = second.mean(|level| self.swing(level));
                 let finest = second.mean(|level| harmonics(level) as f32) * self.other;
-                return h * self.pitch + more + finest * beyond(more / finest);
+                return self.of_fm(h, amount, swing, finest);
             }
         };
         of_note * self.pitch
+    }
+
+    /// So many harmonics, moved by a wave with this swing and with partials up to `finest`.
+    fn of_fm(&self, h: f32, amount: f32, swing: f32, finest: f32) -> f32 {
+        let more = h * deviation(amount) * swing;
+        h * self.pitch + more + finest * beyond(more / finest)
     }
 
     /// How much faster a phase becomes when this level of the other oscillator moves it by a
