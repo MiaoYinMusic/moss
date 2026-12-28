@@ -573,6 +573,15 @@ pub fn held(mac: Modifiers) -> String {
         .filter_map(|(is_down, sign)| is_down.then_some(sign))
         .collect()
 }
+
+/// What the modifiers of a pressed key are on a Mac, for views that read Command keys themselves.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn as_mac(pressed: Modifiers) -> Modifiers {
+    pressed
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use keys_linux::as_mac;
 #[cfg(target_os = "linux")]
 pub use keys_linux::{held, written};
 

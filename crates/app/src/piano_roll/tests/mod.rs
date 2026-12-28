@@ -589,13 +589,13 @@ fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn platform_edit_keys_reach_the_focused_roll(cx: &mut TestAppContext) {
+fn edit_keys_reach_the_focused_roll(cx: &mut TestAppContext) {
     let r = Rig::new(cx);
     r.cx.simulate_click(r.at(1200 * T, 60), NONE);
     r.take();
-    r.cx.simulate_keystrokes("secondary-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     assert_eq!(r.selected(), [1, 2, 3]);
-    r.cx.simulate_keystrokes("secondary-c secondary-x secondary-v secondary-r");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-c cmd-x cmd-v cmd-r"));
     let edits = r.edits();
     let [
         RollEvent::Cut { ids: cut },

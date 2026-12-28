@@ -3,6 +3,14 @@
 use super::*;
 use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext, size};
 
+/// These Mac keys, or those in their place on Linux.
+fn pressed(mac: &str) -> String {
+    match cfg!(target_os = "linux") {
+        true => mac.replace("cmd-", "ctrl-"),
+        false => mac.to_owned(),
+    }
+}
+
 fn field<'a>(
     cx: &'a mut TestAppContext,
     value: &str,
@@ -63,21 +71,21 @@ fn words_and_ends(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn platform_edit_keys_reach_a_focused_field(cx: &mut TestAppContext) {
+fn edit_keys_reach_a_focused_field(cx: &mut TestAppContext) {
     let (field, cx) = field(cx, "One two");
-    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_keystrokes(&pressed("cmd-a"));
     check(cx, &field, "One two", 0..7);
-    cx.simulate_keystrokes("secondary-c right secondary-v");
+    cx.simulate_keystrokes(&pressed("cmd-c right cmd-v"));
     check(cx, &field, "One twoOne two", 14..14);
-    cx.simulate_keystrokes("shift-alt-left secondary-x");
+    cx.simulate_keystrokes(&pressed("shift-alt-left cmd-x"));
     check(cx, &field, "One twoOne ", 11..11);
-    cx.simulate_keystrokes("home secondary-v");
+    cx.simulate_keystrokes(&pressed("home cmd-v"));
     check(cx, &field, "twoOne twoOne ", 3..3);
-    cx.simulate_keystrokes("secondary-z");
+    cx.simulate_keystrokes(&pressed("cmd-z"));
     check(cx, &field, "One twoOne ", 0..0);
-    cx.simulate_keystrokes("secondary-z");
+    cx.simulate_keystrokes(&pressed("cmd-z"));
     check(cx, &field, "One twoOne two", 11..14);
-    cx.simulate_keystrokes("secondary-shift-z");
+    cx.simulate_keystrokes(&pressed("cmd-shift-z"));
     check(cx, &field, "One twoOne ", 0..0);
 }
 
@@ -115,9 +123,9 @@ fn pinyin_uses_utf16_even_between_paints(cx: &mut TestAppContext) {
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Changed)));
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Confirmed)));
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Cancelled)));
-    cx.simulate_keystrokes("secondary-z");
+    cx.simulate_keystrokes(&pressed("cmd-z"));
     check(cx, &field, "🎵X好", 0..8);
-    cx.simulate_keystrokes("secondary-shift-z");
+    cx.simulate_keystrokes(&pressed("cmd-shift-z"));
     check(cx, &field, "🎵你好", 7..7);
 }
 
@@ -236,7 +244,7 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
         field.set_sensitive(true);
         assert!(field.is_sensitive());
     });
-    cx.simulate_keystrokes("secondary-c");
+    cx.simulate_keystrokes(&pressed("cmd-c"));
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
 
     field.update(cx, |field, cx| {
@@ -245,6 +253,6 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
         assert!(field.is_sensitive());
         field.set_value("secret".into(), true, cx);
     });
-    cx.simulate_keystrokes("secondary-c");
+    cx.simulate_keystrokes(&pressed("cmd-c"));
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
 }

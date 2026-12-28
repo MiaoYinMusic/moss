@@ -25,6 +25,7 @@ use moss_project_model::{
 pub use controller_lane::ControlEdit;
 pub use paint::key_name;
 
+use crate::commands::as_mac;
 use crate::menus::{OpenMenu, Popup};
 use crate::timeline::grid::Grid;
 use crate::timeline::viewport::{Extent, FormerViews, Viewport};
@@ -1505,16 +1506,12 @@ impl PianoRoll {
         if self.menu_key(event, window, cx) {
             return cx.stop_propagation();
         }
-        let k = &event.keystroke;
-        #[cfg(target_os = "linux")]
-        let k = &gpui::Keystroke {
-            modifiers: crate::commands::keys_linux::as_mac(k.modifiers),
-            ..k.clone()
-        };
+        let key = event.keystroke.key.as_str();
+        let modifiers = as_mac(event.keystroke.modifiers);
         if (event.is_held
-            && matches!(k.key.as_str(), "q" | "p" | "e" | ";" | "；")
-            && k.modifiers == Modifiers::default())
-            || self.command(&k.key, k.modifiers, cx)
+            && matches!(key, "q" | "p" | "e" | ";" | "；")
+            && modifiers == Modifiers::default())
+            || self.command(key, modifiers, cx)
         {
             cx.stop_propagation();
         }

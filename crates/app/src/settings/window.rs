@@ -28,7 +28,7 @@ const REALTIME_NOTE: Text = n!(
      the computer is busy."
 );
 
-use crate::commands::{Command, ToggleMusicalTyping};
+use crate::commands::{Command, ToggleMusicalTyping, as_mac};
 use crate::macos::{self, MicrophoneAccess};
 use crate::musical_typing;
 use crate::piano_roll::key_name;
@@ -1310,7 +1310,7 @@ impl Render for SettingsWindow {
                         return cx.stop_propagation();
                     }
                 }
-                if key.key == "escape" || (key.modifiers.secondary(cx) && key.key == "w") {
+                if key.key == "escape" || (as_mac(key.modifiers).platform && key.key == "w") {
                     this.close(window, cx);
                     cx.stop_propagation();
                 }
@@ -2031,9 +2031,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_secondary_key_with_w_closes_the_window(cx: &mut TestAppContext) {
+    fn command_w_closes_the_window(cx: &mut TestAppContext) {
         let rig = Rig::new(cx);
-        rig.cx.simulate_keystrokes("secondary-w");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-w"));
         assert!(rig.cx.windows().is_empty());
     }
 
@@ -2772,7 +2773,8 @@ mod tests {
         rig.click("test-input");
         rig.click("General");
         rig.click("text-field");
-        rig.cx.simulate_keystrokes("secondary-w");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-w"));
         assert!(rig.cx.windows().is_empty());
         assert_eq!(*rig.devices.tests.borrow(), [true, false, true, false]);
     }

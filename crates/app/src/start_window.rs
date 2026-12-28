@@ -10,6 +10,7 @@ use gpui::{
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::commands::as_mac;
 use crate::presenters::projects::ProjectStore;
 use crate::project_window::people_panel::PersonData;
 use crate::project_window::workspace::free_colour;
@@ -857,8 +858,8 @@ impl StartWindow {
             return;
         }
         let key = event.keystroke.key.as_str();
-        let modifiers = event.keystroke.modifiers;
-        if modifiers == gpui::Modifiers::secondary_key(cx) {
+        let modifiers = as_mac(event.keystroke.modifiers);
+        if modifiers == gpui::Modifiers::command() {
             match key {
                 "w" => cx.emit(StartEvent::Close),
                 // In the field it would create a project.
@@ -880,8 +881,7 @@ impl StartWindow {
         let leaves = modifiers == Default::default()
             && matches!(key, "down" | "up" | "tab")
             && !matches!(self.page, Page::Join(Step::Copy { .. }));
-        if modifiers.secondary(cx) || (self.field().focus_handle(cx).is_focused(window) && !leaves)
-        {
+        if modifiers.platform || (self.field().focus_handle(cx).is_focused(window) && !leaves) {
             return;
         }
         match key {
@@ -3001,16 +3001,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn platform_w_closes_and_platform_arrows_do_not_browse(cx: &mut TestAppContext) {
+    fn command_w_closes_and_command_arrows_do_not_browse(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(data(), true, window, cx));
         let mut events = cx.events(&view);
         cx.simulate_resize(size(px(425.), px(420. + MENUS_HEIGHT)));
-        cx.simulate_keystrokes("down secondary-down enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("down cmd-down enter"));
         assert!(
             matches!(events.try_recv(), Ok(StartEvent::Open { path }) if path == Path::new("Music/Verse"))
         );
-        cx.simulate_keystrokes("secondary-w");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-w"));
         assert!(matches!(events.try_recv(), Ok(StartEvent::Close)));
         assert!(events.try_recv().is_err());
     }
