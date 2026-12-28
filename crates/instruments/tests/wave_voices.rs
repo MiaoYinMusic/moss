@@ -308,6 +308,56 @@ fn glide_and_legato() {
     }
 }
 
+/// A step has 32 frames, and a glide goes on from step to step.
+#[test]
+fn a_glide_does_not_hear_where_in_a_step_it_begins() {
+    let decibels = |a: &[f32], b: &[f32]| {
+        let apart: Vec<_> = a.iter().zip(b).map(|(a, b)| a - b).collect();
+        20. * (rms(&apart) / rms(a)).max(1e-9).log10()
+    };
+    for (mode, first_up) in [(POLY, 4700), (LEGATO, 5000)] {
+        let sound = |wait: usize| {
+            let mut player = Player::new(&[(4002, mode), (4003, 100.), (4113, 0.), (4304, 5.)]);
+            player.left(wait, &[]);
+            let mut notes = [on(0, 60), on(4800, 72), off(first_up, 60)];
+            notes.sort_by_key(|note| note.offset);
+            // Where it has arrived, its phase tells how long it took.
+            player.left(19200, &notes).split_off(4800 + 9600)
+        };
+        let first = sound(0);
+        for wait in 1..=32 {
+            let there = decibels(&first, &sound(wait));
+            assert!(there < -40., "mode {mode}, {wait} frames later: {there:.1}");
+        }
+    }
+}
+
+/// The pedal holds what the keys let go, so a key that comes while it is down overlaps.
+#[test]
+fn the_pedal_counts_as_a_key_in_legato() {
+    let knobs = [(4002, LEGATO), (4003, 200.), (4300, 100.), (4304, 1.)];
+    let sound = |pedal_up| {
+        let mut notes = [
+            on(0, 60),
+            pedal(1000, 1.),
+            off(20000, 60),
+            pedal(pedal_up, 0.),
+            on(48000, 72),
+        ];
+        notes.sort_by_key(|note| note.offset);
+        Player::new(&knobs).left(96000, &notes)
+    };
+    let start = |sound: &[f32]| rms(&sound[48400..48600]) / rms(&sound[90000..]);
+    // It glides without a new attack, and one who lifts the pedal before hears a new note.
+    let held = sound(50000);
+    assert!(start(&held) > 0.95);
+    let middle = 48000 + 4800;
+    assert!((pitch(&held[middle - 480..middle + 480]) - 66.).abs() < 0.05);
+    let lifted = sound(47000);
+    assert!(start(&lifted) < 0.2);
+    assert!((pitch(&lifted[middle - 480..middle + 480]) - 72.).abs() < 0.05);
+}
+
 #[test]
 fn a_single_voice_returns_to_the_key_that_is_still_down() {
     for mode in [MONO, LEGATO] {
