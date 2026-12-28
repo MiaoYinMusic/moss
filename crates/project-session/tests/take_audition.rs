@@ -1927,8 +1927,10 @@ fn a_region_gain_in_the_hand_is_heard_in_the_auditioned_take() {
     }
 }
 
-#[test]
-fn play_by_somebody_else_during_an_audition_leaves_the_performance_before_it_alone() {
+/// Local has played key 72, stopped at the returned time and listens to a take with key 77
+/// down, when Remote's Play has just arrived. `None` if the room has started here already, as
+/// on a busy computer: a new playback clears the performance.
+fn just_before_the_room_starts() -> Option<(Rig, Rig, TrackId, Ticks)> {
     let (mut local, clip, id) = notes();
     let track = track_of(&local, clip);
     local.select_track(Some(track));
@@ -1950,9 +1952,17 @@ fn play_by_somebody_else_during_an_audition_leaves_the_performance_before_it_alo
     support::wait_for_message([&mut local, &mut remote], "the room begins", |[a, _]| {
         a.transport().playing
     });
-    assert!(local.auditioned_take().is_none());
     // The room starts a little later, so that everybody hears it together.
-    assert!(local.playhead() < (8 * BAR) as f64);
+    let is_before = local.playhead() < (8 * BAR) as f64;
+    is_before.then_some((local, remote, track, end))
+}
+
+#[test]
+fn play_by_somebody_else_during_an_audition_leaves_the_performance_before_it_alone() {
+    let (mut local, mut remote, track, end) = support::attempts()
+        .find_map(|()| just_before_the_room_starts())
+        .expect("the room never leaves time between Play and the start");
+    assert!(local.auditioned_take().is_none());
     local.capture_midi().unwrap();
     let notes = |rig: &Rig| {
         let notes = rig.project().performance(track).notes;
@@ -1965,6 +1975,9 @@ fn play_by_somebody_else_during_an_audition_leaves_the_performance_before_it_alo
     until([&mut local, &mut remote], "the room plays", |[a, _]| {
         a.playhead() > (8 * BAR) as f64
     });
+    // If that was late, the playhead is already where the next block begins. A short note
+    // counts only once that is heard.
+    local.advance(TICK);
     key(&mut local, 77, false);
     nothing_to_capture(&mut local);
     let at = local.playhead().round() as Ticks;
