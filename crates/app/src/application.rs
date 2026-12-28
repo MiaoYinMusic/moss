@@ -624,18 +624,18 @@ fn detail_before_trash(others: Option<Others>) -> String {
         )),
         Sent::All => None,
     });
-    // Without a server, whoever has joined knows at least of the one who shares it.
-    let is_alone = |it: &Others| it.is_alone && (it.is_host || it.on_server);
-    let alone = others.filter(is_alone).map(|it| match it.is_host {
-        true => t!("Nobody else has joined this project. Only you have it."),
-        false => t!(
+    let alone = others.filter(|it| it.is_alone).map(|it| match () {
+        () if it.is_host => t!("Nobody else has joined this project. Only you have it."),
+        () if it.on_server => t!(
             "Moss knows of nobody else who has this project. The server keeps a copy. Unless that \
              is in the session list, only the invitation opens it, so copy the invitation first."
         ),
+        // Somebody else may share it, or its invitation is gone.
+        () => t!("Moss knows of nobody else who has this project."),
     });
     let recordings =
         t!("All its recordings go with it. Until you empty the Trash, you can put it back.");
-    let copies = others.filter(|it| !is_alone(it)).map(|it| match () {
+    let copies = others.filter(|it| !it.is_alone).map(|it| match () {
         () if it.is_host => t!(
             "The others keep their copies. Without yours, their changes no longer come together."
         ),
