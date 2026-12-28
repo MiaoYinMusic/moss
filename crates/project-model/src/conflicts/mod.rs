@@ -792,13 +792,14 @@ impl Editor {
         };
         let mut going = self.looked.going.clone();
         going.extend(&self.looked.of_one);
-        if has_searched || going != self.looked.written_going {
-            self.write_going(going);
-        }
+        let is_known = !has_searched && going == self.looked.written_going;
+        let is_written = is_known || self.write_going(going);
         // What this look has made again itself would say that nothing waits any more.
         let has_made = self.history.steps.len() > count_before;
         // A notice on its own leaves no edit to mark how far we got.
-        if has_looked || !met.is_empty() || self.looked.waits && has_made {
+        let has_news = has_looked || !met.is_empty() || self.looked.waits && has_made;
+        // If the disk has refused the list, the next start has to look at the same steps again.
+        if is_written && has_news {
             self.write_told();
         }
         Ok(met.into_iter().map(|met| self.in_words(met)).collect())
@@ -884,16 +885,18 @@ impl Editor {
         }
     }
 
-    fn write_going(&mut self, going: BTreeMap<usize, usize>) {
+    /// Whether the log has it now.
+    fn write_going(&mut self, going: BTreeMap<usize, usize>) -> bool {
         let id = |place: &usize| self.history.steps[*place].change.id;
         let ids = going.iter().map(|(at, reason)| (id(at), id(reason)));
         let ids: Vec<_> = ids.collect();
         let open = self.alternatives.open;
-        if let Some(folder) = self.folder_mut()
-            && folder.going(open, &ids).is_ok()
-        {
+        let folder = self.folder_mut();
+        let is_written = folder.is_some_and(|folder| folder.going(open, &ids).is_ok());
+        if is_written {
             self.looked.written_going = going;
         }
+        is_written
     }
 
     /// `before` is what the writes of the change replaced, see [`Step::before`].

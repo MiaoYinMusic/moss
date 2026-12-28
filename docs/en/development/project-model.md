@@ -422,7 +422,7 @@ A name is one line of at most 128 bytes. Moss shows as much of a longer one, and
 | 16 | The ID of the alternative, as in record 5, so zeros for Main |
 | 32 for each edit | Its ID, then that of the one because of which it goes, both written as in record 5 |
 
-The last record counts, also an empty one, and those of a parent count as with record 6. It says two things: these edits are expected to go, and no other step before it in the log is. Only steps that their author’s Moss would take back can go, such as cuts, joins and changes to sections. So Moss writes the record, before record 3 or 6, when the list has changed, and also when it has looked at such a step of somebody else and the list is the same. That costs 25 bytes each time, and 32 more for each edit that is expected to go. Opening an alternative in which nothing has come since then writes none.
+The last record counts, also an empty one, and those of a parent count as with record 6. It says two things: these edits are expected to go, and no other step before it in the log is. Only steps that their author’s Moss would take back can go, such as cuts, joins and changes to sections. So Moss writes the record, before record 3 or 6, when the list has changed, and also when it has looked at such a step of somebody else and the list is the same. If the disk refuses it, Moss does not write record 3 or 6 behind it either, so that the next start looks at the same steps again. That costs 25 bytes each time, and 32 more for each edit that is expected to go. Opening an alternative in which nothing has come since then writes none.
 
 If both edits of a pair are of one person, it is in the list as well. Moss does not wait for these after the next start, see [above](#taking-back-and-reapplying-edits).
 

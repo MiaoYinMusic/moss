@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::*;
 use crate::change::MixEdit;
-use crate::project_folder::{Logged, read_log};
+use crate::project_folder::{Logged, REFUSED, read_log};
 use crate::{ChangeId, Clock, Field};
 
 /// The bars in which this key is heard, in hundredths.
@@ -1906,6 +1906,55 @@ fn what_an_older_version_has_not_written_down_is_worked_out_once() {
             "{name}"
         );
         assert!(logs[1] == logs[0] && logs[2] == logs[0], "{name}");
+    }
+}
+
+/// Carla's join came first, so Anna expects Ben's to go, and her note is not made again in it. The
+/// disk is full, and has room only for the shorter record, how far she has looked. If that named both
+/// joins, her Moss would not know after the next start that it still has to look at Ben's. It stays,
+/// because he has worked on it. Or something else comes before she closes the song.
+#[test]
+fn a_list_that_the_disk_refuses_is_worked_out_again() {
+    for goes_on in [false, true] {
+        let scratch = Scratch::new("refused-list");
+        let mut band = Band::new(3);
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, 1, 2].map(|bar| anna.chords(keys, bar * BAR, BAR));
+        let source = anna.project().clip(clips[2]).unwrap().source;
+        let way = Way {
+            order: vec![2, 1, 0],
+            late: 0,
+        };
+        way.part(&mut band);
+        let anna = &mut band.editors[0];
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        let ben = &mut band.editors[1];
+        let joined = ben.join_clips(&clips[1..]).unwrap();
+        ben.rename_clips(&[joined], "Mine").unwrap();
+        band.editors[2].join_clips(&clips[..2]).unwrap();
+        for who in [2, 1, 0, 0] {
+            band.sync(who);
+        }
+        REFUSED.set(Some(7));
+        let told = band.editors[0].settle_crossings();
+        REFUSED.set(None);
+        assert_eq!(told.unwrap(), []);
+        assert_eq!(band.editors[0].awaited(), [person(1).id].into());
+        if goes_on {
+            band.editors[2].rename_track(keys, "Piano").unwrap();
+            band.sync(2);
+            band.sync(0);
+            assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        }
+        let told = band.editors[1].settle_crossings().unwrap();
+        assert_eq!(outcomes(&told), [Outcome::Both]);
+        band.sync(1);
+        reopen(&mut band, 0, &scratch);
+        way.settle(&mut band);
+        assert_eq!(bars_of(&band.editors[0], keys, 99), [225], "{goes_on}");
     }
 }
 

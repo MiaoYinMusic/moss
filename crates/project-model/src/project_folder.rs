@@ -198,6 +198,12 @@ impl FolderError {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Records of this kind cannot be written, as if the disk had room only for a shorter one.
+    pub(crate) static REFUSED: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
 /// One record of the log.
 pub(crate) enum Logged {
     Change(Change),
@@ -647,6 +653,10 @@ impl ProjectFolder {
     }
 
     fn append_record(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if REFUSED.get() == Some(kind) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
         let length = u32::try_from(payload.len() + 1)
             .map_err(|_| io::Error::other("the change is larger than 4 GB"))?;
         let mut record = Vec::with_capacity(RECORD_HEADER + payload.len() + 1);
