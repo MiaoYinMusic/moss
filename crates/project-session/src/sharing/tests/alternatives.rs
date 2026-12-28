@@ -639,6 +639,42 @@ fn the_sound_of_somebody_elsewhere_is_made_here() {
     });
 }
 
+/// The track is there in both of them, with the same id and another recording.
+#[test]
+fn a_recording_in_another_alternative_does_not_block_take_over() {
+    let (mut a, mut b, _) = together();
+    let (keys, slot) = b.add_instrument("Keys");
+    b.until("the instrument is there", |b| {
+        b.slot_state(slot).status == crate::SlotStatus::Ready
+    });
+    let (slow, _) = make_alternatives(&mut b);
+    agree([&mut a, &mut b]);
+    b.select_track(Some(keys));
+    b.record().unwrap();
+    let records_in = |rig: &Rig, alternative| {
+        let ben = person(rig, "Ben");
+        ben.recording == Some(keys) && ben.alternative == Some(alternative)
+    };
+    until(
+        [&mut a, &mut b],
+        "Anna sees him record in Main",
+        |[a, _]| records_in(a, ChangeId::MAIN),
+    );
+    let why = a.take_over_plugins(&[slot]).unwrap_err().to_string();
+    assert!(why.contains("Ben is recording on “Keys”"), "{why}");
+    b.stop();
+    b.core.editor.open_alternative(slow).unwrap();
+    b.record().unwrap();
+    until(
+        [&mut a, &mut b],
+        "Anna sees him record in Slower",
+        |[a, _]| records_in(a, slow),
+    );
+    a.take_over_plugins(&[slot]).unwrap();
+    let me = a.editor().me();
+    assert_eq!(a.project().slot(slot).unwrap().owner, Some(me));
+}
+
 /// Nobody may wait in another alternative for a Moss that cannot go there.
 #[test]
 fn a_hidden_alternative_tells_nothing() {
