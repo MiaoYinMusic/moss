@@ -355,11 +355,13 @@ impl Sharing {
         self.state.uploads = None;
     }
 
+    /// What is new since the last tick goes at the end of this one, or later: a take can still
+    /// wait for the disk.
     fn catch_up(&mut self, core: &mut Core) {
-        let unsent = core.editor.unsent().cloned().collect();
-        // The client keeps them until it is connected. Those that the next tick would
-        // send are among them.
-        drop(core.editor.take_outgoing());
+        let new: BTreeSet<_> = core.editor.outgoing().iter().map(|it| it.id).collect();
+        let unsent = core.editor.unsent().filter(|it| !new.contains(&it.id));
+        let unsent = unsent.cloned().collect();
+        // The client keeps them until it is connected.
         self.unsent.clear();
         self.send_changes(core, unsent);
         self.state.unsent = self.unsent.len();

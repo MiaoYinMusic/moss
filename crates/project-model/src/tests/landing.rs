@@ -44,7 +44,7 @@ fn a_safety_copy_is_known_by_what_it_has_become() {
             Ok(clip)
         })
         .unwrap();
-    let record = e.last_outgoing().unwrap();
+    let record = e.outgoing().last().unwrap().id;
     let audio = Some(Landed {
         file: Some(hash(7)),
     });
@@ -251,12 +251,12 @@ fn a_take_that_the_disk_refuses_uses_nothing_up() {
     }
 }
 
-/// A new connection sends at once what is there. That says nothing about the next take.
+/// Stop Sharing sends at once what is there. That says nothing about the next take.
 #[test]
 fn what_came_after_a_change_that_is_gone_still_waits() {
     let mut e = editor(0);
     let track = e.audio_track();
-    let take = e.last_outgoing().unwrap();
+    let take = e.outgoing().last().unwrap().id;
     e.take_outgoing();
     e.rename_track(track, "A").unwrap();
     assert!(e.take_outgoing_before(take).is_empty());

@@ -102,7 +102,7 @@ fn whoever_joins_a_song_with_alternatives_learns_that_they_cannot_be_shared() {
     // soon as anything arrives, so it goes out before Anna looks.
     a.core.editor.new_alternative("Slow").unwrap();
     let session: &mut Session = &mut a;
-    session.sharing.catch_up(&mut session.core);
+    session.sharing.send_rest(&mut session.core);
     let refused = |rig: &Rig| match &rig.sharing().status {
         SharingStatus::Refused(why) => why.contains("has alternatives"),
         _ => false,

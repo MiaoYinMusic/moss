@@ -968,9 +968,9 @@ impl Editor {
         std::mem::take(&mut self.outgoing)
     }
 
-    /// The last one of these, which stays.
-    pub fn last_outgoing(&self) -> Option<ChangeId> {
-        self.outgoing.last().map(|change| change.id)
+    /// The same, but they stay.
+    pub fn outgoing(&self) -> &[Change] {
+        &self.outgoing
     }
 
     /// The same up to this one. It stays with all that came after it, so that the others get

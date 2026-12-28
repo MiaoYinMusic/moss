@@ -114,7 +114,7 @@ impl SafetyCopies {
             copy: copy.map(Path::to_owned),
             file,
             since: core.engine.host_time(),
-            change: core.editor.last_outgoing(),
+            change: core.editor.outgoing().last().map(|change| change.id),
         });
         self.again_at = None;
     }
