@@ -351,7 +351,8 @@ impl Render for NotesWindow {
                                     .map(|(i, block)| row(i, block)),
                             ),
                     )
-                    .child(self.rail.draw(&self.scroll)),
+                    // The last three points belong to macOS, which resizes the window there.
+                    .child(self.rail.draw(&self.scroll).right(px(4.0))),
             )
             .child(
                 div()

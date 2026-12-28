@@ -7,7 +7,7 @@ shot offer.png
 size 560,320
 wait-idle
 shot small.png
-drag 557,60 557,300
+drag 553,60 553,300
 wait-idle
 shot end.png
 choose When I Quit
