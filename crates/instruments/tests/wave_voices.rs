@@ -128,6 +128,8 @@ fn largest_step(samples: &[f32]) -> f32 {
     steps.fold(0., f32::max)
 }
 
+const GLASS: f64 = 26.;
+
 /// Everything on, with this warp in one oscillator and the next one in the other.
 fn busy(warp: usize) -> Vec<(u16, f64)> {
     vec![
@@ -138,6 +140,7 @@ fn busy(warp: usize) -> Vec<(u16, f64)> {
         (4108, 5.),
         (4114, -30.),
         (4130, 1.),
+        (4131, GLASS),
         (4132, 40.),
         (4133, ((warp + 1) % 7) as f64),
         (4134, -45.),
@@ -228,13 +231,13 @@ fn samples_are_the_same_everywhere() {
         .map(|w| [44100., 48000.].map(|rate| hash(w, rate)))
         .collect();
     let expected = [
-        [0xae257256104de6f5, 0x49a883ae610524a9],
-        [0x925bb88392279404, 0x1e01261281c2dba6],
-        [0x9520c44addcd649e, 0x86be6b8a99793297],
-        [0xeec350fdecce76ff, 0x2dd3efb298036211],
-        [0x645c8978681e8f5f, 0xcf9ed2935f73e0fb],
-        [0xe6f1dbcb32e02a12, 0x404b8f87af2b88af],
-        [0x355c029638d72d15, 0xe00aa29c4b922670],
+        [0xe058f2566455cdba, 0x41d0f7987097a0ab],
+        [0x86095a4411444ff8, 0xbbb32952d9ebf1ad],
+        [0x2103ffd413e980ac, 0xb20deef4f04c773a],
+        [0x419d47893b9c2615, 0x4243bdee42d55236],
+        [0xad72ef49232a8cb6, 0x053049d1176ea78f],
+        [0xd5110a2b01703124, 0x73b31e4a1e3ff799],
+        [0xc30b55b22401ffc6, 0xa1de4ba11224e200],
     ];
     assert_eq!(hashes, expected, "{hashes:#018x?}");
 }
@@ -246,7 +249,7 @@ fn nothing_is_allocated() {
         let mut player = Player::new(&busy(warp));
         player.play(6000, &events());
         for id in [4101, 4131] {
-            player.controls.set(id, 26.);
+            player.controls.set(id, GLASS);
         }
         // Many more notes than there is room for.
         let notes: Vec<_> = (0..200).map(|i| on(i, i as u8 % 128)).collect();
@@ -491,14 +494,16 @@ fn a_switch_does_not_click() {
 
 #[test]
 fn a_table_that_is_not_there_changes_nothing() {
-    let plain = Player::new(&[]).play(4800, &[on(0, 60)]);
+    let sound = |table, events: &[NoteEvent]| {
+        let knobs = [(4101, table), (4102, 50.)];
+        Player::new(&knobs).play(4800, events)
+    };
+    let note = on(0, 60);
+    let [shapes, glass] = [0., GLASS].map(|table| sound(table, &[note]));
+    assert!(shapes != glass);
     // From a newer Moss.
-    assert!(Player::new(&[(4101, 99.)]).play(4800, &[on(0, 60)]) == plain);
-    // Drawn, but nobody has built it.
-    let events = [
-        on(0, 60),
-        turn(1000, 4101, 38. / 127.),
-        turn(2000, 4101, 1.),
-    ];
-    assert!(Player::new(&[]).play(4800, &events) == plain);
+    assert!(sound(99., &[note]) == shapes);
+    // Drawn, but nobody has built the first, and only a newer Moss has the second.
+    let drawn = [turn(1000, 4101, 38. / 127.), turn(2000, 4101, 1.)];
+    assert!(sound(GLASS, &[note, drawn[0], drawn[1]]) == glass);
 }
