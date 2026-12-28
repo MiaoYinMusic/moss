@@ -2069,7 +2069,8 @@ impl Render for ProjectWindow {
             };
             crate::app_menu_linux::with_strip(root, opened, window, cx)
         };
-        self.with_actions(root, window, cx)
+        let root = self
+            .with_actions(root, window, cx)
             .relative()
             .size_full()
             .flex()
@@ -2114,7 +2115,8 @@ impl Render for ProjectWindow {
             .children(self.render_dialog(cx))
             .children(self.bounce_dialog.clone())
             .children(self.share_dialog.clone())
-            .children(self.render_handle(cx))
+            .children(self.render_handle(cx));
+        widgets::below_questions(root)
     }
 }
 

@@ -10,7 +10,7 @@ const REVERB: &str = "moss:3";
 
 impl Rig<'_> {
     /// The inspector shows the first track and the output, whose slots are found first.
-    fn open_slot(&mut self, slot: &'static str) {
+    pub(super) fn open_slot(&mut self, slot: &'static str) {
         if !self.is_shown(slot) {
             self.cx.update(|window, _| window.activate_window());
             let at = self.at(TICKS_PER_QUARTER, 0);
@@ -44,7 +44,7 @@ impl Rig<'_> {
         })
     }
 
-    fn context(&mut self, row: &'static str) {
+    pub(super) fn context(&mut self, row: &'static str) {
         let at = self.center(row);
         self.right_click(at);
     }

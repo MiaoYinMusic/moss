@@ -362,6 +362,8 @@ impl AppMenu {
         let back = std::mem::replace(&mut self.back, Back::Window);
         if let Back::Focus(focus) = &back
             && focus.is_rendered(window)
+            // A question over the menu has the keys, and gives them back itself.
+            && !window.has_active_prompt()
         {
             focus.focus(window, cx);
         }
@@ -1551,6 +1553,23 @@ mod tests {
             cx.simulate_keystrokes("secondary-c");
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
             assert_eq!(copied.as_deref(), Some("Untitled"));
+        }
+
+        #[gpui::test]
+        fn a_question_in_the_start_window_has_the_keys_while_a_menu_is_open(
+            cx: &mut TestAppContext,
+        ) {
+            let (_parts, cx) = start(cx);
+            cx.simulate_keystrokes("f10");
+            assert!(is_open(cx));
+            cx.update(|window, cx| {
+                crate::file_dialogs::install(cx);
+                let buttons = &[n!("OK")];
+                crate::file_dialogs::ask("It is gone.", None, buttons, window, cx).detach();
+                assert!(window.has_active_prompt());
+            });
+            cx.simulate_keystrokes("enter");
+            assert!(!cx.update(|window, _| window.has_active_prompt()));
         }
 
         #[gpui::test]

@@ -1608,13 +1608,14 @@ impl Render for StartWindow {
             .when(self.has_footer(cx), |it| it.child(self.footer(cx)));
         #[cfg(target_os = "linux")]
         let chooser = crate::app_menu_linux::above(chooser);
-        div()
+        let window = div()
             .size_full()
             .font(widgets::font())
             .text_size(px(13.0))
             .text_color(theme::text())
             .child(chooser)
-            .children(self.open_menu(cx))
+            .children(self.open_menu(cx));
+        widgets::below_questions(window)
     }
 }
 

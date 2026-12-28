@@ -6,7 +6,7 @@ pub(super) mod text_field;
 
 use crate::project_window::layout::BELOW_TITLE_ROW;
 use gpui::{
-    ClickEvent, Div, FontWeight, MouseButton, Pixels, Point, Size, Stateful, div, point,
+    ClickEvent, Div, FontWeight, MouseButton, Pixels, Point, Size, Stateful, deferred, div, point,
     prelude::*, px,
 };
 pub use menus::{MenuLine, Menus};
@@ -78,6 +78,16 @@ pub fn over_window(dialog: Div) -> Div {
         .text_size(px(13.0))
         .text_color(theme::text())
         .child(dialog)
+}
+
+/// Around all that is in a window where Moss can ask something. GPUI hangs its question, which Linux
+/// has, below the layer that it has drawn last over the window, and all that is above that layer gets
+/// the keys first. So the last layer is an empty one out here, where nothing takes a key.
+pub fn below_questions(content: impl IntoElement) -> Div {
+    // A layer of a layer, such as a menu of a menu, is drawn after all the others.
+    let inner = deferred(gpui::Empty).priority(usize::MAX);
+    let last = deferred(inner).priority(usize::MAX);
+    div().size_full().child(content).child(last)
 }
 
 /// A narrow panel for checking shared controls without opening an audio device.
