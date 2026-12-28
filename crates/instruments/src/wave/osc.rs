@@ -311,7 +311,7 @@ impl Oscillator {
     /// sync would have wrong tones, so the new start fades in under the end of the old one,
     /// for as long as the pitch needs.
     fn sync(&self, reader: Reader, room: &Room, left: &mut Lane, right: &mut Lane) {
-        let width = (self.aim.increment[0] as f32 * CYCLE * 24.).clamp(0.0625, 0.5);
+        let width = seam(self.aim.increment[0] as f32 * CYCLE);
         let line = Ramp::still(sync_ratio(self.amount.from)).to(sync_ratio(self.amount.at(STEP)));
         let mut ratios = [0; STEP];
         for (s, ratio) in ratios[..reader.n].iter_mut().enumerate() {
@@ -364,69 +364,106 @@ impl Look {
     /// The level with the most harmonics whose highest partial, after the warp, stays under
     /// the limit during the whole step.
     fn new(aim: &Aim, count: usize, position: Ramp, amount: Ramp, other_position: Ramp) -> Self {
-        let highest = |increment: &[u32; UNISON]| {
-            increment[..count].iter().fold(0, |a, b| a.max(*b)) as f32 * CYCLE
-        };
-        let pitch = highest(&aim.increment);
         let amount = amount.from.abs().max(amount.at(STEP).abs());
-        let level = |fits: &dyn Fn(usize, f32) -> bool| {
-            let mut levels = 0..LEVELS;
-            let level = levels.find(|level| fits(*level, harmonics(*level) as f32));
+        let reach = Reach::new(aim, count, position, other_position);
+        let level = |reach: &dyn Fn(usize) -> f32| {
+            let level = (0..LEVELS).find(|level| reach(*level) <= LIMIT);
             level.unwrap_or(LEVELS - 1)
         };
-        // Where the cycle runs `slope` times as fast, so do its harmonics. A few partials more
-        // come from the change of speed.
-        let slope = |slope: f32, more: f32| {
-            level(&|_, harmonics| (harmonics * slope + more) * pitch <= LIMIT)
-        };
-        let table = aim.table;
         // At 0 nothing is lost to a warp.
         let warp = if amount == 0. { Warp::Off } else { aim.warp };
-        let mut second = (table, 0);
-        let level = match warp {
-            Warp::Off => slope(1., 0.),
-            Warp::Bend => slope(1. + 0.9 * amount, 2. * amount),
-            Warp::Mirror => {
-                second.1 = slope(1., 0.);
-                slope(PI, 2.)
-            }
-            Warp::Sync => slope(sync_ratio(amount), 4. * amount),
-            Warp::PulseWidth => {
-                let q = 0.75 * amount;
-                slope(1. + 2. * q * (1. + q * (1. + q * (1. + q))), 8. * q)
-            }
-            // As a sine that hears the wave in its phase: its highest speed, and what is left
-            // beyond that. With 1.7 harmonics a bell at 1 kHz had a wrong tone at -56 dB.
-            Warp::Fold => level(&|level, harmonics| {
-                let speed = FRAC_PI_2 * fold(amount) * steep(table, level, position);
-                (speed + 2.4 * harmonics + 6. * amount) * pitch <= LIMIT
-            }),
+        let second = match warp {
+            Warp::Mirror => (aim.table, level(&|level| reach.of(Warp::Off, 0., level, 0))),
+            // It depends on the pitch alone, so a moving amount does not change it. A sine is
+            // never too steep, and all the harmonics of its level, which it does not even have,
+            // would leave no room for this wave. So it gets as many as a saw.
             Warp::Fm => {
-                let other = highest(&aim.other_increment);
-                let steep = |level| TAU * steep(aim.other_table, level, other_position) * other;
-                // It depends on the pitch alone, so a moving amount does not change it. A sine
-                // is never too steep, and all the harmonics of its level, which it does not
-                // even have, would leave no room for this wave. So it gets as many as a saw.
-                second = (
-                    aim.other_table,
-                    level(&|level, harmonics| {
-                        2. * (pitch + steep(level)) + harmonics * other <= LIMIT
-                            && 8. * harmonics * other <= LIMIT
-                    }),
-                );
-                let fastest = pitch + deviation(amount) * steep(second.1);
-                let sidebands = (2. * harmonics(second.1) as f32 + 4.) * other;
-                // Two harmonics more, because a loud wave sends sidebands beyond its speed.
-                level(&|_, harmonics| (harmonics + 2.) * fastest + sidebands <= LIMIT)
+                let level = level(&|level| {
+                    let finest = harmonics(level) as f32 * reach.other;
+                    (2. * (reach.pitch + reach.swing(level)) + finest).max(8. * finest)
+                });
+                (aim.other_table, level)
             }
+            _ => (aim.table, 0),
         };
         Self {
-            table,
+            table: aim.table,
             warp,
-            level,
+            level: level(&|level| reach.of(warp, amount, level, second.1)),
             second,
         }
     }
+}
+
+/// How high the partials of an oscillator go in a step.
+struct Reach<'a> {
+    aim: &'a Aim,
+    /// Of the highest unison voice, and of the one that FM hears.
+    pitch: f32,
+    other: f32,
+    position: Ramp,
+    other_position: Ramp,
+}
+
+impl<'a> Reach<'a> {
+    fn new(aim: &'a Aim, count: usize, position: Ramp, other_position: Ramp) -> Self {
+        let [pitch, other] = [&aim.increment, &aim.other_increment]
+            .map(|increment| increment[..count].iter().fold(0, |a, b| a.max(*b)) as f32 * CYCLE);
+        Self {
+            aim,
+            pitch,
+            other,
+            position,
+            other_position,
+        }
+    }
+
+    /// The highest partial of this level after the warp, in cycles per sample. `second` is the
+    /// level of the oscillator that FM hears. Where a warp lets the phase run faster, the
+    /// harmonics do so too, and go a little beyond.
+    fn of(&self, warp: Warp, amount: f32, level: usize, second: usize) -> f32 {
+        let h = harmonics(level) as f32;
+        let of_note = match warp {
+            Warp::Off => h,
+            Warp::Bend => h * (1. + 0.9 * amount) + beyond(h * 0.9 * amount),
+            Warp::Mirror => h * PI + beyond(h * PI),
+            Warp::Sync => h * sync_ratio(amount) + beyond(amount) / seam(self.pitch),
+            Warp::PulseWidth => {
+                let q = 0.75 * amount;
+                let speed = 1. + 2. * q * (1. + q * (1. + q * (1. + q)));
+                let swing = 2. * q * (1. + q * (4. + q * (9. + q * 16.)));
+                h * speed + beyond(h * swing)
+            }
+            // A sine that hears the wave in its phase, and at first only a little of it.
+            Warp::Fold => {
+                let speed = FRAC_PI_2 * fold(amount) * steep(self.aim.table, level, self.position);
+                h + (speed + h * beyond(speed / h) - h) * root(amount)
+            }
+            Warp::Fm => {
+                let more = h * deviation(amount) * self.swing(second);
+                let finest = harmonics(second) as f32 * self.other;
+                return h * self.pitch + more + finest * beyond(more / finest);
+            }
+        };
+        of_note * self.pitch
+    }
+
+    /// How much faster a phase becomes when this level of the other oscillator moves it by a
+    /// cycle.
+    fn swing(&self, level: usize) -> f32 {
+        TAU * steep(self.aim.other_table, level, self.other_position) * self.other
+    }
+}
+
+/// A phase that swings by so many radians has partials beyond its highest speed. This many
+/// times the swing further, the Bessel functions are under -65 dB.
+fn beyond(radians: f32) -> f32 {
+    4. * root(radians)
+}
+
+/// The fourth root.
+fn root(x: f32) -> f32 {
+    x.sqrt().sqrt()
 }
 
 /// The steepest place of what sounds in a step, where 1 is a sine with the peak 1.
@@ -493,6 +530,11 @@ fn narrowed(phase: u32, amount: f32) -> f32 {
 /// How many cycles fit into one at an amount of Sync: up to eight.
 fn sync_ratio(amount: f32) -> f32 {
     octaves(3. * f64::from(amount.abs())) as f32
+}
+
+/// How much of a cycle Sync takes to go over to the next one.
+fn seam(pitch: f32) -> f32 {
+    (24. * pitch).clamp(0.0625, 0.5)
 }
 
 /// How much louder a wave goes into Fold.

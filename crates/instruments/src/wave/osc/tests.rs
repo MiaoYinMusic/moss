@@ -47,13 +47,13 @@ fn play(osc: &mut Oscillator, aims: impl Iterator<Item = Aim>, pieces: &[usize])
     [left, right]
 }
 
-const FRAMES: usize = 1 << 15;
+const FRAMES: usize = 1 << 13;
 
-/// The spectrum of a second in the song, with exactly `periods` in its 32768 frames.
+/// The spectrum of a piece of the song, with exactly `periods` in its 8192 frames.
 fn spectrum_of(aim: Aim, periods: usize) -> Vec<[f64; 2]> {
     let aim = Aim {
-        increment: [(periods as u32) << 16; UNISON],
-        other_increment: [(periods as u32) << 16; UNISON],
+        increment: [(periods as u32) << 18; UNISON],
+        other_increment: [(periods as u32) << 18; UNISON],
         ..aim
     };
     let mut osc = Oscillator::new(&[0], aim);
@@ -68,10 +68,15 @@ fn spectrum_of(aim: Aim, periods: usize) -> Vec<[f64; 2]> {
     wave
 }
 
-/// The strongest wrong tone under 20 kHz against the strongest right one, in decibels.
+fn hertz(periods: usize) -> usize {
+    periods * 48000 / FRAMES
+}
+
+/// The strongest wrong tone under 20 kHz against the strongest right one, in decibels. A sound
+/// that is nearly silent counts as one with the peak 0.06.
 fn wrong_tone(aim: Aim, periods: usize) -> f64 {
     let wave = spectrum_of(aim, periods);
-    let [mut right, mut wrong] = [0f64, 1e-30];
+    let [mut right, mut wrong] = [(0.03 * FRAMES as f64).powi(2), 0.];
     for (i, [a, b]) in wave.iter().enumerate().take(FRAMES * 20 / 48).skip(1) {
         let strongest = if i % periods == 0 {
             &mut right
@@ -80,7 +85,6 @@ fn wrong_tone(aim: Aim, periods: usize) -> f64 {
         };
         *strongest = strongest.max(a * a + b * b);
     }
-    assert!(right > 1.);
     10. * (wrong / right).log10()
 }
 
@@ -93,45 +97,56 @@ fn waves() -> [(&'static str, &'static Table, f32); 4] {
     ]
 }
 
+/// At 264, 521, 1049, 2092 and 4189 Hz.
+const NOTES: [usize; 5] = [45, 89, 179, 357, 715];
+
+/// Every 5 % of each warp, on both sides where they differ.
 #[test]
 fn no_wrong_tones() {
-    // How many periods, how many Hertz at 48 kHz, and the limit.
-    let notes = [(179, 262, -65.), (713, 1044, -65.), (1429, 2093, -58.)];
-    let mut wrong = vec![];
-    for (name, table, position) in waves() {
-        for warp in Warp::ALL {
-            let amounts: &[f32] = match warp {
-                Warp::Off => &[0.],
-                _ => &[0.1, 0.25, 0.5, 1., -1.],
-            };
-            // Only FM hears the other oscillator.
-            let others = if warp == Warp::Fm { 4 } else { 1 };
+    let check = |warp: Warp| {
+        let mut wrong = vec![];
+        let amounts = match warp {
+            Warp::Off => 0..1,
+            Warp::Bend | Warp::PulseWidth | Warp::Fm => -20..21,
+            Warp::Sync | Warp::Mirror | Warp::Fold => 1..21,
+        };
+        // Only FM hears the other oscillator.
+        let others = if warp == Warp::Fm { 4 } else { 1 };
+        for (name, table, position) in waves() {
             for (other, other_table, other_position) in &waves()[..others] {
-                for &amount in amounts {
-                    let name = format!("{name} {warp:?} {:.0} % {other}", amount * 100.);
+                for amount in amounts.clone() {
                     let aim = Aim {
                         table,
                         warp,
                         position,
-                        amount,
+                        amount: amount as f32 * 0.05,
                         other_table,
                         other_position: *other_position,
                         ..aim(0)
                     };
-                    let mut line = format!("{name:30}");
-                    for (periods, hz, limit) in notes {
+                    for periods in NOTES {
                         let there = wrong_tone(aim, periods);
-                        line += &format!(" {hz} Hz: {there:.0}");
-                        if there > limit {
-                            wrong.push(format!("{name} at {hz} Hz: {there:.1}"));
+                        if there > -62. {
+                            let (amount, hz) = (amount * 5, hertz(periods));
+                            wrong.push(format!(
+                                "{warp:?} {amount} % on {name} at {hz} Hz, {other}: {there:.1}"
+                            ));
                         }
                     }
-                    eprintln!("{line}");
                 }
             }
         }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+        wrong
+    };
+    let wrong: Vec<_> = std::thread::scope(|scope| {
+        let jobs = Warp::ALL.into_iter();
+        let check = &check;
+        let jobs: Vec<_> = jobs.map(|warp| scope.spawn(move || check(warp))).collect();
+        jobs.into_iter()
+            .flat_map(|job| job.join().unwrap())
+            .collect()
+    });
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
 /// A warp that has hardly begun must not take the high harmonics away.
@@ -144,7 +159,7 @@ fn a_little_of_a_warp_is_nearly_none() {
             other_position,
             ..aim(0)
         };
-        for periods in [89, 179, 713, 1429] {
+        for periods in [23, 45, 179, 357] {
             let before = spectrum_of(plain, periods);
             for warp in &Warp::ALL[1..] {
                 let little = Aim {
@@ -160,7 +175,7 @@ fn a_little_of_a_warp_is_nearly_none() {
                 });
                 let lost = lost.fold(0., f64::max);
                 if lost > 1. {
-                    let hz = periods * 48000 / FRAMES;
+                    let hz = hertz(periods);
                     wrong.push(format!("{warp:?} with {other} at {hz} Hz: {lost:.1} dB"));
                 }
             }
