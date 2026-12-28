@@ -284,6 +284,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `project-audio` | 循环录音、统计使用次数、试听未使用的文件、添加和撤销、搜索、展开并拖入歌曲 | empty.png、files.png、takes.png、copies.png、unused.png、playing.png、added.png、undone.png、search.png、open.png、dragged.png、small.png |
 | `project-menu` | 在启动窗口右键点项目和它的画面，移到废纸篓前先问，移走一个，再把一个共享过的从列表中移除 | menu.png、picture.png、forgotten.png |
 | `regions` | 交叉渐变、曲线、倒转、伸展和正常化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |
+| `release-notes` | 新版本的更新说明。窗口小的时候，右边的滑块表示下面还有内容，拖它能看到最后几条 | offer.png、small.png、end.png |
 | `server` | 本机服务器验证密钥、加入、通话、静音、重连和迁移 | settings-sharing.png、join.png、call.png、silenced.png、rejoin.png、moved.png |
 | `song` | 只有甲有乐器，导入 MIDI，检查弯音、踏板和同时录乐器与人声 | imported.png、bend.png、playing.png、watching.png |
 | `stack-dialog` | “创建 Track Stack”的两张卡片，名字里的字母，名字和颜色一步撤销，音乐键入打开时选十一条轨道，以及选择里有 Stereo Out | summing.png、folder.png、named.png、created.png、many.png、refused.png |

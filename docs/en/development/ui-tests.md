@@ -284,6 +284,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `project-audio` | Record cycle passes, count uses, preview an unused file, add and undo, search, expand and drag it into the song | empty.png, files.png, takes.png, copies.png, unused.png, playing.png, added.png, undone.png, search.png, open.png, dragged.png, small.png |
 | `project-menu` | Right-click a project in the start window and its picture, ask before the Trash, move one there and remove a shared one from the list | menu.png, picture.png, forgotten.png |
 | `regions` | Crossfades, curves, reverse, stretch and normalization | cross.png, curve.png, reverse.png, stretch.png, normalize.png |
+| `release-notes` | The notes of a new version. In a small window, the thumb at the right shows that they go on, and dragging it brings the last ones into view | offer.png, small.png, end.png |
 | `server` | Local server key validation, joining, calls, muting, reconnection and migration | settings-sharing.png, join.png, call.png, silenced.png, rejoin.png, moved.png |
 | `song` | Only A has the instrument. Import MIDI and check pitch bend, pedal and simultaneous instrument and vocal recording | imported.png, bend.png, playing.png, watching.png |
 | `stack-dialog` | Both cards of Create Track Stack, letters in the name, a name and a color undone in one step, eleven tracks while Musical Typing is open, and Stereo Out among the selected tracks | summing.png, folder.png, named.png, created.png, many.png, refused.png |

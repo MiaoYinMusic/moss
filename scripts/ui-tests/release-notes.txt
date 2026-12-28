@@ -3,6 +3,13 @@ window Notes
 wait-for #notes-title "Moss 0.2.7 is ready."
 wait-idle
 shot offer.png
+# In a smaller window, the thumb at the right says that there is more, and brings it into view.
+size 560,320
+wait-idle
+shot small.png
+drag 557,60 557,300
+wait-idle
+shot end.png
 choose When I Quit
 wait-gone #notes-title
 quit

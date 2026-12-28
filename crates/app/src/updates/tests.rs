@@ -1108,3 +1108,56 @@ fn only_web_links_open_and_scrolling_keeps_the_buttons_in_reach(cx: &mut TestApp
     assert!(visual.debug_bounds("note-2").unwrap().origin.y < before.origin.y);
     assert_eq!(visual.debug_bounds("accept").unwrap(), button);
 }
+
+#[gpui::test]
+fn long_notes_show_that_they_go_on(cx: &mut TestAppContext) {
+    use crate::widgets::thumb;
+    use gpui::{Modifiers, MouseButton, ScrollHandle, VisualTestContext, point, px, size};
+
+    fn open<'a>(notes: &str, cx: &'a mut TestAppContext) -> (ScrollHandle, VisualTestContext) {
+        cx.update(|cx| window::show_offer(Version::current(), notes, cx));
+        cx.run_until_parked();
+        let handle = notes_window(cx).unwrap();
+        let scroll = handle.read_with(cx, |view, _| view.scroll.clone()).unwrap();
+        (scroll, VisualTestContext::from_window(*handle, cx))
+    }
+    let (scroll, mut visual) = open(&"- More\n".repeat(100), cx);
+    let area = scroll.bounds();
+    let above = thumb(&scroll).expect("there is more");
+    assert_eq!(above.start, area.top());
+    assert!(above.end < area.bottom());
+    let last = visual.debug_bounds("note-99").unwrap();
+    assert!(last.top() > area.bottom());
+
+    let rail = visual.debug_bounds("rail").expect("it is drawn");
+    assert_eq!((rail.right(), rail.bottom()), (area.right(), area.bottom()));
+    let (from, to) = (
+        point(rail.center().x, above.start + px(9.)),
+        rail.bottom_right(),
+    );
+    let none = Modifiers::default();
+    visual.simulate_mouse_down(from, MouseButton::Left, none);
+    visual.simulate_mouse_move(to, MouseButton::Left, none);
+    visual.simulate_mouse_up(to, MouseButton::Left, none);
+    let last = visual.debug_bounds("note-99").unwrap();
+    assert!(last.bottom() <= area.bottom(), "{last:?}");
+    assert_eq!(thumb(&scroll).unwrap().end, area.bottom());
+    // The pointer has let go of it.
+    visual.simulate_mouse_move(from, None, none);
+    assert_eq!(thumb(&scroll).unwrap().end, area.bottom());
+
+    for short in ["Louder.", "更响亮。"] {
+        let (scroll, _) = open(short, cx);
+        assert_eq!(thumb(&scroll), None, "{short}");
+    }
+
+    // Somebody makes the window as small as it gets.
+    let (scroll, mut visual) = open(
+        include_str!("../../../../scripts/ui-tests/notes-027.md"),
+        cx,
+    );
+    visual.simulate_resize(size(px(340.), px(160.)));
+    assert!(thumb(&scroll).is_some());
+    visual.simulate_keystrokes("enter");
+    assert!(notes_window(cx).is_none());
+}
