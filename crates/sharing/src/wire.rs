@@ -323,7 +323,19 @@ pub fn read<T: DeserializeOwned>(
 ) -> io::Result<T> {
     let deadline = deadline.into();
     let mut length = [0; 4];
-    read_exact(socket, &mut length, deadline.until(0))?;
+    let (first, rest) = length.split_at_mut(1);
+    let until = deadline.until(0);
+    // One read waits for `SILENCE` at most. A server may need longer for a new project.
+    while let Err(e) = read_exact(socket, first, until) {
+        let waited = matches!(
+            e.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        );
+        if !waited || remaining(until).is_err() {
+            return Err(e);
+        }
+    }
+    read_exact(socket, rest, until)?;
     let size = u32::from_be_bytes(length) as usize;
     if size == 0 || size > limit {
         return Err(invalid("Invalid message size."));
@@ -495,6 +507,34 @@ mod tests {
         write_from(&mut output, &message, start).unwrap();
         let size = encode(&message).unwrap().len();
         assert_eq!(output.0, vec![frame_end(start, size); size + 4]);
+    }
+
+    /// A server needs that long for a new project if its disk is busy.
+    #[test]
+    fn an_answer_may_take_longer_than_one_read_waits() {
+        struct Busy(std::cell::RefCell<(u8, Vec<u8>)>);
+        impl Input for Busy {
+            fn read_until(&self, bytes: &mut [u8], _: Instant) -> io::Result<usize> {
+                let (waits, answer) = &mut *self.0.borrow_mut();
+                if *waits > 0 {
+                    *waits -= 1;
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                // One byte at a time, so that none may be lost.
+                bytes[0] = answer.remove(0);
+                Ok(1)
+            }
+        }
+        let busy = || {
+            let mut answer = Vec::new();
+            write(&mut answer, &Reply::Welcome).unwrap();
+            Busy((2, answer).into())
+        };
+        let start = Instant::now();
+        let answer = read::<Reply>(&busy(), 1024, start + Duration::from_secs(30));
+        assert!(matches!(answer, Ok(Reply::Welcome)), "{:?}", answer.err());
+        // But not longer than the caller waits.
+        assert!(read::<Reply>(&busy(), 1024, start).is_err());
     }
 
     #[test]
