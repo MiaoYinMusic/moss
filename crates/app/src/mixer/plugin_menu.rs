@@ -1139,3 +1139,17 @@ impl Render for PluginMenu {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No test in this program turns the switch of the Wave Synth.
+    #[test]
+    fn menus_offer_only_finished_instruments() {
+        let choices = PluginCatalog::default().choices.into_iter();
+        let instruments = choices.filter(|choice| choice.instrument);
+        let names: Vec<_> = instruments.map(|choice| choice.name).collect();
+        assert_eq!(names, ["Synth", "Drums", "Sampler"]);
+    }
+}
