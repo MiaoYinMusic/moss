@@ -206,7 +206,7 @@ impl Files {
             match result {
                 Done::Known(history) => self.history = history,
                 Done::LogError(error) => core.notice(format!(
-                    "Moss could not remember which files reached the server. Check your settings folder. {error}"
+                    "Moss could not remember which files it has sent. Check your settings folder. {error}"
                 )),
                 Done::Looked(result) => self.scanned(core, result),
                 Done::Kept(file, Ok(())) => {
