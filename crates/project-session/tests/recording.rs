@@ -3794,10 +3794,15 @@ fn the_old_pedal_is_released_when_recording_a_take() {
 
 #[test]
 fn the_old_pedal_is_released_at_r_inside_the_punch_range_too() {
-    for (punch, foot) in [
-        (None, false),
-        (Some((BEAT, 3 * BAR)), false),
-        (Some((BEAT, 3 * BAR)), true),
+    let (punch, cycle) = (Some((BEAT, 3 * BAR)), Some((0, 4 * BAR)));
+    for (punch, cycle, foot) in [
+        (None, None, false),
+        (punch, None, false),
+        (punch, None, true),
+        // The old take is silent from the beginning of the cycle on, so its pedal goes up behind
+        // the playhead.
+        (None, cycle, false),
+        (None, cycle, true),
     ] {
         let (mut rig, track) = pianist();
         rig.set_preferences(Preferences {
@@ -3815,6 +3820,7 @@ fn the_old_pedal_is_released_at_r_inside_the_punch_range_too() {
         let controls = [new(BEAT / 4, pedal, 1.0), new(3 * BAR + BEAT, pedal, 0.0)];
         rig.edit(|e| e.add_controls(source, &controls)).unwrap();
         rig.set_punch(punch, punch.is_some()).unwrap();
+        rig.set_cycle(cycle, cycle.is_some());
         rig.play_from(0);
         rig.play_for(BAR_TIME);
         if foot {
@@ -3826,7 +3832,7 @@ fn the_old_pedal_is_released_at_r_inside_the_punch_range_too() {
         rig.play_for(BEAT_TIME);
         let rest = rig.play_for(BEAT_TIME);
         rig.stop();
-        assert_eq!(peak(&rest) > 0.001, foot, "{punch:?}, {foot}");
+        assert_eq!(peak(&rest) > 0.001, foot, "{punch:?}, {cycle:?}, {foot}");
     }
 }
 
