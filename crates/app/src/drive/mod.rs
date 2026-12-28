@@ -443,6 +443,16 @@ fn key(text: &str) -> Result<Keystroke> {
     Ok(key)
 }
 
+/// Scripts name Mac keys. This is the key bound in its place here.
+#[cfg(target_os = "linux")]
+fn bound_here(mac: &Keystroke) -> Keystroke {
+    let linux = crate::commands::bound(&mac.unparse(OperatingSystem::Mac)).into_owned();
+    Keystroke {
+        key_char: mac.key_char.clone(),
+        ..Keystroke::parse_with_os(&linux, OperatingSystem::Linux).expect("a bound key is valid")
+    }
+}
+
 fn modifiers(text: &str) -> Result<Modifiers> {
     let stroke = key(&format!("{}-x", text.replace(['+', ','], "-")))?;
     ensure!(
@@ -744,9 +754,9 @@ fn draw(window: &mut Window, cx: &mut App) -> Vec<widgets::Control> {
 }
 
 impl Target<'_> {
-    fn resolve(&self, controls: &[widgets::Control]) -> Option<Position> {
+    fn resolve(&self, controls: &[widgets::Control], top: Pixels) -> Option<Position> {
         let (control, offset) = match self {
-            Self::Point(p) => return Some(*p),
+            Self::Point(p) => return Some(point(p.x, p.y + top)),
             Self::Id(id, offset) => (controls.iter().rev().find(|c| c.id.as_ref() == *id), offset),
             Self::Text(text, offset) => (
                 controls.iter().rev().find(|c| c.text.as_ref() == *text),
@@ -831,6 +841,21 @@ impl Driver {
         window.update(cx, |_, window, cx| run(window, cx))
     }
 
+    /// Where the content of the window begins. Scripts give the places and
+    /// sizes of a Mac, where the menu bar is not in the window.
+    fn top(&self) -> Pixels {
+        #[cfg(target_os = "linux")]
+        if let Some(window) = self.window
+            && matches!(
+                window.root_entity_type_name().rsplit("::").next(),
+                Some("ProjectWindow" | "StartWindow")
+            )
+        {
+            return px(crate::app_menu_linux::STRIP_HEIGHT);
+        }
+        px(0.)
+    }
+
     fn frame(&self, cx: &mut AsyncApp) -> Result<Vec<widgets::Control>> {
         self.update(cx, draw)
     }
@@ -901,7 +926,14 @@ impl Driver {
                     fs::write(path, project)?;
                 }
                 "clock" => fs::write(path, cx.update(|cx| clock(cx))?)?,
-                "text" => fs::write(path, dump(&self.frame(cx)?))?,
+                "text" => {
+                    let top = self.top();
+                    let mut controls = self.frame(cx)?;
+                    for control in &mut controls {
+                        control.bounds.origin.y -= top;
+                    }
+                    fs::write(path, dump(&controls))?
+                }
                 _ => self.update(cx, |w, cx| {
                     draw(w, cx);
                     let mut image = w.render_to_image()?;
@@ -929,8 +961,9 @@ impl Driver {
                 self.press("key", key("cmd-v")?, cx).await?;
             }
             Action::Size(size) => {
+                let top = self.top();
                 self.update(cx, |w, cx| {
-                    w.resize(gpui::size(size.x, size.y));
+                    w.resize(gpui::size(size.x, size.y + top));
                     // Hidden windows do not notice by themselves.
                     w.bounds_changed(cx);
                 })?;
@@ -1113,6 +1146,8 @@ impl Driver {
     }
 
     async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let stroke = bound_here(&stroke);
         self.frame(cx)?;
         self.update(cx, |w, cx| {
             change_modifiers(w, cx, stroke.modifiers);
@@ -1150,7 +1185,7 @@ impl Driver {
             let mut positions = [Position::default(); N];
             let mut missing = None;
             for (target, pos) in targets.iter().zip(&mut positions) {
-                if let Some(point) = target.resolve(&controls) {
+                if let Some(point) = target.resolve(&controls, self.top()) {
                     *pos = point;
                 } else {
                     missing = Some(target);
@@ -1416,6 +1451,20 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_key_of_a_script_keeps_fn_and_what_it_types() {
+        for (mac, linux) in [
+            ("fn-r", "fn-r"),
+            ("cmd-shift-z", "ctrl-shift-z"),
+            ("shift-'", "\""),
+            ("a->ä", "a->ä"),
+        ] {
+            let linux = Keystroke::parse_with_os(linux, OperatingSystem::Linux).unwrap();
+            assert_eq!(bound_here(&key(mac).unwrap()), linux, "{mac}");
+        }
+    }
+
     #[test]
     fn zero_means_that_nothing_is_left() {
         assert!(is_enough(0, 0));
@@ -1521,7 +1570,7 @@ mod tests {
                     ..Default::default()
                 };
                 let story = fs::read_to_string(&driver.script).unwrap();
-                for line in story.lines() {
+                for line in story.lines().filter(|it| !it.starts_with('#')) {
                     driver.follow_windows(cx).await.unwrap();
                     let action = parse(line).unwrap();
                     // TestAppContext has no renderer for pictures.
@@ -1534,7 +1583,8 @@ mod tests {
             })
             .detach();
         });
-        for _ in 0..12 {
+        // The drag alone takes 160 milliseconds.
+        for _ in 0..100 {
             cx.run_until_parked();
             cx.executor().advance_clock(FRAME);
         }
@@ -1631,7 +1681,7 @@ mod tests {
             invite,
             format!("moss+server://relay.moss.test:8443/{secret}"),
         ] {
-            cx.simulate_keystrokes("cmd-a");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
             cx.simulate_input(&text);
             let text = cx.update(|window, cx| dump(&draw(window, cx)));
             assert!(!text.contains(&secret));

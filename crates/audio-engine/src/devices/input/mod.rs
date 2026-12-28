@@ -786,6 +786,7 @@ pub(crate) fn open(
     id: Option<&str>,
     buffer_frames: u32,
     playhead: Arc<Playhead>,
+    realtime_denied: Arc<AtomicBool>,
 ) -> Result<AudioInput, EngineError> {
     let device = find(id, Direction::Input)?;
     // The device's own rate, as for the output.
@@ -818,7 +819,7 @@ pub(crate) fn open(
             let latest = now_nanos().saturating_sub(length);
             capture.receive(&buffer, captured_at.min(latest));
         },
-        move |error: cpal::Error| stream_error(error.kind(), &lost, &on_error),
+        move |error: cpal::Error| stream_error(error.kind(), &lost, &on_error, &realtime_denied),
         None,
     )?;
     stream.play()?;
@@ -827,12 +828,17 @@ pub(crate) fn open(
 }
 
 /// Can come from the audio thread, see the output.
-fn stream_error(kind: ErrorKind, monitor: &crate::devices::monitor::Status, shared: &Shared) {
+fn stream_error(
+    kind: ErrorKind,
+    monitor: &crate::devices::monitor::Status,
+    shared: &Shared,
+    realtime_denied: &AtomicBool,
+) {
     match kind {
         // The gap shows in the timestamps.
         ErrorKind::Xrun => {}
         // The stream still records, at a lower priority.
-        ErrorKind::RealtimeDenied => {}
+        ErrorKind::RealtimeDenied => realtime_denied.store(true, Relaxed),
         _ => {
             monitor.lost.store(true, Release);
             shared.failed.store(true, Release);

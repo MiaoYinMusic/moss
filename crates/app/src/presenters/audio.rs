@@ -16,9 +16,11 @@ use crate::timeline::takes::piece;
 
 const STILL_LISTENING: Text =
     n!("Moss is still looking for the hits in this recording. Try again in a moment.");
-const NOT_HERE: Text = n!(
-    "The sound file of this recording is not on this Mac yet, so Moss cannot look for the hits in it."
-);
+const NOT_HERE: Text = n!(concat!(
+    "The sound file of this recording is not on this ",
+    computer!(),
+    " yet, so Moss cannot look for the hits in it."
+));
 
 /// Where a region can be cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

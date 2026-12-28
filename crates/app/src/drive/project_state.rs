@@ -8,6 +8,7 @@ use moss_project_model::{Automated, MIN_VOLUME_DB, Project, Track, TrackId, Trac
 use moss_project_session::{AutomationMode, CallStatus, Session, SharingStatus, SlotStatus};
 
 use crate::application;
+use crate::project_window::layout::MENUS_HEIGHT;
 use crate::project_window::workspace::Workspace;
 
 pub fn read(cx: &mut App) -> String {
@@ -54,6 +55,14 @@ pub fn read(cx: &mut App) -> String {
                 });
             });
         }
+        // As the command `size` takes it, so without the menus that Linux has in the window.
+        let _ = window.update(cx, |_, window, _| {
+            let size = window.viewport_size();
+            let (width, height) = (size.width.as_f32(), size.height.as_f32() - MENUS_HEIGHT);
+            let place = window.window_bounds().get_bounds().origin;
+            let (x, y) = (place.x.as_f32(), place.y.as_f32());
+            let _ = writeln!(out, "window {width:.0}x{height:.0} at {x:.0},{y:.0}");
+        });
     }
     out
 }

@@ -114,6 +114,17 @@ fn command_plus_and_minus_zoom_sideways_but_not_while_typing(cx: &mut TestAppCon
 #[gpui::test]
 fn the_zoom_sliders_name_their_keys(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
+    let [horizontal, vertical] = match cfg!(target_os = "linux") {
+        true => [
+            "Ctrl+Left Ctrl+Right or Ctrl+− Ctrl++. Hold Ctrl+Alt",
+            "Ctrl+Up Ctrl+Down",
+        ],
+        false => ["⌘← ⌘→ or ⌘− ⌘+. Hold ⌃⌥", "⌘↑ ⌘↓"],
+    };
+    let horizontal: &str =
+        format!("Zoom Horizontal   {horizontal} and drag around an area, or click to go back")
+            .leak();
+    let vertical: &str = format!("Zoom Vertical   {vertical}").leak();
     // The bar is narrow between two panels in the smallest window.
     for (width, side) in [(1440., None), (1120., Some(Side::People))] {
         r.cx.simulate_resize(size(px(width), MIN_WINDOW.height));
@@ -122,13 +133,7 @@ fn the_zoom_sliders_name_their_keys(cx: &mut TestAppContext) {
             cx.notify();
         });
         r.frames();
-        for (slider, tip) in [
-            (
-                "zoom-horizontal",
-                "Zoom Horizontal   ⌘← ⌘→ or ⌘− ⌘+. Hold ⌃⌥ and drag around an area, or click to go back",
-            ),
-            ("zoom-vertical", "Zoom Vertical   ⌘↑ ⌘↓"),
-        ] {
+        for (slider, tip) in [("zoom-horizontal", horizontal), ("zoom-vertical", vertical)] {
             let at = r.center(slider);
             r.cx.simulate_mouse_move(at, None, NONE);
             r.cx.executor().advance_clock(Duration::from_secs(1));

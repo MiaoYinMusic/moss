@@ -2,13 +2,14 @@
 
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, FontStyle, FontWeight, Global, HighlightStyle,
-    InteractiveText, KeyDownEvent, LineFragment, Render, StyledText, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, size,
+    InteractiveText, KeyDownEvent, LineFragment, Render, ScrollHandle, StyledText, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use moss_ui_kit::words::Text;
 
 use super::notes::{self, Block, Kind};
 use super::{Updates, Version};
+use crate::commands::as_mac;
 use crate::{application, widgets, widgets::theme};
 
 const WIDTH: f32 = 560.;
@@ -40,6 +41,8 @@ pub(super) struct NotesWindow {
     pub blocks: Vec<Block>,
     offer: Option<Version>,
     focus: FocusHandle,
+    pub scroll: ScrollHandle,
+    rail: widgets::Rail,
     #[cfg(feature = "drive")]
     _answer: Option<gpui::Task<()>>,
 }
@@ -128,6 +131,8 @@ pub(super) fn open(offer: Option<Version>, mut blocks: Vec<Block>, cx: &mut App)
             blocks,
             offer,
             focus,
+            scroll: ScrollHandle::new(),
+            rail: Default::default(),
             #[cfg(feature = "drive")]
             _answer: crate::drive::panel_answer_if(_cx, move |name| {
                 if offer.is_some() {
@@ -298,11 +303,12 @@ impl Render for NotesWindow {
         let later = n!("When I Quit");
         div()
             .track_focus(&self.focus)
+            .map(widgets::without_menu_key)
             .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "enter" => view.answer(default.0, window, cx),
                     "escape" => window.remove_window(),
-                    "w" if event.keystroke.modifiers.platform => window.remove_window(),
+                    "w" if as_mac(event.keystroke.modifiers).platform => window.remove_window(),
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -325,20 +331,28 @@ impl Render for NotesWindow {
             )
             .child(
                 div()
-                    .id("notes")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .bg(theme::panel())
-                    .px_6()
-                    .pt_1()
-                    .pb_4()
-                    .children(
-                        self.blocks
-                            .iter()
-                            .enumerate()
-                            .map(|(i, block)| row(i, block)),
-                    ),
+                    .child(
+                        div()
+                            .id("notes")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .bg(theme::panel())
+                            .px_6()
+                            .pt_1()
+                            .pb_4()
+                            .children(
+                                self.blocks
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, block)| row(i, block)),
+                            ),
+                    )
+                    // The last three points belong to macOS, which resizes the window there.
+                    .child(self.rail.draw(&self.scroll).right(px(4.0))),
             )
             .child(
                 div()

@@ -432,10 +432,19 @@ impl ProjectWindow {
             Command::of::<ZoomVerticalIn>(),
         ]
         .map(Command::key_hint);
+        let [minus, plus] = ["cmd--", "cmd-+"].map(written);
+        let drag = held(gpui::Modifiers {
+            control: true,
+            alt: true,
+            ..Default::default()
+        });
         let sideways = t!(
-            "Zoom Horizontal   {out} {closer} or ⌘− ⌘+. Hold ⌃⌥ and drag around an area, or click to go back",
+            "Zoom Horizontal   {out} {closer} or {minus} {plus}. Hold {keys} and drag around an area, or click to go back",
             out,
-            closer
+            closer,
+            minus,
+            plus,
+            keys = drag
         );
         let upright = t!("Zoom Vertical   {lower} {higher}", lower, higher);
         let zoom = |id, shape, tip, slider: Div| {

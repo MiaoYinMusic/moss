@@ -7,14 +7,15 @@ use std::{
 };
 
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, Hsla, MouseButton, MouseDownEvent,
-    Pixels, Point, ScrollEvent, ScrollHandle, Stateful, StyleRefinement, Window, canvas, div, fill,
-    point, prelude::*, px, relative, rgb, size,
+    App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, Hsla, Modifiers, MouseButton,
+    MouseDownEvent, Pixels, Point, ScrollEvent, ScrollHandle, Stateful, StyleRefinement, Window,
+    canvas, div, fill, point, prelude::*, px, relative, rgb, size,
 };
 
 use moss_project_model::{InputChannels, MIN_VOLUME_DB, Tap, fader_decibels, fader_position};
 use moss_project_session::AutomationMode;
 
+use crate::commands::{ArmTrack, Command, MonitorTrack, held};
 pub use crate::mixer::plugin_menu::PluginChoice;
 use crate::mixer::plugin_menu::{Dismiss, PluginCatalog, PluginMenu, Target};
 use crate::settings::input_name;
@@ -971,9 +972,7 @@ impl Controls {
                 let record = button("R", armed, theme::alarm()).ml(px(4.));
                 let record = record.when(d.kind == StripKind::Audio, |d| d.rounded_r_none());
                 let record = record.when(!armed, |d| d.text_color(theme::alarm()));
-                let record = record.tooltip(widgets::tip(t!(
-                    "Record Enable (⌃R) · ⌥-click to disarm other tracks"
-                )));
+                let record = record.tooltip(widgets::tip(record_tip()));
                 switches = switches.child(record.on_click(cx.listener(
                     move |_, event: &ClickEvent, _, cx| {
                         cx.emit(StripEvent::SetArmed {
@@ -990,7 +989,7 @@ impl Controls {
             let monitor =
                 button("I", !on, theme::cycle())
                     .rounded_l_none()
-                    .tooltip(widgets::tip(t!("Input Monitoring (⌃I)")))
+                    .tooltip(widgets::tip(monitor_tip()))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(StripEvent::SetMonitoring { track, on })
                     }));
@@ -2178,11 +2177,46 @@ impl Render for Meter {
     }
 }
 
+fn record_tip() -> String {
+    t!(
+        "Record Enable ({key}) · {alt}-click to disarm other tracks",
+        key = Command::of::<ArmTrack>().key_hint(),
+        alt = held(Modifiers::alt())
+    )
+}
+
+fn monitor_tip() -> String {
+    t!(
+        "Input Monitoring ({key})",
+        key = Command::of::<MonitorTrack>().key_hint()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mixer::examples::{catalog, strip};
     use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext};
+
+    #[test]
+    #[cfg(not(target_os = "linux"))]
+    fn track_switch_tips_name_the_mac_keys() {
+        assert_eq!(
+            record_tip(),
+            "Record Enable (⌃R) · ⌥-click to disarm other tracks"
+        );
+        assert_eq!(monitor_tip(), "Input Monitoring (⌃I)");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn track_switch_tips_name_the_linux_keys() {
+        assert_eq!(
+            record_tip(),
+            "Record Enable (Ctrl+Alt+R) · Alt-click to disarm other tracks"
+        );
+        assert_eq!(monitor_tip(), "Input Monitoring (Ctrl+Alt+I)");
+    }
 
     #[test]
     fn a_level_beside_zero_has_no_sign() {

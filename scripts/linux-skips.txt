@@ -63,6 +63,7 @@ updates::tests::the_real_signature_is_accepted
 updates::tests::without_a_network_it_is_tried_again_later
 
 # Plug-ins.
+agents::plugins::tests::a_bundle_that_cannot_be_read_is_named_in_settings
 agents::plugins::tests::damaged_records_can_be_replaced_without_hiding_other_bundles
 agents::plugins::tests::only_an_approved_passing_build_reaches_the_catalogue
 agents::plugins::tests::only_bounded_bundles_outside_the_profile_are_copied
@@ -811,6 +812,7 @@ ui_tests::freeze::all_tracks_that_have_changed_are_frozen_again_by_one_click
 ui_tests::freeze::curves_of_a_frozen_plug_in_are_refused_and_those_of_the_fader_are_not
 ui_tests::freeze::nothing_is_frozen_again_once_an_undo_has_brought_the_files_back
 ui_tests::freeze::the_commands_freeze_the_selected_tracks
+ui_tests::freeze::the_menu_of_a_frozen_stack_offers_to_unfreeze_beside_an_empty_track
 ui_tests::freeze::the_menu_of_a_track_counts_only_what_it_will_freeze
 ui_tests::freeze::the_menu_of_a_track_names_what_can_be_done
 ui_tests::freeze::the_plug_ins_of_a_frozen_track_do_not_open

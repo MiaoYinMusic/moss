@@ -7,9 +7,8 @@ use std::{
 };
 
 use gpui::{
-    BoxShadow, Context, Div, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, Pixels,
-    SharedString, Size, Stateful, StyledText, Window, canvas, div, fill, point, prelude::*, px,
-    rgb, rgba,
+    BoxShadow, Context, Div, FontWeight, HighlightStyle, MouseDownEvent, Pixels, SharedString,
+    Size, Stateful, StyledText, Window, div, prelude::*, px, rgb, rgba,
 };
 use moss_project_session::Instrument;
 
@@ -176,7 +175,7 @@ impl PluginMenu {
             }
             false => list
                 .child(self.list(cx).size_full())
-                .children(self.rail(height, cx)),
+                .child(self.rail.draw(&self.scroll.0.borrow().base_handle)),
         };
         div()
             .debug_selector(|| "browser".into())
@@ -387,76 +386,6 @@ impl PluginMenu {
                     .children(star),
             )
     }
-
-    // ---- the thumb beside the list -----------------------------------------
-
-    /// How far the list can scroll, and how high the thumb is.
-    fn travel(&self, height: Pixels) -> Option<(Pixels, Pixels)> {
-        let all = self.purpose.row_height() * self.rows.len() as f32;
-        (all > height).then(|| (all - height, height * (height / all)))
-    }
-
-    /// macOS can hide its own, so this one is always there.
-    fn rail(&self, height: Pixels, cx: &Context<Self>) -> Option<Div> {
-        let (range, thumb) = self.travel(height)?;
-        let list = self.scroll.0.borrow().base_handle.clone();
-        // The list scrolls to the marked row when it is laid out, just before this.
-        let drawing = canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let done = (-list.offset().y / range).clamp(0., 1.);
-                let mut place = bounds;
-                place.origin.y += (height - thumb) * done;
-                place.size.height = thumb;
-                window.paint_quad(fill(place, rgb(0x787c7e)).corner_radii(px(4.)));
-            },
-        );
-        let view = cx.weak_entity();
-        let track = widgets::pointer_tracker(move |position, _, cx| {
-            let _ = view.update(cx, |this, cx| match position {
-                Some(position) => this.drag_thumb(position.y, height, cx),
-                None => {
-                    this.grip = None;
-                    cx.notify();
-                }
-            });
-        });
-        let rail = div()
-            .debug_selector(|| "rail".into())
-            .absolute()
-            .top_0()
-            .right_0()
-            .w(px(5.))
-            .h(height)
-            .rounded(px(4.))
-            .bg(rgba(0x10111299))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.drag_thumb(event.position.y, height, cx);
-                }),
-            )
-            .child(drawing.size_full())
-            .when(self.grip.is_some(), |rail| rail.child(track));
-        Some(rail)
-    }
-
-    fn drag_thumb(&mut self, y: Pixels, height: Pixels, cx: &mut Context<Self>) {
-        let Some((range, thumb)) = self.travel(height) else {
-            return;
-        };
-        let list = self.scroll.0.borrow().base_handle.clone();
-        let (y, room) = (y - list.bounds().top(), height - thumb);
-        let top = room * (-list.offset().y / range);
-        // A press beside the thumb brings its middle there.
-        let grip = *(self.grip).get_or_insert(match (top..top + thumb).contains(&y) {
-            true => y - top,
-            false => thumb / 2.,
-        });
-        let done = ((y - grip) / room).clamp(0., 1.);
-        list.set_offset(point(px(0.), -range * done));
-        cx.notify();
-    }
 }
 
 /// With its size, as some fill their grid and others have a margin in it.
@@ -502,7 +431,7 @@ fn what_is_found_is_marked_without_overlaps() {
 
 #[gpui::test]
 fn a_long_list_begins_at_what_is_chosen_and_the_thumb_moves_it(cx: &mut gpui::TestAppContext) {
-    use gpui::Modifiers;
+    use gpui::{Modifiers, MouseButton, point};
     let mut catalog = PluginCatalog::default();
     let plugin = |number: u8| PluginChoice {
         key: moss_plugin_host::PluginId::from([number; 16]).to_string(),

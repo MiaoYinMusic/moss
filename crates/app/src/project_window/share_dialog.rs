@@ -297,18 +297,23 @@ impl ShareDialog {
                      add the one that somebody has sent you."
                 ))
                 .child(small(t!(
-                    "Without a server, only copies of Moss on this Mac can join."
+                    "Without a server, only copies of Moss on this {computer} can join.",
+                    computer = computer!()
                 ))),
             ShareTarget::ThisMac => body
                 .child(what)
-                .child(server(t!("This Mac only").into()))
-                .child(small(t!("Only copies of Moss on this Mac can join."))),
+                .child(server(t!("This {computer} only", computer = computer!(Title))))
+                .child(small(t!(
+                    "Only copies of Moss on this {computer} can join.",
+                    computer = computer!()
+                ))),
             ShareTarget::Server { address, .. } => {
                 let body = body.child(what).child(server(address.clone()));
                 body.when(self.data.from_here, |body| {
                     body.child(small(t!(
-                        "This project was shared on this Mac before. On the server it gets a new \
-                         invitation. Send it to everybody who had the old one."
+                        "This project was shared on this {computer} before. On the server it gets a new \
+                         invitation. Send it to everybody who had the old one.",
+                        computer = computer!()
                     )))
                 })
             }
@@ -319,8 +324,9 @@ impl ShareDialog {
             ))),
             ShareTarget::AgainHere => body
                 .child(t!(
-                    "Another copy of Moss on this Mac shared this project. It goes back there, \
-                     with the same people and the same invitation."
+                    "Another copy of Moss on this {computer} shared this project. It goes back there, \
+                     with the same people and the same invitation.",
+                    computer = computer!()
                 ))
                 .child(small(t!(
                     "To share it with people on other computers, choose File > Save As, and share \
@@ -336,7 +342,10 @@ impl ShareDialog {
     /// Who can do something with an invitation for this Mac, and what helps the others.
     fn only_here(&self, cx: &Context<Self>) -> Div {
         if !self.data.is_host {
-            return small(t!("The invitation works on this Mac only."));
+            return small(t!(
+                "The invitation works on this {computer} only.",
+                computer = computer!()
+            ));
         }
         let note = div()
             .flex_none()
@@ -351,27 +360,28 @@ impl ShareDialog {
         let (help, button) = match &self.data.target {
             ShareTarget::Server { address, .. } => (
                 t!(
-                    "The invitation works on this Mac only. To invite people on other \
+                    "The invitation works on this {computer} only. To invite people on other \
                      computers, share the project through {address}.",
-                    address
+                    address,
+                    computer = computer!()
                 ),
                 widgets::primary("move-to-server", t!("Share Through Server…"))
                     .on_click(cx.listener(|this, _, _, cx| this.ask(Question::Move, cx))),
             ),
             ShareTarget::ThisMac | ShareTarget::Unsaved => (
                 t!(
-                    "The invitation works on this Mac only. To invite people on other \
-                     computers, choose a sharing server."
-                )
-                .into(),
+                    "The invitation works on this {computer} only. To invite people on other \
+                     computers, choose a sharing server.",
+                    computer = computer!()
+                ),
                 self.choose_server(widgets::primary, t!("Choose Server…"), cx),
             ),
             _ => (
                 t!(
-                    "The invitation works on this Mac only. To invite people on other \
-                     computers, set up a sharing server."
-                )
-                .into(),
+                    "The invitation works on this {computer} only. To invite people on other \
+                     computers, set up a sharing server.",
+                    computer = computer!()
+                ),
                 self.choose_server(widgets::primary, t!("Set Up Server…"), cx),
             ),
         };
@@ -418,8 +428,9 @@ impl ShareDialog {
         ))
         .when(others, |body| {
             body.child(t!(
-                "Those who have joined on this Mac need the new one, too. What they have not \
-                 sent yet stays only in their own copies."
+                "Those who have joined on this {computer} need the new one, too. What they have \
+                 not sent yet stays only in their own copies.",
+                computer = computer!()
             ))
         })
         .children(
@@ -653,7 +664,13 @@ impl ShareDialog {
             let row = row.child(cancel(t!("Cancel")));
             return match self.data.target {
                 ShareTarget::NoServer => row
-                    .child(widgets::button("share", t!("Share on This Mac")).on_click(share))
+                    .child(
+                        widgets::button(
+                            "share",
+                            t!("Share on This {computer}", computer = computer!(Title)),
+                        )
+                        .on_click(share),
+                    )
                     .child(self.choose_server(widgets::primary, t!("Set Up Server…"), cx)),
                 ShareTarget::Unsaved => {
                     row.child(self.choose_server(widgets::primary, t!("Choose Server…"), cx))
@@ -678,7 +695,10 @@ impl ShareDialog {
 
 /// In English, for [`say`](moss_ui_kit::words::say).
 pub fn not_moved(reason: &str) -> String {
-    let still = n!("The project is still shared on this Mac.").0;
+    let still = n!(
+        "The project is still shared on this {computer}.",
+        computer = computer!()
+    );
     format!("{still} {reason}")
 }
 

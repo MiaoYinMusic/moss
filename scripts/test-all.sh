@@ -213,6 +213,8 @@ stories=()
 for file in scripts/ui-tests/*.py scripts/ui-tests/*.txt; do
     [[ -f $file ]] || continue
     name=${file##*/}
+    # Only Linux has them in the window.
+    [[ $name != menus.txt || $OSTYPE == linux* ]] || continue
     stories+=("${name%.*}")
 done
 all=("${checks[@]}" "${stories[@]}")

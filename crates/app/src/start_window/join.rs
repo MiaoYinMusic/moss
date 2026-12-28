@@ -9,7 +9,7 @@ use gpui::{
 use moss_project_model::PersonId;
 use moss_sharing::ListedSession;
 
-use super::frame::{FOOTER, TOOLBAR};
+use super::frame::{FOOTER, TOOLBAR, height_below_menus};
 use super::recents::{mark, row_height};
 use super::stage::{self, SIGNS, more_people, paint_lanes, paint_line};
 use super::{
@@ -225,7 +225,7 @@ impl StartWindow {
                 .child(line(server.into()));
         }
         let footer = if self.has_footer(cx) { FOOTER } else { 0. };
-        let room = f32::from(window.viewport_size().height) - TOOLBAR - STAGE - ABOVE - footer;
+        let room = height_below_menus(window) - TOOLBAR - STAGE - ABOVE - footer;
         let height = row_height(ROW, self.sessions().count(), room);
         let on_stage = self.session_on_stage().map(|(_, song)| song);
         let mut list = list;
@@ -294,11 +294,12 @@ impl StartWindow {
         };
         let local = copy.map(|(_, left)| {
             let text = match left {
-                true => t!("On this Mac · You left"),
-                false => t!("On this Mac"),
+                true => t!("On this {computer} · You left", computer = computer!()),
+                false => t!("On this {computer}", computer = computer!()),
             };
+            let text = SharedString::from(text);
             let color = rgb(0xacb0b2);
-            widgets::findable(div().relative(), "session-local", text)
+            widgets::findable(div().relative(), "session-local", text.clone())
                 .mt(px(1.))
                 .flex()
                 .items_center()
@@ -537,6 +538,7 @@ fn person_region(person: &PersonData, height: f32) -> Div {
 mod tests {
     use super::super::*;
     use crate::presenters::support::{Rig, TempFolder};
+    use crate::project_window::layout::MENUS_HEIGHT;
     use gpui::{TestAppContext, VisualTestContext};
 
     fn session(id: u8, people: &[&str]) -> ListedSession {
@@ -590,7 +592,7 @@ mod tests {
             view.groups = vec![group];
             view
         });
-        cx.simulate_resize(gpui::size(px(976.), px(640.)));
+        cx.simulate_resize(gpui::size(px(976.), px(640. + MENUS_HEIGHT)));
         (view, cx)
     }
 
@@ -656,7 +658,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(move_to(folder.path(), cx), "Song 1 2");
         assert_eq!(move_to(&folder.path().join("Other"), cx), "Song 1");
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         cx.simulate_input("Mine");
         assert_eq!(move_to(folder.path(), cx), "Mine");
     }
@@ -673,7 +675,7 @@ mod tests {
                 secret: [0; 32],
             };
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(invite.to_string()));
-            cx.simulate_keystrokes("cmd-a cmd-v enter");
+            cx.simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-v enter"));
             cx.run_until_parked();
         };
         follow(1, cx);
@@ -902,7 +904,7 @@ mod tests {
         });
         click(cx, "session-2");
         for (height, rows) in [(640., 4.), (470., 2.)] {
-            cx.simulate_resize(gpui::size(px(800.), px(height)));
+            cx.simulate_resize(gpui::size(px(800.), px(height + MENUS_HEIGHT)));
             let [list, row, chosen] =
                 ["sessions", "session-0", "session-2"].map(|id| cx.debug_bounds(id).unwrap());
             let shown = list.size.height / row.size.height;
@@ -952,7 +954,7 @@ mod tests {
     #[gpui::test]
     fn all_of_a_copy_is_in_reach_in_the_smallest_window(cx: &mut TestAppContext) {
         let (view, cx) = sessions(cx);
-        cx.simulate_resize(gpui::size(px(800.), px(470.)));
+        cx.simulate_resize(gpui::size(px(800.), px(470. + MENUS_HEIGHT)));
         click(cx, "open-session-0");
         cx.run_until_parked();
         view.update(cx, |view, cx| {

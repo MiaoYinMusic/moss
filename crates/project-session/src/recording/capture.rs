@@ -13,6 +13,7 @@ use super::punch::Punch;
 use super::{Beginning, HeldMidiInput, NoteTake, Played, Recording, notes};
 use crate::session::job_edit;
 use crate::state::Core;
+use crate::wording::CAPTURE_KEY;
 use crate::{AgentEdit, SessionError};
 
 /// In a shared song one track of this must fit into [`moss_sharing::MAX_CHANGE`], also if
@@ -549,10 +550,10 @@ impl Recording {
     ) -> Result<Vec<ClipId>, SessionError> {
         let mut takes = self.capture.takes(core);
         if takes.is_empty() {
-            return Err(SessionError::say(
+            return Err(SessionError::say(format!(
                 "Nothing to capture. Play a software instrument while the song plays, \
-                 then press ⇧R.",
-            ));
+                 then press {CAPTURE_KEY}.",
+            )));
         }
         let mut tracks: Vec<_> = takes.iter().map(|take| take.track).collect();
         tracks.sort_unstable();

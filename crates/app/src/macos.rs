@@ -471,6 +471,55 @@ mod tests {
         }
     }
 
+    /// Otherwise it would be higher each time its project is opened. Only on Apple silicon does
+    /// `objc_msgSend` return a rectangle like any other value.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn the_frame_of_a_project_window_is_its_content() {
+        #[repr(C)]
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        struct Rectangle {
+            x: f64,
+            y: f64,
+            width: f64,
+            height: f64,
+        }
+        #[allow(clashing_extern_declarations, reason = "see objc_msgSend above")]
+        unsafe extern "C" {
+            #[link_name = "objc_msgSend"]
+            fn send_rectangle(
+                receiver: Object,
+                selector: Object,
+                rectangle: Rectangle,
+                style: u64,
+            ) -> Rectangle;
+        }
+        // As GPUI makes it: with a title, and buttons to close, minimize and resize it.
+        const WINDOW: u64 = 0b1111;
+        const FULL_SIZE_CONTENT: u64 = 1 << 15;
+        let frame_around = |content, style| {
+            // SAFETY: +frameRectForContentRect:styleMask: takes an NSRect and an NSUInteger, and
+            // returns an NSRect. It only reckons.
+            unsafe {
+                let class = objc_getClass(c"NSWindow".as_ptr());
+                let selector = sel_registerName(c"frameRectForContentRect:styleMask:".as_ptr());
+                send_rectangle(class, selector, content, style)
+            }
+        };
+        let content = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 1200.0,
+            height: 700.0,
+        };
+        let style = match crate::application::title_bar(String::new()).appears_transparent {
+            true => WINDOW | FULL_SIZE_CONTENT,
+            false => WINDOW,
+        };
+        assert_eq!(frame_around(content, style), content);
+        assert!(frame_around(content, WINDOW).height > content.height);
+    }
+
     #[test]
     fn an_activity_begins_and_ends() {
         drop(Awake::new());

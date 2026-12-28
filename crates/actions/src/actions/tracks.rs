@@ -479,7 +479,11 @@ impl Act for DuplicateTrack {
                 let reason = if slot.device.needs_update() {
                     "This slot needs a newer Moss."
                 } else {
-                    "Plug-in unavailable on this Mac."
+                    concat!(
+                        "Plug-in unavailable on this ",
+                        moss_project_session::computer!(),
+                        "."
+                    )
                 };
                 s.left_out.push(json!({
                     "slot":s.names.of(Thing::Slot(slot.id)), "reason":reason
@@ -637,7 +641,11 @@ impl Act for SetOutput {
     }
 }
 
-/// Solo tracks on this Mac only. Send alone. Omit tracks with on:false to clear all solos.
+#[doc = concat!(
+    "Solo tracks on this ",
+    moss_project_session::computer!(),
+    " only. Send alone. Omit tracks with on:false to clear all solos."
+)]
 /// A single-track measure ignores solo. Measuring the mix follows solo.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -677,7 +685,11 @@ impl Act for Solo {
     }
 }
 
-/// Arm or disarm tracks on this Mac. Send alone or at the end of a request. Does not start
+#[doc = concat!(
+    "Arm or disarm tracks on this ",
+    moss_project_session::computer!(),
+    ". Send alone or at the end of a request. Does not start"
+)]
 /// recording.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -716,7 +728,11 @@ impl Act for Arm {
     }
 }
 
-/// Let the person hear the inputs of audio tracks on this Mac, or stop that. Send alone or
+#[doc = concat!(
+    "Let the person hear the inputs of audio tracks on this ",
+    moss_project_session::computer!(),
+    ", or stop that. Send alone or"
+)]
 /// at the end of a request.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -738,7 +754,11 @@ impl Act for Monitor {
 }
 
 /// Let tracks play a file of their sound in front of the fader, so that their plug-ins need
-/// no processor on this Mac. For a stack, freeze the tracks in it. Fader, pan, mute, solo and
+#[doc = concat!(
+    "no processor on this ",
+    moss_project_session::computer!(),
+    ". For a stack, freeze the tracks in it. Fader, pan, mute, solo and"
+)]
 /// sends stay live. Everything else of a frozen track refuses edits until unfreeze_track.
 /// Send alone and poll job.
 #[derive(Deserialize, JsonSchema)]
@@ -757,7 +777,11 @@ impl Act for Freeze {
     }
 }
 
-/// Delete the files of frozen tracks on this Mac, so that they play live and can be edited
+#[doc = concat!(
+    "Delete the files of frozen tracks on this ",
+    moss_project_session::computer!(),
+    ", so that they play live and can be edited"
+)]
 /// again. For a stack, unfreeze the tracks in it. Send alone, before the edits.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -784,7 +808,11 @@ fn audio_tracks(s: &mut ActionContext, tracks: &[TrackRef]) -> Result<Vec<TrackI
     Ok(tracks)
 }
 
-/// Assign consecutive audio inputs in track order on this Mac. Send alone or at the end of
+#[doc = concat!(
+    "Assign consecutive audio inputs in track order on this ",
+    moss_project_session::computer!(),
+    ". Send alone or at the end of"
+)]
 /// a request.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

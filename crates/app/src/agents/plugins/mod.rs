@@ -268,6 +268,8 @@ impl Home {
     pub fn refresh(&self, lib: &mut PluginLibrary) {
         self.remember();
         lib.profile.clear();
+        // Plug-ins are not loaded on Linux yet, so none from the profile is offered.
+        #[cfg(not(target_os = "linux"))]
         for r in &self.records {
             lib.profile.extend(
                 r.infos(&self.root)

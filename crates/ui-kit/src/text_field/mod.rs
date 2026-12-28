@@ -18,7 +18,14 @@ actions!(
     daw,
     [Copy, Cut, Paste, SelectAll, DeleteSelection, Undo, Redo]
 );
-actions!(text_field, [ConsumeKey]);
+actions!(
+    text_field,
+    [
+        ConsumeKey,
+        /// Ends a composition by committing the marked text as it is.
+        EndComposition
+    ]
+);
 
 struct FieldCommands;
 impl Global for FieldCommands {}
@@ -32,6 +39,7 @@ fn install_commands(cx: &mut App) {
     // actual editor. Bindings run before even a dialog's capture_key_down.
     let field = Some("EditingText");
     let composing = Some("Composing");
+    #[cfg(not(target_os = "linux"))]
     cx.bind_keys([
         KeyBinding::new("cmd-x", Cut, field),
         KeyBinding::new("cmd-c", Copy, field),
@@ -39,6 +47,19 @@ fn install_commands(cx: &mut App) {
         KeyBinding::new("cmd-a", SelectAll, field),
         KeyBinding::new("cmd-z", Undo, field),
         KeyBinding::new("cmd-shift-z", Redo, field),
+    ]);
+    // The keys of these commands in the app's command table, as bound on
+    // Linux. A test in the app checks that the two stay the same.
+    #[cfg(target_os = "linux")]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-x", Cut, field),
+        KeyBinding::new("ctrl-c", Copy, field),
+        KeyBinding::new("ctrl-v", Paste, field),
+        KeyBinding::new("ctrl-a", SelectAll, field),
+        KeyBinding::new("ctrl-z", Undo, field),
+        KeyBinding::new("ctrl-shift-z", Redo, field),
+    ]);
+    cx.bind_keys([
         KeyBinding::new("escape", ConsumeKey, composing),
         KeyBinding::new("enter", ConsumeKey, composing),
         KeyBinding::new("up", ConsumeKey, composing),
@@ -74,10 +95,10 @@ impl Value {
     }
 
     fn step(&self, forward: bool, modifiers: Modifiers) -> usize {
-        if modifiers.platform {
+        if goes_to_the_end(modifiers) {
             return if forward { self.text.len() } else { 0 };
         }
-        if modifiers.alt {
+        if goes_by_words(modifiers) {
             let mut words = self.text.unicode_word_indices();
             return if forward {
                 words
@@ -99,6 +120,17 @@ impl Value {
                 .map_or(0, |(i, _)| i)
         }
     }
+}
+
+/// With an arrow or a deleting key. Linux has only Home and End for it: Super belongs to the
+/// desktop there.
+fn goes_to_the_end(m: Modifiers) -> bool {
+    m.platform && !cfg!(target_os = "linux")
+}
+
+/// With an arrow or a deleting key. Linux has Ctrl for it, too.
+fn goes_by_words(m: Modifiers) -> bool {
+    m.alt || (m.control && cfg!(target_os = "linux"))
 }
 
 fn one_line(text: &str) -> String {
@@ -348,14 +380,21 @@ impl TextField {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        // AppKit has already offered composing keys to the input context.
-        // A fallback doCommandBySelector must not also confirm the dialog.
-        if self.marked.is_some() {
-            return;
-        }
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
         let m = stroke.modifiers;
+        let typed = (stroke.key_char.as_deref())
+            .filter(|_| !m.platform && !m.control)
+            .filter(|text| !text.is_empty() && !text.chars().any(char::is_control));
+        // AppKit has already offered composing keys to the input context.
+        // A fallback doCommandBySelector must not also confirm the dialog.
+        if self.marked.is_some() {
+            // Linux without an input method: this is the letter of the marked dead key.
+            if let Some(text) = typed.filter(|_| cfg!(target_os = "linux")) {
+                self.replace_text_in_range(None, text, window, cx);
+            }
+            return;
+        }
         let end = self.text().len();
         let to = match key {
             "enter" if !event.is_held => return cx.emit(TextFieldEvent::Confirmed),
@@ -367,7 +406,7 @@ impl TextField {
             "e" if m.control => end,
             "left" | "right" => {
                 let selection = self.value.selection();
-                if !m.shift && !m.alt && !m.platform && !selection.is_empty() {
+                if !m.shift && !goes_by_words(m) && !goes_to_the_end(m) && !selection.is_empty() {
                     if key == "left" {
                         selection.start
                     } else {
@@ -380,12 +419,7 @@ impl TextField {
             _ => {
                 // Stopping propagation also stops GPUI's default insertion.
                 // Plain keys that reached us still use the same edit path.
-                if !m.platform
-                    && !m.control
-                    && let Some(text) = &stroke.key_char
-                    && !text.is_empty()
-                    && !text.chars().any(char::is_control)
-                {
+                if let Some(text) = typed {
                     self.replace_text_in_range(None, text, window, cx);
                 }
                 return;
@@ -770,6 +804,9 @@ impl Render for TextField {
                     .when(focused, |div| div.shadow(vec![glow.spread_radius(px(2.))]))
             })
             .on_action(|_: &ConsumeKey, _, _| {})
+            .on_action(
+                cx.listener(|this, _: &EndComposition, window, cx| this.unmark_text(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.history(false, window, cx)))
             .on_action(cx.listener(|this, _: &Redo, window, cx| this.history(true, window, cx)))
             .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {

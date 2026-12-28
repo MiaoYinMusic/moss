@@ -93,7 +93,7 @@ use gpui::{
 };
 use moss_effects::{Effect, Meters, Parameter};
 
-use crate::project_window::layout::TITLE_ROW_HEIGHT;
+use crate::project_window::layout::BELOW_TITLE_ROW;
 use crate::{widgets, widgets::theme};
 use paint::Monitor;
 use spectrum::Spectrum;
@@ -406,7 +406,7 @@ const TITLE: f32 = 34.;
 
 /// Below the title of the window. A panel that is higher scrolls.
 fn room(window: &Window) -> Pixels {
-    window.viewport_size().height - px(TITLE_ROW_HEIGHT)
+    window.viewport_size().height - px(BELOW_TITLE_ROW)
 }
 
 impl Render for Panels {

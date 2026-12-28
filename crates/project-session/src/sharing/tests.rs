@@ -162,6 +162,7 @@ fn a_closed_copy_says_whether_the_others_have_all_of_it() {
         sent: Sent::Unknown,
         is_alone: true,
         is_host: true,
+        on_server: false,
     };
     assert_eq!(others(&here), Some(expected));
     here.open();
@@ -193,7 +194,7 @@ fn a_closed_copy_says_whether_the_others_have_all_of_it() {
     let is_all = |rig: &Rig| sent(rig) == Some(Sent::All);
     assert!(crate::support::attempts().any(|()| is_all(&rig)));
     let known = others(&rig).unwrap();
-    assert!(known.is_alone && !known.is_host);
+    assert!(known.is_alone && !known.is_host && known.on_server);
 
     let unfinished = rig.song().join("unfinished");
     fs::create_dir_all(&unfinished).unwrap();
@@ -225,6 +226,60 @@ fn a_closed_copy_says_whether_the_others_have_all_of_it() {
     rig.stop_sharing().unwrap();
     rig.close();
     assert_eq!(sent(&rig), Some(Sent::NotAll));
+}
+
+/// The server inside Moss confirms them like any other, and whoever joined writes that down.
+#[test]
+fn a_guest_without_a_server_knows_that_all_files_have_arrived() {
+    let mut anna = shared();
+    let mut ben = Rig::without_project("Ben");
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    until([&mut anna, &mut ben], "both know Ben", |[anna, ben]| {
+        let is_sent = ben.sharing().unsent == 0 && ben.sharing().uploads == Some(0);
+        is_sent && anna.project().people().len() == 2
+    });
+    ben.core.store.put_bytes(b"voice", "wav").unwrap();
+    ben.sharing.files.look_again();
+    for left in [1, 0] {
+        ben.until("it is on its way, and then there", |s| {
+            s.sharing().uploads == Some(left)
+        });
+    }
+    let list = list_of_uploads(&anna, &ben);
+    ben.close();
+    anna.close();
+    let sent =
+        |rig: &Rig| Session::others(&rig.song(), rig.profile.folder()).map(|others| others.sent);
+    // The receipts are written by a thread of their own.
+    assert!(crate::support::attempts().any(|()| sent(&ben) == Some(Sent::All)));
+    let file = format!("{}.wav", "7".repeat(64));
+    fs::write(ben.song().join("files").join(file), b"by hand").unwrap();
+    assert_eq!(sent(&ben), Some(Sent::NotAll));
+    assert_eq!(sent(&anna), Some(Sent::Unknown), "nobody tells her");
+    // Moss 0.2.13 kept no list for such a song, however much of it had arrived.
+    fs::remove_file(list).unwrap();
+    assert_eq!(sent(&ben), Some(Sent::Unknown));
+}
+
+fn list_of_uploads(host: &Rig, guest: &Rig) -> std::path::PathBuf {
+    let project = u128::from_be_bytes(host.sharing.invite.as_ref().unwrap().project);
+    let name = format!("uploads-{project:032x}.txt");
+    guest.profile.folder().join(name)
+}
+
+#[test]
+fn a_guest_without_a_server_hears_of_none_if_the_list_cannot_be_kept() {
+    let mut anna = shared();
+    let mut ben = Rig::without_project("Ben");
+    // Nobody can write into a folder.
+    fs::create_dir(list_of_uploads(&anna, &ben)).unwrap();
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    until([&mut anna, &mut ben], "Ben hears of it", |[_, ben]| {
+        !ben.notices().is_empty()
+    });
+    let notice = &ben.notices()[0];
+    let expected = "Moss could not remember which files it has sent. Check your settings folder. ";
+    assert!(notice.starts_with(expected), "{notice}");
 }
 
 /// Another version of Moss has made them in a shared song, and sent them. Nobody else gets to
@@ -448,7 +503,11 @@ fn this_mac_obeys_the_creation_deadline_and_explains_a_timeout() {
     s.tick();
     assert_eq!(
         refusal(s),
-        "Moss could not start sharing on this Mac. Try again."
+        concat!(
+            "Moss could not start sharing on this ",
+            crate::computer!(),
+            ". Try again."
+        )
     );
     assert!(s.sharing().invite.is_none());
     s.begin_share().unwrap();

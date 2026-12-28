@@ -5,8 +5,7 @@ mod controller_lane;
 mod ruler_zoom;
 mod zoom_tool;
 use gpui::{
-    Entity, Keystroke, MouseUpEvent, PinchEvent, Render, ScrollDelta, TestAppContext,
-    VisualTestContext, div,
+    Entity, MouseUpEvent, PinchEvent, Render, ScrollDelta, TestAppContext, VisualTestContext, div,
 };
 use moss_project_model::{TICKS_PER_SHOWN_TICK as T, TICKS_PER_WHOLE as BAR};
 use std::cell::RefCell;
@@ -147,7 +146,7 @@ impl<'a> Rig<'a> {
 
     fn key(&mut self, s: &'static str) {
         self.cx.simulate_event(KeyDownEvent {
-            keystroke: Keystroke::parse(s).unwrap(),
+            keystroke: crate::commands::pressed_keystroke(s),
             is_held: false,
             prefer_character_input: false,
         });
@@ -181,6 +180,18 @@ impl<'a> Rig<'a> {
             click_count: 2,
         });
     }
+}
+
+#[test]
+#[cfg(not(target_os = "linux"))]
+fn the_pointer_tip_names_the_mac_key() {
+    assert_eq!(paint::pointer_tip(), "Pointer tool. ⌘ gives the Pencil");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_pointer_tip_names_the_linux_key() {
+    assert_eq!(paint::pointer_tip(), "Pointer tool. Super gives the Pencil");
 }
 
 #[gpui::test]
@@ -575,6 +586,57 @@ fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
             RollEvent::Close
         ]
     );
+}
+
+#[gpui::test]
+fn edit_keys_reach_the_focused_roll(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    r.cx.simulate_click(r.at(1200 * T, 60), NONE);
+    r.take();
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
+    assert_eq!(r.selected(), [1, 2, 3]);
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-c cmd-x cmd-v cmd-r"));
+    let edits = r.edits();
+    let [
+        RollEvent::Cut { ids: cut },
+        RollEvent::Paste { notes },
+        RollEvent::Repeat {
+            ids: repeated,
+            grid,
+        },
+    ] = &edits[..]
+    else {
+        panic!("{edits:?}")
+    };
+    assert_eq!(cut, &[1, 2, 3]);
+    assert_eq!(repeated, &[1, 2, 3]);
+    assert_eq!(*grid, 240 * T);
+    assert_eq!(notes.len(), 3);
+    assert_eq!(
+        notes[0],
+        NewNote {
+            start: 0,
+            length: 480 * T,
+            key: 60,
+            velocity: 65,
+            hold: Default::default(),
+        }
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn control_alt_keys_in_the_roll_are_not_edits(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    r.cx.simulate_click(r.at(1200 * T, 60), NONE);
+    r.take();
+    r.cx.simulate_keystrokes("ctrl-alt-m ctrl-alt-a ctrl-alt-x ctrl-alt-r ctrl-alt-shift-a");
+    // Super is the key of the desktop.
+    r.cx.simulate_keystrokes("super-a super-x super-r super-j super-alt-up super-right");
+    assert_eq!(r.selected(), [1]);
+    assert!(r.edits().is_empty());
+    r.cx.simulate_keystrokes("ctrl-a");
+    assert_eq!(r.selected(), [1, 2, 3]);
 }
 
 #[gpui::test]
