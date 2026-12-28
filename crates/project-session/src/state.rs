@@ -27,6 +27,9 @@ pub struct Setup {
     pub keyboards: Rc<Keyboards>,
     pub preferences: Preferences,
     pub output: Output,
+    /// For a window that does not show alternatives. The song opens in Main, also if another one
+    /// was open last, and [`Session::alternatives`](crate::Session::alternatives) gives only that.
+    pub only_main: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

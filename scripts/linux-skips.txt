@@ -668,6 +668,7 @@ sounds::file_overviews::tests::save_as_finds_an_unused_file_that_was_missing
 sounds::file_overviews::tests::save_as_ignores_a_missing_file_in_the_old_folder
 sounds::file_overviews::tests::the_overview_of_a_trimmed_sample_does_not_replace_the_rows_in_view
 sounds::file_overviews::tests::the_song_loads_before_the_rows
+sounds::tests::an_import_goes_on_in_main_if_alternatives_are_hidden
 sounds::tests::files_come_in_the_order_in_which_they_are_heard
 sounds::tests::flex::a_bounce_at_another_tempo_has_the_hit_where_the_markers_say
 sounds::tests::flex::a_file_is_analysed_when_it_comes

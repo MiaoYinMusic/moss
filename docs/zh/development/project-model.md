@@ -365,6 +365,8 @@ Moss 自己实现这张表，没有引入 Loro、Automerge 或 Yrs。
 
 一个项目里可以并排放同一首歌的几个版本，像 git 的分支。入口在**文件 → 项目备选**，见[使用说明](../guide/key-commands.md#项目备选)。自己的备选还不能共享，别人的会保存并转发。
 
+在能共享之前，正式发布的 Moss 不显示备选。菜单、标签和“撤销历史记录”里显示不显示，由 [project_window/alternatives.rs](../../../crates/app/src/project_window/alternatives.rs) 里的 `are_shown` 决定。它还设定 `Setup::only_main`：会话先在主版本里打开每首歌，然后才继续其他工作。所以已共享的歌能够连接，中断的录音和没有完成的导入都进入主版本，智能体看到的也只有主版本。测试里和带 `drive` 功能的构建里有备选，加上 [`--without-alternatives`](ui-tests.md) 就同样隐藏。
+
 所有备选共用一个 `changes.log`、一个房间和一套服务器编号。一个 `Editor` 打开其中一个，它的项目、历史和撤销都只管这一个。每个项目都有**主版本**，存法和以前完全一样。0.2.11 及以前的版本只认得它。下面的规则和格式都在 [alternatives.rs](../../../crates/project-model/src/alternatives.rs) 里，两者都不会再变。
 
 ### 哪个修改属于哪里

@@ -7,7 +7,7 @@ use super::*;
 use crate::commands::{
     EditAlternatives, ExportMidi, NewAlternative, OpenAlternative, ToggleUndoHistory,
 };
-use crate::project_window::layout::TITLE_ROW_HEIGHT;
+use crate::project_window::{Shown, layout::TITLE_ROW_HEIGHT};
 
 /// A song with an empty audio track and these alternatives. The last one is open.
 pub(super) fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
@@ -452,6 +452,26 @@ fn a_shared_song_looks_as_before_when_somebody_else_makes_alternatives(cx: &mut 
     assert_eq!(r.tabs(), [0, 1, 2]);
 }
 
+/// A released Moss does not say what it shows only Main of.
+#[gpui::test]
+fn undo_history_does_not_speak_of_main_if_alternatives_are_hidden(cx: &mut TestAppContext) {
+    let mut r = shared_with_ben(cx);
+    r.cx.dispatch_action(ToggleUndoHistory);
+    let mut heights = |are_shown| {
+        r.cx.update(|_, cx| cx.set_global(Shown(are_shown)));
+        r.shell.update(r.cx, |shell, cx| {
+            shell.history.update(cx, |_, cx| cx.notify());
+        });
+        r.tick();
+        r.frames();
+        ["edit-0", "edit-1"].map(|it| r.cx.debug_bounds(it).unwrap().size.height)
+    };
+    let [shown, hidden] = [true, false].map(&mut heights);
+    assert_eq!(shown[0], hidden[0]);
+    assert!(shown[1] > hidden[1], "only with alternatives, it says why");
+    assert_eq!(r.tabs(), [0_usize; 0]);
+}
+
 /// Her own alternatives would be in the way of sharing it again, and those of others are not.
 #[gpui::test]
 fn a_new_alternative_warns_as_long_as_the_song_can_be_shared(cx: &mut TestAppContext) {
@@ -547,9 +567,8 @@ fn whoever_records_hears_why_no_other_one_can_be_opened(cx: &mut TestAppContext)
     assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
 }
 
-/// Moss would put it into the alternative that is open when it is recovered.
-#[gpui::test]
-fn an_interrupted_recording_is_offered_before_another_one_opens(cx: &mut TestAppContext) {
+/// Moss has stopped in the middle of a recording in “Slow”.
+pub(crate) fn interrupted_in_slow() -> support::Rig {
     let mut parts = support::Rig::new("window");
     let (keys, _) = parts.add_instrument("Keys");
     parts.new_alternative("Slow").unwrap();
@@ -576,8 +595,14 @@ fn an_interrupted_recording_is_offered_before_another_one_opens(cx: &mut TestApp
     let written = std::fs::read(&notes).unwrap();
     parts.cancel_recording();
     parts.close();
-    // As if Moss had stopped in the middle of it.
     std::fs::write(&notes, written).unwrap();
+    parts
+}
+
+/// Moss would put it into the alternative that is open when it is recovered.
+#[gpui::test]
+fn an_interrupted_recording_is_offered_before_another_one_opens(cx: &mut TestAppContext) {
+    let parts = interrupted_in_slow();
     let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
     assert_eq!(session.interrupted_recordings().len(), 1);
     let mut r = Rig::with(session, parts, cx);

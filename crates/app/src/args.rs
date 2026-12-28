@@ -46,6 +46,9 @@ pub struct Args {
     /// profile says.
     #[cfg(feature = "drive")]
     pub language: Option<String>,
+    /// As in a released Moss.
+    #[cfg(feature = "drive")]
+    pub without_alternatives: bool,
 }
 
 impl Args {
@@ -69,6 +72,8 @@ impl Args {
             show: None,
             #[cfg(feature = "drive")]
             language: None,
+            #[cfg(feature = "drive")]
+            without_alternatives: false,
         };
         while let Some(arg) = args.next() {
             let name = arg.to_string_lossy().into_owned();
@@ -106,6 +111,8 @@ impl Args {
                 "--bench-offscreen" => parsed.bench_offscreen = true,
                 #[cfg(feature = "capture")]
                 "--show" => parsed.show = Some(value()?.to_string_lossy().into_owned()),
+                #[cfg(feature = "drive")]
+                "--without-alternatives" => parsed.without_alternatives = true,
                 #[cfg(feature = "drive")]
                 "--language" => parsed.language = Some(value()?.to_string_lossy().into_owned()),
                 #[cfg(feature = "capture")]
@@ -246,6 +253,16 @@ mod tests {
         let args = parse(&["--language", "zh-Hans"]);
         #[cfg(feature = "drive")]
         assert_eq!(args.unwrap().language.as_deref(), Some("zh-Hans"));
+        #[cfg(not(feature = "drive"))]
+        assert_eq!(args, Err(USAGE.to_owned()));
+    }
+
+    /// It never shows them.
+    #[test]
+    fn a_released_moss_takes_no_option_about_alternatives() {
+        let args = parse(&["--without-alternatives"]);
+        #[cfg(feature = "drive")]
+        assert!(args.unwrap().without_alternatives);
         #[cfg(not(feature = "drive"))]
         assert_eq!(args, Err(USAGE.to_owned()));
     }
