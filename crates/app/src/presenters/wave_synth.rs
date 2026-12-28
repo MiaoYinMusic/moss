@@ -58,12 +58,26 @@ fn of_knob(id: u16) -> Option<String> {
     })
 }
 
-/// What a change is called in the history. The name of a modulation consists of several texts,
-/// and a label with one is "Assign LFO 1 to Filter Cutoff".
+/// What a change is called in the history.
 pub fn change_label(english: &str) -> String {
-    let label = (english.split_once("Assign ")).or_else(|| english.split_once("Remove "));
-    let said = label.and_then(|(_, name)| Some(english.replace(name, &of_pair(name)?)));
-    words::label(said.as_deref().unwrap_or(english), "")
+    words::label(&with_pairs(english), "")
+}
+
+/// Changes such as “Assign LFO 1 to Filter Cutoff”, also inside of a message, with the name of
+/// the modulation in the language of the window. That name consists of several texts.
+pub fn with_pairs(english: &str) -> String {
+    let said = |text: String, verb: &str| {
+        let mut parts = text.split(verb);
+        let before = parts.next().unwrap_or_default().to_owned();
+        parts.fold(before, |said, part| {
+            let (name, rest) = part.split_at(part.find('”').unwrap_or(part.len()));
+            let name = of_pair(name).unwrap_or_else(|| name.into());
+            said + verb + &name + rest
+        })
+    };
+    ["Assign ", "Remove "]
+        .into_iter()
+        .fold(english.into(), said)
 }
 
 fn of_pair(english: &str) -> Option<String> {

@@ -312,6 +312,8 @@ crates/instruments/src/wave/parameters.rs "Chorus"
 crates/instruments/src/wave/parameters.rs "Phaser"
 
 # The names of modulations, which the window puts together in its language.
+crates/app/src/presenters/wave_synth.rs "Assign "
+crates/app/src/presenters/wave_synth.rs "Remove "
 crates/instruments/src/wave/parameters.rs " Both Directions"
 crates/instruments/src/wave/parameters.rs " Via"
 crates/instruments/src/wave/parameters.rs "{from} to {} {}"

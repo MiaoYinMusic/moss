@@ -329,6 +329,27 @@ fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
         let labels = history.iter().map(|entry| change_label(&entry.label));
         labels.collect::<Vec<_>>()
     });
+    let blocked = |label: &str| moss_project_model::EditError::UndoBlocked {
+        label: label.into(),
+        who: "Ben".into(),
+        what: "has changed the plug-in “Wave Synth” since".into(),
+        blocking: None,
+    };
+    for (label, notice) in [
+        (
+            "Undo Assign LFO 1 to Filter Cutoff",
+            "无法执行“撤销‘分配 LFO 1 到滤音器 截频’”：Ben 后来更改了插件“Wave Synth”。",
+        ),
+        (
+            "Undo Remove Wobble to Reverb Mix",
+            "无法执行“撤销‘移除 Wobble 到 Reverb 混合’”：Ben 后来更改了插件“Wave Synth”。",
+        ),
+    ] {
+        let english = moss_project_session::SessionError::from(blocked(label)).to_string();
+        r.document
+            .update(r.cx, |w, cx| w.complain(blocked(label), cx));
+        assert_eq!(r.notice_text(), if is_english { &*english } else { notice });
+    }
     for label in [
         either("Assign LFO 1 to Filter Cutoff", "分配 LFO 1 到滤音器 截频"),
         either(
