@@ -3,12 +3,14 @@
 use super::*;
 use crate::commands;
 use crate::menus::OpenMenu;
+use crate::presenters::wave_synth::change_label;
 use crate::settings::MoveAutomation;
 use crate::timeline::automation::{LANE_HEIGHT, Lane, control_text, course};
 use crate::timeline::global_tracks::Selected;
 use gpui::Focusable;
 use moss_project_model::{Automated, Bend, ChangeId, Chord, Point as CurvePoint, Tap, UndoScope};
-use moss_project_session::AutomationMode;
+use moss_project_session::{AutomationMode, wave_synth};
+use moss_ui_kit::words;
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
 const FIRST: TrackId = TrackId::from_raw(1);
@@ -163,24 +165,27 @@ impl Rig<'_> {
     }
 }
 
-/// Runs a test of this file again in a process of its own, where the Wave Synth is offered: the
-/// other tests must not see it. Returns whether this is that process.
-fn has_wave_synth(test: &str) -> bool {
+/// Runs a test of this file again in a process for each language, where the Wave Synth is
+/// offered: the other tests must not see it. Returns whether this is such a process.
+fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
     const CHILD: &str = "MOSS_TEST_WAVE_SYNTH";
-    if std::env::var_os(CHILD).is_some() {
+    if let Ok(language) = std::env::var(CHILD) {
         moss_project_session::offer_wave_synth();
+        assert!(words::start(&language));
         return true;
     }
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([&format!("ui_tests::automation::{test}"), "--exact"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&child.stdout);
-    assert!(
-        child.status.success() && said.contains("1 passed"),
-        "{said}"
-    );
+    for language in languages {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&format!("ui_tests::automation::{test}"), "--exact"])
+            .env(CHILD, language)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && said.contains("1 passed"),
+            "{language}: {said}"
+        );
+    }
     false
 }
 
@@ -191,7 +196,7 @@ fn close(a: f64, b: f64) {
 /// The list has room for tables of later versions, which nobody can choose here.
 #[gpui::test]
 fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
-    if !has_wave_synth("the_top_of_the_lane_is_the_last_table") {
+    if !has_wave_synth("the_top_of_the_lane_is_the_last_table", &["en"]) {
         return;
     }
     let mut r = Rig::new(cx);
@@ -217,6 +222,71 @@ fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
     r.drag(point(x, middle), point(x, lane.bounds.bottom() - px(5.)));
     assert_eq!(r.points(table)[1].value, 0.);
     assert_eq!(text(&r, 0.), "Basic Shapes");
+}
+
+#[gpui::test]
+fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
+    if !has_wave_synth("an_amount_has_a_name_everywhere", &["en", "zh-Hans"]) {
+        return;
+    }
+    let is_english = words::is_english();
+    let either = |english: &'static str, chinese| if is_english { english } else { chinese };
+    let mut r = Rig::new(cx);
+    let slot = r.wave_synth();
+    // LFO 1 and Macro 2 move the cutoff, and an amount for LFO 2 has only a curve.
+    let cutoff = wave_synth::TARGETS.iter().position(|id| *id == 4202);
+    let amount = |source| wave_synth::pair(source, cutoff.unwrap(), wave_synth::Part::Amount);
+    let [lfo, second, wobble] = [3, 4, 8].map(|source| Automated::Knob(slot, amount(source)));
+    r.edit(|e| wave_synth::assign(e, slot, (3, cutoff.unwrap()), 40., None, None).unwrap());
+    r.edit(|e| wave_synth::assign(e, slot, (8, cutoff.unwrap()), 40., None, None).unwrap());
+    r.edit(|e| e.name_macro(slot, 1, "Up to Eleven").unwrap());
+    r.add_points(second, &[(BEAT, 0.7)]);
+
+    r.press("a", false);
+    let (track, lane) = (FIRST, 0);
+    let items = r.labels(Popup::Knobs { track, lane, slot });
+    let items: Vec<_> = items.iter().map(|it| it.trim_end_matches(" ●")).collect();
+    let names = [
+        either("LFO 1 to Filter Cutoff", "LFO 1 到滤音器 截频"),
+        either("LFO 2 to Filter Cutoff", "LFO 2 到滤音器 截频"),
+        either(
+            "Up to Eleven to Filter Cutoff",
+            "Up to Eleven 到滤音器 截频",
+        ),
+        "Up to Eleven",
+        either("Macro 1", "宏 1"),
+        either("LFO 1 Point 3 Level", "LFO 1 点 3 电平"),
+        either("Osc A Table", "振荡器 A 波表"),
+    ];
+    for name in names {
+        assert!(items.contains(&name), "{name}");
+    }
+    assert!(!items.contains(&either("Macro 2", "宏 2")));
+    for (of, name) in [lfo, second, wobble].into_iter().zip(names) {
+        r.timeline
+            .update(r.cx, |t, cx| t.show_in_lane(track, lane, of, cx));
+        let said = r.timeline(|t| t.automation.name_of(of).0.to_owned());
+        assert_eq!(said, name);
+    }
+
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    let said = r.cx.read(|cx| {
+        let history = r.document.read(cx).session().history();
+        let labels = history.iter().map(|entry| change_label(&entry.label));
+        labels.collect::<Vec<_>>()
+    });
+    for label in [
+        either("Assign LFO 1 to Filter Cutoff", "分配 LFO 1 到滤音器 截频"),
+        either(
+            "Undo Assign Macro 2 to Filter Cutoff",
+            "撤销“分配宏 2 到滤音器 截频”",
+        ),
+        either("Undo Name Macro", "撤销“给宏命名”"),
+    ] {
+        assert!(said.iter().any(|it| it == label), "{label} in {said:?}");
+    }
 }
 
 #[gpui::test]

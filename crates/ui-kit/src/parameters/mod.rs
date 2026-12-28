@@ -85,16 +85,24 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
         Kind::Range { .. } => p.text(value),
         Kind::Choice(items) | Kind::List { items, .. } => {
             let item = items.get(p.clamp(value) as usize);
-            item.map_or_else(|| p.text(value), |item| words::text("", item).into())
+            item.map_or_else(|| p.text(value), |item| item_of(p, item).into())
         }
         Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
         Kind::Switch => crate::t!("On").into(),
     }
 }
 
+fn item_of(p: &Parameter, item: &'static str) -> &'static str {
+    // What a warp does to a wave, and not to a pitch.
+    match p.name == "Warp" && item == "Bend" {
+        true => crate::t!("Bend" as warp),
+        false => words::text("", item),
+    }
+}
+
 /// What somebody types for a value, in English or as `value_of` says it.
 fn typed(p: &Parameter, text: &str) -> Option<f64> {
-    let shown = || (p.items()?.iter()).position(|item| words::text("", item) == text);
+    let shown = || (p.items()?.iter()).position(|item| item_of(p, item) == text);
     p.parse(text).or_else(|| Some(shown()? as f64))
 }
 

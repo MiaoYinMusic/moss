@@ -1,10 +1,6 @@
 # What scripts/check-words.py takes for a text of the interface and is none: a file or a folder
 # as a whole, or a file and one text. Everybody sees the English there.
 
-# The Wave Synth, which nobody sees before it is finished. Then it gets its Chinese.
-crates/instruments/src/parameters.rs "Wave Synth"
-crates/instruments/src/wave/
-
 # Only agents read these.
 crates/app/src/agents/mcp.rs
 crates/app/src/agents/mod.rs "Access was declined or disconnected. Ask the person before connecting again."
@@ -310,6 +306,11 @@ crates/project-session/src/automation.rs "Main"
 crates/project-session/src/automation.rs "{value} BPM"
 crates/project-session/src/automation.rs "−{:.1} dB"
 crates/project-session/src/automation.rs "−∞ dB"
+
+# The names of modulations, which the window puts together in its language.
+crates/instruments/src/wave/parameters.rs " Both Directions"
+crates/instruments/src/wave/parameters.rs " Via"
+crates/instruments/src/wave/parameters.rs "{from} to {} {}"
 
 # Names in the song and of people, also where one is missing.
 crates/project-session/src/profile.rs "Musician"

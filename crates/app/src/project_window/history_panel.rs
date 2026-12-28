@@ -3,13 +3,13 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::presenters::wave_synth::change_label;
 use crate::project_window::people_panel::PersonData;
 use crate::{widgets, widgets::theme};
 use gpui::{
     Context, Div, EventEmitter, ListAlignment, ListState, SharedString, Window, div, list,
     prelude::*, px,
 };
-use moss_ui_kit::words;
 
 #[derive(Clone)]
 pub struct HistoryLine {
@@ -167,7 +167,7 @@ impl HistoryPanel {
         let label = match line.by_agent {
             true => line.label.clone().into(),
             false => (self.said.entry(line.label.clone()))
-                .or_insert_with_key(|label| words::label(label, "").into())
+                .or_insert_with_key(|label| change_label(label).into())
                 .clone(),
         };
         let (day, clock) = local_time(line.time);

@@ -11,13 +11,14 @@ use gpui::{
 };
 use moss_effects::{Kind as KnobKind, Parameter};
 use moss_project_model::{
-    Automated, Bend, Curve, Editor, MAX_TIME, Motion, Point as CurvePoint, PointId, Project,
+    Automated, Bend, Curve, Editor, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, Slot,
     SlotId, Ticks, TrackId,
 };
-use moss_project_session::{Session, built_in_parameter};
+use moss_project_session::{Session, built_in_parameter, wave_synth::is_wave_synth};
 use moss_ui_kit::{parameters, words};
 
 use crate::menus::Popup;
+use crate::presenters::wave_synth;
 use crate::timeline::global_tracks::Selected;
 use crate::timeline::paint::{clip_inset, clip_title_bottom};
 use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
@@ -47,15 +48,24 @@ const REDUNDANT: f64 = 0.0005;
 pub fn control_name(project: &Project, of: Automated, english: String) -> String {
     match of {
         Automated::Parameter(..) => english,
-        Automated::Knob(slot, id) => knob(project, slot, id).map_or(english, |it| {
-            let name = parameters::name_of(it);
-            match it.group {
-                "" => name.into(),
-                group => format!("{} {name}", words::text("", group)),
-            }
-        }),
+        Automated::Knob(slot, id) => project
+            .slot(slot)
+            .and_then(|slot| knob_name(slot, id))
+            .unwrap_or(english),
         _ => words::say(&english),
     }
+}
+
+fn knob_name(slot: &Slot, id: u16) -> Option<String> {
+    let knob = built_in_parameter(slot, id)?;
+    if is_wave_synth(&slot.device) {
+        return wave_synth::knob_name(slot, id);
+    }
+    let name = parameters::name_of(knob);
+    Some(match knob.group {
+        "" => name.into(),
+        group => format!("{} {name}", words::text("", group)),
+    })
 }
 
 /// How a value of it is written, with its unit.

@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};
 
+use moss_effects::Parameter;
 pub use moss_instruments::wave::{Part, SOURCES, TARGETS, pair, unpair};
 use moss_project_model::{Automated, Device, EditError, Editor, Project, Slot, SlotId};
 
@@ -41,17 +42,19 @@ pub const LFOS: usize = 4;
 /// How many points a drawn one can have.
 pub const LFO_POINTS: usize = 16;
 
-const NO_SYNTH: EditError = EditError::WrongKind("choose a Wave Synth");
+pub fn is_wave_synth(device: &Device) -> bool {
+    instrument_of(device) == Some(Instrument::WaveSynth)
+}
 
 fn synth(project: &Project, slot: SlotId) -> Result<&Slot, EditError> {
     let slot = project.slot(slot).ok_or(EditError::NoSuchSlot(slot))?;
-    match instrument_of(&slot.device) {
-        Some(Instrument::WaveSynth) => Ok(slot),
-        _ => Err(NO_SYNTH),
+    match is_wave_synth(&slot.device) {
+        true => Ok(slot),
+        false => Err(EditError::WrongKind("choose a Wave Synth")),
     }
 }
 
-fn parameter(id: u16) -> Option<&'static moss_effects::Parameter> {
+fn parameter(id: u16) -> Option<&'static Parameter> {
     Instrument::WaveSynth.parameter(id)
 }
 
@@ -64,7 +67,7 @@ fn stands(slot: &Slot, id: u16) -> f64 {
 /// What a song holds for this value of a knob. One of a Wave Synth that is back where it was at
 /// first goes from the song, but not an amount: at 0 the modulation is still assigned.
 pub fn stored(device: &Device, id: u16, value: f64) -> Option<f64> {
-    let is_first = instrument_of(device) == Some(Instrument::WaveSynth)
+    let is_first = is_wave_synth(device)
         && unpair(id).is_none()
         && parameter(id).is_some_and(|knob| knob.default == value);
     (!is_first).then_some(value)
@@ -120,8 +123,7 @@ pub fn assign(
     both: Option<bool>,
     via: Option<usize>,
 ) -> Result<(), EditError> {
-    synth(editor.project(), slot)?;
-    let name = name_of(source, target)?;
+    let name = pair_name(synth(editor.project(), slot)?, source, target)?;
     if via.is_some_and(|via| via >= SOURCES.len()) {
         return Err(NO_PAIR);
     }
@@ -147,8 +149,8 @@ pub fn unassign(
     slot: SlotId,
     (source, target): (usize, usize),
 ) -> Result<(), EditError> {
-    synth(editor.project(), slot)?;
-    let label = format!("Remove {}", name_of(source, target)?);
+    let name = pair_name(synth(editor.project(), slot)?, source, target)?;
+    let label = format!("Remove {name}");
     let ids = Part::ALL.map(|part| pair(source, target, part));
     let mut curves = ids.map(|id| Automated::Knob(slot, id)).to_vec();
     curves.retain(|of| editor.project().curve(*of).is_some());
@@ -160,11 +162,36 @@ pub fn unassign(
 
 const NO_PAIR: EditError = EditError::OutOfRange("choose a source and a target of the Wave Synth");
 
-/// Such as "LFO 1 to Filter Cutoff".
-fn name_of(source: usize, target: usize) -> Result<&'static str, EditError> {
+fn pair_name(slot: &Slot, source: usize, target: usize) -> Result<String, EditError> {
     let is_there = source < SOURCES.len() && target < TARGETS.len();
     let knob = is_there.then(|| parameter(pair(source, target, Part::Amount)));
-    Ok(knob.flatten().ok_or(NO_PAIR)?.name)
+    Ok(name_of(slot, knob.flatten().ok_or(NO_PAIR)?))
+}
+
+/// What a knob is called on its slot, with its group, such as "Filter Cutoff" or "LFO 1 to
+/// Filter Cutoff".
+pub fn name_of(slot: &Slot, knob: &Parameter) -> String {
+    let name = match unpair(knob.id) {
+        Some((source, ..)) => {
+            let own = SOURCES[source];
+            knob.name.replacen(own, called(slot, own), 1)
+        }
+        None => called(slot, knob.name).to_owned(),
+    };
+    match knob.group {
+        "" => name,
+        group => format!("{group} {name}"),
+    }
+}
+
+/// The name that somebody gave a macro, for the knob and for the source. All others keep theirs.
+pub fn called<'a>(slot: &'a Slot, name: &'a str) -> &'a str {
+    let number = name.strip_prefix("Macro ").and_then(|it| it.parse().ok());
+    let place = number.and_then(|number: usize| number.checked_sub(1));
+    let given = place.and_then(|place| slot.macro_names.get(place));
+    given
+        .filter(|it| !it.is_empty())
+        .map_or(name, String::as_str)
 }
 
 // ---- LFOs -------------------------------------------------------------------------------------
