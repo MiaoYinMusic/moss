@@ -3,8 +3,10 @@
 use super::{
     envelope::{Envelope, Stages},
     lfo::CYCLE,
-    matrix::{ENV_1, KEY, LFO_1, MACRO_1, MOD_WHEEL, Matrix, PITCH_BEND, PRESSURE, RANDOM},
-    matrix::{Sources, VELOCITY},
+    matrix::{
+        ENV_1, KEY, LFO_1, MACRO_1, MOD_WHEEL, Matrix, PITCH_BEND, PRESSURE, RANDOM, Sources,
+        VELOCITY,
+    },
     parameters::Values,
     shown::Passing,
     step::FRAMES,
