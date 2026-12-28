@@ -447,7 +447,10 @@ fn key(text: &str) -> Result<Keystroke> {
 #[cfg(target_os = "linux")]
 fn bound_here(mac: &Keystroke) -> Keystroke {
     let linux = crate::commands::bound(&mac.unparse(OperatingSystem::Mac)).into_owned();
-    Keystroke::parse_with_os(&linux, OperatingSystem::Linux).expect("a bound key is valid")
+    Keystroke {
+        key_char: mac.key_char.clone(),
+        ..Keystroke::parse_with_os(&linux, OperatingSystem::Linux).expect("a bound key is valid")
+    }
 }
 
 fn modifiers(text: &str) -> Result<Modifiers> {
@@ -1447,6 +1450,20 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_key_of_a_script_keeps_fn_and_what_it_types() {
+        for (mac, linux) in [
+            ("fn-r", "fn-r"),
+            ("cmd-shift-z", "ctrl-shift-z"),
+            ("shift-'", "\""),
+            ("a->ä", "a->ä"),
+        ] {
+            let linux = Keystroke::parse_with_os(linux, OperatingSystem::Linux).unwrap();
+            assert_eq!(bound_here(&key(mac).unwrap()), linux, "{mac}");
+        }
+    }
 
     #[test]
     fn zero_means_that_nothing_is_left() {

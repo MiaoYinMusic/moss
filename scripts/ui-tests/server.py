@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import wave
@@ -21,6 +22,8 @@ THIRD = "Nightfall"
 CONNECTED = "sharing Connected host false unsent 0"
 LISTED = "Everyone who has joined the server"
 PRIVATE = "Only people with the invitation"
+# What the window calls the computer it runs on.
+COMPUTER = "computer" if sys.platform == "linux" else "Mac"
 
 
 @contextmanager
@@ -234,7 +237,7 @@ def return_visit(folder, address):
     add_track(ben, "Solo")
     assert '"Solo" Audio' not in anna.state()
     join_page(ben, [SONG, SECOND])
-    assert "On this Mac · You left" in controls(ben, "session-local")
+    assert f"On this {COMPUTER} · You left" in controls(ben, "session-local")
     ben.do(f'click "{SONG}"', 'wait-for "Rejoining will send"')
     assert controls(ben, "choose-project") == ["Rejoin"]
     picture(ben, "rejoin")
@@ -265,7 +268,7 @@ def return_visit(folder, address):
     picture(anna, "no-server")
     anna.do("click #share")
     anna.until("sharing Connected host true unsent 0")
-    anna.do('wait-for "works on this Mac only"')
+    anna.do(f'wait-for "works on this {COMPUTER} only"')
     picture(anna, "this-mac")
     anna.do("click #choose-server", "wait-idle", "window settings")
     add_server(folder, address)
