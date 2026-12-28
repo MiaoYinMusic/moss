@@ -1,55 +1,28 @@
 use super::*;
-use crate::wave::{half::Half, tables::Spectrum, transform::transform};
-use moss_sound_kit::{octaves, sine};
-use std::sync::LazyLock;
-
-fn spectrum(harmonic: impl Fn(f64) -> f64) -> Spectrum {
-    std::array::from_fn(|k| [0., if k == 0 { 0. } else { harmonic(k as f64) }])
-}
+use crate::wave::{half::Half, tables::build, transform::transform};
 
 /// Sine, triangle, saw and square, each a third of the way from the one before.
-static SHAPES: LazyLock<Table> = LazyLock::new(|| {
-    let odd = |k: f64| k % 2.;
-    let shape = move |number: usize, k: f64| match number {
-        0 => f64::from(k == 1.),
-        1 => odd(k) * 0.81 / (k * k) * if k % 4. == 1. { 1. } else { -1. },
-        2 => 0.64 / k,
-        _ => odd(k) * 1.27 / k,
-    };
-    Table::new(move |position| {
-        let at = position * 3.;
-        let first = (at as usize).min(2);
-        let way = at - first as f64;
-        spectrum(|k| shape(first, k) * (1. - way) + shape(first + 1, k) * way)
-    })
-});
+fn shapes() -> &'static Table {
+    build(0).unwrap()
+}
 /// A few partials far apart.
-static GLASS: LazyLock<Table> = LazyLock::new(|| {
-    Table::new(|position| {
-        let place = |k: f64| [1., 4., 7., 11., 16., 23.].iter().position(|x| *x == k);
-        spectrum(|k| {
-            place(k).map_or(0., |i| {
-                let i = i as f64;
-                (0.55 + 0.45 * sine(position * 0.5 + i * 0.21))
-                    * octaves(-i * (1.59 - 1.08 * position))
-            })
-        })
-    })
-});
+fn glass() -> &'static Table {
+    build(26).unwrap()
+}
 const SINE: f32 = 0.;
 const SAW: f32 = 42.;
 const SQUARE: f32 = 63.;
 
 fn aim(increment: u32) -> Aim {
     Aim {
-        table: &SHAPES,
+        table: shapes(),
         warp: Warp::Off,
         position: SAW,
         amount: 0.,
         increment: [increment; UNISON],
         left: [1.; UNISON],
         right: [0.5; UNISON],
-        other_table: &SHAPES,
+        other_table: shapes(),
         other_position: SAW,
         other_increment: [increment; UNISON],
     }
@@ -113,10 +86,10 @@ fn wrong_tone(aim: Aim, periods: usize) -> f64 {
 
 fn waves() -> [(&'static str, &'static Table, f32); 4] {
     [
-        ("saw", &SHAPES, SAW),
-        ("square", &SHAPES, SQUARE),
-        ("sine", &SHAPES, SINE),
-        ("glass", &GLASS, 63.),
+        ("saw", shapes(), SAW),
+        ("square", shapes(), SQUARE),
+        ("sine", shapes(), SINE),
+        ("glass", glass(), 63.),
     ]
 }
 
@@ -233,7 +206,7 @@ fn restless(warp: Warp) -> impl Iterator<Item = Aim> + Clone {
     (0..60).map(move |i| {
         let x = i as f32 / 60.;
         let mut aim = Aim {
-            table: if i < 30 { &SHAPES } else { &GLASS },
+            table: if i < 30 { shapes() } else { glass() },
             warp: if i < 45 { warp } else { Warp::Off },
             position: (63. * x * 7.) % 63.,
             amount: 1. - 2. * x,
@@ -282,11 +255,11 @@ fn nothing_that_changes_clicks() {
         amount,
         ..quiet
     };
-    let glass = Aim {
-        table: &GLASS,
+    let glassy = Aim {
+        table: glass(),
         ..quiet
     };
-    let mut changes = vec![(quiet, hard_left), (quiet, glass)];
+    let mut changes = vec![(quiet, hard_left), (quiet, glassy)];
     for warp in &Warp::ALL[1..] {
         changes.push((quiet, warped(*warp, 0.4)));
         changes.push((warped(*warp, 0.4), warped(Warp::Off, 0.4)));
