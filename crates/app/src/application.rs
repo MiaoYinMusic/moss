@@ -326,9 +326,10 @@ pub fn show_alternatives(workspace: &Entity<Workspace>, cx: &mut App) {
     let workspace = workspace.read(cx);
     let mut alternatives = Vec::new();
     if !workspace.is_closed() {
-        let editor = workspace.session().editor();
-        let all = editor.alternatives().into_iter();
-        alternatives.extend(all.map(|it| (it.id == editor.alternative(), it)));
+        let session = workspace.session();
+        let open = session.editor().alternative();
+        let all = session.alternatives().into_iter();
+        alternatives.extend(all.map(|it| (it.id == open, it)));
     }
     let program = cx.global_mut::<Application>();
     if program.alternatives != alternatives {
@@ -1461,7 +1462,8 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::presenters::support::Rig;
+    use crate::presenters::support::{Rig, alternatives_of_ben};
+    use crate::ui_tests::alternatives::silent_server;
     use crate::updates::tests::Place;
 
     /// Moss as it is after the start, without a sound card.
@@ -2796,6 +2798,49 @@ mod tests {
         document.update(cx, |w, _| w.session_mut().share().unwrap());
         assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
         assert!(!is_offered(cx));
+        // Nor open one that somebody else has made.
+        document.update(cx, |w, cx| {
+            let new = alternatives_of_ben(w.session().editor(), rig.folder());
+            w.edit(cx, |e| e.receive(new)).unwrap();
+            assert_eq!(w.session().editor().alternatives().len(), 3);
+        });
+        cx.run_until_parked();
+        assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
+    }
+
+    /// While it is shared, everybody is in Main, and a share can fail.
+    #[gpui::test]
+    fn the_file_menu_of_a_copy_follows_its_sharing(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Low Tide", cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let new = alternatives_of_ben(w.session().editor(), rig.folder());
+            w.edit(cx, |e| e.receive(new)).unwrap();
+        });
+        assert_eq!(
+            alternatives(cx),
+            shown("Low Tide", &["✓ Main", "Slow"]),
+            "it has never been shared"
+        );
+        let copy = rig.folder().join("Copy.moss");
+        document.update(cx, |w, _| w.session_mut().save_as(&copy).unwrap());
+        assert_eq!(alternatives(cx).1, ["✓ Main", "Slow"]);
+
+        let server = silent_server(&rig.profile);
+        document.update(cx, |w, _| w.session_mut().begin_share().unwrap());
+        assert_eq!(alternatives(cx).1, ["✓ Main"]);
+        drop(server);
+        for () in crate::presenters::support::attempts() {
+            let status = document.read_with(cx, |w, _| w.session().sharing().status.clone());
+            if matches!(status, moss_project_session::SharingStatus::Refused(_)) {
+                break;
+            }
+            alternatives(cx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(alternatives(cx).1, ["✓ Main", "Slow"]);
     }
 
     #[gpui::test]

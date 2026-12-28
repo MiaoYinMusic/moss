@@ -8,14 +8,14 @@ use gpui::{
     HighlightStyle, KeyDownEvent, MouseButton, Pixels, ScrollHandle, SharedString, Stateful,
     StyleRefinement, StyledText, Subscription, Window, canvas, div, prelude::*, px,
 };
-use moss_project_model::{Alternative, ChangeId, Editor, TrackId};
+use moss_project_model::{Alternative, ChangeId, TrackId};
 use moss_project_session::{Session, SessionError};
 use moss_ui_kit::words;
 
 use super::alternative_card::date;
 use super::alternative_pictures::{AlternativePictures, Known, paint_line, rows_of};
 use super::alternatives::{problem, shown_name, small, why_only_main};
-use crate::project_window::workspace::Workspace;
+use crate::project_window::workspace::{ProjectChanged, Workspace};
 use crate::song_picture::{Picture, Scale, clock_text};
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::{empty_dialog, over_window};
@@ -48,15 +48,15 @@ pub(super) struct AlternativeList {
     renaming: Option<widgets::Editor>,
     problem: Option<SharedString>,
     scroll: ScrollHandle,
-    _pictures: Subscription,
+    _watching: [Subscription; 2],
 }
 
 impl EventEmitter<DismissEvent> for AlternativeList {}
 
-fn rows(editor: &Editor) -> Vec<(Alternative, SharedString)> {
-    let last = editor.last_changes();
+fn rows(session: &Session) -> Vec<(Alternative, SharedString)> {
+    let last = session.editor().last_changes();
     let mut rows = Vec::new();
-    for it in editor.alternatives() {
+    for it in session.alternatives() {
         let time = date(last[&it.id]);
         rows.push((it, time));
     }
@@ -146,18 +146,24 @@ impl AlternativeList {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         pictures.update(cx, |it, _| it.want());
-        let editor = document.read(cx).session().editor();
-        let open = editor.alternative();
+        let session = document.read(cx).session();
+        let open = session.editor().alternative();
         let this = Self {
             focus,
-            rows: rows(editor),
+            rows: rows(session),
             open,
             selected: open,
             shows_deleted: false,
             renaming: None,
             problem: None,
             scroll: ScrollHandle::new(),
-            _pictures: cx.observe(&pictures, |_, _, cx| cx.notify()),
+            _watching: [
+                cx.observe(&pictures, |_, _, cx| cx.notify()),
+                cx.subscribe(&document, |this, document, _: &ProjectChanged, cx| {
+                    this.rows = rows(document.read(cx).session());
+                    cx.notify();
+                }),
+            ],
             pictures,
             document,
         };
@@ -202,7 +208,7 @@ impl AlternativeList {
     ) -> bool {
         let result = self.document.update(cx, |w, cx| w.attempt(cx, edit));
         self.problem = (result.err()).map(|problem| words::say(&problem.to_string()).into());
-        self.rows = rows(self.document.read(cx).session().editor());
+        self.rows = rows(self.document.read(cx).session());
         cx.notify();
         self.problem.is_none()
     }

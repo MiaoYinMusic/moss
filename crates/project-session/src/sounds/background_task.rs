@@ -47,17 +47,24 @@ impl<T: Send + 'static> Task<T> {
         match self.result.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
-            // It has panicked, or there are too many threads.
-            Err(TryRecvError::Disconnected) => Some(Err(SessionError::say(
-                "Moss could not finish this. Try again, or start Moss again.",
-            ))),
+            Err(TryRecvError::Disconnected) => Some(Err(cut_off())),
         }
+    }
+
+    /// Waits for the result. Do not ask again afterwards.
+    pub fn wait(&self) -> Result<T, SessionError> {
+        self.result.recv().unwrap_or_else(|_| Err(cut_off()))
     }
 
     /// The share that is done, from 0 to 1.
     pub fn progress(&self) -> f32 {
         f32::from_bits(self.signals.progress.load(Relaxed))
     }
+}
+
+/// It has panicked, or there are too many threads.
+fn cut_off() -> SessionError {
+    SessionError::say("Moss could not finish this. Try again, or start Moss again.")
 }
 
 impl<T> Task<T> {

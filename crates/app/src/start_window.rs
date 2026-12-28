@@ -1835,6 +1835,7 @@ pub(crate) mod preview {
                                 conflict: i == 2,
                                 can_undo: i % 4 != 0 && i % 3 == 0,
                                 by_agent: false,
+                                is_elsewhere: false,
                             })
                             .collect();
                         view.set_data(lines, cx);

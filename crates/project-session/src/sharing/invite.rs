@@ -97,12 +97,15 @@ fn open_copy(
     }) {
         return Err(FolderError::AlreadyExists(path.to_owned()).into());
     }
-    if editor.alternatives().len() > 1 {
+    if editor.has_own_alternatives() {
         return Err(SessionError::say(
             "Your copy of this song has alternatives, and Moss cannot share those yet. Move it \
-             to another folder and join again, to get a new copy.",
+             to another folder and join again, to get a new copy. What the others do not have yet \
+             stays in the old one.",
         ));
     }
+    // If Main is not open, the session says what to do. An import or a recording can wait here
+    // that belongs to the open one.
     Ok(editor)
 }
 

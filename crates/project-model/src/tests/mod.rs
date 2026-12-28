@@ -8,6 +8,7 @@ mod chords;
 mod concurrent_edits;
 mod conflicts;
 mod editing;
+mod landing;
 mod limits;
 mod multitrack_takes;
 mod playback;

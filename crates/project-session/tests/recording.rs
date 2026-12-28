@@ -17,7 +17,7 @@ use moss_project_model::{
 use moss_project_session::{
     LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, Session, SessionError,
 };
-use support::{Rig, TICK, instrument, peak};
+use support::{Rig, TICK, hold, instrument, peak};
 
 const BAR: Ticks = 4 * BEAT;
 /// At 120 bpm.
@@ -3093,6 +3093,25 @@ fn instruments_and_audio_inputs_can_be_armed_independently() {
     rig.select_track(Some(track));
     rig.record().unwrap();
     assert_eq!(rig.recording()[0].track, track);
+}
+
+/// The disk can need more than a second for the file of a voice.
+#[test]
+fn closing_right_after_stop_waits_for_a_slow_disk() {
+    let mut singer = Singer::new();
+    singer.rig.record().unwrap();
+    singer.listen(BAR_TIME + BEAT_TIME);
+    let files = hold(&singer.rig.song().join("files"));
+    let disk = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        drop(files);
+    });
+    singer.rig.stop();
+    singer.rig.close();
+    disk.join().unwrap();
+    singer.rig.open();
+    assert_eq!(singer.clips().len(), 1);
+    assert!(singer.rig.interrupted_recordings().is_empty());
 }
 
 #[test]

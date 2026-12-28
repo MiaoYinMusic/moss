@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_plugin_host::{ParameterEdit, ParameterInfo, TimedEdit};
-use moss_project_model::{Plugin, SlotId, TrackId, TrackKind};
+use moss_project_model::{
+    Change, ChangeId, Editor, Person, PersonId, Plugin, SlotId, TrackId, TrackKind,
+};
 use moss_project_session::{
     AudioConfig, Changed, Health, KeyPress, Keyboards, LoadedPlugin, Offer, Output, PluginError,
     PluginHost, Preferences, Profile, Reply, SAMPLE_RATE, Session, Setup,
@@ -61,6 +63,22 @@ impl Drop for TempFolder {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+/// As long as this lives, no file gets its name in this folder of a project.
+#[cfg(unix)]
+pub fn hold(files: &Path) -> std::fs::File {
+    let folder = std::fs::File::open(files).unwrap();
+    folder.lock().unwrap();
+    folder
+}
+
+#[cfg(windows)]
+pub fn hold(files: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = std::fs::File::options();
+    options.write(true).create(true).share_mode(0);
+    options.open(files.join(".moss-lock")).unwrap()
 }
 
 // ---- a person with a computer -------------------------------------------------
@@ -109,7 +127,7 @@ impl Rig {
     /// With a song that is on no disk yet.
     pub fn untitled(name: &str) -> Self {
         let mut rig = Self::without_project(name);
-        let editor = moss_project_model::Editor::in_memory(rig.profile.me().clone());
+        let editor = Editor::in_memory(rig.profile.me().clone());
         rig.session = Some(Session::with_editor(editor, rig.setup()).unwrap());
         rig
     }
@@ -331,6 +349,29 @@ pub fn until<const N: usize>(
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// What arrives with these numbers when Ben makes the alternatives “Slow” and “Gone” of this
+/// song and deletes the second one. No Moss can share that yet, so his model does it alone.
+/// `folder` is for his copy.
+pub fn alternatives_of_ben(editor: &Editor, folder: &Path) -> Vec<(u64, Change)> {
+    let person = Person {
+        id: PersonId::from_raw(0xBE),
+        name: "Ben".into(),
+        colour: None,
+    };
+    let (song, copy) = (editor.folder().unwrap().path(), folder.join("Ben.moss"));
+    std::fs::create_dir_all(copy.join("files")).unwrap();
+    std::fs::copy(song.join("changes.log"), copy.join("changes.log")).unwrap();
+    let (mut ben, _) = Editor::open(&copy, person).unwrap();
+    for name in ["Slow", "Gone"] {
+        ben.new_alternative(name).unwrap();
+        ben.add_track(TrackKind::Audio, "Only There", None).unwrap();
+        ben.open_alternative(ChangeId::MAIN).unwrap();
+    }
+    let gone = ben.alternatives()[2].id;
+    ben.delete_alternative(gone).unwrap();
+    (editor.seen() + 1..).zip(ben.take_outgoing()).collect()
 }
 
 // ---- plugins ------------------------------------------------------------------
