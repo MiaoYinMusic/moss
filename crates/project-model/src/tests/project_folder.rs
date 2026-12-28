@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::*;
 use crate::project_file::links::symlink;
@@ -13,7 +14,12 @@ pub(super) struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("moss-{}-{name}", std::process::id()));
+        // Two tests can choose the same name, and they run at the same time.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Relaxed);
+        let name = format!("moss-{}-{number}-{name}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        // An earlier process with the same number may have left one behind.
         fs::remove_dir_all(&path).ok();
         fs::create_dir_all(&path).unwrap();
         Self(path)
