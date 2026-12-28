@@ -176,3 +176,26 @@ fn an_agent_goes_on_in_main_when_somebody_else_makes_alternatives() {
     let why = r.edit(|e| e.undo_changes(&[slow])).unwrap_err();
     assert!(why.to_string().contains("own changes"), "{why}");
 }
+
+/// As soon as the song is shared, the window shows only Main. The agent still means “Slow”.
+#[test]
+fn an_agent_reads_again_when_the_other_alternatives_are_hidden() {
+    let (mut r, mut a) = song();
+    r.share().unwrap();
+    r.until("shared", |s| s.sharing().unsent == 0);
+    let new = alternatives_of_ben(r.editor(), r.folder());
+    r.edit(|e| e.receive(new)).unwrap();
+    let copy = r.folder().join("Copy.moss");
+    r.save_as(&copy).unwrap();
+    let slow = r.editor().alternatives()[1].id;
+    r.open_alternative(slow).unwrap();
+    assert_eq!(a.look(&r, &Pointing::default())["alternative"], "Slow");
+
+    r.open_alternative(ChangeId::MAIN).unwrap();
+    r.share().unwrap();
+    assert_eq!(r.alternatives().len(), 1);
+    refused(&mut a, &mut r, NOW_MAIN);
+    let tempo = json!({"kind":"tempo"});
+    assert_eq!(read(&mut a, &mut r, tempo)["alternative"], "Main");
+    send(&mut a, &mut r, bpm(90)).unwrap();
+}
