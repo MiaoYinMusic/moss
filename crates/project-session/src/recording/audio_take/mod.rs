@@ -585,7 +585,9 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());
-        let fixed = facts.punch.is_some() && stretches.iter().any(|s| facts.is_complete(s));
+        // An earlier pass can be complete although the one that goes on furthest was stopped.
+        let furthest = stretches.iter().max_by_key(|s| s.end);
+        let fixed = facts.punch.is_some() && furthest.is_some_and(|s| facts.is_complete(s));
         editor.place_recording(track, &new, &name, &facts.tempo, facts.overlapping, fixed)
     })
 }

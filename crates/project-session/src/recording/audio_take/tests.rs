@@ -154,6 +154,35 @@ fn a_cycle_jump_inside_the_punch_also_sets_an_exact_end() {
     );
 }
 
+/// Of two passes through a cycle of one bar in a longer range, the second one goes on behind the
+/// cycle, because somebody has switched it off, and stops there.
+#[test]
+fn an_early_stop_after_a_full_pass_keeps_the_next_region() {
+    let (mut editor, track) = editor();
+    let next = add_old(&mut editor, track, BAR, 2);
+    let mut take = written(track, 0, BAR_FRAMES * 9 / 4);
+    take.facts.cycle = Some((0, BAR));
+    take.facts.punch = Some(Punch {
+        left: 0,
+        right: 4 * BAR,
+    });
+    let jump = Segment {
+        frame: BAR_FRAMES,
+        tick: 0.,
+        pass: 1,
+        ..take.facts.segments[0]
+    };
+    take.facts.segments.push(jump);
+    let found = land(&mut editor, &take).unwrap();
+    assert!(!found.contains(&next));
+    let region = clip(&editor, next);
+    assert!(editor.project().takes_of(&region).is_none());
+    assert_eq!(
+        heard(&editor, track),
+        [(0, BAR, true), (BAR, 3 * BAR, false)]
+    );
+}
+
 #[test]
 fn stopping_behind_the_end_of_an_older_cycle_is_still_stopping_late() {
     let (mut editor, track) = editor();
