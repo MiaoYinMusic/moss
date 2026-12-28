@@ -763,16 +763,16 @@ impl Editor {
         a_name(name)
     }
 
-    /// Whether something about alternatives comes only from here: all of it if nobody else has
-    /// this song. In a shared one, it is what I have done and no server has numbered. If the
-    /// number of what somebody else has done is not on the disk, the server says it again. And
-    /// what Moss does by itself when I look into one, such as writing my name there, is no
-    /// change that anybody misses.
+    /// Whether something about alternatives comes only from here: what I have done and no server
+    /// has numbered. If the number of what somebody else has done is not on the disk, the server
+    /// says it again. In a copy made with Save As, nothing has a number, but what others have
+    /// done there is still theirs. And what Moss does by itself when I look into one, such as
+    /// writing my name there, is no change that anybody misses.
     ///
     /// It can read the whole history.
     pub fn has_own_alternatives(&self) -> bool {
-        if self.alternatives.is_empty() || !self.is_shared() {
-            return !self.alternatives.is_empty();
+        if self.alternatives.is_empty() {
+            return false;
         }
         let mut all = self.alternatives.with(&self.history.steps);
         all.any(|it| {

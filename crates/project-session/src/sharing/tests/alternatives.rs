@@ -38,7 +38,7 @@ fn make_alternatives(ben: &mut Rig) -> (ChangeId, FileHash) {
 
 /// Every alternative that is on the disk here, with its song.
 fn songs(rig: &Rig) -> Vec<(Alternative, Option<Project>)> {
-    let songs = AllSongs::read(&rig.song()).unwrap();
+    let songs = AllSongs::read(rig.editor().folder().unwrap().path()).unwrap();
     let all = rig.editor().alternatives().into_iter();
     all.map(|it| (it.clone(), songs.song(it.id))).collect()
 }
@@ -333,21 +333,38 @@ fn the_alternatives_of_others_cannot_be_changed_in_a_shared_song() {
     agree([&mut a, &mut b]);
 }
 
-/// Of a song that nobody else has. Before and after a restart it is the same.
+/// Moss advises this when the server has lost the song, or its invitation is lost.
 #[test]
-fn a_copy_with_the_alternatives_of_others_is_not_shared() {
+fn a_copy_of_a_song_with_the_alternatives_of_others_can_be_shared() {
     let (mut a, mut b, _) = together();
     let (slow, _) = make_alternatives(&mut b);
     agree([&mut a, &mut b]);
     let copy = a.folder().join("Copy.moss");
     a.save_as(&copy).unwrap();
-    for _ in 0..2 {
-        let why = a.begin_share().unwrap_err().to_string();
-        assert!(why.starts_with("This song has alternatives"), "{why}");
-        a.open_song(&copy);
-    }
+    assert_eq!(shown(&a), ["Main", "Slower", "Gone"]);
     a.open_alternative(slow).unwrap();
     assert_eq!(names(&a), ["Slow Voice"]);
+    let why = a.begin_share().unwrap_err().to_string();
+    assert!(why.contains("Open Main"), "{why}");
+    assert_eq!(a.check_sharing().unwrap_err().to_string(), why);
+    assert_eq!(a.sharing().status, SharingStatus::NotShared);
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    a.share().unwrap();
+    agree([&mut a]);
+    assert_eq!(shown(&a), ["Main"]);
+    let mut c = Rig::without_project("Cleo");
+    c.join(&invite(&a));
+    agree([&mut a, &mut c]);
+    assert!(songs(&c) == songs(&a));
+
+    // What Anna does in there herself is only in her copy.
+    let copy = a.folder().join("Another.moss");
+    a.save_as(&copy).unwrap();
+    a.open_alternative(slow).unwrap();
+    (a.edit(|e| e.add_track(TrackKind::Audio, "Mine", None))).unwrap();
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    let why = a.begin_share().unwrap_err().to_string();
+    assert!(why.starts_with("This song has alternatives"), "{why}");
 }
 
 /// It is only about that one.

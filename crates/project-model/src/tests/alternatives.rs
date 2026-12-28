@@ -519,12 +519,14 @@ fn what_somebody_else_has_made_does_not_come_only_from_here() {
         e.open_alternative(slow).unwrap();
         assert!(!is_own(&e), "this was only a look");
 
+        // No server knows this one. But what is in it has not been made here.
         let copy = scratch.0.join(format!("{who} Copy.moss"));
         let original = e.folder().unwrap().path().to_owned();
         e.save_as(&copy).unwrap();
-        assert!(is_own(&e), "nobody else has this one");
-        let (e, _) = reopen(e, 3);
-        assert!(is_own(&e));
+        let (mut e, _) = reopen(e, 3);
+        assert_eq!(is_own(&e), who == 1);
+        e.audio_track();
+        assert!(is_own(&e), "she has worked in “Slower”");
 
         let work: [fn(&mut Editor, ChangeId); 3] = [
             |e, _| {
