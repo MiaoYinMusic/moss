@@ -1872,9 +1872,16 @@ fn temporary_folder() -> PathBuf {
     free_folder(&std::env::temp_dir(), &NEXT)
 }
 
+/// An earlier Moss with the same process number may have crashed. Its files belong to another
+/// project.
 fn free_folder(parent: &Path, next: &AtomicU64) -> PathBuf {
-    let number = next.fetch_add(1, Ordering::Relaxed);
-    parent.join(format!("moss-untitled-{}-{number}", std::process::id()))
+    loop {
+        let number = next.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!("moss-untitled-{}-{number}", std::process::id()));
+        if !path.exists() {
+            return path;
+        }
+    }
 }
 
 fn remove_temporary(folder: &Path) {
