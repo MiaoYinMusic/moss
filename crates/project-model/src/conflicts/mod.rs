@@ -106,8 +106,6 @@ pub(crate) struct Looked {
     /// Steps before this one have been looked through for `going`. After the start this is what
     /// the log says, so it can be before `told` if 0.2.13 has looked at some.
     searched: usize,
-    /// Steps before this one were there at the start.
-    started: usize,
     /// What the log says about `going`.
     written_going: BTreeMap<usize, usize>,
     /// Takings back before this step are compared with all that is older.
@@ -788,7 +786,6 @@ impl Editor {
             going: std::mem::take(&mut self.looked.going),
             of_one: std::mem::take(&mut self.looked.of_one),
             searched: self.history.steps.len(),
-            started: self.looked.started,
             written_going: std::mem::take(&mut self.looked.written_going),
             renewed: self.looked.renewed,
             ..Looked::default()
@@ -827,7 +824,6 @@ impl Editor {
     /// but not for what is taken back, see [`Self::losers`].
     pub(crate) fn look_again(&mut self, told_at: usize) {
         self.looked.judged = self.looked.told;
-        self.looked.started = self.history.steps.len();
         let mine = self.history.steps[told_at..]
             .iter()
             // That can have been while another alternative was open.
@@ -2386,19 +2382,9 @@ impl Editor {
     /// Whether the author of a step has worked on after the server had told them its order
     /// and the other one's, and has not taken it back. Here it can look as if it had to go,
     /// because the other one was still there.
-    ///
-    /// After a start, it is enough that somebody else who knew both has used what the step made.
-    /// Its author would keep it then, but may never open the song again to say so. Before that,
-    /// what takes it back can still be on its way.
     fn has_gone_on(&self, place: usize, reason: usize) -> bool {
-        let step = &self.history.steps[place];
-        let (id, author, made) = (step.change.id, step.change.author.person, step.born());
-        let is_old = place.max(reason) < self.looked.started;
-        let is_used = |w: &Write| self.part_of(w.object).any(|it| made.contains(&it));
-        self.is_decided(place, reason, |change| {
-            change.id.session == id.session
-                || is_old && change.author.person != author && change.writes.iter().any(is_used)
-        })
+        let session = self.history.steps[place].change.id.session;
+        self.is_decided(place, reason, |change| change.id.session == session)
     }
 
     /// The same, but after a new start or on another computer. For [`Looked::of_one`] that is
@@ -2421,7 +2407,7 @@ impl Editor {
         // During a recording nothing is decided. It is after that.
         let has_decided = |step: &&Step| step.change.is_work() && !step.change.is_recording();
         let mut later = steps[place + 1..].iter().filter(has_decided);
-        later.any(|step| has_seen(step) && by(&step.change))
+        later.any(|step| by(&step.change) && has_seen(step))
     }
 
     /// What is no longer there because of this change, each with what would have to come
