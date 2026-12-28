@@ -1647,35 +1647,37 @@ impl Recording {
         place.ok_or_else(|| SessionError::say("This recording is not there any more."))
     }
 
-    /// The project closes. Ends a recording and waits for its file, so that it is in the
-    /// project. Then waits until the disk has it.
-    pub fn close(&mut self, core: &mut Core) {
+    /// The project closes. Ends a recording with its last samples, and then the music.
+    fn end(&mut self, core: &mut Core) {
         if core.transport.recording {
             self.stop(core);
         }
-        let until = |time| Instant::now() + time;
-        let wait = |takes: &mut Vec<AudioTake>, end| {
-            let done = takes.iter_mut().map(|take| take.wait(end));
-            done.fold(true, BitAnd::bitand)
-        };
-        if !wait(&mut self.finishing.audio, until(LAST_SAMPLES)) {
+        if !wait_for(&mut self.finishing.audio, LAST_SAMPLES) {
             // This ends all takes with what has arrived.
             self.input = None;
-            wait(&mut self.finishing.audio, until(LAST_FILE));
         }
+        // From here on it can take long, and nobody could stop the music.
+        core.engine.stop();
+    }
+
+    /// The project closes. Ends the recording and the music, and waits for the file of the
+    /// recording, so that it is in the project. Then waits until the disk has it.
+    pub fn close(&mut self, core: &mut Core) {
+        self.end(core);
+        wait_for(&mut self.finishing.audio, LAST_FILE);
         if self.is_finishing() {
             // A file that is not complete is found when the project is opened again.
             self.complete(core);
         }
         let mut recovering = std::mem::take(&mut self.recovering);
-        wait(&mut recovering, until(LAST_RECOVERY));
+        wait_for(&mut recovering, LAST_RECOVERY);
         for take in recovering {
             self.recovered(core, take);
         }
         self.finish_copies(core);
         let mut unwanted = std::mem::take(&mut self.unwanted);
         unwanted.retain_mut(|take| !take.is_put_away());
-        wait(&mut unwanted, until(LAST_RECOVERY));
+        wait_for(&mut unwanted, LAST_RECOVERY);
         for take in &mut unwanted {
             take.is_put_away();
         }
@@ -1706,6 +1708,13 @@ impl Recording {
             })
             .collect()
     }
+}
+
+/// Whether all their files are complete within this time.
+fn wait_for(takes: &mut [AudioTake], time: Duration) -> bool {
+    let end = Instant::now() + time;
+    let done = takes.iter_mut().map(|take| take.wait(end));
+    done.fold(true, BitAnd::bitand)
 }
 
 fn no_track(core: &Core) -> SessionError {

@@ -556,17 +556,18 @@ fn closing_stops_the_music_before_it_waits_for_a_file() {
     let mut player = Player::new(What::Voice, How::Straight);
     player.record();
     let files = hold(&player.rig.song().join("files"));
-    let disk = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(2));
-        drop(files);
-    });
+    let session = &mut *player.rig;
+    session.recording.end(&mut session.core);
+    assert!(session.recording.is_being_written());
+    let after = session.playhead();
+    player.rig.let_pass(Duration::from_millis(100));
+    let moved = player.rig.playhead() - after;
+    assert!(moved.abs() < 1., "the music goes on for {moved} ticks");
+
+    drop(files);
     player.disk.answer(true);
     let session = &mut *player.rig;
     session.recording.close(&mut session.core);
-    disk.join().unwrap();
-    let after = session.playhead();
-    player.rig.let_pass(Duration::from_millis(100));
-    assert_eq!(player.rig.playhead(), after, "the music goes on");
     assert_ne!(music(player.rig.project()), player.before);
 }
 

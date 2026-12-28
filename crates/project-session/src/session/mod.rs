@@ -507,7 +507,7 @@ impl Session {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(());
         }
-        // Nobody is heard any more while the rest takes its time.
+        // Nobody is heard any more while the rest takes its time. The recording also ends the music.
         self.stop_file();
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
@@ -515,7 +515,6 @@ impl Session {
         if let Err(error) = self.automation.close(&mut self.core) {
             self.core.notice(error.to_string());
         }
-        self.core.engine.stop();
         let mut lost = self.recording.lost();
         lost.extend(self.close_sounds());
         self.sharing.send_rest(&mut self.core);

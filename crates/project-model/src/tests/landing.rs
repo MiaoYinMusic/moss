@@ -124,7 +124,9 @@ fn a_take_that_is_recovered_never_gets_the_ids_of_before() {
         if let InAnotherAlternative = before {
             e.new_alternative("Slow").unwrap();
         }
-        (0..more).for_each(|_| drop(e.audio_track()));
+        for _ in 0..more {
+            e.audio_track();
+        }
         let old = land(&mut e, keys);
         e.undo(UndoScope::Edits).unwrap();
         match before {
