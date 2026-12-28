@@ -1189,6 +1189,8 @@ fn a_song_that_the_disk_has_damaged_still_closes() {
     let other = Session::create(&other, player.rig.setup()).unwrap();
     let damaged = std::mem::replace(&mut *player.rig, other);
     assert!(damaged.close().is_err());
-    player.rig.open();
-    assert_eq!(player.rig.interrupted_recordings().len(), 1);
+    // Closing can have written something behind the damage.
+    let (song, _) = Session::open(&player.rig.song(), player.rig.setup()).unwrap();
+    assert_eq!(music(song.project()), player.before);
+    assert_eq!(song.interrupted_recordings().len(), 1);
 }
