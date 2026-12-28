@@ -481,9 +481,11 @@ impl Session {
         self.stop_file();
         // This song stays behind, and nobody asks the disk for it any more.
         self.recording.finish_copies(&mut self.core);
-        self.sharing.send_rest(&mut self.core);
+        // If this fails, a take that the disk has refused must still wait here.
+        let rest = self.core.editor.outgoing().to_vec();
         let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
+        self.sharing.send_last(&mut self.core, rest);
         let store = open_store(&self.core.editor, None)?;
         if let Some(from) = before
             && let Err(error) = freeze::copy_all(&from, path, &self.core.editor)

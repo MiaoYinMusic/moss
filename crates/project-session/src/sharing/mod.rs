@@ -1198,6 +1198,13 @@ impl Sharing {
         self.send(core, changes, &[]);
     }
 
+    /// The same after Save As, when `core` has the copy already. These are of the original.
+    pub fn send_last(&mut self, core: &mut Core, changes: Vec<Change>) {
+        if self.is_shared() && self.creating.is_none() {
+            self.send_changes(core, changes);
+        }
+    }
+
     /// The project closes, or is copied with Save As and the copy is not shared.
     /// Afterwards, this is as new.
     pub fn close(&mut self, original: Option<&mut Core>) {

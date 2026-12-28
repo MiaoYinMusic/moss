@@ -1693,7 +1693,7 @@ impl Recording {
 
     /// Before the song closes or goes to another folder, waits until the disk has all takes.
     pub fn finish_copies(&mut self, core: &mut Core) {
-        self.copies.finish(core);
+        self.written.extend(self.copies.finish(core));
     }
 
     /// What the disk has refused until the end, with the names of the tracks. It is
