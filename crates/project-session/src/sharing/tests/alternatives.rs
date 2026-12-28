@@ -4,16 +4,18 @@
 //! No Moss can share alternatives yet. So the model of Ben's does here what his window will do
 //! one day.
 
+use moss_media_files::{Format, Sound, write_wav};
 use moss_project_model::{
-    AllSongs, Alternative, ChangeId, ClipTarget, Device, FileHash, NewRecording, NewVersion,
-    Project, TrackId,
+    AllSongs, Alternative, ChangeId, Clip, ClipTarget, Device, FileHash, NewNote, NewRecording,
+    NewVersion, Project, Ticks, TrackId,
 };
 
 use super::*;
-use crate::Template;
+use crate::sharing::CREATION;
 use crate::sharing::file_transfers::Pace;
 use crate::state::media_hash;
-use crate::support::instrument;
+use crate::support::{difference, effect, instrument, peak};
+use crate::{BounceRange, RegionSound, SAMPLE_RATE, SlotStatus, Template};
 
 /// Ben makes “Slower” and records in it, makes another one and deletes it, and is back in Main.
 fn make_alternatives(ben: &mut Rig) -> (ChangeId, FileHash) {
@@ -252,6 +254,112 @@ fn a_busy_song_fetches_the_files_of_alternatives_as_well() {
         b.edit(|e| e.rename_track(voice, &name)).unwrap();
         has(a, take)
     });
+}
+
+/// Two seconds of a tone, from this bar on.
+fn sing(rig: &mut Rig, track: TrackId, bar: Ticks, hertz: f32) {
+    let wave = |frame: usize| (frame as f32 / 48_000.0 * hertz * std::f32::consts::TAU).sin();
+    let samples: Vec<_> = (0..192_000).map(|i| 0.4 * wave(i / 2)).collect();
+    let path = rig.folder().join("voice.wav");
+    write_wav(&path, &samples, SAMPLE_RATE, 2, Format::Float32).unwrap();
+    let recording = NewRecording {
+        file: FileHash(rig.core.store.put_file(&path).unwrap().0),
+        frames: 96_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    let start = bar * 4 * TICKS_PER_QUARTER;
+    (rig.edit(|e| e.add_recording(track, recording, start, 0, "Voice"))).unwrap();
+}
+
+fn is_complete(session: &Session) -> bool {
+    let sounds = |clip: &Clip| session.region_sound(clip.id) == Some(RegionSound::UpToDate);
+    session.jobs().is_empty() && session.project().clips().all(sounds)
+}
+
+/// Whether everything has been rendered for those who lack a plug-in, and sent.
+fn is_rendered(session: &Session) -> bool {
+    let (project, me) = (session.project(), session.editor().me());
+    let sharing = session.sharing();
+    (project.render_jobs(me, |_| true, |_| true)).is_empty()
+        && (project.print_jobs(me, |_| true, |_| true, |_, _| false)).is_empty()
+        && is_complete(session)
+        && sharing.unsent == 0
+        && sharing.uploads == Some(0)
+}
+
+fn bounce(rig: &mut Rig) -> Vec<f32> {
+    let path = rig.folder().join("Bounce.wav");
+    let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+    rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+    rig.take_finished_job(job.unwrap()).unwrap().unwrap();
+    let sound = Sound::load(&path, SAMPLE_RATE, |_| true).unwrap();
+    fs::remove_file(path).unwrap();
+    sound.samples.to_vec()
+}
+
+/// Anna has recorded in both songs, through plug-ins that Ben lacks.
+#[test]
+fn after_a_switch_without_a_connection_everything_sounds() {
+    let mut a = Rig::new("Anna");
+    let voice = (a.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))).unwrap();
+    let slot = a.insert_plugin(voice, effect(), None).unwrap();
+    a.until("the effect is ready", |s| {
+        s.slot_state(slot).status == SlotStatus::Ready
+    });
+    a.plugin().turn_knob(128);
+    let slow = a.new_alternative("Slow").unwrap();
+    sing(&mut a, voice, 0, 220.0);
+    let (keys, _) = a.add_instrument("Keys");
+    a.edit(|e| {
+        let clip = e.add_midi_clip(keys, 4 * TICKS_PER_QUARTER, 4 * TICKS_PER_QUARTER, "Line")?;
+        let source = e.project().clip(clip).unwrap().source;
+        let note = NewNote {
+            hold: Default::default(),
+            start: 0,
+            length: TICKS_PER_QUARTER,
+            key: 60,
+            velocity: 100,
+        };
+        e.add_notes(source, &[note])
+    })
+    .unwrap();
+    // Her window refuses that so far.
+    let session: &mut Session = &mut a;
+    (session.sharing.create(&mut session.core, CREATION, None)).unwrap();
+    a.until("Slow is there for the others", is_rendered);
+    let in_slow = bounce(&mut a);
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    sing(&mut a, voice, 1, 330.0);
+    a.until("so is Main", is_rendered);
+    let in_main = bounce(&mut a);
+
+    let mut b = Rig::without_project("Ben");
+    b.plugins.uninstall(&effect());
+    b.plugins.uninstall(&instrument());
+    b.join(&invite(&a));
+    b.sharing.files.pace.quiet = Duration::from_millis(50);
+    agree([&mut a, &mut b]);
+    until([&mut a, &mut b], "nothing is on its way", |[_, b]| {
+        b.sharing.files.knows_elsewhere() && b.files_on_their_way() == 0
+    });
+    a.close();
+    b.until("he is alone", |s| {
+        matches!(s.sharing().status, SharingStatus::Offline(_))
+    });
+    let expect = |b: &mut Rig, expected: &[f32]| {
+        b.until("he has read the files", is_complete);
+        let heard = bounce(b);
+        assert!(peak(expected) > 0.1);
+        // Files have 24 bits, and what came as one can end in a little silence.
+        let (same, rest) = heard.split_at(expected.len());
+        assert!(difference(same, expected) < 1e-5 && peak(rest) < 1e-3);
+    };
+    expect(&mut b, &in_main);
+    b.core.editor.open_alternative(slow).unwrap();
+    b.open();
+    expect(&mut b, &in_slow);
 }
 
 /// Ben is still sending it, and nobody else has it. When the server here is closed, it cannot
