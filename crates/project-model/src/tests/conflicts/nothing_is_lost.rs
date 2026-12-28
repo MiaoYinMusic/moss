@@ -1901,7 +1901,7 @@ fn a_newer_record_of_what_is_expected_to_go_is_skipped() {
     }
 }
 
-/// Moss looks at what has come up to ten times a second, also in a song with 100,000 changes.
+/// Moss looks at what has come again and again, also in a long song.
 #[test]
 fn only_what_is_taken_back_takes_a_walk_through_the_history() {
     use crate::conflicts::HISTORY_WALKS;

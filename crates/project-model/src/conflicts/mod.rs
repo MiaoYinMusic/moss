@@ -99,6 +99,8 @@ pub(crate) struct Looked {
     /// Steps of others that their authors' computers are about to take back, and the one
     /// because of which. They must not hide anything.
     going: BTreeMap<usize, usize>,
+    /// Those that have been expected to go before the start, and are not now.
+    staying: Vec<usize>,
     /// Steps before this one have been looked through for `going`, and the log says so. If 0.2.13
     /// has written it, this is before `told`.
     searched: usize,
@@ -837,9 +839,12 @@ impl Editor {
         let place = |id| self.history.place(id);
         let going = going.iter();
         let going = going.filter_map(|(id, reason)| Some((place(*id)?, place(*reason)?)));
-        let going = going.filter(|(place, reason)| self.are_of_two(*place, *reason));
-        self.looked.going = going.collect();
-        self.looked.written_going = self.looked.going.clone();
+        let going: BTreeMap<_, _> = going.collect();
+        self.looked.written_going = going.clone();
+        let (going, staying) =
+            { going.into_iter() }.partition(|(place, reason)| self.are_of_two(*place, *reason));
+        self.looked.going = going;
+        self.looked.staying = BTreeMap::into_keys(staying).collect();
         self.looked.searched = self.history.steps.len();
     }
 
@@ -2305,7 +2310,8 @@ impl Editor {
         let steps = &self.history.steps;
         let told = self.looked.told.min(steps.len());
         let mut going = std::mem::take(&mut self.looked.going);
-        let mut staying = Vec::new();
+        let mut staying = std::mem::take(&mut self.looked.staying);
+        staying.retain(|at| !(self.history.taken_back).contains_key(&steps[*at].change.id));
         // Only after the start, if an older version has looked at these. The log does not say what
         // it has expected, nor which of them came together. So each one is looked at again as if it
         // had come alone.
