@@ -812,7 +812,7 @@ impl Editor {
     /// After a project was opened: what came last, when it was closed or crashed, has
     /// perhaps not been looked at. What I have done since then shows that it has, but not
     /// what I had done when the log said it last, at `told_at`. That is enough for what is told,
-    /// but not for what is taken back: a crash can have come between two of these.
+    /// but not for what is taken back, see [`Self::losers`].
     pub(crate) fn look_again(&mut self, told_at: usize) {
         self.looked.written_told = (self.looked.told, self.looked.told_elsewhere);
         self.looked.judged = self.looked.told;
@@ -1132,7 +1132,8 @@ impl Editor {
                 .min()
                 .unwrap_or(u64::MAX)
         };
-        let news = seen(&steps[self.looked.told.min(steps.len())..]);
+        // Not from `told` on: a crash can have come between two of my take-backs.
+        let news = seen(&steps[self.looked.judged.min(steps.len())..]);
         let (mut least, mut end) = (u64::MAX, steps.len());
         let mut losers = Vec::new();
         for &place in history.rebuilt.iter().rev() {
