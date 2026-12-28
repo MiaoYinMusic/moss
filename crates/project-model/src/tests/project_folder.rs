@@ -613,6 +613,23 @@ fn a_flush_after_a_failed_one_writes_the_end_again() {
     assert_eq!(*open(&path).project(), project);
 }
 
+/// It covers less, so it says nothing about the rest that the failed one has tried.
+#[test]
+fn a_flush_that_was_planned_before_a_failed_one_writes_the_end_again() {
+    let scratch = Scratch::new("early-flush");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let track = e.audio_track();
+    let early = e.folder().unwrap().flush_later();
+    let covered = e.folder().unwrap().log_length() as usize;
+    e.rename_track(track, "A").unwrap();
+    e.folder_mut().unwrap().fail_next_flush();
+    let log = scratch.project().join("changes.log");
+    let mut damaged = fs::read(&log).unwrap();
+    damaged[covered..].fill(0);
+    fs::write(&log, damaged).unwrap();
+    assert!(early.run().is_err());
+}
+
 #[test]
 #[ignore = "measures a large project on demand"]
 fn automation_timings() {

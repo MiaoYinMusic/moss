@@ -58,9 +58,9 @@ struct Disk {
     log: File,
     /// How much of the log the disk has confirmed.
     confirmed: u64,
-    /// The last flush may have failed. Then the system can have thrown away what it had not
-    /// written, and the next flush says nothing about that.
-    is_unsure: bool,
+    /// How much it was asked for. If that is more, a flush may have failed. Then the system can
+    /// have thrown away what it had not written, and the next flush says nothing about that.
+    asked: u64,
     /// Of a new project: the folder and, except on macOS, the one around it, until their names
     /// are on the disk.
     folders: Vec<File>,
@@ -78,24 +78,24 @@ impl Disk {
         Ok(Arc::new(Mutex::new(Self {
             log: own,
             confirmed: 0,
-            is_unsure: false,
+            asked: 0,
             folders: Vec::new(),
         })))
     }
 
-    /// Waits until the log is on the disk up to here.
+    /// Waits until the log is on the disk up to here, or as far as a failed flush has tried.
     fn flush(&mut self, until: u64) -> io::Result<()> {
-        if self.is_unsure {
+        let until = until.max(self.asked);
+        if self.asked > self.confirmed {
             self.write_again(until)?;
         }
-        self.is_unsure = true;
+        self.asked = until;
         for folder in &self.folders {
             project_file::if_possible(folder.sync_all())?;
         }
         self.log.sync_data()?;
         self.folders.clear();
-        self.is_unsure = false;
-        self.confirmed = self.confirmed.max(until);
+        self.confirmed = until;
         Ok(())
     }
 
@@ -782,7 +782,7 @@ impl ProjectFolder {
     /// Whoever had the project open before may have asked the disk and been refused. So the
     /// next flush writes the log again first.
     pub fn doubt_the_disk(&self) {
-        lock_disk(&self.disk).is_unsure = true;
+        lock_disk(&self.disk).asked = self.log_length;
     }
 }
 
