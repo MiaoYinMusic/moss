@@ -51,6 +51,8 @@ pub struct Effects {
     links: [Link; COUNT],
     /// Their places in `links`, from the first that the sound goes through to the last.
     order: [usize; COUNT],
+    /// What the knobs Place said when this became the order.
+    places: [f64; COUNT],
     /// So many steps are 10 ms. In 5 ms the switch of an effect was heard 9 dB more.
     fade: u32,
     /// From the block in which this step began.
@@ -101,6 +103,7 @@ impl Effects {
                 ),
             ],
             order: std::array::from_fn(|i| i),
+            places: [0.; COUNT],
             fade: (0.01 * rate / FRAMES as f64).ceil() as u32,
             transport: None,
         }
@@ -113,11 +116,11 @@ impl Effects {
         let song = (transport.playing).then_some(transport.position_samples + offset);
         let now = Moment { knobs, song };
         let mut order: [usize; COUNT] = std::array::from_fn(|i| i);
-        let place = |i: usize| knobs.of(self.links[i].id + 1);
-        order.sort_unstable_by(|a, b| place(*a).total_cmp(&place(*b)).then(a.cmp(b)));
-        let moves = self.moves(order);
+        let places = self.links.each_ref().map(|link| knobs.of(link.id + 1));
+        order.sort_unstable_by(|a, b| places[*a].total_cmp(&places[*b]).then(a.cmp(b)));
+        let moves = self.moves(order, places);
         if moves == 0 {
-            self.order = order;
+            (self.order, self.places) = (order, places);
         }
         for (i, link) in self.links.iter_mut().enumerate() {
             link.next(&now, self.fade, is_new, moves >> i & 1 == 1);
@@ -125,21 +128,29 @@ impl Effects {
     }
 
     /// Those that have to go away, or stay away, until this can be the order, as bits. As few
-    /// as possible, but not the compressor: the sound could be much louder without it.
-    fn moves(&self, order: [usize; COUNT]) -> usize {
+    /// as possible, and of two that change places the one whose knob was turned. But not the
+    /// compressor: the sound could be much louder without it.
+    fn moves(&self, order: [usize; COUNT], places: [f64; COUNT]) -> usize {
         if order == self.order {
             return 0;
         }
+        let bits = |is: &dyn Fn(usize) -> bool| {
+            let bits = (0..COUNT).map(|i| usize::from(is(i)) << i);
+            bits.sum::<usize>()
+        };
         // One that is not heard changes nothing, wherever it is.
-        let heard = |i: &usize| self.links[*i].there > 0;
-        let heard: usize = (0..COUNT).filter(heard).map(|i| 1 << i).sum();
+        let heard = bits(&|i| self.links[i].there > 0);
+        let still = bits(&|i| places[i] == self.places[i]);
         let stays = |kept: usize| {
             let of = |order: [usize; COUNT]| order.into_iter().filter(move |i| kept >> i & 1 == 1);
             of(self.order).eq(of(order))
         };
         let compressor = |kept: usize| kept >> (COUNT - 1);
         let all = (0..=heard).filter(|kept| kept & !heard == 0 && stays(*kept));
-        let kept = all.max_by_key(|kept| (compressor(*kept), kept.count_ones()));
+        let kept = all.max_by_key(|kept| {
+            let still = (kept & still).count_ones();
+            (compressor(*kept), kept.count_ones(), still)
+        });
         match kept.unwrap_or(0) {
             kept if kept == heard => 0,
             kept => !kept,
