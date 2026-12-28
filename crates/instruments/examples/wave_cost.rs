@@ -3,7 +3,7 @@
 //! them. Nothing here opens an audio device.
 
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
-use moss_instruments::{Instrument, create};
+use moss_instruments::{Instrument, create, wave::Part, wave::pair};
 use moss_media_files::{Format, write_wav};
 use std::{array, env, f64::consts::TAU, fs, hint::black_box, path::Path, time::Instant};
 
@@ -67,12 +67,20 @@ fn on(key: u8) -> NoteEvent {
     }
 }
 
+/// A filter with 24 dB and Drive, and 32 modulations from all envelopes, LFOs and macros.
+fn moving() -> impl Iterator<Item = (u16, f64)> {
+    let filter = [(4200, 1.), (4201, 1.), (4202, 2000.), (4204, 6.)];
+    let macros = (4010..4014).map(|id| (id, 50.));
+    let pairs = (0..32).map(|i| (pair(i % 11, i, Part::Amount), 20.));
+    filter.into_iter().chain(macros).chain(pairs)
+}
+
 /// Tracks with different tables. Both oscillators, the sub and the noise play.
 fn synths(warp: usize, tracks: usize, notes: usize, unison: usize) -> Vec<Synth> {
     (0..tracks)
         .map(|track| {
             let (table, warp, unison) = (2. * track as f64, warp as f64, unison as f64);
-            let mut synth = Synth::new(&[
+            let mut knobs = vec![
                 (4001, notes as f64),
                 (4101, table),
                 (4103, warp),
@@ -85,7 +93,9 @@ fn synths(warp: usize, tracks: usize, notes: usize, unison: usize) -> Vec<Synth>
                 (4138, unison),
                 (4160, 1.),
                 (4170, 1.),
-            ]);
+            ];
+            knobs.extend(moving());
+            let mut synth = Synth::new(&knobs);
             synth.next(&chord(notes, 0));
             synth
         })
