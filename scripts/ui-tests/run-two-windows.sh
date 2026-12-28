@@ -248,8 +248,8 @@ class Player:
             if text in state:
                 return state
         # Not the song, but for example why the window is not connected.
-        local = state.partition("\ntransport ")[2]
-        raise AssertionError(f"{self.name} never showed {text!r}, but this:\ntransport {local}")
+        local = state[state.find("\ntransport ") + 1:]
+        raise AssertionError(f"{self.name} never showed {text!r}, but this:\n{local}")
 
     def files(self, count=1):
         """Wait until the sounds of all regions are here, which are at least so many."""
