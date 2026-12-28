@@ -111,7 +111,8 @@ impl UnavailableAudio {
             }
             FileState::Damaged => format!("{what} is damaged. Restore it from a good copy."),
             FileState::Missing => format!(
-                "{what} is missing here, and nobody online can send it now. Ask somebody who has the file to come online together with this Mac, or put the file back."
+                "{what} is missing here, and nobody online can send it now. Ask somebody who has the file to come online together with this {computer}, or put the file back.",
+                computer = crate::computer!()
             ),
             FileState::Ready => {
                 format!("{what} could not be played. Check the region and try again.")
@@ -148,7 +149,11 @@ impl Sounds {
         let name = &take.name;
         match region_sound(project, self, clip, None) {
             RegionSound::NoSound => {
-                return Err(SessionError::say("Nothing on this Mac can play this take."));
+                return Err(SessionError::say(concat!(
+                    "Nothing on this ",
+                    crate::computer!(),
+                    " can play this take."
+                )));
             }
             RegionSound::UpToDate if clip.kind == TrackKind::Audio => return Ok(()),
             _ => {}
@@ -158,7 +163,8 @@ impl Sounds {
                 FileState::Ready | FileState::OnDisk | FileState::Loading(_) => continue,
                 FileState::Missing | FileState::Downloading(_) => {
                     return Err(SessionError::say(format!(
-                        "“{name}” is not on this Mac yet. Try again when its file has arrived."
+                        "“{name}” is not on this {computer} yet. Try again when its file has arrived.",
+                        computer = crate::computer!()
                     )));
                 }
                 FileState::Damaged => {

@@ -7,6 +7,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Window, div, prelude::*};
 
+use crate::commands::written;
 use crate::mixer::channel_strip::{
     ChannelStrip, Positions, RackRows, StripData, StripEvent, min_height,
 };
@@ -567,7 +568,11 @@ impl Menus for GroupPanel {
             this.dismiss(window, cx);
         };
         let mut active = MenuLine::new("groups-active", t!("Groups Active"), is_on, switch);
-        active.end = Some(div().text_color(theme::text_dim()).child("⇧G"));
+        active.end = Some(
+            div()
+                .text_color(theme::text_dim())
+                .child(written("shift-g")),
+        );
         std::iter::once(new)
             .chain(groups)
             .chain([settings, active])

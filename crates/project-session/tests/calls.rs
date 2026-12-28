@@ -295,7 +295,7 @@ fn a_server_on_loopback_in_the_settings_has_a_call_too() {
 fn a_project_that_moves_from_this_mac_to_a_server_gets_a_call() {
     let mut a = Rig::new("Anna");
     a.share().unwrap();
-    a.until("shared on this Mac", |a| {
+    a.until("shared on this computer", |a| {
         a.sharing().status == SharingStatus::Connected && a.sharing().unsent == 0
     });
     assert_eq!(a.call().status, CallStatus::OnlyHere);

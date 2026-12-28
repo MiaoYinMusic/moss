@@ -64,6 +64,10 @@ crates/app/src/macos_linux.rs "Moss needs a Wayland or X11 desktop, and none of 
 crates/ui-kit/src/words/plural.rs
 
 # Drawings, and the names of places where keys work.
+crates/app/src/commands/mod.rs "!TextField"
+crates/app/src/commands/mod.rs "Daw && !TextField && !AudioList"
+crates/app/src/commands/mod.rs "Daw && !TextField && !PianoRoll"
+crates/app/src/commands/mod.rs "Daw && !TextField"
 crates/app/src/project_window/mod.rs "Daw FirstTrack"
 crates/app/src/project_window/mod.rs "Daw TextField"
 crates/app/src/project_window/mod.rs "Daw"
@@ -169,6 +173,16 @@ crates/app/src/timeline/track_header.rs "Latch"
 crates/app/src/timeline/track_header.rs "Read"
 crates/app/src/timeline/track_header.rs "Touch"
 crates/app/src/timeline/track_header.rs "Write"
+
+# What stands on the keys of a computer keyboard in every language.
+crates/app/src/commands/keys_linux.rs "Alt"
+crates/app/src/commands/keys_linux.rs "Backspace"
+crates/app/src/commands/keys_linux.rs "Ctrl"
+crates/app/src/commands/keys_linux.rs "Delete"
+crates/app/src/commands/keys_linux.rs "Enter"
+crates/app/src/commands/keys_linux.rs "Shift"
+crates/app/src/piano_roll/paint.rs "Super"
+crates/project-session/src/wording.rs "Shift+R"
 
 # The keys of a computer keyboard that play notes.
 crates/app/src/musical_typing.rs "asdfghjkl;'"

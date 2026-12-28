@@ -3,6 +3,14 @@
 use super::*;
 use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext, size};
 
+/// These Mac keys, or those in their place on Linux.
+fn pressed(mac: &str) -> String {
+    match cfg!(target_os = "linux") {
+        true => mac.replace("cmd-", "ctrl-"),
+        false => mac.to_owned(),
+    }
+}
+
 fn field<'a>(
     cx: &'a mut TestAppContext,
     value: &str,
@@ -37,25 +45,106 @@ fn editing_keeps_whole_graphemes_and_selection_direction(cx: &mut TestAppContext
     check(cx, &field, "你好", 3..3);
     cx.simulate_keystrokes("home backspace end delete");
     check(cx, &field, "你好", 6..6);
-    cx.simulate_keystrokes("cmd-left shift-right shift-left shift-right x");
+    cx.simulate_keystrokes(if cfg!(target_os = "linux") {
+        "home"
+    } else {
+        "cmd-left"
+    });
+    cx.simulate_keystrokes("shift-right shift-left shift-right x");
     check(cx, &field, "x好", 1..1);
 }
 
 #[gpui::test]
 fn words_and_ends(cx: &mut TestAppContext) {
     let (field, cx) = field(cx, "Big blue sky");
+    // Ctrl+A selects all on Linux, as everywhere there.
+    #[cfg(not(target_os = "linux"))]
     cx.simulate_keystrokes("ctrl-a alt-right shift-alt-right");
+    #[cfg(target_os = "linux")]
+    cx.simulate_keystrokes("home alt-right shift-alt-right");
     check(cx, &field, "Big blue sky", 3..8);
     cx.simulate_keystrokes("right shift-alt-left");
     check(cx, &field, "Big blue sky", 4..8);
     cx.simulate_keystrokes("ctrl-e alt-backspace");
     check(cx, &field, "Big blue ", 9..9);
+    if cfg!(target_os = "linux") {
+        return;
+    }
     cx.simulate_keystrokes("alt-left cmd-backspace");
     check(cx, &field, "blue ", 0..0);
     cx.simulate_keystrokes("cmd-shift-right");
     check(cx, &field, "blue ", 0..5);
     cx.simulate_keystrokes("cmd-right shift-home");
     check(cx, &field, "blue ", 0..5);
+}
+
+/// Home and End do what Command does with an arrow on a Mac.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn control_moves_by_words_and_super_does_nothing_of_its_own(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "Big blue sky");
+    cx.simulate_keystrokes("end ctrl-left");
+    check(cx, &field, "Big blue sky", 9..9);
+    cx.simulate_keystrokes("ctrl-shift-left");
+    check(cx, &field, "Big blue sky", 4..9);
+    cx.simulate_keystrokes("ctrl-right ctrl-backspace");
+    check(cx, &field, "Big  sky", 4..4);
+    cx.simulate_keystrokes("ctrl-delete");
+    check(cx, &field, "Big ", 4..4);
+    cx.simulate_keystrokes("super-left");
+    check(cx, &field, "Big ", 3..3);
+    cx.simulate_keystrokes("super-backspace");
+    check(cx, &field, "Bi ", 2..2);
+}
+
+#[gpui::test]
+fn edit_keys_reach_a_focused_field(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "One two");
+    cx.simulate_keystrokes(&pressed("cmd-a"));
+    check(cx, &field, "One two", 0..7);
+    cx.simulate_keystrokes(&pressed("cmd-c right cmd-v"));
+    check(cx, &field, "One twoOne two", 14..14);
+    cx.simulate_keystrokes(&pressed("shift-alt-left cmd-x"));
+    check(cx, &field, "One twoOne ", 11..11);
+    cx.simulate_keystrokes(&pressed("home cmd-v"));
+    check(cx, &field, "twoOne twoOne ", 3..3);
+    cx.simulate_keystrokes(&pressed("cmd-z"));
+    check(cx, &field, "One twoOne ", 0..0);
+    cx.simulate_keystrokes(&pressed("cmd-z"));
+    check(cx, &field, "One twoOne two", 11..14);
+    cx.simulate_keystrokes(&pressed("cmd-shift-z"));
+    check(cx, &field, "One twoOne ", 0..0);
+}
+
+/// Without an input method, GPUI on Linux marks a dead key and sends the letter that it makes with
+/// the next one as a key. An input method on a Mac sends no keys that type something.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_dead_key_and_the_next_one_make_a_letter(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "Caf");
+    let press = |cx: &mut VisualTestContext, key: &str, key_char: Option<&str>| {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke {
+                key: key.into(),
+                key_char: key_char.map(Into::into),
+                ..Default::default()
+            },
+            is_held: false,
+            prefer_character_input: false,
+        });
+    };
+    cx.simulate_keystrokes("end");
+    field.update_in(cx, |f, w, cx| {
+        f.replace_and_mark_text_in_range(None, "´", None, w, cx);
+    });
+    press(cx, "dead_acute", None);
+    check(cx, &field, "Caf´", 5..5);
+    press(cx, "eacute", Some("é"));
+    check(cx, &field, "Café", 5..5);
+    press(cx, "s", Some("s"));
+    check(cx, &field, "Cafés", 6..6);
+    cx.simulate_keystrokes("backspace backspace");
+    check(cx, &field, "Caf", 3..3);
 }
 
 #[gpui::test]
@@ -92,9 +181,9 @@ fn pinyin_uses_utf16_even_between_paints(cx: &mut TestAppContext) {
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Changed)));
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Confirmed)));
     assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Cancelled)));
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes(&pressed("cmd-z"));
     check(cx, &field, "🎵X好", 0..8);
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes(&pressed("cmd-shift-z"));
     check(cx, &field, "🎵你好", 7..7);
 }
 
@@ -213,7 +302,7 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
         field.set_sensitive(true);
         assert!(field.is_sensitive());
     });
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes(&pressed("cmd-c"));
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
 
     field.update(cx, |field, cx| {
@@ -222,6 +311,6 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
         assert!(field.is_sensitive());
         field.set_value("secret".into(), true, cx);
     });
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes(&pressed("cmd-c"));
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
 }

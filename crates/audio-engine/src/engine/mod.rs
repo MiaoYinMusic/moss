@@ -291,6 +291,12 @@ impl Engine {
         self.problem.as_deref()
     }
 
+    /// True once the system has refused real-time priority to an output or input
+    /// of this engine. The sound goes on at a lower priority, with more dropouts.
+    pub fn realtime_denied(&self) -> bool {
+        self.shared.realtime_denied.load(Relaxed)
+    }
+
     /// True while there is no output. The same as [`problem`](Self::problem).
     pub fn has_failed(&self) -> bool {
         self.problem.is_some()
@@ -645,7 +651,12 @@ impl Engine {
             return Err(EngineError::NoInputDevice);
         }
         let (frames, playhead) = (self.wanted_frames, self.shared.playhead.clone());
-        input::open(device, frames, playhead)
+        input::open(
+            device,
+            frames,
+            playhead,
+            self.shared.realtime_denied.clone(),
+        )
     }
 
     /// An input without a device, for tests. The sound comes from

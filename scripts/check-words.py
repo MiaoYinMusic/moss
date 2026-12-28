@@ -36,6 +36,10 @@ TOKEN = re.compile(r'''
   | (?P<name>'?\w+)
   | (?P<sign>=>|->|==|!=|::|.)
 ''', re.X | re.S)
+# What moss_project_session::computer!() is in a text: “Mac”, or “computer” on Linux.
+COMPUTER = '{computer}'
+WORDING = 'crates/project-session/src/wording.rs'
+COMPUTERS = [('computer', word, '') for word in ('Mac', 'computer', 'Computer')]
 ESCAPE = re.compile(r'\\(?:\n\s*|u\{([^}]*)\}|x(..)|(.))', re.S)
 PUB = r'(pub(\([^)]*\))?\s+)?'
 ITEM = re.compile(PUB + r'((async|const|unsafe|extern(\s+"C")?)\s+)*'
@@ -116,6 +120,31 @@ def lex(path, source):
             tokens.append((kind, value, at))
         at = found.end()
     return tokens
+
+
+def joined(tokens):
+    """With each concat! that has a computer! as the one text that it is."""
+    found, i = [], 0
+    while i < len(tokens):
+        if tokens[i][1] == 'concat' and [it[1] for it in tokens[i + 1:i + 3]] == ['!', '(']:
+            end = closing(tokens, i + 2)
+            pieces = []
+            for part in parts(tokens[i + 3:end]):
+                words = [value for _, value, _ in part]
+                if [kind for kind, _, _ in part] == ['text']:
+                    pieces += words
+                elif '!' in words and words[words.index('!') - 1] == 'computer':
+                    pieces.append(COMPUTER)
+                else:
+                    pieces = []
+                    break
+            if COMPUTER in pieces:
+                found.append(('text', ''.join(pieces), tokens[i][2]))
+                i = end + 1
+                continue
+        found.append(tokens[i])
+        i += 1
+    return found
 
 
 def depth_of(token):
@@ -202,7 +231,7 @@ def read(path, is_root):
             paths = []
         kept.append(tokens[i])
         i += 1
-    return source, kept, modules
+    return source, joined(kept), modules
 
 
 def crate(folder):
@@ -434,6 +463,8 @@ def check():
     package = PACKAGE.read_text(encoding='utf8')
     questions = [*QUESTION.finditer(package)]
     marked.update({('', it[1], ''): place(PACKAGE, package, it.start()) for it in questions})
+    # Without the word of one system, all texts with this value would be in English there.
+    marked.update(dict.fromkeys(COMPUTERS, WORDING))
     if not questions:
         errors.append(f'{PACKAGE} asks for nothing. Check QUESTION in scripts/check-words.py')
     errors += [f'{NEVER}: nothing needs the line {line}' for line in never if line not in used]
@@ -492,7 +523,9 @@ def self_test():
             ("No device", "1 file is lost", format!("{} files are lost", 2));
             format!("{} loses {n:.1} dB", 3);
             format!("Take {}", 4);
-            State("damaged")
+            State("damaged");
+            say(concat!("This ", crate::computer!(Title), " plays ", 1, crate::computer!()));
+            say(concat!("Not on this ", crate::computer!(), " yet"));
         }""")
         put('crates/app/src/main.rs', """
             mod window;
@@ -521,6 +554,8 @@ def self_test():
                 t!(files, "One file" | "Many files");
                 command::<Undo>("Undo", "cmd-z");
                 n!("In {n} s", n = 5);
+                n!(concat!("This ", computer!(Title), " only"));
+                t!("On this {computer}", computer = computer!());
                 t!("Take {n}", n);
                 println!("For {} developers", if x { "In There" } else { "And there" });
                 if x == "Is Compared" || matches!(x, "Is Matched") {}
@@ -535,11 +570,13 @@ def self_test():
         put('crates/app/src/linux.rs', 'fn l() { t!("On Linux"); "Not for people"; }')
         put('crates/app/src/tests.rs', 'fn t() { "In all tests" }')
         keys = [('', key, '') for key in (
-            'A "raw" text', 'In a part', 'In {n} s', 'No device', 'On Linux', 'On a Mac',
-            'Say "{name}"\u2026 and more', 'Take {n}', 'To record.', 'Undo',
+            'A "raw" text', 'In a part', 'In {n} s', 'No device', 'Not on this {computer} yet',
+            'On Linux', 'On a Mac', 'On this {computer}',
+            'Say "{name}"\u2026 and more', 'Take {n}', 'This {computer} only', 'To record.', 'Undo',
             '{part} loses {n} dB')]
         keys += [('button', 'Open', ''), ('', '{n} file by {who}', '{n} files by {who}'),
                  ('', 'One file', 'Many files'), ('', '{n} file is lost', '{n} files are lost')]
+        keys += COMPUTERS
         language = put(LANGUAGES / 'xx.po', '\n'.join(
             ['msgid ""\nmsgstr ""\n"Plural-Forms: nplurals=2; plural=n > 1;\\n"\n',
              *(entry(key, 2) + '\n' for key in keys)]))
@@ -553,7 +590,7 @@ def self_test():
 
         no_mark = 'is not marked with t! or n!'
         for path, change, expected in [
-            (window, 'fn f() { "Not Marked" }', f'mod.rs:30: "Not Marked" {no_mark}'),
+            (window, 'fn f() { "Not Marked" }', f'mod.rs:32: "Not Marked" {no_mark}'),
             (kit, 'fn f() { r##"A "#raw"# one"## }', no_mark),
             (window, "x!('\"', \"One b\");", no_mark),
             (window, r'fn f() { "\u{41}b\x63 \"d\"" }', no_mark),
@@ -585,7 +622,7 @@ def self_test():
             (engine, 'const A: &str = "the cue point";', 'needs the context of the value'),
             (engine, 'const A: &str = "the project is damaged";', 'has no "the project is damaged"'),
             (language, 'msgid "{kind} “{name}”"\nmsgstr "x"', 'nobody says'),
-            (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:57: nobody says "Gone" any more'),
+            (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:78: nobody says "Gone" any more'),
             (language, 'msgctxt "menu"\nmsgid "Undo"\nmsgstr "x"', 'nobody says "Undo"'),
             (language, 'msgid "damaged"\nmsgstr "x"', 'nobody says "damaged"'),
             (package, '<key>NSCameraUsageDescription</key><string>To see.</string>',
@@ -610,6 +647,12 @@ def self_test():
                 sys.exit(f'Self-test: {change!r} in {path} gives {found!r}, not {expected!r}')
             path.write_text(before, encoding='utf8')
 
+        for key in COMPUTERS:
+            put(language, translated.replace(entry(key, 2) + '\n', ''))
+            if f'xx.po has no "{key[1]}"' not in answer():
+                sys.exit(f'Self-test: nobody misses the word “{key[1]}” for this computer')
+        put(language, translated)
+
         looper = put('crates/looper/src/lib.rs', '')
         if f'{looper.parent} is a new crate' not in answer():
             sys.exit('Self-test: a new crate is not seen')
@@ -621,7 +664,7 @@ def self_test():
         for path, (forms, keys) in check()[1].items():
             add(path, forms, keys)
         keys = [*read_language(language)[1]]
-        if answer() or keys != sorted(keys, key=order) or len(keys) != 17:
+        if answer() or keys != sorted(keys, key=order) or len(keys) != 23:
             sys.exit(f'Self-test: --add leaves {keys} and {answer()!r}')
         put(part, before)
         put(language, translated)

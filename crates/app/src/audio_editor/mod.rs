@@ -27,6 +27,7 @@ use moss_project_model::{
 };
 use moss_project_session::Analysis;
 
+use crate::commands::as_mac;
 use crate::menus::{OpenMenu, Popup};
 use crate::timeline::grid::{Grid, Snap};
 use crate::timeline::viewport::{Extent, FormerViews, Viewport};
@@ -829,12 +830,15 @@ impl AudioEditor {
         if self.menu_key(event, window, cx) {
             return cx.stop_propagation();
         }
-        if self.pitch_mode() && self.pitch_key(&event.keystroke.key, event.keystroke.modifiers, cx)
-        {
+        let key = event.keystroke.key.as_str();
+        let modifiers = as_mac(event.keystroke.modifiers);
+        // A Mac has always let Control pass here. On Linux it stands for keys of other commands.
+        let is_for_others = cfg!(target_os = "linux") && modifiers.control;
+        if self.pitch_mode() && !is_for_others && self.pitch_key(key, modifiers, cx) {
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.key == "escape" && self.gesture.is_some() {
+        if key == "escape" && self.gesture.is_some() {
             self.cancel(cx);
             cx.stop_propagation();
         }

@@ -22,7 +22,7 @@ impl Rig<'_> {
     /// The menu bar of the Mac gets the keys that the window does not take.
     fn takes(&mut self, key: &'static str) -> bool {
         let event = KeyDownEvent {
-            keystroke: Keystroke::parse(key).unwrap(),
+            keystroke: crate::commands::pressed_keystroke(key),
             is_held: false,
             prefer_character_input: false,
         };
@@ -172,7 +172,7 @@ fn copies_share_one_row_and_unused_follows_deletion(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("file-0").is_none());
     let point = r.at(TICKS_PER_QUARTER, 0);
     r.click(point);
-    r.cx.simulate_keystrokes("cmd-a backspace");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
     assert_eq!(r.list_state().1, 1);
     assert!(r.cx.debug_bounds("file-0-uses-0").is_some());
     // Nothing to unfold now, and later it must not be open by itself.
@@ -195,7 +195,7 @@ fn a_file_that_another_alternative_plays_is_not_unused(cx: &mut TestAppContext) 
     });
     let point = r.at(TICKS_PER_QUARTER, 0);
     r.click(point);
-    r.cx.simulate_keystrokes("cmd-a backspace");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
     assert_eq!(r.list_state(), (1, 0, Some(0)));
     assert!(r.cx.debug_bounds("file-0-uses-0").is_some());
     r.click_widget("files-unused");

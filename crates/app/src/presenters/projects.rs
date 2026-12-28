@@ -690,7 +690,7 @@ mod tests {
         });
         let outcome = task.await.unwrap();
         cx.update(|window, cx| outcome.apply(&view, window, cx));
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         cx.simulate_input("Duet");
         click(cx, "choose-project");
         let event = events.try_recv().unwrap();
@@ -839,7 +839,7 @@ mod tests {
         cx.simulate_resize(size(px(610.), px(500.)));
         click(cx, "join-invite");
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(invite.clone()));
-        cx.simulate_keystrokes("cmd-v enter");
+        cx.simulate_keystrokes(&crate::commands::pressed("cmd-v enter"));
         cx.simulate_input("Duet");
         click(cx, "choose-project");
         let event = events.try_recv().unwrap();

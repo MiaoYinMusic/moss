@@ -429,6 +429,7 @@ fn call(s: &mut Session, args: &Value) -> Result<Value, Problem> {
         CallStatus::Left => "left",
         CallStatus::ServerTooOld => "server_too_old",
         CallStatus::Full => "full",
+        CallStatus::Unavailable => "unavailable",
     };
     Ok(json!({
         "status": status,

@@ -2,10 +2,15 @@
 //!
 //! Moss, a digital audio workstation for macOS on which people work together.
 
+#[macro_use(computer)]
+extern crate moss_project_session;
 #[macro_use(n, t)]
 extern crate moss_ui_kit;
 
 pub(crate) mod agents;
+#[cfg(target_os = "linux")]
+#[path = "menus/app_menu_linux.rs"]
+mod app_menu_linux;
 
 mod application;
 mod args;
@@ -196,6 +201,7 @@ fn main() -> ExitCode {
     });
     app.run(move |cx| {
         let profile = parts.store.profile.clone();
+        file_dialogs::install(cx);
         application::install(args, parts, cx);
         updates::install(&profile, cx);
         application::start(requests, notice, cx);

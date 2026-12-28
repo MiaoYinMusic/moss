@@ -26,12 +26,19 @@ impl ProjectWindow {
         let root = root.on_action(in_shell::<ToggleCallMicrophone>(cx, |this, cx| {
             (this.document).update(cx, Workspace::toggle_call_microphone);
         }));
-        if self.timeline.read(cx).dialog.is_some()
-            || self.entry.is_some()
-            || self.bounce_dialog.is_some()
-        {
+        // Even where the menus are in reach above a dialog, the song behind it stays as it is.
+        if self.has_dialog(cx) {
+            // The Share dialog tells people to choose Save As.
+            return root.when(self.share_dialog.is_some(), |root| {
+                root.on_action(in_window::<SaveAs>(cx, Self::save_as))
+            });
+        }
+        let root = self.alternative_actions(root, cx);
+        if self.entry.is_some() {
             return root;
         }
+        let root = self.midi_actions(root, cx);
+        let root = self.audio_file_actions(root, cx);
         let root = self.with_transport(root, cx);
         let root = self.with_window(root, cx);
         let root = self.with_markers(root, cx);
@@ -156,11 +163,8 @@ impl ProjectWindow {
             .on_action(in_shell::<Save>(cx, Self::save))
             .on_action(in_window::<SaveAs>(cx, Self::save_as))
             .on_action(in_shell::<ImportAudio>(cx, Self::choose_audio))
-            // That dialog would cover these, and they would have the keyboard.
-            .when(self.share_dialog.is_none(), |root| {
-                root.on_action(in_window::<SaveAsTemplate>(cx, Self::save_as_template))
-                    .on_action(in_window::<Bounce>(cx, Self::open_bounce))
-            })
+            .on_action(in_window::<SaveAsTemplate>(cx, Self::save_as_template))
+            .on_action(in_window::<Bounce>(cx, Self::open_bounce))
             .on_action(in_window::<Share>(cx, Self::open_share))
             .on_action(in_shell::<ToggleInspector>(cx, Self::toggle_inspector))
             .on_action(in_window::<ToggleMixer>(cx, |this, window, cx| {

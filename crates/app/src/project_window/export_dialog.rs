@@ -63,13 +63,7 @@ fn tracks_with_regions(w: &Workspace) -> Vec<TrackId> {
 }
 
 impl ProjectWindow {
-    pub(super) fn audio_file_actions(&self, root: Div, cx: &Context<Self>) -> Div {
-        if self.bounce_dialog.is_some()
-            || self.entry.is_some()
-            || self.timeline.read(cx).dialog.is_some()
-        {
-            return root;
-        }
+    pub(crate) fn audio_file_actions(&self, root: Div, cx: &Context<Self>) -> Div {
         let w = self.document.read(cx);
         let track = !tracks_with_regions(w).is_empty();
         let regions = w.selected_regions().next().is_some();

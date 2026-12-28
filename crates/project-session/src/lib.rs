@@ -41,6 +41,7 @@ mod state;
 mod take_audition;
 mod templates;
 mod transport;
+mod wording;
 
 pub use automation::{AutomationMode, Movable, parameter_title};
 pub use error::SessionError;

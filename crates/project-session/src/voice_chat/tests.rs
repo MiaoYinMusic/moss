@@ -511,6 +511,30 @@ mod linux {
         assert_eq!(rig.recording.talks_on(), None);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nobody_with_a_sound_card_is_in_a_call_that_they_cannot_hear() {
+        let mut rig = Rig::new("Anna");
+        rig.use_server(&TestServer::start());
+        let _microphone = rig.use_offline_input(1);
+        rig.share().unwrap();
+        rig.until("the call is there", |s| {
+            s.call().status == CallStatus::Ready
+        });
+        // As above, but nobody clicks the microphone.
+        rig.core.is_offline = false;
+        for hears_call in [true, false, true] {
+            rig.set_hears_call(hears_call);
+            rig.tick();
+            assert!(rig.call.line.is_none(), "{hears_call}");
+            assert_eq!(rig.call().status, CallStatus::Unavailable, "{hears_call}");
+            assert_eq!(rig.call().status.problem(), Some(UNAVAILABLE));
+            assert!(rig.call().callers.is_empty());
+        }
+        assert_eq!(UNAVAILABLE, Encoder::new().err().unwrap().to_string());
+        assert_eq!(rig.recording.talks_on(), None);
+    }
+
     #[test]
     fn what_another_says_arrives_and_is_never_played() {
         let (mut a, mut b) = (Rig::new("Anna"), Rig::without_project("Ben"));
