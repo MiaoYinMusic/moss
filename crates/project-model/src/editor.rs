@@ -974,11 +974,10 @@ impl Editor {
     }
 
     /// The same up to this one. It stays with all that came after it, so that the others get
-    /// them in the same order.
+    /// them in the same order. If it is gone already, all the rest came after it.
     pub fn take_outgoing_before(&mut self, change: ChangeId) -> Vec<Change> {
         let place = self.outgoing.iter().position(|it| it.id == change);
-        let count = place.unwrap_or(self.outgoing.len());
-        self.outgoing.drain(..count).collect()
+        self.outgoing.drain(..place.unwrap_or(0)).collect()
     }
 
     /// Changes without a number from the server, in the order in which they were

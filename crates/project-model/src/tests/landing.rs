@@ -216,3 +216,15 @@ fn a_take_that_the_disk_refuses_uses_nothing_up() {
         assert_eq!(e.objects, session);
     }
 }
+
+/// A new connection sends at once what is there. That says nothing about the next take.
+#[test]
+fn what_came_after_a_change_that_is_gone_still_waits() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let take = e.last_outgoing().unwrap();
+    e.take_outgoing();
+    e.rename_track(track, "A").unwrap();
+    assert!(e.take_outgoing_before(take).is_empty());
+    assert_eq!(e.take_outgoing().len(), 1);
+}
