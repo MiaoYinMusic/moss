@@ -180,11 +180,14 @@ pub(crate) fn info(p: &Parameter) -> Value {
                 Unit::Factor => "x",
                 Unit::Degrees => "°",
                 Unit::Semitones => "st",
+                Unit::Cents => "ct",
                 Unit::Beats => "beats",
             };
             json!({"range":[min,max],"unit":unit})
         }
-        Kind::Choice(items) => json!({"choices":items,"range":[0,items.len()-1],"unit":"choice"}),
+        Kind::Choice(items) | Kind::List { items, .. } => {
+            json!({"choices":items,"range":[0,items.len()-1],"unit":"choice"})
+        }
         Kind::Switch => json!({"choices":["Off","On"],"range":[0,1],"unit":"switch"}),
     }
 }
@@ -279,7 +282,7 @@ pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64
                 .map(f64::from)
         });
     parsed
-        .filter(|v| p.clamp(*v) == *v && (!midi || v.fract() == 0.))
+        .filter(|v| p.clamp(*v) == *v && p.knows(*v) && (!midi || v.fract() == 0.))
         .ok_or_else(|| {
             let range = match p.kind {
                 Kind::Range { min, max, unit, .. } => {
@@ -292,7 +295,7 @@ pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64
                     };
                     format!("{whole}{} to {}", p.text(min), p.text(max))
                 }
-                Kind::Choice(items) => items.join("/"),
+                Kind::Choice(items) | Kind::List { items, .. } => items.join("/"),
                 Kind::Switch => "Off or On".into(),
             };
             let why = if parsed.is_none() {
