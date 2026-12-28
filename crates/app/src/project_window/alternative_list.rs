@@ -15,7 +15,7 @@ use moss_ui_kit::words;
 use super::alternative_card::date;
 use super::alternative_pictures::{AlternativePictures, Known, paint_line, rows_of};
 use super::alternatives::{problem, shown_name, small, why_only_main};
-use crate::project_window::workspace::Workspace;
+use crate::project_window::workspace::{ProjectChanged, Workspace};
 use crate::song_picture::{Picture, Scale, clock_text};
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::{empty_dialog, over_window};
@@ -48,7 +48,7 @@ pub(super) struct AlternativeList {
     renaming: Option<widgets::Editor>,
     problem: Option<SharedString>,
     scroll: ScrollHandle,
-    _pictures: Subscription,
+    _watching: [Subscription; 2],
 }
 
 impl EventEmitter<DismissEvent> for AlternativeList {}
@@ -157,7 +157,13 @@ impl AlternativeList {
             renaming: None,
             problem: None,
             scroll: ScrollHandle::new(),
-            _pictures: cx.observe(&pictures, |_, _, cx| cx.notify()),
+            _watching: [
+                cx.observe(&pictures, |_, _, cx| cx.notify()),
+                cx.subscribe(&document, |this, document, _: &ProjectChanged, cx| {
+                    this.rows = rows(document.read(cx).session());
+                    cx.notify();
+                }),
+            ],
             pictures,
             document,
         };
