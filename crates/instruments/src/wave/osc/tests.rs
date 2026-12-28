@@ -127,7 +127,7 @@ fn no_wrong_tones() {
                     };
                     for periods in NOTES {
                         let there = wrong_tone(aim, periods, times);
-                        if there > -62. {
+                        if there > -64. {
                             let (amount, hz) = (amount * 5, hertz(periods));
                             wrong.push(format!(
                                 "{warp:?} {amount} % on {name} at {hz} Hz, {other} at {times} x: {there:.1}"
