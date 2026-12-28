@@ -959,14 +959,16 @@ fn partners_with_harmony() {
 /// exchange. With 9,000 songs of each kind, nine differ, in the count of some ids and nothing else.
 #[test]
 fn closing_the_song_changes_nothing() {
-    check_closing("plain", Partners::new);
-    check_closing("harmony", Partners::with_harmony);
-    check_closing("record", Partners::who_record);
-    check_closing("places", Partners::with_places);
+    check_closing("plain", Partners::new, seeds(25));
+    // A look repeats an edit, but has to wait with something else.
+    check_closing("plain", Partners::new, 180..181);
+    check_closing("harmony", Partners::with_harmony, seeds(25));
+    check_closing("record", Partners::who_record, seeds(25));
+    check_closing("places", Partners::with_places, seeds(25));
 }
 
-fn check_closing(name: &str, song: fn(u64) -> Partners) {
-    for seed in seeds(25) {
+fn check_closing(name: &str, song: fn(u64) -> Partners, seeds: std::ops::Range<u64>) {
+    for seed in seeds {
         let run = |closes| {
             let scratch = Scratch::new(&format!("partners-{name}-{seed}-{closes}"));
             let mut partners = song(seed).on_disk(&scratch);

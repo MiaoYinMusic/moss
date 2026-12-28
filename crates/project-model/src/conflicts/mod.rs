@@ -739,6 +739,7 @@ impl Editor {
         self.looked.shapes.take();
         self.looked.past.take();
         let end = self.history.steps.len();
+        let count_before = end;
         let staying = self.find_going();
         let cuts = self.take_back_losers(&mut met)?;
         self.renew_take_backs()?;
@@ -794,8 +795,10 @@ impl Editor {
         if has_searched || going != self.looked.written_going {
             self.write_going(going);
         }
+        // What this look has made again itself would say that nothing waits any more.
+        let has_made = self.history.steps.len() > count_before;
         // A notice on its own leaves no edit to mark how far we got.
-        if has_looked || !met.is_empty() {
+        if has_looked || !met.is_empty() || self.looked.waits && has_made {
             self.write_told();
         }
         Ok(met.into_iter().map(|met| self.in_words(met)).collect())
