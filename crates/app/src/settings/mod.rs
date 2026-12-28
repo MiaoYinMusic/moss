@@ -354,6 +354,13 @@ impl Settings {
                     } else {
                         Some(unquote(value)?)
                     };
+                    // Early builds for Linux offered PipeWire's names for its default, too.
+                    #[cfg(target_os = "linux")]
+                    let id = id.filter(|id: &String| match id.as_str() {
+                        "output_default" | "sink_default" => key != "audio.output",
+                        "input_default" => key != "audio.input",
+                        _ => true,
+                    });
                     if key == "audio.output" {
                         settings.audio.output = id;
                     } else {
@@ -549,6 +556,22 @@ call.hear = false",
         assert_eq!(settings.disabled_midi[&-18], "Stage");
         assert!(!settings.update_by_itself && !settings.agents);
         assert!(settings.software_monitoring && settings.auto_input_monitoring);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_saved_name_for_the_default_is_the_system_setting() {
+        for (output, input) in [
+            ("sink_default", "input_default"),
+            ("output_default", "input_default"),
+        ] {
+            let text = format!("audio.output = \"{output}\"\naudio.input = \"{input}\"\n");
+            let audio = Settings::parse(&text).unwrap().audio;
+            assert_eq!((audio.output, audio.input), (None, None));
+        }
+        // As an input, it records what plays.
+        let audio = Settings::parse("audio.input = \"sink_default\"\n").unwrap();
+        assert_eq!(audio.audio.input.as_deref(), Some("sink_default"));
     }
 
     #[test]
