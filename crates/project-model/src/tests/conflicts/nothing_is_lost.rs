@@ -1901,6 +1901,30 @@ fn a_newer_record_of_what_is_expected_to_go_is_skipped() {
     }
 }
 
+/// Moss looks at what has come up to ten times a second, also in a song with 100,000 changes.
+#[test]
+fn only_what_is_taken_back_takes_a_walk_through_the_history() {
+    use crate::conflicts::HISTORY_WALKS;
+    let mut band = Band::new(2);
+    let (_, first, second) = halves(&mut band.editors[0], 0);
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    HISTORY_WALKS.set(0);
+    for gain in [-3.0, -6.0, -9.0] {
+        band.editors[1].set_clip_gain(&[first], gain).unwrap();
+        way.settle(&mut band);
+    }
+    assert_eq!(HISTORY_WALKS.get(), 0);
+    band.editors[0].join_clips(&[first, second]).unwrap();
+    band.editors[1].split_clips(&[first], BEAT).unwrap();
+    let told = way.settle(&mut band);
+    assert!(told.iter().any(|told| !told.is_empty()));
+    assert!(HISTORY_WALKS.get() > 0);
+}
+
 /// Carla has joined regions, started Moss again and joined the result with another one, all
 /// without a connection. Those are not two people at the same moment, and both joins stay.
 #[test]

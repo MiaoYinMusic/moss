@@ -76,6 +76,12 @@ pub enum Outcome {
     MadeAgain,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often everything that was ever written has been looked through to take something back.
+    pub(crate) static HISTORY_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// How far the history has been looked through.
 #[derive(Default)]
 pub(crate) struct Looked {
@@ -1403,6 +1409,8 @@ impl Editor {
             // Or every look at what has come would go through the whole history.
             return Ok(());
         }
+        #[cfg(test)]
+        HISTORY_WALKS.set(HISTORY_WALKS.get() + 1);
         // What I have renewed of them goes, too. See `renew_written_over`.
         let renewed = self.history.steps.iter().filter(|step| {
             let mut origins = step.change.writes.iter().filter_map(|write| write.origin);

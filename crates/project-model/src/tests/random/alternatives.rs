@@ -211,14 +211,21 @@ impl Versions {
         panic!("they never come to an end");
     }
 
-    /// Whoever opens the project again here has nothing to do and hears nothing.
-    fn assert_settled(&self) {
-        for e in &self.s.editors {
-            let mut again = e.look_into(e.alternative()).unwrap();
-            let count = again.history.steps.len();
-            assert_eq!(again.settle_crossings().unwrap(), []);
-            let made = again.history.steps[count..].iter();
-            assert_eq!(made.map(|step| &step.change.label).next(), None);
+    /// Whoever opens the project again in any alternative has nothing to do and hears nothing. The
+    /// second time there is not even anything to write down, so nothing is looked at again.
+    fn assert_settled(&mut self) {
+        for e in &mut self.s.editors {
+            for id in e.alternatives().into_iter().map(|it| it.id) {
+                for is_again in [false, true] {
+                    let there = e.read_alternative(id).unwrap();
+                    e.go_to(there).unwrap();
+                    let (count, length) = (e.history.steps.len(), e.folder().unwrap().log_length());
+                    assert_eq!(e.settle_crossings().unwrap(), []);
+                    let made = e.history.steps[count..].iter();
+                    assert_eq!(made.map(|step| &step.change.label).next(), None);
+                    assert!(!is_again || e.folder().unwrap().log_length() == length);
+                }
+            }
         }
     }
 
@@ -411,9 +418,9 @@ impl Versions {
             if self.is_server || id == ChangeId::MAIN {
                 self.s.check_result();
             }
-            if self.is_server {
-                self.assert_settled();
-            }
+        }
+        if self.is_server {
+            self.assert_settled();
         }
         // What an older Moss makes of the same changes.
         let mut old = Editor::empty(person(3).id, 1, Clock::fixed(1_000_000));
