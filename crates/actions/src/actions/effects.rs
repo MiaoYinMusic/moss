@@ -11,6 +11,7 @@ use crate::{
 };
 use moss_effects::{Effect, Kind, Parameter, Unit};
 use moss_project_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
+use moss_project_session::wave_synth::stored;
 use moss_project_session::{Instrument, ParameterInfo, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -207,7 +208,7 @@ fn distance(name: &str, candidate: &str) -> usize {
     row[candidate.len()]
 }
 /// The three names that are most like this one, for who has misspelled it.
-fn nearest(name: &str, names: impl Iterator<Item = String>) -> String {
+pub(super) fn nearest(name: &str, names: impl Iterator<Item = String>) -> String {
     let mut names: Vec<_> = names.map(|other| (distance(name, &other), other)).collect();
     names.sort();
     names.dedup();
@@ -238,9 +239,17 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
         Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
     })?;
     let modulations = moss_project_session::modulations(device);
+    let is_modulation = !modulations.is_empty() && name.to_ascii_lowercase().contains(" to ");
     (list.iter().chain(modulations))
         .find(|p| title(p).eq_ignore_ascii_case(name))
         .ok_or_else(|| {
+            if is_modulation {
+                return Problem::new(format!(
+                    "{} has no modulation “{name}”. Try {}.",
+                    device.name(),
+                    nearest(name, modulations.iter().map(title))
+                ));
+            }
             let short = |name: &str| name.to_ascii_lowercase().replace([' ', '-', '_'], "");
             // A high pass is a low cut. Its name alone is nearer to the high cut.
             let hint = short(name)
@@ -381,7 +390,7 @@ pub(super) fn apply(
         let value = if v.is_null() {
             None
         } else {
-            Some(plain(device, p, v)?)
+            stored(device, p.id, plain(device, p, v)?)
         };
         values.retain(|(id, _)| *id != p.id);
         values.push((p.id, value));
@@ -523,6 +532,8 @@ struct Set {
     preset: Option<String>,
     /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8"}.
     knobs: Option<Knobs>,
+    /// What the macros of a Wave Synth are called, e.g. {"Macro 1":"Wobble"}. An empty text takes a name off.
+    macro_names: Option<BTreeMap<String, String>>,
 }
 impl Act for Set {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
@@ -549,6 +560,7 @@ impl Act for Set {
             && self.side_chain.is_none()
             && self.preset.is_none()
             && self.knobs.as_ref().is_none_or(BTreeMap::is_empty)
+            && self.macro_names.is_none()
         {
             return Err(Problem::new(
                 "give side_chain, preset, bypass or at least one knob from read knobs",
@@ -574,6 +586,11 @@ impl Act for Set {
         if let Some(b) = self.bypass {
             for &id in &ids {
                 s.editor.bypass_slot(id, b)?;
+            }
+        }
+        if let Some(names) = self.macro_names {
+            for &id in &ids {
+                super::wave_synth::name_macros(s, id, &names)?;
             }
         }
         settings(s, &ids, self.preset, self.knobs)

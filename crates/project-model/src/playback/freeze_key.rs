@@ -8,7 +8,9 @@ use sha2::{Digest, Sha256};
 
 use crate::playback::track_renders::PassageSound;
 use crate::project::logarithms::Logarithms;
-use crate::{Clip, FileHash, MAX_TIME, ParseHashError, Project, Slot, Ticks, TrackId, TrackKind};
+use crate::{
+    Clip, Device, FileHash, MAX_TIME, ParseHashError, Project, Slot, Ticks, TrackId, TrackKind,
+};
 
 /// What a track plays in front of its fader, as two hashes. Where they stay the same, a new
 /// file would sound the same.
@@ -237,6 +239,11 @@ impl Project {
             ..slot.clone()
         };
         hash.update(self.settings_hash(&slot, 0, end)?);
+        if let Device::Instrument { number: 3, .. } = slot.device {
+            // The Wave Synth. Versions that do not know it froze silence under the key without
+            // this. Another number if Moss plays the same settings in another way.
+            hash.update(b"wave 1");
+        }
         if let Some(source) = slot.side_chain {
             hash.update(b"side chain");
             hash.update(source.raw().to_le_bytes());

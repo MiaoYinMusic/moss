@@ -21,6 +21,7 @@
 mod automation;
 mod effects;
 mod voice_chat;
+pub mod wave_synth;
 pub use effects::{
     midi_parameters, modulations, parameter as built_in_parameter,
     parameters as built_in_parameters, standing_at,

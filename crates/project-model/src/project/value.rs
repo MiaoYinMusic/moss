@@ -170,6 +170,8 @@ impl Field {
     pub const GROUP_SOLO: Self = Self(114);
     pub const GROUP_RECORD_ENABLE: Self = Self(115);
     pub const GROUP_AUTOMATION_MODE: Self = Self(116);
+    /// What people call the four macros of a Wave Synth.
+    pub const MACRO_NAMES: [Self; 4] = [Self(117), Self(118), Self(119), Self(120)];
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people
@@ -180,6 +182,15 @@ impl Field {
 
     pub(crate) fn as_parameter(self) -> Option<u16> {
         self.0.checked_sub(Self::PARAMETERS)
+    }
+
+    /// The other values of the same modulation. From id 16384 on, the knobs of a Wave Synth are
+    /// its modulations, with four ids for each, of which the first three are in use.
+    pub(crate) fn rest_of_modulation(self) -> impl Iterator<Item = Self> {
+        let first = self.as_parameter().filter(|id| *id >= 16384);
+        let ids = first.map(|id| id & !3).into_iter();
+        let all = ids.flat_map(|id| (id..id + 3).filter_map(Self::parameter));
+        all.filter(move |field| *field != self)
     }
 }
 

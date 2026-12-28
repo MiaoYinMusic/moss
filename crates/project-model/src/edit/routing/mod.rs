@@ -32,12 +32,7 @@ impl Editor {
                 .take(16)
                 .enumerate()
                 .map(|(i, n)| {
-                    let name: String = n
-                        .trim()
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(128)
-                        .collect();
+                    let name = super::clean_name(n);
                     if name.is_empty() {
                         format!("Output {}", i + 1)
                     } else {
