@@ -37,7 +37,8 @@ pub struct VoiceData {
 /// The switch for the call in this project.
 #[derive(Clone, PartialEq)]
 pub struct CallData {
-    pub on: bool,
+    /// Whether the person hears it. None where Moss has no calls yet.
+    pub on: Option<bool>,
     pub problem: Option<&'static str>,
 }
 
@@ -305,14 +306,15 @@ impl Render for PeoplePanel {
             })
             .collect();
         let call = data.call.as_ref().map(|call| {
-            let on = call.on;
-            let hears = widgets::checkbox("hear-call", on)
-                .child(t!("Hear the call"))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::HearCall(!on))));
+            let hears = call.on.map(|on| {
+                widgets::checkbox("hear-call", on)
+                    .child(t!("Hear the call"))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::HearCall(!on))))
+            });
             div()
                 .px_3()
                 .pt_1()
-                .child(hears)
+                .children(hears)
                 .children(call.problem.map(|problem| dim(problem).pt_1()))
         });
         div()
@@ -455,7 +457,7 @@ mod tests {
                 person(2),
             ],
             call: Some(CallData {
-                on: true,
+                on: Some(true),
                 problem: None,
             }),
             ..Default::default()
@@ -504,9 +506,20 @@ mod tests {
 
         click(cx, "hear-call");
         assert_eq!(events.try_recv().unwrap(), PeopleEvent::HearCall(false));
-        panel.update(cx, |p, cx| p.set_data(PeopleData::default(), cx));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("hear-call").is_none());
+        // Without calls there is nothing to switch, and without a server not even the reason.
+        let without = CallData {
+            on: None,
+            problem: Some("No calls here"),
+        };
+        for call in [Some(without), None] {
+            let data = PeopleData {
+                call,
+                ..Default::default()
+            };
+            panel.update(cx, |p, cx| p.set_data(data, cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("hear-call").is_none());
+        }
     }
 
     #[test]

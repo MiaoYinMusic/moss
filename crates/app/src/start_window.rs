@@ -1785,7 +1785,7 @@ pub(crate) mod preview {
                                 people,
                                 together: Some(Together::pretend(Me::Here, &["Jamie"], 1)),
                                 call: Some(CallData {
-                                    on: true,
+                                    on: Some(true),
                                     problem: None,
                                 }),
                                 started_by: Some("Jamie Rivera".into()),

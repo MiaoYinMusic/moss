@@ -114,7 +114,8 @@ impl People {
                 person.voice = voice(call, &self.talking, person);
             }
             data.call = Some(CallData {
-                on: !matches!(call.status, CallStatus::Left | CallStatus::Unavailable),
+                on: (call.status != CallStatus::Unavailable)
+                    .then_some(call.status != CallStatus::Left),
                 problem: problem(call),
             });
         }
