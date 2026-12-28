@@ -374,7 +374,8 @@ impl Capture {
             } else {
                 to
             };
-            let has_room = (pass, from + SHORTEST as f64) <= to;
+            // Rounded as in `NoteTake::place`, so that both agree.
+            let has_room = (pass, from + SHORTEST as f64) <= (to.0, to.1.round());
             // So much before the range, also across the jump.
             let before = |by: f64| match i.checked_sub(1).filter(|_| from - start <= by) {
                 Some(last) => (pass - 1, passes[last].1 - (by - (from - start))),

@@ -287,6 +287,24 @@ fn only_keys_that_can_still_make_a_note_wait_for_the_next_save() {
 }
 
 #[test]
+fn a_pedal_less_than_a_tick_into_the_punch_range_leaves_nothing_to_recover() {
+    let mut rig = crate::support::Rig::new("Player");
+    let (track, _) = rig.add_instrument("Keys");
+    for (inside, regions) in [(8, 0), (15, 0), (16, 1), (17, 2)] {
+        let end = 61440 + inside;
+        let text = format!(
+            "track = {:032x}\nname = Keys\nfrom = 61440\nstarts = 0\npass = 0\n\
+             punch = 0 0 61440 122880\nmove = 0 61441 64 1\nnow = 0 {end}\n",
+            track.raw()
+        );
+        let take = parse(&text, rig.editor()).unwrap();
+        rig.edit(|editor| take.land(editor)).unwrap();
+        let found = rig.project().clips_on(track).count();
+        assert_eq!(found, regions, "{inside} ticks");
+    }
+}
+
+#[test]
 fn recovery_reads_older_diaries_and_shared_sources() {
     let rig = crate::support::Rig::new("Player");
     let header = "track = 11\nname = Pad\nfrom = 0\nstarts = 0\npass = 0\n";
@@ -390,6 +408,7 @@ fn parse(text: &str, editor: &Editor) -> Option<NoteTake> {
         }
     }
     take.finish_rides();
+    take.drop_short_pass();
     Some(take)
 }
 

@@ -218,6 +218,52 @@ fn a_pedal_held_through_a_punch_still_holds_what_is_captured_and_what_was_record
     }
 }
 
+/// Of what is shorter than a tick that people see, the punch keeps nothing.
+#[test]
+fn a_movement_just_inside_the_range_is_kept_once() {
+    // It ends between two blocks of 256 frames, of which 25 last 16 ticks. An end between two ticks
+    // is rounded.
+    let block = 256. * 16. / 25.;
+    for blocks in [225, 222, 228] {
+        for inside in [8, 15, 16, 17] {
+            for mode in OverlappingMidi::ALL {
+                for stops in [false, true] {
+                    let end = f64::from(blocks) * block;
+                    let left = end.floor() as Ticks - inside;
+                    let (mut rig, track) = punched((left, left + BAR), mode);
+                    rig.record().unwrap();
+                    wait(&mut rig, 160);
+                    tap(&mut rig, 60);
+                    let passed = (rig.playhead() / block).round() as u32;
+                    rig.advance(Duration::from_secs_f64(256. / 48_000.) * (blocks - passed));
+                    assert!((rig.playhead() - end).abs() < 0.01, "{}", rig.playhead());
+                    // One tick after the entry.
+                    let ago = (end - (left + 1) as f64) / BEAT as f64 / 2.;
+                    let ago = host_time_from_nanos((ago * 1e9) as u64);
+                    let down = Message::Control {
+                        controller: 64,
+                        value: 127,
+                    };
+                    send(&rig, 1, rig.host_time() - ago, down);
+                    match stops {
+                        true => rig.stop(),
+                        false => rig.record().unwrap(),
+                    }
+                    let about = format!("{} ticks, {mode:?}, {stops}", end - left as f64);
+                    let is_kept = rig.project().clips_on(track).count() == 1;
+                    rig.capture_midi().unwrap();
+                    assert_eq!(heard(&rig, track), [60], "{about}");
+                    let controls = rig.project().performance(track).controls;
+                    let downs = controls.iter().filter(|c| c.kind == PEDAL && c.amount > 0.);
+                    let downs: Vec<_> = downs.map(|c| c.tick).collect();
+                    assert_eq!(downs, [left + 1], "{about}");
+                    assert_eq!(is_kept, end.round() as Ticks - left >= 16, "{about}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn the_grid_keeps_a_captured_note_out_of_what_the_punch_has_recorded() {
     for mode in OverlappingMidi::ALL {
