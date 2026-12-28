@@ -207,6 +207,9 @@ pub(crate) enum Logged {
     Here(u64),
     /// In this alternative, everything through this change has been looked at.
     Told(ChangeId, ChangeId),
+    /// In this alternative, the first of each two is expected to be taken back by its author,
+    /// because of the second one. If it stays, it still has to be looked at.
+    Going(ChangeId, Vec<(ChangeId, ChangeId)>),
     /// The project has left its server. The numbers so far mean nothing any more.
     Left,
     /// This alternative was open from here on. Versions up to 0.2.11 skip this, too, and work
@@ -582,6 +585,18 @@ impl ProjectFolder {
         }
     }
 
+    /// See [`Logged::Going`]. Versions up to 0.2.13 skip this.
+    pub(crate) fn going(
+        &mut self,
+        alternative: ChangeId,
+        going: &[(ChangeId, ChangeId)],
+    ) -> io::Result<()> {
+        let ids = going.iter().flat_map(|(id, reason)| [*id, *reason]);
+        let ids = std::iter::once(alternative).chain(ids);
+        let ids: Vec<_> = ids.flat_map(ChangeId::to_bytes).collect();
+        self.append_record(7, &ids)
+    }
+
     /// The numbers so far are those of a server that the project has left.
     pub(crate) fn append_left(&mut self) -> io::Result<()> {
         self.append_record(4, &[])
@@ -788,6 +803,15 @@ pub(crate) fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError
                     let [alternative, through] =
                         [alternative, through].map(|id| ChangeId::from_bytes(*id));
                     records.push(Logged::Told(alternative, through));
+                }
+            }
+            [7, ids @ ..] => {
+                let ids = ids.as_chunks::<16>().0.iter();
+                let ids: Vec<_> = ids.map(|id| ChangeId::from_bytes(*id)).collect();
+                if let [alternative, going @ ..] = ids.as_slice() {
+                    let going = going.as_chunks::<2>().0.iter();
+                    let going = going.map(|[id, reason]| (*id, *reason)).collect();
+                    records.push(Logged::Going(*alternative, going));
                 }
             }
             // A kind of record that a newer version has added. It stays.
