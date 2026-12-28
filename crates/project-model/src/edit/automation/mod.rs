@@ -161,7 +161,10 @@ impl Editor {
             let bends = editor.cut_lines(&editor.project.points(of), of.motion(), ticks);
             let points = points.iter().zip(bends);
             points
-                .map(|(p, bend)| editor.put_line(of, p.0, p.1, bend))
+                .map(|(p, bend)| {
+                    let value = editor.limit(of, finite(p.1)?);
+                    editor.put_line(of, p.0, value, bend)
+                })
                 .collect()
         })
     }
@@ -425,14 +428,14 @@ impl Editor {
                     "there is no time between the two ends",
                 ));
             }
-            let fixed = of.limit(finite(fixed)?);
+            let fixed = editor.limit(of, finite(fixed)?);
             let mut new: Vec<_> = points.to_vec();
             new.sort_by_key(|p| p.0);
             for (tick, value, bend) in &mut new {
                 if !range.contains(tick) {
                     return Err(EditError::OutOfRange("a point lies outside of the range"));
                 }
-                *value = of.limit(finite(*value)?);
+                *value = editor.limit(of, finite(*value)?);
                 check_bend(of.motion(), *bend)?;
             }
             editor.note_mix(MixEdit::Ride(of, range.clone()));
@@ -657,14 +660,14 @@ impl Editor {
         for point in points {
             check_tick(point.tick)?;
             check_bend(of.motion(), point.bend)?;
-            let value = of.limit(finite(point.value)?);
+            let value = self.limit(of, finite(point.value)?);
             let Some(old) = crate::project::mixing::point(point.id, of, &self.document) else {
                 continue;
             };
             if point.tick != old.tick {
                 self.put(point.id, Field::START, point.tick);
             }
-            if value != old.value {
+            if point.value != old.value && value != old.value {
                 self.put(point.id, Field::AMOUNT, value);
             }
             self.bend_line(&old, point.bend);

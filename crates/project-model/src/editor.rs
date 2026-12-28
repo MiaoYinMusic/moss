@@ -20,8 +20,8 @@ use crate::project_folder::{FolderError, Logged, ProjectFolder, last_open};
 mod frozen;
 
 use crate::{
-    Agent, Author, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field, ObjectId, Person,
-    PersonId, Project, SendId, SlotId, SourceId, TrackId, Value,
+    Agent, Author, Automated, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field,
+    ObjectId, Person, PersonId, Project, SendId, Slot, SlotId, SourceId, TrackId, Value,
 };
 
 /// Another alternative, ready to be opened. See [`Editor::read_alternative`].
@@ -50,6 +50,7 @@ pub struct Editor {
     /// The document, the project and the history are those of the open one.
     pub(crate) alternatives: Alternatives,
     combined_undo_limit: Option<usize>,
+    knob_end: fn(&Slot, u16) -> f64,
     folder: Option<ProjectFolder>,
     /// The change that is being made.
     draft: Option<Draft>,
@@ -452,6 +453,7 @@ impl Editor {
             history: History::default(),
             alternatives: Alternatives::default(),
             combined_undo_limit: None,
+            knob_end: |_, _| 1.0,
             folder: None,
             draft: None,
             gesture: None,
@@ -631,6 +633,7 @@ impl Editor {
         let me = self.project.person(self.me).cloned();
         other.next_number = self.next_number;
         other.combined_undo_limit = self.combined_undo_limit;
+        other.knob_end = self.knob_end;
         other.frozen = std::mem::take(&mut self.frozen);
         let agent = self.agent.take();
         other.folder = self.folder.take();
@@ -810,6 +813,32 @@ impl Editor {
     /// A single old edit cannot be split up and must remain undoable.
     pub fn set_combined_undo_limit(&mut self, bytes: usize) {
         self.combined_undo_limit = Some(bytes);
+    }
+
+    /// Where the travel of a knob ends, from 0 to 1. Only its device knows that: a list can
+    /// have room for more items than this version has.
+    pub fn set_knob_end(&mut self, end: fn(&Slot, u16) -> f64) {
+        self.knob_end = end;
+    }
+
+    /// How high its curve can go here, from 0 to 1.
+    pub fn end_of(&self, of: Automated) -> f64 {
+        match of {
+            Automated::Knob(slot, id) => {
+                let slot = self.project.slot(slot);
+                slot.map_or(1.0, |slot| (self.knob_end)(slot, id))
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// The nearest value that somebody can choose for it here. A song can also have values
+    /// that only a newer Moss knows. They stay as they are.
+    pub fn limit(&self, of: Automated, value: f64) -> f64 {
+        match of {
+            Automated::Knob(..) => of.limit(value).min(self.end_of(of)),
+            _ => of.limit(value),
+        }
     }
 
     /// A [`group`](Self::group) that is refused if somebody else could not get it,

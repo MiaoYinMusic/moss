@@ -88,6 +88,12 @@ pub(crate) fn knobs_of(slot: &Slot) -> Vec<(u16, f64)> {
     slot.knobs.iter().map(|(id, value)| (*id, *value)).collect()
 }
 
+/// Where the travel of a knob ends: at the last item of a list that this version knows.
+pub(crate) fn knob_end(slot: &Slot, id: u16) -> f64 {
+    let last = |it: &moss_effects::Parameter| Some(it.to_unit(it.items()?.len() as f64 - 1.0));
+    parameter(slot, id).and_then(last).unwrap_or(1.0)
+}
+
 /// Where a fader, a knob or a switch stands while no curve moves it, in the units
 /// of [`Automated`]. `None` for what is not there.
 pub fn standing_at(project: &Project, of: Automated) -> Option<f64> {

@@ -9,7 +9,7 @@ use moss_media_files::Store;
 use moss_plugin_host::{Health, PluginError};
 use moss_project_model::{Device, FileHash, SlotId, TrackId};
 
-use super::built_in_effects::{self, BuiltInEffect};
+use super::built_in_effects::{self, BuiltInEffect, TableCurve};
 use super::processor_connection::{ProcessorConnection, ProcessorSlot};
 use super::state_saver::{PluginStateSaver, read_settings};
 use super::{LoadedPlugin, Reply, answer};
@@ -56,6 +56,8 @@ pub(in crate::sounds) struct Live {
     pub knobs: Vec<(u16, f64)>,
     /// Why this version cannot play it, see [`built_in_effects::unknown_in`].
     pub unknown: Option<String>,
+    tables: Vec<TableCurve>,
+    building: Option<Task<()>>,
     /// The parameters of a plug-in that the project moves.
     curves: BTreeSet<u32>,
 
@@ -168,6 +170,8 @@ impl Live {
             zones: Vec::new(),
             knobs: Vec::new(),
             unknown: None,
+            tables: Vec::new(),
+            building: None,
             curves: BTreeSet::new(),
             phase: Phase::Waiting,
             seat: ProcessorConnection::Nowhere,
@@ -427,6 +431,15 @@ impl Live {
         }));
     }
 
+    /// An instrument that starts waits for its tables. One that plays gets them when they are
+    /// there.
+    pub fn build_tables(&mut self, tables: Vec<TableCurve>) {
+        if tables != self.tables {
+            self.building = Some(built_in_effects::build_tables(tables.clone()));
+            self.tables = tables;
+        }
+    }
+
     /// One of Moss's own effects does not have to wait for its turn.
     pub fn start_own(&mut self) {
         if !matches!(self.phase, Phase::Waiting) || !self.device.has_knobs() {
@@ -436,6 +449,10 @@ impl Live {
             self.phase = Phase::Failed(why);
             return;
         }
+        if self.building.as_ref().is_some_and(|it| it.poll().is_none()) {
+            return;
+        }
+        self.building = None;
         match built_in_effects::load(&self.device, &self.knobs, self.zones.clone()) {
             Ok((loaded, own)) => {
                 self.run(loaded);

@@ -4,7 +4,7 @@ use super::*;
 use crate::commands;
 use crate::menus::OpenMenu;
 use crate::settings::MoveAutomation;
-use crate::timeline::automation::{LANE_HEIGHT, Lane, course};
+use crate::timeline::automation::{LANE_HEIGHT, Lane, control_text, course};
 use crate::timeline::global_tracks::Selected;
 use gpui::Focusable;
 use moss_project_model::{Automated, Bend, ChangeId, Chord, Point as CurvePoint, Tap, UndoScope};
@@ -43,10 +43,9 @@ impl Rig<'_> {
 
     pub(super) fn lanes(&self, row: usize) -> Vec<Lane> {
         self.cx.read(|cx| {
-            let p = self.document.read(cx).project();
-            self.timeline
-                .read(cx)
-                .automation_lanes(row, p.tracks_in_order()[row].id, p)
+            let editor = self.document.read(cx).session().editor();
+            let track = editor.project().tracks_in_order()[row].id;
+            self.timeline.read(cx).automation_lanes(row, track, editor)
         })
     }
 
@@ -139,6 +138,16 @@ impl Rig<'_> {
         self.click(at);
     }
 
+    /// Instead of the instrument that the first track has.
+    fn wave_synth(&mut self) -> moss_project_model::SlotId {
+        self.document.update(self.cx, |w, cx| {
+            let insert = |s: &mut Session| {
+                s.insert_instrument(FIRST, moss_project_session::Instrument::WaveSynth)
+            };
+            w.with_session(cx, insert).unwrap()
+        })
+    }
+
     fn pan_lane(&mut self) -> Lane {
         self.press("a", false);
         self.choose(
@@ -154,8 +163,60 @@ impl Rig<'_> {
     }
 }
 
+/// Runs a test of this file again in a process of its own, where the Wave Synth is offered: the
+/// other tests must not see it. Returns whether this is that process.
+fn has_wave_synth(test: &str) -> bool {
+    const CHILD: &str = "MOSS_TEST_WAVE_SYNTH";
+    if std::env::var_os(CHILD).is_some() {
+        moss_project_session::offer_wave_synth();
+        return true;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("ui_tests::automation::{test}"), "--exact"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && said.contains("1 passed"),
+        "{said}"
+    );
+    false
+}
+
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 0.0001, "{a} should be {b}");
+}
+
+/// The list has room for tables of later versions, which nobody can choose here.
+#[gpui::test]
+fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
+    if !has_wave_synth("the_top_of_the_lane_is_the_last_table") {
+        return;
+    }
+    let mut r = Rig::new(cx);
+    let table = Automated::Knob(r.wave_synth(), 4101);
+    r.press("a", false);
+    r.timeline
+        .update(r.cx, |t, cx| t.show_in_lane(FIRST, 0, table, cx));
+    let lane = r.lanes(0)[0];
+    assert_eq!(lane.of, table);
+    let text = |r: &Rig, value| {
+        (r.cx).read(|cx| control_text(r.document.read(cx).session(), table, value))
+    };
+    let x = r.at(BEAT, 0).x;
+    r.double_click(point(x, lane.bounds.top() + px(5.)));
+    // The first click has made a curve that changes nothing yet.
+    let top = r.points(table)[1].value;
+    assert_eq!(text(&r, top), "Grain");
+    assert!(top < 0.5);
+    // Down to the middle and to the bottom, over the whole height of the lane.
+    let middle = lane.bounds.center().y;
+    r.drag(point(x, lane.y_of(top)), point(x, middle));
+    close(r.points(table)[1].value, top / 2.);
+    r.drag(point(x, middle), point(x, lane.bounds.bottom() - px(5.)));
+    assert_eq!(r.points(table)[1].value, 0.);
+    assert_eq!(text(&r, 0.), "Basic Shapes");
 }
 
 #[gpui::test]

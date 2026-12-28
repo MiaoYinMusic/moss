@@ -11,7 +11,7 @@ use moss_audio_engine::{Engine, MAX_SLOTS};
 use moss_plugin_host::{AudioConfig, Health};
 use moss_project_model::{Automated, EditError, FileHash, Project, SlotId, TrackId};
 
-use super::built_in_effects::{SlotIndices, unknown_in};
+use super::built_in_effects::{SlotIndices, table_curves, unknown_in};
 use super::live_instance::{Event, Leaving, Live, Phase};
 use super::processor_connection::{ProcessorConnection, places};
 use super::state_saver::PluginStateSaver;
@@ -280,6 +280,7 @@ impl Slots {
                     && !project.was_rendered_through(slot.id);
                 live.knobs = knobs_of(slot);
                 live.unknown = unknown_in(slot, project);
+                live.build_tables(table_curves(slot, project));
                 let has_failed = matches!(live.phase, Phase::Failed(_));
                 if plugin.is_some() {
                     live.set_curves(curves_of(project, slot.id));

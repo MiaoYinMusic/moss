@@ -11,8 +11,8 @@ use gpui::{
 };
 use moss_effects::{Kind as KnobKind, Parameter};
 use moss_project_model::{
-    Automated, Bend, Curve, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, SlotId, Ticks,
-    TrackId,
+    Automated, Bend, Curve, Editor, MAX_TIME, Motion, Point as CurvePoint, PointId, Project,
+    SlotId, Ticks, TrackId,
 };
 use moss_project_session::{Session, built_in_parameter};
 use moss_ui_kit::{parameters, words};
@@ -184,6 +184,8 @@ pub struct Lane {
     /// 0 is over the regions, the others are below the track.
     pub index: usize,
     pub bounds: Bounds<Pixels>,
+    /// What lies at the top, as in [`Editor::end_of`](moss_project_model::Editor::end_of).
+    pub end: f64,
 }
 
 impl Lane {
@@ -192,8 +194,19 @@ impl Lane {
         (f32::from(self.bounds.size.height) - 2.0 * MARGIN).max(1.0)
     }
 
+    /// How far up in the lane this value lies, from 0 to 1. At the top also what only a newer
+    /// Moss knows.
+    fn height(&self, value: f64) -> f64 {
+        (self.of.height(value) / self.end).min(1.0)
+    }
+
+    /// The opposite of [`Self::height`].
+    fn value(&self, height: f64) -> f64 {
+        self.of.value_at(height.clamp(0.0, 1.0) * self.end)
+    }
+
     pub fn y_of(&self, value: f64) -> Pixels {
-        self.y_at(self.of.height(value))
+        self.y_at(self.height(value))
     }
 
     fn y_at(&self, height: f64) -> Pixels {
@@ -202,7 +215,19 @@ impl Lane {
 
     fn value_at(&self, y: Pixels) -> f64 {
         let height = f32::from(self.bounds.bottom() - y) - MARGIN;
-        self.of.value_at(f64::from(height / self.travel()))
+        self.value(f64::from(height / self.travel()))
+    }
+
+    /// The value at a height. A hand comes to rest where most curves want to be.
+    fn resting(&self, height: f64) -> f64 {
+        let rest = match self.of {
+            Automated::Volume(_) | Automated::Level(_) | Automated::Pan(_) => 0.0,
+            _ => return self.value(height),
+        };
+        match (self.height(rest) - height).abs() * f64::from(self.travel()) < 2.0 {
+            true => rest,
+            false => self.value(height),
+        }
     }
 }
 
@@ -315,7 +340,8 @@ impl Timeline {
     // ---- which lanes there are -------------------------------------------
 
     /// All lanes of a track that are visible, with the one over its regions first.
-    pub fn automation_lanes(&self, row: usize, track: TrackId, project: &Project) -> Vec<Lane> {
+    pub fn automation_lanes(&self, row: usize, track: TrackId, editor: &Editor) -> Vec<Lane> {
+        let project = editor.project();
         let automation = &self.automation;
         let height = self.viewport.track_height();
         if !automation.is_shown {
@@ -328,11 +354,13 @@ impl Timeline {
             let top = px(clip_title_bottom(height));
             bounds.origin.y += top;
             bounds.size.height -= top + px(clip_inset(height));
+            let of = automation.over(track, project);
             lanes.push(Lane {
                 track,
-                of: automation.over(track, project),
+                of,
                 index: 0,
                 bounds,
+                end: editor.end_of(of),
             });
         }
         let mut origin = whole.bottom_left();
@@ -343,6 +371,7 @@ impl Timeline {
                 of,
                 index: index + 1,
                 bounds: Bounds::new(origin, size(whole.size.width, px(LANE_HEIGHT))),
+                end: editor.end_of(of),
             });
             origin.y += px(LANE_HEIGHT);
         }
@@ -355,7 +384,7 @@ impl Timeline {
         }
         let track = self.track_under(p, cx)?;
         let row = self.row_of(track, cx)?;
-        let lanes = self.automation_lanes(row, track, self.document.read(cx).project());
+        let lanes = self.automation_lanes(row, track, self.document.read(cx).session().editor());
         lanes.into_iter().find(|lane| {
             // The inset below the curve must not expose a region drag handle.
             let mut bounds = lane.bounds;
@@ -590,7 +619,7 @@ impl Timeline {
         let x = left + (right - left) / 2.0;
         let is_shown = lane.bounds.left() <= x && x <= lane.bounds.right();
         (is_shown && right - left >= px(ROOM_FOR_DOT)).then(|| {
-            let [start, end] = [from, to].map(|point| lane.of.height(point.value));
+            let [start, end] = [from, to].map(|point| lane.height(point.value));
             let half = start + (end - start) * from.bend.way(0.5);
             gpui::point(x, lane.y_at(half))
         })
@@ -672,7 +701,7 @@ impl Timeline {
         let Kind::Bend { line, time } = drag.kind else {
             return None;
         };
-        let [start, end] = line.map(|point| drag.lane.of.height(point.value));
+        let [start, end] = line.map(|point| drag.lane.height(point.value));
         let rise = end - start;
         let is_fine = drag.modifiers.control && !drag.modifiers.shift;
         let fine = if is_fine { 0.1 } else { 1.0 };
@@ -942,7 +971,7 @@ impl Timeline {
         if goes(Axis::Vertical) {
             let fine = if drag.modifiers.control { 0.1 } else { 1.0 };
             up = f64::from(-delta.y / px(drag.lane.travel())) * fine;
-            let heights = moved.iter().map(|point| of.height(point.value));
+            let heights = moved.iter().map(|point| drag.lane.height(point.value));
             let (low, high) = heights.fold((1.0f64, 0.0f64), |(low, high), height| {
                 (low.min(height), high.max(height))
             });
@@ -951,12 +980,12 @@ impl Timeline {
         for point in &mut moved {
             point.tick += later;
             if up != 0.0 {
-                let height = of.height(point.value) + up;
+                let height = drag.lane.height(point.value) + up;
                 // A detent would swallow fine adjustments or distort a group.
                 point.value = if drag.modifiers.control || !is_single {
-                    of.value_at(height)
+                    drag.lane.value(height)
                 } else {
-                    resting(of, height, drag.lane.travel())
+                    drag.lane.resting(height)
                 };
             }
         }
@@ -1072,12 +1101,11 @@ impl Timeline {
         };
         let fine = if drag.modifiers.control { 0.1 } else { 1.0 };
         let up = f64::from(-delta.y / px(drag.lane.travel())) * fine;
-        let of = drag.lane.of;
-        let height = (of.height(value) + up).clamp(0.0, 1.0);
+        let height = (drag.lane.height(value) + up).clamp(0.0, 1.0);
         let value = if drag.modifiers.control {
-            of.value_at(height)
+            drag.lane.value(height)
         } else {
-            resting(of, height, drag.lane.travel())
+            drag.lane.resting(height)
         };
         (to, value)
     }
@@ -1423,18 +1451,6 @@ fn is_one_line(curve: &Curve, [from, to]: [CurvePoint; 2]) -> bool {
         point.is_some_and(|point| (point.0, point.1) == (it.tick, it.value))
     };
     is_at(next.checked_sub(1), from) && is_at(Some(next), to)
-}
-
-/// The value at a height. A hand comes to rest where most curves want to be.
-fn resting(of: Automated, height: f64, travel: f32) -> f64 {
-    let rest = match of {
-        Automated::Volume(_) | Automated::Level(_) | Automated::Pan(_) => 0.0,
-        _ => return of.value_at(height),
-    };
-    match (of.height(rest) - height).abs() * f64::from(travel) < 2.0 {
-        true => rest,
-        false => of.value_at(height),
-    }
 }
 
 /// Where a curve is drawn, from left to right. It begins and ends where the view

@@ -12,9 +12,10 @@ use moss_project_model::{Automated, Device, Project, Slot, SlotId};
 
 use super::live_instance::Loaded;
 use super::{LoadedPlugin, Reply};
-use crate::SAMPLE_RATE;
 use crate::effects::{effect_of, instrument_of, parameter, parameters};
+use crate::sounds::background_task::Task;
 use crate::state::Core;
+use crate::{Instrument, SAMPLE_RATE};
 
 /// The engine may play by an old plan for this long.
 const OLD_PLAN: Duration = Duration::from_millis(200);
@@ -50,6 +51,34 @@ pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<St
         && slot.knobs.iter().all(|(id, value)| knows(*id, *value))
         && project.automated_knobs(slot.id).all(knows_curve);
     (has_knobs && !is_known).then(|| update_to_use(&slot.device))
+}
+
+/// The lowest and the highest table of a curve that chooses tables, by the id of its knob.
+pub(in crate::sounds) type TableCurve = (u16, u16, u16);
+
+pub(in crate::sounds) fn table_curves(slot: &Slot, project: &Project) -> Vec<TableCurve> {
+    if instrument_of(&slot.device) != Some(Instrument::WaveSynth) {
+        return Vec::new();
+    }
+    let curves = moss_instruments::wave::TABLES.into_iter().filter_map(|id| {
+        let curve = project.heard_curve(Automated::Knob(slot.id, id))?;
+        let table = |value| Some(parameter(slot, id)?.from_unit(value) as u16);
+        let tables: Option<Vec<_>> = (curve.points().iter()).map(|p| table(p.1)).collect();
+        let tables = tables?;
+        Some((id, *tables.iter().min()?, *tables.iter().max()?))
+    });
+    curves.collect()
+}
+
+/// On a thread of its own, because each takes some milliseconds. The audio thread does not
+/// build any: until a table is there, it plays the one before it.
+pub(in crate::sounds) fn build_tables(curves: Vec<TableCurve>) -> Task<()> {
+    Task::start(move |_| {
+        for (id, first, last) in curves {
+            (first..=last).for_each(|table| moss_instruments::wave::prepare(id, table.into()));
+        }
+        Ok(())
+    })
 }
 
 fn update_to_use(device: &Device) -> String {

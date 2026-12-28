@@ -16,7 +16,7 @@ use moss_project_model::{
 
 use super::background_task::{Signals, Task};
 use super::export::offline_plugins::{Ensemble, Part, Problem};
-use super::plugins::built_in_effects::unknown_in;
+use super::plugins::built_in_effects::{table_curves, unknown_in};
 use super::plugins::slots::{WhyNot, why_not_here};
 use super::temporary_file::TemporaryFile;
 use super::{Sounds, Surroundings};
@@ -811,6 +811,7 @@ impl Render {
                 },
                 settings: slot.state,
                 knobs: knobs_of(slot),
+                tables: table_curves(slot, project),
                 zones: project.zones(slot.id).map(|(_, z)| *z).collect(),
             })
         };

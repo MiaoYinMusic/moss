@@ -29,10 +29,10 @@ use step::{Ramp, STEP};
 use voice::{Sound, Start, Voice, scatter};
 
 /// The knobs that choose a table.
-const TABLES: [u16; 2] = [4101, 4131];
+pub const TABLES: [u16; 2] = [4101, 4131];
 
-/// Before a knob turns, on the main thread: builds the table that it chooses.
-pub(crate) fn prepare(id: u16, value: f64) {
+/// Before a knob turns, but not on the audio thread: builds the table that it chooses.
+pub fn prepare(id: u16, value: f64) {
     if TABLES.contains(&id) {
         tables::build(value as usize);
     }

@@ -8,10 +8,12 @@ mod support;
 use std::time::Duration;
 
 use freezing::*;
-use moss_project_model::{Automated, EditError, Editor, SlotId, TrackId, TrackKind, UndoScope};
+use moss_project_model::{
+    Automated, Bend, EditError, Editor, SlotId, TrackId, TrackKind, UndoScope,
+};
 use moss_project_session::{
-    BounceRange, Format, FreezeState, Instrument, SharingStatus, SlotStatus, built_in_parameters,
-    modulations, offer_wave_synth,
+    AutomationMode, BounceRange, Format, FreezeState, Instrument, SharingStatus, SlotStatus,
+    built_in_parameters, modulations, offer_wave_synth,
 };
 use support::{Rig, peak, until};
 
@@ -81,6 +83,7 @@ fn an_unknown_table_is_told_and_not_frozen() {
     });
     assert_told("a point", |e, slot| {
         let of = Automated::Knob(slot, TABLE);
+        e.set_knob_end(|_, _| 1.0);
         e.add_points(of, &[(0, 0.0), (BAR, 100.0 / 127.0)])
             .map(drop)
     });
@@ -158,6 +161,125 @@ fn it_is_told_while_playing() {
     agree(&mut a, &mut b);
     until_all_play(&mut a, track);
     assert!(peak(&a.play_for(Duration::from_millis(1000))) > 0.02);
+}
+
+// ---- curves on lists ----------------------------------------------------------------
+
+/// The last table that this version knows, as a place on a curve.
+fn last_table(rig: &Rig, slot: SlotId) -> f64 {
+    let device = &rig.project().slot(slot).unwrap().device;
+    let mut all = built_in_parameters(device).unwrap().iter();
+    let table = all.find(|it| it.id == TABLE).unwrap();
+    table.to_unit(table.items().unwrap().len() as f64 - 1.0)
+}
+
+#[test]
+fn a_point_stays_inside_the_known_items() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = lead(&mut rig);
+    let of = Automated::Knob(slot, TABLE);
+    let last = last_table(&rig, slot);
+    assert!(last < 1.0);
+    let values = |rig: &Rig| -> Vec<f64> {
+        let points = rig.project().points(of);
+        points.iter().map(|point| point.value).collect()
+    };
+
+    // A single point, a line that is drawn, and one that is pasted with its bends.
+    rig.edit(|e| e.add_points(of, &[(0, 0.0), (BAR, 1.0)]))
+        .unwrap();
+    assert_eq!(values(&rig), [0.0, last]);
+    rig.edit(|e| e.write_automation(of, 0..BAR, &[(0, 1.0), (BAR / 2, 0.1)], 1.0))
+        .unwrap();
+    assert!(values(&rig).iter().all(|value| *value <= last));
+    let bent = Bend::new(0.5).unwrap();
+    rig.edit(|e| e.add_course(of, &[(0, 0.0, bent), (BAR, 0.9, bent)]))
+        .unwrap();
+    assert!(values(&rig).iter().all(|value| *value <= last));
+
+    // A point that is dragged, and a curve that is thinned out.
+    let mut points = rig.project().points(of).to_vec();
+    points[0].value = 1.0;
+    rig.edit(|e| e.move_points(of, &points)).unwrap();
+    assert_eq!(values(&rig)[0], last);
+    rig.edit(|e| e.thin_automation(&[of], 0.01)).unwrap();
+    assert!(values(&rig).iter().all(|value| *value <= last));
+
+    // The knob in a hand, over the curve.
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play_from(0);
+    rig.move_faders(of, 1.0, false, false).unwrap();
+    rig.play_for(Duration::from_millis(300));
+    rig.move_faders(of, 1.0, false, true).unwrap();
+    rig.stop();
+    rig.tick();
+    assert!(values(&rig).contains(&last));
+    assert!(values(&rig).iter().all(|value| *value <= last));
+    assert_eq!(rig.slot_state(slot).status, SlotStatus::Ready);
+}
+
+/// Points of a newer Moss keep their places when this version moves them or copies them.
+#[test]
+fn an_unknown_point_keeps_its_value() {
+    let (mut a, mut b) = together();
+    let (track, slot) = lead(&mut a);
+    let of = Automated::Knob(slot, TABLE);
+    let far = 100.0 / 127.0;
+    agree(&mut a, &mut b);
+    b.edit(|e| {
+        e.set_knob_end(|_, _| 1.0);
+        e.add_points(of, &[(0, far)])
+    })
+    .unwrap();
+    agree(&mut a, &mut b);
+    let mut points = a.project().points(of).to_vec();
+    points[0].tick = BAR;
+    a.edit(|e| e.move_points(of, &points)).unwrap();
+    let copy = a.edit(|e| e.duplicate_track(track, |_| true)).unwrap();
+    let copy = a.project().slots(copy)[0].id;
+    for slot in [slot, copy] {
+        let points = a.project().points(Automated::Knob(slot, TABLE));
+        assert_eq!((points[0].tick, points[0].value), (BAR, far));
+    }
+}
+
+/// The same notes twice: with a table that only a curve chooses, and with one on the knob.
+fn on_a_curve_and_fixed(table: f64, play: fn(&mut Rig, TrackId) -> Vec<f32>) -> [Vec<f32>; 2] {
+    let mut rig = Rig::new("Anna");
+    offer_wave_synth();
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))
+        .unwrap();
+    play_notes(&mut rig, track, 0, BAR);
+    let slot = rig.insert_instrument(track, Instrument::WaveSynth).unwrap();
+    let of = Automated::Knob(slot, TABLE);
+    rig.edit(|e| e.add_points(of, &[(0, table / 127.0)]))
+        .unwrap();
+    let on_curve = play(&mut rig, track);
+    rig.edit(|e| {
+        e.delete_automation(&[of])?;
+        e.turn_knobs(slot, &[(TABLE, Some(table))])
+    })
+    .unwrap();
+    [on_curve, play(&mut rig, track)]
+}
+
+// A table that is not there sounds like the one before it. These two use tables that no other
+// test here has, because they stay once they are built.
+
+#[test]
+fn no_table_is_built_while_playing() {
+    let [on_curve, fixed] = on_a_curve_and_fixed(30.0, |rig, track| {
+        until_all_play(rig, track);
+        listen(rig, 1)
+    });
+    assert_same("the table of the curve", &on_curve, &fixed);
+}
+
+#[test]
+fn a_bounce_builds_its_tables_first() {
+    let [on_curve, fixed] = on_a_curve_and_fixed(31.0, |rig, _| bounce(rig));
+    assert_same("the table of the curve", &on_curve, &fixed);
 }
 
 // ---- names --------------------------------------------------------------------------

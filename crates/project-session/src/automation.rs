@@ -283,7 +283,7 @@ impl Automation {
         });
         ride.lead = lead;
         ride.is_held = is_held;
-        let value = of.limit(value);
+        let value = core.editor.limit(of, value);
         if core.transport.playing
             && (0.0..MAX_TIME as f64).contains(&here)
             && core.mix.writes(core.editor.project(), of)
@@ -751,7 +751,7 @@ impl Session {
                 MIN_VOLUME_DB
             }
             _ if !value.is_finite() => return Err(SessionError::say("Enter a finite value.")),
-            _ => of.limit(value),
+            _ => self.editor().limit(of, value),
         };
         if let Automated::Parameter(slot, id) = of {
             self.hold_parameter(slot, id, value)?;

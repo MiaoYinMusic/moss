@@ -10,7 +10,7 @@ use crate::playback_plan::{
 };
 use crate::sounds::availability::unavailable;
 use crate::sounds::freeze::strips_of;
-use crate::sounds::plugins::built_in_effects::unknown_in;
+use crate::sounds::plugins::built_in_effects::{table_curves, unknown_in};
 use crate::sounds::{FileState, SlotStatus, Sounds};
 use crate::state::{Core, Mix, key_of};
 use crate::{SAMPLE_RATE, SessionError};
@@ -687,6 +687,7 @@ impl Snapshot {
                     },
                     settings: self.settings.get(&slot.id).copied().or(slot.state),
                     knobs: knobs_of(slot),
+                    tables: table_curves(slot, &self.project),
                     zones: self.project.zones(slot.id).map(|(_, z)| *z).collect(),
                 }));
             }
