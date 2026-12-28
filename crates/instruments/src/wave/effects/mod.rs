@@ -223,9 +223,10 @@ impl Link {
             // Nobody hears the stand-in yet. It never makes anything louder, and what is softer
             // by 26 dB is as good as silent.
             let [before, after] = self.peaks;
-            self.softer = match after / before {
-                softer if is_on && softer < 1. => softer.max(0.05),
-                _ => 1.,
+            self.softer = if after < before {
+                (after / before).max(0.05)
+            } else {
+                1.
             };
             self.behind = behind;
             // They fall by 6 dB in 50 ms, which is longer than the lowest tones take.

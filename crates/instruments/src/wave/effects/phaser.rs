@@ -103,47 +103,60 @@ mod tests {
 
     const N: usize = 1 << 14;
 
-    /// What the left side makes of a single frame, without swinging.
-    fn answer(center: f64, feedback: f64) -> Vec<f64> {
+    /// What both sides make of a single frame. The left one is in the middle of its swing, and
+    /// the right one at the end.
+    fn answer(center: f64, depth: f64, feedback: f64) -> [Vec<[f64; 2]>; 2] {
         let mut phaser = Phaser::new(48000.);
+        let knobs = [(6202, 0.), (6203, depth), (6204, center), (6205, feedback)];
         let now = Moment {
-            knobs: &Values::with(&[(6203, 0.), (6204, center), (6205, feedback)]),
+            knobs: &Values::with(&knobs),
             song: Some(0),
         };
-        let mut answer = vec![];
+        let mut answer = [vec![], vec![]];
         for step in 0..N / FRAMES {
-            let [mut left, mut right] = [[0.; FRAMES]; 2];
-            left[0] = if step == 0 { 1. } else { 0. };
+            let mut sides = [[0.; FRAMES]; 2];
+            if step == 0 {
+                (sides[0][0], sides[1][0]) = (1., 1.);
+            }
+            let [left, right] = &mut sides;
             phaser.next(&now, step > 0);
-            phaser.run(&TRANSPORT, 0, &mut left, &mut right);
-            answer.extend(left.map(f64::from));
+            phaser.run(&TRANSPORT, 0, left, right);
+            for (all, side) in answer.iter_mut().zip(sides) {
+                all.extend(side.map(|x| [f64::from(x), 0.]));
+            }
         }
         answer
+    }
+
+    fn check_notches(wet: &[[f64; 2]], center: f64) {
+        let mut both: Vec<_> = wet.iter().map(|[x, _]| [0.5 * x, 0.]).collect();
+        both[0][0] += 0.5;
+        transform(&mut both, -1.);
+        let level: Vec<_> = both[..N / 2].iter().map(|[a, b]| a.hypot(*b)).collect();
+        let notches: Vec<_> = (1..N / 2 - 1)
+            .filter(|i| level[*i] < level[i - 1] && level[*i] < level[i + 1])
+            .map(|i| i as f64 * 48000. / N as f64)
+            .collect();
+        // Each filter turns by 180° in all, and by 90° at the center. Six of them turn a tone
+        // upside down where one turns it by 30, 90 and 150°.
+        let turn = std::f64::consts::PI / 48000.;
+        let wanted = [15_f64, 45., 75.]
+            .map(|half| ((turn * center).tan() * half.to_radians().tan()).atan() / turn);
+        assert_eq!(notches.len(), 3);
+        for (there, wanted) in notches.iter().zip(wanted) {
+            let near = 0.01 * wanted + 48000. / N as f64;
+            assert!((there - wanted).abs() < near, "{there} is not {wanted}");
+        }
     }
 
     #[test]
     fn phaser_notches_are_where_they_should_be() {
         for center in [200., 800., 3000.] {
             for feedback in [0., 30., 100.] {
-                let wet = answer(center, feedback);
-                let mut both: Vec<_> = wet.iter().map(|x| [0.5 * x, 0.]).collect();
-                both[0][0] += 0.5;
-                transform(&mut both, -1.);
-                let level: Vec<_> = both[..N / 2].iter().map(|[a, b]| a.hypot(*b)).collect();
-                let notches: Vec<_> = (1..N / 2 - 1)
-                    .filter(|i| level[*i] < level[i - 1] && level[*i] < level[i + 1])
-                    .map(|i| i as f64 * 48000. / N as f64)
-                    .collect();
-                // Each filter turns by 180° in all, and by 90° at the center. Six of them turn
-                // a tone upside down where one turns it by 30, 90 and 150°.
-                let turn = std::f64::consts::PI / 48000.;
-                let wanted = [15_f64, 45., 75.]
-                    .map(|half| ((turn * center).tan() * half.to_radians().tan()).atan() / turn);
-                assert_eq!(notches.len(), 3);
-                for (there, wanted) in notches.iter().zip(wanted) {
-                    let near = 0.01 * wanted + 48000. / N as f64;
-                    assert!((there - wanted).abs() < near, "{there} is not {wanted}");
-                }
+                // Half of the Depth is an octave.
+                let [left, right] = answer(center, 50., feedback);
+                check_notches(&left, center);
+                check_notches(&right, 2. * center);
             }
         }
     }
@@ -153,7 +166,7 @@ mod tests {
     fn feedback_leaves_the_sound_as_loud() {
         for center in [200., 800., 3000.] {
             for feedback in [0., 30., 100.] {
-                let mut wet: Vec<_> = answer(center, feedback).iter().map(|x| [*x, 0.]).collect();
+                let [mut wet, _] = answer(center, 0., feedback);
                 transform(&mut wet, -1.);
                 // Two octaves up and down, each tone as important as the one an octave higher.
                 let bin = |i: i32| center * 2_f64.powf(f64::from(i) / 500.) * N as f64 / 48000.;

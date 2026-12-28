@@ -124,6 +124,12 @@ fn chord(up: usize) -> Vec<NoteEvent> {
     CHORD.iter().map(|key| on(0, *key)).chain(up).collect()
 }
 
+fn with(mut events: Vec<NoteEvent>, more: &[NoteEvent]) -> Vec<NoteEvent> {
+    events.extend(more);
+    events.sort_by_key(|event| event.offset);
+    events
+}
+
 /// All knobs of the effects somewhere else, with these effects on.
 fn turned(effects: &[u16]) -> Vec<(u16, f64)> {
     let knobs = Instrument::WaveSynth.parameters().iter();
@@ -474,7 +480,9 @@ fn many_new_orders_end_in_the_last_one() {
 #[test]
 fn nothing_is_louder_on_its_way() {
     let many = [33, 40, 45, 49, 52, 57, 61, 64].map(|key| on(0, key));
-    let driven = |amount| [(DRIVE, 1.), (6003, amount), (REVERB, 1.)];
+    // The echo tells what the delay has heard meanwhile.
+    let echo = [(DELAY, 1.), (6303, 6.), (6309, 100.)];
+    let reverb = [(REVERB, 1.)];
     let saws = [(4102, 200. / 3.), (4130, 1.), (4132, 200. / 3.)];
     let check = |name: &str, knobs: Knobs, id, value| {
         let sound = play(
@@ -502,8 +510,8 @@ fn nothing_is_louder_on_its_way() {
         check("an equalizer that cuts", &cut, EQ + 1, place);
     }
     for amount in [12., 24.] {
-        for sound in [&[][..], &saws] {
-            let knobs = [sound, &driven(amount)].concat();
+        for (sound, room) in [(&[][..], &echo[..]), (&saws, &echo), (&saws, &reverb)] {
+            let knobs = [sound, room, &[(DRIVE, 1.), (6003, amount)]].concat();
             for (id, value) in [(DRIVE + 1, 1.), (6002, 0.5), (6002, 1.)] {
                 check(&format!("a drive of {amount} dB"), &knobs, id, value);
             }
@@ -579,6 +587,22 @@ fn one_that_comes_on_is_empty() {
         .concat();
         let sound = play(&knobs, 12000, &events);
         assert_eq!(loudest(&sound[0][6000..]), 0., "{effect}");
+    }
+    // Their knobs are where they were turned to in the meantime.
+    for (id, value) in [(6304, 0.1), (6308, 0.3), (6503, 0.9), (6602, 0.1)] {
+        let effect = id / 100 * 100;
+        let knobs = [&SAWS[..], &[(effect, 1.), (6302, 0.), (6309, 100.)]].concat();
+        let parameter = Instrument::WaveSynth.parameter(id).unwrap();
+        let there = [&knobs[..], &[(id, parameter.from_unit(value.into()))]].concat();
+        // They look at their knobs in each second step.
+        for end in [3000, 3032] {
+            let switch = [turn(end, effect, 0.), turn(8000, effect, 1.)];
+            let notes = with(chord(20000), &switch);
+            let turned = with(notes.clone(), &[turn(5000, id, value)]);
+            let [wanted, sound] = [play(&there, 24000, &notes), play(&knobs, 24000, &turned)]
+                .map(|sound| sound.map(|side| side[4000..].to_vec()));
+            assert!(is_same(&sound, &wanted, 1e-5), "{id} {end}");
+        }
     }
     // And the same after the whole instrument was off.
     let mut player = Player::new(&knobs);
