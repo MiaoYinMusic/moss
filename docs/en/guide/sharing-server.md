@@ -149,6 +149,8 @@ The page must show `{"moss":1}`.
 
 If this copy of Moss hosts the project locally, choose a server, click **Share Through Server…**, then click **Share Through Server** to confirm. Moss moves the project to the server and creates a new invitation.
 
+If an edit does not fit together with someone else’s and still has to be taken back, Moss waits up to 10 seconds for its author. If the author is still recording then, the project stays on this Mac. Try again when they stop.
+
 ## Invite others
 
 - To invite someone to **one project**, click **Share**, then **Copy**, and send the invitation. The other person opens Moss, chooses **Join** and pastes it.
