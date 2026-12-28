@@ -308,26 +308,71 @@ fn largest_step(samples: &[f32]) -> f32 {
 fn a_new_type_does_not_click() {
     let note = |knobs: &[(u16, f64)], turns: &[_]| {
         let events = [&[on(0, 45)], turns].concat();
-        Player::new(&filter(0, 500., 40., knobs)).left(9600, &events)
+        let sound = Player::new(&filter(0, 500., 40., knobs)).left(9600, &events);
+        largest_step(&sound[2400..])
     };
-    let steps: Vec<_> = (0..TYPES)
-        .map(|kind| largest_step(&note(&[(4201, kind as f64)], &[])[2400..]))
-        .collect();
+    // No type makes the wave much faster than it is.
+    let limit = 1.25 * note(&[(4200, 0.)], &[]);
     for from in 0..TYPES {
+        assert!(note(&[(4201, from as f64)], &[]) < 1.05 / 1.25 * limit);
         for to in 0..TYPES {
             let kind = |kind: usize| kind as f32 / 31.;
             let turns = [turn(4801, 4201, kind(to)), turn(7201, 4201, kind(from))];
-            let sound = note(&[(4201, from as f64)], &turns);
-            let limit = 1.3 * steps[from].max(steps[to]) + 0.003;
-            let there = largest_step(&sound[2400..]);
+            let there = note(&[(4201, from as f64)], &turns);
             assert!(there < limit, "{from} to {to}: {there} after {limit}");
         }
         let turns = [turn(4801, 4200, 0.), turn(7201, 4200, 1.)];
-        let there = largest_step(&note(&[(4201, from as f64)], &turns)[2400..]);
-        assert!(
-            there < 1.3 * steps[from].max(0.02) + 0.003,
-            "{from}: {there}"
-        );
+        let there = note(&[(4201, from as f64)], &turns);
+        assert!(there < limit, "{from}, off and on: {there} after {limit}");
+    }
+}
+
+/// The line of a comb is empty at first. An edge that goes into it comes back one echo later,
+/// when no envelope covers it.
+#[test]
+fn an_echo_does_not_click() {
+    // Low, and it begins where the wave is highest.
+    let wave = [(4112, 90.), (4113, 0.)];
+    let note = |knobs: &[(u16, f64)], events: &[_]| {
+        let events = [&[on(0, 33)], events].concat();
+        Player::new(&[&wave, knobs].concat()).left(24000, &events)
+    };
+    let plain = largest_step(&note(&[], &[])[200..]);
+    for kind in [COMB, COMB_MINUS] {
+        for (cutoff, resonance) in [
+            (40., 100.),
+            (80., 90.),
+            (300., 60.),
+            (1000., 90.),
+            (4000., 95.),
+        ] {
+            let knobs = filter(kind, cutoff, resonance, &[]);
+            let begins = note(&knobs, &[]);
+            let settled = largest_step(&begins[19200..]);
+            // Four places in a period.
+            let comes = |frame| note(&knobs, &[turn(0, 4200, 0.), turn(frame, 4200, 1.)]);
+            let comes = [9600, 9818, 10036, 10254].map(comes);
+            for sound in [&begins].into_iter().chain(&comes) {
+                let there = largest_step(&sound[200..]);
+                assert!(
+                    there < 2. * plain.max(settled),
+                    "{kind} at {cutoff} Hz, {resonance} %: {there} after {plain} and {settled}"
+                );
+            }
+        }
+    }
+}
+
+/// Each voice has a line of its own.
+#[test]
+fn a_chord_in_a_comb_is_the_sum_of_its_notes() {
+    let sound = |notes: &[_]| Player::new(&filter(COMB, 300., 90., &[])).left(9600, notes);
+    let notes = [on(0, 40), on(1000, 47), on(2010, 55)];
+    let chord = sound(&notes);
+    let alone = notes.map(|note| sound(&[note]));
+    for (i, chord) in chord.iter().enumerate() {
+        let sum: f32 = alone.iter().map(|note| note[i]).sum();
+        assert!((chord - sum).abs() < 1e-5, "{i}: {chord} and {sum}");
     }
 }
 
