@@ -99,6 +99,10 @@ pub(crate) struct Looked {
     /// Steps of others that their authors' computers are about to take back, and the one
     /// because of which. They must not hide anything.
     going: BTreeMap<usize, usize>,
+    /// The same from before the start, but both are of one person, who has probably only started
+    /// Moss again between them. Only a second computer would still take one back. So nobody waits
+    /// for that, but what they hide is looked at only when that person has worked on.
+    of_one: BTreeMap<usize, usize>,
     /// Steps before this one have been looked through for `going`. After the start this is what
     /// the log says, so it can be before `told` if 0.2.13 has looked at some.
     searched: usize,
@@ -708,15 +712,9 @@ impl Editor {
     /// Whose Moss probably still has to take something back that does not fit together with the
     /// edit of somebody else. Nobody can do it for them.
     pub fn awaited(&self) -> BTreeSet<PersonId> {
-        let going = self.crossed_going().into_keys();
-        going.map(|place| self.author_of(place)).collect()
-    }
-
-    /// Those of [`Looked::going`] about which the next start has to know.
-    fn crossed_going(&self) -> BTreeMap<usize, usize> {
-        let mut going = self.looked.going.clone();
-        going.retain(|place, reason| self.are_of_two(*place, *reason));
-        going
+        let going = self.looked.going.iter();
+        let going = going.filter(|(place, reason)| self.are_of_two(**place, **reason));
+        going.map(|(place, _)| self.author_of(*place)).collect()
     }
 
     /// What somebody has done before and after they started Moss again looks crossed when it
@@ -785,12 +783,14 @@ impl Editor {
             told_elsewhere: self.looked.told_elsewhere,
             judged: end,
             going: std::mem::take(&mut self.looked.going),
+            of_one: std::mem::take(&mut self.looked.of_one),
             searched: self.history.steps.len(),
             written_going: std::mem::take(&mut self.looked.written_going),
             renewed: self.looked.renewed,
             ..Looked::default()
         };
-        let going = self.crossed_going();
+        let mut going = self.looked.going.clone();
+        going.extend(&self.looked.of_one);
         if has_searched || going != self.looked.written_going {
             self.write_going(going);
         }
@@ -844,8 +844,10 @@ impl Editor {
         let place = |id| self.history.place(id);
         let going = going.iter();
         let going = going.filter_map(|(id, reason)| Some((place(*id)?, place(*reason)?)));
-        self.looked.going = going.collect();
-        self.looked.written_going = self.looked.going.clone();
+        let going: BTreeMap<_, _> = going.collect();
+        self.looked.written_going = going.clone();
+        (self.looked.going, self.looked.of_one) =
+            { going.into_iter() }.partition(|(place, reason)| self.are_of_two(*place, *reason));
         self.looked.searched = self.history.steps.len();
     }
 
@@ -2309,12 +2311,20 @@ impl Editor {
         let history = &self.history;
         let steps = &history.steps;
         let mut going = std::mem::take(&mut self.looked.going);
-        going.retain(|place, _| !history.taken_back.contains_key(&steps[*place].change.id));
+        let mut of_one = std::mem::take(&mut self.looked.of_one);
+        let is_there = |place: &usize| !history.taken_back.contains_key(&steps[*place].change.id);
+        going.retain(|place, _| is_there(place));
+        of_one.retain(|place, _| is_there(place));
+        let is_kept = |place: &usize| history.is_settled(steps[*place].change.id);
         let staying = going.extract_if(.., |place, reason| {
-            history.is_settled(steps[*place].change.id) || self.has_gone_on(*place, *reason)
+            is_kept(place) || self.has_gone_on(*place, *reason)
         });
-
-        let staying: Vec<_> = staying.map(|(place, _)| place).collect();
+        let of_one_staying = of_one.extract_if(.., |place, reason| {
+            is_kept(place) || self.has_gone_on_anywhere(*place, *reason)
+        });
+        let staying: Vec<_> = { staying.chain(of_one_staying) }
+            .map(|(place, _)| place)
+            .collect();
         // After the start also those that 0.2.13 has looked at: it has not written down what it
         // expects.
         let told = self.looked.told;
@@ -2339,13 +2349,13 @@ impl Editor {
             let end = if place < told { place } else { steps.len() };
             let reason = reason.or_else(|| self.will_go(step, &shape, end));
             let reason = reason.filter(|reason| !self.has_gone_on(place, *reason));
-            // As in a log of this version, see [`Self::crossed_going`].
+            // As above, see [`Looked::of_one`]. But 0.2.13 can have looked at that one.
             let reason = reason.filter(|at| place >= told || self.are_of_two(place, *at));
             if let Some(reason) = reason {
                 going.insert(place, reason);
             }
         }
-        self.looked.going = going;
+        (self.looked.going, self.looked.of_one) = (going, of_one);
         staying
     }
 
@@ -2368,8 +2378,19 @@ impl Editor {
     /// and the other one's, and has not taken it back. Here it can look as if it had to go,
     /// because the other one was still there.
     fn has_gone_on(&self, place: usize, reason: usize) -> bool {
+        let session = self.history.steps[place].change.id.session;
+        self.is_decided(place, reason, |change| change.id.session == session)
+    }
+
+    /// The same, but after a new start or on another computer. For [`Looked::of_one`] that is
+    /// enough: somebody can have started Moss again and again since then.
+    fn has_gone_on_anywhere(&self, place: usize, reason: usize) -> bool {
+        let person = self.author_of(place);
+        self.is_decided(place, reason, |change| change.author.person == person)
+    }
+
+    fn is_decided(&self, place: usize, reason: usize, by: impl Fn(&Change) -> bool) -> bool {
         let steps = &self.history.steps;
-        let author = steps[place].change.id.session;
         let has_seen = |step: &Step| {
             let mut both = [place, reason].into_iter().map(|place| steps[place].number);
             both.all(|number| number.is_some_and(|n| n <= step.change.seen))
@@ -2377,7 +2398,7 @@ impl Editor {
         // During a recording nothing is decided. It is after that.
         let has_decided = |step: &&Step| step.change.is_work() && !step.change.is_recording();
         let mut later = steps[place + 1..].iter().filter(has_decided);
-        later.any(|step| step.change.id.session == author && has_seen(step))
+        later.any(|step| by(&step.change) && has_seen(step))
     }
 
     /// What is no longer there because of this change, each with what would have to come

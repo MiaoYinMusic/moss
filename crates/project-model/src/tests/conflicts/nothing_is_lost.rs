@@ -2102,11 +2102,6 @@ fn joined_around_a_restart(is_old: bool) {
     if is_old {
         without_going(&of_anna.project());
     }
-    let log = std::fs::read(of_anna.project().join("changes.log")).unwrap();
-    for logged in read_log(&log).unwrap().0 {
-        // The next start does not wait for them, so the log does not grow by them, either.
-        assert!(!matches!(logged, Logged::Going(_, going) if !going.is_empty()));
-    }
     reopen(&mut band, 0, &of_anna);
     let ben = &mut band.editors[1];
     let joined = ben.join_clips(&[joined, clips[3]]).unwrap();
@@ -2118,6 +2113,60 @@ fn joined_around_a_restart(is_old: bool) {
     let notes = anna.project().notes(source);
     assert_eq!(notes.iter().filter(|n| n.key == 99).count(), 1);
     assert_eq!(outcomes(&told), []);
+}
+
+/// As before, but Anna has written a note in the last of these regions meanwhile. As long as Carla
+/// could have two computers, Anna's Moss does not know whether the second join stays. It does when
+/// Carla works on, also if Anna has closed the song in between, and Carla too.
+#[test]
+fn a_note_under_joins_around_a_restart_comes_back_when_their_author_works_on() {
+    for (is_closed, starts_again) in [(false, false), (true, false), (true, true)] {
+        let of_carla = Scratch::new("joined-over-a-note");
+        let of_anna = Scratch::new("note-under-joins");
+        let mut band = Band::new(3);
+        on_disk(&mut band, 0, &of_anna);
+        on_disk(&mut band, 2, &of_carla);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, BAR, 2 * BAR].map(|start| anna.chords(keys, start, BAR));
+        let way = Way {
+            order: vec![2, 0, 1],
+            late: 0,
+        };
+        way.part(&mut band);
+        let anna = &mut band.editors[0];
+        let source = anna.project().clip(clips[2]).unwrap().source;
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        let joined = band.editors[2].join_clips(&clips[..2]).unwrap();
+        band.editors[2] = editor(2);
+        let open = |session| {
+            let clock = Clock::fixed(1_000_000);
+            let opened = Editor::open_with(&of_carla.project(), person(2), session, clock);
+            opened.unwrap().0
+        };
+        let mut carla = open(900 << 40);
+        let joined = carla.join_clips(&[joined, clips[2]]).unwrap();
+        band.server.extend(carla.unsent().cloned());
+        carla.take_outgoing();
+        band.editors[2] = carla;
+        way.settle(&mut band);
+        if is_closed {
+            reopen(&mut band, 0, &of_anna);
+            way.settle(&mut band);
+        }
+        if starts_again {
+            band.editors[2] = editor(2);
+            band.editors[2] = open(901 << 40);
+        }
+        band.editors[2].rename_track(keys, "Piano").unwrap();
+        way.settle(&mut band);
+        let anna = &band.editors[0];
+        let source = anna.project().clip(joined).unwrap().source;
+        let notes = anna.project().notes(source);
+        let count = notes.iter().filter(|n| n.key == 99).count();
+        assert_eq!(count, 1, "{is_closed} {starts_again}");
+    }
 }
 
 /// Ben has joined the middle region with the first one on his laptop, and with the last one on
