@@ -1,6 +1,11 @@
 //! The Fourier transform for building tables, and for measuring what they sound like.
 
 use moss_sound_kit::sine;
+use std::sync::OnceLock;
+
+/// Half a turn for each length, by its power of two. A table needs hundreds of transforms, but
+/// only a few lengths.
+static TURNS: [OnceLock<Vec<[f64; 2]>>; 32] = [const { OnceLock::new() }; 32];
 
 /// In place, on real and imaginary parts, without scaling. `sign` is -1 from samples to
 /// harmonics and 1 back. The length has to be a power of two.
@@ -20,15 +25,16 @@ pub fn transform(values: &mut [[f64; 2]], sign: f64) {
         }
     }
     // The sine of the kit, because that of the system differs between computers.
-    let turns: Vec<[f64; 2]> = (0..n / 2)
-        .map(|i| i as f64 / n as f64)
-        .map(|x| [sine(x + 0.25), sign * sine(x)])
-        .collect();
+    let turns = TURNS[n.trailing_zeros() as usize].get_or_init(|| {
+        let turn = |x| [sine(x + 0.25), sine(x)];
+        (0..n / 2).map(|i| turn(i as f64 / n as f64)).collect()
+    });
     let mut half = 1;
     while half < n {
         for start in (0..n).step_by(2 * half) {
             for k in 0..half {
-                let turn = turns[k * (n / 2 / half)];
+                let [x, y] = turns[k * (n / 2 / half)];
+                let turn = [x, sign * y];
                 let (a, b) = (values[start + k], values[start + k + half]);
                 let b = [
                     b[0] * turn[0] - b[1] * turn[1],
