@@ -734,40 +734,46 @@ struct Reader<'a> {
     right: &'a [Ramp],
 }
 
-/// Two neighbouring frames, and how far it is from the first to the second.
+/// Two neighbouring frames, and how far it is from the first to the second. The same two of the
+/// next level, and how much of this one is heard.
 #[derive(Clone, Copy)]
 struct Wave<'a> {
-    a: &'a [f32],
-    b: &'a [f32],
+    frames: [&'a [f32]; 2],
+    next: [&'a [f32]; 2],
     shift: u32,
     between: f32,
+    way: f32,
 }
 
 impl Wave<'_> {
     /// Four neighbours, each with its weight for the cubic through them.
     #[inline(always)]
-    fn taps<const TWO: bool>(self, phase: u32) -> [f32; 4] {
+    fn taps<const TWO: bool, const NEXT: bool>(self, phase: u32) -> [f32; 4] {
         const A: [f32; 4] = [-0.5, 1.5, -1.5, 0.5];
         const B: [f32; 4] = [1., -2.5, 2., -0.5];
         const C: [f32; 4] = [-0.5, 0., 0.5, 0.];
         const D: [f32; 4] = [0., 1., 0., 0.];
         let i = (phase >> self.shift) as usize;
         let x = (phase << (32 - self.shift)) as f32 * CYCLE;
-        let a: &[f32; 4] = self.a[i..i + 4].try_into().unwrap();
-        let b: &[f32; 4] = if TWO {
-            self.b[i..i + 4].try_into().unwrap()
-        } else {
-            a
+        let of_level = |[a, b]: [&[f32]; 2]| {
+            let mut samples: [f32; 4] = a[i..i + 4].try_into().unwrap();
+            if TWO {
+                let b: &[f32; 4] = b[i..i + 4].try_into().unwrap();
+                for k in 0..4 {
+                    samples[k] += (b[k] - samples[k]) * self.between;
+                }
+            }
+            samples
         };
-        let mut taps = [0.; 4];
+        let mut taps = of_level(self.frames);
+        if NEXT {
+            let next = of_level(self.next);
+            for k in 0..4 {
+                taps[k] = next[k] + (taps[k] - next[k]) * self.way;
+            }
+        }
         for k in 0..4 {
-            let weight = ((A[k] * x + B[k]) * x + C[k]) * x + D[k];
-            let sample = if TWO {
-                a[k] + (b[k] - a[k]) * self.between
-            } else {
-                a[k]
-            };
-            taps[k] = sample * weight;
+            taps[k] *= ((A[k] * x + B[k]) * x + C[k]) * x + D[k];
         }
         taps
     }
@@ -781,23 +787,36 @@ fn sum(x: [f32; 4]) -> f32 {
 impl<'a> Reader<'a> {
     /// The sum of the unison voices, which are at these phases.
     fn mix(&self, phases: &Phases, left: &mut Lane, right: &mut Lane) {
-        self.mix_level(phases, left, right);
-        if !self.level.is_alone() {
-            let [mut next_left, mut next_right] = [[0.; STEP]; 2];
-            (self.next_level()).mix_level(phases, &mut next_left, &mut next_right);
-            self.blend(left, &next_left);
-            self.blend(right, &next_right);
+        if self.level.is_alone() {
+            return self.mix_level::<false>(phases, left, right);
         }
+        if self.is_next_as_long() {
+            return self.mix_level::<true>(phases, left, right);
+        }
+        self.mix_level::<false>(phases, left, right);
+        let [mut next_left, mut next_right] = [[0.; STEP]; 2];
+        (self.next_level()).mix_level::<false>(phases, &mut next_left, &mut next_right);
+        self.blend(left, &next_left);
+        self.blend(right, &next_right);
     }
 
     /// One unison voice by itself.
     fn read(&self, phases: &[u32; STEP], out: &mut Lane) {
-        self.read_level(phases, out);
-        if !self.level.is_alone() {
-            let mut next = [0.; STEP];
-            self.next_level().read_level(phases, &mut next);
-            self.blend(out, &next);
+        if self.level.is_alone() {
+            return self.read_level::<false>(phases, out);
         }
+        if self.is_next_as_long() {
+            return self.read_level::<true>(phases, out);
+        }
+        self.read_level::<false>(phases, out);
+        let mut next = [0.; STEP];
+        self.next_level().read_level::<false>(phases, &mut next);
+        self.blend(out, &next);
+    }
+
+    /// Then one pass reads both levels, in half of the time.
+    fn is_next_as_long(&self) -> bool {
+        size(self.level.number) == size(self.level.number + 1)
     }
 
     fn next_level(&self) -> Self {
@@ -813,18 +832,18 @@ impl<'a> Reader<'a> {
     }
 
     #[inline(never)]
-    fn mix_level(&self, phases: &Phases, left: &mut Lane, right: &mut Lane) {
+    fn mix_level<const NEXT: bool>(&self, phases: &Phases, left: &mut Lane, right: &mut Lane) {
         self.runs(|samples, frame, is_between| {
             if is_between {
-                self.mix_run::<true>(samples, frame, phases, left, right);
+                self.mix_run::<true, NEXT>(samples, frame, phases, left, right);
             } else {
-                self.mix_run::<false>(samples, frame, phases, left, right);
+                self.mix_run::<false, NEXT>(samples, frame, phases, left, right);
             }
         });
     }
 
     #[inline(always)]
-    fn mix_run<const TWO: bool>(
+    fn mix_run<const TWO: bool, const NEXT: bool>(
         &self,
         samples: Range<usize>,
         frame: usize,
@@ -832,12 +851,12 @@ impl<'a> Reader<'a> {
         left: &mut Lane,
         right: &mut Lane,
     ) {
-        let wave = self.wave(frame, TWO);
+        let wave = self.wave(frame, TWO, NEXT);
         for s in samples {
             let wave = self.at(wave, frame, TWO, s);
             let [mut l, mut r] = [[0.; 4]; 2];
             for (u, (to_left, to_right)) in self.left.iter().zip(self.right).enumerate() {
-                let taps = wave.taps::<TWO>(phases[u][s]);
+                let taps = wave.taps::<TWO, NEXT>(phases[u][s]);
                 let [to_left, to_right] = [to_left, to_right].map(|to| to.at(self.done + s));
                 for k in 0..4 {
                     l[k] += taps[k] * to_left;
@@ -850,14 +869,29 @@ impl<'a> Reader<'a> {
     }
 
     #[inline(never)]
-    fn read_level(&self, phases: &[u32; STEP], out: &mut Lane) {
+    fn read_level<const NEXT: bool>(&self, phases: &[u32; STEP], out: &mut Lane) {
         self.runs(|samples, frame, is_between| {
-            let wave = self.wave(frame, is_between);
-            for s in samples {
-                let wave = self.at(wave, frame, is_between, s);
-                out[s] = sum(wave.taps::<true>(phases[s]));
+            if is_between {
+                self.read_run::<true, NEXT>(samples, frame, phases, out);
+            } else {
+                self.read_run::<false, NEXT>(samples, frame, phases, out);
             }
         });
+    }
+
+    #[inline(always)]
+    fn read_run<const TWO: bool, const NEXT: bool>(
+        &self,
+        samples: Range<usize>,
+        frame: usize,
+        phases: &[u32; STEP],
+        out: &mut Lane,
+    ) {
+        let wave = self.wave(frame, TWO, NEXT);
+        for s in samples {
+            let wave = self.at(wave, frame, TWO, s);
+            out[s] = sum(wave.taps::<TWO, NEXT>(phases[s]));
+        }
     }
 
     /// Adds a unison voice to both sides.
@@ -895,13 +929,17 @@ impl<'a> Reader<'a> {
     }
 
     #[inline(always)]
-    fn wave(&self, frame: usize, is_between: bool) -> Wave<'a> {
+    fn wave(&self, frame: usize, is_between: bool, has_next: bool) -> Wave<'a> {
         let level = self.level.number;
+        let frames = |level| {
+            [frame, frame + usize::from(is_between)].map(|frame| self.table.cycle(level, frame))
+        };
         Wave {
-            a: self.table.cycle(level, frame),
-            b: (self.table).cycle(level, frame + usize::from(is_between)),
+            frames: frames(level),
+            next: frames(level + usize::from(has_next)),
             shift: 32 - size(level).trailing_zeros(),
             between: 0.,
+            way: 1.,
         }
     }
 
@@ -912,7 +950,12 @@ impl<'a> Reader<'a> {
         } else {
             0.
         };
-        Wave { between, ..wave }
+        let way = self.level.way.at(self.done + sample);
+        Wave {
+            between,
+            way,
+            ..wave
+        }
     }
 }
 
