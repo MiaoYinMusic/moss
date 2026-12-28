@@ -102,3 +102,37 @@ impl<const N: usize> Numbers<N> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    /// The numbers and the word that they are there come from another thread.
+    #[test]
+    fn the_first_answer_is_whole() {
+        let passing = Passing {
+            stage: Stage::Over,
+            way: 1.,
+            level: 1.,
+        };
+        let view = View {
+            moved: [1.; _],
+            envelopes: [passing; 3],
+            lfos: [1.; 4],
+            voices: 1,
+        };
+        for _ in 0..3000 {
+            let shown = Shown::default();
+            let first = thread::scope(|scope| {
+                scope.spawn(|| shown.write(&view));
+                loop {
+                    if let Some(first) = shown.read() {
+                        break first;
+                    }
+                }
+            });
+            assert_eq!(first, view);
+        }
+    }
+}
