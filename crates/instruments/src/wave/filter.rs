@@ -198,6 +198,11 @@ const LINE: usize = 8192;
 /// Each voice has room for two combs, because a new one begins while the old one goes.
 pub const ECHOES: usize = 2 * LINE;
 
+/// How many samples a sound takes to get into an empty comb: 1 ms, as a note with the usual
+/// Attack. An edge would come back one echo later, when no envelope covers it. In 5 ms no edge
+/// is left at all, but a string that is plucked for 5 ms would be 15 dB softer.
+const RISE: f32 = 96.;
+
 /// How many steps a new type takes to come in: 5 ms.
 const FADE: usize = 8;
 
@@ -269,15 +274,15 @@ impl Core {
                     let before = |samples: usize| line[(self.written + LINE - samples) % LINE];
                     let [near, far] = [before(whole), before(whole + 1)];
                     let level = 1. - DARK * back.abs();
-                    let mut out = [lanes[0][s], lanes[1][s]];
-                    for c in 0..2 {
+                    let way = (self.written as f32 / RISE).min(1.);
+                    for (c, lane) in lanes.iter_mut().enumerate() {
                         let echo = near[c] + (far[c] - near[c]) * between;
                         self.state[0][c] += DARK * (echo - self.state[0][c]);
-                        let sum = out[c] + back * self.state[0][c];
-                        out[c] = if sum.abs() < 1e-20 { 0. } else { sum };
+                        let echo = back * self.state[0][c];
+                        let into = lane[s] * way + echo;
+                        line[self.written % LINE][c] = if into.abs() < 1e-20 { 0. } else { into };
+                        lane[s] = (lane[s] + echo) * level;
                     }
-                    line[self.written % LINE] = out;
-                    [lanes[0][s], lanes[1][s]] = out.map(|x| x * level);
                     self.written += 1;
                 }
             }
