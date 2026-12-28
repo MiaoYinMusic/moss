@@ -321,10 +321,13 @@ impl Player {
                     self.voices.iter_mut().for_each(Voice::pedal_up);
                 }
             }
+            // All ends at once, or all keys go up. The pedal and the wheels stay.
             NoteKind::Control {
                 controller: 120, ..
-            } => self.silence(),
-            // All keys go up, but the pedal and the wheels stay.
+            } => {
+                self.keys.fill(0);
+                self.cut();
+            }
             NoteKind::Control {
                 controller: 123, ..
             } => {
@@ -420,6 +423,13 @@ impl Player {
         }
     }
 
+    /// Nothing sounds any more.
+    fn cut(&mut self) {
+        self.voices.clear();
+        self.halves = Default::default();
+        self.effects = Effects;
+    }
+
     /// Behind a block of so many frames, if somebody looks.
     fn show(&mut self, frames: usize) {
         let shown = &self.shared.shown;
@@ -482,9 +492,7 @@ fn from_0_to_1(value: f32) -> f64 {
 impl AudioProcessor for Player {
     fn silence(&mut self) {
         self.reset();
-        self.voices.clear();
-        self.halves = Default::default();
-        self.effects = Effects;
+        self.cut();
         self.level = None;
         self.done = STEP;
         self.started = 0;
