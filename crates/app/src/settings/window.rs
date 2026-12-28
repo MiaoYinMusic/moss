@@ -758,8 +758,8 @@ fn realtime_guide() -> String {
     format!("{}#{REALTIME_SECTION}", crate::updates::page(LINUX_GUIDE))
 }
 
-/// `midi_problem` says that Linux has none yet.
-const HAS_MIDI_INPUTS: bool = !cfg!(target_os = "linux");
+/// Elsewhere `midi_problem` says that there are none yet.
+const HAS_MIDI_INPUTS: bool = cfg!(target_os = "macos");
 
 fn no_midi_hint() -> String {
     let key = Command::of::<ToggleMusicalTyping>().key_hint();
@@ -2016,18 +2016,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    #[cfg(not(target_os = "linux"))]
-    fn the_no_midi_hint_names_the_mac_key() {
-        assert_eq!(
-            no_midi_hint(),
-            "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K)."
-        );
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn the_no_midi_hint_names_the_linux_key() {
-        assert_eq!(no_midi_hint(), "Use your computer keyboard (Ctrl+K).");
+    fn only_a_mac_is_told_to_connect_a_midi_keyboard() {
+        let hint = match std::env::consts::OS {
+            "macos" => {
+                "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K)."
+            }
+            "linux" => "Use your computer keyboard (Ctrl+K).",
+            _ => "Use your computer keyboard (⌘K).",
+        };
+        assert_eq!(no_midi_hint(), hint);
     }
 
     #[gpui::test]
