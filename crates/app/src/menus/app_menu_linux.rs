@@ -754,7 +754,7 @@ mod tests {
     fn menus(cx: &mut TestAppContext) -> (Vec<OwnedMenu>, Vec<StripMenu>) {
         cx.update(|cx| {
             let update = Version::parse("9.8.7");
-            cx.set_menus(app_menus(&recents(), update));
+            cx.set_menus(app_menus(&recents(), &[], &[], update, Default::default()));
             let given = cx.get_menus().expect("the menus are set");
             (given.clone(), strip_menus(given))
         })
@@ -818,29 +818,29 @@ mod tests {
             ("File", "Open Recent > Other".to_owned()),
             (
                 "File",
-                format!("Import > {}", Command::of::<ImportMidi>().label),
+                format!("Import > {}", Command::of::<ImportMidi>().label()),
             ),
             (
                 "File",
-                format!("Export > {}", Command::of::<ExportTrack>().label),
+                format!("Export > {}", Command::of::<ExportTrack>().label()),
             ),
             (
                 "File",
-                format!("Export > {}", Command::of::<ExportMidi>().label),
+                format!("Export > {}", Command::of::<ExportMidi>().label()),
             ),
             (
                 "File",
-                format!("Bounce > {}", Command::of::<BounceTrack>().label),
+                format!("Bounce > {}", Command::of::<BounceTrack>().label()),
             ),
             (
                 "Functions",
-                format!("Takes > {}", Command::of::<ToggleTakes>().label),
+                format!("Takes > {}", Command::of::<ToggleTakes>().label()),
             ),
             (
                 "Mix",
                 format!(
                     "Delete Automation > {}",
-                    Command::of::<DeleteAllAutomation>().label
+                    Command::of::<DeleteAllAutomation>().label()
                 ),
             ),
         ] {
@@ -910,7 +910,7 @@ mod tests {
             let library = cx.update(|cx| {
                 bind_keys(cx);
                 listen(cx);
-                cx.set_menus(app_menus(&[], None));
+                cx.set_menus(app_menus(&[], &[], &[], None, Default::default()));
                 let devices = SessionDevices::new(parts.profile.clone(), parts.keyboards.clone());
                 devices.attach(&document);
                 settings_window::install(parts.folder().into(), Rc::new(devices), cx);
@@ -1018,7 +1018,7 @@ mod tests {
                 }
             });
             r.cx.run_until_parked();
-            let label = Command::of::<DeleteAllAutomation>().label;
+            let label = Command::of::<DeleteAllAutomation>().label();
             assert_eq!(label, "Delete All Track Automation");
             assert_eq!(Command::of::<DeleteAllAutomation>().key_hint(), "");
 
@@ -1125,7 +1125,7 @@ mod tests {
             r.select_a_region();
             let name = r.project().tracks_in_order()[0].name.clone();
             let field = r.rename_track();
-            let new_tracks = Command::of::<NewTracks>().label;
+            let new_tracks = Command::of::<NewTracks>().label();
 
             click(r.cx, "app-menu Edit");
             assert!(r.cx.debug_bounds("Copy").is_some());
@@ -1340,7 +1340,7 @@ mod tests {
             cx.update(|cx| {
                 bind_keys(cx);
                 listen(cx);
-                cx.set_menus(app_menus(&[], None));
+                cx.set_menus(app_menus(&[], &[], &[], None, Default::default()));
                 let devices = SessionDevices::new(parts.profile.clone(), parts.keyboards.clone());
                 settings_window::install(parts.folder().into(), Rc::new(devices), cx);
             });
@@ -1424,7 +1424,7 @@ mod tests {
             let r = project(cx);
             r.cx.simulate_resize(size(px(1440.0), px(300.0)));
             r.cx.run_until_parked();
-            let target = Command::of::<CreateMarker>().label;
+            let target = Command::of::<CreateMarker>().label();
             let downs = r.cx.update(|window, cx| {
                 let menus = strip_menus(cx.get_menus().unwrap());
                 let navigate = menus.iter().find(|menu| menu.name == "Navigate").unwrap();
@@ -1497,7 +1497,7 @@ mod tests {
             let parts = support::Rig::without_project("strip-host");
             cx.update(|cx| {
                 listen(cx);
-                cx.set_menus(app_menus(&[], None));
+                cx.set_menus(app_menus(&[], &[], &[], None, Default::default()));
                 let devices = SessionDevices::new(parts.profile.clone(), parts.keyboards.clone());
                 settings_window::install(parts.folder().into(), Rc::new(devices), cx);
             });

@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use gpui::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, Modifiers,
-    OperatingSystem, actions,
+    actions,
 };
 use moss_project_model::{Alternative, ChangeId, OverlappingAudio, OverlappingMidi};
 use moss_project_session::{KeyPress, Template};
@@ -455,9 +455,9 @@ pub(crate) fn pressed(mac: &str) -> String {
 #[cfg(test)]
 pub(crate) fn pressed_keystroke(mac: &str) -> Keystroke {
     let os = if cfg!(target_os = "linux") {
-        OperatingSystem::Linux
+        gpui::OperatingSystem::Linux
     } else {
-        OperatingSystem::Mac
+        gpui::OperatingSystem::Mac
     };
     Keystroke::parse_with_os(&bound(mac), os).expect("a valid key")
 }
@@ -544,7 +544,7 @@ impl Command {
 #[cfg(not(target_os = "linux"))]
 pub fn written(mac: &str) -> String {
     let Keystroke { modifiers, key, .. } =
-        Keystroke::parse_with_os(mac, OperatingSystem::Mac).expect("a valid key");
+        Keystroke::parse_with_os(mac, gpui::OperatingSystem::Mac).expect("a valid key");
     let mut text = held(modifiers);
     match key.as_str() {
         "space" => text.push_str(t!("Space" as key)),
@@ -1157,7 +1157,7 @@ mod tests {
         let mut clashes = Vec::new();
         for command in COMMANDS.iter().filter(|command| !command.key.is_empty()) {
             let key = bound(command.key);
-            let keystroke = Keystroke::parse_with_os(&key, OperatingSystem::Mac).unwrap();
+            let keystroke = Keystroke::parse_with_os(&key, gpui::OperatingSystem::Mac).unwrap();
             if !keys.insert(keystroke) {
                 clashes.push(key);
             }
