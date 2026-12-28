@@ -7,7 +7,7 @@ use super::{
     noise::Noise,
     osc::{Aim, Oscillator, Room, UNISON, Warp},
     parameters::Values,
-    step::{FRAMES, Lane, Ramp, STEP},
+    step::{Lane, Ramp, STEP},
     tables::{self, Table},
 };
 use moss_sound_kit::octaves;
@@ -55,11 +55,14 @@ pub struct Voice {
     state: State,
     velocity: f64,
     random: f64,
-    /// In semitones, as the keys. It arrives at its key in so many steps.
+    /// In semitones, as the keys. It arrives at its key in so many frames.
     pub pitch: f64,
     gliding: u32,
-    /// How many steps the next glide takes.
+    /// How many frames the next glide takes.
     glide: u32,
+    /// How many frames have sounded since the last step, or since the glide began. A note can
+    /// begin anywhere in a step, also at its first frame.
+    sounded: u32,
     tones: [Tone; 2],
     sub: Oscillator,
     sub_level: Ramp,
@@ -87,7 +90,7 @@ impl Voice {
         let [random, noise] = [draw(), draw()];
         let sources = sources(start.key, start.velocity, random);
         let values = moved(&sound.knobs, &sources);
-        let glide = glide_steps(values, sound.rate);
+        let glide = glide_frames(values, sound.rate);
         let is_gliding = glide > 0 && start.from != f64::from(start.key);
         let pitch = if is_gliding {
             start.from
@@ -124,6 +127,7 @@ impl Voice {
             pitch,
             gliding: if is_gliding { glide } else { 0 },
             glide,
+            sounded: 0,
             tones,
             sub: Oscillator::new(&[0], sub_aim(values, sound, pitch)),
             sub_level: Ramp::still(level(values, 4160, 4163)),
@@ -140,14 +144,17 @@ impl Voice {
     pub fn next(&mut self, sound: &Sound) {
         let sources = sources(self.key, self.velocity, self.random);
         let values = moved(&sound.knobs, &sources);
-        self.glide = glide_steps(values, sound.rate);
+        self.glide = glide_frames(values, sound.rate);
         let key = f64::from(self.key);
-        if self.gliding > 0 {
-            self.pitch += (key - self.pitch) / f64::from(self.gliding);
-            self.gliding -= 1;
+        if self.gliding > self.sounded {
+            let way = f64::from(self.sounded) / f64::from(self.gliding);
+            self.pitch += (key - self.pitch) * way;
+            self.gliding -= self.sounded;
         } else {
             self.pitch = key;
+            self.gliding = 0;
         }
+        self.sounded = 0;
         for (i, tone) in self.tones.iter_mut().enumerate() {
             tone.unison.follow(UnisonKnobs::new(values, i));
             let [left, right] = sides(values, i);
@@ -218,6 +225,7 @@ impl Voice {
             }
             before = after;
         }
+        self.sounded += n as u32 / 2;
     }
 
     pub fn is_over(&self) -> bool {
@@ -242,6 +250,7 @@ impl Voice {
         self.key = key;
         self.state = State::Held;
         self.gliding = self.glide;
+        self.sounded = 0;
     }
 
     pub fn key_up(&mut self, has_pedal: bool) {
@@ -306,8 +315,8 @@ fn cycles(phase: f64) -> u32 {
     (phase * 4294967296.) as u64 as u32
 }
 
-fn glide_steps(values: &Values, rate: f64) -> u32 {
-    (values.of(4003) * 0.001 * rate / FRAMES as f64).round() as u32
+fn glide_frames(values: &Values, rate: f64) -> u32 {
+    (values.of(4003) * 0.001 * rate).round() as u32
 }
 
 /// 1 at full velocity. The knob says how much of it a soft key loses.

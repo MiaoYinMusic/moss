@@ -233,13 +233,13 @@ fn samples_are_the_same_everywhere() {
         .map(|w| [44100., 48000.].map(|rate| hash(w, rate)))
         .collect();
     let expected = [
-        [0x46c3b7c80135b5f4, 0x7712fdbed412cc72],
-        [0xc852ccc7de40f9e9, 0x74dc295008581145],
-        [0xe3127c78ef2f4571, 0x3b69bb02b3da7f26],
-        [0xaff0809b1c201ab9, 0xdd69042dde640887],
-        [0xf64320c079604981, 0x8af8ead9cd9198b8],
-        [0x82ff7544d79f03a5, 0x66cbe09efc195383],
-        [0xe710ca11afc59825, 0x124320a469722122],
+        [0x66b663d0f26bdfad, 0x70db4bff675f5077],
+        [0x16eec250f0bc17f3, 0x4b87e8f6f9717d12],
+        [0xef99c49f9857cae4, 0x214d661a0ce0f887],
+        [0x5eb3627ba46f3909, 0x9e9fadb4c01e26f8],
+        [0x054ed857d77b8d9e, 0x1a31bb1624b2ef83],
+        [0x0feae50910d6d02b, 0xfcdf285eb4e63ece],
+        [0x478ad11eb55917ca, 0xc2c360e1b12e2c68],
     ];
     assert_eq!(hashes, expected, "{hashes:#018x?}");
 }
@@ -419,6 +419,56 @@ fn glide_and_legato() {
         assert_eq!(level < 0.2, starts, "mode {mode}: {level}");
         assert_eq!(level > 0.95, !starts, "mode {mode}: {level}");
     }
+}
+
+/// A step has 32 frames, and a glide goes on from step to step.
+#[test]
+fn a_glide_does_not_hear_where_in_a_step_it_begins() {
+    let decibels = |a: &[f32], b: &[f32]| {
+        let apart: Vec<_> = a.iter().zip(b).map(|(a, b)| a - b).collect();
+        20. * (rms(&apart) / rms(a)).max(1e-9).log10()
+    };
+    for (mode, first_up) in [(POLY, 4700), (LEGATO, 5000)] {
+        let sound = |wait: usize| {
+            let mut player = Player::new(&[(4002, mode), (4003, 100.), (4113, 0.), (4304, 5.)]);
+            player.left(wait, &[]);
+            let mut notes = [on(0, 60), on(4800, 72), off(first_up, 60)];
+            notes.sort_by_key(|note| note.offset);
+            // Where it has arrived, its phase tells how long it took.
+            player.left(19200, &notes).split_off(4800 + 9600)
+        };
+        let first = sound(0);
+        for wait in 1..=32 {
+            let there = decibels(&first, &sound(wait));
+            assert!(there < -40., "mode {mode}, {wait} frames later: {there:.1}");
+        }
+    }
+}
+
+/// The pedal holds what the keys let go, so a key that comes while it is down overlaps.
+#[test]
+fn the_pedal_counts_as_a_key_in_legato() {
+    let knobs = [(4002, LEGATO), (4003, 200.), (4300, 100.), (4304, 1.)];
+    let sound = |pedal_up| {
+        let mut notes = [
+            on(0, 60),
+            pedal(1000, 1.),
+            off(20000, 60),
+            pedal(pedal_up, 0.),
+            on(48000, 72),
+        ];
+        notes.sort_by_key(|note| note.offset);
+        Player::new(&knobs).left(96000, &notes)
+    };
+    let start = |sound: &[f32]| rms(&sound[48400..48600]) / rms(&sound[90000..]);
+    // It glides without a new attack, and one who lifts the pedal before hears a new note.
+    let held = sound(50000);
+    assert!(start(&held) > 0.95);
+    let middle = 48000 + 4800;
+    assert!((pitch(&held[middle - 480..middle + 480]) - 66.).abs() < 0.05);
+    let lifted = sound(47000);
+    assert!(start(&lifted) < 0.2);
+    assert!((pitch(&lifted[middle - 480..middle + 480]) - 72.).abs() < 0.05);
 }
 
 #[test]
