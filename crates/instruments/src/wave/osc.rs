@@ -40,9 +40,9 @@ impl Warp {
     pub const NAMES: [&str; 7] = ["Off", "Bend", "Sync", "Mirror", "Fold", "Pulse Width", "FM"];
 }
 
-/// What an oscillator does in a step. `position`, `amount` and `other_position` are where it
-/// arrives at the end, in a straight line. The rest counts from the start of the step, and a
-/// new `table` or `warp` fades in.
+/// What an oscillator does in a step. Positions, amount and gains are where it arrives at the
+/// end, in a straight line. An increment counts from the start of the step, and a new table or
+/// warp fades in.
 ///
 /// A phase has 2^32 parts, and an increment is how many of them pass in a sample at twice the
 /// rate.
@@ -69,15 +69,9 @@ pub struct Aim {
 
 /// Room to work in. One is enough for all voices, because they take turns.
 pub struct Room {
-    /// Where each unison voice is, sample by sample.
+    /// Where each unison voice is, sample by sample, and the same after the warp.
     plain: Phases,
-    /// The same after the warp, and for Sync the start that comes next.
     warped: Phases,
-    next: Phases,
-    /// How much of that is heard already.
-    weight: [Lane; UNISON],
-    /// What FM hears.
-    other: [Lane; UNISON],
 }
 type Phases = [[u32; STEP]; UNISON];
 
@@ -86,9 +80,18 @@ impl Default for Room {
         Self {
             plain: [[0; STEP]; UNISON],
             warped: [[0; STEP]; UNISON],
-            next: [[0; STEP]; UNISON],
-            weight: [[0.; STEP]; UNISON],
-            other: [[0.; STEP]; UNISON],
+        }
+    }
+}
+
+impl Room {
+    /// Moves the phases of so many unison voices.
+    #[inline(always)]
+    fn warp(&mut self, count: usize, amounts: &[f32], warp: impl Fn(u32, f32) -> u32) {
+        for (plain, warped) in self.plain[..count].iter().zip(&mut self.warped) {
+            for ((warped, phase), amount) in warped.iter_mut().zip(plain).zip(amounts) {
+                *warped = warp(*phase, *amount);
+            }
         }
     }
 }
@@ -188,9 +191,7 @@ impl Oscillator {
     ) {
         debug_assert!(done + n <= STEP);
         for (u, phases) in room.plain[..self.count].iter_mut().enumerate() {
-            for (s, phase) in phases[..n].iter_mut().enumerate() {
-                *phase = moved_on(self.phase[u], self.aim.increment[u], s);
-            }
+            fill(&mut phases[..n], self.phase[u], self.aim.increment[u]);
         }
         self.sound(&self.look, done, n, room, left, right);
         if self.fading > 0 {
@@ -228,39 +229,30 @@ impl Oscillator {
             left: &self.left[..self.count],
             right: &self.right[..self.count],
         };
-        let mut amount = [0.; STEP];
-        for (s, amount) in amount[..n].iter_mut().enumerate() {
+        let mut amounts = [0.; STEP];
+        for (s, amount) in amounts[..n].iter_mut().enumerate() {
             *amount = self.amount.at(done + s);
         }
-        let voices = 0..self.count;
+        let amounts = &amounts[..n];
         match look.warp {
             Warp::Off => reader.mix(&room.plain, left, right),
             Warp::Bend => {
-                for u in voices {
-                    for s in 0..n {
-                        let phase = room.plain[u][s];
-                        room.warped[u][s] = shifted(phase, amount[s] * BEND * sine(phase));
-                    }
-                }
+                room.warp(self.count, amounts, |phase, amount| {
+                    shifted(phase, amount * BEND * sine(phase))
+                });
                 reader.mix(&room.warped, left, right);
             }
             Warp::PulseWidth => {
-                for u in voices {
-                    for s in 0..n {
-                        let phase = room.plain[u][s];
-                        room.warped[u][s] = shifted(phase, narrowed(phase, amount[s]));
-                    }
-                }
+                room.warp(self.count, amounts, |phase, amount| {
+                    shifted(phase, narrowed(phase, amount))
+                });
                 reader.mix(&room.warped, left, right);
             }
             Warp::Mirror => {
-                for u in voices {
-                    for s in 0..n {
-                        // There and back in a cycle, slowly where it turns.
-                        let there = 0.5 - 0.5 * cosine(room.plain[u][s]);
-                        room.warped[u][s] = shifted(0, there);
-                    }
-                }
+                // There and back in a cycle, slowly where it turns.
+                room.warp(self.count, amounts, |phase, _| {
+                    shifted(0, 0.5 - 0.5 * cosine(phase))
+                });
                 reader.mix(&room.warped, left, right);
                 let [mut plain_left, mut plain_right] = [[0.; STEP]; 2];
                 let plain = Reader {
@@ -268,29 +260,26 @@ impl Oscillator {
                     ..reader
                 };
                 plain.mix(&room.plain, &mut plain_left, &mut plain_right);
-                for s in 0..n {
-                    let way = amount[s].abs();
+                for (s, amount) in amounts.iter().enumerate() {
+                    let way = amount.abs();
                     left[s] = plain_left[s] + (left[s] - plain_left[s]) * way;
                     right[s] = plain_right[s] + (right[s] - plain_right[s]) * way;
                 }
             }
-            Warp::Sync => {
-                self.synced(done, n, room);
-                reader.each(left, right, |u, s, wave| {
-                    let [weight, now] = [room.weight[u][s], wave.sample(room.warped[u][s])];
-                    if weight > 0. {
-                        now + (wave.sample(room.next[u][s]) - now) * weight
-                    } else {
-                        now
+            Warp::Sync => self.sync(reader, room, left, right),
+            Warp::Fold => {
+                [*left, *right] = [[0.; STEP]; 2];
+                for (u, phases) in room.plain[..self.count].iter().enumerate() {
+                    let mut wave = [0.; STEP];
+                    reader.read(phases, &mut wave);
+                    for (sample, amount) in wave.iter_mut().zip(amounts) {
+                        let amount = amount.abs();
+                        let folded = sine(shifted(0, *sample * fold(amount) * 0.25));
+                        *sample += (folded * 0.7 - *sample) * (4. * amount).min(1.);
                     }
-                });
+                    reader.add(u, &wave, left, right);
+                }
             }
-            Warp::Fold => reader.each(left, right, |u, s, wave| {
-                let plain = wave.sample(room.plain[u][s]);
-                let amount = amount[s].abs();
-                let folded = sine(shifted(0, plain * fold(amount) * 0.25));
-                plain + (folded * 0.7 - plain) * (4. * amount).min(1.)
-            }),
             Warp::Fm => {
                 let other = Reader {
                     table: look.second.0,
@@ -298,12 +287,19 @@ impl Oscillator {
                     position: self.other_position,
                     ..reader
                 };
-                let increment = &self.aim.other_increment;
-                other.apart(&self.other_phase, increment, &mut room.other);
-                for u in voices {
-                    for s in 0..n {
-                        let shift = room.other[u][s] * deviation(amount[s]);
-                        room.warped[u][s] = shifted(room.plain[u][s], shift);
+                for u in 0..self.count {
+                    let mut phases = [0; STEP];
+                    let mut wave = [0.; STEP];
+                    fill(
+                        &mut phases[..n],
+                        self.other_phase[u],
+                        self.aim.other_increment[u],
+                    );
+                    other.read(&phases, &mut wave);
+                    let samples = room.plain[u].iter().zip(&wave).zip(amounts);
+                    for (warped, ((phase, wave), amount)) in room.warped[u].iter_mut().zip(samples)
+                    {
+                        *warped = shifted(*phase, wave * deviation(*amount));
                     }
                 }
                 reader.mix(&room.warped, left, right);
@@ -314,19 +310,34 @@ impl Oscillator {
     /// The cycle runs faster and begins again with each cycle of the note. The jump of a hard
     /// sync would have wrong tones, so the new start fades in under the end of the old one,
     /// for as long as the pitch needs.
-    fn synced(&self, done: usize, n: usize, room: &mut Room) {
+    fn sync(&self, reader: Reader, room: &Room, left: &mut Lane, right: &mut Lane) {
         let width = (self.aim.increment[0] as f32 * CYCLE * 24.).clamp(0.0625, 0.5);
-        let ratio = Ramp::still(sync_ratio(self.amount.from)).to(sync_ratio(self.amount.at(STEP)));
-        for u in 0..self.count {
-            for s in 0..n {
-                let phase = room.plain[u][s];
-                let ratio = (ratio.at(done + s) * 65536.) as u32;
-                let warped = ((u64::from(phase) * u64::from(ratio)) >> 16) as u32;
-                room.warped[u][s] = warped;
-                room.next[u][s] = warped.wrapping_sub(ratio << 16);
+        let line = Ramp::still(sync_ratio(self.amount.from)).to(sync_ratio(self.amount.at(STEP)));
+        let mut ratios = [0; STEP];
+        for (s, ratio) in ratios[..reader.n].iter_mut().enumerate() {
+            *ratio = (line.at(reader.done + s) * 65536.) as u32;
+        }
+        [*left, *right] = [[0.; STEP]; 2];
+        for (u, plain) in room.plain[..self.count].iter().enumerate() {
+            let [mut now, mut next] = [[0; STEP]; 2];
+            let mut weights = [0.; STEP];
+            for s in 0..STEP {
+                let (phase, ratio) = (plain[s], ratios[s]);
+                now[s] = ((u64::from(phase) * u64::from(ratio)) >> 16) as u32;
+                next[s] = now[s].wrapping_sub(ratio << 16);
                 let way = (phase as f32 * CYCLE - (1. - width)) / width;
-                room.weight[u][s] = ease(way.clamp(0., 1.));
+                weights[s] = ease(way.clamp(0., 1.));
             }
+            let mut wave = [0.; STEP];
+            reader.read(&now, &mut wave);
+            if weights[..reader.n].iter().any(|weight| *weight > 0.) {
+                let mut start = [0.; STEP];
+                reader.read(&next, &mut start);
+                for s in 0..STEP {
+                    wave[s] += (start[s] - wave[s]) * weights[s];
+                }
+            }
+            reader.add(u, &wave, left, right);
         }
     }
 }
@@ -424,6 +435,15 @@ fn steep(table: &Table, level: usize, position: Ramp) -> f32 {
     at(position.from).max(at(position.at(STEP)))
 }
 
+/// From here on, sample by sample.
+#[inline(always)]
+fn fill(phases: &mut [u32], start: u32, increment: u32) {
+    for (s, phase) in phases.iter_mut().enumerate() {
+        *phase = moved_on(start, increment, s);
+    }
+}
+
+#[inline(always)]
 fn moved_on(phase: u32, increment: u32, samples: usize) -> u32 {
     phase.wrapping_add(increment.wrapping_mul(samples as u32))
 }
@@ -513,11 +533,6 @@ struct Wave<'a> {
 }
 
 impl Wave<'_> {
-    #[inline(always)]
-    fn sample(self, phase: u32) -> f32 {
-        sum(self.taps::<true>(phase))
-    }
-
     /// Four neighbours, each with its weight for the cubic through them.
     #[inline(always)]
     fn taps<const TWO: bool>(self, phase: u32) -> [f32; 4] {
@@ -591,42 +606,26 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The same, but `shape` makes the sample of a unison voice from the wave.
-    #[inline(always)]
-    fn each(
-        &self,
-        left: &mut Lane,
-        right: &mut Lane,
-        shape: impl Fn(usize, usize, Wave<'a>) -> f32,
-    ) {
+    /// One unison voice by itself.
+    #[inline(never)]
+    fn read(&self, phases: &[u32; STEP], out: &mut Lane) {
         self.runs(|samples, frame, is_between| {
             let wave = self.wave(frame, is_between);
             for s in samples {
                 let wave = self.at(wave, frame, is_between, s);
-                let [mut l, mut r] = [0.; 2];
-                for (u, (to_left, to_right)) in self.left.iter().zip(self.right).enumerate() {
-                    let sample = shape(u, s, wave);
-                    l += sample * to_left.at(self.done + s);
-                    r += sample * to_right.at(self.done + s);
-                }
-                left[s] = l;
-                right[s] = r;
+                out[s] = sum(wave.taps::<true>(phases[s]));
             }
         });
     }
 
-    /// Each unison voice by itself.
-    #[inline(never)]
-    fn apart(&self, phase: &[u32; UNISON], increment: &[u32; UNISON], out: &mut [Lane; UNISON]) {
-        self.runs(|samples, frame, is_between| {
-            let wave = self.wave(frame, is_between);
-            for (u, out) in out[..self.left.len()].iter_mut().enumerate() {
-                for s in samples.clone() {
-                    let wave = self.at(wave, frame, is_between, s);
-                    out[s] = wave.sample(moved_on(phase[u], increment[u], s));
-                }
-            }
-        });
+    /// Adds a unison voice to both sides.
+    #[inline(always)]
+    fn add(&self, u: usize, wave: &Lane, left: &mut Lane, right: &mut Lane) {
+        let [to_left, to_right] = [self.left[u], self.right[u]];
+        for s in 0..STEP {
+            left[s] += wave[s] * to_left.at(self.done + s);
+            right[s] += wave[s] * to_right.at(self.done + s);
+        }
     }
 
     /// Calls `run` with all samples that are between the same two frames and the first of
