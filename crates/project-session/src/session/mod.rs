@@ -73,6 +73,8 @@ pub struct Session {
     // A bus selected in the mixer may never have had a row in the tracks area.
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
+    /// The folder of a new song before its first save, until the disk has confirmed that one.
+    saved_from: Option<PathBuf>,
 }
 
 pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is not in the \
@@ -337,6 +339,7 @@ impl Session {
             strip_selection: BTreeSet::new(),
             hidden_strips: BTreeSet::new(),
             is_closed: false,
+            saved_from: None,
         };
         session.recording.open(&mut session.core);
         session.sounds.open(&mut session.core);
@@ -402,15 +405,24 @@ impl Session {
         self.save_as_confirmed(path, true)
     }
 
-    /// Waits until the disk has the song with its audio files.
-    fn flush_song(&mut self) -> std::io::Result<()> {
-        #[cfg(test)]
-        self.recording.wait_for_disk()?;
+    /// Waits until the disk has the song, and after its first save also the names of its audio
+    /// files. Then those of before go.
+    fn flush_song(&mut self) -> Result<(), SessionError> {
+        let failed = |error| SessionError::Io("The project could not be saved", error);
         let Some(folder) = self.core.editor.folder_mut() else {
             return Ok(());
         };
-        project_file::if_possible(project_file::sync_folder(&folder.files()))?;
-        folder.flush()
+        if self.saved_from.is_some() {
+            #[cfg(test)]
+            self.recording.wait_for_disk().map_err(failed)?;
+            let synced = project_file::sync_folder(&folder.files());
+            project_file::if_possible(synced).map_err(failed)?;
+        }
+        folder.flush().map_err(failed)?;
+        if let Some(temporary) = self.saved_from.take() {
+            remove_temporary(&temporary);
+        }
+        Ok(())
     }
 
     /// Call only after asking about [`prepare_to_disconnect`](Self::prepare_to_disconnect).
@@ -450,12 +462,12 @@ impl Session {
                     store.put_file(path)?;
                 }
             }
-            match self.flush_song() {
-                Ok(()) => remove_temporary(&temporary),
-                Err(_) => self.core.notice(
+            self.saved_from = Some(temporary);
+            if self.flush_song().is_err() {
+                self.core.notice(
                     "The disk did not confirm the new project. Check the disk, and then save the \
                      project again.",
-                ),
+                );
             }
         }
         self.core.store = store;
@@ -477,7 +489,11 @@ impl Session {
     /// Cmd-S. Everything is on disk already; this marks the state in the history
     /// and waits for the disk.
     pub fn save(&mut self) -> Result<(), SessionError> {
-        Ok(self.core.editor.save()?)
+        self.core.editor.save()?;
+        match self.saved_from {
+            Some(_) => self.flush_song(),
+            None => Ok(()),
+        }
     }
 
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
@@ -507,10 +523,7 @@ impl Session {
         if let Some(temporary) = self.core.temporary.take() {
             remove_temporary(&temporary);
         }
-        if let Some(folder) = self.core.editor.folder_mut() {
-            let flushed = folder.flush();
-            flushed.map_err(|error| SessionError::Io("The project could not be saved", error))?;
-        }
+        self.flush_song()?;
         match lost.is_empty() {
             true => Ok(()),
             false => Err(SessionError::Say(format!(
