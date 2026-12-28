@@ -629,7 +629,7 @@ impl Files {
         if let Some(transfer) = self.receiving.as_ref().filter(|it| it.file == file) {
             return Some(FileState::Downloading(transfer.fraction));
         }
-        let is_wanted = is_missed || self.wanted.contains(&file);
+        let is_wanted = is_missed || self.wanted.contains(&file) || self.elsewhere.contains(&file);
         match self.asked.get(&file) {
             Some(Asked::Arrived) => Some(FileState::Downloading(1.0)),
             Some(Asked::Absent) if is_alone || !is_wanted => None,

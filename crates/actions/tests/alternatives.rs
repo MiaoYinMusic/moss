@@ -4,9 +4,10 @@
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_model::ChangeId;
+use moss_project_model::{ChangeId, FileHash, NewRecording, TrackKind};
+use moss_project_session::FileState;
 use serde_json::{Value, json};
-use support::{Rig, alternatives_of_ben};
+use support::{Rig, alternatives_of_ben, until};
 
 fn send(d: &mut ActionRunner, r: &mut Rig, request: Value) -> Result<Value, Problem> {
     let request = Request::parse(request)?;
@@ -175,6 +176,55 @@ fn an_agent_goes_on_in_main_when_somebody_else_makes_alternatives() {
     }
     let why = r.edit(|e| e.undo_changes(&[slow])).unwrap_err();
     assert!(why.to_string().contains("own changes"), "{why}");
+}
+
+/// Nothing in Main plays it any more, but Ben’s alternatives do.
+#[test]
+fn an_agent_sees_that_a_file_of_other_alternatives_is_on_its_way() {
+    let mut r = Rig::new("Anna");
+    r.share().unwrap();
+    // Nobody has it here, but as long as she is there, it can still come.
+    let mut cleo = Rig::without_project("Cleo");
+    cleo.join(&r.sharing().invite.clone().unwrap());
+    let file = FileHash([73; 32]);
+    let recording = NewRecording {
+        file,
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    let (track, clip) = r
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            Ok((track, e.add_recording(track, recording, 0, 0, "Solo")?))
+        })
+        .unwrap();
+    until([&mut r, &mut cleo], "sent", |[r, _]| {
+        r.sharing().unsent == 0
+    });
+    let new = alternatives_of_ben(r.editor(), r.folder());
+    r.edit(|e| e.delete_clips(&[clip])).unwrap();
+    until([&mut r, &mut cleo], "nobody needs it", |[r, _]| {
+        r.sharing().unsent == 0 && r.file_state(file) == FileState::Missing
+    });
+    let next = r.editor().seen() + 1..;
+    let new = next.zip(new.into_iter().map(|(_, change)| change));
+    r.edit(|e| e.receive(new)).unwrap();
+    r.edit(|e| e.rename_track(track, "Lead")).unwrap();
+    until([&mut r, &mut cleo], "she waits for it", |[r, _]| {
+        matches!(r.file_state(file), FileState::Downloading(_))
+    });
+    let mut a = ActionRunner::new("Band");
+    let row = read(&mut a, &mut r, json!({"kind":"audio"}))["items"][0].take();
+    assert_eq!(
+        (&row["state"], &row["percent"]),
+        (&json!("downloading"), &json!(0))
+    );
+    assert_eq!(
+        (&row["uses"], &row["used_in"]),
+        (&json!(0), &json!(["Slow", "Gone"]))
+    );
 }
 
 /// A released Moss opens Main and shows nothing else. There is nothing to tell apart.
