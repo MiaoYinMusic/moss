@@ -2118,10 +2118,16 @@ fn joined_around_a_restart(is_old: bool) {
 
 /// As before, but Anna has written a note in the last of these regions meanwhile. As long as Carla
 /// could have two computers, Anna's Moss does not know whether the second join stays. It does when
-/// Carla works on, also if Anna has closed the song in between, and Carla too.
+/// Carla works on, also if Anna has closed the song in between, and Carla too. Or Anna has only
+/// closed it once, before the server had got a cut of hers, and could not look at the joins for good.
 #[test]
 fn a_note_under_joins_around_a_restart_comes_back_when_their_author_works_on() {
-    for (is_closed, starts_again) in [(false, false), (true, false), (true, true)] {
+    for (closings, starts_again, is_cut) in [
+        (0, false, false),
+        (2, false, false),
+        (2, true, false),
+        (1, true, true),
+    ] {
         let of_carla = Scratch::new("joined-over-a-note");
         let of_anna = Scratch::new("note-under-joins");
         let mut band = Band::new(3);
@@ -2130,7 +2136,7 @@ fn a_note_under_joins_around_a_restart_comes_back_when_their_author_works_on() {
         let anna = &mut band.editors[0];
         let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
         let keys = keys.unwrap();
-        let clips = [0, BAR, 2 * BAR].map(|start| anna.chords(keys, start, BAR));
+        let clips = [0, 1, 2, 4].map(|bar| anna.chords(keys, bar * BAR, BAR));
         let way = Way {
             order: vec![2, 0, 1],
             late: 0,
@@ -2151,24 +2157,34 @@ fn a_note_under_joins_around_a_restart_comes_back_when_their_author_works_on() {
         band.server.extend(carla.unsent().cloned());
         carla.take_outgoing();
         band.editors[2] = carla;
-        way.settle(&mut band);
-        for _ in 0..2 {
-            if is_closed {
-                reopen(&mut band, 0, &of_anna);
-                way.settle(&mut band);
-            }
+        if is_cut {
+            let anna = &mut band.editors[0];
+            anna.split_clips(&clips[3..], 4 * BAR + BEAT).unwrap();
+            let news = (1..).zip(band.server.iter().cloned());
+            anna.receive(news.skip(anna.seen() as usize)).unwrap();
+            anna.settle_crossings().unwrap();
+            band.server.extend(anna.take_outgoing());
+        } else {
+            way.settle(&mut band);
         }
+        for _ in 0..closings {
+            reopen(&mut band, 0, &of_anna);
+            way.settle(&mut band);
+        }
+        let count_notes = |band: &Band| {
+            let project = band.editors[0].project();
+            let notes = project.notes(project.clip(joined).unwrap().source);
+            notes.iter().filter(|n| n.key == 99).count()
+        };
+        let before = count_notes(&band);
         if starts_again {
             band.editors[2] = editor(2);
             band.editors[2] = open(901 << 40);
         }
         band.editors[2].rename_track(keys, "Piano").unwrap();
         way.settle(&mut band);
-        let anna = &band.editors[0];
-        let source = anna.project().clip(joined).unwrap().source;
-        let notes = anna.project().notes(source);
-        let count = notes.iter().filter(|n| n.key == 99).count();
-        assert_eq!(count, 1, "{is_closed} {starts_again}");
+        let counts = (before, count_notes(&band));
+        assert_eq!(counts, (0, 1), "{closings} {starts_again} {is_cut}");
     }
 }
 

@@ -1648,7 +1648,8 @@ impl Editor {
                             || matches!(self.birth(w.object), Some(Birth::SongSection { .. }))
                     }))
         });
-        let news = news.filter(|place| !self.looked.going.contains_key(place));
+        let Looked { going, of_one, .. } = &self.looked;
+        let news = news.filter(|at| !going.contains_key(at) && !of_one.contains_key(at));
         let mut news: Vec<_> = news.chain(staying).collect();
         let revealed: Vec<_> = news
             .iter()
@@ -2340,6 +2341,7 @@ impl Editor {
             if !step.has_arrived
                 || !step.change.is_looked_after()
                 || history.is_settled(step.change.id)
+                || of_one.contains_key(&place)
             {
                 continue;
             }
