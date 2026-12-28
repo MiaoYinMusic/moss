@@ -1055,6 +1055,42 @@ fn nobody_leaves_before_the_settings_are_on_the_disk() {
     assert_eq!(plugin.knob(), 99);
 }
 
+/// For a window that does not show alternatives.
+#[test]
+fn a_song_that_opens_in_main_loses_nothing() {
+    let (mut rig, keys, _) = song();
+    let slow = rig.new_alternative("Slow").unwrap();
+    rig.edit(|e| e.rename_track(keys, "Lead")).unwrap();
+    let [main, there] = [ChangeId::MAIN, slow].map(|id| {
+        rig.open_alternative(id).unwrap();
+        rig.project().clone()
+    });
+    let all = rig.editor().alternatives();
+    rig.open();
+    let before = log(&rig);
+
+    rig.only_main = true;
+    rig.open();
+    assert_eq!(rig.editor().alternative(), ChangeId::MAIN);
+    assert!(*rig.project() == main);
+    assert_eq!(rig.alternatives(), all[..1]);
+    assert_eq!(rig.editor().alternatives(), all);
+    // Only which one is open: the length, a checksum, the kind and the id of Main.
+    let (old, new) = (before.len(), log(&rig));
+    assert_eq!(new[..old], before);
+    assert_eq!(new.len() - old, 4 + 4 + 1 + 16);
+    assert_eq!(new[old + 8..], [&[5][..], &[0; 16]].concat());
+    // The second time, there is nothing to do.
+    rig.open();
+    assert_eq!(log(&rig), new);
+
+    rig.only_main = false;
+    rig.open();
+    assert_eq!(rig.alternatives(), all);
+    rig.open_alternative(slow).unwrap();
+    assert!(*rig.project() == there);
+}
+
 /// A ride, an audition and the last knobs are only ended when nothing can go wrong any more.
 #[test]
 fn an_error_leaves_everything_as_it_was() {

@@ -64,12 +64,15 @@ fn a_failed_loop_conversion_warns_once_before_any_notes_are_edited() {
     stamp[..8].copy_from_slice(&(1_u64 << 62).to_be_bytes());
     change.id = moss_project_model::ChangeId::from_bytes(stamp);
     rig.edit(|e| e.receive([(2, change)])).unwrap();
-    let log = rig.song().join("changes.log");
-    let before = fs::read(&log).unwrap();
+    let before = rig.editor().unsent().count();
     rig.tick();
+    // It says how far it has looked, but the second one has nothing to write.
+    let log = rig.song().join("changes.log");
+    let looked = fs::read(&log).unwrap();
     rig.tick();
     assert!(rig.project().clip(id).unwrap().is_open_ended);
-    assert_eq!(fs::read(log).unwrap(), before);
+    assert_eq!(rig.editor().unsent().count(), before);
+    assert_eq!(fs::read(log).unwrap(), looked);
     let notices = rig.notices().join("\n");
     assert_eq!(notices.matches("MIDI loop").count(), 1, "{notices}");
     assert!(notices.contains("clock"));

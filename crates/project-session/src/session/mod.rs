@@ -9,10 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
-use moss_media_files::Store;
+use moss_media_files::{MediaError, Store};
 use moss_project_model::{
-    Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
-    InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
+    ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash,
+    HistoryEntry, InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId,
+    TrackKind, UndoScope, project_file,
 };
 
 use crate::automation::Automation;
@@ -21,7 +22,8 @@ use crate::recording::Recording;
 use crate::sharing::Sharing;
 use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
-    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, key_of,
+    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, file_hash,
+    key_of,
 };
 use crate::voice_chat::Call;
 use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
@@ -64,6 +66,8 @@ pub struct Session {
     agent_seen: Option<u64>,
     /// What agents have not been told yet. See [`Session::take_crossings`].
     crossings: Vec<EditConflict>,
+    /// How many alternatives there were to go to when sharing changed last.
+    shown_alternatives: usize,
     groups_active: bool,
     /// Their edges cannot be saved. Do not try again in every tick.
     loops_failed: bool,
@@ -72,6 +76,10 @@ pub struct Session {
     // A bus selected in the mixer may never have had a row in the tracks area.
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
+    /// See [`Setup::only_main`].
+    only_main: bool,
+    /// The folder of a new song before its first save, until the disk has confirmed that one.
+    saved_from: Option<PathBuf>,
 }
 
 pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is not in the \
@@ -259,6 +267,11 @@ impl Session {
         editor.set_combined_undo_limit(moss_sharing::MAX_CHANGE);
         // Before the first edit. All later ones are dated after it.
         crate::sharing::recall_clock(&mut editor, &setup.profile);
+        // Before anything goes on, such as an import or an interrupted recording. In another one,
+        // nobody would see it, and a shared song could not connect.
+        if setup.only_main {
+            editor.open_alternative(ChangeId::MAIN)?;
+        }
         // The folder remembers its person. The name and the colour may be new.
         let me = setup.profile.me().clone();
         if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
@@ -330,16 +343,20 @@ impl Session {
             last_agent_task: 0,
             agent_seen: None,
             crossings: Vec::new(),
+            shown_alternatives: 0,
             groups_active: true,
             loops_failed: false,
             stack_view: StackView::default(),
             strip_selection: BTreeSet::new(),
             hidden_strips: BTreeSet::new(),
             is_closed: false,
+            only_main: setup.only_main,
+            saved_from: None,
         };
         session.recording.open(&mut session.core);
         session.sounds.open(&mut session.core);
         session.sharing.open(&mut session.core);
+        session.shown_alternatives = session.alternatives().len();
         Ok(session)
     }
 
@@ -401,6 +418,51 @@ impl Session {
         self.save_as_confirmed(path, true)
     }
 
+    /// Waits until the disk has the song. After its first save, that includes the audio files of
+    /// before, with their names. Then those of before go.
+    fn flush_song(&mut self) -> Result<(), SessionError> {
+        let failed = |error| SessionError::Io("The project could not be saved", error);
+        if let Some(temporary) = self.saved_from.clone() {
+            self.copy_missing(&temporary).map_err(|error| match error {
+                MediaError::Io(error) => failed(error),
+                error => error.into(),
+            })?;
+        }
+        let Some(folder) = self.core.editor.folder_mut() else {
+            return Ok(());
+        };
+        if self.saved_from.is_some() {
+            #[cfg(test)]
+            self.recording.wait_for_disk().map_err(failed)?;
+            let synced = project_file::sync_folder(&folder.files());
+            project_file::if_possible(synced).map_err(failed)?;
+        }
+        folder.flush().map_err(failed)?;
+        if let Some(temporary) = self.saved_from.take() {
+            remove_temporary(&temporary);
+        }
+        Ok(())
+    }
+
+    /// The editor knows only the files of a folder of its own. One that cannot be copied is no
+    /// reason to leave out the others.
+    fn copy_missing(&mut self, from: &Path) -> Result<(), MediaError> {
+        let from = Store::open(from)?;
+        let mut result = Ok(());
+        for file in from.list()? {
+            if !self.core.store.contains(&file)
+                && let Some(path) = from.path(&file)
+            {
+                match self.core.store.put_file(path) {
+                    // What needs it can have looked for it already.
+                    Ok(_) => self.recording.written.push(file_hash(file)),
+                    Err(error) => result = Err(error),
+                }
+            }
+        }
+        result
+    }
+
     /// Call only after asking about [`prepare_to_disconnect`](Self::prepare_to_disconnect).
     /// Consent to leave the original is separate from accepting missing files.
     pub fn save_as_confirmed(
@@ -417,6 +479,9 @@ impl Session {
             check_media_tree(&folder.files())?;
         }
         self.stop_file();
+        // This song stays behind, and nobody asks the disk for it any more.
+        self.recording.finish_copies(&mut self.core);
+        self.sharing.send_rest(&mut self.core);
         let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
@@ -428,16 +493,15 @@ impl Session {
                  copied: {error}."
             ));
         }
-        if let Some(temporary) = self.core.temporary.take() {
-            // The editor knows only the files of a folder of its own.
-            for file in self.core.store.list()? {
-                if let Some(path) = self.core.store.path(&file) {
-                    store.put_file(path)?;
-                }
-            }
-            remove_temporary(&temporary);
-        }
         self.core.store = store;
+        // The first save can have failed, too.
+        self.saved_from = self.core.temporary.take().or(self.saved_from.take());
+        if self.saved_from.is_some() && self.flush_song().is_err() {
+            self.core.notice(
+                "The disk did not confirm the new project. Check the disk, and then save the \
+                 project again.",
+            );
+        }
         self.recording.project_moved(&self.core);
         // Of a project that was on no disk, they are only here.
         if let Err(error) = self.core.remember_inputs() {
@@ -456,12 +520,16 @@ impl Session {
     /// Cmd-S. Everything is on disk already; this marks the state in the history
     /// and waits for the disk.
     pub fn save(&mut self) -> Result<(), SessionError> {
-        Ok(self.core.editor.save()?)
+        self.core.editor.save()?;
+        match self.saved_from {
+            Some(_) => self.flush_song(),
+            None => Ok(()),
+        }
     }
 
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
-    /// a second or two. Files that are still being imported go on with that when the
-    /// project is opened again.
+    /// a second or two, and longer with a slow disk. Files that are still being imported
+    /// go on with that when the project is opened again.
     pub fn close(mut self) -> Result<(), SessionError> {
         self.shut_down()
     }
@@ -470,7 +538,7 @@ impl Session {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(());
         }
-        // Nobody is heard any more while the rest takes its time.
+        // Nobody is heard any more while the rest takes its time. The recording also ends the music.
         self.stop_file();
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
@@ -478,19 +546,14 @@ impl Session {
         if let Err(error) = self.automation.close(&mut self.core) {
             self.core.notice(error.to_string());
         }
-        self.core.engine.stop();
         let mut lost = self.recording.lost();
         lost.extend(self.close_sounds());
-        let changes = self.core.editor.take_outgoing();
-        self.sharing.send(&mut self.core, changes, &[]);
+        self.sharing.send_rest(&mut self.core);
         self.sharing.close(Some(&mut self.core));
         if let Some(temporary) = self.core.temporary.take() {
             remove_temporary(&temporary);
         }
-        if let Some(folder) = self.core.editor.folder_mut() {
-            let flushed = folder.flush();
-            flushed.map_err(|error| SessionError::Io("The project could not be saved", error))?;
-        }
+        self.flush_song()?;
         match lost.is_empty() {
             true => Ok(()),
             false => Err(SessionError::Say(format!(
@@ -1676,7 +1739,11 @@ impl Session {
         if dirty.time {
             self.sharing.song_changed(core);
         }
-        let changes = core.editor.take_outgoing();
+        self.recording.look_at_copies(core);
+        let changes = match self.recording.held_back(core) {
+            Some(take) => core.editor.take_outgoing_before(take),
+            None => core.editor.take_outgoing(),
+        };
         let missing = self.sounds.missing();
         self.sharing.show_recording(self.recording.main_tracks());
         self.sharing.send(core, changes, &missing);
@@ -1708,6 +1775,12 @@ impl Session {
         changed.files.extend(news.files);
         changed.files.extend(arrived);
         add(&mut changed.project, &dirty);
+        if changed.sharing {
+            // It can hide those of others, or show them again.
+            let count = self.alternatives().len();
+            changed.project.other |= count != self.shown_alternatives;
+            self.shown_alternatives = count;
+        }
         changed
     }
 

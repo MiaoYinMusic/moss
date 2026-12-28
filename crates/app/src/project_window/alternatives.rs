@@ -1,9 +1,9 @@
 //! File > Project Alternatives: going to another one, and a new one.
 
 use gpui::{
-    App, Canvas, Context, DismissEvent, Div, Entity, EventEmitter, Focusable, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, SharedString, Subscription, Window, canvas, div,
-    prelude::*,
+    App, Canvas, Context, DismissEvent, Div, Entity, EventEmitter, Focusable, Global,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, SharedString, Subscription,
+    Window, canvas, div, prelude::*,
 };
 use moss_project_model::{Alternative, ChangeId};
 use moss_project_session::Session;
@@ -17,6 +17,18 @@ use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::{dialog, over_window};
 use crate::{widgets, widgets::theme};
 
+/// Another choice than [`are_shown`] makes by itself.
+pub(crate) struct Shown(pub bool);
+
+impl Global for Shown {}
+
+/// Whether people and agents meet alternatives. Moss 0.2.14 hides them, because it cannot share
+/// them yet: whoever makes one would learn that too late. Tests and the stories have them.
+pub(crate) fn are_shown(cx: &App) -> bool {
+    let shown = cx.try_global::<Shown>();
+    shown.map_or(cfg!(any(test, feature = "drive")), |it| it.0)
+}
+
 impl ProjectWindow {
     pub(crate) fn has_dialog(&self, cx: &Context<Self>) -> bool {
         self.bounce_dialog.is_some()
@@ -26,6 +38,9 @@ impl ProjectWindow {
     }
 
     pub(crate) fn alternative_actions(&self, root: Div, cx: &Context<Self>) -> Div {
+        if !are_shown(cx) {
+            return root;
+        }
         let can_have_some = self.document.read(cx).session().can_have_alternatives();
         root.on_action(cx.listener(|this, action: &OpenAlternative, window, cx| {
             this.open_alternative(action.id, window, cx);
@@ -165,11 +180,23 @@ pub(super) fn small(text: impl Into<SharedString>) -> Div {
     div().text_xs().text_color(color).child(text.into())
 }
 
-/// Below the list of a shared song, which has only Main.
+/// Below the list of a song that others have, if it is only Main.
 pub(super) fn why_only_main(session: &Session) -> Option<Div> {
-    let why = (!session.can_have_alternatives()).then(|| session.check_leaving().err())??;
-    let hint = small(words::say(&why.to_string()));
+    let hint = if session.alternatives().len() < session.editor().alternatives().len() {
+        small(t!(
+            "Others have this song, too, and this version of Moss shows only Main of it. To open \
+             another alternative, choose Save As and work in the copy."
+        ))
+    } else {
+        let why = (!session.can_have_alternatives()).then(|| session.check_leaving().err())??;
+        small(words::say(&why.to_string()))
+    };
     Some(hint.debug_selector(|| "alternatives-hint".into()))
+}
+
+/// Why nobody sees here what somebody else has made.
+pub(super) fn shows_only_main() -> &'static str {
+    t!("In a shared song, this version of Moss shows only Main.")
 }
 
 pub(super) fn problem(text: SharedString) -> Div {
@@ -240,7 +267,9 @@ impl NewDialog {
 
 impl Render for NewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let all = self.document.read(cx).session().editor().alternatives();
+        let editor = self.document.read(cx).session().editor();
+        // Also if another one than Main is open now.
+        let can_share = !editor.has_own_alternatives();
         let hint = t!(
             "It begins with the song as it is now. What you change in it stays out of the other \
              alternatives."
@@ -274,7 +303,7 @@ impl Render for NewDialog {
                 None => small(hint),
             })
             // Afterwards it is too late to say so.
-            .when(all.len() == 1, |d| {
+            .when(can_share, |d| {
                 d.child(small(warning).debug_selector(|| "alternative-warning".into()))
             })
             .child(buttons);

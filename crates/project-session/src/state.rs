@@ -27,6 +27,9 @@ pub struct Setup {
     pub keyboards: Rc<Keyboards>,
     pub preferences: Preferences,
     pub output: Output,
+    /// For a window that does not show alternatives. The song opens in Main, also if another one
+    /// was open last, and [`Session::alternatives`](crate::Session::alternatives) gives only that.
+    pub only_main: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +127,7 @@ impl Default for Preferences {
 /// playhead and the levels are not in here: ask for them in every frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Changed {
-    /// Parts of the project, by anybody's edit.
+    /// Parts of the project, by anybody's edit, and which alternatives there are to go to.
     pub project: Dirty,
     /// Playing, recording, cycle, metronome.
     pub transport: bool,

@@ -112,7 +112,7 @@ impl Rig<'_> {
         bounds.unwrap_or_else(|| panic!("no tab {index}"))
     }
 
-    fn tabs(&mut self) -> Vec<usize> {
+    pub(super) fn tabs(&mut self) -> Vec<usize> {
         (0..TABS.len())
             .filter(|it| self.is_shown(TABS[*it]))
             .collect()

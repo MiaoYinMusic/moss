@@ -76,7 +76,7 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 | Start window | ⌘J / Escape | Ctrl+J / Escape | Join a project / go back one step. **File → Join Project…** does the same from an open project |
 | Project | ⌘S / ⇧⌘S | Ctrl+S / Ctrl+Shift+S | Add a marker in History / save a separate copy |
 | Project | File → Save as Template… / New from Template | Same | Keep the project as a starting point / begin a new project from one. See [Templates](#templates) |
-| Project | File → Project Alternatives | Same | Keep several versions of the song beside each other. See [Project alternatives](#project-alternatives) |
+| Project | File → Project Alternatives (not in 0.2.14) | Same | Keep several versions of the song beside each other. See [Project alternatives](#project-alternatives) |
 | Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Ctrl+Z / Ctrl+Shift+Z / Ctrl+Alt+Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
 | Window | ⌘, / ⌘Q | Ctrl+, / Ctrl+Q | Open Settings / quit. In Settings, ⌘W closes Settings. ⌘， also opens Settings |
 | Project Audio | F / ⌘F | F / Ctrl+F | Show or hide the file list / open it and select the search text. Search for words in the file name or the person’s name. Unused shows files with no regions or Sampler zones in any alternative |
@@ -115,6 +115,8 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 
 ### Project alternatives
 
+Not in Moss 0.2.14 yet. They come with the version that can also share such songs. Until then, a song that already has some opens in Main and keeps the others.
+
 Try another arrangement or mix without a second project. Every project has **Main**, and each alternative has its own tracks, regions, tempo and mix.
 
 - **Make one.** **File → Project Alternatives → New Alternative…** asks for a name. The new one begins with the song as it is, and you go on in it. Now each alternative has a tab beside the name of the song, at the top of the window, and **+** behind them makes the next one. In a narrow window, long names are cut short. After that, a menu at the end, such as **3 More**, holds the tabs without room.
@@ -125,7 +127,7 @@ Try another arrangement or mix without a second project. Every project has **Mai
 - **Frozen tracks.** A new alternative begins with the same [frozen tracks](../features/mixing.md#freeze-tracks). After that, each one has its own.
 - **Gray in the menu**, and with a dim tab, is an alternative that somebody has edited with a newer version of Moss. Update Moss to open it.
 - **Files** are there once for all alternatives. Project Audio says “Not used here” about a file that only another alternative plays, and leaves it out of Unused. While one is gray in the menu, Moss can’t tell what it plays, so Unused stays empty.
-- **Sharing.** A song with alternatives can’t be shared yet, even after you delete them, and a shared song can’t have any. The dialog says so before you make the first. A later version of Moss will share them.
+- **Sharing.** A song in which you have made or changed alternatives can’t be shared yet, even after you delete them, and you can’t make any in a shared song. The dialog says so before you make the first. A later version of Moss will share them. If somebody else makes an alternative in a shared song with such a version, you stay connected and in Main. Your copy keeps the alternative, and Undo History names it. To open it, choose **File → Save As…** and work in the copy. Recordings that only this alternative plays can be missing there. As long as you change nothing in the alternatives of the others, you can share the copy from Main, and then it shows only Main, too. After **Stop Sharing**, a song still shows only Main until you make an alternative of your own.
 
 ### Templates
 

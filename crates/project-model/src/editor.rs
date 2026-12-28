@@ -18,6 +18,9 @@ use crate::project::id::random_session;
 use crate::project::value::Birth;
 use crate::project_folder::{FolderError, Logged, ProjectFolder, last_open};
 mod frozen;
+mod landing;
+
+pub use landing::Landed;
 
 use crate::{
     Agent, Author, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field, ObjectId, Person,
@@ -42,6 +45,8 @@ pub struct Editor {
     pub(crate) me: PersonId,
     pub(crate) agent: Option<Agent>,
     pub(crate) session: u64,
+    /// That of new objects. It grows with each recording, see [`Self::land_as`].
+    pub(crate) objects: u64,
     next_number: u64,
     clock: Clock,
     pub(crate) document: Document,
@@ -445,6 +450,7 @@ impl Editor {
             me,
             agent: None,
             session,
+            objects: session,
             next_number: 0,
             clock,
             document: Document::default(),
@@ -561,6 +567,9 @@ impl Editor {
                         told_at = editor.history.steps.len();
                     }
                 }
+                Logged::Going(alternative, going) if line.contains(&(alternative, true)) => {
+                    editor.read_going(&going);
+                }
                 Logged::Change(change) => {
                     newest = Some(change.id);
                     editor.alternatives.compare(&mut line, &change);
@@ -579,7 +588,7 @@ impl Editor {
                     editor.forget_numbers();
                     editor.has_left_server = true;
                 }
-                Logged::Told(..) | Logged::Open(_) => {}
+                Logged::Told(..) | Logged::Going(..) | Logged::Open(_) => {}
             }
         }
         editor.alternatives.check()?;
@@ -629,7 +638,7 @@ impl Editor {
         self.saved()?.append_open(id).map_err(EditError::Disk)?;
 
         let me = self.project.person(self.me).cloned();
-        other.next_number = self.next_number;
+        (other.objects, other.next_number) = (self.objects, self.next_number);
         other.combined_undo_limit = self.combined_undo_limit;
         other.frozen = std::mem::take(&mut self.frozen);
         let agent = self.agent.take();
@@ -763,7 +772,7 @@ impl Editor {
     ) -> Result<(Project, Dirty), EditError> {
         self.settle();
         let marked = self.draft.as_ref().map(|draft| draft.dirty.clone());
-        let before = (self.clock.last, self.next_number);
+        let before = (self.clock.last, self.objects, self.next_number);
         let mut after = None;
         let result = self.group("", |editor| {
             editor.keep_project();
@@ -774,7 +783,7 @@ impl Editor {
             // This takes all of it back, as if it had failed.
             Err::<(), _>(EditError::Impossible("this was only tried"))
         });
-        (self.clock.last, self.next_number) = before;
+        (self.clock.last, self.objects, self.next_number) = before;
         // An edit around this says only what it has changed itself.
         if let (Some(draft), Some(marked)) = (&mut self.draft, marked) {
             draft.dirty = marked;
@@ -858,7 +867,10 @@ impl Editor {
     pub fn save(&mut self) -> Result<(), EditError> {
         self.edit(ChangeKind::Save, "Save", |_| Ok(()))?;
         match &mut self.folder {
-            Some(folder) => folder.flush().map_err(EditError::Disk),
+            Some(folder) => folder.flush().map_err(|error| match folder.has_lost() {
+                true => EditError::Unreadable(error),
+                false => EditError::Disk(error),
+            }),
             None => Ok(()),
         }
     }
@@ -960,6 +972,18 @@ impl Editor {
     /// ask the history.
     pub fn take_outgoing(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.outgoing)
+    }
+
+    /// The same, but they stay.
+    pub fn outgoing(&self) -> &[Change] {
+        &self.outgoing
+    }
+
+    /// The same up to this one. It stays with all that came after it, so that the others get
+    /// them in the same order. If it is gone already, all the rest came after it.
+    pub fn take_outgoing_before(&mut self, change: ChangeId) -> Vec<Change> {
+        let place = self.outgoing.iter().position(|it| it.id == change);
+        self.outgoing.drain(..place.unwrap_or(0)).collect()
     }
 
     /// Changes without a number from the server, in the order in which they were
@@ -1370,7 +1394,7 @@ impl Editor {
     pub fn new_id(&mut self) -> ObjectId {
         self.next_number += 1;
         ObjectId {
-            session: self.session,
+            session: self.objects,
             number: self.next_number,
         }
     }

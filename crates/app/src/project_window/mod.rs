@@ -28,7 +28,9 @@ pub mod new_track;
 mod template_dialog;
 mod title_row;
 pub mod together_popup;
-pub(crate) use alternatives::shown_name;
+#[cfg(any(test, feature = "drive"))]
+pub(crate) use alternatives::Shown;
+pub(crate) use alternatives::{are_shown, shown_name};
 
 use crate::timeline::files::{self, Placement};
 

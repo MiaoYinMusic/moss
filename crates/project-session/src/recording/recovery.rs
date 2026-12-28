@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use moss_project_model::{Bpm, Editor, project_file};
+use moss_project_model::{Bpm, Editor, Landed, project_file};
 
 use super::audio_take::note_of;
 use super::controls::InterruptedRecording;
@@ -113,12 +113,17 @@ pub(crate) fn is_left_in(project: &Path) -> Option<bool> {
     Some(files.ok()?.iter().any(|file| is_recording(&file.path())))
 }
 
-/// Looks for files that were never completed. Those without any music are put away.
-pub(super) fn find(folder: &Path, editor: &Editor) -> Vec<InterruptedRecording> {
+/// Looks for files that were never completed. Those without any music are put away. A power cut
+/// can also have left the copies of takes that are in the project, and these come second.
+pub(super) fn find(
+    folder: &Path,
+    editor: &Editor,
+) -> (Vec<InterruptedRecording>, Vec<(PathBuf, Landed)>) {
     // Usually there is no such folder, because nothing was recorded yet.
     if project_file::check_directory(folder).is_err() {
-        return Vec::new();
+        return Default::default();
     }
+    let mut landed = Vec::new();
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     let files = entries
         .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_file()))
@@ -126,6 +131,10 @@ pub(super) fn find(folder: &Path, editor: &Editor) -> Vec<InterruptedRecording> 
     let mut found: Vec<_> = files
         .filter(|path| is_recording(path))
         .filter_map(|path| {
+            if let Some(take) = editor.landed(&path) {
+                landed.push((path, take));
+                return None;
+            }
             let recording = look_at(&path, editor);
             if recording.is_none() {
                 // If this fails, it is looked at again the next time.
@@ -135,7 +144,7 @@ pub(super) fn find(folder: &Path, editor: &Editor) -> Vec<InterruptedRecording> 
         })
         .collect();
     found.sort_by_key(|recording| recording.when);
-    found
+    (found, landed)
 }
 
 /// Moves a file with its note to where it is not found any more.

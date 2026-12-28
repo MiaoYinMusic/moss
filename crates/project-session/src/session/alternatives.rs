@@ -13,7 +13,9 @@
 
 use std::collections::BTreeSet;
 
-use moss_project_model::{Bars, ChangeId, ControlKind, EditError, Editor, Project, SlotId, Ticks};
+use moss_project_model::{
+    Alternative, Bars, ChangeId, ControlKind, EditError, Editor, Project, SlotId, Ticks,
+};
 
 use super::{DISK_FULL, Session};
 use crate::SessionError;
@@ -28,9 +30,36 @@ pub(crate) const CANNOT_BE_SHARED: &str = "This song has alternatives, and Moss 
      those yet. A later version will. To share what is open now, choose Save as Template, and \
      begin a new song with it.";
 
+/// The same while one of somebody else is open. Until Moss can share alternatives, everybody in
+/// a shared song is in Main.
+pub(crate) const ONLY_MAIN: &str =
+    "For now, Moss can share only Main. Open Main, and then share the song.";
+
 impl Session {
+    /// Those to which somebody can go here, the deleted ones among them. In a shared song that is
+    /// only Main, also if somebody else has made some. Another version of Moss can have left it
+    /// with one of them open. Then that one is there, too.
+    pub fn alternatives(&self) -> Vec<Alternative> {
+        let mut all = self.core.editor.alternatives();
+        if all.len() > 1 && (self.only_main || self.keeps_to_main()) {
+            let open = self.core.editor.alternative();
+            all.retain(|it| it.id == ChangeId::MAIN || it.id == open);
+        }
+        all
+    }
+
+    /// Also after Stop Sharing, as long as nobody has made one here: work in one of somebody else
+    /// could not be sent, and then this song could never be shared again.
+    fn keeps_to_main(&self) -> bool {
+        !self.can_have_alternatives()
+            || self.sharing.was_shared() && !self.core.editor.has_own_alternatives()
+    }
+
     /// Makes an alternative that begins with the song as it is now, and opens it.
     pub fn new_alternative(&mut self, name: &str) -> Result<ChangeId, SessionError> {
+        if !self.can_have_alternatives() {
+            return Err(SessionError::say(IS_SHARED));
+        }
         self.check_leaving()?;
         let name = self.core.editor.check_new_alternative(name)?;
         self.check_name(&name, None)?;
@@ -59,6 +88,9 @@ impl Session {
     pub fn open_alternative(&mut self, id: ChangeId) -> Result<(), SessionError> {
         if id == self.core.editor.alternative() {
             return Ok(());
+        }
+        if id != ChangeId::MAIN && self.keeps_to_main() {
+            return Err(SessionError::say(IS_SHARED));
         }
         self.check_leaving()?;
         let there = self.core.editor.read_alternative(id)?;
@@ -108,6 +140,9 @@ impl Session {
         &mut self,
         edit: impl FnOnce(&mut Editor) -> Result<(), EditError>,
     ) -> Result<(), SessionError> {
+        if self.keeps_to_main() {
+            return Err(SessionError::say(IS_SHARED));
+        }
         edit(&mut self.core.editor)?;
         self.core.changed.project.other = true;
         Ok(())
@@ -119,8 +154,9 @@ impl Session {
     }
 
     /// Why nobody can go to another alternative now, or make one. A plug-in can still refuse.
+    /// From another one than Main, the way back is always there.
     pub fn check_leaving(&self) -> Result<(), SessionError> {
-        if !self.can_have_alternatives() {
+        if !self.can_have_alternatives() && self.core.editor.alternative() == ChangeId::MAIN {
             return Err(SessionError::say(IS_SHARED));
         }
         self.check_recordings()?;

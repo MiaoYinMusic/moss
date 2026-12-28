@@ -19,6 +19,8 @@
 # - moss-server --direct:
 #   direct_requires_loopback_and_a_valid_identity
 #   direct_peers_die_together_and_keep_their_keys_private
+# - A folder that no disk can sync. Windows syncs none at all:
+#   a_disk_that_cannot_sync_folders_has_not_refused
 # - Frozen tracks, which wait for the reading of audio files: all tests in
 #   crates/project-session/tests/freeze.rs, frozen.rs and frozen_alternatives.rs
 # - Plug-ins: all tests in crates/app/src/agents/plugins/tests.rs, and those of the process and the

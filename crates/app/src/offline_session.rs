@@ -28,6 +28,7 @@ impl TempProfile {
             keyboards: Rc::new(Keyboards::none()),
             preferences: Preferences::default(),
             output: Output::Offline,
+            only_main: false,
         };
         Session::with_editor(editor, setup).map_err(|error| error.to_string())
     }

@@ -829,7 +829,13 @@ mod tests {
     fn menus(cx: &mut TestAppContext) -> (Vec<OwnedMenu>, Vec<StripMenu>) {
         cx.update(|cx| {
             let update = Version::parse("9.8.7");
-            cx.set_menus(app_menus(&recents(), &[], &[], update, Default::default()));
+            cx.set_menus(app_menus(
+                &recents(),
+                &[],
+                Some(&[]),
+                update,
+                Default::default(),
+            ));
             let given = cx.get_menus().expect("the menus are set");
             (given.clone(), strip_menus(given))
         })
@@ -986,7 +992,7 @@ mod tests {
             let library = cx.update(|cx| {
                 bind_keys(cx);
                 listen(cx);
-                cx.set_menus(app_menus(&[], &[], &[], None, Default::default()));
+                cx.set_menus(app_menus(&[], &[], Some(&[]), None, Default::default()));
                 let devices = SessionDevices::new(parts.profile.clone(), parts.keyboards.clone());
                 devices.attach(&document);
                 settings_window::install(parts.folder().into(), Rc::new(devices), cx);
@@ -1498,7 +1504,7 @@ mod tests {
             cx.update(|cx| {
                 bind_keys(cx);
                 listen(cx);
-                cx.set_menus(app_menus(&[], &[], &[], None, Default::default()));
+                cx.set_menus(app_menus(&[], &[], Some(&[]), None, Default::default()));
                 let devices = SessionDevices::new(parts.profile.clone(), parts.keyboards.clone());
                 settings_window::install(parts.folder().into(), Rc::new(devices), cx);
             });
@@ -1672,7 +1678,7 @@ mod tests {
             let parts = support::Rig::without_project("strip-host");
             cx.update(|cx| {
                 listen(cx);
-                cx.set_menus(app_menus(&[], &[], &[], None, Default::default()));
+                cx.set_menus(app_menus(&[], &[], Some(&[]), None, Default::default()));
                 let devices = SessionDevices::new(parts.profile.clone(), parts.keyboards.clone());
                 settings_window::install(parts.folder().into(), Rc::new(devices), cx);
             });

@@ -593,6 +593,8 @@ impl Recording {
             }
             None => core.editor.group("Record", land),
         }?;
+        // There is no safety copy, so the disk should have it soon.
+        self.copies.landed(core, None, None);
         // The player may have switched instruments since the last note.
         let is_live = |id| self.live_tracks.contains(&id);
         let project = core.editor.project();

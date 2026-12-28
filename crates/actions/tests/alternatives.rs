@@ -6,7 +6,7 @@ mod support;
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
 use moss_project_model::ChangeId;
 use serde_json::{Value, json};
-use support::Rig;
+use support::{Rig, alternatives_of_ben};
 
 fn send(d: &mut ActionRunner, r: &mut Rig, request: Value) -> Result<Value, Problem> {
     let request = Request::parse(request)?;
@@ -142,4 +142,74 @@ fn numbers_of_another_alternative_stay_forgotten_after_a_reconnect() {
     let request = json!({"label":"Delete","actions":[second]});
     let why = send(&mut a, &mut r, request).unwrap_err().text;
     assert!(why.contains("another alternative"), "{why}");
+}
+
+/// The window shows only Main, and the agent works there as before.
+#[test]
+fn an_agent_goes_on_in_main_when_somebody_else_makes_alternatives() {
+    let (mut r, mut a) = song();
+    r.share().unwrap();
+    r.until("shared", |s| s.sharing().unsent == 0);
+    a.others(&mut r);
+    let new = alternatives_of_ben(r.editor(), r.folder());
+    let slow = new
+        .iter()
+        .find(|(_, it)| it.label == "New Alternative “Slow”");
+    let slow = slow.unwrap().1.id;
+    r.edit(|e| e.receive(new)).unwrap();
+    r.tick();
+    assert_eq!(r.editor().alternatives().len(), 3);
+
+    // Nothing that it knows has changed. The history says it.
+    assert_eq!(a.others(&mut r), None);
+    let history = read(&mut a, &mut r, json!({"kind":"history"})).to_string();
+    assert!(history.contains("New Alternative “Slow”"), "{history}");
+    assert!(!history.contains("New Audio Track"), "{history}");
+    let look = a.look(&r, &Pointing::default());
+    assert_eq!(look["alternative"], Value::Null);
+    let project = read(&mut a, &mut r, json!({"kind":"project"}));
+    assert_eq!(project["alternative"], Value::Null);
+    let mut b = ActionRunner::new("Another");
+    for agent in [&mut a, &mut b] {
+        send(agent, &mut r, bpm(90)).unwrap();
+    }
+    let why = r.edit(|e| e.undo_changes(&[slow])).unwrap_err();
+    assert!(why.to_string().contains("own changes"), "{why}");
+}
+
+/// A released Moss opens Main and shows nothing else. There is nothing to tell apart.
+#[test]
+fn an_agent_need_not_read_main_first_if_alternatives_are_hidden() {
+    let (mut r, _) = song();
+    r.new_alternative("Slow").unwrap();
+    r.only_main = true;
+    r.open();
+    let mut a = ActionRunner::new("Band");
+    send(&mut a, &mut r, bpm(90)).unwrap();
+    assert_eq!(a.look(&r, &Pointing::default())["alternative"], Value::Null);
+    let project = read(&mut a, &mut r, json!({"kind":"project"}));
+    assert_eq!(project["alternative"], Value::Null);
+}
+
+/// As soon as the song is shared, the window shows only Main. The agent still means “Slow”.
+#[test]
+fn an_agent_reads_again_when_the_other_alternatives_are_hidden() {
+    let (mut r, mut a) = song();
+    r.share().unwrap();
+    r.until("shared", |s| s.sharing().unsent == 0);
+    let new = alternatives_of_ben(r.editor(), r.folder());
+    r.edit(|e| e.receive(new)).unwrap();
+    let copy = r.folder().join("Copy.moss");
+    r.save_as(&copy).unwrap();
+    let slow = r.editor().alternatives()[1].id;
+    r.open_alternative(slow).unwrap();
+    assert_eq!(a.look(&r, &Pointing::default())["alternative"], "Slow");
+
+    r.open_alternative(ChangeId::MAIN).unwrap();
+    r.share().unwrap();
+    assert_eq!(r.alternatives().len(), 1);
+    refused(&mut a, &mut r, NOW_MAIN);
+    let tempo = json!({"kind":"tempo"});
+    assert_eq!(read(&mut a, &mut r, tempo)["alternative"], "Main");
+    send(&mut a, &mut r, bpm(90)).unwrap();
 }
