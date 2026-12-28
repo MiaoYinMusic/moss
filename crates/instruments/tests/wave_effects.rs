@@ -15,11 +15,12 @@ static ALLOCATOR: CheckedAllocator = CheckedAllocator;
 
 const RATE: usize = 48000;
 /// The first id of each group. Its switch is there, and its Place behind it.
+const DRIVE: u16 = 6000;
 const DELAY: u16 = 6300;
 const REVERB: u16 = 6400;
 const EQ: u16 = 6500;
 const COMPRESSOR: u16 = 6600;
-const ALL: [u16; 4] = [DELAY, REVERB, EQ, COMPRESSOR];
+const ALL: [u16; 5] = [DRIVE, DELAY, REVERB, EQ, COMPRESSOR];
 
 type Knobs<'a> = &'a [(u16, f64)];
 type Sound = [Vec<f32>; 2];
@@ -303,7 +304,7 @@ fn a_curve_moves_a_knob_as_in_the_mixer() {
 }
 
 /// So loud, high and slow that each order sounds different.
-fn in_order(places: [f64; 4]) -> Vec<(u16, f64)> {
+fn in_order(places: [f64; ALL.len()]) -> Vec<(u16, f64)> {
     let mut knobs = [
         &SAWS[..],
         &[
@@ -313,6 +314,8 @@ fn in_order(places: [f64; 4]) -> Vec<(u16, f64)> {
             (6606, 12.),
             (6303, 6.),
             (6309, 60.),
+            // A higher one bends so much that it hides a click.
+            (6003, 0.),
         ],
     ]
     .concat();
@@ -322,38 +325,35 @@ fn in_order(places: [f64; 4]) -> Vec<(u16, f64)> {
     knobs
 }
 
+/// The first, the second and so on, in the order of their ids.
+fn by_id() -> [f64; ALL.len()] {
+    std::array::from_fn(|i| i as f64 + 1.)
+}
+
 #[test]
 fn equal_places_follow_the_id() {
     let sound = |places| play(&in_order(places), 24000, &chord(12000));
-    let by_id = sound([1., 2., 3., 4.]);
-    assert!(sound([50.; 4]) == by_id);
-    assert!(sound([50., 50., 50., 49.]) == sound([2., 3., 4., 1.]));
+    let wanted = sound(by_id());
+    assert!(sound([50.; ALL.len()]) == wanted);
     // From the lowest to the highest.
-    assert!(sound([4., 3., 2., 1.]) != by_id);
-    let two = |delay, compressor| {
-        let knobs = [
-            &in_order([delay, 0., 0., compressor])[..],
-            &[(REVERB, 0.), (EQ, 0.)],
-        ];
-        play(&knobs.concat(), 24000, &chord(12000))
-    };
-    let compressed = play(
-        &[
-            &in_order([0.; 4])[..],
-            &[(DELAY, 0.), (REVERB, 0.), (EQ, 0.)],
-        ]
-        .concat(),
-        24000,
-        &chord(12000),
-    );
-    let echoes = [(0, 1.), (1, 6.), (10, 0.), (11, 100.)];
+    assert!(sound(by_id().map(|place| 50. - place)) != wanted);
+    let [mut last_is_first, mut equal] = [by_id(), [50.; ALL.len()]];
+    (last_is_first[ALL.len() - 1], equal[ALL.len() - 1]) = (0., 49.);
+    assert!(sound(equal) == sound(last_is_first) && sound(equal) != wanted);
+}
+
+/// Told by an effect of the mixer behind the synth, which has the other one inside.
+#[test]
+fn a_higher_place_is_further_behind() {
+    let loud = [&SAWS[..], &[(COMPRESSOR, 1.), (6602, -40.), (6606, 12.)]].concat();
+    let compressed = play(&loud, 24000, &chord(12000));
+    let echoes = [(1, 6.), (10, 0.), (11, 100.)];
     let echoes = in_the_mixer(Effect::Delay, &echoes, &compressed, &[]);
-    let behind = two(2., 1.);
-    for ((sound, before), echo) in behind.iter().zip(&compressed).zip(&echoes) {
-        let mut frames = sound.iter().zip(before).zip(echo);
-        assert!(frames.all(|((x, dry), wet)| (x - (0.4 * dry + 0.6 * wet)).abs() < 1e-6));
-    }
-    assert!(behind != two(1., 2.));
+    let both = |place| {
+        let delay = [(DELAY, 1.), (DELAY + 1, place), (6303, 6.), (6309, 100.)];
+        play(&[&loud[..], &delay].concat(), 24000, &chord(12000))
+    };
+    assert!(both(51.) == echoes && both(49.) != echoes);
 }
 
 /// A low sine. All that is sudden in it comes from somebody who turns a knob.
@@ -406,18 +406,29 @@ fn a_switch_does_not_click() {
 
 #[test]
 fn a_new_order_does_not_click() {
-    let knobs = [&TONE[..], &in_order([1., 2., 3., 4.])[4..]].concat();
-    check_for_clicks("a new order", &knobs, |frame| {
-        vec![turn(frame, COMPRESSOR + 1, 0.), turn(frame, DELAY + 1, 0.9)]
-    });
+    // The first and the last change places.
+    let turns = |frame| {
+        let turn = |effect: u16, value| turn(frame, effect + 1, value);
+        vec![turn(ALL[0], 0.9), turn(COMPRESSOR, 0.)]
+    };
+    let knobs = [&TONE[..], &in_order(by_id())[4..]].concat();
+    check_for_clicks("a new order", &knobs, turns);
     // In the end it is the order that somebody else hears who opens the song now.
-    let moved = [
-        on(0, 40),
-        turn(0, COMPRESSOR + 1, 0.),
-        turn(0, DELAY + 1, 0.9),
-    ];
-    let there = play(&knobs, 12000, &moved);
-    let knobs = [&TONE[..], &in_order([90., 2., 3., 0.])[4..]].concat();
+    let there = play(&knobs, 12000, &[vec![on(0, 40)], turns(0)].concat());
+    let mut places = by_id();
+    (places[0], places[ALL.len() - 1]) = (90., 0.);
+    let knobs = [&TONE[..], &in_order(places)[4..]].concat();
+    assert!(there == play(&knobs, 12000, &[on(0, 40)]));
+}
+
+#[test]
+fn a_new_type_does_not_click() {
+    // Soft bends the tone, and Hard leaves it as it is.
+    let knobs = [&TONE[..], &[(DRIVE, 1.), (6003, 0.)]].concat();
+    let hard = |frame| vec![turn(frame, 6002, 0.5)];
+    check_for_clicks("a new type", &knobs, hard);
+    let there = play(&knobs, 12000, &[vec![on(0, 40)], hard(0)].concat());
+    let knobs = [&knobs[..], &[(6002, 1.)]].concat();
     assert!(there == play(&knobs, 12000, &[on(0, 40)]));
 }
 
@@ -448,6 +459,26 @@ fn one_that_comes_on_is_empty() {
     player.play(12000, &notes);
     player.processor.silence();
     assert_eq!(loudest(&player.play(24000, &[])[0]), 0.);
+}
+
+/// A delay that feeds itself more than it loses, and a drive that makes it louder.
+#[test]
+fn loud_feedback_stays_in_bounds() {
+    for place in [10., 90.] {
+        let knobs = [
+            &SAWS[..],
+            &[(DELAY, 1.), (6303, 4.), (6305, 110.), (6309, 100.)],
+            &[(DRIVE, 1.), (DRIVE + 1, place), (6002, 1.), (6003, 24.)],
+        ];
+        let sound = play(&knobs.concat(), 10 * RATE, &chord(5 * RATE));
+        for side in sound {
+            let peak = decibels(loudest(&side));
+            assert!(
+                side.iter().all(|x| x.is_finite()) && peak < 12.,
+                "{peak:.1} dB"
+            );
+        }
+    }
 }
 
 /// Everything on, and all of it moves.

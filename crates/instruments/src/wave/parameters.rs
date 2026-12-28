@@ -309,6 +309,16 @@ impl Values {
     pub fn of(&self, id: u16) -> f64 {
         self.0[usize::from(PLACES[usize::from(id - KNOBS[0].id)])]
     }
+
+    /// All at their defaults but these.
+    #[cfg(test)]
+    pub fn with(knobs: &[(u16, f64)]) -> Self {
+        let mut values = Self(KNOBS.each_ref().map(|knob| knob.default));
+        for (id, value) in knobs {
+            values.0[usize::from(PLACES[usize::from(id - KNOBS[0].id)])] = *value;
+        }
+        values
+    }
 }
 
 /// What can move a knob. There is room for 32.

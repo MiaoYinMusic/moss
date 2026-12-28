@@ -19,6 +19,15 @@ impl Half {
         0.5 * (chain(&mut self.first, &FIRST, first) + chain(&mut self.second, &SECOND, second))
     }
 
+    /// The way back: one sample in, and two at twice the rate out.
+    #[inline(always)]
+    pub fn up(&mut self, x: f32) -> [f32; 2] {
+        [
+            chain(&mut self.second, &SECOND, x),
+            chain(&mut self.first, &FIRST, x),
+        ]
+    }
+
     /// Ends what nobody hears any more, before the numbers get so small that a processor
     /// takes long for them. Between two steps, so it is at the same place in each block size.
     pub fn settle(&mut self) {

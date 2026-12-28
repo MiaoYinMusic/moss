@@ -2,27 +2,36 @@
 //! nothing and changes nothing. What cannot change without a click changes while nobody hears
 //! the effect: it goes away in 5 ms and comes back, and the others play on.
 
+mod drive;
 mod mixer;
 
 use super::{
     parameters::Values,
     step::{FRAMES, Ramp},
 };
+use drive::Drive;
 use mixer::Borrowed;
 use moss_audio_engine::Transport;
 
 trait Effect: Send {
+    /// Whether these knobs change something that would click. Then it soon is not heard.
+    fn waits(&self, _: &Values) -> bool {
+        false
+    }
     /// Before each step, with the knobs of the synth.
-    fn next(&mut self, knobs: &Values);
-    /// Makes the next frames of a step into what is heard at a Mix of 100 %.
-    fn run(&mut self, transport: &Transport, left: &mut [f32], right: &mut [f32]);
-    /// Forgets all that it has heard. The next step begins with the knobs as they are then.
+    fn next(&mut self, knobs: &Values, is_heard: bool);
+    /// Makes the next frames of a step, of which `done` are over, into what is heard at a Mix
+    /// of 100 %.
+    fn run(&mut self, transport: &Transport, done: usize, left: &mut [f32], right: &mut [f32]);
+    /// Forgets all that it has heard.
     fn silence(&mut self);
     /// See [`moss_audio_engine::AudioProcessor::has_pending_echo`].
-    fn has_pending_echo(&self) -> bool;
+    fn has_pending_echo(&self) -> bool {
+        false
+    }
 }
 
-const COUNT: usize = 4;
+const COUNT: usize = 5;
 
 pub struct Effects {
     /// By their ids.
@@ -52,11 +61,11 @@ struct Link {
 
 impl Effects {
     pub fn new(rate: f64) -> Self {
-        let link = |id, mix, is_echo, effect: Borrowed| Link {
+        let link = |id, mix, is_echo, effect: Box<dyn Effect>| Link {
             id,
             mix,
             is_echo,
-            effect: Box::new(effect),
+            effect,
             runs: false,
             there: 0,
             input: Ramp::default(),
@@ -64,10 +73,17 @@ impl Effects {
         };
         Self {
             links: [
-                link(6300, Some(6309), true, Borrowed::delay(rate)),
-                link(6400, Some(6408), true, Borrowed::reverb(rate)),
-                link(6500, None, false, Borrowed::eq(rate)),
-                link(6600, Some(6607), false, Borrowed::compressor(rate)),
+                // Its Mix is inside, because its filters shift the wave.
+                link(6000, None, false, Box::new(Drive::new(rate))),
+                link(6300, Some(6309), true, Box::new(Borrowed::delay(rate))),
+                link(6400, Some(6408), true, Box::new(Borrowed::reverb(rate))),
+                link(6500, None, false, Box::new(Borrowed::eq(rate))),
+                link(
+                    6600,
+                    Some(6607),
+                    false,
+                    Box::new(Borrowed::compressor(rate)),
+                ),
             ],
             order: std::array::from_fn(|i| i),
             fade: (0.005 * rate / FRAMES as f64).ceil() as u32,
@@ -132,9 +148,10 @@ impl Link {
         if is_on && !self.runs {
             self.effect.silence();
         }
-        // The last step of a fade begins where this one is still heard.
-        self.runs = is_on || self.there > 0;
-        self.there = if !is_on || moves {
+        let is_heard = self.there > 0;
+        // The last step of a fade begins where it is still heard.
+        self.runs = is_on || is_heard;
+        self.there = if !is_on || moves || is_heard && self.effect.waits(knobs) {
             self.there.saturating_sub(1)
         } else if is_new {
             fade
@@ -153,7 +170,7 @@ impl Link {
             (self.input.to(input), self.amount.to(amount))
         };
         if self.runs {
-            self.effect.next(knobs);
+            self.effect.next(knobs, is_heard);
         }
     }
 
@@ -166,7 +183,7 @@ impl Link {
             }
         }
         let [left, right] = &mut wet;
-        self.effect.run(transport, &mut left[..n], &mut right[..n]);
+        (self.effect).run(transport, done, &mut left[..n], &mut right[..n]);
         for (wet, side) in wet.iter().zip(sides) {
             for (i, (wet, x)) in wet.iter().zip(side).enumerate() {
                 let amount = self.amount.at(2 * (done + i));
@@ -174,4 +191,21 @@ impl Link {
             }
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub const TRANSPORT: Transport = Transport {
+        playing: true,
+        bpm: 120.,
+        position_beats: 0.,
+        time_signature: (4, 4),
+        bar_start_beats: 0.,
+        bar: 0,
+        position_samples: 0,
+        continuous_samples: 0,
+        loop_beats: None,
+    };
 }

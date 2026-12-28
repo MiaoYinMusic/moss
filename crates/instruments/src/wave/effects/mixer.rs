@@ -76,7 +76,7 @@ impl Borrowed {
 }
 
 impl Effect for Borrowed {
-    fn next(&mut self, knobs: &Values) {
+    fn next(&mut self, knobs: &Values, _: bool) {
         if self.is_due {
             for (own, twin) in self.knobs {
                 let value = knobs.of(*own);
@@ -89,7 +89,7 @@ impl Effect for Borrowed {
         self.is_due = !self.is_due;
     }
 
-    fn run(&mut self, transport: &Transport, left: &mut [f32], right: &mut [f32]) {
+    fn run(&mut self, transport: &Transport, _: usize, left: &mut [f32], right: &mut [f32]) {
         (self.processor).process(transport, &[], self.deadline, left, right);
     }
 
