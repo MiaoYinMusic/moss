@@ -1129,6 +1129,8 @@ fn a_song_has_alternatives_or_is_shared_but_not_both() {
         why.starts_with("Your copy of this song has alternatives"),
         "{why}"
     );
+    // The new copy does not have what Ben has done meanwhile.
+    assert!(why.ends_with("stays in the old one."), "{why}");
     b.open();
     assert_eq!(b.sharing().status, SharingStatus::NotShared);
     assert_eq!(b.editor().alternatives().len(), 2);

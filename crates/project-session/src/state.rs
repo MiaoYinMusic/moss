@@ -124,7 +124,7 @@ impl Default for Preferences {
 /// playhead and the levels are not in here: ask for them in every frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Changed {
-    /// Parts of the project, by anybody's edit.
+    /// Parts of the project, by anybody's edit, and which alternatives there are to go to.
     pub project: Dirty,
     /// Playing, recording, cycle, metronome.
     pub transport: bool,
