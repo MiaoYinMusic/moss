@@ -7,8 +7,10 @@ use moss_project_session::{Effect, Instrument};
 
 use super::*;
 use crate::commands::{
-    Command, ExportAllTracks, NewTracks, RenameRegions, SetOverlappingAudio, SetOverlappingMidi,
-    ToggleCatch, ZoomVerticalOut,
+    Command, CreateTrackStack, EditAlternatives, ExportAllTracks, Forward, GoToPosition,
+    ImportMidi, NewAlternative, NewTracks, RenameRegions, Save, SaveAsTemplate,
+    SetOverlappingAudio, SetOverlappingMidi, Share, ToggleCallMicrophone, ToggleCatch, ToggleCycle,
+    ToggleMixer, ZoomVerticalOut,
 };
 use crate::mixer::examples;
 use crate::project_window::inspector::RegionEvent;
@@ -327,6 +329,51 @@ fn a_command_from_the_menu_bar_closes_an_open_menu(cx: &mut TestAppContext) {
     r.frames();
     assert_eq!(r.shell(|s| s.open_popup), None);
     assert!(r.shell(|s| s.bounce_dialog.is_some()));
+}
+
+/// The menus are in reach above a dialog, and on Linux so are their keys.
+#[gpui::test]
+fn no_command_reaches_the_song_behind_a_dialog(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let commands: [Box<dyn gpui::Action>; 8] = [
+        Box::new(Forward),
+        Box::new(ToggleCycle),
+        Box::new(ImportMidi),
+        Box::new(ExportAllTracks),
+        Box::new(NewAlternative),
+        Box::new(Save),
+        Box::new(SaveAsTemplate),
+        Box::new(ToggleMixer),
+    ];
+    let available = |r: &mut Rig| -> Vec<&'static str> {
+        r.cx.update(|window, cx| {
+            // Nothing may keep somebody from going off the air.
+            assert!(window.is_action_available(&ToggleCallMicrophone, cx));
+            let commands = commands.iter().map(|command| command.as_ref());
+            commands
+                .filter(|&command| window.is_action_available(command, cx))
+                .map(|command| command.name())
+                .collect()
+        })
+    };
+    assert_eq!(available(&mut r).len(), commands.len());
+    let dialogs: [Box<dyn gpui::Action>; 7] = [
+        Box::new(Share),
+        Box::new(ExportAllTracks),
+        Box::new(SaveAsTemplate),
+        Box::new(EditAlternatives),
+        Box::new(NewTracks),
+        Box::new(CreateTrackStack),
+        Box::new(GoToPosition),
+    ];
+    for dialog in dialogs {
+        r.cx.update(|window, cx| window.dispatch_action(dialog.boxed_clone(), cx));
+        r.frames();
+        assert_eq!(available(&mut r), [""; 0], "{}", dialog.name());
+        r.press("escape", false);
+        r.frames();
+        assert_eq!(available(&mut r).len(), commands.len(), "{}", dialog.name());
+    }
 }
 
 #[gpui::test]

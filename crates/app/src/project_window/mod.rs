@@ -1254,13 +1254,7 @@ impl ProjectWindow {
         });
     }
 
-    fn midi_actions(&self, root: Div, cx: &Context<Self>) -> Div {
-        if self.timeline.read(cx).dialog.is_some()
-            || self.entry.is_some()
-            || self.bounce_dialog.is_some()
-        {
-            return root;
-        }
+    pub(crate) fn midi_actions(&self, root: Div, cx: &Context<Self>) -> Div {
         let selected = self.document.read(cx).midi_selection().next().is_some();
         root.on_action(cx.listener(|this, _: &commands::ImportMidi, window, cx| {
             this.close_menus(window, cx);
@@ -2063,9 +2057,6 @@ impl Render for ProjectWindow {
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 this.typing_key(event, cx);
             }));
-        let root = self.midi_actions(root, cx);
-        let root = self.audio_file_actions(root, cx);
-        let root = self.alternative_actions(root, cx);
         #[cfg(target_os = "linux")]
         let root = {
             let shell = cx.weak_entity();
