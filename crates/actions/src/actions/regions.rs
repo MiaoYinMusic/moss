@@ -71,8 +71,9 @@ pub(super) const ACTIONS: &[Action] = &[
     action::<Reset>("reset_flex", GROUP, r#"{"regions":"r3"}"#),
 ];
 
-/// Add a whole project audio file from read audio. This also fetches an unused
-/// recording from others. Send edits that need its sound in a later request.
+/// Add a project audio file from read audio, up to its end. A recording begins behind its
+/// count-in; trim_region can uncover it. This also fetches an unused recording from others.
+/// Send edits that need its sound in a later request.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AddAudio {

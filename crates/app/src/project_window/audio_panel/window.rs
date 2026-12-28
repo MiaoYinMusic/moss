@@ -140,11 +140,10 @@ impl ProjectWindow {
                 }
             };
             let place = match drop {
+                // Also over what is there.
                 Some(Placement { track, audio, .. }) => FilePlace {
                     track,
-                    below: None,
-                    start: audio,
-                    end: audio + w.project().tempo().imported_length(audio, 0..frames),
+                    ..w.session().editor().free_place(file, frames, None, audio)
                 },
                 None => at_playhead(w.session(), file, frames),
             };
