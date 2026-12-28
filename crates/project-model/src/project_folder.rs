@@ -314,15 +314,12 @@ pub struct Glance {
     pub local: Option<Local>,
     /// The end cannot be read. The project is what comes before it, as when it is opened.
     pub is_damaged: bool,
-    /// Also if somebody has deleted all of them.
-    pub has_alternatives: bool,
 }
 
 impl Glance {
     fn of(contents: Contents) -> Self {
         Self {
             project: Project::of(&contents.document()),
-            has_alternatives: contents.has_alternatives(),
             local: contents.local,
             is_damaged: contents.is_damaged,
         }
@@ -354,12 +351,6 @@ impl Contents {
         let song = |id| Alternatives::song(id, self.changes.iter());
         let song = song(self.open).or_else(|_| song(ChangeId::MAIN));
         song.expect("Main is always there")
-    }
-
-    fn has_alternatives(&self) -> bool {
-        let mut all = Alternatives::default();
-        self.changes.iter().for_each(|change| all.read_list(change));
-        !all.is_empty()
     }
 }
 

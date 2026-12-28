@@ -2,7 +2,7 @@
 //! real plugin involved.
 
 mod alternative_pictures;
-mod alternatives;
+pub(crate) mod alternatives;
 mod audio;
 mod automation;
 mod calls;

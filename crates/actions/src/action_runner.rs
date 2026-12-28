@@ -191,10 +191,19 @@ pub struct ActionRunner {
     pub(crate) told: Option<(ChangeId, usize)>,
 }
 
-/// Its name, if the song has several.
+/// Its name, if the window shows several.
 pub(crate) fn open_alternative(session: &Session) -> Option<String> {
-    let editor = session.editor();
-    (editor.alternatives().len() > 1).then(|| editor.alternative_name())
+    let has_several = session.alternatives().len() > 1;
+    has_several.then(|| session.editor().alternative_name())
+}
+
+/// Whether what an agent has read last is still open. One that has read nothing knows Main if the
+/// window shows only that.
+fn is_open(session: &Session, known: Option<ChangeId>) -> bool {
+    match known {
+        Some(known) => known == session.editor().alternative(),
+        None => session.alternatives().len() == 1,
+    }
 }
 
 impl Drop for ActionRunner {
@@ -247,11 +256,9 @@ impl ActionRunner {
     /// The agent has seen the open alternative, so it may edit it. The answer names it if it
     /// was another one before.
     pub(crate) fn has_read(&mut self, session: &Session, answer: &mut Value) {
-        let open = session.editor().alternative();
-        if self.alternative.replace(open) != Some(open)
-            && let Some(name) = open_alternative(session)
-        {
-            answer["alternative"] = json!(name);
+        let editor = session.editor();
+        if !is_open(session, self.alternative.replace(editor.alternative())) {
+            answer["alternative"] = json!(editor.alternative_name());
         }
     }
 
@@ -266,12 +273,10 @@ impl ActionRunner {
         session: &Session,
         known: Option<ChangeId>,
     ) -> Result<(), Problem> {
-        let Some(name) = open_alternative(session) else {
-            return Ok(());
-        };
-        if known == Some(session.editor().alternative()) {
+        if is_open(session, known) {
             return Ok(());
         }
+        let name = session.editor().alternative_name();
         Err(Problem::new(format!(
             "The window shows the alternative “{name}” now, and nothing was changed. Look at it or \
              read it first, because it can differ from what you know."

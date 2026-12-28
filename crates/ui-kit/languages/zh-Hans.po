@@ -2101,6 +2101,9 @@ msgstr "跟随速度"
 msgid "Follow Track Stacks"
 msgstr "跟随 Track Stack"
 
+msgid "For now, Moss can share only Main. Open Main, and then share the song."
+msgstr "目前 Moss 只能共享主版本。请打开主版本，然后共享歌曲。"
+
 msgid "For {agent}: This has happened to {n} of its edits in all. {agent} gets the whole list when it goes on."
 msgstr "给 {agent} 的消息：它一共有 {n} 个编辑遇到了这种情况。{agent} 继续工作时会收到完整的列表。"
 
@@ -2359,6 +2362,9 @@ msgstr "渐强曲线"
 msgctxt "preset"
 msgid "In Order"
 msgstr "按顺序"
+
+msgid "In a shared song, this version of Moss shows only Main."
+msgstr "在共享的歌曲中，这个版本的 Moss 只显示主版本。"
 
 msgid "In {key} instead of {main}"
 msgstr "{key}，主版本是 {main}"
@@ -4101,6 +4107,9 @@ msgstr "其他窗口会断开连接，但会保留各自的本地副本。"
 
 msgid "Others can arrange and record. They hear your plug-ins as audio and cannot change their settings."
 msgstr "其他人可以编曲和录音。他们能听到你的插件的声音，但不能更改插件的设置。"
+
+msgid "Others have this song, too, and this version of Moss shows only Main of it. To open another alternative, choose Save As and work in the copy."
+msgstr "其他人也有这首歌，这个版本的 Moss 只显示它的主版本。想打开其他备选，请选取“保存为…”，然后在副本中工作。"
 
 msgctxt "fade"
 msgid "Out"
@@ -7187,8 +7196,8 @@ msgstr "你、{names} 都选了“一起”。"
 msgid "Your Servers"
 msgstr "你的服务器"
 
-msgid "Your copy of this song has alternatives, and Moss cannot share those yet. Move it to another folder and join again, to get a new copy."
-msgstr "你的这份歌曲副本有备选，Moss 目前还不能共享备选。请把它移到其他文件夹，然后重新加入，以获取新的副本。"
+msgid "Your copy of this song has alternatives, and Moss cannot share those yet. Move it to another folder and join again, to get a new copy. What the others do not have yet stays in the old one."
+msgstr "你的这份歌曲副本有备选，Moss 目前还不能共享备选。请把它移到其他文件夹，然后重新加入，以获取新的副本。其他人还没有收到的内容会留在旧副本里。"
 
 msgid "Your microphone is off because its input has changed or was disconnected. Click the microphone to talk again."
 msgstr "输入已更改或断开连接，所以你的麦克风已关闭。点按麦克风可以继续通话。"

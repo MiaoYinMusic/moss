@@ -30,7 +30,7 @@
 //! change, only at its id and its size, so one that is too new for this Moss has its place,
 //! too.
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -223,6 +223,16 @@ impl Change {
         change.author.person = person;
         Some(change)
     }
+
+    /// Whether this person has done something in an alternative or with the list. The change is
+    /// as it is stored.
+    fn is_work_elsewhere(&self, by: PersonId) -> bool {
+        let made = match self.packed() {
+            Some((_, bytes)) => self.unpack(bytes).ok().filter(Self::is_work),
+            None => self.with_author(),
+        };
+        made.is_some_and(|made| made.author.person == by)
+    }
 }
 
 /// A version of the song, see [`Editor::alternatives`].
@@ -300,14 +310,14 @@ pub(crate) struct Alternatives {
     too_new: Vec<ChangeId>,
     /// Something in the open one cannot be read.
     locked: Option<ChangeError>,
-    /// The audio files of the closed ones, and what was open and how many changes were closed
-    /// when they were looked up. See [`Editor::add_uses_elsewhere`].
+    /// The files of the closed ones, and what was open and how many changes were closed and
+    /// alternatives there when they were looked up. See [`Editor::files_elsewhere`].
     files: RefCell<Option<FilesOfClosed>>,
 }
 
-/// `None` for one that a newer Moss has edited: nobody can say what plays in there.
+/// `None` for one that a newer Moss has edited: nobody can say what it needs.
 type FilesOfClosed = (
-    (ChangeId, usize),
+    (ChangeId, usize, usize),
     Vec<(ChangeId, Option<BTreeSet<FileHash>>)>,
 );
 
@@ -762,6 +772,25 @@ impl Editor {
         a_name(name)
     }
 
+    /// Whether something about alternatives comes only from here: what I have done and no server
+    /// has numbered. If the number of what somebody else has done is not on the disk, the server
+    /// says it again. In a copy made with Save As, nothing has a number, but what others have
+    /// done there is still theirs. And what Moss does by itself when I look into one, such as
+    /// writing my name there, is no change that anybody misses.
+    ///
+    /// It can read the whole history.
+    pub fn has_own_alternatives(&self) -> bool {
+        if self.alternatives.is_empty() {
+            return false;
+        }
+        let mut all = self.alternatives.with(&self.history.steps);
+        all.any(|it| {
+            // A copy made with Save As has the former ones in memory, but not on the disk.
+            let former = it.former_number.filter(|_| self.is_shared());
+            it.number.or(former).is_none() && it.change.is_work_elsewhere(self.me)
+        })
+    }
+
     /// When something was changed last in an alternative, or when it was made.
     pub fn last_change(&self, id: ChangeId) -> ChangeId {
         self.last_changes().get(&id).copied().unwrap_or(id)
@@ -773,24 +802,43 @@ impl Editor {
         last_changes(&self.alternatives, changes.map(|it| it.change))
     }
 
-    /// The files that other alternatives play than the open one, or may play, also deleted ones,
-    /// which can come back.
-    pub(crate) fn add_uses_elsewhere(&self, files: &mut HashMap<FileHash, AudioFile>) {
-        let key = (self.alternatives.open, self.alternatives.count());
-        let mut found = self.alternatives.files.borrow_mut();
-        // What is closed does not change while this one is open.
-        if found.as_ref().is_none_or(|(made_for, _)| *made_for != key) {
-            let closed = self.alternatives.ids().filter(|id| *id != key.0);
-            let heard = closed.map(|id| {
-                let all = self.alternatives.with(&self.history.steps);
-                let song = Alternatives::song(id, all.map(|it| it.change)).ok();
-                (id, song.map(|song| Project::of(&song).files_heard()))
+    /// What other alternatives need than the open one, also deleted ones, which can come back:
+    /// the files that they play, and the settings of their plug-ins. Nobody can say it of one
+    /// that a newer Moss has edited, so that one is left out.
+    ///
+    /// After a change in one of them, it reads the whole history.
+    pub fn files_elsewhere(&self) -> BTreeSet<FileHash> {
+        let closed = self.files_of_closed();
+        let known = closed.iter().filter_map(|(_, files)| files.as_ref());
+        known.flatten().copied().collect()
+    }
+
+    fn files_of_closed(&self) -> Ref<'_, [(ChangeId, Option<BTreeSet<FileHash>>)]> {
+        let all = &self.alternatives;
+        let key = (all.open, all.count(), all.begins.len());
+        let is_old = |it: &Option<FilesOfClosed>| it.as_ref().is_none_or(|(of, _)| *of != key);
+        // While this one is open, the others change only by what somebody else has done.
+        if is_old(&all.files.borrow()) {
+            let closed = all.ids().filter(|id| *id != key.0);
+            let files = closed.map(|id| {
+                let changes = all.with(&self.history.steps).map(|it| it.change);
+                let song = Alternatives::song(id, changes).ok();
+                (id, song.map(|song| Project::of(&song).files_needed()))
             });
-            *found = Some((key, heard.collect()));
+            let files = files.collect();
+            *all.files.borrow_mut() = Some((key, files));
         }
+        Ref::map(all.files.borrow(), |found| {
+            found.as_ref().map_or(&[][..], |(_, closed)| closed)
+        })
+    }
+
+    /// Those that other alternatives play, or may play.
+    pub(crate) fn add_uses_elsewhere(&self, files: &mut HashMap<FileHash, AudioFile>) {
+        let closed = self.files_of_closed();
         for row in files.values_mut().filter(|row| row.uses() == 0) {
-            for (id, heard) in found.iter().flat_map(|(_, closed)| closed) {
-                if (heard.as_ref()).is_none_or(|heard| heard.contains(&row.file)) {
+            for (id, needed) in closed.iter() {
+                if (needed.as_ref()).is_none_or(|needed| needed.contains(&row.file)) {
                     row.alternatives.push(*id);
                 }
             }

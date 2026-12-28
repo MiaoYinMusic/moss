@@ -113,10 +113,10 @@ impl ProjectWindow {
     ) -> impl IntoElement + use<> {
         let w = self.document.read(cx);
         let song = application::song_name(w, cx);
-        let editor = w.session().editor();
+        let session = w.session();
         let opening = self.title_row.opening.as_ref().map(|(id, _)| *id);
-        let open = opening.unwrap_or(editor.alternative());
-        let mut all = editor.alternatives();
+        let open = opening.unwrap_or(session.editor().alternative());
+        let mut all = session.alternatives();
         all.retain(|it| !it.is_gone || it.id == open);
         let has_tabs = all.len() > 1;
         let room = f32::from(window.viewport_size().width) - 2.0 * SIDE;
