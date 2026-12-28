@@ -8,7 +8,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 
 use moss_audio_engine::host_time_from_nanos;
-use moss_media_files::Store;
 use moss_midi_input::Message;
 use moss_project_model::{
     Automated, ChangeKind, OverlappingMidi, Project, TICKS_PER_QUARTER as BEAT, Ticks, TrackKind,
@@ -1156,6 +1155,9 @@ fn a_new_song_keeps_its_temporary_files_until_the_disk_has_it() {
 #[test]
 fn a_file_that_the_first_save_has_missed_comes_with_the_next_one() {
     use std::os::unix::fs::PermissionsExt;
+
+    use moss_media_files::Store;
+
     #[derive(Clone, Copy, Debug)]
     enum Next {
         Save,
