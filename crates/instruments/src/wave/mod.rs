@@ -5,6 +5,7 @@ mod effects;
 mod envelope;
 mod filter;
 mod half;
+mod lfo;
 mod matrix;
 mod noise;
 mod osc;
@@ -14,6 +15,7 @@ mod tables;
 mod transform;
 mod voice;
 
+pub use lfo::{Points, lfo_value};
 pub(crate) use parameters::{KNOBS, parameter};
 pub use parameters::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
 
