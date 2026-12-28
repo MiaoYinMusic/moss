@@ -3,6 +3,7 @@
 //! Projects are opened and closed here and nowhere else: the old one lets go of
 //! the keyboards, the sound card and its folder before the next one takes them.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,7 +27,7 @@ use crate::presenters::devices::SessionDevices;
 use crate::presenters::library::Library;
 use crate::presenters::projects::{self, Outcome, ProjectStore};
 use crate::project_window::ProjectWindow;
-use crate::project_window::layout::{SavedWindow, TITLE_ROW_HEIGHT};
+use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SavedWindow};
 use crate::project_window::workspace::Workspace;
 use crate::settings::Settings;
 use crate::start_window::{self, BUTTONS, StartData, StartEvent, StartWindow};
@@ -35,10 +36,10 @@ use crate::{
 };
 
 pub const DEMO_SEED: u64 = 7;
-pub const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0 + TITLE_ROW_HEIGHT));
-pub const MIN_WINDOW: Size<Pixels> = size(px(1120.0), px(480.0 + TITLE_ROW_HEIGHT));
-const START_WINDOW: Size<Pixels> = size(px(976.0), px(640.0));
-const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0));
+pub const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0 + BELOW_TITLE_ROW));
+pub const MIN_WINDOW: Size<Pixels> = size(px(1120.0), px(480.0 + BELOW_TITLE_ROW));
+const START_WINDOW: Size<Pixels> = size(px(976.0), px(640.0 + MENUS_HEIGHT));
+const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0 + MENUS_HEIGHT));
 /// How often Moss looks for files that the Finder has passed on.
 const REQUESTS_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -1116,7 +1117,10 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
                     show_alternatives(&workspace, cx);
                 }
                 Err(error) => {
+                    #[cfg(not(target_os = "linux"))]
                     let problem = t!("macOS could not open the window. {error}", error);
+                    #[cfg(target_os = "linux")]
+                    let problem = t!("The window could not be opened. {error}", error);
                     return show_start(Some(problem), cx);
                 }
             }
@@ -1207,7 +1211,7 @@ pub(crate) fn ask_to_leave(leaving: Leaving, cx: &mut App, then: impl FnOnce(&mu
         return then(cx);
     };
     let answer = window.update(cx, |_, window, cx| {
-        file_dialogs::ask(&question, Some(detail), leaving.buttons(), window, cx)
+        file_dialogs::ask(&question, Some(&detail), leaving.buttons(), window, cx)
     });
     let Ok(answer) = answer else { return };
     after(answer, window.into(), cx, then);
@@ -1263,13 +1267,14 @@ fn ask_to_end(leaving: Leaving, cx: &mut App, then: impl FnOnce(&mut App) + 'sta
     });
 }
 
-fn leave_question(session: &mut Session, leaving: Leaving) -> Option<(String, &'static str)> {
+fn leave_question(session: &mut Session, leaving: Leaving) -> Option<(String, Cow<'static, str>)> {
     if session.sharing().is_host {
         let detail = t!(
-            "Moss connects them from this Mac. Until you open the project again, \
-             everybody works on a copy of their own. Then all changes come together."
+            "Moss connects them from this {computer}. Until you open the project again, \
+             everybody works on a copy of their own. Then all changes come together.",
+            computer = computer!()
         );
-        return Some((who_is_left(&session.people())?, detail));
+        return Some((who_is_left(&session.people())?, detail.into()));
     }
     let pending = session.prepare_to_disconnect()?;
     let sharing = session.sharing();
@@ -1284,7 +1289,7 @@ fn leave_question(session: &mut Session, leaving: Leaving) -> Option<(String, &'
         t!("Moss will resume syncing when you reopen this project and connect to the server.")
     };
     let (pending, anyway) = (words::say(&pending), leaving.anyway());
-    Some((t!("{pending} {anyway}", pending, anyway), detail))
+    Some((t!("{pending} {anyway}", pending, anyway), detail.into()))
 }
 
 fn who_is_left(people: &[PersonState]) -> Option<String> {
@@ -2651,7 +2656,7 @@ mod tests {
         window.simulate_input("a/b");
         window.simulate_keystrokes("enter");
         assert!(window.debug_bounds("template").is_some(), "no such name");
-        window.simulate_keystrokes("cmd-a");
+        window.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         window.simulate_input("Rock");
         window.simulate_keystrokes("enter");
         window.run_until_parked();
@@ -2725,7 +2730,7 @@ mod tests {
         let mut window = in_project_window(cx);
         window.dispatch_action(commands::NewAlternative);
         assert!(window.debug_bounds("alternative-warning").is_some());
-        window.simulate_keystrokes("cmd-a backspace enter");
+        window.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace enter"));
         assert!(window.debug_bounds("new-alternative").is_some(), "no name");
         window.simulate_input("Slow");
         window.simulate_keystrokes("enter");
@@ -2808,7 +2813,7 @@ mod tests {
 
         window.simulate_keystrokes("down");
         click(&mut window, "alternative-rename-1");
-        window.simulate_keystrokes("cmd-a backspace enter");
+        window.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace enter"));
         window.simulate_input("Slower");
         window.simulate_keystrokes("enter");
         let all = ["Main", "Slower", "✓ Short"];
@@ -2860,7 +2865,7 @@ mod tests {
     fn save_as_template(name: &str, answers: &[&str], cx: &mut TestAppContext) {
         let mut window = in_project_window(cx);
         window.dispatch_action(commands::SaveAsTemplate);
-        window.simulate_keystrokes("cmd-a");
+        window.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
         window.simulate_input(name);
         window.simulate_keystrokes("enter");
         for answer in answers {

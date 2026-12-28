@@ -13,7 +13,7 @@ use moss_project_model::{
 use moss_project_session::{
     Audition, AutomationMode, BounceRange, FileState, Format, FreezeState, InputMonitoring, JobId,
     Joined, LiveEvent, OfflineInput, ParameterEdit, Preferences, SAMPLE_RATE, Session,
-    SharingStatus, SlotStatus, Template,
+    SharingStatus, SlotStatus, Template, computer,
 };
 use support::{Rig, TICK, peak, until};
 
@@ -561,7 +561,8 @@ fn a_locked_microphone_follows_the_take_only_with_groups_on() {
     rig.audition_take(clip, third, None, true).unwrap();
     rig.set_groups_active(true);
     let error = rig.audition_take(clip, third, None, true).unwrap_err();
-    assert!(error.to_string().contains("not on this Mac"), "{error}");
+    let not_here = concat!("not on this ", computer!());
+    assert!(error.to_string().contains(not_here), "{error}");
 }
 
 #[test]
@@ -1119,7 +1120,10 @@ fn the_reason_for_silence_is_given_and_a_refused_take_ends_the_previous_one() {
     let slot = rig.project().instrument(track).unwrap().id;
     rig.remove_plugin(slot).unwrap();
     rig.tick();
-    assert_eq!(refusal(&mut rig), "Nothing on this Mac can play this take.");
+    assert_eq!(
+        refusal(&mut rig),
+        concat!("Nothing on this ", computer!(), " can play this take.")
+    );
     let missing = FileHash([5; 32]);
     let audio = put(&mut rig, other, missing, 0, BAR);
     put(&mut rig, other, FileHash([6; 32]), 0, BAR);
@@ -1127,7 +1131,11 @@ fn the_reason_for_silence_is_given_and_a_refused_take_ends_the_previous_one() {
     let error = rig.audition_take(audio, absent, None, true).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "“Take 2” is not on this Mac yet. Try again when its file has arrived."
+        concat!(
+            "“Take 2” is not on this ",
+            computer!(),
+            " yet. Try again when its file has arrived."
+        )
     );
 }
 

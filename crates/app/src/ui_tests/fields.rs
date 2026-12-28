@@ -95,7 +95,8 @@ fn leaving_a_field_gives_the_keys_back(cx: &mut TestAppContext) {
             let typing = focused(&mut rig).unwrap();
             rig.press("space", false);
             assert!(!rig.is_playing(), "typing in {field}");
-            rig.cx.simulate_keystrokes("cmd-a");
+            rig.cx
+                .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
             rig.cx.simulate_input(text);
             leave(&mut rig);
             rig.tick();

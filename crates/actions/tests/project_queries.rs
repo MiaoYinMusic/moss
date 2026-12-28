@@ -4,6 +4,7 @@
 mod support;
 use moss_actions::{ActionRunner, Outcome, Pointing, Request};
 use moss_project_model::Automated;
+use moss_project_session::computer;
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -374,6 +375,60 @@ fn look_and_read_explain_slots_that_need_a_newer_moss() {
         assert_eq!(text.matches("Needs a newer Moss").count(), 2, "{text}");
         assert!(text.contains("next") && text.contains("Fake Gain"));
     }
+}
+
+/// Agents read these, on a Mac word for word as before.
+#[test]
+fn local_actions_name_this_computer() {
+    let about = |name| moss_actions::find(name)[0].about();
+    assert_eq!(
+        about("solo_tracks"),
+        concat!(
+            "Solo tracks on this ",
+            computer!(),
+            " only. Send alone. Omit tracks with on:false to clear all solos.\n\
+             A single-track measure ignores solo. Measuring the mix follows solo."
+        )
+    );
+    assert_eq!(
+        about("arm_tracks"),
+        concat!(
+            "Arm or disarm tracks on this ",
+            computer!(),
+            ". Send alone or at the end of a request. Does not start\nrecording."
+        )
+    );
+    assert_eq!(
+        about("set_track_inputs"),
+        concat!(
+            "Assign consecutive audio inputs in track order on this ",
+            computer!(),
+            ". Send alone or at the end of\na request."
+        )
+    );
+}
+
+#[test]
+fn knobs_of_a_plug_in_that_is_not_installed_name_this_computer() {
+    let (mut d, mut s) = (ActionRunner::new("Reader"), Rig::new("Anna"));
+    s.plugins.uninstall(&support::effect());
+    run(
+        &mut d,
+        &mut s,
+        json!([{"do":"add_track","kind":"audio","name":"Voice"}]),
+    );
+    let track = s.project().tracks_in_order()[0].id;
+    let slot = s.insert_plugin(track, support::effect(), None).unwrap();
+    s.until("it is not installed", |s| {
+        s.slot_state(slot).status == moss_project_session::SlotStatus::NotInstalled
+    });
+
+    let found = read(&mut d, &mut s, json!({"kind":"knobs","track":"Voice"}));
+
+    let gain = &found["items"][0];
+    assert_eq!(gain["name"], "Fake Gain", "{found}");
+    let expected = concat!("It is not installed on this ", computer!(), ".");
+    assert_eq!(gain["unknown"], expected);
 }
 
 #[test]

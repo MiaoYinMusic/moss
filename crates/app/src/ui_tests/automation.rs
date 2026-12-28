@@ -376,7 +376,7 @@ fn a_failed_paste_does_not_remember_the_answer(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.ride();
     // Notes cannot be pasted on the audio track below.
-    r.cx.simulate_keystrokes("cmd-c down cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-c down cmd-v"));
     r.click_widget("automation-remember");
     r.click_widget("automation-yes");
     assert!(r.cx.debug_bounds("notice").is_some());
@@ -402,7 +402,7 @@ fn a_deletion_while_the_question_is_open_explains_why_it_closed(cx: &mut TestApp
     r.press("cmd-z", false);
     let region = r.at(BEAT, 0);
     r.click(region);
-    r.cx.simulate_keystrokes("cmd-c down cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-c down cmd-v"));
     assert!(r.asks());
     let track = r.clip(DRUMS).0;
     r.document.update(r.cx, |w, cx| {
@@ -413,6 +413,27 @@ fn a_deletion_while_the_question_is_open_explains_why_it_closed(cx: &mut TestApp
     assert_eq!(r.notice_text(), "This track has been deleted.");
 }
 
+/// Enter chooses Cut in the menus of the window, stays down and repeats.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_key_for_the_menus_does_not_answer_the_question(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.update(|_, cx| {
+        let menus = crate::commands::app_menus(&[], &[], &[], None, Default::default());
+        cx.set_menus(menus);
+    });
+    r.ride();
+    // Moss, File, Edit: Undo, Undo History, Cut.
+    r.cx.simulate_keystrokes("f10 right right down down enter");
+    assert!(r.asks());
+    r.cx.simulate_keystrokes("enter enter");
+    assert!(r.asks());
+    r.cx.simulate_keystrokes("f10 escape");
+    assert!(r.asks());
+    r.cx.simulate_keystrokes("enter");
+    assert!(!r.asks());
+}
+
 #[gpui::test]
 fn declining_at_cut_leaves_the_ride_out_of_every_paste(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -420,7 +441,7 @@ fn declining_at_cut_leaves_the_ride_out_of_every_paste(cx: &mut TestAppContext) 
     r.press("cmd-x", false);
     r.click_widget("automation-no");
     close(r.pan_at(BEAT), 1.);
-    r.cx.simulate_keystrokes(". cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed(". cmd-v"));
     assert!(!r.asks());
     assert_eq!(r.clip(r.selected()[0]).1, BAR);
     close(r.pan_at(BAR + BEAT), 0.);
@@ -578,7 +599,7 @@ fn the_lane_menu_and_settings_window_share_one_choice(cx: &mut TestAppContext) {
     );
     r.choose(menu, "Always");
     assert_eq!(r.saved_choice(), MoveAutomation::Always);
-    r.cx.simulate_keystrokes("cmd-,");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-,"));
     let settings =
         r.cx.windows()
             .into_iter()
@@ -894,7 +915,7 @@ fn cut_after_pasting_automation_leaves_chords_and_tempo_alone(cx: &mut TestAppCo
         r.press("cmd-c", false);
         r.click(at);
         assert!(r.timeline(|t| t.globals.can_copy() && !t.automation.has_selection()));
-        r.cx.simulate_keystrokes(". cmd-v");
+        r.cx.simulate_keystrokes(&crate::commands::pressed(". cmd-v"));
         let tick = r.playhead() as Ticks;
         assert_eq!(r.selected_ticks(VOLUME), [tick]);
         assert_eq!(
@@ -925,12 +946,12 @@ fn clipboard_and_delete_follow_the_selection(cx: &mut TestAppContext) {
     let first = r.on_curve(lane, BEAT, -0.5);
     r.cx.simulate_click(first, Modifiers::alt());
     assert!(r.selected().is_empty());
-    r.cx.simulate_keystrokes("cmd-c . cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-c . cmd-v"));
     assert_eq!(r.selected_ticks(PAN), [BAR, BAR + BEAT]);
     assert_eq!(r.project(|p| p.clips().len()), 40);
     r.press("cmd-x", false);
     assert_eq!(r.ticks(PAN), [BEAT, 2 * BEAT]);
-    r.cx.simulate_keystrokes(". cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed(". cmd-v"));
     assert_eq!(r.selected_ticks(PAN), [2 * BAR, 2 * BAR + BEAT]);
     r.click(title);
     assert!(r.selected_ticks(PAN).is_empty());
@@ -2173,7 +2194,7 @@ fn new_points_and_copies_keep_the_shape_of_bent_lines(cx: &mut TestAppContext) {
     assert_eq!(r.ticks(PAN)[3..], [10 * BEAT, 14 * BEAT]);
     assert_eq!(r.bends(PAN), [0.5, -0.5, 0., 0.5, 0.]);
     r.press("cmd-z", false);
-    r.cx.simulate_keystrokes(". . . . cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed(". . . . cmd-v"));
     assert_eq!(r.bends(PAN), [0.5, -0.5, 0., 0.5, 0.]);
 
     // Mute only switches, so the points come without the bend.

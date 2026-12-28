@@ -994,6 +994,15 @@ fn the_last_request_while_opening_wins(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_key_for_closing_a_window_closes_the_notes(cx: &mut TestAppContext) {
+    cx.update(whats_new);
+    cx.run_until_parked();
+    let notes = *notes_window(cx).unwrap();
+    cx.simulate_keystrokes(notes, &crate::commands::pressed("cmd-w"));
+    assert!(notes_window(cx).is_none());
+}
+
+#[gpui::test]
 fn the_first_start_shows_the_installed_notes_once_and_the_menu_reopens_them(
     cx: &mut TestAppContext,
 ) {

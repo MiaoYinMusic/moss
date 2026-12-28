@@ -78,7 +78,10 @@ pub(super) fn events(project: &Project, source: SourceId) -> (Vec<NewNote>, Vec<
 pub(super) fn nothing(rig: &mut Rig) {
     assert_eq!(
         rig.capture_midi().unwrap_err().to_string(),
-        "Nothing to capture. Play a software instrument while the song plays, then press ⇧R."
+        format!(
+            "Nothing to capture. Play a software instrument while the song plays, then press {}.",
+            crate::wording::CAPTURE_KEY
+        )
     );
 }
 

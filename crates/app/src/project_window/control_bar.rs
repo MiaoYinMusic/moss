@@ -562,7 +562,10 @@ impl ProjectWindow {
                     .text_color(theme::text_dim())
                     .child(text),
             )
-            .tooltip(widgets::tip(t!("Master volume, only on this Mac")))
+            .tooltip(widgets::tip(t!(
+                "Master volume, only on this {computer}",
+                computer = computer!()
+            )))
             .into_any_element()
             .map(|volume| div().flex_none().child(volume))
     }

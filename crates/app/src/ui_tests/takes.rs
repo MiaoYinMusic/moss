@@ -9,7 +9,8 @@ use moss_project_session::{AuditionedTake, Instrument, OfflineInput};
 
 use super::*;
 use crate::commands::{
-    OVERLAPPING_AUDIO, OVERLAPPING_MIDI, SetOverlappingAudio, SetOverlappingMidi,
+    CaptureRecording, Command, OVERLAPPING_AUDIO, OVERLAPPING_MIDI, SetOverlappingAudio,
+    SetOverlappingMidi, app_menus,
 };
 use crate::timeline::takes::{Button, TAKE_HEIGHT};
 
@@ -619,16 +620,17 @@ fn nothing_to_capture(r: &mut Rig) {
     assert!(r.shell(|s| s.entry.is_none() && s.bounce_dialog.is_none()));
     r.document.read_with(r.cx, |w, _| {
         assert_eq!(
-            w.notices.banner().unwrap().text.as_ref(),
-            "Nothing to capture. Play a software instrument while the song plays, then press ⇧R."
+            *w.notices.banner().unwrap().text,
+            format!(
+                "Nothing to capture. Play a software instrument while the song plays, then press {}.",
+                Command::of::<CaptureRecording>().key_hint()
+            )
         );
     });
 }
 
 #[gpui::test]
 fn both_record_menus_offer_capture_even_before_playback(cx: &mut TestAppContext) {
-    use crate::commands::{CaptureRecording, Command, app_menus};
-
     let mut r = Rig::new(cx);
     let record = app_menus(&[], &[], &[], None, Default::default())
         .into_iter()
@@ -638,7 +640,12 @@ fn both_record_menus_offer_capture_even_before_playback(cx: &mut TestAppContext)
         matches!(&record.items[1], gpui::MenuItem::Action { name, action, .. }
             if name.as_ref() == "Capture as Recording" && action.partial_eq(&CaptureRecording))
     );
-    assert_eq!(Command::of::<CaptureRecording>().key_hint(), "⇧R");
+    let key = if cfg!(target_os = "linux") {
+        "Shift+R"
+    } else {
+        "⇧R"
+    };
+    assert_eq!(Command::of::<CaptureRecording>().key_hint(), key);
     let button = r.center("record");
     r.right_click(button);
     r.click_widget("Capture as Recording");
@@ -1024,7 +1031,11 @@ fn a_missing_take_explains_why_it_cannot_be_heard(cx: &mut TestAppContext) {
         assert!(notice.is_problem);
         assert_eq!(
             &*notice.text,
-            "“Take 2” is not on this Mac yet. Try again when its file has arrived."
+            concat!(
+                "“Take 2” is not on this ",
+                computer!(),
+                " yet. Try again when its file has arrived."
+            )
         );
     });
     f.rig
@@ -1066,7 +1077,11 @@ fn the_speaker_stays_at_the_visible_edge_even_before_a_late_take(cx: &mut TestAp
         let notice = f.rig.document.read(cx).notices.banner().unwrap();
         assert_eq!(
             &*notice.text,
-            "“Take 4” is not on this Mac yet. Try again when its file has arrived."
+            concat!(
+                "“Take 4” is not on this ",
+                computer!(),
+                " yet. Try again when its file has arrived."
+            )
         );
     });
 }
@@ -1420,7 +1435,9 @@ fn the_menu_of_a_take_folder_chooses_renames_and_deletes(cx: &mut TestAppContext
     f.rig.right_click(at);
     f.rig.click_widget("Rename “Take 1”…");
     f.rig.frames();
-    f.rig.cx.simulate_keystrokes("cmd-a");
+    f.rig
+        .cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     f.rig.enter_text("Whispered");
     assert_eq!(f.name(), "Take 2");
     f.rig.right_click(at);

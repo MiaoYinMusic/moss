@@ -525,10 +525,9 @@ fn capture_midi_is_one_step_even_with_a_full_job_queue() {
     let mut desk = ActionRunner::new("Band");
     let capture = request(json!([{"do":"capture_midi"}]));
     let why = perform(&mut desk, &mut rig, &capture).unwrap_err();
-    assert_eq!(
-        why.text,
-        "Nothing to capture. Play a software instrument while the song plays, then press ⇧R."
-    );
+    let nothing =
+        "Nothing to capture. Play a software instrument while the song plays, then press ";
+    assert!(why.text.starts_with(nothing), "{}", why.text);
 
     play_organ(&mut rig);
     let together = request(json!([

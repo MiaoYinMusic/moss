@@ -381,7 +381,10 @@ impl PluginHost for SystemPlugins {
         let name = plugin.name().to_owned();
         Box::pin(async move {
             let info = info.ok_or_else(|| {
-                PluginError::NotStarted(format!("{name} is not installed on this Mac"))
+                PluginError::NotStarted(format!(
+                    "{name} is not installed on this {computer}",
+                    computer = crate::computer!()
+                ))
             })?;
             let open =
                 PluginProcess::load_with_outputs(&info, config, offline, side_chain, outputs);

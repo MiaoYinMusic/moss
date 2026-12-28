@@ -9,7 +9,7 @@ use moss_project_session::{FileState, Instrument};
 use moss_ui_kit::words;
 
 use super::*;
-use crate::commands::{ImportAudio, PlayProjectAudio, hint};
+use crate::commands::{ImportAudio, PlayProjectAudio, hint, written};
 use crate::project_window::history_panel::file_time;
 use crate::project_window::layout::BARS_HEIGHT;
 use crate::project_window::workspace::person_colour;
@@ -706,7 +706,10 @@ impl AudioPanel {
             .child(
                 widgets::button("file-add", t!("Add at Playhead"))
                     .h(px(28.))
-                    .tooltip(widgets::tip(t!("Add at Playhead   ⌘↩")))
+                    .tooltip(widgets::tip(t!(
+                        "Add at Playhead   {key}",
+                        key = written("cmd-enter")
+                    )))
                     // A click still says why.
                     .when(window::available(w, file).is_err(), |d| d.opacity(DIMMED))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::Add(file)))),

@@ -15,6 +15,7 @@ use moss_plugin_host::{Format, PluginId};
 use moss_project_model::{BuiltIn, Device, MidiEffect};
 use moss_project_session::{Effect, Instrument, PluginFavorites, PluginGroup, catalog_key};
 
+use crate::commands::as_mac;
 use crate::favorites::{self, FavoritesMenu, Subject};
 use crate::mixer::channel_strip::{SlotData, SlotState, StripEvent};
 use crate::widgets::Floating;
@@ -625,7 +626,7 @@ impl PluginMenu {
         }
         let in_browser = matches!(self.purpose, Purpose::NewTrack { .. });
         match event.keystroke.key.as_str() {
-            "d" if event.keystroke.modifiers == Modifiers::command() => {
+            "d" if as_mac(event.keystroke.modifiers) == Modifiers::command() => {
                 if !event.is_held {
                     self.star_selected(cx);
                 }

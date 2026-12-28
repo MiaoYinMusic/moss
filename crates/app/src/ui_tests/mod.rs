@@ -16,6 +16,7 @@ mod loops;
 mod menus;
 mod new_track;
 mod project_audio;
+mod question;
 mod ruler_zoom;
 mod stack_dialog;
 mod stacks;
@@ -47,7 +48,7 @@ use crate::presenters::support;
 use crate::presenters::together::{Me, Together};
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar_input::Subject;
-use crate::project_window::layout::{SIDE_WIDTH, Side, TITLE_ROW_HEIGHT};
+use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SIDE_WIDTH, Side};
 use crate::project_window::workspace::{Command, Workspace};
 use crate::settings_window::{self, SettingsWindow};
 use crate::timeline::Timeline;
@@ -292,7 +293,7 @@ impl<'a> Rig<'a> {
 
     fn press(&mut self, key: &'static str, is_held: bool) {
         self.cx.simulate_event(KeyDownEvent {
-            keystroke: Keystroke::parse(key).unwrap(),
+            keystroke: crate::commands::pressed_keystroke(key),
             is_held,
             prefer_character_input: false,
         });
@@ -335,7 +336,8 @@ impl<'a> Rig<'a> {
     fn edit_tempo(&mut self) {
         let tempo = self.center("lcd-tempo");
         self.double_click(tempo);
-        self.cx.simulate_keystrokes("cmd-a");
+        self.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     }
 
     fn typed(&mut self) -> String {
@@ -382,9 +384,11 @@ fn dragging_moves_a_clip_in_one_undoable_step(cx: &mut TestAppContext) {
     assert_ne!(track, home);
     assert_eq!(moved, start + 2 * TICKS_PER_QUARTER, "snapped to the grid");
 
-    rig.cx.simulate_keystrokes("cmd-z");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-z"));
     assert_eq!(rig.clip(DRUMS), (home, start));
-    rig.cx.simulate_keystrokes("cmd-shift-z");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-shift-z"));
     assert_eq!(rig.clip(DRUMS), (track, moved));
 }
 
@@ -468,15 +472,17 @@ fn shortcuts_type_into_a_text_field_instead(cx: &mut TestAppContext) {
     let moved = rig.clip(DRUMS);
 
     rig.edit_tempo();
-    rig.cx
-        .simulate_keystrokes("ctrl-alt-cmd-p ctrl-alt-cmd-i ctrl-alt-cmd-o");
+    rig.cx.simulate_keystrokes(&crate::commands::pressed(
+        "ctrl-alt-cmd-p ctrl-alt-cmd-i ctrl-alt-cmd-o",
+    ));
     assert_eq!(rig.transport().punch, None);
     rig.cx.simulate_input("o c");
     assert!(!rig.is_playing() && !rig.is_cycling());
     rig.cx.simulate_keystrokes("backspace backspace");
     assert_eq!(rig.typed(), "o");
     // Undo must not reach the project from here.
-    rig.cx.simulate_keystrokes("cmd-z");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-z"));
     assert_eq!(rig.clip(DRUMS), moved);
 }
 
@@ -505,10 +511,12 @@ fn command_arrows_zoom_and_keep_the_selected_clip_in_place(cx: &mut TestAppConte
             .read(|cx| rig.timeline.read(cx).viewport.ticks_per_px())
     };
     let before = scale(&mut rig);
-    rig.cx.simulate_keystrokes("cmd-right");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-right"));
     assert!(scale(&mut rig) < before);
     assert!((rig.at(start, 1).x - edge.x).abs() < px(0.5));
-    rig.cx.simulate_keystrokes("cmd-left");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-left"));
     assert!((scale(&mut rig) - before).abs() < 1e-9);
 }
 
@@ -545,7 +553,8 @@ fn backspace_deletes_the_selected_clip(cx: &mut TestAppContext) {
             .read(|cx| rig.document.read(cx).project().clips().len())
     };
     assert_eq!(count(&mut rig), 39);
-    rig.cx.simulate_keystrokes("cmd-z");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-z"));
     assert_eq!(count(&mut rig), 40);
 }
 
@@ -794,7 +803,8 @@ fn locators_follow_the_selected_clip(cx: &mut TestAppContext) {
     let end = rig
         .cx
         .read(|cx| rig.document.read(cx).project().clip(DRUMS).unwrap().end());
-    rig.cx.simulate_keystrokes("cmd-u");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-u"));
     assert_eq!(rig.cycle(), (start, end, true));
     rig.press("u", false);
     let (start, end, is_on) = rig.cycle();
@@ -819,13 +829,15 @@ fn view_keys_toggle_and_do_not_fire_while_typing(cx: &mut TestAppContext) {
     let before = state(&mut rig);
     rig.edit_tempo();
     rig.cx.simulate_input("kig`");
-    rig.cx.simulate_keystrokes("cmd-g");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-g"));
     assert_eq!(state(&mut rig), before);
     rig.cx.simulate_keystrokes("escape");
     for key in ["k", "i", "g", "`"] {
         rig.press(key, false);
     }
-    rig.cx.simulate_keystrokes("cmd-g");
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("cmd-g"));
     assert_eq!(state(&mut rig), before.map(|on| !on));
 }
 
@@ -1543,7 +1555,7 @@ fn track_order_with_a_bus_compact_headers_and_scrolling(cx: &mut TestAppContext)
     assert_eq!(r.tracks().len(), row);
     r.press("x", false);
     r.tick();
-    let strip = |i: f32| point(px(280. + 112. * i), px(841. + TITLE_ROW_HEIGHT));
+    let strip = |i: f32| point(px(280. + 112. * i), px(841. + BELOW_TITLE_ROW));
     r.click(strip(1.));
     r.cx.simulate_click(strip(2.), shift);
     assert_eq!(
@@ -1756,11 +1768,11 @@ fn track_menu_duplicate_rename_colour_and_delete(cx: &mut TestAppContext) {
     assert!(r.project(|p| ids.iter().all(|&id| p.track(id).unwrap().colour.is_none())));
     r.right_click(p);
     r.click_widget("Rename 2 Tracks…");
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.enter_text("Pair");
     assert!(r.project(|p| ids.iter().all(|&id| p.track(id).unwrap().name == "Pair")));
     r.double_click(p);
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.enter_text("Kit");
     assert!(r.project(|p| ids.iter().all(|&id| p.track(id).unwrap().name == "Kit")));
     r.press("cmd-d", false);
@@ -2181,7 +2193,7 @@ fn split_join_repeat_mute_and_rename(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let a = r.at(BAR / 4, 0);
     r.click(a);
-    r.cx.simulate_keystrokes(". cmd-t");
+    r.cx.simulate_keystrokes(&crate::commands::pressed(". cmd-t"));
     assert_eq!(r.selected().len(), 2);
     r.press("cmd-j", false);
     assert_eq!(r.selected().len(), 1);
@@ -2523,7 +2535,7 @@ fn text_clipboard_actions_do_not_change_the_region_clipboard(cx: &mut TestAppCon
     r.press("cmd-c", false);
     r.edit_tempo();
     r.cx.simulate_input("99");
-    r.cx.simulate_keystrokes("cmd-a cmd-x cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a cmd-x cmd-v"));
     assert_eq!(r.typed(), "99");
     r.press("escape", false);
     assert_eq!(r.selected(), [MIDI]);
@@ -2542,7 +2554,7 @@ fn wrong_kind_paste_shows_the_model_error_and_leaves_the_project_alone(cx: &mut 
     let mut r = Rig::new(cx);
     let pos = r.at(BAR / 4, 0);
     r.click(pos);
-    r.cx.simulate_keystrokes("cmd-c down cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-c down cmd-v"));
     assert_eq!(r.project(|p| p.clips().len()), 40);
     assert!(r.cx.debug_bounds("notice").is_some());
     r.click_widget("dismiss-notice");
@@ -2631,7 +2643,7 @@ fn piano_roll_edits_notes_without_deleting_the_region(cx: &mut TestAppContext) {
     r.tick();
     let source = r.project(|p| p.clip(MIDI).unwrap().source);
     let count = r.project(|p| p.notes(source).len());
-    r.cx.simulate_keystrokes("cmd-a backspace");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
     assert!(r.project(|p| p.clip(MIDI).is_some()));
     assert_eq!(r.project(|p| p.notes(source).len()), 0);
     r.press("cmd-z", false);
@@ -2713,7 +2725,9 @@ fn confirmation_blocks_region_commands_and_escape_cancels_it(cx: &mut TestAppCon
     let mut r = Rig::new(cx);
     let pos = r.at(BAR / 4, 0);
     r.click(pos);
-    r.cx.simulate_keystrokes("cmd-backspace backspace cmd-x escape");
+    r.cx.simulate_keystrokes(&crate::commands::pressed(
+        "cmd-backspace backspace cmd-x escape",
+    ));
     assert!(r.project(|p| p.clip(MIDI).is_some()));
     assert!(r.cx.debug_bounds("confirm-delete").is_none());
     assert_eq!(r.selected(), [MIDI]);
@@ -2859,7 +2873,7 @@ fn cut_audio_keeps_the_file_window_and_fades_when_pasted(cx: &mut TestAppContext
         .unwrap();
     let pos = r.at(BAR / 2, 1);
     r.click(pos);
-    r.cx.simulate_keystrokes("cmd-x alt-cmd-a cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-x alt-cmd-a cmd-v"));
     let id = r.selected()[0];
     let c = r.project(|p| p.clip(id).unwrap().clone());
     assert_eq!((c.start, c.source_start, c.source_end), (0, BAR / 4, BAR));
@@ -2870,17 +2884,19 @@ fn cut_audio_keeps_the_file_window_and_fades_when_pasted(cx: &mut TestAppContext
 #[gpui::test]
 fn the_settings_open_once_and_playback_goes_on(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    r.cx.simulate_keystrokes("space cmd-, cmd-,");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("space cmd-, cmd-,"));
     let settings =
         r.cx.windows()
             .into_iter()
             .find(|window| window.downcast::<SettingsWindow>().is_some())
             .unwrap();
     assert_eq!(r.cx.windows().len(), 2);
-    r.cx.simulate_keystrokes("cmd-,");
-    r.cx.cx.simulate_keystrokes(settings, "cmd-,");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-,"));
+    r.cx.cx
+        .simulate_keystrokes(settings, &crate::commands::pressed("cmd-,"));
     assert_eq!(r.cx.windows().len(), 2);
-    r.cx.cx.simulate_keystrokes(settings, "cmd-w");
+    r.cx.cx
+        .simulate_keystrokes(settings, &crate::commands::pressed("cmd-w"));
     assert_eq!(r.cx.windows().len(), 1);
     assert!(r.is_playing());
 }
@@ -3246,7 +3262,7 @@ fn bounce_asks_for_a_range_and_gives_the_keys_back(cx: &mut TestAppContext) {
     r.press("cmd-b", false);
     assert!(r.cx.debug_bounds("bounce").is_some());
     // The end comes before the start.
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.cx.simulate_input("900");
     r.press("enter", false);
     assert!(!r.cx.did_prompt_for_new_path());
@@ -3404,7 +3420,14 @@ fn musical_typing_follows_the_bottom_middle_until_it_is_dragged(cx: &mut TestApp
     for (width, height, x, y, w, h) in [
         (1440., 860., 410., 634., 620., 194.),
         (410., 328., 8., 70., 394., 226.),
-        (320., 320., 8., 30., 304., 258.),
+        (
+            320.,
+            320. + MENUS_HEIGHT,
+            8.,
+            30. + MENUS_HEIGHT,
+            304.,
+            258.,
+        ),
         (1001., 700., 190.5, 474., 620., 194.),
     ] {
         r.cx.simulate_resize(size(px(width), px(height)));
@@ -3459,7 +3482,7 @@ fn moving_musical_typing_leaves_the_tracks_and_piano_roll_alone(cx: &mut TestApp
     let none = Modifiers::default();
     r.drag_moves(at + by, point(px(-20.), px(-20.)), none);
     // Not over the title bar.
-    assert_eq!(panel(&mut r).origin, point(px(0.), px(TITLE_ROW_HEIGHT)));
+    assert_eq!(panel(&mut r).origin, point(px(0.), px(BELOW_TITLE_ROW)));
     let edge = point(px(1500.), px(900.));
     r.cx.simulate_mouse_move(edge, MouseButton::Left, none);
     let moved = panel(&mut r);
@@ -3533,7 +3556,7 @@ fn the_mixer_keeps_region_edits_out_and_passes_transport_keys(cx: &mut TestAppCo
     let mut r = Rig::new(cx);
     let at = r.at(BAR / 4, 0);
     r.click(at);
-    r.cx.simulate_keystrokes("x cmd-x backspace");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("x cmd-x backspace"));
     assert_eq!(r.selected(), [MIDI]);
     r.click(at);
     r.click_widget("mixer");
@@ -3724,7 +3747,7 @@ fn a_transposition_without_room_says_what_stayed(cx: &mut TestAppContext) {
     let field = r.center("Transpose");
     r.double_click(field);
     r.frames();
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.enter_text("10");
     assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
     assert_eq!((keys(&mut r), steps(&mut r)), (vec![60, 120], first));
@@ -3812,11 +3835,11 @@ fn the_right_button_opens_the_menu_of_a_track(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("Import Audio File…").is_some());
     assert!(r.cx.debug_bounds("Render for Others").is_none());
     r.click_widget("Rename Track…");
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.enter_text("Kick");
     assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "Kick");
     // The key command of Logic for the same.
-    r.cx.simulate_keystrokes("shift-enter cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("shift-enter cmd-a"));
     r.enter_text("Snare");
     assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "Snare");
 
@@ -3836,7 +3859,7 @@ fn the_right_button_selects_a_region_unless_it_is_selected(cx: &mut TestAppConte
     // It was not selected before, and the menu already knows what can be done now.
     r.click_widget("Cut");
     assert!(r.project(|p| p.clip(DRUMS).is_none()));
-    r.cx.simulate_keystrokes("cmd-z cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-z cmd-a"));
     let all = r.selected();
     assert!(all.len() > 1);
     r.right_click(drums);
@@ -3860,7 +3883,7 @@ fn the_right_button_selects_a_region_unless_it_is_selected(cx: &mut TestAppConte
 #[gpui::test]
 fn an_empty_place_has_a_menu_too(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    r.cx.simulate_keystrokes("cmd-a backspace");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
     assert_eq!(r.project(|p| p.clips().len()), 0);
     let track = r.project(|p| p.tracks_in_order()[0].id);
     // Control does the same as two fingers.
@@ -3967,7 +3990,7 @@ fn take_over_is_in_the_menus_and_in_the_piano_roll(cx: &mut TestAppContext) {
         r.right_click(place);
         assert!(r.cx.debug_bounds(TAKE_OVER).is_none());
         r.press("escape", false);
-        r.cx.simulate_keystrokes("cmd-z");
+        r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-z"));
     }
     assert_eq!(lock(&mut r), Some(kim.id));
     r.double_click(region);
