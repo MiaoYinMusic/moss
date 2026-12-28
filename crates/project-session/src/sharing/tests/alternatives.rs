@@ -308,8 +308,9 @@ fn an_interrupted_recording_stays_in_its_alternative_when_somebody_joins_again()
         let files = fs::read_dir(&unfinished).into_iter().flatten();
         files.map(|it| it.unwrap().path())
     };
-    // A thread of its own writes it.
-    let is_long = |path: std::path::PathBuf| path.metadata().unwrap().len() > 400_000;
+    // A thread of its own writes it. After the count-in, it replaces the note beside it, so a
+    // file can be gone again. Half a second later, that is long over.
+    let is_long = |path: std::path::PathBuf| path.metadata().is_ok_and(|it| it.len() > 500_000);
     for () in crate::support::attempts() {
         if files().any(is_long) {
             break;
