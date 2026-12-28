@@ -12,6 +12,8 @@ use super::{Others, Sent, SharingStatus};
 use crate::Session;
 use crate::support::{Rig, until};
 
+mod alternatives;
+
 fn shared() -> Rig {
     let mut rig = Rig::new("Anna");
     rig.share().unwrap();
@@ -91,29 +93,6 @@ fn a_song_that_is_about_to_be_shared_gets_no_alternatives() {
     assert!(rig.new_alternative("Slow").is_err());
     rig.answer_connection(false).unwrap();
     rig.new_alternative("Slow").unwrap();
-}
-
-#[test]
-fn whoever_joins_a_song_with_alternatives_learns_that_they_cannot_be_shared() {
-    let mut a = shared();
-    let mut b = Rig::without_project("Ben");
-    b.join(&a.sharing().invite.clone().unwrap());
-    // As Moss 0.2.10 sends it: it passes on what it does not know. This one would give up as
-    // soon as anything arrives, so it goes out before Anna looks.
-    a.core.editor.new_alternative("Slow").unwrap();
-    let session: &mut Session = &mut a;
-    session.sharing.catch_up(&mut session.core);
-    let refused = |rig: &Rig| match &rig.sharing().status {
-        SharingStatus::Refused(why) => why.contains("has alternatives"),
-        _ => false,
-    };
-    until([&mut b], "Ben is told", |rigs| refused(rigs[0]));
-    // Anna gets back what she has sent.
-    until([&mut a], "Anna is told", |rigs| refused(rigs[0]));
-    assert!(b.sharing.client.is_none());
-    b.open();
-    assert!(matches!(b.sharing().status, SharingStatus::Refused(_)));
-    b.stop_sharing().unwrap();
 }
 
 /// Otherwise the folder says that nobody else has these changes.
@@ -225,31 +204,6 @@ fn a_closed_copy_says_whether_the_others_have_all_of_it() {
     rig.stop_sharing().unwrap();
     rig.close();
     assert_eq!(sent(&rig), Some(Sent::NotAll));
-}
-
-/// Another version of Moss has made them in a shared song, and sent them. Nobody else gets to
-/// see them, and this copy can be the only one with all of it.
-#[test]
-fn the_others_do_not_have_the_alternatives_of_a_closed_copy() {
-    let mut here = shared();
-    let mut ben = Rig::without_project("Ben");
-    ben.join(&here.sharing().invite.clone().unwrap());
-    until([&mut here, &mut ben], "both know Ben", |[here, ben]| {
-        here.project().people().len() == 2 && ben.sharing().unsent == 0
-    });
-    ben.close();
-    let sent = || Session::others(&ben.song(), ben.profile.folder()).map(|it| it.sent);
-    assert_eq!(sent(), Some(Sent::All));
-
-    let (mut editor, _) = Editor::open(&ben.song(), ben.profile.me().clone()).unwrap();
-    editor.new_alternative("Slow").unwrap();
-    let unsent: Vec<_> = editor.unsent().map(|change| change.id).collect();
-    for (number, id) in (editor.seen() + 1..).zip(unsent) {
-        editor.acknowledged(id, number).unwrap();
-    }
-    assert_eq!(editor.unsent().count(), 0);
-    drop(editor);
-    assert_eq!(sent(), Some(Sent::NotAll));
 }
 
 /// Another version of Moss has shared Main, while another alternative was the last one here. So

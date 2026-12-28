@@ -1242,6 +1242,23 @@ fn a_file_that_a_closed_alternative_plays_is_used() {
     assert_eq!(used_by(&e), (0, vec![slow]));
 }
 
+/// Ben has not heard yet that Anna has deleted a region, and makes an alternative that has it.
+#[test]
+fn a_file_is_used_by_an_alternative_that_has_just_come() {
+    let scratch = Scratch::new("alternative-files-shared");
+    let mut band = band(&scratch, 2);
+    let anna = &mut band.editors[0];
+    let track = anna.audio_track();
+    let clip = anna.add_recording(track, two_bars(1), 0, 0, "Verse");
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    anna.delete_clips(&[clip.unwrap()]).unwrap();
+    assert!(!anna.audio_files()[0].is_used());
+    let slow = band.editors[1].new_alternative("Slow").unwrap();
+    band.sync_all_in_main();
+    assert_eq!(band.editors[0].audio_files()[0].alternatives, [slow]);
+}
+
 /// Nobody can say what plays in one that a newer Moss has edited. So no file is unused.
 #[test]
 fn a_file_may_play_in_an_alternative_that_this_moss_cannot_read() {

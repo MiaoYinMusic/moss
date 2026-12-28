@@ -1,0 +1,326 @@
+//! A shared song gets alternatives from somebody else. This Moss stays in Main, keeps them and
+//! passes them on.
+//!
+//! No Moss can share alternatives yet. So the model of Ben's does here what his window will do
+//! one day.
+
+use moss_project_model::{
+    AllSongs, Alternative, ChangeId, FileHash, NewRecording, Project, TrackId,
+};
+
+use super::*;
+
+/// Ben makes “Slower” and records in it, makes another one and deletes it, and is back in Main.
+fn make_alternatives(ben: &mut Rig) -> (ChangeId, FileHash) {
+    let take = ben.core.store.put_bytes(b"only in there", "wav").unwrap();
+    ben.sharing.files.look_again();
+    let file = FileHash(take.0);
+    let recording = NewRecording {
+        file,
+        frames: 1_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    let editor = &mut ben.core.editor;
+    let slow = editor.new_alternative("Slow").unwrap();
+    let track = editor.project().tracks_in_order()[0].id;
+    editor.rename_track(track, "Slow Voice").unwrap();
+    editor
+        .add_recording(track, recording, 0, 0, "Take")
+        .unwrap();
+    editor.rename_alternative(slow, "Slower").unwrap();
+    let gone = editor.new_alternative("Gone").unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    editor.delete_alternative(gone).unwrap();
+    (slow, file)
+}
+
+/// Every alternative that is on the disk here, with its song.
+fn songs(rig: &Rig) -> Vec<(Alternative, Option<Project>)> {
+    let songs = AllSongs::read(&rig.song()).unwrap();
+    let all = rig.editor().alternatives().into_iter();
+    all.map(|it| (it.clone(), songs.song(it.id))).collect()
+}
+
+/// Whether everything has reached everybody.
+fn is_everywhere(rigs: &[&mut Rig]) -> bool {
+    let has_all = |rig: &Rig| {
+        rig.sharing().status == SharingStatus::Connected
+            && rig.editor().unsent().count() == 0
+            && rig.editor().seen() == rigs[0].editor().seen()
+    };
+    rigs.iter().all(|rig| has_all(rig))
+}
+
+fn agree<const N: usize>(rigs: [&mut Rig; N]) {
+    until(rigs, "everybody has everything", |rigs| {
+        is_everywhere(&rigs[..])
+    });
+}
+
+/// Anna shares a song with one track from her Mac, and Ben is there.
+fn together() -> (Rig, Rig, TrackId) {
+    let mut a = shared();
+    let voice = (a.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))).unwrap();
+    let mut b = Rig::without_project("Ben");
+    b.join(&invite(&a));
+    agree([&mut a, &mut b]);
+    (a, b, voice)
+}
+
+fn invite(rig: &Rig) -> String {
+    rig.sharing().invite.clone().unwrap()
+}
+
+fn names(rig: &Rig) -> Vec<String> {
+    let tracks = rig.project().tracks_in_order().into_iter();
+    tracks.map(|track| track.name.clone()).collect()
+}
+
+#[test]
+fn a_shared_song_stays_in_main_when_somebody_else_makes_alternatives() {
+    let (mut a, mut b, voice) = together();
+    let main = a.project().clone();
+    let steps = a.history().len();
+    make_alternatives(&mut b);
+    agree([&mut a, &mut b]);
+    assert_eq!(a.editor().alternative(), ChangeId::MAIN);
+    assert!(*a.project() == main);
+    let new = a.history().split_off(steps).into_iter();
+    let new: Vec<_> = new.map(|step| (step.author.person, step.label)).collect();
+    let labels = [
+        "New Alternative “Slow”",
+        "Rename Alternative “Slow” to “Slower”",
+        "New Alternative “Gone”",
+        "Delete Alternative “Gone”",
+    ];
+    let ben = b.editor().me();
+    assert_eq!(new, labels.map(|label| (ben, label.to_owned())));
+    let all = songs(&b);
+    let list: Vec<_> = (all.iter().map(|(it, _)| (it.name.as_str(), it.is_gone))).collect();
+    assert_eq!(list, [("Main", false), ("Slower", false), ("Gone", true)]);
+    assert!(songs(&a) == all);
+    assert_eq!(a.notices(), Vec::<String>::new());
+
+    // They are still there after a restart, and both go on in Main.
+    a.open();
+    a.edit(|e| e.rename_track(voice, "Lead")).unwrap();
+    (b.edit(|e| e.add_track(TrackKind::Audio, "Bass", None))).unwrap();
+    agree([&mut a, &mut b]);
+    assert!(songs(&a) == songs(&b));
+    assert!(songs(&a)[1..] == all[1..], "as he has left them");
+    // What Ben did there is nothing that Anna can take back.
+    a.undo(UndoScope::Everything).unwrap();
+    assert_eq!(names(&a), ["Voice", "Bass"]);
+
+    // Somebody new gets everything, and begins in Main.
+    let mut c = Rig::without_project("Cleo");
+    c.join(&invite(&a));
+    agree([&mut a, &mut b, &mut c]);
+    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
+    assert!(songs(&c) == songs(&b));
+    c.open();
+    (c.edit(|e| e.rename_track(voice, "Choir"))).unwrap();
+    agree([&mut a, &mut b, &mut c]);
+    assert_eq!(names(&a), ["Choir", "Bass"]);
+    assert!(songs(&c) == songs(&b) && songs(&a) == songs(&b));
+}
+
+/// Anna passes on what she cannot open, also the recording in it.
+#[test]
+fn a_song_with_alternatives_of_others_moves_to_a_server() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, _) = together();
+    let (_, take) = make_alternatives(&mut b);
+    agree([&mut a, &mut b]);
+    until([&mut a, &mut b], "her server has the take", |[_, b]| {
+        b.sharing().uploads == Some(0)
+    });
+    let all = songs(&b);
+
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    let old = invite(&a);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    assert_eq!(a.check_sharing().map_err(|why| why.to_string()), Ok(()));
+    a.move_to_server(true, 0).unwrap();
+    a.until("the server has everything", |a| {
+        !a.sharing().moving && !a.sharing().is_host && a.sharing().uploads == Some(0)
+    });
+    assert_eq!(a.sharing().not_moved, None);
+    agree([&mut a]);
+    assert_ne!(invite(&a), old);
+    assert!(a.core.store.contains(&moss_media_files::Hash(take.0)));
+    a.open();
+    agree([&mut a]);
+
+    // Ben follows with a new copy, and Cleo has never been there before.
+    b.close();
+    fs::rename(b.song(), b.folder().join("Old.moss")).unwrap();
+    for mut other in [b, Rig::without_project("Cleo")] {
+        other.profile.set_tls_options(relay.options());
+        other.join(&invite(&a));
+        agree([&mut a, &mut other]);
+        assert!(songs(&other) == all && songs(&a) == all);
+    }
+}
+
+/// Until the old server says the numbers again, they have only the former ones.
+#[test]
+fn alternatives_of_others_do_not_hold_up_the_way_back_after_a_move_that_failed() {
+    let (mut a, mut b, _) = together();
+    make_alternatives(&mut b);
+    agree([&mut a, &mut b]);
+    let all = songs(&b);
+    a.core.editor.leave_server().unwrap();
+    a.open();
+    agree([&mut a, &mut b]);
+    assert!(songs(&a) == all);
+}
+
+/// Who does not share any more can look at them. That changes nothing for the others, though Moss
+/// writes Cleo's name into an alternative that is older than her copy.
+#[test]
+fn whoever_has_looked_at_an_alternative_of_somebody_else_can_come_back() {
+    let (mut a, mut b, _) = together();
+    let (slow, _) = make_alternatives(&mut b);
+    let link = invite(&a);
+    let mut c = Rig::without_project("Cleo");
+    c.join(&link);
+    agree([&mut a, &mut b, &mut c]);
+    b.close();
+    for rig in [&mut a, &mut c] {
+        rig.stop_sharing().unwrap();
+        rig.open_alternative(slow).unwrap();
+        assert_eq!(names(rig), ["Slow Voice"]);
+    }
+    let why = a.begin_share().unwrap_err().to_string();
+    assert!(why.contains("Open Main"), "{why}");
+    assert_eq!(a.check_sharing().unwrap_err().to_string(), why);
+    assert_eq!(a.sharing().status, SharingStatus::NotShared);
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    a.begin_share().unwrap();
+    a.until("Anna is back", |a| {
+        a.sharing().status == SharingStatus::Connected
+    });
+    c.close();
+    c.join(&link);
+    agree([&mut a, &mut c]);
+    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
+    assert_eq!(names(&c), ["Voice"]);
+
+    // What she does there comes only from her.
+    a.stop_sharing().unwrap();
+    a.open_alternative(slow).unwrap();
+    (a.edit(|e| e.add_track(TrackKind::Audio, "Mine", None))).unwrap();
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    let why = a.begin_share().unwrap_err().to_string();
+    assert!(why.starts_with("This song has alternatives"), "{why}");
+}
+
+/// Otherwise the song would have something of one's own that nobody takes, and could not
+/// connect any more.
+#[test]
+fn the_alternatives_of_others_cannot_be_changed_in_a_shared_song() {
+    let (mut a, mut b, _) = together();
+    let (slow, _) = make_alternatives(&mut b);
+    agree([&mut a, &mut b]);
+    let gone = a.editor().alternatives()[2].id;
+    let refused = [
+        a.new_alternative("Mine").map(|_| ()),
+        a.open_alternative(slow),
+        a.rename_alternative(slow, "Mine"),
+        a.delete_alternative(slow),
+        a.restore_alternative(gone),
+    ];
+    for result in refused {
+        let why = result.unwrap_err().to_string();
+        assert!(why.starts_with("A shared song cannot have"), "{why}");
+    }
+    a.open();
+    agree([&mut a, &mut b]);
+}
+
+/// Of a song that nobody else has. Before and after a restart it is the same.
+#[test]
+fn a_copy_with_the_alternatives_of_others_is_not_shared() {
+    let (mut a, mut b, _) = together();
+    let (slow, _) = make_alternatives(&mut b);
+    agree([&mut a, &mut b]);
+    let copy = a.folder().join("Copy.moss");
+    a.save_as(&copy).unwrap();
+    for _ in 0..2 {
+        let why = a.begin_share().unwrap_err().to_string();
+        assert!(why.starts_with("This song has alternatives"), "{why}");
+        a.open_song(&copy);
+    }
+    a.open_alternative(slow).unwrap();
+    assert_eq!(names(&a), ["Slow Voice"]);
+}
+
+/// It is only about that one.
+#[test]
+fn an_alternative_that_is_too_new_does_not_end_the_sharing_of_main() {
+    let (mut a, mut b, voice) = together();
+    let slow = b.core.editor.new_alternative("Slow").unwrap();
+    b.core.editor.rename_track(voice, "Slow Voice").unwrap();
+    let newer = b.core.editor.take_outgoing();
+    b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+    let client = b.sharing.client.as_ref().unwrap();
+    for change in newer {
+        let mut bytes = change.to_bytes();
+        // The real change is packed into it, and begins with the same format and date.
+        let inside = bytes.windows(8).rposition(|it| *it == bytes[..8]).unwrap();
+        if inside > 0 {
+            bytes[inside] = 99;
+        }
+        let author = change.author.person.to_bytes();
+        let id = change.id.to_bytes();
+        (client.send(moss_sharing::Change { id, author, bytes })).unwrap();
+    }
+    a.until("Anna has it", |a| {
+        let all = a.editor().alternatives();
+        all.iter().any(|it| it.id == slow && it.needs_update)
+    });
+    a.open();
+    (a.edit(|e| e.rename_track(voice, "Lead"))).unwrap();
+    a.until("Main goes on", |a| {
+        a.sharing().status == SharingStatus::Connected && a.sharing().unsent == 0
+    });
+    assert_eq!(names(&a), ["Lead"]);
+}
+
+/// The question before the Trash: whoever deletes this copy takes nothing away from the others.
+#[test]
+fn the_others_have_the_alternatives_of_a_closed_copy_when_everything_has_arrived() {
+    let (mut a, mut b, _) = together();
+    make_alternatives(&mut b);
+    agree([&mut a, &mut b]);
+    let sent = |rig: &Rig| {
+        Session::others(&rig.song(), rig.profile.folder())
+            .unwrap()
+            .sent
+    };
+    let mut c = Rig::without_project("Cleo");
+    c.join(&invite(&a));
+    agree([&mut a, &mut b, &mut c]);
+    c.close();
+    assert_eq!(sent(&c), Sent::All);
+
+    // As long as one of them is only here, somebody would lose it.
+    let (mut editor, _) = Editor::open(&c.song(), c.profile.me().clone()).unwrap();
+    editor.new_alternative("Mine").unwrap();
+    let last = editor.unsent().last().unwrap().id;
+    let seen = editor.seen();
+    drop(editor);
+    assert_eq!(sent(&c), Sent::NotAll);
+    let (mut editor, _) = Editor::open(&c.song(), c.profile.me().clone()).unwrap();
+    assert_eq!(editor.unsent().count(), 1);
+    editor.acknowledged(last, seen + 1).unwrap();
+    drop(editor);
+    assert_eq!(sent(&c), Sent::All);
+}
