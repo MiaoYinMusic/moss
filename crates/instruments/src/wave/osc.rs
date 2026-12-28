@@ -118,6 +118,8 @@ pub struct Oscillator {
     old: Look,
     fading: usize,
     fade: usize,
+    /// The constant part that a warp leaves on each side. None before the first sample.
+    constant: Option<[f32; 2]>,
 }
 
 impl Oscillator {
@@ -144,6 +146,7 @@ impl Oscillator {
             old: look,
             fading: 0,
             fade: 1,
+            constant: None,
         }
     }
 
@@ -185,6 +188,9 @@ impl Oscillator {
 
     /// Writes the next `n` samples of a step, of which `done` are over. A step may come in
     /// any number of pieces.
+    ///
+    /// A warp gives most waves a constant part. It would take room from the sound, move with
+    /// Amount and Position, and thump when the envelope ends it. So what is under 5 Hz goes.
     pub fn render(
         &mut self,
         done: usize,
@@ -193,6 +199,58 @@ impl Oscillator {
         left: &mut Lane,
         right: &mut Lane,
     ) {
+        /// In a sample, when the song has 48 kHz.
+        const PART: f32 = 5. * TAU / 96000.;
+        let mut constant = match self.constant {
+            Some(constant) => constant,
+            None => self.first_constant(room),
+        };
+        self.play(done, n, room, left, right);
+        if self.look.warp != Warp::Off || constant != [0.; 2] {
+            for (lane, constant) in [left, right].into_iter().zip(&mut constant) {
+                for sample in &mut lane[..n] {
+                    let part = *sample * PART;
+                    *sample -= *constant;
+                    *constant = *constant * (1. - PART) + part;
+                }
+            }
+        }
+        self.constant = Some(constant);
+    }
+
+    /// From one unison voice in a few whole cycles, so a note does not begin with a push. The
+    /// others are nearly the same.
+    fn first_constant(&self, room: &mut Room) -> [f32; 2] {
+        const SAMPLES: usize = 4 * STEP;
+        if self.look.warp == Warp::Off {
+            return [0.; 2];
+        }
+        let [pitch, other] =
+            [&self.aim.increment, &self.aim.other_increment].map(|x| x[0].max(1) as f32 * CYCLE);
+        let cycles = (pitch * SAMPLES as f32).round().max(1.);
+        let increment = |cycles: f32| [(cycles / (CYCLE * SAMPLES as f32)) as u32; UNISON];
+        let sum = |side: [f32; UNISON]| [side[..self.count].iter().sum(); UNISON];
+        let aim = Aim {
+            increment: increment(cycles),
+            other_increment: increment(cycles * other / pitch),
+            left: sum(self.aim.left),
+            right: sum(self.aim.right),
+            ..self.aim
+        };
+        let mut one = Self::new(&self.phase[..1], aim);
+        let mut constant = [0.; 2];
+        for _ in 0..SAMPLES / STEP {
+            let mut lanes = [[0.; STEP]; 2];
+            let [left, right] = &mut lanes;
+            one.play(0, STEP, room, left, right);
+            for (constant, lane) in constant.iter_mut().zip(lanes) {
+                *constant += lane.iter().sum::<f32>() / SAMPLES as f32;
+            }
+        }
+        constant
+    }
+
+    fn play(&mut self, done: usize, n: usize, room: &mut Room, left: &mut Lane, right: &mut Lane) {
         debug_assert!(done + n <= STEP);
         for (u, phases) in room.plain[..self.count].iter_mut().enumerate() {
             fill(&mut phases[..n], self.phase[u], self.aim.increment[u]);
@@ -358,8 +416,12 @@ impl Level {
     /// The one with the most harmonics that stays under the limit.
     fn new(reach: impl Fn(usize) -> f32) -> Self {
         let number = (0..LEVELS).find(|level| reach(*level) <= LIMIT);
+        Self::alone(number.unwrap_or(LEVELS - 1))
+    }
+
+    fn alone(number: usize) -> Self {
         Self {
-            number: number.unwrap_or(LEVELS - 1),
+            number,
             way: Ramp::still(1.),
         }
     }
@@ -444,12 +506,12 @@ impl Look {
                 });
                 (aim.other_table, level)
             }
-            _ => (aim.table, plain),
+            _ => (aim.table, Level::alone(0)),
         };
         let level = match warp {
             Warp::Off => plain,
             // All of it runs at one speed, so only harmonics that nobody hears come and go.
-            Warp::Sync => Level::new(|level| reach.of(warp, amount, level, plain)),
+            Warp::Sync => Level::new(|level| reach.of(warp, amount, level, second.1)),
             _ => Level::blended(|level| reach.of(warp, amount, level, second.1)),
         };
         Self {
@@ -475,7 +537,7 @@ impl Look {
 fn held(aim: &Aim, count: usize) -> f32 {
     let [position, other_position] = [aim.position, aim.other_position].map(Ramp::still);
     let reach = Reach::new(aim, count, position, other_position);
-    let last = Level::new(|_| f32::INFINITY);
+    let last = Level::alone(LEVELS - 1);
     let fits = |amount: f32| reach.of(aim.warp, amount.abs(), last.number, last) <= LIMIT;
     if fits(aim.amount) {
         return aim.amount;

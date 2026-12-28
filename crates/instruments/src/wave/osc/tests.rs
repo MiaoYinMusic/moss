@@ -259,6 +259,37 @@ fn a_loud_fm_does_not_take_the_wave_away() {
     }
 }
 
+/// It would take room, move with Amount and Position, and thump when a note ends.
+#[test]
+fn no_warp_leaves_a_constant_part() {
+    let pulse = build(6).unwrap();
+    let mut wrong = vec![];
+    for (name, table, position) in waves().into_iter().chain([("pulse", pulse, 63.)]) {
+        for warp in Warp::ALL {
+            for amount in [-1., -0.5, 0.5, 1.] {
+                for start in [0, 1 << 30, 3 << 30] {
+                    let aim = Aim {
+                        table,
+                        warp,
+                        position,
+                        amount,
+                        ..aim(1 << 24)
+                    };
+                    let aims = std::iter::repeat_n(aim, 2 * FRAMES / STEP);
+                    let [left, _] = play(&mut Oscillator::new(&[start], aim), aims, &[STEP]);
+                    // Each cycle has 256 samples, from the first one on.
+                    let mean = |cycle: &[f32]| (cycle.iter().sum::<f32>() / 256.).abs();
+                    let there = left.chunks(256).map(mean).fold(0., f32::max);
+                    if there > 0.05 {
+                        wrong.push(format!("{warp:?} {amount} {name} {start}: {there:.3}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
 /// A warp that has hardly begun must not take the high harmonics away.
 #[test]
 fn a_little_of_a_warp_is_nearly_none() {
