@@ -5,10 +5,11 @@
 //! one day.
 
 use moss_project_model::{
-    AllSongs, Alternative, ChangeId, FileHash, NewRecording, Project, TrackId,
+    AllSongs, Alternative, ChangeId, ClipTarget, Device, FileHash, NewRecording, Project, TrackId,
 };
 
 use super::*;
+use crate::support::instrument;
 
 /// Ben makes “Slower” and records in it, makes another one and deletes it, and is back in Main.
 fn make_alternatives(ben: &mut Rig) -> (ChangeId, FileHash) {
@@ -206,6 +207,46 @@ fn a_move_waits_for_a_recording_that_only_an_alternative_plays() {
     until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
     assert_eq!(a.sharing().not_moved, None);
     assert!(!a.sharing().is_host && a.core.store.contains(&take));
+}
+
+/// A region that somebody has moved to an empty track goes on with its instrument, also when the
+/// track of that is gone. Without the settings, nobody can render it again.
+#[test]
+fn a_move_waits_for_the_settings_of_a_borrowed_instrument() {
+    for is_open in [true, false] {
+        let (mut a, mut b, _) = together();
+        a.plugins.uninstall(&instrument());
+        let add = |e: &mut Editor| {
+            let [keys, empty] = ["Keys", "Empty"].map(|name| {
+                let track = e.add_track(TrackKind::Instrument, name, None);
+                track.unwrap()
+            });
+            // They have not arrived.
+            let settings = Some(FileHash([7; 32]));
+            e.add_slot(keys, Device::Plugin(instrument()), None, settings)?;
+            let clip = e.add_midi_clip(keys, 0, 4 * TICKS_PER_QUARTER, "Verse")?;
+            Ok((keys, empty, clip))
+        };
+        let (keys, track, clip) = a.edit(add).unwrap();
+        agree([&mut a, &mut b]);
+        let missing = |rig: &Rig| (rig.files_on_their_way(), rig.files_missing_to_move());
+        assert_eq!(missing(&a), (1, 1));
+
+        let editor = &mut b.core.editor;
+        if !is_open {
+            editor.new_alternative("Slow").unwrap();
+        }
+        let start = 0;
+        (editor.move_clips(&[ClipTarget { clip, track, start }])).unwrap();
+        editor.delete_tracks(&[keys]).unwrap();
+        assert_eq!(editor.project().clip(clip).unwrap().sound_from, keys);
+        if !is_open {
+            editor.open_alternative(ChangeId::MAIN).unwrap();
+            editor.delete_tracks(&[keys]).unwrap();
+        }
+        agree([&mut a, &mut b]);
+        assert_eq!(missing(&a), (usize::from(is_open), 1), "open: {is_open}");
+    }
 }
 
 /// Until the old server says the numbers again, they have only the former ones.
