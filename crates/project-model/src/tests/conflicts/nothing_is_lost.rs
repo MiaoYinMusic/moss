@@ -2083,6 +2083,56 @@ fn a_note_under_joins_around_a_restart_is_there_at_the_next_start() {
     }
 }
 
+/// Ben has joined the middle region with the first one on his laptop, and with the last one on
+/// another computer. One of them has to take its join back, but it has not got the other join yet.
+/// Anna closes the song meanwhile. Her Moss must not put her note into the join that goes, or that
+/// would stay because of it, and the middle region would be heard twice.
+#[test]
+fn two_computers_of_one_person_cross_while_the_song_is_opened_again() {
+    let regions_after = |first: usize, is_closed: bool| {
+        let scratch = Scratch::new("two-computers-opened");
+        let mut band = Band::new(3);
+        band.editors[2] = Editor::with_session(person(1), 77 << 40, Clock::fixed(1_000_000));
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, BAR, 2 * BAR].map(|start| anna.chords(keys, start, BAR));
+        let way = Way {
+            order: vec![0, 1, 2],
+            late: 0,
+        };
+        way.part(&mut band);
+        for clip in [clips[0], clips[2]] {
+            let anna = &mut band.editors[0];
+            let source = anna.project().clip(clip).unwrap().source;
+            anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        }
+        band.editors[1].join_clips(&clips[..2]).unwrap();
+        band.editors[2].join_clips(&clips[1..]).unwrap();
+        for who in [first, 3 - first, 0] {
+            band.sync(who);
+        }
+        band.editors[0].settle_crossings().unwrap();
+        if is_closed {
+            let unsent = band.editors[0].take_outgoing();
+            band.server.extend(unsent);
+            reopen(&mut band, 0, &scratch);
+            band.editors[0].settle_crossings().unwrap();
+        }
+        way.settle(&mut band);
+        let clips = band.editors[0].project().clips_on(keys);
+        let mut bars: Vec<_> = clips.map(|c| (c.start / BAR, c.end() / BAR)).collect();
+        bars.sort_unstable();
+        bars
+    };
+    for (first, expected) in [(1, [(0, 2), (2, 3)]), (2, [(0, 1), (1, 3)])] {
+        for is_closed in [false, true] {
+            assert_eq!(regions_after(first, is_closed), expected, "{is_closed}");
+        }
+    }
+}
+
 #[test]
 fn a_join_after_reopening_keeps_the_notes_of_both_regions() {
     for remove in [true, false] {
