@@ -605,7 +605,9 @@ impl Status {
             } else {
                 (
                     t!("{agent} wants to add {file}", agent = question.agent, file),
-                    t!("Allow this agent to add builds from this path?").into(),
+                    t!("Allow this agent to add builds from this path? \
+                        Later builds from this path are installed without asking again.")
+                    .into(),
                 )
             };
             let choice = |id: &'static str, label: &'static str, yes| {

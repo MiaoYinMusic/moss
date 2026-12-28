@@ -1,2 +1,0 @@
-# Files whose texts are not marked or translated yet, by the parts of Moss. scripts/check-words.py
-# reads all others. This list may only get shorter: it says when a line is done.

@@ -15,7 +15,7 @@ use moss_project_model::{
     InputChannels, OverlappingAudio, OverlappingMidi, PersonId, project_file,
 };
 use moss_project_session::{KEYBOARD_TRANSPOSE, MOST_VOLUME_DB};
-use moss_ui_kit::words::Text;
+use moss_ui_kit::words::{self, Text};
 
 pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 pub const COLORS: usize = crate::widgets::theme::TRACK_COLOURS;
@@ -110,6 +110,9 @@ pub struct Settings {
     pub name: String,
     /// Without one, everybody in a project gets a different colour.
     pub color: Option<usize>,
+    /// The code of a language, also one that only another Moss knows. None is that of the
+    /// computer.
+    pub language: Option<String>,
     pub agents: bool,
     pub update_by_itself: bool,
     /// Whether the New Track window shows its Details.
@@ -137,6 +140,7 @@ impl Default for Settings {
             voice_volumes: BTreeMap::new(),
             name: first_name(),
             color: None,
+            language: None,
             agents: false,
             update_by_itself: true,
             new_track_details: false,
@@ -181,6 +185,37 @@ fn first_name() -> String {
         }
     }
     std::env::var("USER").unwrap_or_else(|_| "Musician".into())
+}
+
+/// The languages of the computer, for [`start_language`].
+pub fn of_computer() -> Vec<String> {
+    // Without a locale, gettext does not look at LANGUAGE, but sys-locale does.
+    if cfg!(target_os = "linux") && has_no_locale(|name| std::env::var(name).ok()) {
+        return Vec::new();
+    }
+    sys_locale::get_locales()
+        .filter(|it| !it.is_empty())
+        .collect()
+}
+
+/// It is C then, as for `LC_ALL=C moss`.
+fn has_no_locale(var: impl Fn(&str) -> Option<String>) -> bool {
+    let set = [var("LC_ALL"), var("LC_MESSAGES"), var("LANG")];
+    let mut set = set.into_iter().flatten().filter(|it| !it.is_empty());
+    let locale = set.next().unwrap_or_default();
+    matches!(locale.split('.').next(), Some("" | "C" | "POSIX"))
+}
+
+/// Before Moss reads the rest of the settings, as that can already have to say something.
+pub fn start_language(computer: Vec<String>, folder: Option<&Path>) {
+    words::follow(computer);
+    words::start(words::chosen(folder.and_then(language).as_deref()));
+}
+
+/// It repairs nothing.
+fn language(folder: &Path) -> Option<String> {
+    let text = fs::read_to_string(folder.join(FILE)).ok()?;
+    Settings::parse(&text)?.language
 }
 
 impl Settings {
@@ -288,6 +323,7 @@ impl Settings {
             format!("new_track.details = {}", self.new_track_details),
         ];
         lines.extend(self.color.map(|color| format!("me.color = {color}")));
+        lines.extend((self.language.iter()).map(|code| format!("language = {code}")));
         if let Some(input) = self.call_input {
             let kind = if input.stereo { "stereo" } else { "mono" };
             lines.push(format!("call.input = {} {kind}", input.first));
@@ -360,6 +396,7 @@ impl Settings {
                 "call.hear" => settings.hears_call = value.parse().unwrap_or(true),
                 "call.input" => settings.call_input = input_channels(value),
                 "me.name" => settings.name = unquote(value)?,
+                "language" => settings.language = Some(value.to_owned()),
                 "agents.enabled" => settings.agents = value.parse().ok()?,
                 "updates.automatic" => settings.update_by_itself = value.parse().ok()?,
                 "new_track.details" => settings.new_track_details = value.parse().unwrap_or(false),
@@ -564,6 +601,48 @@ call.hear = false",
             io::ErrorKind::InvalidInput
         );
         assert_eq!(Settings::load(&dir).unwrap().0, loaded);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn without_a_locale_linux_speaks_english() {
+        for (set, is_none) in [
+            (&[][..], true),
+            (&[("LANGUAGE", "zh_CN:zh")], true),
+            (&[("LANG", "C")], true),
+            (&[("LANG", "C.UTF-8")], true),
+            (&[("LC_ALL", "POSIX"), ("LANG", "zh_CN.UTF-8")], true),
+            (&[("LC_ALL", ""), ("LANG", "zh_CN.UTF-8")], false),
+            (&[("LC_MESSAGES", "zh_CN.UTF-8"), ("LANG", "C")], false),
+            (&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "zh_CN")], false),
+        ] {
+            let value = |name: &str| {
+                let found = set.iter().find(|(it, _)| *it == name);
+                found.map(|(_, value)| (*value).to_owned())
+            };
+            assert_eq!(has_no_locale(value), is_none, "{set:?}");
+        }
+    }
+
+    #[test]
+    fn the_language_is_kept_also_if_only_another_moss_knows_it() {
+        let dir = std::env::temp_dir().join(format!("moss-settings-{}", unique_suffix()));
+        assert_eq!(language(&dir), None);
+        let old = include_str!("../../../project-session/tests/fixtures/0.2.1/settings.txt");
+        assert_eq!(Settings::parse(old).unwrap().language, None);
+        for code in ["zh-Hans", "en", "tlh", "a = b", ""] {
+            let line = format!("language = {code}");
+            let settings = Settings::parse(&line).unwrap();
+            assert_eq!(settings.language.as_deref(), Some(code));
+            settings.save(&dir).unwrap();
+            let saved = fs::read_to_string(dir.join(FILE)).unwrap();
+            assert!(saved.lines().any(|it| it == line), "{saved}");
+            assert_eq!(language(&dir).as_deref(), Some(code));
+        }
+        // Moss restores the defaults then.
+        fs::write(dir.join(FILE), "language = zh-Hans\nbroken").unwrap();
+        assert_eq!(language(&dir), None);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 

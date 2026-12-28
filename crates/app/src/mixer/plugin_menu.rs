@@ -247,11 +247,10 @@ impl Row {
 }
 
 /// What makers of plug-ins write themselves is not among them.
-const CATEGORIES: [Text; 33] = [
+const CATEGORIES: [Text; 32] = [
     n!("Analyzer"),
     n!("Audio FX"),
     n!("Audio Units"),
-    n!("Bass"),
     n!("Channel Strip"),
     n!("Delay"),
     n!("Distortion"),
@@ -293,6 +292,10 @@ fn category(choice: &PluginChoice) -> &str {
 
 /// As the window shows it.
 fn category_label(category: &str) -> &str {
+    if category == "Bass" {
+        // The instrument, and not the note below a chord.
+        return t!("Bass" as category);
+    }
     let known = CATEGORIES.iter().find(|known| known.0 == category);
     known.map_or(category, |known| known.look_up())
 }

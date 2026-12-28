@@ -233,7 +233,7 @@ With Cycle off, put the playhead at bar 2 and press R. If the count-in is on, it
 - Moss keeps only the part you record inside the range. Start inside to record from there. If you press R while playing past the range and Cycle brings you back to it, recording waits for the next pass. If playback can’t reach the range, Moss refuses R. Stop before reaching it and nothing is added. Finish recording before changing Autopunch.
 - After ending the recording, press ⇧R to keep what you played on an instrument and the punch left out. What you recorded inside the range stays as it is. Pressing R clears what you played before it. If you never pressed R, ⇧R ignores the range.
 - With Cycle on, each pass records only the part of the range it reaches. Each complete audio pass becomes a take, even if the range is shorter than a bar. MIDI follows your choice of Merge or Take Folder.
-- A held key starts at the left end. A note struck up to a sixteenth early moves there too. Notes stop at the right end. Input Quantize keeps attacks inside the range.
+- A held key starts at the left end. A note struck up to a sixteenth early moves there too. Notes stop at the right end. MIDI Quantize keeps attacks inside the range.
 
 ### What becomes a take
 
@@ -249,7 +249,7 @@ With Cycle off, put the playhead at bar 2 and press R. If the count-in is on, it
 Choose **Take Folder** under Overlapping MIDI Recordings to keep each performance apart, notes, pedals and controllers included.
 
 - **With cycle on**, each pass in which you play something becomes a take. A pass spent listening or just letting go of a pedal or pitch wheel adds nothing. **With cycle off**, one recording is one take. An existing region becomes Take 1, even an empty one. A pass in which you only move a pedal or a wheel is kept as a take too, but does not play if another pass has notes.
-- **An early first beat.** With Autopunch and Input Quantize both off, a note that you strike up to a 32nd before the cycle jumps back moves to the first beat of the next pass, if you hold it longer after the jump than before it and play in that pass. Otherwise it stays at the end of its own pass and stops at the jump. At the edge between two regions, the same comparison counts, see below.
+- **An early first beat.** With Autopunch and MIDI Quantize both off, a note that you strike up to a 32nd before the cycle jumps back moves to the first beat of the next pass, if you hold it longer after the jump than before it and play in that pass. Otherwise it stays at the end of its own pass and stops at the jump. At the edge between two regions, the same comparison counts, see below.
 - While you record, you hear only what you play now on that track. The region and the passes before it are silent until you stop. With Autopunch this applies only inside the range.
 - The newest take plays. If you stop less than a bar into a later pass, Moss keeps that take but plays the one before it. A region that you only reached in that short pass goes on playing what it had.
 - A take holds all of the region. Outside the part you record, the first pass keeps what the region played, and each later pass keeps the pass before it. So you still hear a lead-in from before the cycle and, if you stop early, the end of the previous pass. Plug-in knob movements go into the take that plays.
@@ -357,7 +357,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 - In a regular region, pasting, repeating or moving notes to the playhead can extend the right edge to the first bar line that fits the whole group. If the group ends on a bar line, the region ends there. It cannot grow left. If the start is too early, the edit exceeds project bounds or the extension would hit another region on the track, the menu item turns gray. The key command gives a warning and the whole group stays unchanged.
 - Turning on a MIDI region loop fixes the length of each pass. Turning looping off keeps that right edge. A note starting inside a pass cannot extend it even if you drag its end into the next pass. The note keeps its full length but playback cuts off at the pass end. When drawing, moving a note or its left edge, pasting, repeating or moving to the playhead, only notes starting at or beyond the right edge extend the pass to a bar line that fits them.
 - Moss 0.2.3 and earlier did not save MIDI loop pass lengths. When Moss opens a project it fills them in from the displayed lengths and keeps them through undo of note edits. In a shared project it waits for a connection and two seconds without new edits from others to protect their trims. Read-only projects stay unchanged.
-- When recording into a looped or trimmed MIDI region, Moss keeps the played position if input quantization would move a note start to or beyond the right edge of the pass.
+- When recording into a looped or trimmed MIDI region, Moss keeps the played position if MIDI Quantize would move a note start to or beyond the right edge of the pass.
 - Edits to aliases and loop repetitions change the same source. When the playhead sits in a repetition, you edit the matching position in the first pass. You can edit notes during playback. Stop recording before you edit them. Each edit takes one undo, including ⌥-drag copies.
 
 ## Current limitations

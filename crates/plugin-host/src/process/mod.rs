@@ -22,7 +22,7 @@
 mod timing;
 
 mod client;
-mod executable;
+pub(crate) mod executable;
 mod keys;
 mod protocol;
 #[cfg_attr(not(target_os = "macos"), path = "realtime_linux.rs")]

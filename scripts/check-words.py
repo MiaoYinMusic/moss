@@ -7,8 +7,8 @@ file can have wrong in itself, such as the order or a lost value, ends the build
 import json
 import os
 import re
+import runpy
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -22,8 +22,10 @@ BELOW = [Path('crates') / name / 'src' for name in (
     'project-model', 'project-session', 'sharing', 'sharing-network', 'sound-kit', 'voice-chat')]
 # These have no texts for people. What crates/actions says is only for agents.
 WITHOUT = [Path('crates') / name / 'src' for name in ('actions', 'test-support', 'time-stretch')]
-LATER = Path('scripts/words-later.txt')
 NEVER = Path('scripts/words-never.txt')
+# What macOS asks in the name of Moss. scripts/app-languages.py puts the translations into the app.
+PACKAGE = Path('scripts/bundle.sh')
+QUESTION = re.compile(r'<key>\w+UsageDescription</key><string>([^<]+)')
 
 TOKEN = re.compile(r'''
     (?P<gap>\s+|//[^\n]*)
@@ -392,19 +394,6 @@ def line_for(path, lines):
     return next(around, None)
 
 
-def longer(later):
-    """What the list has now and did not have before. On GitHub, HEAD^ is main."""
-    before = subprocess.run(['git', 'show', f'HEAD^:{LATER.as_posix()}'], capture_output=True,
-                            encoding='utf8')
-    if before.returncode:
-        return []
-    old = [line.strip() for line in before.stdout.splitlines()]
-    # A file can have a new name.
-    gone = [line for line in old if line and not line.startswith('#') and not Path(line).exists()]
-    new = [line for line in later if not line_for(Path(line), old) and line not in old]
-    return new[len(gone):]
-
-
 def quoted(text):
     return json.dumps(text, ensure_ascii=False)
 
@@ -412,7 +401,7 @@ def quoted(text):
 def check():
     """The problems, and for each language file its number of forms and the missing keys."""
     errors, marked, below = [], {}, {}
-    later, never, unfinished, used = read_list(LATER), read_list(NEVER), set(), set()
+    never, used = read_list(NEVER), set()
     # From below, such as “incomplete”. It can be a name in code, or a value with a context.
     words = set()
     languages = {path: read_language(path) for path in sorted(LANGUAGES.glob('*.po'))}
@@ -425,10 +414,6 @@ def check():
                if folder not in WINDOW + BELOW + WITHOUT]
     for folder in WINDOW + BELOW:
         for path, (source, tokens) in sorted(crate(folder).items()):
-            for found in re.finditer(r'\bwords::start\b', source):
-                if later and any(at == found.start() for _, _, at in tokens):
-                    errors.append(f'{place(path, source, found.start())}: only a driven Moss may '
-                                  f'start in another language until {LATER} is empty')
             if folder in BELOW:
                 words.update(value for kind, value, _ in tokens
                              if kind == 'text' and WORD.fullmatch(value))
@@ -439,33 +424,29 @@ def check():
                 errors.append(f'{NEVER}: {path} has marked texts, so name the others one by one')
             for text, where in others:
                 exception = line_for(path, never) or f'{path.as_posix()} {quoted(text)}'
-                line = line_for(path, later)
                 if exception in never:
                     used.add(exception)
-                elif folder in WINDOW and line:
-                    unfinished.add(line)
                 elif folder in WINDOW:
                     errors.append(f'{where}: {quoted(text)} is not marked with t! or n!')
                 elif not GLUE.fullmatch(text):
                     for text in spoken(text):
-                        if line and any(without_names(text) not in it for it in known.values()):
-                            unfinished.add(line)
-                        below.setdefault(without_names(text), (text, where, line))
-    errors += [f'{LATER}: {line} is done or gone, take its line away'
-               for line in later if line not in unfinished]
-    errors += [f'{LATER}: {line} is new, and this list may only get shorter'
-               for line in longer(later)]
+                        below.setdefault(without_names(text), (text, where))
+    package = PACKAGE.read_text(encoding='utf8')
+    questions = [*QUESTION.finditer(package)]
+    marked.update({('', it[1], ''): place(PACKAGE, package, it.start()) for it in questions})
+    if not questions:
+        errors.append(f'{PACKAGE} asks for nothing. Check QUESTION in scripts/check-words.py')
     errors += [f'{NEVER}: nothing needs the line {line}' for line in never if line not in used]
     # The window can look up a short text by itself, or in the context of a value.
     found = [text for _, *both in marked for text in both]
     found += [key[1] for _, keys in languages.values() for key in keys if key[0]]
     found = {without_names(text) for text in found}
     wanted = {}
-    for text, (written, where, line) in below.items():
-        if is_short(in_words(written)) and not line and text not in found:
+    for text, (written, where) in below.items():
+        if is_short(in_words(written)) and text not in found:
             errors.append(f'{where}: {quoted(in_words(written))} is too short for words::say. '
                           'Look it up with t! in the window')
-        elif not line:
+        else:
             wanted[text] = ('', in_words(written), ''), where
     missing = {}
     for path, (forms, keys) in languages.items():
@@ -488,21 +469,11 @@ def check():
 
 
 def self_test():
-    # With them, git would work on the repository whose rebase or hook runs this.
-    for name in [name for name in os.environ if name.startswith('GIT_')]:
-        del os.environ[name]
-
     def put(path, body):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding='utf8')
         return path
-
-    def git(*arguments):
-        # Whoever runs this may sign commits, or have no name yet.
-        subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test', '-c',
-                        'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *arguments],
-                       check=True, stdout=subprocess.DEVNULL)
 
     def answer():
         errors, missing = check()
@@ -510,6 +481,7 @@ def self_test():
                                    for key in keys])
 
     here = Path.cwd()
+    packer = runpy.run_path(str(Path(__file__).with_name('app-languages.py')))
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         for folder in WINDOW + BELOW:
@@ -531,7 +503,6 @@ def self_test():
         """)
         window = put('crates/app/src/window/mod.rs', r"""
             mod part;
-            mod old;
             // "One comment" /* /* "Two comments" */ "Still one" */
             #[doc = "For developers"]
             #[cfg(all(test, unix))]
@@ -560,19 +531,20 @@ def self_test():
             }
         """)
         put('crates/app/src/window/part.rs', 'fn p() { t!("In a part"); }')
-        old = put('crates/app/src/window/old.rs', 'fn o() { "Is not marked"; }')
         put('crates/app/src/mac.rs', 'fn m() { t!("On a Mac"); }')
         put('crates/app/src/linux.rs', 'fn l() { t!("On Linux"); "Not for people"; }')
         put('crates/app/src/tests.rs', 'fn t() { "In all tests" }')
         keys = [('', key, '') for key in (
             'A "raw" text', 'In a part', 'In {n} s', 'No device', 'On Linux', 'On a Mac',
-            'Say "{name}"\u2026 and more', 'Take {n}', 'Undo', '{part} loses {n} dB')]
+            'Say "{name}"\u2026 and more', 'Take {n}', 'To record.', 'Undo',
+            '{part} loses {n} dB')]
         keys += [('button', 'Open', ''), ('', '{n} file by {who}', '{n} files by {who}'),
                  ('', 'One file', 'Many files'), ('', '{n} file is lost', '{n} files are lost')]
         language = put(LANGUAGES / 'xx.po', '\n'.join(
             ['msgid ""\nmsgstr ""\n"Plural-Forms: nplurals=2; plural=n > 1;\\n"\n',
              *(entry(key, 2) + '\n' for key in keys)]))
-        later = put(LATER, f'# Later\n{old}\n')
+        package = put(PACKAGE, '<key>NSMicrophoneUsageDescription</key><string>To record.</string>'
+                               '<key>CFBundleName</key><string>Not for people</string>')
         never = put(NEVER, '# Never\ncrates/app/src/linux.rs "Not for people"\n')
         translated = language.read_text(encoding='utf8')
         clean = answer()
@@ -581,7 +553,7 @@ def self_test():
 
         no_mark = 'is not marked with t! or n!'
         for path, change, expected in [
-            (window, 'fn f() { "Not Marked" }', f'mod.rs:31: "Not Marked" {no_mark}'),
+            (window, 'fn f() { "Not Marked" }', f'mod.rs:30: "Not Marked" {no_mark}'),
             (kit, 'fn f() { r##"A "#raw"# one"## }', no_mark),
             (window, "x!('\"', \"One b\");", no_mark),
             (window, r'fn f() { "\u{41}b\x63 \"d\"" }', no_mark),
@@ -613,18 +585,15 @@ def self_test():
             (engine, 'const A: &str = "the cue point";', 'needs the context of the value'),
             (engine, 'const A: &str = "the project is damaged";', 'has no "the project is damaged"'),
             (language, 'msgid "{kind} “{name}”"\nmsgstr "x"', 'nobody says'),
-            (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:54: nobody says "Gone" any more'),
+            (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:57: nobody says "Gone" any more'),
             (language, 'msgctxt "menu"\nmsgid "Undo"\nmsgstr "x"', 'nobody says "Undo"'),
             (language, 'msgid "damaged"\nmsgstr "x"', 'nobody says "damaged"'),
-            (window, 'fn f() { words::start("xx") }', 'only a driven Moss'),
-            (later, 'crates/app/src/window/part.rs', 'part.rs is done or gone'),
-            (later, 'crates/app/src/window/gone.rs', 'gone.rs is done or gone'),
-            (later, 'crates/audio-engine/src/', 'audio-engine/src/ is done or gone'),
+            (package, '<key>NSCameraUsageDescription</key><string>To see.</string>',
+             f'{package}:2: xx.po has no "To see."'),
             (never, 'crates/app/src/mac.rs', 'nothing needs the line crates/app/src/mac.rs'),
             (never, 'crates/app/src/mac.rs "Gone"', 'nothing needs the line'),
             (never, 'crates/app/src/window/part.rs', 'part.rs has marked texts'),
             # These are right.
-            (window, '#[cfg(feature = "drive")] fn f() { words::start("xx") }', None),
             (window, '#[cfg(test)] mod tests { fn f() { "}" } }', None),
             (window, '#[cfg(test)] const A: &str = b! { 1 }.of("In a test");', None),
             (window, 'fn f() { n!("Open") }', 'xx.po has no "Open"'),
@@ -652,26 +621,21 @@ def self_test():
         for path, (forms, keys) in check()[1].items():
             add(path, forms, keys)
         keys = [*read_language(language)[1]]
-        if answer() or keys != sorted(keys, key=order) or len(keys) != 16:
+        if answer() or keys != sorted(keys, key=order) or len(keys) != 17:
             sys.exit(f'Self-test: --add leaves {keys} and {answer()!r}')
         put(part, before)
         put(language, translated)
 
-        # Only with the commit before can the list be seen to grow.
-        git('init', '-q')
-        git('add', '.')
-        git('commit', '-qm', 'one')
-        git('commit', '-qm', 'two', '--allow-empty')
-        new = put('crates/app/src/window/part.rs', 'fn p() { t!("In a part"); "Not yet"; }')
-        put(LATER, f'{old}\n{new}\n')
-        if f'{new} is new' not in answer():
-            sys.exit('Self-test: a line more is not seen')
-        # But a file can have a new name.
-        put(new, 'fn p() { t!("In a part"); }')
-        put(LATER, f'{old.rename("crates/app/src/window/new.rs")}\n')
-        put(window, window.read_text(encoding='utf8').replace('mod old;', 'mod new;'))
-        if answer():
-            sys.exit('Self-test: a new name counts as a line more: ' + answer())
+        # Programs for translators wrap long texts. What packs the app has to read them, too.
+        put(language, 'msgid ""\nmsgstr ""\n\nmsgid ""\n"To "\n"record."\nmsgstr ""\n"Zum "\n"Aufnehmen."\n')
+        found = packer['translations'](language)
+        if found.get('To record.') != 'Zum Aufnehmen.':
+            sys.exit(f'Self-test: scripts/app-languages.py reads {found} from a wrapped text')
+        put(language, translated)
+
+        put(package, '')
+        if 'asks for nothing' not in answer() or 'nobody says "To record."' not in answer():
+            sys.exit('Self-test: the questions of macOS can be lost')
         os.chdir(here)
     print('Self-test of the texts passed')
 

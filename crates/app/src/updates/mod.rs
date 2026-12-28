@@ -49,8 +49,6 @@ struct Updates {
     ready: Option<Staged>,
     /// The user has said yes, whatever the settings are.
     is_wanted: bool,
-    /// The options for the new version, if it is to be opened at once.
-    restart: Option<Vec<OsString>>,
     /// What went wrong the last time. It is said only once.
     problem: Option<String>,
     /// For the next project that is opened.
@@ -61,6 +59,27 @@ struct Updates {
 
 impl Global for Updates {}
 
+/// Moss was started from its app, so it can open itself again.
+struct Restart {
+    bundle: Bundle,
+    /// The options for the next Moss, if it is to be opened at once.
+    options: Option<Vec<OsString>>,
+    /// The next one is of the same version, unless somebody wants the update that is ready.
+    is_same: bool,
+}
+
+impl Global for Restart {}
+
+impl Restart {
+    fn new(bundle: Bundle) -> Self {
+        Self {
+            bundle,
+            options: None,
+            is_same: false,
+        }
+    }
+}
+
 impl Updates {
     fn new(source: Source, bundle: Bundle) -> Self {
         let mut updates = Self {
@@ -70,7 +89,6 @@ impl Updates {
             is_awaited: false,
             ready: None,
             is_wanted: false,
-            restart: None,
             problem: None,
             news: Vec::new(),
             installed_notes: String::new(),
@@ -150,14 +168,16 @@ impl Updates {
     }
 }
 
-/// Only for a release that was started from its app.
+/// Only for a Moss that was started from its app. What somebody has built can open itself again,
+/// but only a release updates itself.
 pub fn install(profile: &Path, cx: &mut App) {
-    if RELEASE.is_none() {
-        return;
-    }
     let Some(bundle) = Bundle::current() else {
         return;
     };
+    cx.set_global(Restart::new(bundle.clone()));
+    if RELEASE.is_none() {
+        return;
+    }
     let source = Source {
         folder: profile.join("Updates"),
         signer: SIGNER,
@@ -347,20 +367,43 @@ pub fn whats_new(cx: &mut App) {
     window::open(None, blocks, cx);
 }
 
-/// Opens Moss again with these options after it has quit.
-pub fn restart_with(options: Vec<OsString>, cx: &mut App) {
-    let updates = cx.global_mut::<Updates>();
-    updates.is_wanted = true;
-    updates.restart = Some(options);
+/// Whether Moss can open itself again. Otherwise somebody has to do it.
+pub fn can_restart(cx: &App) -> bool {
+    let restart = cx.try_global::<Restart>();
+    restart.is_some_and(|it| !it.bundle.is_translocated())
+}
+
+/// Opens Moss again with these options after it has quit, in the new version or in the same.
+pub fn restart_with(options: Vec<OsString>, is_update: bool, cx: &mut App) {
+    if is_update && cx.has_global::<Updates>() {
+        cx.global_mut::<Updates>().is_wanted = true;
+    }
+    if cx.has_global::<Restart>() {
+        let restart = cx.global_mut::<Restart>();
+        restart.options = Some(options);
+        restart.is_same = !is_update;
+    }
 }
 
 /// The last thing that Moss does, when no plug-in runs any more.
 pub fn at_quit(cx: &App) {
-    let Some(updates) = cx.try_global::<Updates>() else {
-        return;
-    };
+    let restart = cx.try_global::<Restart>();
+    let is_same = restart.is_some_and(|it| it.is_same);
+    if let Some(updates) = cx.try_global::<Updates>()
+        && (updates.is_wanted || !is_same && application::updates_by_itself(cx))
+    {
+        install_what_is_ready(updates);
+    }
+    if let Some(restart) = restart
+        && let Some(options) = &restart.options
+        && let Err(error) = restart.bundle.open_after_exit(options)
+    {
+        eprintln!("Moss could not open itself again. {error}");
+    }
+}
+
+fn install_what_is_ready(updates: &Updates) {
     if let Some(staged) = &updates.ready
-        && (updates.is_wanted || application::updates_by_itself(cx))
         && let Err(problem) = updates.change_places(staged)
     {
         // In English, as the next Moss can have another language.
@@ -372,10 +415,5 @@ pub fn at_quit(cx: &App) {
         eprintln!("{problem}");
         let _ = fs::create_dir_all(&updates.source.folder);
         let _ = fs::write(updates.report(), problem);
-    }
-    if let Some(options) = &updates.restart
-        && let Err(error) = updates.bundle.open_after_exit(options)
-    {
-        eprintln!("Moss could not open itself again. {error}");
     }
 }

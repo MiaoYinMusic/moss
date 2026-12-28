@@ -133,8 +133,9 @@ class Player:
         if server_story or Path(story).name == "everything.py":
             env.update(MOSS_DRIVE_PLUGINS="", MOSS_DRIVE_APPLE_AU="0")
         language = os.getenv("MOSS_DRIVE_LANGUAGE")
-        if Path(story).name == "languages.py" and self.name == "anna":
-            language = "zh-Hans"
+        if self.name == "anna":
+            language = {"languages.py": "zh-Hans",
+                        "language-setting.py": "settings"}.get(Path(story).name, language)
         if language:
             options += "--language", language
         args = [os.path.abspath(binary), "--mute", "--drive-hidden", "--drive-strict",
@@ -155,16 +156,37 @@ class Player:
         if deadline is None:
             deadline = time.monotonic() + 45
         what = f"{self.name} command {self.number}"
-        line = reply_line(self.child.stdout, deadline, what).decode("utf8").rstrip()
+        try:
+            line = reply_line(self.child.stdout, deadline, what).decode("utf8").rstrip()
+        except TimeoutError:
+            self.show_where()
+            raise
         line = re.sub(r"moss(?:\+tls|\+server)?://\S+", "[private]", line)
         with (self.folder / "stdout.log").open("a", encoding="utf8") as log:
             print(line, file=log)
         if not line.startswith(f"ok {self.number} "):
             raise RuntimeError(f"{self.name} {line or 'stopped. Check stderr.log'}")
 
+    def show_where(self):
+        """Prints what a window without an answer is doing, for the log."""
+        report = self.folder / "sample.txt"
+        with suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(["/usr/bin/sample", str(self.child.pid), "2", "-mayDie", "-file", report],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            calls = report.read_text(encoding="utf8").partition("Call graph:")[2]
+            print(f"{self.name} stands still:", *calls.splitlines()[1:200], sep="\n")
+
     def do(self, *commands):
         for command in commands:
             self.send(command)
+            self.wait()
+
+    def at_once(self, *commands):
+        """Without a pause for this program between them, however busy the Mac is."""
+        first = self.number + 1
+        for command in commands:
+            self.send(command)
+        for self.number in range(first, first + len(commands)):
             self.wait()
 
     def state(self, deadline=None):
