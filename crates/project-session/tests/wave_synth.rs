@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use freezing::*;
 use moss_project_model::{
-    Automated, Bend, Device, EditError, Editor, Person, PersonId, SlotId, TrackId,
+    Automated, Bend, BuiltIn, Device, EditError, Editor, Person, PersonId, SlotId, TrackId,
     TrackKind, UndoScope,
 };
 use moss_project_session::wave_synth::{self, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair};
@@ -124,6 +124,28 @@ fn an_unknown_id_of_an_older_device_changes_nothing() {
     rig.tick();
     assert_eq!(rig.slot_state(slot).status, SlotStatus::Ready);
     assert!(peak(&before) > 0.02 && listen(&mut rig, 1) == before);
+}
+
+/// The remark says it, so nobody hears a wrong sound untold. This was so before the Wave Synth.
+#[test]
+fn a_bounce_leaves_out_an_effect_of_a_newer_moss() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Bass", None))
+        .unwrap();
+    rig.insert_instrument(track, Instrument::Synth).unwrap();
+    play_notes(&mut rig, track, 0, BAR);
+    let device = Device::BuiltIn(BuiltIn {
+        effect: 999,
+        name: "Vocoder".into(),
+    });
+    rig.edit(|e| e.add_slot(track, device, None, None)).unwrap();
+    let path = rig.folder().join("Song.wav");
+    let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+    let made = finish(&mut rig, job.unwrap()).unwrap();
+    let remark = "Without these effects, which do not run here: “Vocoder”.";
+    assert_eq!(made.remarks, [remark]);
+    assert!(path.exists());
 }
 
 #[test]

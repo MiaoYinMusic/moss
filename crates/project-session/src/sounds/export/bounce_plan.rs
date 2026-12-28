@@ -1045,9 +1045,6 @@ fn remarks<'a>(
             slot.device.name()
         )));
     }
-    if let Some(why) = (effects.iter()).find_map(|(_, slot)| unknown_in(slot, project)) {
-        return Err(SessionError::Say(why));
-    }
     let effects = if let Some(measured) = measured {
         for (track, slot) in effects {
             let name = slot.device.name();
