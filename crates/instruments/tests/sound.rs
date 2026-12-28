@@ -60,8 +60,13 @@ fn render(
             count += 1;
         }
         let r = &mut right[start..start + l.len()];
+        let transport = Transport {
+            position_beats: start as f64 * T.bpm / (60. * RATE),
+            position_samples: start as i64,
+            ..T
+        };
         let _guard = AudioThreadGuard::enter();
-        p.process(&T, &buffer[..count], now, l, r);
+        p.process(&transport, &buffer[..count], now, l, r);
         assert!(l.iter().chain(r.iter()).all(|v| v.is_finite()));
     }
     (result, right)
