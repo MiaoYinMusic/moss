@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -131,8 +131,15 @@ pub(crate) fn certificate() -> &'static [u8] {
 
 pub struct Relay {
     addr: SocketAddr,
-    stop: Arc<AtomicBool>,
+    wish: Arc<Wish>,
     worker: Option<thread::JoinHandle<()>>,
+}
+
+/// What the test wants of its relay.
+struct Wish {
+    /// How many more bytes may go to the server.
+    room: AtomicU64,
+    stop: AtomicBool,
 }
 
 impl Relay {
@@ -176,30 +183,39 @@ impl Relay {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let quit = stop.clone();
+        let wish = Arc::new(Wish {
+            room: AtomicU64::new(u64::MAX),
+            stop: AtomicBool::new(false),
+        });
+        let ours = wish.clone();
         let config = server_config();
         let worker = thread::spawn(move || {
             thread::scope(|scope| {
-                while !quit.load(Ordering::Acquire) {
+                while !ours.stop.load(Ordering::Acquire) {
                     let Ok((socket, _)) = listener.accept() else {
                         thread::sleep(Duration::from_millis(2));
                         continue;
                     };
                     let tls = ServerConnection::new(config.clone()).unwrap();
-                    let quit = &quit;
+                    let ours = &ours;
                     scope.spawn(move || {
                         thread::sleep(delay);
-                        let _ = forward(socket, tls, backend, latency, ns_per_byte, late, quit);
+                        let _ = forward(socket, tls, backend, latency, ns_per_byte, late, ours);
                     });
                 }
             })
         });
         Self {
             addr,
-            stop,
+            wish,
             worker: Some(worker),
         }
+    }
+
+    /// Only so many more bytes go to the server, until this says something else. So a test can
+    /// look at what is on its way, however slow the computer is.
+    pub fn let_up(&self, bytes: u64) {
+        self.wish.room.store(bytes, Ordering::Release);
     }
 
     pub fn address(&self) -> Address {
@@ -216,7 +232,7 @@ impl Relay {
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.wish.stop.store(true, Ordering::Release);
         self.worker.take().unwrap().join().unwrap();
     }
 }
@@ -257,7 +273,7 @@ fn forward(
     latency: Duration,
     ns_per_byte: u64,
     late: Duration,
-    quit: &AtomicBool,
+    wish: &Wish,
 ) -> io::Result<()> {
     socket.set_nonblocking(false)?;
     socket.set_nodelay(true)?;
@@ -283,14 +299,32 @@ fn forward(
         bytes: Vec::new(),
         ready: Vec::new(),
     };
-    while !quit.load(Ordering::Acquire) {
-        up.step(&mut secure, &mut plain, latency, ns_per_byte)?;
+    while !wish.stop.load(Ordering::Acquire) {
+        let mut from = Gate(&mut secure, &wish.room);
+        up.step(&mut from, &mut plain, latency, ns_per_byte)?;
         match replies.late {
             0 => down.step(&mut plain, &mut secure, latency, ns_per_byte)?,
             _ => down.step(&mut replies, &mut secure, latency, ns_per_byte)?,
         }
     }
     plain.0.shutdown(Shutdown::Both)
+}
+
+/// Nothing comes through any more when there is no room.
+struct Gate<'a, R>(&'a mut R, &'a AtomicU64);
+
+impl<R: Read> Read for Gate<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let room = self.1.load(Ordering::Acquire).min(buffer.len() as u64) as usize;
+        if room == 0 {
+            thread::sleep(Duration::from_millis(1));
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let count = self.0.read(&mut buffer[..room])?;
+        let less = |room: u64| room.saturating_sub(count as u64);
+        self.1.update(Ordering::AcqRel, Ordering::Acquire, less);
+        Ok(count)
+    }
 }
 
 /// What the server says, as if its clock were late.
