@@ -348,7 +348,7 @@ def compare(name, may_ring=False, remark=""):
 
 
 def join():
-    anna.do("window main", "choose Song.moss", "key cmd-shift-s")
+    anna.do("choose Song.moss", "key cmd-shift-s")
     anna.until('project "Song"')
     # Without a server, the settings open in front of the dialog.
     anna.do("click #show-share", "wait-idle", "window settings", "wait-for #server-guide",
@@ -375,6 +375,9 @@ def join():
 
 try:
     anna = Player("anna") if server_story else Player("anna", "--demo", "--clips", "0")
+    # If two programs open the system's cache of shaders in the same moment, macOS 15 can let
+    # one of them wait until the other quits. Once Anna has a window, she has opened it.
+    anna.do("window start" if server_story else "window main")
     ben = Player("ben")
     if not server_story:
         join()
