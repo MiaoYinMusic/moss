@@ -1189,7 +1189,7 @@ mod tests {
 
             let strip = r.cx.debug_bounds("app-menu-strip").unwrap();
             assert_eq!(strip.size.height, px(STRIP_HEIGHT));
-            let bars = px(STRIP_HEIGHT + crate::project_window::layout::CONTROL_BAR_HEIGHT);
+            let bars = px(crate::project_window::layout::BARS_HEIGHT);
             let editor = r.cx.debug_bounds("region-editor").unwrap();
             assert_eq!(editor.bottom(), height);
             // The tracks keep the least they may have.

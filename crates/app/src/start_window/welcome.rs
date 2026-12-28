@@ -179,6 +179,7 @@ fn large_button(
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use crate::project_window::layout::MENUS_HEIGHT;
     use gpui::{TestAppContext, VisualTestContext, size};
 
     fn window(
@@ -192,7 +193,7 @@ mod tests {
         };
         let (view, cx) =
             cx.add_window_view(|window, cx| StartWindow::new(data, project_open, window, cx));
-        cx.simulate_resize(size(px(976.), px(640.)));
+        cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
         (view, cx)
     }
 
@@ -253,9 +254,9 @@ mod tests {
                 view.is_about_new = is_about_new;
                 view.set_error(long, cx);
             });
-            cx.simulate_resize(size(px(width), px(height)));
+            cx.simulate_resize(size(px(width), px(height + MENUS_HEIGHT)));
             let footer = cx.debug_bounds("start-footer").unwrap();
-            assert_eq!(footer.bottom(), px(height));
+            assert_eq!(footer.bottom(), px(height + MENUS_HEIGHT));
             for id in ["open-panel", "join-invite", "start-error", "choose-project"] {
                 let place = cx.debug_bounds(id).unwrap();
                 assert!(

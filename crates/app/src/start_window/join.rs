@@ -538,6 +538,7 @@ fn person_region(person: &PersonData, height: f32) -> Div {
 mod tests {
     use super::super::*;
     use crate::presenters::support::{Rig, TempFolder};
+    use crate::project_window::layout::MENUS_HEIGHT;
     use gpui::{TestAppContext, VisualTestContext};
 
     fn session(id: u8, people: &[&str]) -> ListedSession {
@@ -591,7 +592,7 @@ mod tests {
             view.groups = vec![group];
             view
         });
-        cx.simulate_resize(gpui::size(px(976.), px(640.)));
+        cx.simulate_resize(gpui::size(px(976.), px(640. + MENUS_HEIGHT)));
         (view, cx)
     }
 
@@ -903,7 +904,7 @@ mod tests {
         });
         click(cx, "session-2");
         for (height, rows) in [(640., 4.), (470., 2.)] {
-            cx.simulate_resize(gpui::size(px(800.), px(height)));
+            cx.simulate_resize(gpui::size(px(800.), px(height + MENUS_HEIGHT)));
             let [list, row, chosen] =
                 ["sessions", "session-0", "session-2"].map(|id| cx.debug_bounds(id).unwrap());
             let shown = list.size.height / row.size.height;
@@ -953,7 +954,7 @@ mod tests {
     #[gpui::test]
     fn all_of_a_copy_is_in_reach_in_the_smallest_window(cx: &mut TestAppContext) {
         let (view, cx) = sessions(cx);
-        cx.simulate_resize(gpui::size(px(800.), px(470.)));
+        cx.simulate_resize(gpui::size(px(800.), px(470. + MENUS_HEIGHT)));
         click(cx, "open-session-0");
         cx.run_until_parked();
         view.update(cx, |view, cx| {

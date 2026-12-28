@@ -27,7 +27,7 @@ use crate::presenters::devices::SessionDevices;
 use crate::presenters::library::Library;
 use crate::presenters::projects::{self, Outcome, ProjectStore};
 use crate::project_window::ProjectWindow;
-use crate::project_window::layout::{BELOW_TITLE_ROW, SavedWindow};
+use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SavedWindow};
 use crate::project_window::workspace::Workspace;
 use crate::settings::Settings;
 use crate::start_window::{self, BUTTONS, StartData, StartEvent, StartWindow};
@@ -38,8 +38,8 @@ use crate::{
 pub const DEMO_SEED: u64 = 7;
 pub const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0 + BELOW_TITLE_ROW));
 pub const MIN_WINDOW: Size<Pixels> = size(px(1120.0), px(480.0 + BELOW_TITLE_ROW));
-const START_WINDOW: Size<Pixels> = size(px(976.0), px(640.0));
-const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0));
+const START_WINDOW: Size<Pixels> = size(px(976.0), px(640.0 + MENUS_HEIGHT));
+const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0 + MENUS_HEIGHT));
 /// How often Moss looks for files that the Finder has passed on.
 const REQUESTS_INTERVAL: Duration = Duration::from_millis(200);
 

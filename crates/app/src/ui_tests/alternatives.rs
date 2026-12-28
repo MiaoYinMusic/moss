@@ -4,6 +4,7 @@ use moss_project_model::{Alternative, Change, ChangeId};
 
 use super::*;
 use crate::commands::{EditAlternatives, ExportMidi, NewAlternative, OpenAlternative};
+use crate::project_window::layout::TITLE_ROW_HEIGHT;
 
 /// A song with an empty audio track and these alternatives. The last one is open.
 pub(super) fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
@@ -223,7 +224,7 @@ fn the_list_has_room_in_the_smallest_window(cx: &mut TestAppContext) {
     r.cx.dispatch_action(EditAlternatives);
     r.frames();
     let dialog = r.cx.debug_bounds("edit-alternatives").unwrap();
-    assert!(dialog.top() > px(BELOW_TITLE_ROW / 2.0) && dialog.bottom() < MIN_WINDOW.height);
+    assert!(dialog.top() > px(TITLE_ROW_HEIGHT / 2.0) && dialog.bottom() < MIN_WINDOW.height);
     // Those that were deleted come at the end, and into sight.
     assert!(!r.is_shown("alternative-restore-1"));
     r.click_and_draw("alternatives-deleted");
