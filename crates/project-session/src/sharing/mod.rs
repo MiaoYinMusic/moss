@@ -25,7 +25,7 @@ mod presence;
 mod shared_playback;
 mod upload_receipts;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -1302,9 +1302,14 @@ impl Sharing {
         }
     }
 
-    /// Those who are there now, without me.
-    pub fn online(&self) -> BTreeSet<PersonId> {
-        self.people.online()
+    /// Those who are in the alternative that is open here, without me.
+    pub fn here(&self, core: &Core) -> BTreeSet<PersonId> {
+        self.people.here(core.editor.alternative())
+    }
+
+    /// The others who are there now, and where.
+    pub fn elsewhere(&self, core: &Core) -> BTreeMap<PersonId, ChangeId> {
+        self.people.elsewhere(core.editor.alternative())
     }
 
     pub(super) fn people(&self, core: &Core) -> Vec<PersonState> {

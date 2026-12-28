@@ -1717,14 +1717,15 @@ impl Session {
         if (playhead - self.needs.1).abs() > TICKS_PER_WHOLE {
             self.needs = (self.planner.needs(playhead), playhead);
         }
-        let online = self.sharing.online();
+        let (here, elsewhere) = (self.sharing.here(core), self.sharing.elsewhere(core));
         let around = Surroundings {
             dirty: &before,
             needs: &self.needs.0,
             arrived: &arrived,
             is_shared: self.sharing.is_shared(),
             sharing: &self.sharing,
-            online: &online,
+            here: &here,
+            elsewhere: &elsewhere,
             is_recording: core.transport.recording || self.recording.is_being_written(),
         };
         let news = self.sounds.tick(core, &around);

@@ -149,8 +149,26 @@ impl People {
         self.told = None;
     }
 
+    /// In any alternative.
     pub fn online(&self) -> BTreeSet<PersonId> {
         self.others.keys().copied().collect()
+    }
+
+    /// Who has this alternative open.
+    pub fn here(&self, alternative: ChangeId) -> BTreeSet<PersonId> {
+        let places = self.places();
+        let here = places.filter(|(_, place)| *place == alternative);
+        here.map(|(person, _)| person).collect()
+    }
+
+    /// Who has another one open, and which.
+    pub fn elsewhere(&self, here: ChangeId) -> BTreeMap<PersonId, ChangeId> {
+        self.places().filter(|(_, place)| *place != here).collect()
+    }
+
+    fn places(&self) -> impl Iterator<Item = (PersonId, ChangeId)> {
+        let others = self.others.iter();
+        others.map(|(id, other)| (*id, other.status.place().alternative))
     }
 
     /// In any alternative.

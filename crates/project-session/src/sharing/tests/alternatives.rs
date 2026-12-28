@@ -5,8 +5,8 @@
 //! one day.
 
 use moss_project_model::{
-    AllSongs, Alternative, ChangeId, ClipTarget, Device, FileHash, NewRecording, PersonId, Project,
-    TrackId,
+    AllSongs, Alternative, ChangeId, ClipTarget, Device, FileHash, NewNote, NewRecording, PersonId,
+    Project, TICKS_PER_QUARTER, TrackId,
 };
 use moss_sharing::{Client, ClientConfig};
 use serde::Serialize;
@@ -606,6 +606,37 @@ fn the_others_know_in_which_alternative_i_am() {
     });
     assert_eq!(person(&a, "Ben").selected_track, Some(voice));
     nobody_is_told_to_update(&[&a, &b]);
+}
+
+/// He works on the tracks of the other alternative, so nobody waits here until he is back.
+#[test]
+fn the_sound_of_somebody_elsewhere_is_made_here() {
+    let (mut a, mut b, _) = together();
+    let (slow, _) = make_alternatives(&mut b);
+    b.core.editor.open_alternative(slow).unwrap();
+    until([&mut a, &mut b], "Anna sees him in Slower", |[a, _]| {
+        person(a, "Ben").alternative == Some(slow)
+    });
+    let ben = person(&a, "Ben").id;
+    let (track, slot) = a.add_instrument("Keys");
+    let note = NewNote {
+        hold: Default::default(),
+        start: 0,
+        length: TICKS_PER_QUARTER,
+        key: 60,
+        velocity: 100,
+    };
+    let of_ben = a.edit(|e| {
+        let clip = e.add_midi_clip(track, 0, 4 * TICKS_PER_QUARTER, "Keys")?;
+        let source = e.project().clip(clip).unwrap().source;
+        e.add_notes(source, &[note])?;
+        e.hand_over_slot(slot, ben)?;
+        Ok(source)
+    });
+    let of_ben = of_ben.unwrap();
+    until([&mut a, &mut b], "her Moss renders it", |[a, _]| {
+        a.project().versions_of(of_ben).count() == 1
+    });
 }
 
 /// Nobody may wait in another alternative for a Moss that cannot go there.

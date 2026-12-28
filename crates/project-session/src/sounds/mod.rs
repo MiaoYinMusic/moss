@@ -37,14 +37,16 @@ pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
 mod background_task;
 mod temporary_file;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media_files::Peaks;
-use moss_project_model::{Dirty, FileHash, PersonId, Project, Slot, SlotId, TrackId};
+use moss_project_model::{
+    Alternative, ChangeId, Dirty, FileHash, PersonId, Project, Slot, SlotId, TrackId,
+};
 
 pub use audio_cache::{Analysis, Pitches};
 pub use controls::{BounceRange, FileState, SlotState, SlotStatus};
@@ -83,8 +85,10 @@ pub(crate) struct Surroundings<'a> {
     /// Render for the others only if there are others.
     pub is_shared: bool,
     pub sharing: &'a crate::sharing::Sharing,
-    /// Who is there now, without me.
-    pub online: &'a BTreeSet<PersonId>,
+    /// Who is in this alternative now, without me.
+    pub here: &'a BTreeSet<PersonId>,
+    /// Who else is connected, and in which alternative.
+    pub elsewhere: &'a BTreeMap<PersonId, ChangeId>,
     /// A recording runs, or is not in the project yet.
     pub is_recording: bool,
 }
@@ -325,13 +329,28 @@ impl Sounds {
                  those on buses and Stereo Out."
             );
         }
-        match self.renders.online().contains(&owner) {
-            true => format!(
+        if self.renders.here().contains(&owner) {
+            return format!(
                 "“{name}” is not heard yet. Its sound is on its way, try again in a few seconds."
+            );
+        }
+        let who = core.editor.name_of(owner);
+        let there = self.renders.elsewhere().get(&owner);
+        let alternatives = core.editor.alternatives();
+        let there = there.map(|id| (*id, alternatives.iter().find(|it| it.id == *id)));
+        match there {
+            None => format!(
+                "“{name}” is not heard here. Its sound comes from {who}, who is not connected."
             ),
-            false => format!(
-                "“{name}” is not heard here. Its sound comes from {}, who is not connected.",
-                core.editor.name_of(owner)
+            Some((ChangeId::MAIN, _)) => format!(
+                "“{name}” is not heard here. Its sound comes from {who}, who is in Main now."
+            ),
+            Some((_, Some(Alternative { name: there, .. }))) => format!(
+                "“{name}” is not heard here. Its sound comes from {who}, who is in “{there}” now."
+            ),
+            Some((_, None)) => format!(
+                "“{name}” is not heard here. Its sound comes from {who}, who is in another \
+                 alternative now."
             ),
         }
     }
