@@ -6,7 +6,7 @@ use super::*;
 use crate::commands::{
     EditAlternatives, ExportMidi, NewAlternative, OpenAlternative, ToggleUndoHistory,
 };
-use crate::project_window::layout::TITLE_ROW_HEIGHT;
+use crate::project_window::{Shown, layout::TITLE_ROW_HEIGHT};
 
 /// A song with an empty audio track and these alternatives. The last one is open.
 pub(super) fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
@@ -440,6 +440,26 @@ fn a_shared_song_looks_as_before_when_somebody_else_makes_alternatives(cx: &mut 
     r.cx.dispatch_action(NewAlternative);
     r.type_keys("enter");
     assert_eq!(r.tabs(), [0, 1, 2]);
+}
+
+/// A released Moss does not say what it shows only Main of.
+#[gpui::test]
+fn undo_history_does_not_speak_of_main_if_alternatives_are_hidden(cx: &mut TestAppContext) {
+    let mut r = shared_with_ben(cx);
+    r.cx.dispatch_action(ToggleUndoHistory);
+    let mut heights = |are_shown| {
+        r.cx.update(|_, cx| cx.set_global(Shown(are_shown)));
+        r.shell.update(r.cx, |shell, cx| {
+            shell.history.update(cx, |_, cx| cx.notify());
+        });
+        r.tick();
+        r.frames();
+        ["edit-0", "edit-1"].map(|it| r.cx.debug_bounds(it).unwrap().size.height)
+    };
+    let [shown, hidden] = [true, false].map(&mut heights);
+    assert_eq!(shown[0], hidden[0]);
+    assert!(shown[1] > hidden[1], "only with alternatives, it says why");
+    assert_eq!(r.tabs(), [0_usize; 0]);
 }
 
 /// Her own alternatives would be in the way of sharing it again, and those of others are not.

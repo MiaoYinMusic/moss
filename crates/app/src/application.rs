@@ -26,9 +26,9 @@ use crate::file_dialogs::{self, Wanted};
 use crate::presenters::devices::SessionDevices;
 use crate::presenters::library::Library;
 use crate::presenters::projects::{self, Outcome, ProjectStore};
-use crate::project_window::ProjectWindow;
 use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SavedWindow};
 use crate::project_window::workspace::Workspace;
+use crate::project_window::{ProjectWindow, are_shown};
 use crate::settings::Settings;
 use crate::start_window::{self, BUTTONS, StartData, StartEvent, StartWindow};
 use crate::{
@@ -181,7 +181,9 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
     let mut overlapping = commands::Overlapping::of(settings.read(cx));
-    set_menus(commands::app_menus(&[], &[], &[], None, overlapping), cx);
+    let alternatives = are_shown(cx).then_some(&[][..]);
+    let menus = commands::app_menus(&[], &[], alternatives, None, overlapping);
+    set_menus(menus, cx);
     cx.observe(&settings, move |settings, cx| {
         let now = commands::Overlapping::of(settings.read(cx));
         if std::mem::replace(&mut overlapping, now) != now {
@@ -1023,7 +1025,7 @@ fn refresh_menus(cx: &App) {
     let menus = commands::app_menus(
         &program.recent,
         &program.templates,
-        &program.alternatives,
+        are_shown(cx).then_some(&program.alternatives),
         updates::ready(cx),
         commands::Overlapping::of(program.settings.read(cx)),
     );
