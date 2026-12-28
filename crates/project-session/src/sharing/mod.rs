@@ -1166,6 +1166,7 @@ impl Sharing {
             invite::retire(folder)?;
         }
         self.take_waiting(core);
+        self.send_rest(core);
         self.room.leave(core);
         self.close(None);
         // Not the invitation of a server that has not taken the project yet.
@@ -1174,6 +1175,13 @@ impl Sharing {
         core.changed.sharing = true;
         core.changed.jobs = true;
         Ok(())
+    }
+
+    /// Before [`close`](Self::close): also a take that the others should only get when the disk
+    /// has it.
+    pub fn send_rest(&mut self, core: &mut Core) {
+        let changes = core.editor.take_outgoing();
+        self.send(core, changes, &[]);
     }
 
     /// The project closes, or is copied with Save As and the copy is not shared.

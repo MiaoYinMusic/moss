@@ -976,6 +976,26 @@ fn the_others_get_a_take_when_the_disk_has_it_or_takes_too_long() {
     send_to(&mut player, &mut partner, &songs[1]);
 }
 
+#[test]
+fn the_others_get_a_take_from_somebody_who_leaves_right_after_it() {
+    for saves_a_copy in [false, true] {
+        let mut player = Player::new(What::Notes, How::Straight);
+        let (_server, mut partner) = share(&mut player);
+        player.rig.record().unwrap();
+        player.perform(2);
+        player.stop();
+        let take = music(player.rig.project());
+        if saves_a_copy {
+            player.disk.answer(true);
+            let copy = player.rig.folder().join("Copy.moss");
+            player.rig.save_as_confirmed(&copy, true).unwrap();
+        } else {
+            player.rig.stop_sharing().unwrap();
+        }
+        send_to(&mut player, &mut partner, &take);
+    }
+}
+
 /// The disk was so slow that the others have the take, and then the power went. So it is offered,
 /// and the server sends it back.
 #[test]

@@ -431,6 +431,7 @@ impl Session {
         self.stop_file();
         // This song stays behind, and nobody asks the disk for it any more.
         self.recording.finish_copies(&mut self.core);
+        self.sharing.send_rest(&mut self.core);
         let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
@@ -501,8 +502,7 @@ impl Session {
         self.core.engine.stop();
         let mut lost = self.recording.lost();
         lost.extend(self.close_sounds());
-        let changes = self.core.editor.take_outgoing();
-        self.sharing.send(&mut self.core, changes, &[]);
+        self.sharing.send_rest(&mut self.core);
         self.sharing.close(Some(&mut self.core));
         if let Some(temporary) = self.core.temporary.take() {
             remove_temporary(&temporary);
