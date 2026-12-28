@@ -44,7 +44,8 @@ struct Player {
     rate: f64,
     block: usize,
     playing: bool,
-    /// Where the song is.
+    /// Where the song began, in beats, and how far it is.
+    start: f64,
     frame: usize,
 }
 
@@ -61,6 +62,7 @@ impl Player {
             rate,
             block: 512,
             playing: true,
+            start: 0.,
             frame: 0,
         }
     }
@@ -83,7 +85,7 @@ impl Player {
             let transport = Transport {
                 playing: self.playing,
                 bpm: BPM,
-                position_beats: frame as f64 * BPM / (60. * self.rate),
+                position_beats: self.start + frame as f64 * BPM / (60. * self.rate),
                 time_signature: (4, 4),
                 bar_start_beats: 0.,
                 bar: 0,
@@ -306,6 +308,27 @@ fn two_starts_draw_the_same() {
     let twins = start(4, &[on(77, 60), on(77, 60)]);
     let doubled = from_the_second_bar.map(|side| side.iter().map(|x| 2. * x).collect::<Vec<_>>());
     assert!(twins != doubled);
+}
+
+/// A note begins in the frame in which it is due, so up to one frame early. That must not
+/// decide where one belongs that is halfway between two places.
+#[test]
+fn a_note_between_two_places_draws_the_same_from_every_start() {
+    let sound = |start: u32, tick: u32| {
+        let mut player = Player::new(&[(4108, 7.)]);
+        player.start = f64::from(start) / 15360.;
+        let frame = (tick - start) as usize * BEAT / 15360;
+        player.left(frame + 2000, &[on(frame, 60)]).split_off(frame)
+    };
+    let [before, halfway, after] = [119, 120, 121].map(|tick| {
+        let tick = 15360 + tick;
+        let first = sound(0, tick);
+        for start in 1..=16 {
+            assert!(sound(start, tick) == first, "tick {tick} from {start}");
+        }
+        first
+    });
+    assert!(before != halfway && halfway == after);
 }
 
 /// While the song stands still, notes are counted.

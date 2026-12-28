@@ -101,11 +101,13 @@ struct Player {
 
 impl Player {
     /// A block tells the place of its first frame. In 1/64 beats, so that small differences
-    /// between two computers do not matter, and the tie goes up on all of them.
+    /// between two computers do not matter. Each has 240 ticks, and a note that is halfway
+    /// goes up. It begins in the frame in which it is due, so up to one frame early, and that
+    /// is nearly a tick at 180 BPM. The tick before halfway goes down, so there is room for it.
     fn place(&self, transport: &Transport, offset: u32) -> u32 {
         let beats_per_frame = transport.bpm / (60. * self.sound.rate);
         let beats = transport.position_beats + f64::from(offset) * beats_per_frame;
-        (beats * 64. + 0.500_001) as u32
+        (beats * 64. + 0.504) as u32
     }
 
     fn knob(&self, id: u16) -> f64 {
