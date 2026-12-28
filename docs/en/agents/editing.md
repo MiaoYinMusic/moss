@@ -6,7 +6,7 @@ Group related edits in [one request](actions.md#one-request). Where an action re
 
 ## Write regions
 
-Give `add_audio` a `recording` from [read audio](reading.md#project-audio) and a song position `at`. For example, replace the ID in `{"do":"add_audio","recording":"0123456789ab","at":"5","track":"t2"}`. Moss plays the file to its end at its original speed, even for a take or a trimmed sample. A recording begins where the music began, behind its count-in. `trim_region` can uncover that. An import begins with its first frame.
+Give `add_audio` a `recording` from [read audio](reading.md#project-audio) and a song position `at`. For example, replace the ID in `{"do":"add_audio","recording":"0123456789ab","at":"5","track":"t2"}`. Moss plays the file to its end at its original speed, even for a take or a trimmed sample. A recording begins where the music began, behind its count-in. `trim_region` can uncover that. In a song made from a template, a recording that came with the template begins with its count-in, because the song does not know where the music began. An import begins with its first frame.
 
 - Omit `track` for a new audio track at the bottom. If the given track is an audio track with room, Moss uses it. Otherwise it creates one directly below, in the same stack. Muted regions and loop repeats take up space. Edges can touch.
 - The reply gives `region`, `track`, `new_track` (true or false), `start` and `end`. One Undo also removes the new track.

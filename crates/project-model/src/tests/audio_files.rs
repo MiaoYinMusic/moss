@@ -602,26 +602,6 @@ fn a_recording_is_added_to_the_tick_behind_a_change_of_tempo() {
     }
 }
 
-/// As in a song from a large template.
-#[test]
-fn a_recording_whose_region_came_in_another_step_is_added_from_the_bar_line() {
-    let mut e = editor(0);
-    let track = e.audio_track();
-    let new = sung(&[(BAR + BEAT, 3 * BAR)]);
-    e.record_takes(track, &new, "Voice").unwrap();
-    let mut changes = e.take_outgoing();
-    let mut later = changes.pop().unwrap();
-    let mut change = later.clone();
-    later.id.time += 1;
-    let is_birth = |write: &Write| matches!(write.value, Value::Birth(Birth::Recording(_)));
-    change.writes.retain(is_birth);
-    later.writes.retain(|write| !is_birth(write));
-    changes.extend([change, later]);
-    let mut e = editor(1);
-    e.receive((1..).zip(changes)).unwrap();
-    assert_eq!(begins_with(&mut e, 5 * BAR), (COUNT_IN - 24_000) as f64);
-}
-
 /// A new song with what this one has now. Its history begins with that.
 fn from_template(e: &Editor, scratch: &Scratch) -> Editor {
     let nothing = scratch.0.join("nothing");
@@ -632,34 +612,39 @@ fn from_template(e: &Editor, scratch: &Scratch) -> Editor {
     Editor::open(&song, person(1)).unwrap().0
 }
 
-/// The new song does not know every beginning, but it hides nothing of what was sung.
+/// The new song does not know how the file was recorded. The count-in is better than bars that
+/// are missing.
 #[test]
-fn what_was_trimmed_before_a_template_was_saved_is_there_again() {
-    let bar = [(BAR, 4 * BAR)];
-    let middle = [(BAR + 2 * BEAT, 4 * BAR)];
-    // They do not overlap, so each is a region.
-    let passes = [(2 * BAR, 4 * BAR), (0, BAR)];
-    for (sung_at, trim, before_music) in [
-        (&bar[..], None, 0),
-        (&bar, Some(2 * BAR), 0),
-        (&bar, Some(0), 0),
-        (&middle, None, 0),
-        // Only the bar line is known.
-        (&middle, Some(2 * BAR), 48_000),
-        (&passes, Some(3 * BAR), 0),
-    ] {
+fn a_song_from_a_template_adds_the_whole_recording() {
+    let nothing = |_: &mut Editor| {};
+    let trimmed = |e: &mut Editor| {
+        let clip = e.project().clips().next().unwrap().id;
+        e.trim_left(&[(clip, 6 * BAR)]).unwrap();
+    };
+    // Two bars longer than what was there before, so its clock begins later than its music.
+    let flattened = |e: &mut Editor| {
+        let clip = e.project().clips().next().unwrap().id;
+        e.flatten_takes(&[clip]).unwrap();
+    };
+    let cases: [(Option<Ticks>, fn(&mut Editor)); 3] =
+        [(None, nothing), (None, trimmed), (Some(4 * BAR), flattened)];
+    for (before, change) in cases {
         let mut e = editor(0);
         let track = e.audio_track();
-        e.record_takes(track, &sung(sung_at), "Voice").unwrap();
-        if let Some(at) = trim {
-            let is_first = |clip: &&Clip| clip.start == sung_at[0].0;
-            let first = e.project().clips().find(is_first).unwrap().id;
-            e.trim_left(&[(first, at)]).unwrap();
+        if let Some(start) = before {
+            let new = NewTakes {
+                file: hash(2),
+                ..sung(&[(start, 8 * BAR)])
+            };
+            e.record_takes(track, &new, "Voice").unwrap();
         }
+        let new = sung(&[(2 * BAR, 8 * BAR)]);
+        e.record_takes(track, &new, "Voice").unwrap();
+        change(&mut e);
         let scratch = Scratch::new("added-from-template");
-        let mut e = from_template(&e, &scratch);
-        let first = (COUNT_IN - before_music) as f64;
-        assert_eq!(begins_with(&mut e, 9 * BAR), first, "{sung_at:?} {trim:?}");
+        let mut new = from_template(&e, &scratch);
+        assert_eq!(begins_with(&mut e, 20 * BAR), COUNT_IN as f64, "{before:?}");
+        assert_eq!(begins_with(&mut new, 20 * BAR), 0., "{before:?}");
     }
 }
 
