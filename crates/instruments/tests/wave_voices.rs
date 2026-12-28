@@ -395,6 +395,26 @@ fn a_stolen_voice_keeps_its_table() {
     assert!(pairs.all(|(a, b)| (a - b).abs() < 1e-6));
 }
 
+/// Osc B and the sub sound together with Osc A, so where they come back can be heard.
+#[test]
+fn an_oscillator_runs_on_while_nobody_hears_it() {
+    for (switch, level, open) in [(4130, 4145, 0.7), (4160, 4163, 0.5)] {
+        let sound = |more: &[NoteEvent]| {
+            let mut events = [&[on(0, 50), event(6000, 0, PitchBend(0.4))], more].concat();
+            events.sort_by_key(|event| event.offset);
+            Player::new(&[(switch, 1.), (4138, 3.)]).left(24000, &events)
+        };
+        let always = sound(&[]);
+        for (closes, opens) in [(0, 9000), (4001, 9011), (5000, 5040)] {
+            let there = sound(&[turn(closes, level, 0.), turn(opens, level, open)]);
+            assert!(there[..opens] != always[..opens]);
+            let pairs = there.iter().zip(&always).skip(opens + 500);
+            let off = pairs.map(|(a, b)| (a - b).abs()).fold(0., f32::max);
+            assert!(off < 1e-6, "{level} from {closes} to {opens}: {off}");
+        }
+    }
+}
+
 #[test]
 fn a_chord_takes_the_voices_that_nobody_holds() {
     let knobs = [(4001, 2.), (4304, 2000.)];
