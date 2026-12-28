@@ -139,6 +139,18 @@ pub fn has_taken_key(cx: &App) -> bool {
     cx.try_global::<Keys>().is_some_and(|keys| keys.has_taken)
 }
 
+/// See [`widgets::without_menu_key`].
+pub fn without_menu_key(root: Div) -> Div {
+    root.capture_key_down(|_, _, cx| {
+        if has_taken_key(cx) {
+            cx.stop_propagation();
+        }
+    })
+    .capture_key_up(|event, _, cx| {
+        Keys::end(&event.keystroke.key, cx);
+    })
+}
+
 /// While a menu is open, a key runs nothing but the menu. The bindings of what
 /// has the keys, such as Undo in a text field or the keys a field takes while
 /// an input method composes, are deeper than those of the menu on the root and
@@ -1356,6 +1368,19 @@ mod tests {
             }
             assert_eq!(cx.windows().len(), count + 1);
             cx.cx.executor().advance_clock(Duration::from_secs(2));
+            cx.cx.simulate_keystrokes(notes, "enter");
+            assert_eq!(cx.windows().len(), count);
+
+            // The notes see the key come up, so the next press counts at once.
+            cx.simulate_keystrokes("f10 down enter");
+            cx.run_until_parked();
+            let notes = *cx.windows().last().unwrap();
+            let up = gpui::PlatformInput::KeyUp(KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            (cx.cx)
+                .update_window(notes, |_, window, cx| window.dispatch_event(up, cx))
+                .unwrap();
             cx.cx.simulate_keystrokes(notes, "enter");
             assert_eq!(cx.windows().len(), count);
         }

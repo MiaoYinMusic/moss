@@ -299,12 +299,8 @@ impl Render for NotesWindow {
         let later = n!("When I Quit");
         div()
             .track_focus(&self.focus)
+            .map(widgets::without_menu_key)
             .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-                // The Enter that has opened this from the menus is still down.
-                #[cfg(target_os = "linux")]
-                if crate::app_menu_linux::has_taken_key(cx) {
-                    return cx.stop_propagation();
-                }
                 match event.keystroke.key.as_str() {
                     "enter" => view.answer(default.0, window, cx),
                     "escape" => window.remove_window(),

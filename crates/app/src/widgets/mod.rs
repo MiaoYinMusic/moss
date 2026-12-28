@@ -36,6 +36,14 @@ pub fn moves_window(bar: Stateful<Div>) -> Stateful<Div> {
         })
 }
 
+/// For what an item of the menus can open. Linux has the menus in the window, and the Enter that has
+/// run the item there is not for this until it comes up.
+pub fn without_menu_key(root: Div) -> Div {
+    #[cfg(target_os = "linux")]
+    let root = crate::app_menu_linux::without_menu_key(root);
+    root
+}
+
 /// A small dialog that asks for a name or shows a list, see [`over_window`].
 pub fn dialog(selector: &'static str, title: &'static str) -> Div {
     empty_dialog(selector)
