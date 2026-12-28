@@ -332,6 +332,12 @@ impl Session {
         Some(self.sounds.controls(slot)?.meters())
     }
 
+    /// What the newest note of a Wave Synth does, while it runs. The first call finds
+    /// nothing, because nobody writes it down until somebody asks.
+    pub fn instrument_shown(&self, slot: SlotId) -> Option<moss_instruments::wave::View> {
+        self.sounds.instrument_shown(slot)
+    }
+
     /// What comes out of one of Moss's own effects, for a spectrum: the last frames,
     /// mono, the oldest first. Returns how many there are. The first call may find
     /// none, because nobody keeps them until somebody asks.

@@ -341,6 +341,10 @@ impl Sounds {
         self.slots.controls(slot)
     }
 
+    pub fn instrument_shown(&self, slot: SlotId) -> Option<moss_instruments::wave::View> {
+        self.slots.instrument_shown(slot)
+    }
+
     /// Opens the window of a plugin or brings it to the front.
     pub fn open_window(&mut self, core: &mut Core, slot: SlotId) -> Result<(), SessionError> {
         self.slots.open_window(core, slot)

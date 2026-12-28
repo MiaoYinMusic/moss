@@ -40,6 +40,12 @@ impl Controls {
             }
         }
     }
+
+    /// What the newest note of a Wave Synth does. A window asks for each of its pictures, and
+    /// the first time the answer is still `None`.
+    pub fn shown(&self) -> Option<wave::View> {
+        self.wave.as_ref()?.shown.read()
+    }
 }
 
 pub fn create(

@@ -98,14 +98,17 @@ impl Lfo {
         Some((way * CYCLE as i128).div_euclid(tempo.length(note)) as u128)
     }
 
-    /// From 0 to 1. `random` draws a number for a cycle.
-    pub fn value(&self, phase: u128, random: impl Fn(u32) -> f64) -> f64 {
-        let (cycle, part) = if self.mode == ONCE && phase >= CYCLE {
-            (0, 1.)
-        } else {
-            ((phase >> 64) as u32, phase as u64 as f64 / CYCLE as f64)
-        };
-        lfo_value(self.shape, &self.points, part, random(cycle))
+    /// The number of a cycle, and how much of it is over, from 0 to 1.
+    pub fn phase(&self, way: u128) -> (u32, f64) {
+        if self.mode == ONCE && way >= CYCLE {
+            return (0, 1.);
+        }
+        ((way >> 64) as u32, way as u64 as f64 / CYCLE as f64)
+    }
+
+    /// From 0 to 1. `random` is drawn for the cycle.
+    pub fn value(&self, phase: f64, random: f64) -> f64 {
+        lfo_value(self.shape, &self.points, phase, random)
     }
 }
 

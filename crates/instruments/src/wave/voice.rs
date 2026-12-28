@@ -9,6 +9,7 @@ use super::{
     noise::Noise,
     osc::{Aim, Oscillator, Room, UNISON, Warp},
     parameters::Values,
+    shown::Passing,
     step::{FRAMES, Lane, Ramp, STEP},
     tables::{self, Table},
 };
@@ -278,6 +279,11 @@ impl Voice {
 
     pub fn is_over(&self) -> bool {
         self.amp.is_over()
+    }
+
+    /// Env 1, for a window.
+    pub fn passing(&self) -> Passing {
+        self.amp.passing()
     }
 
     pub fn is_held(&self) -> bool {

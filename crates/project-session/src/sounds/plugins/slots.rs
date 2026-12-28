@@ -490,6 +490,14 @@ impl Slots {
         }
     }
 
+    pub fn instrument_shown(&self, slot: SlotId) -> Option<moss_instruments::wave::View> {
+        let live = self.live.iter().find(|live| live.slot == slot)?;
+        match &live.own.as_ref()?.controls {
+            super::built_in_effects::Controls::Instrument(c) => c.shown(),
+            _ => None,
+        }
+    }
+
     pub fn is_in_hand(&self, slot: SlotId) -> bool {
         self.heard
             .get(&slot)

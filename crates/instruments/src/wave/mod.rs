@@ -11,6 +11,8 @@ mod mover;
 mod noise;
 mod osc;
 mod parameters;
+mod picture;
+mod shown;
 mod step;
 mod tables;
 mod transform;
@@ -20,6 +22,8 @@ pub use filter::filter_response;
 pub use lfo::{Points, lfo_value};
 pub(crate) use parameters::{KNOBS, parameter};
 pub use parameters::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
+pub use picture::{Wave, cycle, table_picture};
+pub use shown::{Passing, Stage, View};
 
 use crate::{Controls, db, plain};
 use effects::Effects;
@@ -32,6 +36,7 @@ use moss_sound_kit::{Manual, clean, sample_rate_or_default};
 use mover::Mover;
 use osc::Room;
 use parameters::Values;
+use shown::Shown;
 use std::{
     sync::{
         Arc,
@@ -61,6 +66,7 @@ pub(crate) struct Shared {
     /// Counts for each source the changes of its pairs. There are thousands, and most of the
     /// time none changes.
     pairs: [AtomicU32; SOURCES.len()],
+    pub(crate) shown: Shown,
 }
 
 impl Shared {
@@ -116,6 +122,7 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
         last: None,
         has_pedal: false,
         was_playing: false,
+        watched: 0,
     };
     (Box::new(player), controls)
 }
@@ -168,6 +175,8 @@ struct Player {
     has_pedal: bool,
     /// Whether the song went on, from the same place.
     was_playing: bool,
+    /// For how many more frames a window wants to see something.
+    watched: usize,
 }
 
 impl Player {
@@ -393,6 +402,31 @@ impl Player {
         }
     }
 
+    /// Behind a block of so many frames, if somebody looks.
+    fn show(&mut self, frames: usize) {
+        let shown = &self.shared.shown;
+        if shown.is_asked() {
+            self.watched = self.sound.rate as usize;
+        }
+        if self.watched == 0 {
+            return;
+        }
+        self.watched = self.watched.saturating_sub(frames);
+        if self.watched == 0 {
+            shown.end();
+            return;
+        }
+        let amp = self.voices.last().map(Voice::passing);
+        let ([second, third], lfos) = self.newest.passing(&self.sound);
+        let voices = self.voices.iter().filter(|voice| !voice.is_replaced());
+        shown.write(&View {
+            moved: self.matrix.places(),
+            envelopes: [amp.unwrap_or(SILENT), second, third],
+            lfos,
+            voices: voices.count(),
+        });
+    }
+
     /// Fills these frames, which lie within one step.
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         let mut sum = [[0.; STEP]; 2];
@@ -416,6 +450,12 @@ impl Player {
         }
     }
 }
+
+const SILENT: Passing = Passing {
+    stage: Stage::Over,
+    way: 1.,
+    level: 0.,
+};
 
 fn from_0_to_1(value: f32) -> f64 {
     clean(f64::from(value)).clamp(0., 1.)
@@ -496,5 +536,6 @@ impl AudioProcessor for Player {
             self.done += 2 * frames;
             at = end;
         }
+        self.show(left.len());
     }
 }

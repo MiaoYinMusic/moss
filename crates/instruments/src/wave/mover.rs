@@ -6,6 +6,7 @@ use super::{
     matrix::{ENV_1, KEY, LFO_1, MACRO_1, MOD_WHEEL, Matrix, PITCH_BEND, PRESSURE, RANDOM},
     matrix::{Sources, VELOCITY},
     parameters::Values,
+    shown::Passing,
     step::FRAMES,
     voice::{Sound, draw},
 };
@@ -83,6 +84,23 @@ impl Mover {
         self.envelopes.iter_mut().for_each(Envelope::release);
     }
 
+    /// In which cycle an LFO is, and where in it, from 0 to 1.
+    fn phase(&self, i: usize, sound: &Sound) -> (u32, f64) {
+        let lfo = &sound.lfos[i];
+        let way = if lfo.is_free() {
+            sound.free[i]
+        } else {
+            self.ways[i]
+        };
+        lfo.phase(way.wrapping_add(self.starts[i]))
+    }
+
+    /// For a window: Env 2 and 3, and the phases of the LFOs.
+    pub fn passing(&self, sound: &Sound) -> ([Passing; 2], [f32; 4]) {
+        let lfos = std::array::from_fn(|i| self.phase(i, sound).1 as f32);
+        (self.envelopes.each_ref().map(Envelope::passing), lfos)
+    }
+
     /// `amp` is Env 1, which the voice has itself.
     pub fn sources(&self, amp: f64, sound: &Sound, matrix: &Matrix) -> Sources {
         let mut all = [0.; _];
@@ -94,14 +112,13 @@ impl Mover {
             if !matrix.uses(LFO_1 + i) {
                 continue;
             }
-            let is_free = lfo.is_free();
-            let way = if is_free { sound.free[i] } else { self.ways[i] };
             // All voices hear the same free one.
-            let seed = if is_free { 0 } else { self.seed };
+            let seed = if lfo.is_free() { 0 } else { self.seed };
             // The first numbers are for the note itself.
             let random =
                 |cycle: u32| draw(seed, cycle.wrapping_mul(4).wrapping_add(1000 + i as u32));
-            all[LFO_1 + i] = lfo.value(way.wrapping_add(self.starts[i]), random);
+            let (cycle, phase) = self.phase(i, sound);
+            all[LFO_1 + i] = lfo.value(phase, random(cycle));
         }
         for (i, id) in (4010..4014).enumerate() {
             all[MACRO_1 + i] = sound.knobs.of(id) * 0.01;

@@ -1,6 +1,6 @@
 //! An envelope that runs from frame to frame.
 
-use super::{parameters::Values, step::FRAMES};
+use super::{parameters::Values, shown::Passing, step::FRAMES};
 use moss_sound_kit::octaves;
 use std::f64::consts::LOG2_E;
 
@@ -29,13 +29,24 @@ impl Stages {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
+pub enum Stage {
     Attack,
     Hold,
     Decay,
     Sustain,
     Release,
     Over,
+}
+
+impl Stage {
+    pub const ALL: [Self; 6] = [
+        Self::Attack,
+        Self::Hold,
+        Self::Decay,
+        Self::Sustain,
+        Self::Release,
+        Self::Over,
+    ];
 }
 
 /// Attack is a straight line. Decay and release fall like a discharge, but end on time. A
@@ -45,7 +56,8 @@ pub struct Envelope {
     stages: Stages,
     stage: Stage,
     level: f64,
-    /// How many frames it still moves, and where it is then.
+    /// How many frames it moves in all and still, and where it is then.
+    whole: u32,
     left: u32,
     goal: f64,
     /// Each frame multiplies the level by the first and adds the second.
@@ -59,6 +71,7 @@ impl Envelope {
             stages,
             stage: Stage::Attack,
             level: 0.,
+            whole: 0,
             left: 0,
             goal: 0.,
             factor: 1.,
@@ -78,6 +91,14 @@ impl Envelope {
 
     pub fn level(&self) -> f64 {
         self.level
+    }
+
+    pub fn passing(&self) -> Passing {
+        Passing {
+            stage: self.stage,
+            way: 1. - self.left as f32 / self.whole.max(1) as f32,
+            level: self.level as f32,
+        }
     }
 
     pub fn is_over(&self) -> bool {
@@ -142,7 +163,7 @@ impl Envelope {
         let frames = frames.max(1.);
         self.factor = 1.;
         self.offset = (goal - self.level) / frames;
-        (self.left, self.goal) = (frames as u32, goal);
+        (self.whole, self.left, self.goal) = (frames as u32, frames as u32, goal);
     }
 
     /// Five time constants, and the rest that a discharge would keep is spread over them.
@@ -152,7 +173,7 @@ impl Envelope {
         let floor = goal - (self.level - goal) * rest / (1. - rest);
         self.factor = octaves(-5. * LOG2_E / frames);
         self.offset = floor * (1. - self.factor);
-        (self.left, self.goal) = (frames as u32, goal);
+        (self.whole, self.left, self.goal) = (frames as u32, frames as u32, goal);
     }
 }
 

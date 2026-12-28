@@ -170,6 +170,11 @@ impl Matrix {
     pub fn last(&self) -> &Values {
         &self.moved
     }
+
+    /// The same as places in the travel of each knob, from 0 to 1.
+    pub fn places(&self) -> [f32; TARGETS.len()] {
+        std::array::from_fn(|i| self.travels[i].place(self.moved.of(TARGETS[i])) as f32)
+    }
 }
 
 #[cfg(test)]
