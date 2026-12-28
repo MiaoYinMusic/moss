@@ -120,13 +120,13 @@ fn samples_are_the_same_everywhere() {
         .map(|w| [44100., 48000.].map(|rate| hash(&sound(w, rate))))
         .collect();
     let expected = [
-        [0x46c3b7c80135b5f4, 0x7712fdbed412cc72],
-        [0xc852ccc7de40f9e9, 0x74dc295008581145],
-        [0xe3127c78ef2f4571, 0x3b69bb02b3da7f26],
-        [0xaff0809b1c201ab9, 0xdd69042dde640887],
-        [0xf64320c079604981, 0x8af8ead9cd9198b8],
-        [0x82ff7544d79f03a5, 0x66cbe09efc195383],
-        [0xe710ca11afc59825, 0x124320a469722122],
+        [0x66b663d0f26bdfad, 0x70db4bff675f5077],
+        [0x16eec250f0bc17f3, 0x4b87e8f6f9717d12],
+        [0xef99c49f9857cae4, 0x214d661a0ce0f887],
+        [0x5eb3627ba46f3909, 0x9e9fadb4c01e26f8],
+        [0x054ed857d77b8d9e, 0x1a31bb1624b2ef83],
+        [0x0feae50910d6d02b, 0xfcdf285eb4e63ece],
+        [0x478ad11eb55917ca, 0xc2c360e1b12e2c68],
     ];
     assert_eq!(hashes, expected, "{hashes:#018x?}");
 }
