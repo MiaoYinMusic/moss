@@ -25,14 +25,29 @@ fn act(d: &mut ActionRunner, s: &mut Rig, action: Value) -> Result<Value, Proble
 #[test]
 fn an_agent_sets_tables_and_modulations_by_their_names() {
     let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let instruments = |d: &mut ActionRunner, s: &mut Rig| {
+        let list = d.read(s, &Pointing::default(), json!({"kind":"plugins"}));
+        list.unwrap()["built_in"]["instruments"].clone()
+    };
     let add = json!({"do":"add_track","kind":"instrument","instrument":"Wave Synth","name":"Lead"});
     let refused = act(&mut d, &mut s, add.clone()).unwrap_err().text;
     assert!(
         refused.contains("Choose Synth, Drums or Sampler."),
         "{refused}"
     );
+    let old = json!(["Synth", "Drums", "Sampler"]);
+    assert_eq!(instruments(&mut d, &mut s), old);
+    let keys = json!({"do":"add_track","kind":"instrument","name":"Keys"});
+    act(&mut d, &mut s, keys).unwrap();
+    let insert = json!({"do":"add_effect","track":"Keys","effect":"Wave Synth"});
+    let refused = act(&mut d, &mut s, insert).unwrap_err().text;
+    assert!(
+        refused.contains("Synth, Drums, Sampler, Arpeggiator"),
+        "{refused}"
+    );
 
     moss_project_session::offer_wave_synth();
+    assert_eq!(instruments(&mut d, &mut s)[3], "Wave Synth");
     let slot = act(&mut d, &mut s, add).unwrap()["slot"].clone();
     let slot = slot.as_str().unwrap();
     let mut set = |knobs: Value| {
