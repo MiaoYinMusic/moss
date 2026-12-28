@@ -1616,8 +1616,10 @@ fn what_was_told_elsewhere_says_nothing_about_main() {
     assert_eq!(ben.settle_crossings().unwrap().len(), 1);
     let told = ben.looked.told;
     let last = ben.history.steps[told - 1].change.id;
+    // Nothing is expected to go. Then the next start does not have to look for it.
+    let going = [&[7][..], &slow.to_bytes()].concat();
     let record = [&[6][..], &slow.to_bytes(), &last.to_bytes()].concat();
-    assert_eq!(notes_since(ben, before), [record]);
+    assert_eq!(notes_since(ben, before), [going, record]);
     // What was told in Main says nothing about this one, either.
     let first = ben.history.steps[0].change.id;
     let folder = ben.folder_mut().unwrap();

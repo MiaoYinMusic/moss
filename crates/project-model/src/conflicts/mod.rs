@@ -93,6 +93,9 @@ pub(crate) struct Looked {
     /// Steps of others that their authors' computers are about to take back, and the one
     /// because of which. They must not hide anything.
     going: BTreeMap<usize, usize>,
+    /// Steps before this one have been looked through for `going`, and the log says so. If 0.2.13
+    /// has written it, this is before `told`.
+    searched: usize,
     /// What the log says about `told` and `told_elsewhere`, and about `going`.
     written_told: (usize, usize),
     written_going: BTreeMap<usize, usize>,
@@ -755,6 +758,9 @@ impl Editor {
         }
         let end = self.first_open().unwrap_or(self.history.steps.len());
         self.told_until(self.alternatives.before(end));
+        let steps = &self.history.steps;
+        let told = steps.iter().take(self.looked.told);
+        let has_come = (told.skip(self.looked.searched)).any(|step| step.has_arrived);
         self.looked = Looked {
             has_news: false,
             waits: self.has_more(),
@@ -762,14 +768,16 @@ impl Editor {
             told_elsewhere: self.looked.told_elsewhere,
             judged: end,
             going: std::mem::take(&mut self.looked.going),
+            searched: self.looked.searched.max(self.looked.told),
             written_told: self.looked.written_told,
             written_going: std::mem::take(&mut self.looked.written_going),
             renewed: self.looked.renewed,
             ..Looked::default()
         };
         // The next start goes on from here. If it looked at the same steps again, it could decide
-        // something else, because the song has changed since then.
-        if self.looked.going != self.looked.written_going {
+        // something else, because the song has changed since then. So it has to know that they
+        // have been looked at, also if nothing is expected to go.
+        if has_come || self.looked.going != self.looked.written_going {
             self.write_going();
         }
         let told = (self.looked.told, self.looked.told_elsewhere);
@@ -818,13 +826,15 @@ impl Editor {
         (looked.told, looked.told_elsewhere) = place.max((looked.told, looked.told_elsewhere));
     }
 
-    /// What the log says about [`Looked::going`].
+    /// What the log says about [`Looked::going`], after the steps that are there now.
     pub(crate) fn read_going(&mut self, going: &[(ChangeId, ChangeId)]) {
         let place = |id| self.history.place(id);
         let going = going.iter();
         let going = going.filter_map(|(id, reason)| Some((place(*id)?, place(*reason)?)));
+        let going = going.filter(|(place, reason)| self.are_of_two(*place, *reason));
         self.looked.going = going.collect();
         self.looked.written_going = self.looked.going.clone();
+        self.looked.searched = self.history.steps.len();
     }
 
     /// What has come during a recording or another gesture is only looked at when that is
@@ -864,6 +874,7 @@ impl Editor {
         let going = self.looked.going.iter();
         let going: Vec<_> = going.map(|(at, reason)| (id(at), id(reason))).collect();
         let open = self.alternatives.open;
+        self.looked.searched = self.history.steps.len();
         if let Some(folder) = self.folder_mut()
             && folder.going(open, &going).is_ok()
         {
@@ -2286,15 +2297,17 @@ impl Editor {
         let steps = &self.history.steps;
         let told = self.looked.told.min(steps.len());
         let mut going = std::mem::take(&mut self.looked.going);
-        if self.looked.judged == 0 {
-            // The log does not say what was expected before the last start, nor which steps came
-            // together. So each one is looked at again as if it had come alone.
-            for place in 0..told {
-                self.expect(&mut going, place..place + 1);
-                going.retain(|place, reason| self.are_of_two(*place, *reason));
-            }
+        let mut staying = Vec::new();
+        // Only after the start, if an older version has looked at these. The log does not say what
+        // it has expected, nor which of them came together. So each one is looked at again as if it
+        // had come alone.
+        for place in self.looked.searched..told {
+            staying.extend(self.expect(&mut going, place..place + 1));
+            going.retain(|place, reason| self.are_of_two(*place, *reason));
         }
-        let staying = self.expect(&mut going, told..steps.len());
+        // It has told what became of those that it expected itself.
+        staying.retain(|place| self.looked.written_going.contains_key(place));
+        staying.extend(self.expect(&mut going, told..steps.len()));
         self.looked.going = going;
         staying
     }

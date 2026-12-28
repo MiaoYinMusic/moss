@@ -805,12 +805,11 @@ pub(crate) fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError
                     records.push(Logged::Told(alternative, through));
                 }
             }
-            [7, ids @ ..] => {
+            [7, ids @ ..] if ids.len() % 32 == 16 => {
                 let ids = ids.as_chunks::<16>().0.iter();
                 let ids: Vec<_> = ids.map(|id| ChangeId::from_bytes(*id)).collect();
-                if let [alternative, going @ ..] = ids.as_slice() {
-                    let going = going.as_chunks::<2>().0.iter();
-                    let going = going.map(|[id, reason]| (*id, *reason)).collect();
+                if let ([alternative], going) = ids.as_rchunks::<2>() {
+                    let going = going.iter().map(|[id, reason]| (*id, *reason)).collect();
                     records.push(Logged::Going(*alternative, going));
                 }
             }
