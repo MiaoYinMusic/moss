@@ -71,6 +71,8 @@ fn credentials() -> &'static Credentials {
 
 fn generate() -> Option<Credentials> {
     let folder = std::env::temp_dir().join(format!("moss-relay-tls-{}", std::process::id()));
+    // An earlier process with the same number may have left one behind.
+    let _ = fs::remove_dir_all(&folder);
     #[cfg_attr(windows, expect(unused_mut))]
     let mut new = fs::DirBuilder::new();
     #[cfg(unix)]

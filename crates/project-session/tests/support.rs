@@ -34,7 +34,9 @@ impl TempFolder {
         let number = NEXT.fetch_add(1, Relaxed);
         let name = format!("moss-session-{name}-{}-{number}", std::process::id());
         let path = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&path).unwrap();
+        // An earlier process with the same number may have left one behind.
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir(&path).unwrap();
         Self(path)
     }
 

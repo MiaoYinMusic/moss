@@ -1798,6 +1798,8 @@ mod tests {
             gpui_platform::current_headless_renderer,
         );
         let folder = std::env::temp_dir().join(format!("moss-drive-test-{}", std::process::id()));
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&folder);
         fs::create_dir(&folder).unwrap();
         let path = folder.join("commands");
         fs::write(&path, "# pause at EOF\nclick #play\nclock ").unwrap();

@@ -1053,6 +1053,8 @@ mod tests {
     impl Rig {
         fn new() -> Self {
             let dir = std::env::temp_dir().join(format!("moss-library-{}", suffix()));
+            // An earlier process with the same number may have left one behind.
+            let _ = fs::remove_dir_all(&dir);
             fs::create_dir(&dir).unwrap();
             Self {
                 file: dir.join("index"),

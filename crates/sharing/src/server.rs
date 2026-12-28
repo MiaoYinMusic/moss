@@ -2347,6 +2347,8 @@ mod tests {
     #[test]
     fn what_arrives_together_waits_for_the_disk_once() {
         let root = std::env::temp_dir().join(format!("moss-batch-{}", std::process::id()));
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

@@ -27,6 +27,8 @@ impl Temp {
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&path);
         fs::create_dir(&path).unwrap();
         Self(path)
     }
