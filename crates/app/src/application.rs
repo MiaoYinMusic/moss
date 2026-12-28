@@ -3905,6 +3905,8 @@ mod tests {
             colour: None,
             is_me,
             is_online,
+            alternative: is_online.then_some(ChangeId::MAIN),
+            knows_only_main: false,
             selected_track: None,
             recording: None,
             also_recording: None,

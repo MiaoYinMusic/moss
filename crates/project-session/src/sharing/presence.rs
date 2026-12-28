@@ -34,6 +34,7 @@ struct Other {
     colour: u32,
     status: Status,
     older: bool,
+    knows_only_main: bool,
 }
 
 /// What everybody tells the others. New fields go to the end: an older Moss does not
@@ -79,10 +80,37 @@ impl Status {
             // Something else has been completed with them, and would be wrong.
             let is_cut = missing > 0 && status.elsewhere.is_some()
                 || missing > 2 && status.also_recording.is_some();
-            let there = status.elsewhere.map_or(0.0, |it| it.playhead);
-            let is_somewhere = status.playhead.is_finite() && there.is_finite();
-            (is_somewhere && !is_cut).then_some((status, missing > 0))
+            let is_right = status.playhead.is_finite() && status.place().playhead.is_finite();
+            (is_right && !is_cut).then_some((status, missing > 0))
         })
+    }
+
+    /// Where it says that somebody is, and what they do there.
+    fn place(&self) -> Place {
+        self.elsewhere.unwrap_or(Place {
+            alternative: ChangeId::MAIN,
+            selected: self.selected,
+            recording: self.recording,
+            also_recording: self.also_recording,
+            is_playing: self.is_playing,
+            playhead: self.playhead,
+        })
+    }
+
+    /// How long to wait with this after `told`. `None` if it says nothing new.
+    fn rest_after(&self, told: &Self) -> Option<Duration> {
+        let (playhead, before) = (self.place().playhead, told.place().playhead);
+        let mut same = *told;
+        match &mut same.elsewhere {
+            Some(place) => place.playhead = playhead,
+            None => same.playhead = playhead,
+        }
+        match same == *self {
+            true if playhead == before => None,
+            // A jump is as important as a click. Going on is not.
+            true if (playhead - before).abs() <= TICKS_PER_QUARTER as f64 => Some(SOMETIMES),
+            _ => Some(OFTEN),
+        }
     }
 }
 
@@ -96,16 +124,18 @@ impl People {
             if id == me {
                 continue;
             }
-            let read = Status::read(&person.status).map(|(status, _)| status);
-            let older = read.is_some_and(|it| it.formats < moss_project_model::NEWEST_FORMAT);
+            let read = Status::read(&person.status);
+            let older = read.is_some_and(|(it, _)| it.formats < moss_project_model::NEWEST_FORMAT);
+            let (status, knows_only_main) = read.unwrap_or_default();
             older_joined |= older && !self.others.get(&id).is_some_and(|other| other.older);
             others.insert(
                 id,
                 Other {
                     name: person.name,
                     colour: person.colour,
-                    status: read.unwrap_or_default(),
+                    status,
                     older,
+                    knows_only_main,
                 },
             );
         }
@@ -123,9 +153,10 @@ impl People {
         self.others.keys().copied().collect()
     }
 
+    /// In any alternative.
     pub fn is_recording(&self, person: PersonId) -> bool {
         let other = self.others.get(&person);
-        other.is_some_and(|other| other.status.recording.is_some())
+        other.is_some_and(|other| other.status.place().recording.is_some())
     }
 
     /// Somebody else is listening to what the room plays.
@@ -160,38 +191,50 @@ impl People {
     /// Tells the others what I am doing, if it is different.
     pub fn tell(&mut self, core: &Core, client: &Client, is_following: bool) {
         let status = self.my_status(core, is_following);
-        if let Some((at, told)) = &self.told {
-            let has_moved = (status.playhead - told.playhead).abs() > TICKS_PER_QUARTER as f64;
-            let playhead = told.playhead;
-            let is_same = Status { playhead, ..status } == *told;
-            let rest = match is_same {
-                true if status.playhead == playhead => return,
-                // A jump is as important as a click. Going on is not.
-                true if !has_moved => SOMETIMES,
-                _ => OFTEN,
-            };
-            if at.elapsed() < rest {
-                return;
-            }
+        if let Some((at, told)) = &self.told
+            && (status.rest_after(told)).is_none_or(|rest| at.elapsed() < rest)
+        {
+            return;
         }
         // These few bytes always have an encoding, and are far below the limit.
-        if let Ok(bytes) = postcard::to_stdvec(&status)
-            && client.set_status(bytes).is_ok()
-        {
+        let Ok(mut bytes) = postcard::to_stdvec(&status) else {
+            return;
+        };
+        if core.only_main {
+            // The others see that by the missing `elsewhere`, which is one byte in Main.
+            bytes.pop();
+        }
+        if client.set_status(bytes).is_ok() {
             self.told = Some((Instant::now(), status));
         }
     }
 
     fn my_status(&self, core: &Core, is_following: bool) -> Status {
-        Status {
+        let place = Place {
+            alternative: core.editor.alternative(),
             selected: core.mix.selected,
             recording: self.recording[0].or(self.recording[1]),
-            is_playing: core.transport.playing,
-            is_following,
-            playhead: core.shared_playhead(),
-            called_at: self.called_at,
             also_recording: self.recording[0].and(self.recording[1]),
-            formats: moss_project_model::NEWEST_FORMAT,
+            is_playing: core.transport.playing,
+            playhead: core.shared_playhead(),
+        };
+        let formats = moss_project_model::NEWEST_FORMAT;
+        if place.alternative != ChangeId::MAIN {
+            return Status {
+                formats,
+                elsewhere: Some(place),
+                ..Status::default()
+            };
+        }
+        Status {
+            selected: place.selected,
+            recording: place.recording,
+            is_playing: place.is_playing,
+            is_following,
+            playhead: place.playhead,
+            called_at: self.called_at,
+            also_recording: place.also_recording,
+            formats,
             elsewhere: None,
         }
     }
@@ -202,26 +245,29 @@ impl People {
         let mut people: Vec<_> = (self.everybody(project).into_iter())
             .map(|(id, name, colour)| {
                 let is_me = id == me;
-                let status = match self.others.get(&id) {
-                    _ if is_me => Some(self.my_status(core, is_following)),
-                    other => other.map(|other| other.status),
+                let (status, is_online, knows_only_main) = match self.others.get(&id) {
+                    _ if is_me => {
+                        let status = self.my_status(core, is_following);
+                        (Some(status), is_connected, core.only_main)
+                    }
+                    Some(other) => (Some(other.status), true, other.knows_only_main),
+                    None => (None, false, false),
                 };
-                let is_online = match is_me {
-                    true => is_connected,
-                    false => status.is_some(),
-                };
+                let place = status.map(|status| status.place());
                 PersonState {
                     id,
                     name,
                     colour,
                     is_me,
                     is_online,
-                    selected_track: status.and_then(|status| status.selected),
-                    recording: status.and_then(|status| status.recording),
-                    also_recording: status.and_then(|status| status.also_recording),
-                    is_playing: status.is_some_and(|status| status.is_playing),
+                    alternative: place.map(|place| place.alternative),
+                    knows_only_main,
+                    selected_track: place.and_then(|place| place.selected),
+                    recording: place.and_then(|place| place.recording),
+                    also_recording: place.and_then(|place| place.also_recording),
+                    is_playing: place.is_some_and(|place| place.is_playing),
                     is_following: status.is_some_and(|status| status.is_following),
-                    playhead: status.map(|status| status.playhead),
+                    playhead: place.map(|place| place.playhead),
                 }
             })
             .collect();
@@ -419,6 +465,26 @@ mod tests {
                 assert_eq!(Status::read(&sent[..length]), expected, "{length} bytes");
             }
         }
+    }
+
+    #[test]
+    fn a_playhead_that_goes_on_is_told_as_rarely_elsewhere_as_in_main() {
+        let after = |status: Status, beats: f64| {
+            let mut later = status;
+            let playhead = match &mut later.elsewhere {
+                Some(place) => &mut place.playhead,
+                None => &mut later.playhead,
+            };
+            *playhead += beats * TICKS_PER_QUARTER as f64;
+            later.rest_after(&status)
+        };
+        for status in [sent(), sent_elsewhere()] {
+            assert_eq!(after(status, 0.0), None);
+            assert_eq!(after(status, 0.1), Some(SOMETIMES));
+            assert_eq!(after(status, 8.0), Some(OFTEN), "a jump");
+        }
+        assert_eq!(sent().rest_after(&sent_elsewhere()), Some(OFTEN));
+        assert_eq!(sent_elsewhere().rest_after(&sent()), Some(OFTEN));
     }
 
     /// The struct and how it is read are those of 0.2.7 to 0.2.13.

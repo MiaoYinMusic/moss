@@ -1155,6 +1155,8 @@ mod tests {
             colour: Some(0x123456),
             is_me: false,
             is_online: true,
+            alternative: Some(ChangeId::MAIN),
+            knows_only_main: false,
             selected_track: Some(keys),
             recording: Some(vocals),
             also_recording: None,

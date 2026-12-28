@@ -76,8 +76,6 @@ pub struct Session {
     // A bus selected in the mixer may never have had a row in the tracks area.
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
-    /// See [`Setup::only_main`].
-    only_main: bool,
     /// The folder of a new song before its first save, until the disk has confirmed that one.
     saved_from: Option<PathBuf>,
 }
@@ -313,6 +311,7 @@ impl Session {
                 plugins: setup.plugins,
                 keyboards: setup.keyboards,
                 preferences: setup.preferences,
+                only_main: setup.only_main,
                 note_rides: Default::default(),
                 thawing: Default::default(),
                 transport: Transport::default(),
@@ -350,7 +349,6 @@ impl Session {
             strip_selection: BTreeSet::new(),
             hidden_strips: BTreeSet::new(),
             is_closed: false,
-            only_main: setup.only_main,
             saved_from: None,
         };
         session.recording.open(&mut session.core);

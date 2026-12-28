@@ -29,6 +29,7 @@ pub struct Setup {
     pub output: Output,
     /// For a window that does not show alternatives. The song opens in Main, also if another one
     /// was open last, and [`Session::alternatives`](crate::Session::alternatives) gives only that.
+    /// The others in a shared song see that this Moss cannot go to another one.
     pub only_main: bool,
 }
 
@@ -305,6 +306,8 @@ pub(crate) struct Core {
     pub plugins: Rc<dyn PluginHost>,
     pub keyboards: Rc<Keyboards>,
     pub preferences: Preferences,
+    /// See [`Setup::only_main`].
+    pub only_main: bool,
     pub note_rides: BTreeMap<TrackId, crate::sounds::RecordedAutomation>,
     /// Tracks that are not frozen any more, but play their file until their plug-ins run.
     /// The editor knows the frozen ones.
