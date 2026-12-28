@@ -49,11 +49,12 @@ fn play(osc: &mut Oscillator, aims: impl Iterator<Item = Aim>, pieces: &[usize])
 
 const FRAMES: usize = 1 << 13;
 
-/// The spectrum of a piece of the song, with exactly `periods` in its 8192 frames.
-fn spectrum_of(aim: Aim, periods: usize) -> Vec<[f64; 2]> {
+/// The spectrum of a piece of the song, with exactly `periods` in its 8192 frames. The other
+/// oscillator has `times` as many.
+fn spectrum_of(aim: Aim, periods: usize, times: usize) -> Vec<[f64; 2]> {
     let aim = Aim {
         increment: [(periods as u32) << 18; UNISON],
-        other_increment: [(periods as u32) << 18; UNISON],
+        other_increment: [((periods * times) as u32) << 18; UNISON],
         ..aim
     };
     let mut osc = Oscillator::new(&[0], aim);
@@ -74,8 +75,8 @@ fn hertz(periods: usize) -> usize {
 
 /// The strongest wrong tone under 20 kHz against the strongest right one, in decibels. A sound
 /// that is nearly silent counts as one with the peak 0.06.
-fn wrong_tone(aim: Aim, periods: usize) -> f64 {
-    let wave = spectrum_of(aim, periods);
+fn wrong_tone(aim: Aim, periods: usize, times: usize) -> f64 {
+    let wave = spectrum_of(aim, periods, times);
     let [mut right, mut wrong] = [(0.03 * FRAMES as f64).powi(2), 0.];
     for (i, [a, b]) in wave.iter().enumerate().take(FRAMES * 20 / 48).skip(1) {
         let strongest = if i % periods == 0 {
@@ -103,7 +104,7 @@ const NOTES: [usize; 5] = [45, 89, 179, 357, 715];
 /// Every 5 % of each warp, on both sides where they differ.
 #[test]
 fn no_wrong_tones() {
-    let check = |warp: Warp| {
+    let check = |warp: Warp, times: usize| {
         let mut wrong = vec![];
         let amounts = match warp {
             Warp::Off => 0..1,
@@ -125,11 +126,11 @@ fn no_wrong_tones() {
                         ..aim(0)
                     };
                     for periods in NOTES {
-                        let there = wrong_tone(aim, periods);
+                        let there = wrong_tone(aim, periods, times);
                         if there > -62. {
                             let (amount, hz) = (amount * 5, hertz(periods));
                             wrong.push(format!(
-                                "{warp:?} {amount} % on {name} at {hz} Hz, {other}: {there:.1}"
+                                "{warp:?} {amount} % on {name} at {hz} Hz, {other} at {times} x: {there:.1}"
                             ));
                         }
                     }
@@ -139,9 +140,12 @@ fn no_wrong_tones() {
         wrong
     };
     let wrong: Vec<_> = std::thread::scope(|scope| {
-        let jobs = Warp::ALL.into_iter();
+        let jobs = Warp::ALL.map(|warp| (warp, 1));
+        let jobs = jobs.into_iter().chain([2, 4, 8].map(|n| (Warp::Fm, n)));
         let check = &check;
-        let jobs: Vec<_> = jobs.map(|warp| scope.spawn(move || check(warp))).collect();
+        let jobs: Vec<_> = jobs
+            .map(|(warp, times)| scope.spawn(move || check(warp, times)))
+            .collect();
         jobs.into_iter()
             .flat_map(|job| job.join().unwrap())
             .collect()
@@ -160,14 +164,14 @@ fn a_little_of_a_warp_is_nearly_none() {
             ..aim(0)
         };
         for periods in [23, 45, 179, 357] {
-            let before = spectrum_of(plain, periods);
+            let before = spectrum_of(plain, periods, 1);
             for warp in &Warp::ALL[1..] {
                 let little = Aim {
                     warp: *warp,
                     amount: 0.001,
                     ..plain
                 };
-                let after = spectrum_of(little, periods);
+                let after = spectrum_of(little, periods, 1);
                 // Up to 10 kHz.
                 let lost = (periods..FRAMES * 10 / 48).step_by(periods).map(|i| {
                     let [before, after] = [before[i], after[i]].map(|[a, b]| a * a + b * b);

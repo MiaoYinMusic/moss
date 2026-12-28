@@ -127,8 +127,8 @@ impl Oscillator {
         let mut phase = [0; UNISON];
         phase[..phases.len()].copy_from_slice(phases);
         let count = phases.len();
-        let [position, amount, other_position] =
-            [aim.position, aim.amount, aim.other_position].map(Ramp::still);
+        let amount = Ramp::still(held(&aim, count));
+        let [position, other_position] = [aim.position, aim.other_position].map(Ramp::still);
         let look = Look::new(&aim, count, position, amount, other_position);
         Self {
             count,
@@ -150,7 +150,7 @@ impl Oscillator {
     /// Before each further step.
     pub fn next(&mut self, aim: Aim) {
         self.position = self.position.to(aim.position);
-        self.amount = self.amount.to(aim.amount);
+        self.amount = self.amount.to(held(&aim, self.count));
         self.other_position = self.other_position.to(aim.other_position);
         for u in 0..self.count {
             self.left[u] = self.left[u].to(aim.left[u]);
@@ -393,6 +393,28 @@ impl Look {
             second,
         }
     }
+}
+
+/// Where even the fundamental alone would go beyond the limit, the amount stays behind its
+/// knob, as far as the pitch needs.
+fn held(aim: &Aim, count: usize) -> f32 {
+    let [position, other_position] = [aim.position, aim.other_position].map(Ramp::still);
+    let reach = Reach::new(aim, count, position, other_position);
+    let last = LEVELS - 1;
+    let fits = |amount: f32| reach.of(aim.warp, amount.abs(), last, last) <= LIMIT;
+    if fits(aim.amount) {
+        return aim.amount;
+    }
+    let [mut from, mut to] = [0., aim.amount];
+    for _ in 0..12 {
+        let middle = (from + to) * 0.5;
+        if fits(middle) {
+            from = middle;
+        } else {
+            to = middle;
+        }
+    }
+    from
 }
 
 /// How high the partials of an oscillator go in a step.
