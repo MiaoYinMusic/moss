@@ -9,13 +9,16 @@ pub mod text_field;
 pub mod theme;
 pub mod words;
 
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use gpui::{
     AnyView, App, Bounds, Canvas, CursorStyle, Div, Focusable, Font, FontFallbacks, FontFeatures,
     FontWeight, HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, SharedString, Stateful, Svg, Window, canvas, div, fill, point, prelude::*, px,
-    size,
+    Pixels, Point, ScrollHandle, SharedString, Stateful, Svg, Window, canvas, div, fill, point,
+    prelude::*, px, rgb, rgba, size,
 };
 
 use crate::icons::{Icon, icon};
@@ -571,6 +574,96 @@ pub fn pointer_tracker(
     .absolute()
 }
 
+/// Shows beside something that scrolls how much there is and where one is, and can be dragged.
+/// macOS can hide its own, so this one stays.
+#[derive(Clone, Default)]
+pub struct Rail {
+    /// Where the pointer holds the thumb.
+    grip: Rc<Cell<Option<Pixels>>>,
+}
+
+impl Rail {
+    /// At the right edge of a parent that is `relative` and as high as what scrolls. Must come
+    /// behind that, which only knows its size once it is laid out.
+    pub fn draw(&self, scroll: &ScrollHandle) -> Div {
+        let shown = scroll.clone();
+        let drawing = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let Some(thumb) = thumb(&shown) else { return };
+                let mut place = bounds;
+                (place.origin.y, place.size.height) = (thumb.start, thumb.end - thumb.start);
+                for (place, colour) in [(bounds, rgba(0x10111299)), (place, rgb(0x787c7e))] {
+                    window.paint_quad(fill(place, colour).corner_radii(px(4.0)));
+                }
+            },
+        );
+        let press = (self.clone(), scroll.clone());
+        let held = press.clone();
+        let track = pointer_tracker(move |position, window, _| {
+            let (rail, scroll) = &held;
+            if rail.grip.get().is_none() {
+                return;
+            }
+            match position {
+                Some(position) => rail.drag(position.y, scroll),
+                None => rail.grip.set(None),
+            }
+            window.refresh();
+        });
+        div()
+            .debug_selector(|| "rail".into())
+            .absolute()
+            .top_0()
+            .right_0()
+            .w(px(5.0))
+            .h_full()
+            .on_mouse_down(MouseButton::Left, move |event, window, _| {
+                let (rail, scroll) = &press;
+                rail.drag(event.position.y, scroll);
+                window.refresh();
+            })
+            .child(drawing.size_full())
+            .child(track)
+    }
+
+    fn drag(&self, y: Pixels, scroll: &ScrollHandle) {
+        let Some(thumb) = thumb(scroll) else { return };
+        let height = thumb.end - thumb.start;
+        // A press beside the thumb brings its middle there.
+        let grip = self.grip.get().unwrap_or(match thumb.contains(&y) {
+            true => y - thumb.start,
+            false => height / 2.0,
+        });
+        self.grip.set(Some(grip));
+        let area = scroll.bounds();
+        let done = (y - grip - area.top()) / (area.size.height - height);
+        let y = -scroll.max_offset().y * done.clamp(0.0, 1.0);
+        scroll.set_offset(point(scroll.offset().x, y));
+    }
+}
+
+/// From where to where the thumb of a [`Rail`] goes. `None` if everything is in view.
+pub fn thumb(scroll: &ScrollHandle) -> Option<Range<Pixels>> {
+    let area = scroll.bounds();
+    let (hidden, offset) = (scroll.max_offset().y, scroll.offset().y);
+    let place = place_of_thumb(area.size.height, hidden, -offset)?;
+    Some(area.top() + place.start..area.top() + place.end)
+}
+
+/// Out of `hidden`, `above` has gone out of view at the upper edge.
+fn place_of_thumb(room: Pixels, hidden: Pixels, above: Pixels) -> Option<Range<Pixels>> {
+    /// Shorter, it would be hard to take hold of.
+    const LEAST: Pixels = px(24.0);
+    // Less than a point is not worth a thumb, and in so little room it could not move.
+    if hidden < px(1.0) || room <= LEAST {
+        return None;
+    }
+    let height = (room * (room / (room + hidden))).max(LEAST);
+    let top = (room - height) * (above / hidden).clamp(0.0, 1.0);
+    Some(top..top + height)
+}
+
 /// Listens until the next frame.
 fn follow_pointer(
     window: &mut Window,
@@ -978,6 +1071,19 @@ mod tests {
             assert_eq!(wants_zoom(&press(button, keys)), zooms, "{button:?} {keys}");
         }
         assert!(!has_zoom_tool(Modifiers::alt()));
+    }
+
+    #[test]
+    fn the_thumb_is_as_long_as_what_is_in_view() {
+        let place = |all: f32, above: f32| place_of_thumb(px(250.0), px(all - 250.0), px(above));
+        assert_eq!(place(1000.0, 0.0), Some(px(0.0)..px(62.5)));
+        assert_eq!(place(1000.0, 375.0), Some(px(93.75)..px(156.25)));
+        assert_eq!(place(1000.0, 750.0), Some(px(187.5)..px(250.0)));
+        // Long enough to take hold of, and it still ends at the lower edge.
+        assert_eq!(place(100_000.0, 99_750.0), Some(px(226.0)..px(250.0)));
+        assert_eq!(place(250.0, 0.0), None);
+        assert_eq!(place(250.4, 0.0), None);
+        assert_eq!(place_of_thumb(px(20.0), px(300.0), px(0.0)), None);
     }
 
     struct Menu;
