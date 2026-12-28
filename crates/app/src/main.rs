@@ -93,10 +93,14 @@ fn main() -> ExitCode {
     };
     #[cfg(feature = "drive")]
     if let Some(code) = &args.language
-        && !moss_ui_kit::words::start(code)
+        && code != drive::AS_SET
     {
-        eprintln!("There is no language {code}.");
-        return ExitCode::FAILURE;
+        use moss_ui_kit::words;
+        words::follow(vec![code.clone()]);
+        if !words::start(code) {
+            eprintln!("There is no language {code}.");
+            return ExitCode::FAILURE;
+        }
     }
     #[cfg(feature = "drive")]
     if let Some(script) = drive {
@@ -162,9 +166,20 @@ fn main() -> ExitCode {
         eprintln!("{problem}");
         return ExitCode::FAILURE;
     }
-    let parts = args
-        .profile_folder()
-        .and_then(|folder| Parts::open(&args, &folder));
+    let folder = args.profile_folder();
+    #[cfg(feature = "drive")]
+    let is_told = args
+        .language
+        .as_deref()
+        .is_some_and(|code| code != drive::AS_SET);
+    #[cfg(not(feature = "drive"))]
+    let is_told = false;
+    // Whatever ends before this line speaks English, and so does a driven Moss: no story may depend
+    // on the computer.
+    if !is_told {
+        settings::start_language(settings::of_computer(), folder.as_deref().ok());
+    }
+    let parts = folder.and_then(|folder| Parts::open(&args, &folder));
     let (parts, notice) = match parts {
         Ok(parts) => parts,
         Err(error) => {

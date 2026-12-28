@@ -421,8 +421,9 @@ impl ProjectFolder {
             let _ = project_file::sync(&kept).and_then(|()| project_file::sync_folder(path));
             log.set_len(length as u64).map_err(error)?;
             repaired = Some(format!(
-                "The end of the project was damaged, {} bytes. Moss opened what comes before it \
-                 and put the rest into {}",
+                "The end of the project was damaged, {} bytes. The latest changes may be missing, \
+                 so check the song. Moss opened what comes before the damage and put the rest into \
+                 {}",
                 bytes.len() - length,
                 kept.display()
             ));

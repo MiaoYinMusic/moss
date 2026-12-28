@@ -9,6 +9,12 @@ use super::plural;
 const TRIED: std::ops::RangeInclusive<u64> = 0..=1000;
 
 pub struct File {
+    /// `X-Name`: what the language calls itself.
+    pub name: String,
+    /// `X-System`: how the language of a computer begins that gets this one, such as `zh`.
+    pub system: Vec<String>,
+    /// `X-Fonts`: where macOS looks first for letters that its own font does not have.
+    pub fonts: Vec<String>,
     /// The rule of `Plural-Forms`.
     pub plural: String,
     /// `X-Stop`: what ends a sentence, if it is not a full stop.
@@ -130,7 +136,25 @@ fn read_header(fields: Vec<(&str, String)>) -> Result<(File, u64), String> {
             ));
         }
     }
+    let name = find("X-Name").filter(|name| !name.is_empty());
+    let system = find("X-System").unwrap_or_default().split(' ');
+    let system: Vec<_> = system.map(str::to_owned).collect();
+    let is_tag = |it: &String| {
+        let mut parts = it.split('-');
+        parts.all(|it| !it.is_empty() && it.chars().all(|c| c.is_ascii_alphanumeric()))
+    };
+    if !system.iter().all(is_tag) {
+        return Err("X-System does not name languages as computers do, such as “zh yue”".into());
+    }
+    let fonts = find("X-Fonts").map(|fonts| fonts.split(',').map(|it| it.trim().to_owned()));
+    let fonts: Vec<_> = fonts.into_iter().flatten().collect();
+    if fonts.contains(&String::new()) {
+        return Err("X-Fonts is not a list of fonts with commas".into());
+    }
     let file = File {
+        name: name.ok_or("the header has no X-Name")?.into(),
+        system,
+        fonts,
         plural: plural.into(),
         stop: find("X-Stop").unwrap_or(".").into(),
         entries: Vec::new(),
@@ -238,7 +262,10 @@ fn check_order(last: &Entry, entry: &Entry) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const HEADER: &str = "msgid \"\"\nmsgstr \"\"\n\"X-Stop: 。\\n\"\n\
+    /// What every file has.
+    const NAMED: &str = "X-Name: Deutsch\\nX-System: de gsw-CH\\n";
+    const HEADER: &str = "msgid \"\"\nmsgstr \"X-Name: Deutsch\\nX-System: de gsw-CH\\n\"\n\
+        \"X-Stop: 。\\nX-Fonts: A B, C\\n\"\n\
         \"Plural-Forms: nplurals=2; plural=n>1;\\n\"\n\n";
 
     fn problem(entries: &str) -> String {
@@ -258,6 +285,14 @@ mod tests {
         ));
         let file = file.unwrap();
         assert_eq!((&*file.plural, &*file.stop), ("n>1", "。"));
+        assert_eq!(file.name, "Deutsch");
+        assert_eq!(
+            (file.system, file.fonts),
+            (
+                vec!["de".into(), "gsw-CH".into()],
+                vec!["A B".into(), "C".into()]
+            )
+        );
         let [first, second] = &file.entries[..] else {
             panic!("two texts")
         };
@@ -354,9 +389,9 @@ mod tests {
     #[test]
     fn the_only_form_of_a_text_that_counts_says_the_number() {
         let file = |form: &str, many: &str| {
-            let header = "msgid \"\"\nmsgstr \"Plural-Forms: nplurals=1; plural=0;\\n\"\n\n";
+            let rule = "Plural-Forms: nplurals=1; plural=0;\\n";
             let entry = format!("msgid \"A file\"\nmsgid_plural {many:?}\nmsgstr[0] {form:?}\n");
-            read(&(header.to_owned() + &entry)).err()
+            read(&format!("msgid \"\"\nmsgstr \"{NAMED}{rule}\"\n\n{entry}")).err()
         };
         assert_eq!(file("{n} 个文件", "{n} files"), None);
         assert_eq!(file("文件", "Files"), None);
@@ -384,6 +419,24 @@ mod tests {
             (
                 &header("Plural-Forms: nplurals=2; plural=n>1 ? 2 : 0;"),
                 "1: the plural rule gives 2 the form 2, but there are 2, from 0",
+            ),
+            (
+                &header("Plural-Forms: nplurals=1; plural=0;\\nX-System: de"),
+                "1: the header has no X-Name",
+            ),
+            (
+                &header("Plural-Forms: nplurals=1; plural=0;\\nX-Name: Deutsch"),
+                "1: X-System does not name",
+            ),
+            (
+                &header("Plural-Forms: nplurals=1; plural=0;\\nX-Name: A\\nX-System: de, at"),
+                "1: X-System does not name",
+            ),
+            (
+                &header(&format!(
+                    "{NAMED}Plural-Forms: nplurals=1; plural=0;\\nX-Fonts: A,"
+                )),
+                "1: X-Fonts is not a list",
             ),
         ] {
             let problem = read(file).err().expect(expected);

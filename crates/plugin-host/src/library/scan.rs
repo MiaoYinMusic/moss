@@ -3,12 +3,12 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use std::{env, fs, process};
 
 use crate::library::scan_process::{self, Outcome};
+use crate::process::executable;
 use crate::{PluginInfo, vst3::bundle};
 
 /// Set only for scan children. Its value is the bundle to scan.
@@ -120,7 +120,7 @@ fn scan(
     if bundle::is_for_another_architecture(path) {
         return Err(ScanError::WrongArchitecture);
     }
-    let mut command = Command::new(env::current_exe().map_err(failed)?);
+    let mut command = executable::in_english().map_err(failed)?;
     command.env(SCAN_VARIABLE, path);
     let result = if let Some((stderr, cancelled)) = stderr {
         let result =

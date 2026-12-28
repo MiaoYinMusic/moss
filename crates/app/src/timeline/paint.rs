@@ -14,7 +14,7 @@ use gpui::{
     Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels,
     Point, ScrollEvent, SharedString, Style, TextAlign, TextRun, TransformationMatrix, Window,
-    fill, font, point, px, relative, size,
+    fill, point, px, relative, size,
 };
 use moss_project_model::{
     Clip, Loop, NewNote, Note, Project, TICKS_PER_SHOWN_TICK, Ticks, TrackKind, gain_of,
@@ -1664,7 +1664,7 @@ fn paint_label(label: Label, window: &mut Window, cx: &mut App) {
     };
     let run = TextRun {
         len: text.len(),
-        font: font(".SystemUIFont"),
+        font: widgets::font(),
         color: label.color,
         background_color: None,
         underline: None,

@@ -277,7 +277,17 @@ impl Place {
     /// Lets the open Moss find version 99.1.0, as [`install`] does for the real one.
     pub fn install(&self, cx: &mut App) {
         let source = self.publish("v99.1.0", NEW);
+        self.open(source, cx);
+    }
+
+    fn open(&self, source: Source, cx: &mut App) {
         cx.set_global(Updates::new(source, self.installed()));
+        cx.set_global(Restart::new(self.installed()));
+    }
+
+    /// What the next Moss finds.
+    pub fn reopen(&self, cx: &mut App) {
+        self.open(self.source(), cx);
     }
 
     pub fn stage_with_notes(&self, notes: &str, cx: &mut App) {
@@ -285,7 +295,7 @@ impl Place {
         let mut release = source.newest().unwrap();
         release.notes = notes.to_owned();
         source.fetch(&release).unwrap();
-        cx.set_global(Updates::new(source, self.installed()));
+        self.open(source, cx);
     }
 
     /// The newest release is older than any Moss that has this test in it.
@@ -311,7 +321,7 @@ impl Place {
 
     /// The options for the new Moss. Without them, the test does not open any.
     pub fn take_restart(cx: &mut App) -> Option<Vec<OsString>> {
-        cx.global_mut::<Updates>().restart.take()
+        cx.global_mut::<Restart>().options.take()
     }
 
     /// What was asked for so far.
@@ -1044,6 +1054,11 @@ fn without_notes_the_menu_explains_and_opens_only_one_window(cx: &mut TestAppCon
             );
         })
         .unwrap();
+}
+
+/// As if this were an app. Nothing may quit then, as there is none to open.
+pub fn let_restart(cx: &mut App) {
+    cx.set_global(Restart::new(Bundle("Moss.app".into())));
 }
 
 #[cfg(feature = "drive")]

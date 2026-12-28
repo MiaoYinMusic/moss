@@ -24,16 +24,17 @@ impl Bundle {
         (program == app.join(super::PROGRAM)).then(|| Self(app.to_owned()))
     }
 
+    /// macOS runs what a browser has downloaded from a read-only copy, until the Finder has moved
+    /// it. That copy can be gone when Moss has quit.
+    pub fn is_translocated(&self) -> bool {
+        let mut parts = self.0.components();
+        parts.any(|part| part.as_os_str() == "AppTranslocation")
+    }
+
     /// Why this app cannot be replaced, if so. In English, like all problems here. The window
     /// translates them.
     pub fn obstacle(&self) -> Option<String> {
-        // macOS runs what a browser has downloaded from a read-only copy, until
-        // the Finder has moved it.
-        if self
-            .0
-            .components()
-            .any(|c| c.as_os_str() == "AppTranslocation")
-        {
+        if self.is_translocated() {
             return Some(
                 n!(
                     "Quit Moss, move it to the Applications folder in the Finder and open it \

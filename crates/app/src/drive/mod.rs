@@ -28,7 +28,7 @@ use moss_project_session::{OfflineInput, Session};
 
 use crate::application::{self, OpenRequests, Parts};
 use crate::drive::plugins::WithoutWindows;
-use crate::{Args, widgets};
+use crate::{Args, settings, widgets};
 
 const FRAME: Duration = Duration::from_millis(16);
 /// How long a command waits for a window, for example while a project opens.
@@ -36,6 +36,9 @@ const WINDOW_LIMIT: Duration = Duration::from_secs(15);
 /// How long it looks for what a command should click.
 const TARGET_LIMIT: Duration = Duration::from_secs(3);
 type Position = Point<Pixels>;
+/// With `--language settings`, Moss starts in the language that its profile names. It takes the
+/// computer for an English one.
+pub const AS_SET: &str = "settings";
 
 #[derive(Default)]
 pub struct Options {
@@ -263,6 +266,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
     };
     marks::start(args.language.as_deref());
     let folder = args.profile.clone().unwrap_or_else(settings_folder);
+    if args.language.as_deref() == Some(AS_SET) {
+        settings::start_language(vec!["en".into()], Some(&folder));
+    }
     let (mut parts, notice) = match Parts::open(&args, &folder) {
         Ok(parts) => parts,
         Err(error) => {
@@ -845,14 +851,21 @@ impl Driver {
             Action::State(count, text, timeout) => {
                 let start = Instant::now();
                 loop {
-                    let found = cx.update(state).matches(text).count();
+                    let now = cx.update(state);
+                    let found = now.matches(text).count();
                     if is_enough(found, count) {
                         break;
                     }
-                    ensure!(
-                        start.elapsed() < timeout,
-                        "State contains {text:?} {found} times instead of {count}."
-                    );
+                    if start.elapsed() >= timeout {
+                        // It stays there, so without the invitation.
+                        let public = now.lines().filter(|line| !line.starts_with("invite "));
+                        let public = public.collect::<Vec<_>>().join("\n");
+                        let _ = fs::write("last-state.txt", public);
+                        bail!(
+                            "State contains {text:?} {found} times instead of {count}. \
+                             See last-state.txt."
+                        );
+                    }
                     pause(FRAME, cx).await;
                 }
             }
@@ -1199,10 +1212,9 @@ impl Driver {
         let steps = (duration.as_millis().div_ceil(16) as u32).max(4);
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
+            // Also when it is late, the sound goes on between two steps.
             let delay = duration.mul_f32(t).saturating_sub(start.elapsed());
-            if !delay.is_zero() {
-                pause(delay, cx).await;
-            }
+            pause(delay.max(Duration::from_millis(5)), cx).await;
             self.move_to(from + (to - from) * t, mods, cx)?;
         }
         self.button(to, MouseButton::Left, false, 1, mods, cx)?;
@@ -1526,6 +1538,31 @@ mod tests {
             cx.run_until_parked();
             cx.executor().advance_clock(FRAME);
         }
+        assert!(finished.get());
+    }
+
+    /// On a busy Mac all steps would otherwise be at the same moment of the song.
+    #[gpui::test]
+    fn a_late_drag_still_takes_one_step_after_the_other(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        let finished = Rc::new(Cell::new(false));
+        let done = finished.clone();
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                let action = parse("drag 300,560 340,560 0").unwrap();
+                driver.execute(action, cx).await.unwrap();
+                done.set(true);
+            })
+            .detach();
+        });
+        for _ in 0..4 {
+            cx.run_until_parked();
+            assert!(!finished.get());
+            cx.executor().advance_clock(Duration::from_millis(5));
+        }
+        cx.run_until_parked();
         assert!(finished.get());
     }
 

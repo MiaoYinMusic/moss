@@ -233,7 +233,7 @@ def story():
     # Somebody changes the copy in the profile. The next copy on the track does not start
     # before Anna allows the changed files, the way she allowed the first build.
     def running(state):
-        return len(re.findall(r"^    here (Ready|Late)", state, re.M))
+        return len(re.findall(r"^    here Ready", state, re.M))
 
     ready = running(anna.state())
     installed = next((profile / "Plug-ins").glob("*/Name.clap"))

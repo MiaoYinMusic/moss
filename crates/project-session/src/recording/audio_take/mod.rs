@@ -202,7 +202,8 @@ impl AudioTake {
                 Ok(result) => Some(result),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(MediaError::Invalid(
-                    "The recording writer stopped unexpectedly. Check the unfinished recordings.",
+                    "The recording writer stopped unexpectedly. Open the project again and check the \
+                     unfinished recordings.",
                 ))),
             };
         }
@@ -288,7 +289,10 @@ impl AudioTake {
 }
 
 fn not_written(error: io::Error) -> SessionError {
-    SessionError::Io("The recording could not be written", error)
+    SessionError::Io(
+        "The recording could not be written, so check the disk",
+        error,
+    )
 }
 
 /// On a thread of its own, because disks can be slow.

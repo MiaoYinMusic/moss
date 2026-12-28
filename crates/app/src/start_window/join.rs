@@ -13,8 +13,8 @@ use super::frame::{FOOTER, TOOLBAR};
 use super::recents::{mark, row_height};
 use super::stage::{self, SIGNS, more_people, paint_lanes, paint_line};
 use super::{
-    Group, Page, SessionKey, StartWindow, Step, dim, green_button, heading, online_person,
-    small_button,
+    BELOW_LINK, Group, Page, SessionKey, StartWindow, Step, dim, green_button, heading,
+    online_person, small_button,
 };
 use crate::project_window::history_panel::local_time;
 use crate::project_window::people_panel::PersonData;
@@ -59,7 +59,7 @@ impl StartWindow {
             .line_height(relative(1.3))
             .child(
                 stage::strip(STAGE)
-                    .child(self.invitation(cx))
+                    .child(self.invitation(window, cx))
                     .child(self.session_stage()),
             )
             .child(below)
@@ -67,7 +67,7 @@ impl StartWindow {
 
     /// Asks for the link, and then for the name of the copy. Below there is always the room for
     /// a message, so that nothing moves.
-    fn invitation(&self, cx: &Context<Self>) -> Div {
+    fn invitation(&self, window: &Window, cx: &Context<Self>) -> Div {
         let names_copy = matches!(self.page, Page::Join(Step::Copy { .. }));
         let title = div()
             .flex_none()
@@ -101,7 +101,7 @@ impl StartWindow {
         let checking = dim(t!("Checking the server…").into()).into_any_element();
         let message = match self.is_checking() {
             true => Some(checking),
-            false => self.message().map(|it| it.into_any_element()),
+            false => (self.message(BELOW_LINK, window)).map(|it| it.into_any_element()),
         };
         let form = div()
             .flex()

@@ -38,7 +38,8 @@ pub struct Args {
     pub capture: Option<(PathBuf, std::time::Duration)>,
     #[cfg(feature = "capture")]
     pub show: Option<String>,
-    /// The name of a file in `ui-kit/languages`, `test` or `long`.
+    /// The name of a file in `ui-kit/languages`, `test`, `long`, or `settings` for what the
+    /// profile says.
     #[cfg(feature = "drive")]
     pub language: Option<String>,
 }
@@ -235,9 +236,9 @@ mod tests {
         assert!(parse(&["--nonsense"]).is_err());
     }
 
-    /// Until every window has its translation, only a driven Moss can start in another language.
+    /// It has a setting instead.
     #[test]
-    fn a_released_moss_knows_no_languages() {
+    fn a_released_moss_takes_no_language_as_an_option() {
         let args = parse(&["--language", "zh-Hans"]);
         #[cfg(feature = "drive")]
         assert_eq!(args.unwrap().language.as_deref(), Some("zh-Hans"));

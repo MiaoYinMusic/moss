@@ -2063,6 +2063,7 @@ impl Render for ProjectWindow {
             .flex()
             .flex_col()
             .bg(theme::window())
+            .font(widgets::font())
             .text_color(theme::text())
             .text_size(px(13.0))
             .child(self.watch_buttons())

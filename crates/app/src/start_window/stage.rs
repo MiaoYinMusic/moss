@@ -10,7 +10,7 @@ use gpui::{
 use moss_project_model::{Bars, Ticks, TrackKind};
 
 use super::frame::{FOOTER, TOOLBAR};
-use super::{Recent, StartEvent, StartWindow, dim, message, soft};
+use super::{ON_STAGE, Recent, StartEvent, StartWindow, dim, message, soft};
 use crate::project_window::people_panel::PersonData;
 use crate::song_picture::{Lane, Picture, Scale, Wave, paint_regions};
 use crate::timeline::grid::{bars_apart, bars_between};
@@ -87,7 +87,7 @@ impl StartWindow {
             Some(recent) => self.arrangement_or_problem(recent),
             None => self.blank_lanes(height - 18., cx),
         };
-        let arrangement = arrangement.relative().children(self.why_not_opened());
+        let arrangement = arrangement.relative().children(self.why_not_opened(window));
         let subject = recent.map(|it| super::Subject::Project(it.path.clone()));
         let arrangement = arrangement.when_some(subject, |it, subject| {
             it.on_any_mouse_down(cx.listener(move |this, event, window, cx| {
@@ -109,9 +109,9 @@ impl StartWindow {
     }
 
     /// Over the lanes, so that nothing moves.
-    pub(super) fn why_not_opened(&self) -> Option<Div> {
+    pub(super) fn why_not_opened(&self, window: &Window) -> Option<Div> {
         let error = self.error.as_ref().filter(|_| self.is_about_song())?;
-        let error = message("start-error", error).text_color(theme::alarm());
+        let error = message("start-error", error, ON_STAGE, window).text_color(theme::alarm());
         let card = div().max_w(px(440.)).px(px(12.)).py(px(8.)).floating();
         let place = div().absolute().left(px(SIGNS)).right_0().bottom(px(10.));
         Some(
@@ -136,7 +136,8 @@ impl StartWindow {
         }
         let is_damaged = picture.is_some_and(|it| it.as_ref().is_ok_and(|it| it.is_damaged));
         let damaged = t!(
-            "The end of this song is damaged. Opening it keeps the damaged part in a separate file."
+            "The end of this song is damaged, and the latest changes may be missing. Opening it \
+             keeps the damaged part in a separate file."
         );
         let damaged = widgets::text("stage-problem", damaged);
         let damaged = damaged.flex_none().pl(px(SIGNS)).pt(px(9.));
