@@ -183,3 +183,43 @@ pub fn lfo_value(shape: usize, points: &Points, phase: f64, random: f64) -> f64 
         _ => points.at(phase),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{super::parameters::KNOBS, *};
+
+    /// Three bars of 4/4, and then 3/4.
+    #[test]
+    fn bars_count_also_when_they_get_shorter() {
+        for (note, bars) in [(21, 2), (22, 4), (23, 8)] {
+            let mut knobs = Values(KNOBS.each_ref().map(|knob| knob.default));
+            for (id, value) in [(4402, 1.), (4403, f64::from(note))] {
+                let at = KNOBS.binary_search_by_key(&id, |knob| knob.id);
+                knobs.0[at.unwrap()] = value;
+            }
+            let lfo = Lfo::new(0, &knobs);
+            for bar in 0..20 {
+                let (beats, start) = match bar - 3 {
+                    ..0 => (4, 4 * bar),
+                    after => (3, 12 + 3 * after),
+                };
+                let transport = Transport {
+                    playing: true,
+                    bpm: 120.,
+                    // In the middle of the bar.
+                    position_beats: f64::from(start) + 0.5 * f64::from(beats),
+                    time_signature: (beats, 4),
+                    bar_start_beats: start.into(),
+                    bar,
+                    position_samples: 0,
+                    continuous_samples: 0,
+                    loop_beats: None,
+                };
+                let tempo = Tempo::new(&transport, 48000.);
+                let (_, there) = lfo.phase(lfo.place(&transport, &tempo, 0).unwrap());
+                let wanted = (f64::from(bar % bars) + 0.5) / f64::from(bars);
+                assert!((there - wanted).abs() < 1e-6, "{bar} of {bars}: {there}");
+            }
+        }
+    }
+}

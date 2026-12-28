@@ -44,6 +44,7 @@ pub struct Player {
     pub controls: Controls,
     pub rate: f64,
     pub block: usize,
+    pub bpm: f64,
     pub playing: bool,
     /// Where the song began, in beats, and how far it is.
     pub start: f64,
@@ -62,6 +63,7 @@ impl Player {
             controls,
             rate,
             block: 512,
+            bpm: BPM,
             playing: true,
             start: 0.,
             frame: 0,
@@ -83,15 +85,17 @@ impl Player {
                 event.offset -= start as u32;
             }
             let frame = self.frame + if self.playing { start } else { 0 };
-            let frames_per_beat = 60. * self.rate / BPM;
+            let frames_per_beat = 60. * self.rate / self.bpm;
+            let position_beats = self.start + frame as f64 / frames_per_beat;
             let transport = Transport {
                 playing: self.playing,
-                bpm: BPM,
-                position_beats: self.start + frame as f64 / frames_per_beat,
+                bpm: self.bpm,
+                position_beats,
                 time_signature: (4, 4),
                 bar_start_beats: 0.,
                 bar: 0,
-                position_samples: (self.start * frames_per_beat).round() as i64 + frame as i64,
+                // As the engine rounds it.
+                position_samples: (position_beats * frames_per_beat).round() as i64,
                 continuous_samples: 0,
                 loop_beats: None,
             };

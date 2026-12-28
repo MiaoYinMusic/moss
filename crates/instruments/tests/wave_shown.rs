@@ -72,6 +72,8 @@ fn the_window_sees_the_newest_voice() {
     assert!(is_near(one.moved[target(PAN)], 0.25));
     let none = see(9600, &[off(0, 60)]);
     assert_eq!((none.voices, none.envelopes[0].stage), (0, Stage::Over));
+    // The sources of the last one go on, because the effects still hear them.
+    assert!(is_near(none.lfos[0], (0.1 + 2. * 0.65_f32).fract()));
     // An instrument of the old kind has nothing of all this.
     let (_, controls) = moss_instruments::create(Instrument::Synth, RATE, &[], vec![]);
     assert_eq!(controls.shown(), None);

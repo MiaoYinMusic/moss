@@ -157,48 +157,161 @@ fn once_holds_its_last_value() {
 
 #[test]
 fn a_free_lfo_is_the_same_from_two_starts() {
-    const BAR: usize = 4 * BEAT;
-    // A note of 1/8 D, two bars, and Hertz.
-    for lfo in [
-        [(4402, 1.), (4403, 11.)],
-        [(4402, 1.), (4403, 21.)],
-        [(4401, 1.3), (4402, 0.)],
-    ] {
-        for shape in [SAW_UP, RANDOM] {
-            let knobs = [
-                HARD_LEFT,
-                route("LFO 1", PAN, 100.),
-                both("LFO 1", PAN, false),
-                (4400, shape),
-                (4404, FREE),
-                (4405, 45.),
-            ];
-            let knobs = [&knobs[..], &lfo].concat();
-            for block in [1, 64, 512] {
-                let start = |bar: usize, events: &[NoteEvent], frames| {
-                    let mut player = Player::new(&knobs);
-                    (player.start, player.block) = (4. * bar as f64, block);
-                    player.play(frames, events)
-                };
-                let whole = start(0, &[on(2 * BAR, 96)], 2 * BAR + BEAT);
-                let part = start(2, &[on(0, 96)], BEAT);
-                for (whole, part) in whole.iter().zip(&part) {
-                    assert!(whole[2 * BAR..] == part[..], "{lfo:?} {shape} {block}");
-                }
-                let pan = pan(&part);
-                if shape == SAW_UP && lfo[0].0 == 4402 {
-                    let beats = if lfo[1].1 == 11. { 0.75 } else { 8. };
-                    for (piece, there) in pan.iter().enumerate().skip(1) {
-                        // In the middle of a piece, which has 1 ms.
-                        let time = 8. + (piece as f64 + 0.5) * 48. / BEAT as f64;
-                        let wanted = (time / beats + 0.125).fract();
-                        let is_jumping = !(0.02..0.98).contains(&wanted);
-                        assert!(is_jumping || is_near(*there, wanted), "{piece}: {there}");
+    // A bar has 3000 steps, or 2812 and a half.
+    for bpm in [120., 128.] {
+        let beat = (60. * RATE / bpm) as usize;
+        let bar = 4 * beat;
+        // A note of 1/8 D, two bars, and Hertz.
+        for lfo in [
+            [(4402, 1.), (4403, 11.)],
+            [(4402, 1.), (4403, 21.)],
+            [(4401, 1.3), (4402, 0.)],
+        ] {
+            for shape in [SAW_UP, RANDOM] {
+                let knobs = [
+                    HARD_LEFT,
+                    route("LFO 1", PAN, 100.),
+                    both("LFO 1", PAN, false),
+                    (4400, shape),
+                    (4404, FREE),
+                    (4405, 45.),
+                ];
+                let knobs = [&knobs[..], &lfo].concat();
+                for block in [1, 64, 512] {
+                    let start = |first: usize, events: &[NoteEvent], frames| {
+                        let mut player = Player::new(&knobs);
+                        (player.start, player.block) = (4. * first as f64, block);
+                        player.bpm = bpm;
+                        player.play(frames, events)
+                    };
+                    let whole = start(0, &[on(3 * bar, 96)], 3 * bar + beat);
+                    let part = start(3, &[on(0, 96)], beat);
+                    for (whole, part) in whole.iter().zip(&part) {
+                        assert!(
+                            whole[3 * bar..] == part[..],
+                            "{bpm} BPM, {lfo:?} {shape} {block}"
+                        );
+                    }
+                    let pan = pan(&part);
+                    if shape == SAW_UP && lfo[0].0 == 4402 {
+                        let beats = if lfo[1].1 == 11. { 0.75 } else { 8. };
+                        for (piece, there) in pan.iter().enumerate().skip(1) {
+                            // In the middle of a piece, which has 1 ms.
+                            let time = 12. + (piece as f64 + 0.5) * 48. / beat as f64;
+                            let wanted = (time / beats + 0.125).fract();
+                            let is_jumping = !(0.02..0.98).contains(&wanted);
+                            assert!(is_jumping || is_near(*there, wanted), "{piece}: {there}");
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/// A bounce is what one has heard, whatever one has played before.
+#[test]
+fn a_start_forgets_what_was_played_before() {
+    let knobs = |lfo: &[(u16, f64)]| {
+        let all = [
+            (PAN, -50.),
+            route("LFO 1", PAN, 60.),
+            route("Mod Wheel", PAN, 30.),
+            route("Pressure", PAN, 30.),
+            (4400, SAW_UP),
+            (4404, FREE),
+        ];
+        [&all, lfo].concat()
+    };
+    let in_time = knobs(&[(4402, 1.), (4403, 10.)]);
+    let in_hertz = knobs(&[(4401, 2.)]);
+    let moving = knobs(&[(4401, 2.), route("Velocity", 4401, 30.)]);
+    // The second makes the rate of the first.
+    let by_another = knobs(&[(4401, 2.), (4504, FREE), route("LFO 2", 4401, 30.)]);
+    let take = |player: &mut Player| {
+        (player.playing, player.start, player.frame) = (true, 8., 0);
+        player.play(9600, &[on(0, 96), off(9000, 96)])
+    };
+    for (name, knobs) in [
+        ("in time", in_time),
+        ("in Hertz", in_hertz),
+        ("with a moving rate", moving),
+        ("moved by another", by_another),
+    ] {
+        let first = take(&mut Player::new(&knobs));
+        let used = || {
+            let mut player = Player::new(&knobs);
+            let soft = event(0, 96, On { velocity: 0.3 });
+            let hands = [wheel(5, 0.8), event(6, 0, Pressure(0.7))];
+            // A hand stops the song in the middle of a step.
+            player.play(777, &[&[soft], &hands[..]].concat());
+            player.synth.reset();
+            player.play(4801, &[]);
+            player
+        };
+        let mut player = used();
+        player.synth.reset();
+        player.playing = false;
+        player.play(12345, &[]);
+        assert!(take(&mut player) == first, "{name}, after Stop");
+        let mut player = used();
+        player.synth.reset();
+        assert!(take(&mut player) == first, "{name}, after a jump");
+        // A bounce lets plug-ins get ready, and then nobody says that the song goes back.
+        let mut player = Player::new(&knobs);
+        player.start = 8.;
+        player.play(5000, &[]);
+        assert!(take(&mut player) == first, "{name}, after getting ready");
+        // Switched off for a moment.
+        let mut player = Player::new(&knobs);
+        player.start = 8. - 5000. / BEAT as f64;
+        player.play(5000, &[]);
+        player.synth.silence();
+        let after = player.play(9600, &[on(0, 96), off(9000, 96)]);
+        assert!(after == first, "{name}, after silence");
+    }
+}
+
+/// The place of a block is rounded to a frame, now up and now down.
+#[test]
+fn a_place_between_two_frames_is_no_jump() {
+    let knobs = [
+        (PAN, -50.),
+        route("LFO 1", PAN, 60.),
+        route("Velocity", 4401, 30.),
+        (4404, FREE),
+    ];
+    let sound = |block| {
+        let mut player = Player::new(&knobs);
+        // In the middle between two frames.
+        (player.block, player.bpm, player.start) = (block, 128., 8.125);
+        player.play(9600, &[on(0, 96)])
+    };
+    assert!(sound(512) == sound(1));
+}
+
+/// Somebody holds a key while the song begins.
+#[test]
+fn a_start_leaves_a_note_alone_that_sounds() {
+    let start = |mode, begins| {
+        let mut player = Player::new(&[
+            (PAN, -50.),
+            route("LFO 1", PAN, 90.),
+            (4401, 30.),
+            (4404, mode),
+            route("Env 2", 4107, 50.),
+        ]);
+        player.playing = false;
+        player.play(1013, &[on(0, 60)]);
+        (player.playing, player.start) = (begins, 5.3);
+        player.controls.shown();
+        (player.play(4800, &[]), player.controls.shown().unwrap())
+    };
+    assert!(start(1., true).0 == start(1., false).0);
+    // A free LFO goes to where the song has it. The last step ends 11 frames after the block.
+    let there = start(FREE, true).1.lfos[0];
+    let wanted = ((5.3 * BEAT as f64 + 4811.) / RATE * 30.).fract();
+    assert!((f64::from(there) - wanted).abs() < 1e-4, "{there}");
 }
 
 #[test]
