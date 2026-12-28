@@ -1476,7 +1476,7 @@ mod tests {
     use super::*;
     use crate::presenters::support::{Rig, alternatives_of_ben};
     use crate::project_window::Shown;
-    use crate::ui_tests::alternatives::interrupted_in_slow;
+    use crate::ui_tests::alternatives::{interrupted_in_slow, silent_server};
     use crate::updates::tests::Place;
 
     /// Moss as it is after the start, without a sound card.
@@ -2902,6 +2902,41 @@ mod tests {
         cx.run_until_parked();
         perform_and_wait(open, cx);
         assert_eq!(format!("{} – Slow", title_of_window(cx)), title);
+    }
+
+    /// While it is shared, everybody is in Main, and a share can fail.
+    #[gpui::test]
+    fn the_file_menu_of_a_copy_follows_its_sharing(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Low Tide", cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let new = alternatives_of_ben(w.session().editor(), rig.folder());
+            w.edit(cx, |e| e.receive(new)).unwrap();
+        });
+        assert_eq!(
+            alternatives(cx),
+            shown("Low Tide", &["✓ Main", "Slow"]),
+            "it has never been shared"
+        );
+        let copy = rig.folder().join("Copy.moss");
+        document.update(cx, |w, _| w.session_mut().save_as(&copy).unwrap());
+        assert_eq!(alternatives(cx).1, ["✓ Main", "Slow"]);
+
+        let server = silent_server(&rig.profile);
+        document.update(cx, |w, _| w.session_mut().begin_share().unwrap());
+        assert_eq!(alternatives(cx).1, ["✓ Main"]);
+        drop(server);
+        for () in crate::presenters::support::attempts() {
+            let status = document.read_with(cx, |w, _| w.session().sharing().status.clone());
+            if matches!(status, moss_project_session::SharingStatus::Refused(_)) {
+                break;
+            }
+            alternatives(cx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(alternatives(cx).1, ["✓ Main", "Slow"]);
     }
 
     #[gpui::test]

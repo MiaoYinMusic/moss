@@ -319,9 +319,7 @@ impl Project {
 
     /// With the settings of the plug-ins, but without what is rendered from them.
     pub(crate) fn files_needed(&self) -> BTreeSet<FileHash> {
-        let strips = self.strips_in_order().into_iter();
-        let settings = strips.flat_map(|track| self.slots(track.id));
-        let settings = settings.filter_map(|slot| slot.state);
+        let settings = self.slots_in_use().filter_map(|slot| slot.state);
         settings.chain(self.files_heard()).collect()
     }
 

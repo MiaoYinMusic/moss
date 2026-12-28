@@ -631,10 +631,8 @@ impl Transfer {
 /// Settings come first. They are small, and a plugin of mine on another computer
 /// does not play without them.
 pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
-    let mut files: Vec<_> = (project.strips_in_order().iter())
-        .flat_map(|track| project.slots(track.id))
-        .filter_map(|slot| slot.state)
-        .collect();
+    let settings = project.slots_in_use().filter_map(|slot| slot.state);
+    let mut files: Vec<_> = settings.collect();
     for track in project.strips_in_order() {
         if let Some(slot) = project.instrument(track.id) {
             files.extend(project.zones(slot.id).map(|(_, z)| z.file));
@@ -671,11 +669,7 @@ fn name_of(editor: &Editor, file: FileHash) -> Option<String> {
         project.files_of(clip).contains(&file)
             || (project.versions_played_by(clip)).any(|it| it.files().any(|f| f == file))
     });
-    let slot = || {
-        let tracks = project.strips_in_order().into_iter();
-        let mut slots = tracks.flat_map(|track| project.slots(track.id));
-        slots.find(|slot| slot.state == Some(file))
-    };
+    let slot = || project.slots_in_use().find(|slot| slot.state == Some(file));
     match clip {
         Some(clip) => Some(
             editor

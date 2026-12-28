@@ -10,8 +10,8 @@ use crate::alternatives::with_largest;
 use crate::change::MixEdit;
 use crate::project_folder::{ProjectFolder, read_log};
 use crate::{
-    Agent, AllSongs, Alternative, ChangeId, ChangeKind, ControlKind, Document, EditError,
-    NEWEST_FORMAT, NewControl, Outcome, UndoScope,
+    Agent, AllSongs, Alternative, ChangeId, ChangeKind, ClipTarget, ControlKind, Document,
+    EditError, NEWEST_FORMAT, NewControl, Outcome, UndoScope,
 };
 
 fn session(index: usize) -> u64 {
@@ -1461,6 +1461,34 @@ fn a_closed_alternative_needs_its_recordings_and_the_settings_of_its_plugins() {
     assert_eq!(e.files_elsewhere(), needed);
     e.delete_alternative(slow).unwrap();
     assert_eq!(e.files_elsewhere(), needed, "it can come back");
+}
+
+/// Anna moves a region to an empty track, and Ben's instrument goes on playing it, also when his
+/// track is gone.
+#[test]
+fn a_closed_alternative_needs_the_settings_of_a_borrowed_instrument() {
+    let scratch = Scratch::new("alternative-borrows");
+    let mut band = band(&scratch, 2);
+    let ben = &mut band.editors[1];
+    let keys = ben.synth_track("Keys");
+    let slot = ben.project().instrument(keys).unwrap().id;
+    ben.set_slot_state(slot, hash(3)).unwrap();
+    let clip = ben.chords(keys, 0, BAR);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let track = plain_track(anna);
+    let slow = anna.new_alternative("Slow").unwrap();
+    let start = 0;
+    (anna.move_clips(&[ClipTarget { clip, track, start }])).unwrap();
+    anna.delete_tracks(&[keys]).unwrap();
+    assert_eq!(anna.project().clip(clip).unwrap().sound_from, keys);
+    anna.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(anna.files_elsewhere(), BTreeSet::from([hash(3)]));
+
+    anna.open_alternative(slow).unwrap();
+    anna.delete_clips(&[clip]).unwrap();
+    anna.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(anna.files_elsewhere(), BTreeSet::new(), "nothing plays it");
 }
 
 /// Ben has not heard yet that Anna has deleted a region, and makes an alternative that has it.

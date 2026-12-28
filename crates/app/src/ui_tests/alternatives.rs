@@ -1,6 +1,7 @@
 //! File > Project Alternatives: the two dialogs, and what is in the way of a switch.
 
 use moss_project_model::{Alternative, Change, ChangeId};
+use moss_project_session::Profile;
 
 use super::*;
 use crate::commands::{
@@ -52,6 +53,21 @@ impl Rig<'_> {
     pub(super) fn type_keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(&crate::commands::pressed(keys));
         self.frames();
+    }
+
+    fn wait_for_refusal(&mut self) {
+        let is_refused = |w: &Workspace| {
+            let status = &w.session().sharing().status;
+            matches!(status, SharingStatus::Refused(_))
+        };
+        for () in support::attempts() {
+            self.tick();
+            if self.document.read_with(self.cx, |w, _| is_refused(w)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the share goes on");
     }
 }
 
@@ -286,6 +302,18 @@ fn a_dialog_ends_menus_and_fields(cx: &mut TestAppContext) {
     }
 }
 
+/// From now on, songs are shared through this server. It takes the call and says nothing, and when
+/// it is dropped, the share fails.
+pub(crate) fn silent_server(profile: &Profile) -> std::net::TcpListener {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    profile.set_tls_options(moss_sharing::TlsOptions {
+        resolve: Some(("nobody.test".into(), server.local_addr().unwrap())),
+        ..Default::default()
+    });
+    profile.set_server("nobody.test:8443", "").unwrap();
+    server
+}
+
 /// Otherwise somebody sets up a server first, and hears afterwards that it was in vain.
 #[gpui::test]
 fn the_share_dialog_only_says_that_alternatives_cannot_be_shared(cx: &mut TestAppContext) {
@@ -308,28 +336,10 @@ fn the_share_dialog_only_says_that_alternatives_cannot_be_shared(cx: &mut TestAp
 #[gpui::test]
 fn the_share_dialog_says_it_also_after_a_share_that_failed(cx: &mut TestAppContext) {
     let mut r = song(&[], cx);
-    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = nobody.local_addr().unwrap();
-    drop(nobody);
-    r.parts.profile.set_tls_options(moss_sharing::TlsOptions {
-        resolve: Some(("nobody.test".into(), address)),
-        ..Default::default()
-    });
-    (r.parts.profile)
-        .set_server("nobody.test:8443", "")
-        .unwrap();
+    drop(silent_server(&r.parts.profile));
     let share = |w: &mut Workspace| w.session_mut().begin_share().unwrap();
     r.document.update(r.cx, |w, _| share(w));
-    let start = std::time::Instant::now();
-    let is_refused = |w: &Workspace| {
-        let status = &w.session().sharing().status;
-        matches!(status, moss_project_session::SharingStatus::Refused(_))
-    };
-    while !r.document.read_with(r.cx, |w, _| is_refused(w)) {
-        assert!(start.elapsed() < support::LIMIT);
-        r.tick();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    r.wait_for_refusal();
     let shell = r.shell.clone();
     (r.cx).update(|window, cx| shell.update(cx, |it, cx| it.open_share(window, cx)));
     for can_share in [true, false] {
@@ -494,6 +504,41 @@ fn a_new_alternative_warns_in_a_copy_that_has_those_of_others(cx: &mut TestAppCo
         assert!(r.is_shown("alternative-warning"), "{}", r.open_name());
         r.type_keys("escape");
     }
+}
+
+/// While it is shared, everybody is in Main, and a share can fail.
+#[gpui::test]
+fn what_a_copy_shows_of_the_alternatives_of_others_follows_its_sharing(cx: &mut TestAppContext) {
+    let mut r = shared_with_ben(cx);
+    r.cx.dispatch_action(ToggleUndoHistory);
+    r.tick();
+    let hints = |r: &mut Rig| {
+        r.shell.read_with(r.cx, |shell, cx| {
+            let lines = shell.history.read(cx).lines().iter();
+            lines.filter(|line| line.is_elsewhere).count()
+        })
+    };
+    assert_eq!((r.tabs(), hints(&mut r)), (vec![], 2));
+    let copy = r.parts.folder().join("Copy.moss");
+    let save = |w: &mut Workspace| w.session_mut().save_as(&copy).unwrap();
+    r.document.update(r.cx, |w, _| save(w));
+    r.tick();
+    assert_eq!((r.tabs(), hints(&mut r)), (vec![0, 1], 0));
+
+    let server = silent_server(&r.parts.profile);
+    let share = |w: &mut Workspace| w.session_mut().begin_share().unwrap();
+    r.document.update(r.cx, |w, _| share(w));
+    r.tick();
+    assert_eq!((r.tabs(), hints(&mut r)), (vec![], 2));
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    assert!(!r.is_shown("alternative-1"));
+
+    drop(server);
+    r.wait_for_refusal();
+    assert!(r.is_shown("alternative-1"), "the list is still open");
+    r.type_keys("escape");
+    assert_eq!((r.tabs(), hints(&mut r)), (vec![0, 1], 0));
 }
 
 #[gpui::test]

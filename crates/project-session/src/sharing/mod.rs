@@ -291,7 +291,7 @@ impl Sharing {
     // ---- the connection -----------------------------------------------------
 
     /// Makes a new client. It gets everything that is waiting.
-    fn connect(&mut self, core: &mut Core) {
+    pub fn connect(&mut self, core: &mut Core) {
         self.disconnect(core);
         // Moss 0.2.10 does not see them, and can have shared the song.
         if let Err(error) = check_alternatives(&core.editor) {
@@ -363,11 +363,13 @@ impl Sharing {
         self.state.uploads = None;
     }
 
+    /// What is new since the last tick goes at the end of this one, or later: a take can still
+    /// wait for the disk.
     fn catch_up(&mut self, core: &mut Core) {
-        let unsent = core.editor.unsent().cloned().collect();
-        // The client keeps them until it is connected. Those that the next tick would
-        // send are among them.
-        drop(core.editor.take_outgoing());
+        let new: BTreeSet<_> = core.editor.outgoing().iter().map(|it| it.id).collect();
+        let unsent = core.editor.unsent().filter(|it| !new.contains(&it.id));
+        let unsent = unsent.cloned().collect();
+        // The client keeps them until it is connected.
         self.unsent.clear();
         self.send_changes(core, unsent);
         self.state.unsent = self.unsent.len();
@@ -1178,6 +1180,7 @@ impl Sharing {
             invite::retire(folder)?;
         }
         self.take_waiting(core);
+        self.send_rest(core);
         self.room.leave(core);
         self.close(None);
         // Not the invitation of a server that has not taken the project yet.
@@ -1186,6 +1189,13 @@ impl Sharing {
         core.changed.sharing = true;
         core.changed.jobs = true;
         Ok(())
+    }
+
+    /// Before [`close`](Self::close): also a take that the others should only get when the disk
+    /// has it.
+    pub fn send_rest(&mut self, core: &mut Core) {
+        let changes = core.editor.take_outgoing();
+        self.send(core, changes, &[]);
     }
 
     /// The project closes, or is copied with Save As and the copy is not shared.

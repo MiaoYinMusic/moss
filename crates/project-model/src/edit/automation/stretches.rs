@@ -148,11 +148,11 @@ impl Editor {
         let samples = needed(samples, of.motion());
         let mut kept = BTreeSet::new();
         for group in samples.chunk_by(|a, b| a.tick == b.tick) {
-            // New ids follow all previous ids of this session. A partner's
-            // points may sort on either side of them.
+            // New ids follow all previous ids of this session. The points of a
+            // partner, or of an earlier session, may sort on either side of them.
             let order = |s: &Sample| match s.point {
                 Some(p) if !s.copy => (p.id.0.session, p.id.0.number),
-                _ => (self.session(), u64::MAX),
+                _ => (self.objects, u64::MAX),
             };
             let ordered = group.iter().map(order).is_sorted();
             for s in group {

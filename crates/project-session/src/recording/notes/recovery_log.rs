@@ -1,6 +1,8 @@
 //! What is being played is also written to a file, about once a second, so that a
-//! crash does not take more than that with it. Things are only added to the file:
-//! each line says what has happened next.
+//! crash does not take more than that with it. On a slow disk it can be more: nothing
+//! is written while the disk is still busy with what came before, see
+//! `recording/safety_copies.rs`. Things are only added to the file: each line says what
+//! has happened next.
 //!
 //! ```text
 //! track = 00000000000000000000000000000011
@@ -26,15 +28,12 @@ use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
-use moss_audio_engine::host_time_from_nanos;
 use moss_project_model::{ControlKind, Editor, OverlappingMidi, SourceId, Ticks, TrackId};
 
 use super::{BEFORE, Beginning, HeldMidiInput, Move, NoteTake, Place, Punch, SHORTEST};
 use crate::recording::audio_take::new_name;
 use crate::recording::recovery::NOTES;
 use crate::sounds::{RecordedAutomation, Sounds};
-
-const PAUSE_NANOS: u64 = 1_000_000_000;
 
 /// The file of a [`NoteTake`].
 #[derive(Default)]
@@ -45,8 +44,6 @@ pub(super) struct MidiRecoveryLog {
     length: u64,
     /// What is not.
     news: String,
-    /// When it was written, in host time.
-    written_at: u64,
     /// For a punch, how much input has been seen.
     strokes: usize,
     moves: usize,
@@ -100,16 +97,9 @@ impl NoteTake {
         self.save()
     }
 
-    /// In every tick. Writes down what is new from time to time.
-    pub fn write_down(
-        &mut self,
-        host_time: u64,
-        rides: Option<&mut RecordedAutomation>,
-        sounds: &mut Sounds,
-    ) {
-        let next = self.diary.written_at + host_time_from_nanos(PAUSE_NANOS);
-        if self.diary.file.is_some() && host_time >= next {
-            self.diary.written_at = host_time;
+    /// Writes down what is new, also what a hand is just doing to a plug-in.
+    pub fn write_down(&mut self, rides: Option<&mut RecordedAutomation>, sounds: &mut Sounds) {
+        if self.diary.file.is_some() {
             if let Some(rides) = rides {
                 rides.write_down(
                     Some(sounds),
@@ -237,18 +227,18 @@ impl NoteTake {
         self.diary.file.as_ref().map(|(_, path)| &**path)
     }
 
+    /// There is nothing in it.
+    pub fn remove_file(&self) {
+        // What cannot be removed is looked at after the next start.
+        let _ = self.path().map(fs::remove_file);
+    }
+
     /// From now on it cannot be written, as if the disk were full.
     #[cfg(test)]
     pub fn break_file(&mut self) {
         if let Some((file, path)) = &mut self.diary.file {
             *file = File::open(path).unwrap();
         }
-    }
-
-    /// The recording is in the project, or there is nothing in it.
-    pub fn remove_file(&self) {
-        // What cannot be removed is offered after the next start.
-        let _ = self.path().map(fs::remove_file);
     }
 }
 
