@@ -260,6 +260,56 @@ fn from_another_alternative_of_a_shared_song_there_is_a_way_to_main() {
     assert!(songs(&c) == songs(&b));
 }
 
+/// Everybody would get it in Main.
+#[test]
+fn an_interrupted_recording_stays_in_its_alternative_when_somebody_joins_again() {
+    let (mut a, mut b, voice) = together();
+    let (mut c, slow) = left_in_slower(&mut a, &mut b);
+    c.stop_sharing().unwrap();
+    c.open();
+    let mut mic = c.use_offline_input(1);
+    c.arm_track(voice, true);
+    c.record().unwrap();
+    let unfinished = c.song().join("unfinished");
+    let files = || {
+        let files = fs::read_dir(&unfinished).into_iter().flatten();
+        files.map(|it| it.unwrap().path())
+    };
+    // A thread of its own writes it.
+    let is_long = |path: std::path::PathBuf| path.metadata().unwrap().len() > 400_000;
+    for () in crate::support::attempts() {
+        if files().any(is_long) {
+            break;
+        }
+        c.tick();
+        let at = c.host_time();
+        let heard = c.let_pass(crate::support::TICK);
+        mic.feed(&vec![0.2; heard.len() / 2], at);
+    }
+    // What a crash leaves at this moment.
+    let kept: Vec<_> = files()
+        .map(|it| (it.clone(), fs::read(it).unwrap()))
+        .collect();
+    c.cancel_recording();
+    c.close();
+    for (path, bytes) in kept {
+        fs::write(path, bytes).unwrap();
+    }
+
+    c.join(&invite(&a));
+    assert_eq!(c.interrupted_recordings().len(), 1);
+    assert_eq!(c.editor().alternative(), slow);
+    assert!(is_told_to_open_main(&c));
+    let why = c.open_alternative(ChangeId::MAIN).unwrap_err().to_string();
+    assert!(why.contains("the right alternative"), "{why}");
+    let path = c.interrupted_recordings()[0].path.clone();
+    c.discard_recording(&path).unwrap();
+    c.open_alternative(ChangeId::MAIN).unwrap();
+    c.begin_share().unwrap();
+    agree([&mut a, &mut b, &mut c]);
+    assert_eq!(a.project().clips().len(), 0);
+}
+
 /// Otherwise the song would have something of one's own that nobody takes, and could not
 /// connect any more.
 #[test]

@@ -4,7 +4,7 @@
 use moss_project_model::project_file;
 use std::path::{Path, PathBuf};
 
-use moss_project_model::{ChangeId, Editor, FolderError, Person, ProjectFolder};
+use moss_project_model::{Editor, FolderError, Person, ProjectFolder};
 use moss_sharing::{Address, Invite, TlsOptions};
 
 use crate::SessionError;
@@ -76,7 +76,7 @@ fn open_copy(
     invite: &Invite,
     allow_port_change: bool,
 ) -> Result<Editor, SessionError> {
-    let (mut editor, _) = Editor::open(path, me).map_err(|error| match error {
+    let (editor, _) = Editor::open(path, me).map_err(|error| match error {
         FolderError::InUse(_) => error,
         _ => FolderError::AlreadyExists(path.to_owned()),
     })?;
@@ -103,8 +103,8 @@ fn open_copy(
              to another folder and join again, to get a new copy.",
         ));
     }
-    // In a shared song, everybody is there.
-    editor.open_alternative(ChangeId::MAIN)?;
+    // If Main is not open, the session says what to do. An import or a recording can wait here
+    // that belongs to the open one.
     Ok(editor)
 }
 
