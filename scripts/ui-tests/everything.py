@@ -563,7 +563,7 @@ def bounce():
     both("key enter", "key cmd-b", "choose Everything.wav", "click #bounce-ok")
     for p in players:
         deadline = time.monotonic() + 90
-        while 'Bounced to “Everything.wav”' not in p.state(deadline):
+        while 'Bounced to “Everything.wav”' not in p.state():
             if time.monotonic() > deadline:
                 raise TimeoutError(p.name)
             time.sleep(.1)

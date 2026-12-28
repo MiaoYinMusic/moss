@@ -152,12 +152,11 @@ class Player:
         with self.script.open("a", encoding="utf8") as out:
             out.write(command + "\n")
 
-    def wait(self, deadline=None):
-        if deadline is None:
-            deadline = time.monotonic() + 45
+    def wait(self):
         what = f"{self.name} command {self.number}"
         try:
-            line = reply_line(self.child.stdout, deadline, what).decode("utf8").rstrip()
+            line = reply_line(self.child.stdout, time.monotonic() + 45, what)
+            line = line.decode("utf8").rstrip()
         except TimeoutError:
             self.show_where()
             raise
@@ -189,9 +188,9 @@ class Player:
         for self.number in range(first, first + len(commands)):
             self.wait()
 
-    def state(self, deadline=None):
+    def state(self):
         self.send("state state.txt")
-        self.wait(deadline)
+        self.wait()
         path = self.folder / "state.txt"
         raw = path.read_text(encoding="utf8")
         self._invite = next((x[7:] for x in raw.splitlines() if x.startswith("invite ")), "")
@@ -240,16 +239,14 @@ class Player:
     def states(self, timeout=45):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            yield self.state(deadline)
+            yield self.state()
             time.sleep(.05)
 
     def until(self, text):
         for state in self.states():
             if text in state:
                 return state
-        # Not the song, but for example why the window is not connected.
-        local = state[state.find("\ntransport ") + 1:]
-        raise AssertionError(f"{self.name} never showed {text!r}, but this:\n{local}")
+        raise AssertionError(f"{self.name} never showed {text!r}, but this:\n{local(state)}")
 
     def files(self, count=1):
         """Wait until the sounds of all regions are here, which are at least so many."""
@@ -278,7 +275,7 @@ class Player:
             if text:
                 assert re.fullmatch(done + remark, text[1]), f"{self.name}: {text[1]}"
                 return
-        raise AssertionError(f"{self.name} never reported {name}. Check state.txt")
+        raise AssertionError(f"{self.name} never reported {name}, but this:\n{local(state)}")
 
 
 def together(first, second):
@@ -286,6 +283,11 @@ def together(first, second):
     ben.send(second)
     anna.wait()
     ben.wait()
+
+
+def local(state):
+    """Not the song, but for example why the window is not connected."""
+    return state[state.find("\ntransport ") + 1:]
 
 
 def shared(state):
@@ -298,14 +300,8 @@ def shared(state):
 
 def agree(*wanted):
     deadline = time.monotonic() + 45
-    a = b = ""
     while time.monotonic() < deadline:
-        try:
-            a, b = shared(anna.state(deadline)), shared(ben.state(deadline))
-        except TimeoutError:
-            if not a:
-                raise
-            break
+        a, b = shared(anna.state()), shared(ben.state())
         if a == b and a.startswith("project ") and all(part in a for part in wanted):
             return a
         time.sleep(.05)

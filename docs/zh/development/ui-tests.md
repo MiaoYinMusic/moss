@@ -129,7 +129,7 @@ scripts/ui-tests/run-two-windows.sh target/mix scripts/ui-tests/mixing.py
 
 脚本编译发布版，再启动两个隐藏、静音的 Moss，第一个有了窗口才启动第二个。跑 `regions.py` 时还会编译测试程序 `track_renders`。如果已用 `MOSS_REGION_OWNER` 指定它的路径，就省去这一步。除 `server.py` 自己安排连接外，甲（`anna`）把空的演示项目另存后共享，乙（`ben`）在本机加入。每次运行都会在输出目录中新建一个文件夹，路径印在第一行。里面的 `anna/` 和 `ben/` 各有自己的设置、命令、日志、截图和并轨文件。脚本结束或出错时两个进程都会退出。
 
-自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边项目一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），45 秒后仍不一致就列出差异。如果一个窗口 45 秒没有回应命令，在 Mac 上脚本会试着印出它的每个线程当时在做什么。如果 `player.until(文字)` 没有等到，脚本会印出这个窗口的本机状态。
+自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边项目一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），45 秒后仍不一致就列出差异。如果一个窗口 45 秒没有回应命令，在 Mac 上脚本会试着印出它的每个线程当时在做什么。如果 `player.until(文字)` 或 `player.whole(文件名)` 没有等到，脚本会印出这个窗口的本机状态。
 
 `expect(文字)` 还会检查两边的项目都含有这段文字。导入或录音后用 `player.files(2)` 等状态里至少有两条 `file` 记录且所有这些文件都已传到这台电脑，用 `player.sounds()` 等所有片段都按现在的样子发声。
 
