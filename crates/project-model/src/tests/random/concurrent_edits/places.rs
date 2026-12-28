@@ -80,7 +80,7 @@ fn heard_at<'a>(
 }
 
 impl Partners {
-    fn with_places(seed: u64) -> Self {
+    pub(super) fn with_places(seed: u64) -> Self {
         let mut partners = Self::make(seed, false);
         partners.records = Some(vec![false; partners.editors.len()]);
         // Otherwise the same place in a section can be at another distance from its start.
