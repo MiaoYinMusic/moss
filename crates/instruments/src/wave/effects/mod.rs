@@ -140,6 +140,9 @@ impl Effects {
     /// Those that have to go away, or stay away, until this can be the order, as bits. As few
     /// as possible, but not the compressor: the sound could be much louder without it.
     fn moves(&self, order: [usize; COUNT]) -> usize {
+        if order == self.order {
+            return 0;
+        }
         // One that is not heard changes nothing, wherever it is.
         let heard = |i: &usize| self.links[*i].there > 0;
         let heard: usize = (0..COUNT).filter(heard).map(|i| 1 << i).sum();
