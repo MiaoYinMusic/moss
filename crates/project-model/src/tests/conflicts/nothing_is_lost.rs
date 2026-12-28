@@ -1272,7 +1272,7 @@ fn what_was_done_after_a_taking_back_stays_if_that_is_made_again() {
     }
 }
 
-fn on_disk(band: &mut Band, who: usize, scratch: &Scratch) {
+pub(super) fn on_disk(band: &mut Band, who: usize, scratch: &Scratch) {
     let clock = Clock::fixed(1_000_000);
     let session = (100 + who as u64) << 40;
     band.editors[who] =
@@ -1326,7 +1326,7 @@ fn write_old_log(name: &str, song: &Path) {
 }
 
 /// Where each record of `changes.log` behind this place ends.
-fn ends_of_records(log: &[u8], mut at: usize) -> Vec<usize> {
+pub(super) fn ends_of_records(log: &[u8], mut at: usize) -> Vec<usize> {
     let mut ends = Vec::new();
     while let Some((length, _)) = log[at..].split_first_chunk::<4>() {
         at += 8 + u32::from_le_bytes(*length) as usize;

@@ -1,6 +1,7 @@
 //! Two or three people do the same, or what cannot be put together, before they have seen
 //! each other's work. See docs/en/development/project-model.md, “When two people edit at once”.
 
+mod cut_logs;
 mod nothing_is_lost;
 
 use super::project_folder::Scratch;
