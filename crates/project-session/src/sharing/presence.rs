@@ -115,6 +115,11 @@ impl People {
         other.is_some_and(|other| other.status.recording.is_some())
     }
 
+    /// Somebody else is in the room, also if they only wait for the next command.
+    pub fn somebody_is_there(&self) -> bool {
+        self.others.values().any(|other| other.status.is_following)
+    }
+
     /// Somebody else is listening to what the room plays.
     pub fn somebody_follows(&self) -> bool {
         let mut others = self.others.values();

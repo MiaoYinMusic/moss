@@ -1417,7 +1417,11 @@ impl Sharing {
         if after == AfterRecording::StaysOut {
             return;
         }
-        match core.transport.playing {
+        let client = connected(&self.client, &self.state);
+        let room_plays =
+            client.is_some_and(|client| self.room.plays(client, self.people.somebody_follows()));
+        // What plays on here is for the room only if that starts nobody.
+        match core.transport.playing && (room_plays || !self.people.somebody_is_there()) {
             true => self.enter_room(core, true),
             // Who has just pressed stop does not want to hear something else now.
             false => self.room.wait(core),

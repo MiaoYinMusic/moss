@@ -2034,6 +2034,85 @@ fn a_recording_leaves_the_room() {
     play_together(&mut a, &mut b, BAR, 2 * BAR);
 }
 
+#[test]
+fn the_end_of_a_recording_starts_nobody() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ben {
+        HasStopped,
+        HasNeverPlayed,
+        /// He has recorded, too, and pressed Stop.
+        Waits,
+        Plays,
+    }
+    for ben in [Ben::HasStopped, Ben::HasNeverPlayed, Ben::Waits, Ben::Plays] {
+        let (mut a, mut b) = together();
+        let (track, _) = a.add_instrument("Keys");
+        agree(&mut a, &mut b);
+        a.select_track(Some(track));
+        a.follow(true);
+        b.follow(true);
+        pass_time([&mut a, &mut b]);
+        if ben != Ben::HasNeverPlayed {
+            a.play_from(BAR);
+            play_together(&mut a, &mut b, BAR, 3 * BAR);
+        }
+        if ben == Ben::Waits {
+            let (track, _) = b.add_instrument("Bass");
+            b.select_track(Some(track));
+            b.record().unwrap();
+            pass_time([&mut a, &mut b]);
+            b.stop();
+            until([&mut a, &mut b], "Ben is back", |[a, b]| {
+                b.follow_state().waits && person(a, "Ben").is_following
+            });
+        }
+        a.record().unwrap();
+        pass_time([&mut a, &mut b]);
+        if ben == Ben::HasStopped {
+            b.stop();
+            pass_time([&mut a, &mut b]);
+        }
+        assert!(a.transport().recording, "{ben:?}");
+        assert_eq!(b.transport().playing, ben == Ben::Plays, "{ben:?}");
+
+        // R ends only her recording. She goes on playing.
+        a.record().unwrap();
+        pass_time([&mut a, &mut b]);
+        pass_time([&mut a, &mut b]);
+        assert!(!a.transport().recording && a.transport().playing);
+        assert!(a.follow_state().is_following);
+        assert_eq!(b.transport().playing, ben == Ben::Plays, "{ben:?}");
+        if ben == Ben::Plays {
+            play_together(&mut a, &mut b, BAR, 10 * BAR);
+        }
+        b.play_from(30 * BAR);
+        play_together(&mut a, &mut b, 30 * BAR, 32 * BAR);
+    }
+}
+
+/// Whoever comes later hears what she plays.
+#[test]
+fn after_a_recording_alone_in_the_room_the_next_one_joins() {
+    let (mut a, mut b) = together();
+    let (track, _) = a.add_instrument("Keys");
+    agree(&mut a, &mut b);
+    a.select_track(Some(track));
+    a.follow(true);
+    until([&mut a, &mut b], "Ben is in", |[_, b]| is_in(b));
+    b.follow(false);
+    pass_time([&mut a, &mut b]);
+    a.seek(4 * BAR);
+    a.record().unwrap();
+    until([&mut a, &mut b], "Anna records", |[a, _]| {
+        a.playhead() > 4.1 * BAR as f64
+    });
+    a.record().unwrap();
+    pass_time([&mut a, &mut b]);
+    assert!(a.transport().playing && !b.transport().playing);
+    b.follow(true);
+    play_together(&mut a, &mut b, 4 * BAR, 8 * BAR);
+}
+
 /// Play Together was switched on by somebody else while she recorded.
 #[test]
 fn after_a_recording_it_is_not_too_late() {
