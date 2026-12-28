@@ -38,6 +38,8 @@ TOKEN = re.compile(r'''
 ''', re.X | re.S)
 # What moss_project_session::computer!() is in a text: “Mac”, or “computer” on Linux.
 COMPUTER = '{computer}'
+WORDING = 'crates/project-session/src/wording.rs'
+COMPUTERS = [('computer', word, '') for word in ('Mac', 'computer', 'Computer')]
 ESCAPE = re.compile(r'\\(?:\n\s*|u\{([^}]*)\}|x(..)|(.))', re.S)
 PUB = r'(pub(\([^)]*\))?\s+)?'
 ITEM = re.compile(PUB + r'((async|const|unsafe|extern(\s+"C")?)\s+)*'
@@ -461,6 +463,8 @@ def check():
     package = PACKAGE.read_text(encoding='utf8')
     questions = [*QUESTION.finditer(package)]
     marked.update({('', it[1], ''): place(PACKAGE, package, it.start()) for it in questions})
+    # Without the word of one system, all texts with this value would be in English there.
+    marked.update(dict.fromkeys(COMPUTERS, WORDING))
     if not questions:
         errors.append(f'{PACKAGE} asks for nothing. Check QUESTION in scripts/check-words.py')
     errors += [f'{NEVER}: nothing needs the line {line}' for line in never if line not in used]
@@ -572,6 +576,7 @@ def self_test():
             '{part} loses {n} dB')]
         keys += [('button', 'Open', ''), ('', '{n} file by {who}', '{n} files by {who}'),
                  ('', 'One file', 'Many files'), ('', '{n} file is lost', '{n} files are lost')]
+        keys += COMPUTERS
         language = put(LANGUAGES / 'xx.po', '\n'.join(
             ['msgid ""\nmsgstr ""\n"Plural-Forms: nplurals=2; plural=n > 1;\\n"\n',
              *(entry(key, 2) + '\n' for key in keys)]))
@@ -617,7 +622,7 @@ def self_test():
             (engine, 'const A: &str = "the cue point";', 'needs the context of the value'),
             (engine, 'const A: &str = "the project is damaged";', 'has no "the project is damaged"'),
             (language, 'msgid "{kind} “{name}”"\nmsgstr "x"', 'nobody says'),
-            (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:66: nobody says "Gone" any more'),
+            (language, 'msgid "Gone"\nmsgstr "x"', f'{language}:78: nobody says "Gone" any more'),
             (language, 'msgctxt "menu"\nmsgid "Undo"\nmsgstr "x"', 'nobody says "Undo"'),
             (language, 'msgid "damaged"\nmsgstr "x"', 'nobody says "damaged"'),
             (package, '<key>NSCameraUsageDescription</key><string>To see.</string>',
@@ -642,6 +647,12 @@ def self_test():
                 sys.exit(f'Self-test: {change!r} in {path} gives {found!r}, not {expected!r}')
             path.write_text(before, encoding='utf8')
 
+        for key in COMPUTERS:
+            put(language, translated.replace(entry(key, 2) + '\n', ''))
+            if f'xx.po has no "{key[1]}"' not in answer():
+                sys.exit(f'Self-test: nobody misses the word “{key[1]}” for this computer')
+        put(language, translated)
+
         looper = put('crates/looper/src/lib.rs', '')
         if f'{looper.parent} is a new crate' not in answer():
             sys.exit('Self-test: a new crate is not seen')
@@ -653,7 +664,7 @@ def self_test():
         for path, (forms, keys) in check()[1].items():
             add(path, forms, keys)
         keys = [*read_language(language)[1]]
-        if answer() or keys != sorted(keys, key=order) or len(keys) != 20:
+        if answer() or keys != sorted(keys, key=order) or len(keys) != 23:
             sys.exit(f'Self-test: --add leaves {keys} and {answer()!r}')
         put(part, before)
         put(language, translated)
