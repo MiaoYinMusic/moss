@@ -585,7 +585,8 @@ impl ProjectFolder {
         }
     }
 
-    /// See [`Logged::Going`]. Versions up to 0.2.13 skip this.
+    /// See [`Logged::Going`]. Versions up to 0.2.13 skip this. Never write more behind it: a
+    /// record of the same length has to mean the same for ever.
     pub(crate) fn going(
         &mut self,
         alternative: ChangeId,

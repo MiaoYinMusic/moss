@@ -323,9 +323,11 @@ If you have already received a collaborator’s move into a stack, undoing stack
 
 Versions 0.2.3 and earlier never initiate a take-back but understand one from a newer version. If the older client’s change arrives later, it stays. The newer version tells the first editor what to check.
 
-Opening a project decides nothing again. Moss judges two crossed edits when both have just arrived. What people do later can change how the two look: a region that somebody has deleted since then, knowing the join, would look as if the crossing had deleted it. So `changes.log` says how far this computer has looked, and the next start goes on from there. A project that Moss 0.2.13 or older has settled says less. When Moss opens it for the first time, it can still, rarely, take back or keep an old edit, or tell something late.
+Opening a project decides nothing again. Moss judges two crossed edits when both have just arrived. What people do later can change how the two look: a region that somebody has deleted since then, knowing the join, would look as if the crossing had deleted it. So `changes.log` says how far this computer has looked, and the next start goes on from there. A project that Moss 0.2.13 or older has settled says less. When Moss opens it for the first time after that, it can still, rarely, take back or keep an old edit, or tell something late.
 
-Until an author’s computer has decided, the others work out whether it will take its step back. If so, they do not reapply their person’s edits in it, because those would go with it. If the step stays after all, they do so then. The log does not store what they expect. After opening a project or an alternative, Moss works it out again from the steps, one by one. Versions up to 0.2.13 forget it at that moment. Then a note, a bend or a deletion can be missing in a joined region, with a general notice or none.
+Until an author’s computer has decided, the others work out whether it will take its step back. If so, they do not reapply their person’s edits in it, because those would go with it. If the step stays after all, they do so then. `changes.log` says what they expect, in [record 7](#how-they-are-stored). Versions up to 0.2.13 do not write that down and forget it when a project or an alternative is opened. Then a note, a bend or a deletion can be missing in a joined region, with a general notice or none. If such a version has worked on a project, Moss works out once what it has not written down, from the steps, one by one.
+
+While a project is open, Moss takes two starts of Moss by one person for two people. So it can wait for a step to be taken back that its author keeps. When the project is opened again, Moss knows better and looks at that step.
 
 When a computer repeats an edit by itself, its author still knew only what they knew the first time. For example, A records into a region and splits it while B trims that part off. By the time B’s computer repeats the trim on the parts, it has received the recording, but B had not heard it. So the recording gets a region of its own and Moss tells A. If B had received the recording before trimming it away, it stays hidden. It also stays hidden if it had already got a region of its own that someone then deleted, or if someone who had received it had hidden it before.
 
@@ -408,7 +410,20 @@ A name is one line of at most 128 bytes. Moss shows as much of a longer one, and
 
 **What this person has heard of** in Main is record 3 as before. It names a change, and its place in the whole log counts: everything up to there has been looked at. For any other alternative, record 6 says the same: the ID of the alternative, and then that of the change, both written as in record 5. What was written down about a parent counts for the alternative, too, if both had the same song at that moment. It does not count after that, because what was taken back or made again in the parent can be missing in the alternative. Steps of this person that are too large to share make no difference here. Versions up to 0.2.11 skip record 6. They take record 3 as a place in Main and would keep quiet about everything before it, so Moss never writes that about what was looked at elsewhere. For 0.2.11, a packed change is one of Main, so record 3 can name one of these. Moss writes the same bytes as 0.2.11, but each time it has looked at something new, not only when there was something to tell.
 
-**Edits that are expected to go** are record 7. The computer of their author will take them back, so nothing is told about them here, but if one stays, Moss still has to look at it. The record has the ID of the alternative and then two IDs for each such edit: its own, and that of the one because of which it goes. The last record counts, also an empty one, and those of a parent count as with record 6. Versions up to 0.2.13 skip it, as every kind of record that they do not know.
+**Edits that are expected to go** are record 7. The computer of their author will take them back, so nothing is told about them here, but if one stays, Moss still has to look at it. These are all bytes of the record, with *n* edits:
+
+| Bytes | Contents |
+| --- | --- |
+| 4 | The length of what follows the sum, 17 + 32 *n*, little-endian |
+| 4 | The sum: the first bytes of the SHA-256 of what follows |
+| 1 | `07` |
+| 16 | The ID of the alternative, as in record 5, so zeros for Main |
+| 32 for each edit | Its ID, then that of the one because of which it goes, both written as in record 5 |
+
+The last record counts, also an empty one, and those of a parent count as with record 6. It says two things: these edits are expected to go, and no other step before it in the log is. So Moss writes it, before record 3 or 6, when the list has changed and also when it has looked at new steps of others and the list is the same. That costs 25 bytes each time, and 32 more for each edit that is expected to go. Opening an alternative in which nothing has come since then writes none.
+
+- Versions up to 0.2.13 skip record 7, as every kind of record that they do not know, and write only record 3 or 6. So if one of these is about steps behind the last record 7, an older version has looked at them. Moss looks at each of them again, as if it had come alone, and then writes record 7. An edit of the old list that has stayed meanwhile is looked at as well.
+- Moss skips a record 7 of any other length, and goes by the one before. So a later version that has more to say must use another length or another kind of record, and never the same length with another meaning.
 
 ### Opening, copying and sharing
 

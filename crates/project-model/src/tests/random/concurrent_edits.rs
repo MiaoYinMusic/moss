@@ -956,7 +956,7 @@ fn partners_with_harmony() {
 }
 
 /// What the server gets and what everybody is told is the same if they close the song at every
-/// exchange. In 36,000 songs, one was not.
+/// exchange. With 9,000 songs of each kind, nine differ, in the count of some ids and nothing else.
 #[test]
 fn closing_the_song_changes_nothing() {
     let songs: [(&str, fn(u64) -> Partners); 4] = [
