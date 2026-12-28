@@ -358,19 +358,33 @@ fn the_list_of_a_shared_song_says_why_there_is_only_main(cx: &mut TestAppContext
     }
 }
 
+/// Anna shares a song, and Ben makes “Slow” and “Gone” in it.
+fn shared_with_ben(cx: &mut TestAppContext) -> Rig<'_> {
+    let mut r = song(&[], cx);
+    (r.document).update(r.cx, |w, _| w.session_mut().share().unwrap());
+    let is_shared = |w: &Workspace| w.session().sharing().unsent == 0;
+    for () in support::attempts() {
+        r.tick();
+        if r.document.read_with(r.cx, |w, _| is_shared(w)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let folder = r.parts.folder().to_owned();
+    r.document.update(r.cx, |w, cx| {
+        assert!(is_shared(w));
+        let new = support::alternatives_of_ben(w.session().editor(), &folder);
+        w.edit(cx, |e| e.receive(new)).unwrap();
+    });
+    r.tick();
+    r
+}
+
 /// This Moss shows only Main of it, so it has to look as before. Only the history says something,
 /// and why there is nothing to see.
 #[gpui::test]
 fn a_shared_song_looks_as_before_when_somebody_else_makes_alternatives(cx: &mut TestAppContext) {
-    let mut r = song(&[], cx);
-    let folder = r.parts.folder().to_owned();
-    r.document.update(r.cx, |w, cx| {
-        let session = w.session_mut();
-        session.share().unwrap();
-        let new = support::alternatives_of_ben(session.editor(), &folder);
-        w.edit(cx, |e| e.receive(new)).unwrap();
-    });
-    r.tick();
+    let mut r = shared_with_ben(cx);
     let names = ["Main", "Slow", "Gone"];
     assert_eq!(
         r.alternatives()
@@ -392,6 +406,7 @@ fn a_shared_song_looks_as_before_when_somebody_else_makes_alternatives(cx: &mut 
     r.type_keys("escape");
 
     r.cx.dispatch_action(ToggleUndoHistory);
+    r.tick();
     r.frames();
     let lines = r.shell.read_with(r.cx, |shell, cx| {
         let lines = shell.history.read(cx).lines().iter().take(4);
@@ -422,15 +437,9 @@ fn a_shared_song_looks_as_before_when_somebody_else_makes_alternatives(cx: &mut 
 /// Her own alternatives would be in the way of sharing it again, and those of others are not.
 #[gpui::test]
 fn a_new_alternative_warns_as_long_as_the_song_can_be_shared(cx: &mut TestAppContext) {
-    let mut r = song(&[], cx);
-    let folder = r.parts.folder().to_owned();
-    r.document.update(r.cx, |w, cx| {
-        let session = w.session_mut();
-        session.share().unwrap();
-        let new = support::alternatives_of_ben(session.editor(), &folder);
-        w.edit(cx, |e| e.receive(new)).unwrap();
-        w.session_mut().stop_sharing().unwrap();
-    });
+    let mut r = shared_with_ben(cx);
+    let stop = |w: &mut Workspace| w.session_mut().stop_sharing().unwrap();
+    r.document.update(r.cx, |w, _| stop(w));
     r.tick();
     for warns in [true, false] {
         r.cx.dispatch_action(NewAlternative);

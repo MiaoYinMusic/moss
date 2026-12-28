@@ -33,7 +33,7 @@ pub(crate) const CANNOT_BE_SHARED: &str = "This song has alternatives, and Moss 
 /// The same while one of somebody else is open. Until Moss can share alternatives, everybody in
 /// a shared song is in Main.
 pub(crate) const ONLY_MAIN: &str =
-    "Moss can only share Main yet. Open Main, and then share the song.";
+    "For now, Moss can share only Main. Open Main, and then share the song.";
 
 impl Session {
     /// Those to which somebody can go here, the deleted ones among them. In a shared song that is

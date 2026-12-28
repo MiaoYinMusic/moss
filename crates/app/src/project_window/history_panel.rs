@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::project_window::alternatives::{shows_only_main, small};
 use crate::project_window::people_panel::PersonData;
 use crate::{widgets, widgets::theme};
 use gpui::{
@@ -234,6 +235,7 @@ impl HistoryPanel {
                     })
                     .child(widgets::text("history-label", label).truncate()),
             )
+            .when(line.is_elsewhere, |row| row.child(small(shows_only_main())))
             .child(
                 div()
                     .flex()

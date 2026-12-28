@@ -2083,6 +2083,9 @@ msgstr "跟随速度"
 msgid "Follow Track Stacks"
 msgstr "跟随 Track Stack"
 
+msgid "For now, Moss can share only Main. Open Main, and then share the song."
+msgstr "目前 Moss 只能共享主版本。请打开主版本，然后共享歌曲。"
+
 msgid "For {agent}: This has happened to {n} of its edits in all. {agent} gets the whole list when it goes on."
 msgstr "{agent}：它一共有 {n} 个编辑遇到了这种情况。{agent} 继续工作时会收到完整的列表。"
 
@@ -2338,6 +2341,9 @@ msgstr "渐强曲线"
 msgctxt "preset"
 msgid "In Order"
 msgstr "按顺序"
+
+msgid "In a shared song, this version of Moss shows only Main."
+msgstr "在共享的歌曲中，这个版本的 Moss 只显示主版本。"
 
 msgid "In {key} instead of {main}"
 msgstr "{key}，主版本是 {main}"

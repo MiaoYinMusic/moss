@@ -171,8 +171,16 @@ pub(super) fn small(text: impl Into<SharedString>) -> Div {
 /// Below the list of a shared song, which has only Main.
 pub(super) fn why_only_main(session: &Session) -> Option<Div> {
     let why = (!session.can_have_alternatives()).then(|| session.check_leaving().err())??;
-    let hint = small(words::say(&why.to_string()));
+    let hint = match session.editor().alternatives().len() {
+        1 => small(words::say(&why.to_string())),
+        _ => small(shows_only_main()),
+    };
     Some(hint.debug_selector(|| "alternatives-hint".into()))
+}
+
+/// Why nobody sees here what somebody else has made.
+pub(super) fn shows_only_main() -> &'static str {
+    t!("In a shared song, this version of Moss shows only Main.")
 }
 
 pub(super) fn problem(text: SharedString) -> Div {
@@ -243,7 +251,7 @@ impl NewDialog {
 
 impl Render for NewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let all = self.document.read(cx).session().editor().alternatives();
+        let can_share = self.document.read(cx).session().check_sharing().is_ok();
         let hint = t!(
             "It begins with the song as it is now. What you change in it stays out of the other \
              alternatives."
@@ -277,7 +285,7 @@ impl Render for NewDialog {
                 None => small(hint),
             })
             // Afterwards it is too late to say so.
-            .when(all.len() == 1, |d| {
+            .when(can_share, |d| {
                 d.child(small(warning).debug_selector(|| "alternative-warning".into()))
             })
             .child(buttons);

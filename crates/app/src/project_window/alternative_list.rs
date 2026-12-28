@@ -8,7 +8,7 @@ use gpui::{
     HighlightStyle, KeyDownEvent, MouseButton, Pixels, ScrollHandle, SharedString, Stateful,
     StyleRefinement, StyledText, Subscription, Window, canvas, div, prelude::*, px,
 };
-use moss_project_model::{Alternative, ChangeId, Editor, TrackId};
+use moss_project_model::{Alternative, ChangeId, TrackId};
 use moss_project_session::{Session, SessionError};
 use moss_ui_kit::words;
 
@@ -53,10 +53,10 @@ pub(super) struct AlternativeList {
 
 impl EventEmitter<DismissEvent> for AlternativeList {}
 
-fn rows(editor: &Editor) -> Vec<(Alternative, SharedString)> {
-    let last = editor.last_changes();
+fn rows(session: &Session) -> Vec<(Alternative, SharedString)> {
+    let last = session.editor().last_changes();
     let mut rows = Vec::new();
-    for it in editor.alternatives() {
+    for it in session.alternatives() {
         let time = date(last[&it.id]);
         rows.push((it, time));
     }
@@ -146,11 +146,11 @@ impl AlternativeList {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         pictures.update(cx, |it, _| it.want());
-        let editor = document.read(cx).session().editor();
-        let open = editor.alternative();
+        let session = document.read(cx).session();
+        let open = session.editor().alternative();
         let this = Self {
             focus,
-            rows: rows(editor),
+            rows: rows(session),
             open,
             selected: open,
             shows_deleted: false,
@@ -202,7 +202,7 @@ impl AlternativeList {
     ) -> bool {
         let result = self.document.update(cx, |w, cx| w.attempt(cx, edit));
         self.problem = (result.err()).map(|problem| words::say(&problem.to_string()).into());
-        self.rows = rows(self.document.read(cx).session().editor());
+        self.rows = rows(self.document.read(cx).session());
         cx.notify();
         self.problem.is_none()
     }

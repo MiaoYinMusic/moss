@@ -325,9 +325,10 @@ pub fn show_alternatives(workspace: &Entity<Workspace>, cx: &mut App) {
     let workspace = workspace.read(cx);
     let mut alternatives = Vec::new();
     if !workspace.is_closed() {
-        let editor = workspace.session().editor();
-        let all = editor.alternatives().into_iter();
-        alternatives.extend(all.map(|it| (it.id == editor.alternative(), it)));
+        let session = workspace.session();
+        let open = session.editor().alternative();
+        let all = session.alternatives().into_iter();
+        alternatives.extend(all.map(|it| (it.id == open, it)));
     }
     let program = cx.global_mut::<Application>();
     if program.alternatives != alternatives {

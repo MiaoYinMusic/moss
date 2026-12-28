@@ -191,10 +191,10 @@ pub struct ActionRunner {
     pub(crate) told: Option<(ChangeId, usize)>,
 }
 
-/// Its name, if the song has several.
+/// Its name, if the window shows several.
 pub(crate) fn open_alternative(session: &Session) -> Option<String> {
-    let editor = session.editor();
-    (editor.alternatives().len() > 1).then(|| editor.alternative_name())
+    let has_several = session.alternatives().len() > 1;
+    has_several.then(|| session.editor().alternative_name())
 }
 
 impl Drop for ActionRunner {
