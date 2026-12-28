@@ -87,9 +87,9 @@ impl Lfo {
     }
 
     /// Where it is so many frames behind the beginning of a block, if the song says that.
-    pub fn place(&self, transport: &Transport, tempo: &Tempo, frames: u32) -> Option<u128> {
+    pub fn place(&self, transport: &Transport, tempo: &Tempo, frames: i64) -> Option<u128> {
         let note = self.note.filter(|_| transport.playing)?;
-        let beats = transport.position_beats + f64::from(frames) * tempo.beats_per_frame;
+        let beats = transport.position_beats + frames as f64 * tempo.beats_per_frame;
         let mut way = parts(beats);
         if note >= BARS {
             // Bars may have had other lengths before.

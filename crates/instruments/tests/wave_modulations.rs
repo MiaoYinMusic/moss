@@ -725,7 +725,7 @@ fn samples_are_the_same_everywhere() {
     };
     let hashes = [44100., 48000.].map(|rate| [sound(rate, 0.), sound(rate, 7.)]);
     let expected = [
-        [0xb3eed67bf6e49f4b, 0xe0c1afe89aa21762],
+        [0xb3eed67bf6e49f4b, 0xa06220d476db6b02],
         [0xf9479388c037aba0, 0x6c4235bec0058cc5],
     ];
     assert_eq!(hashes, expected, "{hashes:#018x?}");

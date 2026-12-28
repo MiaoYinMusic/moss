@@ -121,7 +121,7 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
         started: 0,
         last: None,
         has_pedal: false,
-        was_playing: false,
+        next: None,
         watched: 0,
     };
     (Box::new(player), controls)
@@ -173,8 +173,9 @@ struct Player {
     /// When the note that began last was pressed, and its pitch.
     last: Option<(u32, f64)>,
     has_pedal: bool,
-    /// Whether the song went on, from the same place.
-    was_playing: bool,
+    /// Where the song is in the next block if it does not jump, in frames. `None` while it
+    /// stands still.
+    next: Option<i64>,
     /// For how many more frames a window wants to see something.
     watched: usize,
 }
@@ -204,25 +205,42 @@ impl Player {
         }
     }
 
-    /// When the song starts or jumps, the free LFOs go to where they would be if it had come
-    /// from its beginning. When it stops, they go on.
+    /// Whether the song begins to play here, or has jumped. Nobody says so when a bounce goes
+    /// back to its start, after it has given plug-ins the time to get ready.
+    fn is_elsewhere(&self, transport: &Transport) -> bool {
+        // Each place is rounded to a frame.
+        let is_there = |next: i64| next.abs_diff(transport.position_samples) <= 1;
+        transport.playing && !self.next.is_some_and(is_there)
+    }
+
+    /// When the song starts or jumps, the steps and the free LFOs go to where the song has them.
+    /// Nothing that was played before counts, so an LFO in Hertz has come from the beginning of
+    /// the song as fast as it is before a note. When the song stops, they go on.
     fn start(&mut self, transport: &Transport) {
-        if !transport.playing {
-            return;
-        }
         self.follow();
-        let sources = self.newest.sources(0., &self.sound, &self.matrix);
-        self.newest.follow(self.matrix.moved(&sources), &self.sound);
-        let left = self.left();
-        let samples = transport.position_samples + i64::from(left);
+        self.sound.free = [0; 4];
+        self.newest = nobody(&self.sound, &mut self.matrix);
+        let gone = transport.position_samples.rem_euclid(FRAMES as i64);
+        // Who still sounds would jump with the steps.
+        let is_silent = self.voices.is_empty();
+        let at = if is_silent { -gone } else { self.left() };
+        let samples = transport.position_samples + at;
         for (free, speed) in self.sound.free.iter_mut().zip(self.newest.speeds) {
             *free = (i128::from(samples) * i128::from(speed)) as u128;
         }
-        self.keep_time(transport, left);
+        self.keep_time(transport, at);
+        if is_silent {
+            self.done = STEP;
+            if gone > 0 {
+                // The song is in the middle of a step.
+                self.step(transport, -gone);
+                self.done = 2 * gone as usize;
+            }
+        }
     }
 
     /// Those with Sync are where the song says, so many frames behind the start of the block.
-    fn keep_time(&mut self, transport: &Transport, frames: u32) {
+    fn keep_time(&mut self, transport: &Transport, frames: i64) {
         for (free, lfo) in self.sound.free.iter_mut().zip(&self.sound.lfos) {
             if let Some(place) = lfo.place(transport, &self.sound.tempo, frames) {
                 *free = place;
@@ -231,17 +249,17 @@ impl Player {
     }
 
     /// How many frames of the step are to come.
-    fn left(&self) -> u32 {
-        (STEP - self.done) as u32 / 2
+    fn left(&self) -> i64 {
+        (STEP - self.done) as i64 / 2
     }
 
-    /// At this frame of the block.
-    fn step(&mut self, transport: &Transport, at: usize) {
+    /// One begins at this frame of the block, or began before it.
+    fn step(&mut self, transport: &Transport, at: i64) {
         self.follow();
         for (free, speed) in self.sound.free.iter_mut().zip(self.newest.speeds) {
             *free = free.wrapping_add(u128::from(speed) * FRAMES as u128);
         }
-        self.keep_time(transport, (at + FRAMES) as u32);
+        self.keep_time(transport, at + FRAMES as i64);
         self.choose_tables();
         for voice in &mut self.voices {
             voice.next(&self.sound, &mut self.matrix);
@@ -354,7 +372,7 @@ impl Player {
             from: (self.last)
                 .filter(|_| mode != LEGATO)
                 .map_or(f64::from(key), |(_, pitch)| pitch),
-            late: self.left(),
+            late: self.left() as u32,
         };
         self.follow();
         self.choose_tables();
@@ -479,7 +497,7 @@ impl AudioProcessor for Player {
         self.has_pedal = false;
         (self.sound.bend, self.sound.wheel, self.sound.pressure) = (0., 0., 0.);
         self.last = None;
-        self.was_playing = false;
+        self.next = None;
         self.voices.iter_mut().for_each(|voice| voice.key_up(false));
     }
 
@@ -515,8 +533,7 @@ impl AudioProcessor for Player {
             (now, notes) = notes.split_at(notes.partition_point(|note| note.offset as usize <= at));
             // What a curve says counts for the notes of the same frame, and comes behind them.
             for is_knob in [true, false] {
-                if !is_knob && self.was_playing != transport.playing {
-                    self.was_playing = transport.playing;
+                if !is_knob && at == 0 && self.is_elsewhere(transport) {
                     self.start(transport);
                 }
                 for event in now {
@@ -527,7 +544,7 @@ impl AudioProcessor for Player {
             }
             if self.done == STEP {
                 self.done = 0;
-                self.step(transport, at);
+                self.step(transport, at as i64);
             }
             let next = (notes.first()).map_or(left.len(), |note| note.offset as usize);
             let frames = (next.min(left.len()) - at).min((STEP - self.done) / 2);
@@ -536,6 +553,8 @@ impl AudioProcessor for Player {
             self.done += 2 * frames;
             at = end;
         }
+        let next = transport.position_samples + left.len() as i64;
+        self.next = transport.playing.then_some(next);
         self.show(left.len());
     }
 }
