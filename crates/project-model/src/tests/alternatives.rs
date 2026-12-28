@@ -1,6 +1,6 @@
 //! Several versions of a song beside each other, alone and together.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -10,8 +10,8 @@ use crate::alternatives::with_largest;
 use crate::change::MixEdit;
 use crate::project_folder::{ProjectFolder, read_log};
 use crate::{
-    Agent, AllSongs, Alternative, ChangeId, ChangeKind, ControlKind, Document, EditError,
-    NEWEST_FORMAT, NewControl, Outcome, UndoScope,
+    Agent, AllSongs, Alternative, ChangeId, ChangeKind, ClipTarget, ControlKind, Document,
+    EditError, NEWEST_FORMAT, NewControl, Outcome, UndoScope,
 };
 
 fn session(index: usize) -> u64 {
@@ -486,6 +486,95 @@ fn a_new_server_gets_all_alternatives_in_the_order_of_the_old_one() {
     band.sync_all();
 }
 
+/// Anna shares a song in which only Ben works in “Slow”.
+fn slow_of_ben(scratch: &Scratch) -> (Band, ChangeId) {
+    let mut band = band(scratch, 2);
+    let track = plain_track(&mut band.editors[0]);
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let slow = ben.new_alternative("Slow").unwrap();
+    ben.open_alternative(ChangeId::MAIN).unwrap();
+    ben.rename_alternative(slow, "Slower").unwrap();
+    ben.open_alternative(slow).unwrap();
+    ben.rename_track(track, "Lead").unwrap();
+    (band, slow)
+}
+
+#[test]
+fn what_somebody_else_has_made_does_not_come_only_from_here() {
+    let scratch = Scratch::new("alternative-own");
+    let (mut band, slow) = slow_of_ben(&scratch);
+    let is_own = Editor::has_own_alternatives;
+    assert!(is_own(&band.editors[1]), "nobody has it yet");
+    band.sync_all_in_main();
+    for (who, e) in band.editors.drain(..).enumerate() {
+        assert!(!is_own(&e));
+        let (mut e, _) = reopen(e, 1);
+        assert!(!is_own(&e));
+        // Everybody still has it, also if the next server has not numbered it yet.
+        e.leave_server().unwrap();
+        assert!(!is_own(&e));
+        let (mut e, _) = reopen(e, 2);
+        assert!(!is_own(&e));
+        e.open_alternative(slow).unwrap();
+        assert!(!is_own(&e), "this was only a look");
+
+        // No server knows this one. But what is in it has not been made here.
+        let copy = scratch.0.join(format!("{who} Copy.moss"));
+        let original = e.folder().unwrap().path().to_owned();
+        e.save_as(&copy).unwrap();
+        assert_eq!(is_own(&e), who == 1);
+        let (mut e, _) = reopen(e, 3);
+        assert_eq!(is_own(&e), who == 1);
+        e.audio_track();
+        assert!(is_own(&e), "she has worked in “Slower”");
+
+        let work: [fn(&mut Editor, ChangeId); 3] = [
+            |e, _| {
+                e.audio_track();
+            },
+            |e, slow| e.delete_alternative(slow).unwrap(),
+            |e, _| {
+                e.new_alternative("Mine").unwrap();
+            },
+        ];
+        for (n, work) in (4..).zip(work) {
+            let bytes = fs::read(original.join("changes.log")).unwrap();
+            let (me, clock) = (person(who), Clock::fixed(1_000_000));
+            let (mut e, _) = Editor::open_with(&original, me, n << 40, clock).unwrap();
+            work(&mut e, slow);
+            assert!(is_own(&e));
+            drop(e);
+            fs::write(original.join("changes.log"), bytes).unwrap();
+        }
+    }
+}
+
+/// Moss has written a change of Ben's, and then the disk was full or the power was gone.
+#[test]
+fn what_has_lost_its_number_does_not_come_from_here() {
+    let scratch = Scratch::new("alternative-number-lost");
+    let (mut band, _) = slow_of_ben(&scratch);
+    band.sync_all_in_main();
+    let anna = band.editors.remove(0);
+    let log = anna.folder().unwrap().path().join("changes.log");
+    let mut bytes = fs::read(&log).unwrap();
+    let ends = (8..bytes.len()).map(|cut| read_log(&bytes[..cut]).unwrap().1);
+    let end = ends.max().unwrap();
+    bytes.truncate(end);
+    fs::write(&log, bytes).unwrap();
+    let (anna, _) = reopen(anna, 1);
+    assert_eq!(anna.unsent().count(), 1);
+    assert!(!anna.has_own_alternatives());
+    band.editors.insert(0, anna);
+    band.sync(0);
+    let anna = &band.editors[0];
+    assert_eq!(
+        (anna.unsent().count(), anna.seen()),
+        (0, band.server.len() as u64)
+    );
+}
+
 /// Two people move sections at the same time, and somebody makes an alternative of that before
 /// the later one is taken back.
 fn crossed(scratch: &Scratch) -> (Band, ChangeId, ChangeId) {
@@ -776,6 +865,36 @@ fn cut_off(scratch: &Scratch) -> (Band, TrackId, ClipId) {
     let ben = &mut band.editors[1];
     ben.trim_right(&[(region, 2 * BAR)]).unwrap();
     (band, track, region)
+}
+
+/// Another version of Moss has left somebody in “Slow”, where an edit of theirs has crossed one of
+/// the other's. What Moss does about that at the next start is no work of theirs, so the song can
+/// still be shared from Main.
+#[test]
+fn what_moss_settles_in_an_alternative_does_not_come_only_from_here() {
+    let scratch = Scratch::new("alternative-settled-by-moss");
+    let (mut crossed, _, _) = cut_off(&scratch);
+    crossed.sync(1);
+    crossed.sync(0);
+    let slow = crossed.editors[1].new_alternative("Slow").unwrap();
+    crossed.sync_all_in_main();
+    let anna = (crossed.editors.remove(0), slow, Outcome::Recovered);
+
+    let scratch = Scratch::new("alternative-taken-back-by-moss");
+    let (mut crossed, slow) = joined(&scratch);
+    crossed.sync(1);
+    let ben = (crossed.editors.remove(1), slow, Outcome::TakenBack);
+    for (mut e, slow, outcome) in [anna, ben] {
+        e.open_alternative(slow).unwrap();
+        let (mut e, _) = reopen(e, 1);
+        assert_eq!((e.alternative(), e.unsent().count()), (slow, 0));
+        assert_eq!(outcomes(&mut e), [outcome]);
+        assert!(e.unsent().count() > 0);
+        for id in [slow, ChangeId::MAIN] {
+            e.open_alternative(id).unwrap();
+            assert!(!e.has_own_alternatives());
+        }
+    }
 }
 
 /// Does something that nobody else gets, because it is too large.
@@ -1324,6 +1443,69 @@ fn a_file_that_a_closed_alternative_plays_is_used() {
     e.open_alternative(ChangeId::MAIN).unwrap();
     e.delete_alternative(slow).unwrap();
     assert_eq!(used_by(&e), (0, vec![slow]));
+}
+
+#[test]
+fn a_closed_alternative_needs_its_recordings_and_the_settings_of_its_plugins() {
+    let scratch = Scratch::new("alternative-needs");
+    let mut e = create(&scratch.project(), 0);
+    let track = e.audio_track();
+    assert_eq!(e.files_elsewhere(), BTreeSet::new());
+    let slow = e.new_alternative("Slow").unwrap();
+    e.add_recording(track, two_bars(1), 0, 0, "Verse").unwrap();
+    let tape = plugin("Tape", false);
+    e.add_slot(track, tape, None, Some(hash(3))).unwrap();
+    assert_eq!(e.files_elsewhere(), BTreeSet::new(), "it is open");
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    let needed = BTreeSet::from([hash(1), hash(3)]);
+    assert_eq!(e.files_elsewhere(), needed);
+    e.delete_alternative(slow).unwrap();
+    assert_eq!(e.files_elsewhere(), needed, "it can come back");
+}
+
+/// Anna moves a region to an empty track, and Ben's instrument goes on playing it, also when his
+/// track is gone.
+#[test]
+fn a_closed_alternative_needs_the_settings_of_a_borrowed_instrument() {
+    let scratch = Scratch::new("alternative-borrows");
+    let mut band = band(&scratch, 2);
+    let ben = &mut band.editors[1];
+    let keys = ben.synth_track("Keys");
+    let slot = ben.project().instrument(keys).unwrap().id;
+    ben.set_slot_state(slot, hash(3)).unwrap();
+    let clip = ben.chords(keys, 0, BAR);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let track = plain_track(anna);
+    let slow = anna.new_alternative("Slow").unwrap();
+    let start = 0;
+    (anna.move_clips(&[ClipTarget { clip, track, start }])).unwrap();
+    anna.delete_tracks(&[keys]).unwrap();
+    assert_eq!(anna.project().clip(clip).unwrap().sound_from, keys);
+    anna.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(anna.files_elsewhere(), BTreeSet::from([hash(3)]));
+
+    anna.open_alternative(slow).unwrap();
+    anna.delete_clips(&[clip]).unwrap();
+    anna.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(anna.files_elsewhere(), BTreeSet::new(), "nothing plays it");
+}
+
+/// Ben has not heard yet that Anna has deleted a region, and makes an alternative that has it.
+#[test]
+fn a_file_is_used_by_an_alternative_that_has_just_come() {
+    let scratch = Scratch::new("alternative-files-shared");
+    let mut band = band(&scratch, 2);
+    let anna = &mut band.editors[0];
+    let track = anna.audio_track();
+    let clip = anna.add_recording(track, two_bars(1), 0, 0, "Verse");
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    anna.delete_clips(&[clip.unwrap()]).unwrap();
+    assert!(!anna.audio_files()[0].is_used());
+    let slow = band.editors[1].new_alternative("Slow").unwrap();
+    band.sync_all_in_main();
+    assert_eq!(band.editors[0].audio_files()[0].alternatives, [slow]);
 }
 
 /// Nobody can say what plays in one that a newer Moss has edited. So no file is unused.

@@ -756,6 +756,14 @@ impl Project {
         self.strips.get(&track).map_or(&[], Vec::as_slice)
     }
 
+    /// Those of all strips, and those of deleted tracks whose instrument a region still uses.
+    pub fn slots_in_use(&self) -> impl Iterator<Item = &Slot> {
+        let strips = self.strips_in_order().into_iter().map(|track| track.id);
+        let played: BTreeSet<_> = self.clips().map(|clip| clip.sound_from).collect();
+        let gone = played.into_iter().filter(|id| self.track(*id).is_none());
+        strips.chain(gone).flat_map(|track| self.slots(track))
+    }
+
     pub fn slot(&self, id: SlotId) -> Option<&Slot> {
         self.slots.get(&id)
     }

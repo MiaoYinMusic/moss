@@ -151,8 +151,9 @@ impl AlternativePictures {
 
     fn is_due(&self, cx: &Context<Self>) -> bool {
         let w = self.document.read(cx);
-        let editor = w.session().editor();
-        let was_left = self.open != Some(editor.alternative()) && editor.alternatives().len() > 1;
+        let session = w.session();
+        let was_left =
+            self.open != Some(session.editor().alternative()) && session.alternatives().len() > 1;
         let mut missing = self.known.values().flat_map(|it| &it.missing);
         let mut has_come = || missing.any(|file| w.peaks(*file).is_some());
         // Each file that comes could be in all of them.
