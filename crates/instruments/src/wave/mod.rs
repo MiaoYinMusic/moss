@@ -113,7 +113,7 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
         room: Box::default(),
         echoes: vec![[0.; 2]; ROOM * ECHOES].into(),
         halves: Default::default(),
-        effects: Effects,
+        effects: Effects::new(sample_rate_or_default(rate)),
         level: None,
         done: STEP,
         keys: [0; 128],
@@ -277,7 +277,7 @@ impl Player {
             *pitch = newest.pitch;
         }
         self.halves.iter_mut().for_each(Half::settle);
-        self.effects.next(self.matrix.last());
+        self.effects.next(self.matrix.last(), transport, at);
         let level = db(self.knob(4000)) as f32;
         let before = self.level.unwrap_or(Ramp::still(level));
         self.level = Some(before.to(level));
@@ -427,7 +427,7 @@ impl Player {
     fn cut(&mut self) {
         self.voices.clear();
         self.halves = Default::default();
-        self.effects = Effects;
+        self.effects.silence();
     }
 
     /// Behind a block of so many frames, if somebody looks.
@@ -490,6 +490,10 @@ fn from_0_to_1(value: f32) -> f64 {
 }
 
 impl AudioProcessor for Player {
+    fn has_pending_echo(&self) -> bool {
+        self.effects.has_pending_echo()
+    }
+
     fn silence(&mut self) {
         self.reset();
         self.cut();

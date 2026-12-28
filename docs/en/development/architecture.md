@@ -23,7 +23,7 @@ app ──► actions ──► project-session ──► project-model
  ├──► ui-kit → sound-kit │
  └──► project-session    ├──► plugin-host ──► audio-engine
                          ├──► effects ──► sound-kit, audio-engine
-                         ├──► instruments ──► sound-kit, audio-engine, project-model
+                         ├──► instruments ──► sound-kit, audio-engine, project-model, effects
                          ├──► media-files, midi-input, time-stretch
                          ├──► voice-chat
                          └──► sharing ──► sharing-network

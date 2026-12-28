@@ -14,6 +14,8 @@ const KEYS: [u8; 16] = [
 ];
 /// Position, Warp Amount, Width and Level of both oscillators.
 const MOVING: [u32; 8] = [4102, 4104, 4111, 4115, 4132, 4134, 4141, 4145];
+/// The switches of the effects.
+const EFFECTS: [u16; 7] = [6000, 6100, 6200, 6300, 6400, 6500, 6600];
 /// Tracks, notes and unison.
 const SIZES: [(usize, usize, usize); 6] = [
     (1, 1, 1),
@@ -100,6 +102,22 @@ fn synths(warp: usize, tracks: usize, notes: usize, unison: usize) -> Vec<Synth>
             synth
         })
         .collect()
+}
+
+/// In percent of one core, for one track with a chord of eight notes, with these switches on.
+fn effects(on: &[u16]) -> f64 {
+    let on: Vec<_> = on.iter().map(|id| (*id, 1.)).collect();
+    let mut synth = Synth::new(&on);
+    synth.next(&chord(8, 0));
+    let mut second = || {
+        let start = Instant::now();
+        for _ in 0..RATE / BLOCK {
+            synth.next(&[]);
+            black_box(&synth.sound);
+        }
+        start.elapsed().as_secs_f64() * 100.
+    };
+    (0..20).map(|_| second()).fold(f64::MAX, f64::min)
 }
 
 /// So many semitones higher than written.
@@ -215,4 +233,11 @@ fn main() {
     print(cost);
     println!("The same in the block in which a new chord takes all voices, the fastest of 200.");
     print(change);
+    println!("What the effects add to one track:");
+    let none = effects(&[]);
+    for id in EFFECTS {
+        let name = Instrument::WaveSynth.parameter(id).unwrap().group;
+        println!("{name:11}{:>11.2}", effects(&[id]) - none);
+    }
+    println!("{:11}{:>11.2}", "All", effects(&EFFECTS) - none);
 }

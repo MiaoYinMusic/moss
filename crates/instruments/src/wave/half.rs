@@ -5,7 +5,7 @@ use super::step::settle;
 /// One channel of the filter that takes away what lies above the song: two chains of all-pass
 /// filters, which agree on the lower half of the spectrum and cancel each other in the upper.
 /// At 48 kHz it is flat up to 20 kHz, and from 28 kHz on 100 dB are gone.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Half {
     first: [[f32; 2]; 4],
     second: [[f32; 2]; 4],
@@ -19,6 +19,15 @@ impl Half {
     #[inline(always)]
     pub fn down(&mut self, first: f32, second: f32) -> f32 {
         0.5 * (chain(&mut self.first, &FIRST, first) + chain(&mut self.second, &SECOND, second))
+    }
+
+    /// The way back: one sample in, and two at twice the rate out.
+    #[inline(always)]
+    pub fn up(&mut self, x: f32) -> [f32; 2] {
+        [
+            chain(&mut self.second, &SECOND, x),
+            chain(&mut self.first, &FIRST, x),
+        ]
     }
 
     /// Between two steps, see [`settle`].

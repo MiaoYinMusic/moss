@@ -309,6 +309,16 @@ impl Values {
     pub fn of(&self, id: u16) -> f64 {
         self.0[number(id)]
     }
+
+    /// All at their defaults but these.
+    #[cfg(test)]
+    pub fn with(knobs: &[(u16, f64)]) -> Self {
+        let mut values = Self(KNOBS.each_ref().map(|knob| knob.default));
+        for (id, value) in knobs {
+            values.0[number(*id)] = *value;
+        }
+        values
+    }
 }
 
 /// Where the knob with this id is in [`KNOBS`].
