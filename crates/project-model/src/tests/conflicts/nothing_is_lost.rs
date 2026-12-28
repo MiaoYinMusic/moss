@@ -1325,6 +1325,32 @@ fn write_old_log(name: &str, song: &Path) {
     std::fs::copy(Path::new(old).join(name), song.join("changes.log")).unwrap();
 }
 
+/// Where each record of `changes.log` behind this place ends.
+fn ends_of_records(log: &[u8], mut at: usize) -> Vec<usize> {
+    let mut ends = Vec::new();
+    while let Some((length, _)) = log[at..].split_first_chunk::<4>() {
+        at += 8 + u32::from_le_bytes(*length) as usize;
+        ends.push(at);
+    }
+    ends
+}
+
+/// As 0.2.13 would have saved it: without what is expected to go.
+fn without_going(song: &Path) {
+    let path = song.join("changes.log");
+    let log = std::fs::read(&path).unwrap();
+    let mut start = 8;
+    let mut old = log[..start].to_vec();
+    for end in ends_of_records(&log, start) {
+        let record = &log[start..end];
+        if record[8] != 7 {
+            old.extend(record);
+        }
+        start = end;
+    }
+    std::fs::write(path, old).unwrap();
+}
+
 fn after_later_edits(name: &str, act: impl Fn(&mut Band, &Way)) {
     for order in [[0, 1], [1, 0]] {
         let scratch = Scratch::new(name);
@@ -1901,16 +1927,6 @@ fn a_newer_record_of_what_is_expected_to_go_is_skipped() {
     }
 }
 
-/// Where each record of `changes.log` behind this place ends.
-fn ends_of_records(log: &[u8], mut at: usize) -> Vec<usize> {
-    let mut ends = Vec::new();
-    while let Some((length, _)) = log[at..].split_first_chunk::<4>() {
-        at += 8 + u32::from_le_bytes(*length) as usize;
-        ends.push(at);
-    }
-    ends
-}
-
 /// Anna has joined two regions again that she had cut. Ben has deleted the first half of each
 /// meanwhile, so her Moss takes back both joins, or the second halves would be gone, too. It
 /// crashes when only some of that is on the disk. Or the disk is full, and she works on before she
@@ -2005,9 +2021,15 @@ fn only_what_is_taken_back_takes_a_walk_through_the_history() {
 }
 
 /// Carla has joined regions, started Moss again and joined the result with another one, all
-/// without a connection. Those are not two people at the same moment, and both joins stay.
+/// without a connection. Those are not two people at the same moment, and both joins stay. Anna's
+/// Moss knows that when it is started again, also if 0.2.13 has been told of the joins.
 #[test]
 fn joins_before_and_after_a_restart_do_not_cross() {
+    joined_around_a_restart(false);
+    joined_around_a_restart(true);
+}
+
+fn joined_around_a_restart(is_old: bool) {
     let of_carla = Scratch::new("joined-before-and-after");
     let of_anna = Scratch::new("told-of-both-joins");
     let mut band = Band::new(3);
@@ -2034,6 +2056,9 @@ fn joins_before_and_after_a_restart_do_not_cross() {
     let anna = &mut band.editors[0];
     let source = anna.project().clip(joined).unwrap().source;
     anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+    if is_old {
+        without_going(&of_anna.project());
+    }
     reopen(&mut band, 0, &of_anna);
     let ben = &mut band.editors[1];
     let joined = ben.join_clips(&[joined, clips[3]]).unwrap();
@@ -2095,6 +2120,40 @@ fn two_computers_of_one_person_cross_while_the_song_is_opened_again() {
             assert_eq!(regions_after(first, is_closed), expected, "{is_closed}");
         }
     }
+}
+
+/// Ben's join comes before the server has got what Anna has done to one of these regions, so she is
+/// told later. She goes on, and closes the song before that. What she has done since is no sign
+/// that she knows it.
+#[test]
+fn what_waits_for_the_server_is_told_at_the_next_start() {
+    let scratch = Scratch::new("waits-for-the-server");
+    let mut band = Band::new(2);
+    on_disk(&mut band, 0, &scratch);
+    let anna = &mut band.editors[0];
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+    let keys = keys.unwrap();
+    let clips = [0, BAR, 4 * BAR].map(|start| anna.chords(keys, start, BAR));
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    let anna = &mut band.editors[0];
+    anna.split_clips(&clips[2..], 4 * BAR + BEAT).unwrap();
+    anna.set_clip_gain(&clips[1..2], -3.0).unwrap();
+    band.editors[1].join_clips(&clips[..2]).unwrap();
+    band.sync(1);
+    let anna = &mut band.editors[0];
+    let news = (1..).zip(band.server.iter().cloned());
+    anna.receive(news.skip(anna.seen() as usize)).unwrap();
+    assert_eq!(anna.settle_crossings().unwrap(), []);
+    anna.rename_track(keys, "Piano").unwrap();
+    // The server gets it during a recording, when nothing is looked at.
+    band.sync(0);
+    reopen(&mut band, 0, &scratch);
+    let told = way.settle(&mut band);
+    assert_eq!(outcomes(&told[0]), [Outcome::Lost]);
 }
 
 #[test]

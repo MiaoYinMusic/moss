@@ -907,11 +907,24 @@ fn what_i_expect_to_go_can_still_stay_where_i_go() {
         band.editors[0].open_alternative(slow).unwrap();
         slow
     };
-    let ways: [(&str, Way); 4] = [
+    // What becomes of it in Main says nothing about the other one.
+    let go_after_he_has_decided = |band: &mut Band, _| {
+        let slow = band.editors[0].new_alternative("Slow").unwrap();
+        go_to(band, ChangeId::MAIN);
+        for who in [0, 1, 0] {
+            band.sync(who);
+            outcomes(&mut band.editors[who]);
+            band.sync(who);
+        }
+        band.editors[0].open_alternative(slow).unwrap();
+        slow
+    };
+    let ways: [(&str, Way); 5] = [
         ("stay", stay),
         ("go", go),
         ("come back", come_back),
         ("go after a large step", go_after_a_large_step),
+        ("go after he has decided", go_after_he_has_decided),
     ];
     let bends = ways.map(|(name, way)| {
         let scratch = Scratch::new("alternative-expected-to-go");
