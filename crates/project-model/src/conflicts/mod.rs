@@ -99,11 +99,10 @@ pub(crate) struct Looked {
     /// Steps of others that their authors' computers are about to take back, and the one
     /// because of which. They must not hide anything.
     going: BTreeMap<usize, usize>,
-    /// Steps before this one have been looked through for `going`, and the log says so. If 0.2.13
-    /// has written it, this is before `told`.
+    /// Steps before this one have been looked through for `going`. After the start this is what
+    /// the log says, so it can be before `told` if 0.2.13 has looked at some.
     searched: usize,
-    /// What the log says about `told` and `told_elsewhere`, and about `going`.
-    written_told: (usize, usize),
+    /// What the log says about `going`.
     written_going: BTreeMap<usize, usize>,
     /// Takings back before this step are compared with all that is older.
     renewed: usize,
@@ -709,9 +708,15 @@ impl Editor {
     /// Whose Moss probably still has to take something back that does not fit together with the
     /// edit of somebody else. Nobody can do it for them.
     pub fn awaited(&self) -> BTreeSet<PersonId> {
-        let going = self.looked.going.iter();
-        let going = going.filter(|(place, reason)| self.are_of_two(**place, **reason));
-        going.map(|(place, _)| self.author_of(*place)).collect()
+        let going = self.crossed_going().into_keys();
+        going.map(|place| self.author_of(place)).collect()
+    }
+
+    /// Those of [`Looked::going`] about which the next start has to know.
+    fn crossed_going(&self) -> BTreeMap<usize, usize> {
+        let mut going = self.looked.going.clone();
+        going.retain(|place, reason| self.are_of_two(*place, *reason));
+        going
     }
 
     /// What somebody has done before and after they started Moss again looks crossed when it
@@ -764,9 +769,15 @@ impl Editor {
         }
         let end = self.first_open().unwrap_or(self.history.steps.len());
         self.told_until(self.alternatives.before(end));
+        // The next start goes on from here. If it looked at the same steps again, it could decide
+        // something else, because the song has changed since then. So the log has to say that they
+        // have been looked at, but not more than that: this happens with each edit that comes.
         let steps = &self.history.steps;
-        let told = steps.iter().take(self.looked.told);
-        let has_come = (told.skip(self.looked.searched)).any(|step| step.has_arrived);
+        let looked_at = steps.iter().take(self.looked.told).skip(self.looked.judged);
+        let has_looked = { looked_at }.any(|step| step.has_arrived);
+        let searched = steps.iter().skip(self.looked.searched);
+        let has_searched =
+            { searched }.any(|step| step.has_arrived && step.change.is_looked_after());
         self.looked = Looked {
             has_news: false,
             waits: self.has_more(),
@@ -774,20 +785,17 @@ impl Editor {
             told_elsewhere: self.looked.told_elsewhere,
             judged: end,
             going: std::mem::take(&mut self.looked.going),
-            searched: self.looked.searched.max(self.looked.told),
-            written_told: self.looked.written_told,
+            searched: self.history.steps.len(),
             written_going: std::mem::take(&mut self.looked.written_going),
             renewed: self.looked.renewed,
             ..Looked::default()
         };
-        // The next start goes on from here. If it looked at the same steps again, it could decide
-        // something else, because the song has changed since then. So it has to know that they
-        // have been looked at, also if nothing is expected to go.
-        if has_come || self.looked.going != self.looked.written_going {
-            self.write_going();
+        let going = self.crossed_going();
+        if has_searched || going != self.looked.written_going {
+            self.write_going(going);
         }
-        let told = (self.looked.told, self.looked.told_elsewhere);
-        if told != self.looked.written_told || !met.is_empty() {
+        // A notice on its own leaves no edit to mark how far we got.
+        if has_looked || !met.is_empty() {
             self.write_told();
         }
         Ok(met.into_iter().map(|met| self.in_words(met)).collect())
@@ -812,7 +820,6 @@ impl Editor {
     /// what I had done when the log said it last, at `told_at`. That is enough for what is told,
     /// but not for what is taken back, see [`Self::losers`].
     pub(crate) fn look_again(&mut self, told_at: usize) {
-        self.looked.written_told = (self.looked.told, self.looked.told_elsewhere);
         self.looked.judged = self.looked.told;
         let mine = self.history.steps[told_at..]
             .iter()
@@ -837,7 +844,6 @@ impl Editor {
         let place = |id| self.history.place(id);
         let going = going.iter();
         let going = going.filter_map(|(id, reason)| Some((place(*id)?, place(*reason)?)));
-        let going = going.filter(|(place, reason)| self.are_of_two(*place, *reason));
         self.looked.going = going.collect();
         self.looked.written_going = self.looked.going.clone();
         self.looked.searched = self.history.steps.len();
@@ -869,22 +875,19 @@ impl Editor {
         let open = self.alternatives.open;
         if let (Some(last), Some(folder)) = (last, self.folder_mut()) {
             // If the disk refuses it, something is told twice. That is better than not now.
-            if folder.told(open, last).is_ok() {
-                self.looked.written_told = told;
-            }
+            folder.told(open, last).ok();
         }
     }
 
-    fn write_going(&mut self) {
+    fn write_going(&mut self, going: BTreeMap<usize, usize>) {
         let id = |place: &usize| self.history.steps[*place].change.id;
-        let going = self.looked.going.iter();
-        let going: Vec<_> = going.map(|(at, reason)| (id(at), id(reason))).collect();
+        let ids = going.iter().map(|(at, reason)| (id(at), id(reason)));
+        let ids: Vec<_> = ids.collect();
         let open = self.alternatives.open;
-        self.looked.searched = self.history.steps.len();
         if let Some(folder) = self.folder_mut()
-            && folder.going(open, &going).is_ok()
+            && folder.going(open, &ids).is_ok()
         {
-            self.looked.written_going = self.looked.going.clone();
+            self.looked.written_going = going;
         }
     }
 
@@ -2315,11 +2318,8 @@ impl Editor {
         // After the start also those that 0.2.13 has looked at: it has not written down what it
         // expects.
         let told = self.looked.told;
-        for (place, step) in steps
-            .iter()
-            .enumerate()
-            .skip(told.min(self.looked.searched))
-        {
+        let first = told.min(self.looked.searched);
+        for (place, step) in steps.iter().enumerate().skip(first) {
             if !step.has_arrived
                 || !step.change.is_looked_after()
                 || history.is_settled(step.change.id)
@@ -2339,7 +2339,7 @@ impl Editor {
             let end = if place < told { place } else { steps.len() };
             let reason = reason.or_else(|| self.will_go(step, &shape, end));
             let reason = reason.filter(|reason| !self.has_gone_on(place, *reason));
-            // As in a log of this version, see [`Self::read_going`].
+            // As in a log of this version, see [`Self::crossed_going`].
             let reason = reason.filter(|at| place >= told || self.are_of_two(place, *at));
             if let Some(reason) = reason {
                 going.insert(place, reason);

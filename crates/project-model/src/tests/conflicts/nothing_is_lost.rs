@@ -1886,10 +1886,11 @@ fn what_0_2_13_has_not_written_down_is_worked_out() {
     assert_eq!(heard, logs.map(|(name, _)| (name, BENT_ONCE.to_vec())));
 }
 
-/// That takes a moment in a long song.
+/// That takes a moment in a long song. In the first one, nobody but Anna has done anything that
+/// can go, so there is nothing to write down.
 #[test]
 fn what_an_older_version_has_not_written_down_is_worked_out_once() {
-    for name in ["0.2.8/settled-join", "0.2.13/alone"] {
+    for (name, count) in [("0.2.8/settled-join", 0), ("0.2.13/alone", 1)] {
         let scratch = Scratch::new("worked-out-once");
         write_old_log(&format!("{name}.log"), &scratch.project());
         let logs = [(); 3].map(|()| {
@@ -1899,7 +1900,11 @@ fn what_an_older_version_has_not_written_down_is_worked_out_once() {
         });
         let is_going = |logged: &Logged| matches!(logged, Logged::Going(..));
         let written = read_log(&logs[0]).unwrap().0;
-        assert_eq!(written.into_iter().filter(is_going).count(), 1, "{name}");
+        assert_eq!(
+            written.into_iter().filter(is_going).count(),
+            count,
+            "{name}"
+        );
         assert!(logs[1] == logs[0] && logs[2] == logs[0], "{name}");
     }
 }
