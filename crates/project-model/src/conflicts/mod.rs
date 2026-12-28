@@ -634,7 +634,7 @@ impl Change {
     }
 
     /// Whether somebody has done it, and may miss it.
-    fn is_work(&self) -> bool {
+    pub(crate) fn is_work(&self) -> bool {
         self.takes_back().is_none()
             && !matches!(
                 self.kind,

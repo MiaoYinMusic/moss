@@ -486,6 +486,92 @@ fn a_new_server_gets_all_alternatives_in_the_order_of_the_old_one() {
     band.sync_all();
 }
 
+/// Anna shares a song in which only Ben works in “Slow”.
+fn slow_of_ben(scratch: &Scratch) -> (Band, ChangeId) {
+    let mut band = band(scratch, 2);
+    let track = plain_track(&mut band.editors[0]);
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let slow = ben.new_alternative("Slow").unwrap();
+    ben.open_alternative(ChangeId::MAIN).unwrap();
+    ben.rename_alternative(slow, "Slower").unwrap();
+    ben.open_alternative(slow).unwrap();
+    ben.rename_track(track, "Lead").unwrap();
+    (band, slow)
+}
+
+#[test]
+fn what_somebody_else_has_made_does_not_come_only_from_here() {
+    let scratch = Scratch::new("alternative-own");
+    let (mut band, slow) = slow_of_ben(&scratch);
+    let is_own = Editor::has_own_alternatives;
+    assert!(is_own(&band.editors[1]), "nobody has it yet");
+    band.sync_all_in_main();
+    for (who, e) in band.editors.drain(..).enumerate() {
+        assert!(!is_own(&e));
+        let (mut e, _) = reopen(e, 1);
+        assert!(!is_own(&e));
+        // Everybody still has it, also if the next server has not numbered it yet.
+        e.leave_server().unwrap();
+        assert!(!is_own(&e));
+        let (mut e, _) = reopen(e, 2);
+        assert!(!is_own(&e));
+        e.open_alternative(slow).unwrap();
+        assert!(!is_own(&e), "this was only a look");
+
+        let copy = scratch.0.join(format!("{who} Copy.moss"));
+        let original = e.folder().unwrap().path().to_owned();
+        e.save_as(&copy).unwrap();
+        assert!(is_own(&e), "nobody else has this one");
+        let (e, _) = reopen(e, 3);
+        assert!(is_own(&e));
+
+        let work: [fn(&mut Editor, ChangeId); 3] = [
+            |e, _| {
+                e.audio_track();
+            },
+            |e, slow| e.delete_alternative(slow).unwrap(),
+            |e, _| {
+                e.new_alternative("Mine").unwrap();
+            },
+        ];
+        for (n, work) in (4..).zip(work) {
+            let bytes = fs::read(original.join("changes.log")).unwrap();
+            let (me, clock) = (person(who), Clock::fixed(1_000_000));
+            let (mut e, _) = Editor::open_with(&original, me, n << 40, clock).unwrap();
+            work(&mut e, slow);
+            assert!(is_own(&e));
+            drop(e);
+            fs::write(original.join("changes.log"), bytes).unwrap();
+        }
+    }
+}
+
+/// Moss has written a change of Ben's, and then the disk was full or the power was gone.
+#[test]
+fn what_has_lost_its_number_does_not_come_from_here() {
+    let scratch = Scratch::new("alternative-number-lost");
+    let (mut band, _) = slow_of_ben(&scratch);
+    band.sync_all_in_main();
+    let anna = band.editors.remove(0);
+    let log = anna.folder().unwrap().path().join("changes.log");
+    let mut bytes = fs::read(&log).unwrap();
+    let ends = (8..bytes.len()).map(|cut| read_log(&bytes[..cut]).unwrap().1);
+    let end = ends.max().unwrap();
+    bytes.truncate(end);
+    fs::write(&log, bytes).unwrap();
+    let (anna, _) = reopen(anna, 1);
+    assert_eq!(anna.unsent().count(), 1);
+    assert!(!anna.has_own_alternatives());
+    band.editors.insert(0, anna);
+    band.sync(0);
+    let anna = &band.editors[0];
+    assert_eq!(
+        (anna.unsent().count(), anna.seen()),
+        (0, band.server.len() as u64)
+    );
+}
+
 /// Two people move sections at the same time, and somebody makes an alternative of that before
 /// the later one is taken back.
 fn crossed(scratch: &Scratch) -> (Band, ChangeId, ChangeId) {

@@ -223,6 +223,16 @@ impl Change {
         change.author.person = person;
         Some(change)
     }
+
+    /// Whether this person has done something in an alternative or with the list. The change is
+    /// as it is stored.
+    fn is_work_elsewhere(&self, by: PersonId) -> bool {
+        let made = match self.packed() {
+            Some((_, bytes)) => self.unpack(bytes).ok().filter(Self::is_work),
+            None => self.with_author(),
+        };
+        made.is_some_and(|made| made.author.person == by)
+    }
 }
 
 /// A version of the song, see [`Editor::alternatives`].
@@ -300,14 +310,14 @@ pub(crate) struct Alternatives {
     too_new: Vec<ChangeId>,
     /// Something in the open one cannot be read.
     locked: Option<ChangeError>,
-    /// The audio files of the closed ones, and what was open and how many changes were closed
-    /// when they were looked up. See [`Editor::add_uses_elsewhere`].
+    /// The audio files of the closed ones, and what was open and how many changes were closed and
+    /// alternatives there when they were looked up. See [`Editor::add_uses_elsewhere`].
     files: RefCell<Option<FilesOfClosed>>,
 }
 
 /// `None` for one that a newer Moss has edited: nobody can say what plays in there.
 type FilesOfClosed = (
-    (ChangeId, usize),
+    (ChangeId, usize, usize),
     Vec<(ChangeId, Option<BTreeSet<FileHash>>)>,
 );
 
@@ -753,6 +763,23 @@ impl Editor {
         a_name(name)
     }
 
+    /// Whether something about alternatives comes only from here: all of it if nobody else has
+    /// this song. In a shared one, it is what I have done and no server has numbered. If the
+    /// number of what somebody else has done is not on the disk, the server says it again. And
+    /// what Moss does by itself when I look into one, such as writing my name there, is no
+    /// change that anybody misses.
+    ///
+    /// It can read the whole history.
+    pub fn has_own_alternatives(&self) -> bool {
+        if self.alternatives.is_empty() || !self.is_shared() {
+            return !self.alternatives.is_empty();
+        }
+        let mut all = self.alternatives.with(&self.history.steps);
+        all.any(|it| {
+            it.number.or(it.former_number).is_none() && it.change.is_work_elsewhere(self.me)
+        })
+    }
+
     /// When something was changed last in an alternative, or when it was made.
     pub fn last_change(&self, id: ChangeId) -> ChangeId {
         self.last_changes().get(&id).copied().unwrap_or(id)
@@ -767,9 +794,10 @@ impl Editor {
     /// The files that other alternatives play than the open one, or may play, also deleted ones,
     /// which can come back.
     pub(crate) fn add_uses_elsewhere(&self, files: &mut HashMap<FileHash, AudioFile>) {
-        let key = (self.alternatives.open, self.alternatives.count());
-        let mut found = self.alternatives.files.borrow_mut();
-        // What is closed does not change while this one is open.
+        let all = &self.alternatives;
+        let key = (all.open, all.count(), all.begins.len());
+        let mut found = all.files.borrow_mut();
+        // While this one is open, the others change only by what somebody else has done.
         if found.as_ref().is_none_or(|(made_for, _)| *made_for != key) {
             let closed = self.alternatives.ids().filter(|id| *id != key.0);
             let heard = closed.map(|id| {
