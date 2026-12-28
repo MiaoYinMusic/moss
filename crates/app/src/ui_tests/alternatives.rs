@@ -457,6 +457,24 @@ fn a_new_alternative_warns_as_long_as_the_song_can_be_shared(cx: &mut TestAppCon
     }
 }
 
+/// A copy can be shared, also if Main is not open now.
+#[gpui::test]
+fn a_new_alternative_warns_in_a_copy_that_has_those_of_others(cx: &mut TestAppContext) {
+    let mut r = shared_with_ben(cx);
+    let copy = r.parts.folder().join("Copy.moss");
+    let save = |w: &mut Workspace| w.session_mut().save_as(&copy).unwrap();
+    r.document.update(r.cx, |w, _| save(w));
+    r.tick();
+    let slow = r.alternatives()[1].id;
+    for id in [ChangeId::MAIN, slow] {
+        r.open_alternative(id);
+        r.cx.dispatch_action(NewAlternative);
+        r.frames();
+        assert!(r.is_shown("alternative-warning"), "{}", r.open_name());
+        r.type_keys("escape");
+    }
+}
+
 #[gpui::test]
 fn whoever_records_hears_why_no_other_one_can_be_opened(cx: &mut TestAppContext) {
     let mut r = song(&["Slow"], cx);

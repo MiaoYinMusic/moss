@@ -255,7 +255,9 @@ impl NewDialog {
 
 impl Render for NewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_share = self.document.read(cx).session().check_sharing().is_ok();
+        let editor = self.document.read(cx).session().editor();
+        // Also if another one than Main is open now.
+        let can_share = !editor.has_own_alternatives();
         let hint = t!(
             "It begins with the song as it is now. What you change in it stays out of the other \
              alternatives."
