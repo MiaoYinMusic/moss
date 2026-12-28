@@ -503,3 +503,38 @@ fn a_note_ends_although_a_field_has_the_keys(cx: &mut TestAppContext) {
     });
     assert_eq!(name, "");
 }
+
+/// The dialog would take the region from the pointer, and it would stay where it was.
+#[gpui::test]
+fn a_dialog_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("alt-'", false);
+    for key in [
+        "shift-cmd-d",
+        "alt-cmd-n",
+        "cmd-backspace",
+        "shift-enter",
+        "alt-shift-r",
+        "shift-'",
+    ] {
+        let (_, start) = r.clip(DRUMS);
+        let from = r.at(start + BAR / 8, 1);
+        let to = r.at(start + BAR + BAR / 8, 1);
+        r.drag_moves(from, from + (to - from) * 0.5, Modifiers::default());
+        r.press(key, false);
+        r.frames();
+        assert!(r.timeline(|t| t.dialog.is_none()), "{key}");
+        let told = r.told();
+        let wanted = "Let go of what you are dragging first.";
+        assert_eq!(told.as_deref(), Some(wanted), "{key}");
+        r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        assert_eq!(r.clip(DRUMS).1, start + BAR, "{key}");
+
+        r.press(key, false);
+        r.frames();
+        assert!(r.timeline(|t| t.dialog.is_some()), "{key}");
+        r.press("escape", false);
+        r.frames();
+    }
+}

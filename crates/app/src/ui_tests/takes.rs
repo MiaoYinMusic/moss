@@ -9,8 +9,8 @@ use moss_project_session::{AuditionedTake, Instrument, OfflineInput};
 
 use super::*;
 use crate::commands::{
-    CaptureRecording, Command, OVERLAPPING_AUDIO, OVERLAPPING_MIDI, SetOverlappingAudio,
-    SetOverlappingMidi, app_menus,
+    CaptureRecording, Command, OVERLAPPING_AUDIO, OVERLAPPING_MIDI, RenameTake,
+    SetOverlappingAudio, SetOverlappingMidi, app_menus,
 };
 use crate::timeline::takes::{Button, TAKE_HEIGHT};
 
@@ -1462,6 +1462,23 @@ fn the_menu_of_a_take_folder_chooses_renames_and_deletes(cx: &mut TestAppContext
     assert_eq!(pieces.len(), 3);
     let plain = |p: &Project| (pieces.iter()).all(|id| p.clip(*id).unwrap().chosen.is_none());
     assert!(f.rig.project(plain));
+}
+
+/// The others are in `a_dialog_waits_for_the_end_of_a_drag`.
+#[gpui::test]
+fn the_dialog_for_the_name_of_a_take_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
+    let mut f = Folder::new(cx);
+    let from = f.rig.at(f.start + BEAT, f.row);
+    let to = f.rig.at(f.start + BEAT + BAR, f.row);
+    f.rig.drag_moves(from, to, Modifiers::default());
+    f.rig.cx.dispatch_action(RenameTake);
+    f.rig.frames();
+    assert!(f.rig.timeline(|t| t.dialog.is_none()));
+    (f.rig.cx).simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(f.rig.clip(f.clip).1, f.start + BAR);
+    f.rig.cx.dispatch_action(RenameTake);
+    f.rig.frames();
+    assert!(f.rig.timeline(|t| t.dialog.is_some()));
 }
 
 pub(super) fn record_after_drums(cx: &mut TestAppContext, bars: f64) -> (Rig<'_>, ClipId) {
