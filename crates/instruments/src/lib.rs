@@ -122,10 +122,13 @@ fn plain(p: &Parameter, value: f32) -> f64 {
     if let Kind::Range { min, mid, max, .. } = p.kind
         && mid != (min + max) * 0.5
     {
-        // A power of two in all instruments, such as 32 for times and 16 for a cutoff.
+        // A power of two in all instruments, such as 32 for times and 16 for a cutoff. Only the
+        // knobs of effects from the mixer have others, and these effects use the same law.
         let ratio = ((max - mid) / (mid - min)).round() as u32;
-        let power = f64::from(2 * ratio.ilog2());
-        return p.clamp(min + (max - min) * (octaves(t * power) - 1.) / (octaves(power) - 1.));
+        if ratio.is_power_of_two() {
+            let power = f64::from(2 * ratio.ilog2());
+            return p.clamp(min + (max - min) * (octaves(t * power) - 1.) / (octaves(power) - 1.));
+        }
     }
     p.from_unit(t)
 }

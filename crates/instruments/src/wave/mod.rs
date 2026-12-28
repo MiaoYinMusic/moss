@@ -56,7 +56,7 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
         voices: Vec::with_capacity(ROOM),
         room: Box::default(),
         halves: Default::default(),
-        effects: Effects,
+        effects: Effects::new(sample_rate_or_default(rate)),
         level: None,
         done: STEP,
         keys: [0; 128],
@@ -116,7 +116,7 @@ impl Player {
         self.sound.knobs.of(id)
     }
 
-    fn step(&mut self) {
+    fn step(&mut self, transport: &Transport) {
         self.choose_tables();
         self.voices
             .iter_mut()
@@ -127,7 +127,7 @@ impl Player {
             *pitch = newest.pitch;
         }
         self.halves.iter_mut().for_each(Half::settle);
-        self.effects.next(&self.sound.knobs);
+        self.effects.next(&self.sound.knobs, transport);
         let level = db(self.knob(4000)) as f32;
         let before = self.level.unwrap_or(Ramp::still(level));
         self.level = Some(before.to(level));
@@ -283,11 +283,15 @@ impl Player {
 }
 
 impl AudioProcessor for Player {
+    fn has_pending_echo(&self) -> bool {
+        self.effects.has_pending_echo()
+    }
+
     fn silence(&mut self) {
         self.reset();
         self.voices.clear();
         self.halves = Default::default();
-        self.effects = Effects;
+        self.effects.silence();
         self.level = None;
         self.done = STEP;
         self.started = 0;
@@ -330,7 +334,7 @@ impl AudioProcessor for Player {
             }
             if self.done == STEP {
                 self.done = 0;
-                self.step();
+                self.step(transport);
             }
             let next = (notes.first()).map_or(left.len(), |note| note.offset as usize);
             let frames = (next.min(left.len()) - at).min((STEP - self.done) / 2);

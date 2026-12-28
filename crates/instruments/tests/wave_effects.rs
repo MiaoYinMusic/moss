@@ -1,0 +1,497 @@
+//! Check the effects inside the Wave Synth. Those of the mixer use the logarithms of the
+//! system, so nothing here compares with numbers from another computer.
+
+use moss_audio_engine::{
+    AudioProcessor, AudioThreadGuard, CheckedAllocator, NoteEvent,
+    NoteKind::{self, *},
+    Transport, allocation_violations,
+};
+use moss_effects::Effect;
+use moss_instruments::{Instrument, create};
+use std::time::Instant;
+
+#[global_allocator]
+static ALLOCATOR: CheckedAllocator = CheckedAllocator;
+
+const RATE: usize = 48000;
+/// The first id of each group. Its switch is there, and its Place behind it.
+const DELAY: u16 = 6300;
+const REVERB: u16 = 6400;
+const EQ: u16 = 6500;
+const COMPRESSOR: u16 = 6600;
+const ALL: [u16; 4] = [DELAY, REVERB, EQ, COMPRESSOR];
+
+type Knobs<'a> = &'a [(u16, f64)];
+type Sound = [Vec<f32>; 2];
+
+fn event(frame: usize, key: u8, kind: NoteKind) -> NoteEvent {
+    let offset = frame as u32;
+    NoteEvent { offset, key, kind }
+}
+fn on(frame: usize, key: u8) -> NoteEvent {
+    event(frame, key, On { velocity: 1. })
+}
+fn off(frame: usize, key: u8) -> NoteEvent {
+    event(frame, key, Off)
+}
+/// As a curve does it, from 0 to 1.
+fn turn(frame: usize, id: u16, value: f32) -> NoteEvent {
+    let id = id.into();
+    event(frame, 0, Parameter { id, value })
+}
+
+/// A processor in a song at 120 BPM, on the audio thread.
+struct Player {
+    processor: Box<dyn AudioProcessor>,
+    block: usize,
+    playing: bool,
+    frame: usize,
+}
+
+impl Player {
+    fn of(processor: Box<dyn AudioProcessor>) -> Self {
+        Self {
+            processor,
+            block: 512,
+            playing: true,
+            frame: 0,
+        }
+    }
+
+    fn new(knobs: Knobs) -> Self {
+        let (synth, _) = create(Instrument::WaveSynth, RATE as f64, knobs, vec![]);
+        Self::of(synth)
+    }
+
+    /// The events are in order and count from here.
+    fn hear(&mut self, [mut left, mut right]: Sound, events: &[NoteEvent]) -> Sound {
+        for start in (0..left.len()).step_by(self.block) {
+            let end = (start + self.block).min(left.len());
+            let of_block = events
+                .iter()
+                .filter(|e| (start..end).contains(&(e.offset as usize)));
+            let events: Vec<_> = of_block
+                .map(|e| event(e.offset as usize - start, e.key, e.kind))
+                .collect();
+            let transport = Transport {
+                playing: self.playing,
+                bpm: 120.,
+                position_beats: self.frame as f64 * 2. / RATE as f64,
+                time_signature: (4, 4),
+                bar_start_beats: 0.,
+                bar: 0,
+                position_samples: self.frame as i64,
+                continuous_samples: 0,
+                loop_beats: None,
+            };
+            let now = Instant::now();
+            let _guard = AudioThreadGuard::enter();
+            let [left, right] = [&mut left[start..end], &mut right[start..end]];
+            self.processor
+                .process(&transport, &events, now, left, right);
+            self.frame += if self.playing { end - start } else { 0 };
+        }
+        [left, right]
+    }
+
+    fn play(&mut self, frames: usize, events: &[NoteEvent]) -> Sound {
+        self.hear([vec![0.; frames], vec![0.; frames]], events)
+    }
+}
+
+fn play(knobs: Knobs, frames: usize, events: &[NoteEvent]) -> Sound {
+    Player::new(knobs).play(frames, events)
+}
+
+fn rms(samples: &[f32]) -> f64 {
+    let power: f64 = samples.iter().map(|x| f64::from(*x).powi(2)).sum();
+    (power / samples.len() as f64).sqrt()
+}
+fn decibels(ratio: f64) -> f64 {
+    20. * ratio.log10()
+}
+
+/// Two saws of a chord, wide enough to differ between the sides.
+const SAWS: [(u16, f64); 4] = [(4000, 0.), (4102, 200. / 3.), (4108, 5.), (4111, 100.)];
+const CHORD: [u8; 4] = [45, 52, 57, 61];
+
+/// Down at once, and up at this frame.
+fn chord(up: usize) -> Vec<NoteEvent> {
+    let up = CHORD.map(|key| off(up, key));
+    CHORD.iter().map(|key| on(0, *key)).chain(up).collect()
+}
+
+/// All knobs of the effects somewhere else, with these effects on.
+fn turned(effects: &[u16]) -> Vec<(u16, f64)> {
+    let knobs = Instrument::WaveSynth.parameters().iter();
+    let knobs = knobs.filter(|p| (6000..6700).contains(&p.id));
+    let mut all: Vec<_> = knobs
+        .map(|p| match p.name {
+            "On" => (p.id, f64::from(u8::from(effects.contains(&p.id)))),
+            _ => (p.id, p.from_unit(0.35)),
+        })
+        .collect();
+    // Louder than the default, to be heard.
+    all.extend([(DELAY + 9, 80.), (REVERB + 8, 60.), (COMPRESSOR + 6, 9.)]);
+    [&SAWS[..], &all].concat()
+}
+
+#[test]
+fn all_off_is_bit_for_bit_the_dry_sound() {
+    let dry = play(&SAWS, 24000, &chord(12000));
+    assert!(rms(&dry[0]) > 0.1);
+    assert!(play(&turned(&[]), 24000, &chord(12000)) == dry);
+    // Also when they have been on.
+    for effect in ALL {
+        let mut events = chord(12000);
+        events.insert(4, turn(6000, effect, 0.));
+        let sound = play(&turned(&[effect]), 24000, &events);
+        for (sound, dry) in sound.iter().zip(&dry) {
+            assert!(sound[..6000] != dry[..6000], "{effect}");
+            assert!(sound[6320..] == dry[6320..], "{effect}");
+        }
+    }
+}
+
+/// An effect of the mixer with these knobs, behind the dry sound.
+fn in_the_mixer(effect: Effect, knobs: Knobs, dry: &Sound, events: &[NoteEvent]) -> Sound {
+    let (processor, _) = moss_effects::create(effect, RATE as f64, knobs);
+    Player::of(processor).hear(dry.clone(), events)
+}
+
+#[test]
+fn the_same_as_in_the_mixer() {
+    let notes = chord(12000);
+    let dry = play(&SAWS, 72000, &notes);
+    let only_wet = [(10, 0.), (11, 100.)];
+    for (effect, own, twin, theirs) in [
+        (
+            DELAY,
+            &[
+                (6302, 0.),
+                (6304, 123.),
+                (6305, 70.),
+                (6306, 1.),
+                (6308, 3000.),
+                (6309, 100.),
+            ][..],
+            Effect::Delay,
+            &[(0, 0.), (2, 123.), (3, 70.), (4, 1.), (7, 3000.)][..],
+        ),
+        (
+            DELAY,
+            &[(6303, 8.), (6307, 300.), (6309, 100.)],
+            Effect::Delay,
+            &[(1, 8.), (6, 300.)],
+        ),
+        (
+            REVERB,
+            &[
+                (6402, 2.),
+                (6403, 77.),
+                (6404, 1.3),
+                (6405, 60.),
+                (6406, 80.),
+                (6407, 300.),
+                (6408, 100.),
+            ],
+            Effect::Reverb,
+            &[(0, 2.), (1, 77.), (2, 1.3), (3, 60.), (4, 80.), (5, 300.)],
+        ),
+        (
+            EQ,
+            &[
+                (6502, 150.),
+                (6503, 9.),
+                (6504, 1300.),
+                (6505, -12.),
+                (6506, 5000.),
+                (6507, 7.),
+            ],
+            Effect::Eq,
+            &[
+                (201, 150.),
+                (202, 9.),
+                (401, 1300.),
+                (402, -12.),
+                (701, 5000.),
+                (702, 7.),
+            ],
+        ),
+        (
+            COMPRESSOR,
+            &[
+                (6602, -30.),
+                (6603, 8.),
+                (6604, 3.),
+                (6605, 90.),
+                (6606, 5.),
+            ],
+            Effect::Compressor,
+            &[(0, -30.), (1, 8.), (3, 3.), (4, 90.), (6, 5.)],
+        ),
+    ] {
+        let own = [&SAWS[..], &[(effect, 1.)], own].concat();
+        let sound = play(&own, 72000, &notes);
+        // The equalizer has no Dry and Wet, and 10 and 11 mean something else for a compressor.
+        let has_dry = matches!(twin, Effect::Delay | Effect::Reverb);
+        let theirs = [theirs, if has_dry { &only_wet } else { &[] }].concat();
+        let wanted = in_the_mixer(twin, &theirs, &dry, &[]);
+        assert!(wanted != dry && rms(&wanted[0]) > 0.01);
+        assert!(sound == wanted, "{twin:?}");
+        // Half of each, straight between them.
+        let mix = match effect {
+            DELAY => 6309,
+            REVERB => 6408,
+            COMPRESSOR => 6607,
+            _ => continue,
+        };
+        let half = play(&[&own[..], &[(mix, 50.)]].concat(), 72000, &notes);
+        for ((half, dry), wet) in half.iter().zip(&dry).zip(&wanted) {
+            let mut frames = half.iter().zip(dry).zip(wet);
+            assert!(frames.all(|((half, dry), wet)| (half - 0.5 * (dry + wet)).abs() < 1e-6));
+        }
+    }
+}
+
+/// The curves of its knobs have other laws than those of the instruments.
+#[test]
+fn a_curve_moves_a_knob_as_in_the_mixer() {
+    let notes = chord(12000);
+    let dry = play(&SAWS, 72000, &notes);
+    for (id, twin, theirs) in [
+        (6304, Effect::Delay, 2),
+        (6308, Effect::Delay, 7),
+        (6404, Effect::Reverb, 2),
+        (6405, Effect::Reverb, 3),
+        (6504, Effect::Eq, 401),
+        (6603, Effect::Compressor, 1),
+        (6605, Effect::Compressor, 4),
+    ] {
+        let effect = id / 100 * 100;
+        // One is in the place of Sync and Mix, the other of the gain.
+        let own = [
+            (effect, 1.),
+            (6302, 0.),
+            (6309, 100.),
+            (6408, 100.),
+            (6505, 12.),
+        ];
+        let sound = |events: &[_]| play(&[&SAWS[..], &own].concat(), 72000, events);
+        let wanted = |events: &[_]| {
+            let knobs = match twin {
+                Effect::Eq => &[(401, 1000.), (402, 12.)][..],
+                Effect::Compressor => &[],
+                _ => &[
+                    (0, if twin == Effect::Delay { 0. } else { 1. }),
+                    (10, 0.),
+                    (11, 100.),
+                ],
+            };
+            in_the_mixer(twin, knobs, &dry, events)
+        };
+        let with = |id| {
+            let curve = turn(6400, id, 0.31);
+            let mut all = notes.clone();
+            all.insert(4, curve);
+            (all, curve)
+        };
+        assert!(sound(&notes) == wanted(&[]), "{id}");
+        assert!(sound(&with(id).0) != sound(&notes), "{id}");
+        assert!(sound(&with(id).0) == wanted(&[with(theirs).1]), "{id}");
+    }
+}
+
+/// So loud, high and slow that each order sounds different.
+fn in_order(places: [f64; 4]) -> Vec<(u16, f64)> {
+    let mut knobs = [
+        &SAWS[..],
+        &[
+            (6503, 12.),
+            (6602, -40.),
+            (6603, 20.),
+            (6606, 12.),
+            (6303, 6.),
+            (6309, 60.),
+        ],
+    ]
+    .concat();
+    for (effect, place) in ALL.into_iter().zip(places) {
+        knobs.extend([(effect, 1.), (effect + 1, place)]);
+    }
+    knobs
+}
+
+#[test]
+fn equal_places_follow_the_id() {
+    let sound = |places| play(&in_order(places), 24000, &chord(12000));
+    let by_id = sound([1., 2., 3., 4.]);
+    assert!(sound([50.; 4]) == by_id);
+    assert!(sound([50., 50., 50., 49.]) == sound([2., 3., 4., 1.]));
+    // From the lowest to the highest.
+    assert!(sound([4., 3., 2., 1.]) != by_id);
+    let two = |delay, compressor| {
+        let knobs = [
+            &in_order([delay, 0., 0., compressor])[..],
+            &[(REVERB, 0.), (EQ, 0.)],
+        ];
+        play(&knobs.concat(), 24000, &chord(12000))
+    };
+    let compressed = play(
+        &[
+            &in_order([0.; 4])[..],
+            &[(DELAY, 0.), (REVERB, 0.), (EQ, 0.)],
+        ]
+        .concat(),
+        24000,
+        &chord(12000),
+    );
+    let echoes = [(0, 1.), (1, 6.), (10, 0.), (11, 100.)];
+    let echoes = in_the_mixer(Effect::Delay, &echoes, &compressed, &[]);
+    let behind = two(2., 1.);
+    for ((sound, before), echo) in behind.iter().zip(&compressed).zip(&echoes) {
+        let mut frames = sound.iter().zip(before).zip(echo);
+        assert!(frames.all(|((x, dry), wet)| (x - (0.4 * dry + 0.6 * wet)).abs() < 1e-6));
+    }
+    assert!(behind != two(1., 2.));
+}
+
+/// A low sine. All that is sudden in it comes from somebody who turns a knob.
+const TONE: [(u16, f64); 2] = [(4000, 0.), (4115, 100.)];
+
+/// The hardest bend in a wave. A click of any height has one that is as high.
+fn corner(samples: &[f32]) -> f64 {
+    let bends = samples.windows(3).map(|x| (x[2] - 2. * x[1] + x[0]).abs());
+    bends.fold(0., f32::max).into()
+}
+fn loudest(samples: &[f32]) -> f64 {
+    samples
+        .iter()
+        .fold(0_f32, |most, x| most.max(x.abs()))
+        .into()
+}
+
+/// Whatever frame it is that knobs turn in, no click is louder than -50 dB of the sound.
+fn check_for_clicks(name: &str, knobs: Knobs, turns: impl Fn(usize) -> Vec<NoteEvent>) {
+    let plain = play(knobs, 36000, &[on(0, 40)]);
+    for frame in (24000..24800).step_by(97) {
+        let events = [vec![on(0, 40)], turns(frame)].concat();
+        let sound = play(knobs, 36000, &events);
+        for (plain, sound) in plain.iter().zip(&sound) {
+            assert!(plain[..frame] == sound[..frame] && plain[frame..] != sound[frame..]);
+            let sound = &sound[12000..];
+            let click = decibels(corner(sound) / loudest(sound));
+            assert!(click < -50., "{name} at {frame}: {click:.1} dB");
+        }
+    }
+}
+
+#[test]
+fn a_switch_does_not_click() {
+    for effect in ALL {
+        // The echo is there again within the time, and must not begin with a click either.
+        let loud = [
+            (6503, 12.),
+            (6602, -30.),
+            (6303, 6.),
+            (6309, 100.),
+            (6408, 100.),
+        ];
+        let knobs = [&TONE[..], &[(effect, 1.)], &loud];
+        check_for_clicks(&format!("the switch {effect}"), &knobs.concat(), |frame| {
+            vec![turn(frame, effect, 0.), turn(frame + 1000, effect, 1.)]
+        });
+    }
+}
+
+#[test]
+fn a_new_order_does_not_click() {
+    let knobs = [&TONE[..], &in_order([1., 2., 3., 4.])[4..]].concat();
+    check_for_clicks("a new order", &knobs, |frame| {
+        vec![turn(frame, COMPRESSOR + 1, 0.), turn(frame, DELAY + 1, 0.9)]
+    });
+    // In the end it is the order that somebody else hears who opens the song now.
+    let moved = [
+        on(0, 40),
+        turn(0, COMPRESSOR + 1, 0.),
+        turn(0, DELAY + 1, 0.9),
+    ];
+    let there = play(&knobs, 12000, &moved);
+    let knobs = [&TONE[..], &in_order([90., 2., 3., 0.])[4..]].concat();
+    assert!(there == play(&knobs, 12000, &[on(0, 40)]));
+}
+
+/// Nobody notices a hole in a tone that goes on.
+#[test]
+fn a_new_order_leaves_no_gap() {
+    // Both of them change nothing, so that all one could hear is the way from one to the other.
+    let still = [(4115, 50.), (EQ, 1.), (COMPRESSOR, 1.), (6602, 0.)];
+    let plain = play(&still, 36000, &[on(0, 60)]);
+    let moved = play(&still, 36000, &[on(0, 60), turn(24000, COMPRESSOR + 1, 0.)]);
+    for (plain, moved) in plain.iter().zip(&moved) {
+        let mut frames = plain.iter().zip(moved);
+        assert!(frames.all(|(plain, moved)| (plain - moved).abs() < 1e-4));
+    }
+}
+
+#[test]
+fn one_that_comes_on_is_empty() {
+    let knobs = [&TONE[..], &[(DELAY, 1.), (6303, 13.), (6309, 100.)]].concat();
+    let notes = [on(0, 60), off(2000, 60)];
+    // The echo comes after half a second, in frame 24000.
+    let echo = play(&knobs, 36000, &notes);
+    assert!(rms(&echo[0][24000..26000]) > 0.3);
+    let events = [&notes[..], &[turn(8000, DELAY, 0.), turn(12000, DELAY, 1.)]].concat();
+    assert_eq!(loudest(&play(&knobs, 36000, &events)[0][6000..]), 0.);
+    // And the same after the whole instrument was off.
+    let mut player = Player::new(&knobs);
+    player.play(12000, &notes);
+    player.processor.silence();
+    assert_eq!(loudest(&player.play(24000, &[])[0]), 0.);
+}
+
+/// Everything on, and all of it moves.
+fn storm() -> Vec<NoteEvent> {
+    let mut events = chord(9000);
+    for i in 0..60 {
+        let frame = 151 * i + 37;
+        for (n, effect) in ALL.into_iter().enumerate() {
+            let value = ((7 * i + 3 * n) % 11) as f32 / 10.;
+            // The switch, the place and a knob.
+            match (i + n) % 4 {
+                0 => events.push(turn(frame, effect, value.round())),
+                1 => events.push(turn(frame, effect + 1, value)),
+                knob => events.push(turn(frame, effect + knob as u16, value)),
+            }
+        }
+    }
+    events.sort_by_key(|event| event.offset);
+    events
+}
+
+#[test]
+fn equal_in_every_block_size() {
+    let sound = |block| {
+        let mut player = Player::new(&turned(&ALL));
+        player.block = block;
+        player.play(15000, &storm())
+    };
+    let whole = sound(512);
+    assert!(rms(&whole[0]) > 0.01);
+    for block in [1, 7, 64, 480] {
+        assert!(sound(block) == whole, "{block}");
+    }
+}
+
+#[test]
+fn nothing_is_allocated() {
+    let before = allocation_violations();
+    let mut player = Player::new(&turned(&ALL));
+    assert!(rms(&player.play(15000, &storm())[0]) > 0.01);
+    let _guard = AudioThreadGuard::enter();
+    assert_eq!(player.processor.latency(), 0);
+    player.processor.has_pending_echo();
+    player.processor.reset();
+    player.processor.silence();
+    assert_eq!(allocation_violations(), before);
+}
