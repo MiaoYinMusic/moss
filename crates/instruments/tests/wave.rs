@@ -46,42 +46,43 @@ fn every_id_is_free_and_named_once() {
     }
 }
 
-/// Some of the table, so that nobody moves a knob by accident.
+/// Songs store these numbers, names and orders. A line may be added, but none may change.
+/// `catalog.txt` has the knobs of what everybody can see.
 #[test]
-fn knobs_stand_where_the_design_puts_them() {
-    for (id, name, default) in [
-        (4000, "Level", "−12 dB"),
-        (4013, "Macro 4", "0 %"),
-        (4100, "Osc A On", "On"),
-        (4101, "Osc A Table", "Basic Shapes"),
-        (4115, "Osc A Level", "70 %"),
-        (4130, "Osc B On", "Off"),
-        (4137, "Osc B Fine", "0 ct"),
-        (4162, "Sub Octave", "−1"),
-        (4171, "Noise Color", "White"),
-        (4202, "Filter Cutoff", "20.08 kHz"),
-        (4210, "Filter Noise", "On"),
-        (4303, "Env 1 Sustain", "100 %"),
-        (4323, "Env 2 Sustain", "0 %"),
-        (4344, "Env 3 Release", "30 ms"),
-        (4403, "LFO 1 Note", "1/4"),
-        (4504, "LFO 2 Mode", "Retrigger"),
-        (4610, "LFO 3 Point 1 On", "Off"),
-        (4773, "LFO 4 Point 16 Curve", "0 %"),
-        (6003, "Drive Amount", "12 dB"),
-        (6102, "Chorus Rate", "0.5 Hz"),
-        (6204, "Phaser Center", "800 Hz"),
-        (6303, "Delay Note", "1/8"),
-        (6401, "Reverb Place", "70"),
-        (6506, "EQ High Frequency", "8 kHz"),
-        (6607, "Compressor Mix", "100 %"),
-    ] {
-        let p = WaveSynth.parameter(id).unwrap();
-        assert_eq!(
-            (title(p).as_str(), p.text(p.default).as_str()),
-            (name, default)
-        );
+fn songs_find_everything_where_they_left_it() {
+    let line = |p: &Parameter| {
+        let kind = match p.kind {
+            Kind::Range {
+                min,
+                mid,
+                max,
+                unit,
+            } => format!("range {min} {mid} {max} {unit:?}"),
+            Kind::Switch => "switch".into(),
+            Kind::Choice(items) => format!("choice {items:?}"),
+            Kind::List { items, room } => format!("list {room} {items:?}"),
+        };
+        format!("{}|{}|{}|{kind}|{}", p.id, p.name, p.group, p.default)
+    };
+    let knob = |id| WaveSynth.parameter(id).unwrap();
+    let mut table: Vec<_> = WaveSynth.parameters().iter().map(line).collect();
+    table.push("[Targets]".into());
+    table.extend(
+        (TARGETS.iter().enumerate()).map(|(i, id)| format!("{i}|{id}|{}", title(knob(*id)))),
+    );
+    table.push("[Sources, each with its way to the first target]".into());
+    for (i, source) in SOURCES.iter().enumerate() {
+        table.push(format!("{i}|{source}"));
+        table.extend(Part::ALL.map(|part| line(knob(pair(i, 0, part)))));
     }
+    let expected: Vec<_> = include_str!("wave.txt").lines().collect();
+    if table != expected {
+        println!("{}", table.join("\n"));
+    }
+    for (line, expected) in table.iter().zip(&expected) {
+        assert_eq!(line, expected);
+    }
+    assert_eq!(table.len(), expected.len());
 }
 
 /// The audio thread knows the way from a position to a value only for these. Effects of the
