@@ -284,11 +284,22 @@ pub fn draw_lfo(
 
 // ---- effects inside ---------------------------------------------------------------------------
 
-/// The knobs that say where an effect is, as the effects follow each other.
-fn places(slot: &Slot) -> Vec<(f64, u16)> {
+/// The knobs that say where an effect is.
+fn place_knobs() -> impl Iterator<Item = &'static Parameter> {
     let knobs = Instrument::WaveSynth.parameters().iter();
-    let knobs = knobs.filter(|knob| knob.name == "Place");
-    let mut places: Vec<_> = knobs.map(|knob| (stands(slot, knob.id), knob.id)).collect();
+    knobs.filter(|knob| knob.name == "Place")
+}
+
+/// Whether this group of knobs belongs to an effect.
+pub fn is_effect_inside(group: &str) -> bool {
+    place_knobs().any(|knob| knob.group == group)
+}
+
+/// Where the effects are, as they follow each other.
+fn places(slot: &Slot) -> Vec<(f64, u16)> {
+    let mut places: Vec<_> = place_knobs()
+        .map(|knob| (stands(slot, knob.id), knob.id))
+        .collect();
     places.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     places
 }

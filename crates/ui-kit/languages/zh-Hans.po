@@ -1113,9 +1113,6 @@ msgstr "和弦"
 msgid "Chord at {position}"
 msgstr "位于 {position} 的和弦"
 
-msgid "Chorus"
-msgstr "合唱"
-
 msgid "Chromatic"
 msgstr "半音阶"
 
@@ -1455,6 +1452,9 @@ msgstr "交叉渐变"
 
 msgid "Current"
 msgstr "当前"
+
+msgid "Curve"
+msgstr "曲线"
 
 msgid "Custom"
 msgstr "自定义"
@@ -4482,9 +4482,6 @@ msgstr "相位脉冲"
 
 msgid "Phase Saw"
 msgstr "相位锯齿波"
-
-msgid "Phaser"
-msgstr "移相器"
 
 msgid "Piano"
 msgstr "钢琴"

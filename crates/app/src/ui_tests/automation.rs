@@ -304,7 +304,11 @@ fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
         "Up to Eleven",
         either("Macro 1", "宏 1"),
         either("LFO 1 Point 3 Level", "LFO 1 点 3 电平"),
+        either("LFO 1 Point 3 Curve", "LFO 1 点 3 曲线"),
         either("Osc A Table", "振荡器 A 波表"),
+        // Names of effects are English, as everywhere in Moss.
+        either("Reverb Mix", "Reverb 混合"),
+        either("Compressor Ratio", "Compressor 比率"),
     ];
     for name in names {
         assert!(items.contains(&name), "{name}");

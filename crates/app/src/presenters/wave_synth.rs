@@ -2,7 +2,7 @@
 
 use moss_project_model::Slot;
 use moss_project_session::Instrument;
-use moss_project_session::wave_synth::{Part, SOURCES, TARGETS, called, unpair};
+use moss_project_session::wave_synth::{Part, SOURCES, TARGETS, called, is_effect_inside, unpair};
 use moss_ui_kit::{parameters, t, words};
 
 /// Such as "Filter Cutoff" or "LFO 1 to Filter Cutoff". `None` for what no Wave Synth has. A
@@ -41,11 +41,19 @@ fn of_knob(id: u16) -> Option<String> {
     let knob = Instrument::WaveSynth.parameter(id)?;
     let point = knob.name.strip_prefix("Point ");
     let name = match point.and_then(|it| it.split_once(' ')) {
-        Some((n, what)) => t!("Point {n} {what}", n, what = words::text("", what)),
+        Some((n, what)) => {
+            let what = match what {
+                "Curve" => t!("Curve"),
+                what => words::text("", what),
+            };
+            t!("Point {n} {what}", n, what)
+        }
         None => parameters::name_of(knob).into(),
     };
     Some(match knob.group {
         "" => name,
+        // Names of effects are English in every language.
+        group if is_effect_inside(group) => format!("{group} {name}"),
         group => format!("{} {name}", words::text("", group)),
     })
 }

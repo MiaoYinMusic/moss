@@ -307,6 +307,10 @@ crates/project-session/src/automation.rs "{value} BPM"
 crates/project-session/src/automation.rs "−{:.1} dB"
 crates/project-session/src/automation.rs "−∞ dB"
 
+# Names of effects.
+crates/instruments/src/wave/parameters.rs "Chorus"
+crates/instruments/src/wave/parameters.rs "Phaser"
+
 # The names of modulations, which the window puts together in its language.
 crates/instruments/src/wave/parameters.rs " Both Directions"
 crates/instruments/src/wave/parameters.rs " Via"
