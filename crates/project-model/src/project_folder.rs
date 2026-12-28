@@ -372,6 +372,7 @@ impl ProjectFolder {
             .map_err(error)?;
         log.write_all(LOG_HEADER).map_err(error)?;
         let disk = Disk::open(path, &log).map_err(error)?;
+        // Not on Windows, see `project_file::sync_folder`.
         if cfg!(unix) {
             // macOS could ask the person whether Moss may look into Documents, only for that.
             let around = (!cfg!(target_os = "macos")).then(|| path.join(".."));
