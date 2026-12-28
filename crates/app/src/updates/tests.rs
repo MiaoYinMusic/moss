@@ -1114,7 +1114,7 @@ fn long_notes_show_that_they_go_on(cx: &mut TestAppContext) {
     use crate::widgets::thumb;
     use gpui::{Modifiers, MouseButton, ScrollHandle, VisualTestContext, point, px, size};
 
-    fn open<'a>(notes: &str, cx: &'a mut TestAppContext) -> (ScrollHandle, VisualTestContext) {
+    fn open(notes: &str, cx: &mut TestAppContext) -> (ScrollHandle, VisualTestContext) {
         cx.update(|cx| window::show_offer(Version::current(), notes, cx));
         cx.run_until_parked();
         let handle = notes_window(cx).unwrap();
