@@ -2581,7 +2581,7 @@ fn tls_records_that_arrive_back_to_back_are_read_in_order() {
     let mut received = Vec::new();
     let mut buffer = [0; 5000];
     while received.len() < sent.len() {
-        let n = wire::Input::read_until(connection.as_ref(), &mut buffer, until).unwrap();
+        let n = wire::Input::read_until(connection.as_ref(), &mut buffer, until, LIMIT).unwrap();
         assert!(n > 0, "closed after {} bytes", received.len());
         received.extend_from_slice(&buffer[..n]);
     }
