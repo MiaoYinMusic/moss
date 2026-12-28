@@ -170,14 +170,16 @@ impl RecordingId {
     }
 
     /// The session of the objects that it creates, and that of those after it. Both are greater
-    /// than `now`, because of two controllers at the same tick the greater id counts. `None`
-    /// after some 8,000 recordings in one session.
-    pub fn sessions(self, now: u64) -> Option<[u64; 2]> {
-        let count = now >> Self::BITS;
+    /// than `now`, because of two controllers at the same tick the greater id counts. `is_used`
+    /// tells whether the song has objects of a session already: the same recording can come once
+    /// more after an undo. `None` after some 8,000 recordings in one session.
+    pub fn sessions(self, now: u64, is_used: impl Fn(u64) -> bool) -> Option<[u64; 2]> {
         let session = |count, bits| count << Self::BITS | bits & Self::MASK;
         // All ones are for the ids that have a meaning of their own.
-        let has_room = count + 2 < u64::MAX >> Self::BITS;
-        has_room.then(|| [session(count + 1, self.0), session(count + 2, now)])
+        let last = (u64::MAX >> Self::BITS) - 2;
+        let mut counts = (now >> Self::BITS) + 1..=last;
+        let count = counts.find(|count| !is_used(session(*count, self.0)))?;
+        Some([session(count, self.0), session(count + 1, now)])
     }
 }
 
@@ -468,7 +470,7 @@ mod tests {
         assert!((0..1000).all(|_| middle.contains(&random_session())));
         let mut session = middle.end - 1;
         for _ in 0..8_000 {
-            let [own, after] = RecordingId(7).sessions(session).unwrap();
+            let [own, after] = RecordingId(7).sessions(session, |_| false).unwrap();
             assert!(session < own && own < after);
             session = after;
         }

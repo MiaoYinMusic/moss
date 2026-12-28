@@ -164,7 +164,7 @@ fn a_take_lands_even_when_no_number_is_left_for_it() {
     let land =
         |e: &mut Editor| e.land_as(Some(take("1.notes")), |e| e.add_midi_clip(keys, 0, BAR, ""));
     while RecordingId::of(take("1.notes"))
-        .sessions(e.objects)
+        .sessions(e.objects, |_| false)
         .is_some()
     {
         e.land(land).unwrap();

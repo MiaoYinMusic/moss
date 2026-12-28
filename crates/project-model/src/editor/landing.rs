@@ -23,7 +23,14 @@ impl Editor {
         edits: impl FnOnce(&mut Self) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
         let before = self.objects;
-        let sessions = safety_copy.and_then(|path| RecordingId::of(path).sessions(before));
+        let is_used = |session| {
+            self.any_change(|it| {
+                it.writes
+                    .iter()
+                    .any(|write| write.object.session == session)
+            })
+        };
+        let sessions = safety_copy.and_then(|path| RecordingId::of(path).sessions(before, is_used));
         let Some([own, after]) = sessions else {
             return edits(self);
         };
@@ -39,8 +46,7 @@ impl Editor {
         let recording = RecordingId::of(safety_copy);
         let landed = self.landed_here(recording);
         let is_of_it = |change: &Change| objects_of(recording, change).next().is_some();
-        let mut here = self.history.steps.iter().map(|step| &step.change);
-        if landed.is_some() || !here.any(is_of_it) && !self.alternatives.any_closed(is_of_it) {
+        if landed.is_some() || !self.any_change(is_of_it) {
             return landed;
         }
         // Only the history of another one says whether it was undone there, and that takes long
@@ -49,6 +55,12 @@ impl Editor {
         let mut others = self.alternatives.ids().filter(|id| *id != open);
         // One that cannot be read says nothing. The copy is offered then.
         others.find_map(|id| self.look_into(id).ok()?.landed_here(recording))
+    }
+
+    /// Whether a change like this is in one of the alternatives, also one that is undone.
+    fn any_change(&self, is_like_this: impl Fn(&Change) -> bool) -> bool {
+        let mut here = self.history.steps.iter().map(|step| &step.change);
+        here.any(&is_like_this) || self.alternatives.any_closed(&is_like_this)
     }
 
     fn landed_here(&self, recording: RecordingId) -> Option<Landed> {
