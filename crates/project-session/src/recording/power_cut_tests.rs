@@ -1029,7 +1029,9 @@ fn the_others_get_a_take_when_the_disk_has_it_or_takes_too_long() {
     stays(&mut player, &mut partner, &songs[0]);
     player.rig.advance(second);
     send_to(&mut player, &mut partner, &songs[1]);
-    assert_eq!(player.disk.asked(), 1, "{:?}", told(&player.rig));
+    // The thread can begin late on a busy computer.
+    let disk = player.disk.0.clone();
+    player.until("the disk is asked", |_| disk.asked() == 1);
 
     // As soon as the disk has one, it does not wait for the next.
     player.answer(true);
