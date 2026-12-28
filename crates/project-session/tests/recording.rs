@@ -17,7 +17,7 @@ use moss_project_model::{
 use moss_project_session::{
     LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, Session, SessionError,
 };
-use support::{Rig, TICK, instrument, peak};
+use support::{Rig, TICK, hold, instrument, peak};
 
 const BAR: Ticks = 4 * BEAT;
 /// At 120 bpm.
@@ -3093,22 +3093,6 @@ fn instruments_and_audio_inputs_can_be_armed_independently() {
     rig.select_track(Some(track));
     rig.record().unwrap();
     assert_eq!(rig.recording()[0].track, track);
-}
-
-/// As long as this lives, no file gets its name in this folder of a project.
-#[cfg(unix)]
-fn hold(files: &Path) -> std::fs::File {
-    let folder = std::fs::File::open(files).unwrap();
-    folder.lock().unwrap();
-    folder
-}
-
-#[cfg(windows)]
-fn hold(files: &Path) -> std::fs::File {
-    use std::os::windows::fs::OpenOptionsExt;
-    let mut options = std::fs::File::options();
-    options.write(true).create(true).share_mode(0);
-    options.open(files.join(".moss-lock")).unwrap()
 }
 
 /// The disk can need more than a second for the file of a voice.

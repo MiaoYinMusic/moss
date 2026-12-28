@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 
 use moss_audio_engine::host_time_from_nanos;
+use moss_media_files::Store;
 use moss_midi_input::Message;
 use moss_project_model::{
     Automated, ChangeKind, OverlappingMidi, Project, TICKS_PER_QUARTER as BEAT, Ticks, TrackKind,
@@ -16,7 +17,7 @@ use moss_project_model::{
 use super::capture_tests::send;
 use super::*;
 use crate::state::media_hash;
-use crate::support::{Rig, TICK, TempFolder, wait_for_message};
+use crate::support::{Rig, TICK, TempFolder, hold, wait_for_message};
 use crate::test_server::TestServer;
 use crate::{AutomationMode, ParameterEdit, Session, SharingStatus};
 
@@ -546,6 +547,27 @@ fn a_cut_while_the_song_closes_leaves_the_take() {
         close(&mut player.rig);
         assert!(copies(&player.rig).is_empty(), "{case}");
     }
+}
+
+/// A slow disk can take many seconds for the file of a voice, and nobody can stop the music
+/// meanwhile.
+#[test]
+fn closing_stops_the_music_before_it_waits_for_a_file() {
+    let mut player = Player::new(What::Voice, How::Straight);
+    player.record();
+    let files = hold(&player.rig.song().join("files"));
+    let disk = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        drop(files);
+    });
+    player.disk.answer(true);
+    let session = &mut *player.rig;
+    session.recording.close(&mut session.core);
+    disk.join().unwrap();
+    let after = session.playhead();
+    player.rig.let_pass(Duration::from_millis(100));
+    assert_eq!(player.rig.playhead(), after, "the music goes on");
+    assert_ne!(music(player.rig.project()), player.before);
 }
 
 #[test]
@@ -1125,6 +1147,50 @@ fn a_new_song_keeps_its_temporary_files_until_the_disk_has_it() {
             rig.save().unwrap();
             assert!(!temporary.exists());
         }
+    }
+}
+
+/// The disk can refuse one of the audio files, too, for example because it is full.
+#[cfg(unix)]
+#[test]
+fn a_file_that_the_first_save_has_missed_comes_with_the_next_one() {
+    use std::os::unix::fs::PermissionsExt;
+    #[derive(Clone, Copy, Debug)]
+    enum Next {
+        Save,
+        SaveAs,
+        Close,
+    }
+    for next in [Next::Save, Next::SaveAs, Next::Close] {
+        let mut rig = Rig::untitled("Anna");
+        let temporary = rig.core.temporary.clone().unwrap();
+        let files = [&b"a voice"[..], b"a guitar", b"a drum"];
+        let files = files.map(|file| rig.core.store.put_bytes(file, "caf").unwrap());
+        let refused = rig.core.store.path(&files[1]).unwrap();
+        let allow = |mode| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(&refused, mode).unwrap();
+        };
+        allow(0o000);
+        let mut song = rig.song();
+        let has_failed = rig.save_as(&song).is_err();
+        rig.tick();
+        assert!(has_failed || rig.notices().len() == 1, "nobody hears of it");
+        assert!(rig.save().is_err(), "Moss says that it has saved the song");
+        assert!(temporary.exists());
+        allow(0o600);
+        match next {
+            Next::Save => rig.save().unwrap(),
+            Next::SaveAs => {
+                song = rig.folder().join("Copy.moss");
+                rig.save_as(&song).unwrap();
+            }
+            Next::Close => rig.close(),
+        }
+        let store = Store::open(song.join("files")).unwrap();
+        let is_there = files.map(|file| store.verify(&file).unwrap());
+        assert_eq!(is_there, [true; 3], "{next:?}");
+        assert!(!temporary.exists(), "{next:?}");
     }
 }
 

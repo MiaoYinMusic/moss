@@ -6,7 +6,7 @@ use std::path::Path;
 use super::project_folder::Scratch;
 use super::*;
 use crate::project::id::RecordingId;
-use crate::{ControlKind, EditError, Landed, NewControl, NewMidiTake, UndoScope};
+use crate::{ControlKind, EditError, Landed, NewControl, NewMidiTake, ObjectId, UndoScope};
 
 const WHEEL: ControlKind = ControlKind::Controller(1);
 const NOTES: Option<Landed> = Some(Landed { file: None });
@@ -79,6 +79,79 @@ fn a_safety_copy_is_known_by_what_it_has_become() {
     expect(&e, NOTES, audio);
     e.undo(UndoScope::Edits).unwrap();
     expect(&e, None, None);
+}
+
+/// The number of a new session is random, so its upper bits can be those of an old one, and the
+/// lower ones come from the name. Two takes with the same ids would be one.
+#[test]
+fn a_take_that_is_recovered_never_gets_the_ids_of_before() {
+    #[derive(Clone, Copy, Debug)]
+    enum Before {
+        Undone,
+        RedoneAndUndone,
+        InAnotherAlternative,
+    }
+    use Before::*;
+    let open = |path: &Path, session| {
+        let (e, _) = Editor::open_with(path, person(0), session, Clock::system()).unwrap();
+        e
+    };
+    let land = |e: &mut Editor, track| {
+        let notes: Vec<_> = (0..6).map(|i| note(i * BEAT, BEAT, 60 + i as u8)).collect();
+        e.land(|e| {
+            e.land_as(Some(take("1.notes")), |e| {
+                let clip = e.add_midi_clip(track, 0, 2 * BAR, "")?;
+                e.add_notes(e.project().clip(clip).unwrap().source, &notes)?;
+                Ok(clip)
+            })
+        })
+        .unwrap()
+    };
+    for (before, more) in [Undone, RedoneAndUndone, InAnotherAlternative]
+        .into_iter()
+        .flat_map(|before| (0..4).map(move |more| (before, more)))
+    {
+        let case = format!("{before:?} {more}");
+        let scratch = Scratch::new("landed-again");
+        let path = scratch.project();
+        let mut e = Editor::create_with(&path, person(0), 1 << 62, Clock::system()).unwrap();
+        let keys = e.synth_track("Serum");
+        let main = e.alternative();
+        drop(e);
+
+        // The numbers of the objects begin again with each start.
+        let mut e = open(&path, 0x5000 << 48 | 7);
+        if let InAnotherAlternative = before {
+            e.new_alternative("Slow").unwrap();
+        }
+        (0..more).for_each(|_| drop(e.audio_track()));
+        let old = land(&mut e, keys);
+        e.undo(UndoScope::Edits).unwrap();
+        match before {
+            Undone => {}
+            RedoneAndUndone => {
+                e.redo(UndoScope::Edits).unwrap();
+                e.undo(UndoScope::Edits).unwrap();
+            }
+            InAnotherAlternative => e.open_alternative(main).unwrap(),
+        }
+        drop(e);
+
+        let mut e = open(&path, 0x5000 << 48 | 8);
+        assert_eq!(e.landed(take("1.notes")), None, "{case}");
+        let new = land(&mut e, keys);
+        assert_ne!(
+            ObjectId::from(new).session,
+            ObjectId::from(old).session,
+            "{case}"
+        );
+        let clip = e
+            .project()
+            .clip(new)
+            .unwrap_or_else(|| panic!("{case}: it is gone"));
+        assert_eq!(e.project().notes(clip.source).len(), 6, "{case}");
+        assert_eq!(e.landed(take("1.notes")), NOTES, "{case}");
+    }
 }
 
 /// Nobody records so much between two starts. But if somebody did, the next take would only be

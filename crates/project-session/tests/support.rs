@@ -61,6 +61,22 @@ impl Drop for TempFolder {
     }
 }
 
+/// As long as this lives, no file gets its name in this folder of a project.
+#[cfg(unix)]
+pub fn hold(files: &Path) -> std::fs::File {
+    let folder = std::fs::File::open(files).unwrap();
+    folder.lock().unwrap();
+    folder
+}
+
+#[cfg(windows)]
+pub fn hold(files: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = std::fs::File::options();
+    options.write(true).create(true).share_mode(0);
+    options.open(files.join(".moss-lock")).unwrap()
+}
+
 // ---- a person with a computer -------------------------------------------------
 
 /// How much time passes between two ticks.
