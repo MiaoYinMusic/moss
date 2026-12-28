@@ -38,6 +38,16 @@ impl Ramp {
     }
 }
 
+/// Ends what nobody hears any more, before the numbers get so small that a processor takes long
+/// for them. Between two steps, so it is at the same place in each block size.
+pub fn settle<'a>(numbers: impl IntoIterator<Item = &'a mut f32>) {
+    for x in numbers {
+        if x.abs() < 1e-20 {
+            *x = 0.;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

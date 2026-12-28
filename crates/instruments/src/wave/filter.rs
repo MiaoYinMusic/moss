@@ -2,7 +2,7 @@
 
 use super::{
     parameters::Values,
-    step::{Lane, Ramp, STEP},
+    step::{Lane, Ramp, STEP, settle},
 };
 use crate::db;
 use moss_sound_kit::{log2, octaves, sine};
@@ -232,12 +232,7 @@ impl Core {
         for (ramp, to) in self.shape.iter_mut().zip(self.kind.shape(setting, rate)) {
             *ramp = ramp.to(to);
         }
-        // Ends what nobody hears any more, before a processor takes long for it.
-        for x in self.state.iter_mut().flatten() {
-            if x.abs() < 1e-20 {
-                *x = 0.;
-            }
-        }
+        settle(self.state.iter_mut().flatten());
     }
 
     fn run(&mut self, done: usize, n: usize, lanes: &mut [Lane; 2], echoes: &mut [[f32; 2]]) {
@@ -466,6 +461,8 @@ impl Drive {
         for (ramp, to) in ramps.into_iter().zip(Self::shape(decibels)) {
             *ramp = ramp.to(to);
         }
+        let states = self.state.iter_mut().flatten();
+        settle(states.chain(&mut self.constant));
     }
 
     /// Clips x to x / √(1 + x²), averaged from one sample to the next, which keeps wrong tones

@@ -1,5 +1,7 @@
 //! From twice the rate of the song to the rate of the song.
 
+use super::step::settle;
+
 /// One channel of the filter that takes away what lies above the song: two chains of all-pass
 /// filters, which agree on the lower half of the spectrum and cancel each other in the upper.
 /// At 48 kHz it is flat up to 20 kHz, and from 28 kHz on 100 dB are gone.
@@ -19,14 +21,9 @@ impl Half {
         0.5 * (chain(&mut self.first, &FIRST, first) + chain(&mut self.second, &SECOND, second))
     }
 
-    /// Ends what nobody hears any more, before the numbers get so small that a processor
-    /// takes long for them. Between two steps, so it is at the same place in each block size.
+    /// Between two steps, see [`settle`].
     pub fn settle(&mut self) {
-        for x in (self.first.iter_mut().chain(&mut self.second)).flatten() {
-            if x.abs() < 1e-20 {
-                *x = 0.;
-            }
-        }
+        settle(self.first.iter_mut().chain(&mut self.second).flatten());
     }
 }
 
