@@ -52,8 +52,8 @@ pub(super) struct SafetyCopies {
     refusals: u32,
     /// Asks the disk for the files of the recording that runs.
     syncing: Option<Task<()>>,
-    /// When that began, in host time.
-    synced_at: u64,
+    /// When to do that again, in host time.
+    sync_at: u64,
     #[cfg(test)]
     pub disk: Option<std::sync::Arc<super::power_cut_tests::SlowDisk>>,
 }
@@ -69,14 +69,18 @@ impl SafetyCopies {
     /// disk is busy with these files, writing to them would wait.
     pub fn is_due(&mut self, core: &Core) -> bool {
         self.syncing.take_if(|it| it.poll().is_some());
-        let next = self.synced_at + host_time_from_nanos(PAUSE_NANOS);
-        self.syncing.is_none() && core.engine.host_time() >= next
+        self.syncing.is_none() && core.engine.host_time() >= self.sync_at
+    }
+
+    /// The recording has ended, so the next [`sync`](Self::sync) does not wait for its second.
+    pub fn hurry(&mut self) {
+        self.sync_at = 0;
     }
 
     /// The system can keep in memory for many seconds what was written, even all of a recording,
     /// and a power cut takes that. What the disk says does not matter: these are only copies.
     pub fn sync(&mut self, core: &Core, copies: Vec<PathBuf>) {
-        self.synced_at = core.engine.host_time();
+        self.sync_at = core.engine.host_time() + host_time_from_nanos(PAUSE_NANOS);
         #[cfg(test)]
         let disk = self.disk.clone();
         let task = Task::start(move |_| {

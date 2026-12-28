@@ -274,9 +274,12 @@ impl Recording {
     }
 
     /// Once both the keyboard and the plug-ins have reported this tick. Writes down what is new
-    /// from time to time.
+    /// from time to time, also while notes wait for a voice after Stop.
     pub fn write_down(&mut self, core: &mut Core, sounds: &mut crate::sounds::Sounds) {
-        let Takes { notes, audio } = &mut self.running;
+        let Takes { notes, audio } = match self.is_being_written() {
+            true => &mut self.finishing,
+            false => &mut self.running,
+        };
         if notes.is_empty() && audio.is_empty() || !self.copies.is_due(core) {
             return;
         }
@@ -730,6 +733,7 @@ impl Recording {
             // Until the disk has the take, this is the only copy that is surely complete.
             let _ = notes.save();
         }
+        self.copies.hurry();
         self.finishing = std::mem::take(&mut self.running);
         if self.finishing.audio.is_empty() {
             self.complete(core);
