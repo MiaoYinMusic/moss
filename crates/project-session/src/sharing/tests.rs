@@ -162,6 +162,7 @@ fn a_closed_copy_says_whether_the_others_have_all_of_it() {
         sent: Sent::Unknown,
         is_alone: true,
         is_host: true,
+        on_server: false,
     };
     assert_eq!(others(&here), Some(expected));
     here.open();
@@ -193,7 +194,7 @@ fn a_closed_copy_says_whether_the_others_have_all_of_it() {
     let is_all = |rig: &Rig| sent(rig) == Some(Sent::All);
     assert!(crate::support::attempts().any(|()| is_all(&rig)));
     let known = others(&rig).unwrap();
-    assert!(known.is_alone && !known.is_host);
+    assert!(known.is_alone && !known.is_host && known.on_server);
 
     let unfinished = rig.song().join("unfinished");
     fs::create_dir_all(&unfinished).unwrap();

@@ -5815,6 +5815,9 @@ msgstr "服务器还没有确认，连接就断开了。请检查共享项目列
 msgid "The copies of the others and the one on the server stay as they are."
 msgstr "其他人和服务器上的副本不受影响。"
 
+msgid "The copies of the others stay as they are."
+msgstr "其他人的副本不受影响。"
+
 msgid "The copy of Moss that shares this project does not answer at {1}. Open the project there, and then join again."
 msgstr "共享这个项目的 Moss 在 {1} 没有响应。请在那里打开项目，然后重新加入。"
 

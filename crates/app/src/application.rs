@@ -624,7 +624,9 @@ fn detail_before_trash(others: Option<Others>) -> String {
         )),
         Sent::All => None,
     });
-    let alone = others.filter(|it| it.is_alone).map(|it| match it.is_host {
+    // Without a server, whoever has joined knows at least of the one who shares it.
+    let is_alone = |it: &Others| it.is_alone && (it.is_host || it.on_server);
+    let alone = others.filter(is_alone).map(|it| match it.is_host {
         true => t!("Nobody else has joined this project. Only you have it."),
         false => t!(
             "Moss knows of nobody else who has this project. The server keeps a copy. Unless that \
@@ -633,11 +635,14 @@ fn detail_before_trash(others: Option<Others>) -> String {
     });
     let recordings =
         t!("All its recordings go with it. Until you empty the Trash, you can put it back.");
-    let copies = others.filter(|it| !it.is_alone).map(|it| match it.is_host {
-        true => t!(
+    let copies = others.filter(|it| !is_alone(it)).map(|it| match () {
+        () if it.is_host => t!(
             "The others keep their copies. Without yours, their changes no longer come together."
         ),
-        false => t!("The copies of the others and the one on the server stay as they are."),
+        () if it.on_server => {
+            t!("The copies of the others and the one on the server stay as they are.")
+        }
+        () => t!("The copies of the others stay as they are."),
     });
     let lines = [warning, alone, Some(recordings), copies];
     let lines: Vec<_> = lines.into_iter().flatten().collect();
@@ -3455,10 +3460,16 @@ mod tests {
         });
         ben.close();
         begin(&ben, &[], cx);
-        assert_eq!(
-            asked_before_trash(&ben, cx),
-            format!("{RECORDINGS}\n\nThe copies of the others stay as they are.")
-        );
+        let detail = format!("{RECORDINGS}\n\nThe copies of the others stay as they are.");
+        assert_eq!(asked_before_trash(&ben, cx), detail);
+        // Also if he left before anything of hers had come.
+        let only_him = Others {
+            sent: Sent::All,
+            is_alone: true,
+            is_host: false,
+            on_server: false,
+        };
+        assert_eq!(detail_before_trash(Some(only_him)), detail);
     }
 
     #[gpui::test]
