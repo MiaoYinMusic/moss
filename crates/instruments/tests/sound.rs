@@ -49,7 +49,7 @@ fn render(
     let mut result = vec![0.; n];
     let mut events = events.iter().copied().peekable();
     let now = Instant::now();
-    let mut buffer = [on(0, 0); 128];
+    let mut buffer = [on(0, 0); 512];
     let mut right = vec![0.; n];
     for (i, l) in result.chunks_mut(block).enumerate() {
         let start = i * block;

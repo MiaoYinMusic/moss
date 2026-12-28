@@ -2,6 +2,7 @@
 # as a whole, or a file and one text. Everybody sees the English there.
 
 # The Wave Synth, which nobody sees before it is finished. Then it gets its Chinese.
+crates/instruments/src/parameters.rs "Wave Synth"
 crates/instruments/src/wave/
 
 # Only agents read these.

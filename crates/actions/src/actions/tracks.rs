@@ -151,8 +151,8 @@ impl Act for AddTrack {
         let name = stage.made(Thing::Track(track), self.r#as.as_deref())?;
         let mut answer = json!({"track":name});
         if let Some(instrument) = self.instrument {
-            let Some(kind) = Instrument::ALL
-                .into_iter()
+            let Some(kind) = Instrument::known()
+                .iter()
                 .find(|i| i.name().eq_ignore_ascii_case(&instrument))
             else {
                 return Err(Problem::new(

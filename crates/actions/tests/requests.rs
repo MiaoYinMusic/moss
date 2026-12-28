@@ -3297,8 +3297,8 @@ fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
         ])),
     )
     .unwrap();
-    for name in moss_project_session::Instrument::ALL
-        .into_iter()
+    for name in moss_project_session::Instrument::known()
+        .iter()
         .map(|i| i.name())
         .chain(
             moss_project_model::MidiEffect::ALL

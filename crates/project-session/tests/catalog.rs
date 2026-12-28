@@ -25,7 +25,7 @@ fn built_in_parameter_tables_keep_their_order_and_values() {
             writeln!(table, "|{}", p.default).unwrap();
         }
     };
-    for i in Instrument::ALL {
+    for i in Instrument::known() {
         add(i.name(), i.parameters());
     }
     for e in Effect::ALL {

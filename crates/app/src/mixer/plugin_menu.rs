@@ -104,7 +104,7 @@ impl Default for PluginCatalog {
                 ..built_in(device, n!("Audio FX"))
             }
         });
-        let instruments = Instrument::ALL.into_iter().map(|kind| {
+        let instruments = Instrument::known().iter().map(|&kind| {
             let device = Device::Instrument {
                 number: kind.number(),
                 name: kind.name().into(),

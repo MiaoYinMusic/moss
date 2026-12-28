@@ -463,7 +463,7 @@ impl PluginMenu {
 fn shape(choice: Option<&PluginChoice>) -> (Icon, f32) {
     match choice.map(|choice| choice.native) {
         None => (Icon::Plus, 18.),
-        Some(Some(Instrument::Synth)) => (Icon::Sine, 16.),
+        Some(Some(Instrument::Synth | Instrument::WaveSynth)) => (Icon::Sine, 16.),
         Some(Some(Instrument::Drums)) => (Icon::Pads, 16.),
         Some(Some(Instrument::Sampler)) => (Icon::Wave, 18.),
         Some(None) => (Icon::Keys, 18.),

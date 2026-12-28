@@ -4,13 +4,13 @@ mod drums;
 mod parameters;
 mod sample;
 mod synth;
-mod wave;
+pub mod wave;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_project_model::Zone;
 use moss_sound_kit::{
     Adsr, Frame, Kind, Manual, Mode, Parameter, Patch, clean, octaves, sample_rate_or_default, sine,
 };
-pub use parameters::{Instrument, PADS};
+pub use parameters::{Instrument, PADS, offer_wave_synth};
 use std::{
     sync::{
         Arc,
@@ -38,6 +38,9 @@ pub fn create(
     values: &[(u16, f64)],
     samples: Vec<Sample>,
 ) -> (Box<dyn AudioProcessor>, Controls) {
+    if kind == Instrument::WaveSynth {
+        return wave::create(rate, values);
+    }
     let player = Player::new(kind, rate, values, samples);
     let controls = player.controls.clone();
     (Box::new(player), controls)
@@ -348,6 +351,8 @@ impl Player {
                             self.trigger(key, velocity, i, u8::from((4..=6).contains(&i)))
                         }
                     }
+                    // It has a player of its own.
+                    Instrument::WaveSynth => {}
                     Instrument::Sampler => {
                         let vel = (velocity * 127.).round().max(1.) as u8;
                         for i in 0..self.samples.len() {
@@ -452,6 +457,7 @@ impl Player {
                 });
             }
             Instrument::Drums => mix(&mut self.voices, rate, &mut out, |v| v.drum(p, rate)),
+            Instrument::WaveSynth => {}
         }
         self.voices.retain(|v| !v.done);
         out

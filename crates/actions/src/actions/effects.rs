@@ -113,7 +113,7 @@ impl Catalog {
                 let built_in = Effect::ALL
                     .iter()
                     .map(|e| e.name())
-                    .chain(Instrument::ALL.iter().map(|i| i.name()))
+                    .chain(Instrument::known().iter().map(|i| i.name()))
                     .chain(MidiEffect::ALL.into_iter().map(|fx| fx.name()))
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -149,7 +149,7 @@ pub(crate) fn built_in(name: &str) -> Option<Device> {
             name: e.name().into(),
         }));
     }
-    if let Some(i) = (Instrument::ALL.iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
+    if let Some(i) = (Instrument::known().iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
         return Some(Device::Instrument {
             number: i.number(),
             name: i.name().into(),
