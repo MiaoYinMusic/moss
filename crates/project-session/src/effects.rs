@@ -5,6 +5,7 @@ use moss_project_model::{
     Automated, BuiltIn, Device, EditError, Editor, Project, Slot, SlotId, TrackId, TrackKind,
 };
 
+use crate::wave_synth::stored;
 use crate::{Session, SessionError};
 
 /// `None` if a newer Moss has put it there.
@@ -118,9 +119,11 @@ pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), 
         Automated::Level(send) => editor.set_send_level(send, value),
         Automated::Parameter(..) => Err(EditError::WrongKind("turn this parameter in the plug-in")),
         Automated::Knob(slot, id) => {
-            let parameter = (editor.project().slot(slot)).and_then(|slot| parameter(slot, id));
-            let parameter = parameter.ok_or(EditError::NoSuchSlot(slot))?;
-            editor.turn_knobs(slot, &[(id, Some(parameter.from_unit(value)))])
+            let there = editor.project().slot(slot);
+            let there = there.and_then(|slot| Some((slot, parameter(slot, id)?)));
+            let (there, parameter) = there.ok_or(EditError::NoSuchSlot(slot))?;
+            let value = stored(&there.device, id, parameter.from_unit(value));
+            editor.turn_knobs(slot, &[(id, value)])
         }
     }
 }
@@ -272,13 +275,17 @@ impl Session {
         slot: SlotId,
         knobs: &[(u16, Option<f64>)],
     ) -> Result<(), SessionError> {
-        let Some(device) = self.project().slot(slot) else {
+        let Some(there) = self.project().slot(slot) else {
             return Err(SessionError::say("Choose a built-in instrument or effect."));
         };
         let limited = knobs.iter().map(|(id, value)| {
-            let parameter = parameter(device, *id);
+            let parameter = parameter(there, *id);
             let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
-            Ok((*id, value.map(|value| parameter.clamp(value))))
+            let value = value.map(|value| parameter.clamp(value));
+            Ok((
+                *id,
+                value.and_then(|value| stored(&there.device, *id, value)),
+            ))
         });
         let limited = limited.collect::<Result<Vec<_>, SessionError>>()?;
         Ok(self.core.editor.turn_knobs(slot, &limited)?)
@@ -295,13 +302,13 @@ impl Session {
     ) -> Result<(), SessionError> {
         let mut limited = Vec::with_capacity(knobs.len());
         for &(id, value) in knobs {
-            let parameter = self
-                .project()
-                .slot(slot)
-                .and_then(|device| parameter(device, id))
+            let there = self.project().slot(slot);
+            let (there, parameter) = there
+                .and_then(|slot| Some((slot, parameter(slot, id)?)))
                 .ok_or_else(|| SessionError::say("There is no such knob."))?;
             let value = parameter.clamp(value);
-            limited.push((id, value, parameter.to_unit(value)));
+            let unit = parameter.to_unit(value);
+            limited.push((id, stored(&there.device, id, value), unit));
         }
         let mut plain = Vec::new();
         let mut targets = Vec::new();
@@ -317,7 +324,7 @@ impl Session {
                 self.core.transport.playing && self.core.mix.writes(self.core.editor.project(), of);
             if !has_curve && !is_written {
                 self.cancel_hold(of);
-                plain.push((id, Some(value)));
+                plain.push((id, value));
             } else if !is_held && is_written {
                 // A click keeps writing until playback stops, even in Touch.
                 self.set_value(of, unit)?;

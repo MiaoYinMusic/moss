@@ -374,6 +374,9 @@ msgstr "询问"
 msgid "Assign Slice Key"
 msgstr "指定切片的按键"
 
+msgid "Assign {name}"
+msgstr "分配 {name}"
+
 msgid "Attack"
 msgstr "起音"
 
@@ -1710,6 +1713,9 @@ msgstr "绘制"
 
 msgid "Draw Controller Events"
 msgstr "绘制控制器事件"
+
+msgid "Draw LFO {1}"
+msgstr "绘制 LFO {1}"
 
 msgctxt "label"
 msgid "Draw {controller}"
@@ -3432,6 +3438,10 @@ msgctxt "label"
 msgid "Move {controller}"
 msgstr "移动 {controller} 事件"
 
+msgctxt "label"
+msgid "Move {name}"
+msgstr "移动 {name}"
+
 msgid "Move {name}   to  {position}"
 msgstr "将 {name} 移到  {position}"
 
@@ -3523,6 +3533,9 @@ msgstr "名称"
 msgctxt "my_info"
 msgid "Name"
 msgstr "名字"
+
+msgid "Name Macro"
+msgstr "给宏命名"
 
 msgid "Name Recording"
 msgstr "给录音命名"
@@ -7378,6 +7391,9 @@ msgstr "请检查录音的长度和起点"
 msgid "choose Flex Pitch on the audio track first"
 msgstr "请先在音频轨道上选取 Flex Pitch"
 
+msgid "choose LFO 1 to 4"
+msgstr "请选择 LFO 1 到 4"
+
 msgctxt "advice"
 msgid "choose Take Over first if you have the plug-in"
 msgstr "如果你有这个插件，请先选取“接手”"
@@ -7399,6 +7415,9 @@ msgstr "请先选择一个 MIDI 片段"
 
 msgid "choose a Sampler slot first"
 msgstr "请先选择一个装有 Sampler 的插槽"
+
+msgid "choose a Wave Synth"
+msgstr "请选择一个 Wave Synth"
 
 msgid "choose a compatible, unlocked track with room for an effect"
 msgstr "请选择一个合适、未锁定、还能放下效果的轨道"
@@ -7436,6 +7455,9 @@ msgstr "请选择这个内建效果的旋钮。参数只用于外部插件"
 msgid "choose a longer region"
 msgstr "请选择更长的片段"
 
+msgid "choose a place among the effects"
+msgstr "请在这些效果之间选择一个位置"
+
 msgid "choose a plug-in"
 msgstr "请选取一个插件"
 
@@ -7466,6 +7488,9 @@ msgstr "请选取一个软件乐器"
 msgid "choose a software instrument track for MIDI FX"
 msgstr "MIDI 效果只能放在软件乐器轨道上"
 
+msgid "choose a source and a target of the Wave Synth"
+msgstr "请选择 Wave Synth 的一个来源和一个目标"
+
 msgid "choose a subtrack for the region"
 msgstr "请将片段放到子轨道上"
 
@@ -7490,6 +7515,9 @@ msgstr "请选择要展平的 Track Stack"
 msgid "choose a track with room for a send that can reach this bus"
 msgstr "请选择一个还能添加发送、并且能通到这条总线的轨道"
 
+msgid "choose a value for each knob"
+msgstr "请为每个旋钮选择一个值"
+
 msgid "choose a value inside the MIDI knob’s range"
 msgstr "请选择这个 MIDI 旋钮范围之内的值"
 
@@ -7510,6 +7538,9 @@ msgstr "请选取一个效果"
 
 msgid "choose an effect for the side chain"
 msgstr "请选择要使用侧链的效果"
+
+msgid "choose an effect of the Wave Synth"
+msgstr "请选择 Wave Synth 中的一个效果"
 
 msgid "choose an empty instrument track or a Sampler"
 msgstr "请选择一个空的乐器轨道，或装有 Sampler 的轨道"
@@ -7613,6 +7644,9 @@ msgstr "没有响应"
 
 msgid "drag the right edge of audio regions to stretch them"
 msgstr "请拖移音频片段的右边缘来伸展"
+
+msgid "draw an LFO with 1 to 16 points"
+msgstr "请用 1 到 16 个点绘制 LFO"
 
 msgid "drop into a folder or a bus"
 msgstr "请放到文件夹堆栈或总线上"
@@ -8303,6 +8337,9 @@ msgstr "这两个插槽之间没有空间了"
 
 msgid "there is no such knob"
 msgstr "没有这个旋钮"
+
+msgid "there is no such macro"
+msgstr "没有这个宏"
 
 msgid "there is no such version"
 msgstr "没有这个版本"

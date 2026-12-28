@@ -11,6 +11,7 @@ use crate::{
 };
 use moss_effects::{Effect, Kind, Parameter, Unit};
 use moss_project_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
+use moss_project_session::wave_synth::stored;
 use moss_project_session::{Instrument, ParameterInfo, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -381,7 +382,7 @@ pub(super) fn apply(
         let value = if v.is_null() {
             None
         } else {
-            Some(plain(device, p, v)?)
+            stored(device, p.id, plain(device, p, v)?)
         };
         values.retain(|(id, _)| *id != p.id);
         values.push((p.id, value));

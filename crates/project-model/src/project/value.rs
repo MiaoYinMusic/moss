@@ -170,6 +170,8 @@ impl Field {
     pub const GROUP_SOLO: Self = Self(114);
     pub const GROUP_RECORD_ENABLE: Self = Self(115);
     pub const GROUP_AUTOMATION_MODE: Self = Self(116);
+    /// What people call the four macros of a Wave Synth.
+    pub const MACRO_NAMES: [Self; 4] = [Self(117), Self(118), Self(119), Self(120)];
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people

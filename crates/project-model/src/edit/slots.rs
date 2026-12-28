@@ -613,6 +613,23 @@ impl Editor {
         })
     }
 
+    /// Names one of the four macros of an instrument, counted from 0. Without a text it has the
+    /// name that it had at first.
+    pub fn name_macro(&mut self, slot: SlotId, index: usize, name: &str) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Name Macro", |editor| {
+            let old = editor.find_slot(slot)?;
+            let is_there = old.device.is_instrument() && old.device.has_knobs();
+            let (Some(field), true) = (Field::MACRO_NAMES.get(index), is_there) else {
+                return Err(EditError::OutOfRange("there is no such macro"));
+            };
+            let name = super::clean_name(name);
+            if name != old.macro_names[index] {
+                editor.put(slot, *field, name.as_str());
+            }
+            Ok(())
+        })
+    }
+
     /// Makes these plug-ins mine. Check first that they are installed here, and
     /// see [`Project::taken_with`].
     ///

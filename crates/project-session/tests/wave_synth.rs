@@ -11,6 +11,7 @@ use freezing::*;
 use moss_project_model::{
     Automated, Bend, EditError, Editor, SlotId, TrackId, TrackKind, UndoScope,
 };
+use moss_project_session::wave_synth::{self, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair};
 use moss_project_session::{
     AutomationMode, BounceRange, Format, FreezeState, Instrument, SharingStatus, SlotStatus,
     built_in_parameters, modulations, offer_wave_synth,
@@ -280,6 +281,282 @@ fn no_table_is_built_while_playing() {
 fn a_bounce_builds_its_tables_first() {
     let [on_curve, fixed] = on_a_curve_and_fixed(31.0, |rig, _| bounce(rig));
     assert_same("the table of the curve", &on_curve, &fixed);
+}
+
+// ---- one step to take back -----------------------------------------------------------
+
+/// The places of a source and a target in their lists.
+fn places(source: &str, target: &str) -> (usize, usize) {
+    let target_id = |id: &u16| {
+        let knob = Instrument::WaveSynth.parameter(*id).unwrap();
+        format!("{} {}", knob.group, knob.name) == target
+    };
+    let source = SOURCES.iter().position(|it| *it == source);
+    (source.unwrap(), TARGETS.iter().position(target_id).unwrap())
+}
+
+fn point(time: f64, level: f64) -> LfoPoint {
+    LfoPoint {
+        number: None,
+        time,
+        level,
+        curve: 0.0,
+    }
+}
+
+#[test]
+fn each_is_one_step_and_cmd_z_takes_it_back() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let wobble = places("LFO 1", "Filter Cutoff");
+    let amount = Automated::Knob(slot, pair(wobble.0, wobble.1, Part::Amount));
+    type Step = Box<dyn Fn(&mut Editor) -> Result<(), EditError>>;
+    let steps: [(&str, Step); 7] = [
+        (
+            "Assign LFO 1 to Filter Cutoff",
+            Box::new(move |e| wave_synth::assign(e, slot, wobble, 40.0, None, Some(2))),
+        ),
+        (
+            "Draw LFO 1",
+            Box::new(move |e| {
+                let points = [point(0.0, 100.0), point(50.0, 0.0), point(75.0, 30.0)];
+                wave_synth::draw_lfo(e, slot, 0, &points)
+            }),
+        ),
+        (
+            "Draw LFO 1",
+            Box::new(move |e| {
+                // One point moves, one goes and one is new.
+                let mut points = wave_synth::lfo_points(e.project(), slot, 0);
+                points[0].level = 10.0;
+                points[1] = point(60.0, 20.0);
+                wave_synth::draw_lfo(e, slot, 0, &points)
+            }),
+        ),
+        (
+            "Move Reverb",
+            Box::new(move |e| wave_synth::move_inside(e, slot, "Reverb", 0)),
+        ),
+        (
+            "Name Macro",
+            Box::new(move |e| e.name_macro(slot, 1, " Bright\n")),
+        ),
+        (
+            "Add Automation Point",
+            Box::new(move |e| e.add_points(amount, &[(0, 0.7)]).map(drop)),
+        ),
+        (
+            "Remove LFO 1 to Filter Cutoff",
+            Box::new(move |e| wave_synth::unassign(e, slot, wobble)),
+        ),
+    ];
+    let mut songs = Vec::new();
+    for (label, step) in &steps {
+        songs.push(rig.project().clone());
+        let count = rig.editor().history().len();
+        rig.edit(|e| step(e)).unwrap();
+        assert_eq!(rig.editor().history().len(), count + 1, "{label}");
+        assert_eq!(rig.editor().undo_label(UndoScope::Edits), Some(*label));
+        let project = rig.project();
+        match *label {
+            "Assign LFO 1 to Filter Cutoff" => {
+                let is = Modulation {
+                    source: wobble.0,
+                    target: wobble.1,
+                    amount: 40.0,
+                    both: true,
+                    via: Some(2),
+                };
+                assert_eq!(wave_synth::modulations(project, slot), [is]);
+            }
+            "Move Reverb" => assert_eq!(
+                wave_synth::effects_inside(project, slot),
+                [
+                    "Reverb",
+                    "Drive",
+                    "Chorus",
+                    "Phaser",
+                    "EQ",
+                    "Compressor",
+                    "Delay"
+                ]
+            ),
+            "Name Macro" => {
+                assert_eq!(project.slot(slot).unwrap().macro_names[1], "Bright");
+            }
+            "Remove LFO 1 to Filter Cutoff" => {
+                assert_eq!(wave_synth::modulations(project, slot), []);
+                assert!(project.curve(amount).is_none());
+            }
+            _ => {}
+        }
+    }
+    let points = wave_synth::lfo_points(rig.project(), slot, 0);
+    let shape = points.iter().map(|it| (it.time, it.level));
+    assert_eq!(
+        shape.collect::<Vec<_>>(),
+        [(0.0, 10.0), (60.0, 20.0), (75.0, 30.0)]
+    );
+    assert_eq!(rig.project().slot(slot).unwrap().knobs[&4400], 6.0);
+    for (before, (label, _)) in songs.iter().zip(&steps).rev() {
+        rig.undo(UndoScope::Edits).unwrap();
+        assert_eq!(rig.project(), before, "{label}");
+    }
+}
+
+/// Songs hold only what somebody has turned. The older instruments stay as they were.
+#[test]
+fn a_knob_back_where_it_was_is_not_stored() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let old = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Bass", None))
+        .unwrap();
+    let old = rig.insert_instrument(old, Instrument::Synth).unwrap();
+    let (level, first) = (4000, -12.0);
+    let of = Automated::Knob(slot, level);
+    let unit = Instrument::WaveSynth
+        .parameter(level)
+        .unwrap()
+        .to_unit(first);
+    for way in 0..4 {
+        rig.turn_knobs(slot, &[(level, Some(-20.0))]).unwrap();
+        assert_eq!(rig.project().slot(slot).unwrap().knobs.len(), 1);
+        match way {
+            0 => rig.turn_knobs(slot, &[(level, Some(first))]).unwrap(),
+            1 => rig.turn_by_hand(slot, &[(level, first)], true).unwrap(),
+            2 => drop(rig.move_faders(of, unit, false, true).unwrap()),
+            _ => rig.turn_knobs(slot, &[(level, None)]).unwrap(),
+        }
+        assert!(rig.project().slot(slot).unwrap().knobs.is_empty(), "{way}");
+    }
+    let knob = Instrument::Synth.parameters()[0];
+    rig.turn_knobs(old, &[(knob.id, Some(knob.default))])
+        .unwrap();
+    assert_eq!(
+        rig.project().slot(old).unwrap().knobs,
+        [(knob.id, knob.default)].into()
+    );
+    // An amount that is dragged to 0 stays among the modulations.
+    let amount = pair(0, 0, Part::Amount);
+    rig.turn_knobs(slot, &[(amount, Some(30.0))]).unwrap();
+    rig.turn_knobs(slot, &[(amount, Some(0.0))]).unwrap();
+    assert_eq!(wave_synth::modulations(rig.project(), slot).len(), 1);
+}
+
+#[test]
+fn only_what_is_there_can_be_assigned_drawn_and_moved() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let synth = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Bass", None)?;
+            Ok(track)
+        })
+        .unwrap();
+    let synth = rig.insert_instrument(synth, Instrument::Synth).unwrap();
+    let count = rig.editor().history().len();
+    type Wrong = Box<dyn Fn(&mut Editor) -> Result<(), EditError>>;
+    let twice = LfoPoint {
+        number: Some(3),
+        ..point(0.0, 0.0)
+    };
+    let wrong: [Wrong; 9] = [
+        Box::new(move |e| wave_synth::assign(e, synth, (0, 0), 1.0, None, None)),
+        Box::new(move |e| wave_synth::assign(e, slot, (SOURCES.len(), 0), 1.0, None, None)),
+        Box::new(move |e| wave_synth::assign(e, slot, (0, TARGETS.len()), 1.0, None, None)),
+        Box::new(move |e| wave_synth::assign(e, slot, (0, 0), 1.0, None, Some(SOURCES.len()))),
+        Box::new(move |e| wave_synth::draw_lfo(e, slot, 4, &[point(0.0, 0.0)])),
+        Box::new(move |e| wave_synth::draw_lfo(e, slot, 0, &[point(0.0, 0.0); 17])),
+        Box::new(move |e| wave_synth::draw_lfo(e, slot, 0, &[twice; 2])),
+        Box::new(move |e| wave_synth::move_inside(e, slot, "Reverb", 7)),
+        Box::new(move |e| wave_synth::move_inside(e, slot, "Filter", 0)),
+    ];
+    for (number, wrong) in wrong.iter().enumerate() {
+        assert!(rig.edit(|e| wrong(e)).is_err(), "{number}");
+    }
+    assert_eq!(rig.editor().history().len(), count);
+}
+
+#[test]
+fn two_people_assign_two_pairs_and_keep_both() {
+    let (mut a, mut b) = together();
+    let (_, slot) = lead(&mut a);
+    agree(&mut a, &mut b);
+    let [first, second] = ["LFO 1", "LFO 2"].map(|lfo| places(lfo, "Filter Cutoff"));
+    a.edit(|e| wave_synth::assign(e, slot, first, 40.0, None, None))
+        .unwrap();
+    b.edit(|e| wave_synth::assign(e, slot, second, -20.0, Some(false), None))
+        .unwrap();
+    // The same pair at the same time: it is as one of them wants it, and no mixture.
+    let third = places("LFO 3", "Filter Cutoff");
+    a.edit(|e| wave_synth::assign(e, slot, third, 10.0, None, None))
+        .unwrap();
+    b.edit(|e| wave_synth::assign(e, slot, third, 90.0, Some(false), Some(0)))
+        .unwrap();
+    agree(&mut a, &mut b);
+    let all = wave_synth::modulations(a.project(), slot);
+    assert_eq!(all, wave_synth::modulations(b.project(), slot));
+    let amounts: Vec<_> = all.iter().map(|it| (it.source, it.amount)).collect();
+    assert_eq!(amounts[..2], [(first.0, 40.0), (second.0, -20.0)]);
+    let last = all[2];
+    let whole = [(10.0, true, None), (90.0, false, Some(0))];
+    assert!(whole.contains(&(last.amount, last.both, last.via)));
+}
+
+#[test]
+fn two_people_name_and_turn_at_once() {
+    let (mut a, mut b) = together();
+    let (track, slot) = lead(&mut a);
+    agree(&mut a, &mut b);
+    a.edit(|e| e.name_macro(slot, 0, "Wobble")).unwrap();
+    b.edit(|e| e.name_macro(slot, 3, "Bright")).unwrap();
+    b.turn_knobs(slot, &[(4010, Some(70.0))]).unwrap();
+    agree(&mut a, &mut b);
+    // The names go with a copy of the track.
+    let copy = a.edit(|e| e.duplicate_track(track, |_| true)).unwrap();
+    for slot in [
+        a.project().slot(slot).unwrap(),
+        a.project().instrument(copy).unwrap(),
+    ] {
+        assert_eq!(slot.macro_names, ["Wobble", "", "", "Bright"]);
+        assert_eq!(slot.knobs[&4010], 70.0);
+    }
+}
+
+#[test]
+fn a_move_without_room_renumbers() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let stored = |rig: &Rig| rig.project().slot(slot).unwrap().knobs.clone();
+    let order = |rig: &Rig| wave_synth::effects_inside(rig.project(), slot);
+    let go = |rig: &mut Rig, effect: &str, position| {
+        let mut expected = order(rig);
+        expected.retain(|it| *it != effect);
+        rig.edit(|e| wave_synth::move_inside(e, slot, effect, position))
+            .unwrap();
+        assert_eq!(order(rig)[position], effect);
+        let mut others = order(rig);
+        others.retain(|it| *it != effect);
+        assert_eq!(others, expected);
+    };
+    // Between Drive at 10 and Chorus at 20.
+    go(&mut rig, "Reverb", 1);
+    assert_eq!(stored(&rig), [(6401, 15.0)].into());
+    go(&mut rig, "Reverb", 6);
+    assert_eq!(stored(&rig), [(6401, 80.0)].into());
+    // Two of them take turns at the second place, until there is no more room before it.
+    let mut most = 0;
+    for turn in 0..40 {
+        go(&mut rig, ["Delay", "EQ"][turn % 2], 1);
+        most = most.max(stored(&rig).len());
+    }
+    assert!(most > 4, "all of them have new places");
+    // Two people have put two effects at the same place.
+    rig.turn_knobs(slot, &[(6001, Some(33.0)), (6101, Some(33.0))])
+        .unwrap();
+    let place = order(&rig).iter().position(|it| *it == "Chorus").unwrap();
+    go(&mut rig, "Phaser", place);
 }
 
 // ---- names --------------------------------------------------------------------------
