@@ -4,11 +4,12 @@
 use std::collections::BTreeSet;
 
 use moss_project_model::{Automated, MidiEffect, Slot, SlotId};
-use moss_project_session::{Instrument, Session, SlotStatus};
+use moss_project_session::{Instrument, Session, SlotStatus, wave_synth::is_off_point};
 use serde_json::{Map, Value, json};
 
 use crate::Problem;
 use crate::actions::effects::{param_name, presets, somebody_elses, title};
+use crate::actions::wave_synth::describe;
 use crate::short_ids::{ShortIds, Thing};
 
 /// Turned knobs of one plug-in. Some hundred of them are a sound that a person has
@@ -81,12 +82,16 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
             }
         }
         for k in parameters {
+            if is_off_point(&slot.device, &slot.knobs, k.id) {
+                continue;
+            }
             if curves.contains(&Automated::Knob(slot.id, k.id)) {
                 automated.push(title(k));
             } else if shown.iter().any(|other| other.id == k.id) {
                 knobs.insert(title(k), json!(k.text(value(k.id, k.default))));
             }
         }
+        describe(s, slot, &mut item);
         if slot.device.midi_effect() == Some(MidiEffect::Chord) {
             item["chords"] = super::knobs(s, slot.id, 0)?["chords"].take();
         }

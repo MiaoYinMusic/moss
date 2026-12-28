@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Act, Action, action};
+use super::{Act, Action, action, wave_synth::with_instruments};
 use crate::Problem;
 use crate::action_context::{ActionContext, TrackRef};
 use crate::short_ids::Thing;
@@ -155,9 +155,9 @@ impl Act for AddTrack {
                 .iter()
                 .find(|i| i.name().eq_ignore_ascii_case(&instrument))
             else {
-                return Err(Problem::new(
+                return Err(Problem::new(with_instruments(
                     "Choose Synth, Drums or Sampler. For an installed instrument use add_effect.",
-                ));
+                )));
             };
             let device = moss_project_model::Device::Instrument {
                 number: kind.number(),
@@ -173,9 +173,9 @@ impl Act for AddTrack {
             )?;
             answer["slot"] = json!(stage.made(Thing::Slot(slot), self.slot_as.as_deref())?);
         } else if self.knobs.is_some() || self.slot_as.is_some() || self.preset.is_some() {
-            return Err(Problem::new(
+            return Err(Problem::new(with_instruments(
                 "Give instrument as Synth, Drums or Sampler first.",
-            ));
+            )));
         }
         Ok(answer)
     }

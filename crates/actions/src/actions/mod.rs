@@ -16,6 +16,7 @@ pub(crate) mod sampler;
 mod takes;
 mod timing;
 mod tracks;
+pub(crate) mod wave_synth;
 
 use std::sync::OnceLock;
 
@@ -89,8 +90,12 @@ fn schema_of<A: JsonSchema>() -> Value {
 impl Action {
     /// What it does, and its parameters, as a JSON schema.
     pub fn schema(&self) -> &Value {
-        static SCHEMAS: OnceLock<Vec<Value>> = OnceLock::new();
-        let schemas = SCHEMAS.get_or_init(|| all().iter().map(|a| (a.schema)()).collect());
+        // Without and with the Wave Synth.
+        static SCHEMAS: [OnceLock<Vec<Value>>; 2] = [const { OnceLock::new() }; 2];
+        let schemas = SCHEMAS[usize::from(wave_synth::is_offered())].get_or_init(|| {
+            let schema = |action: &Action| wave_synth::fit((action.schema)());
+            all().iter().map(schema).collect()
+        });
         let index = all().iter().position(|action| action.name == self.name);
         index.map_or(&Value::Null, |index| &schemas[index])
     }
@@ -118,14 +123,19 @@ pub fn all() -> &'static [Action] {
         effects::ACTIONS,
         automation::ACTIONS,
         crate::jobs::ACTIONS,
+        wave_synth::ACTIONS,
     ];
     static JOINED: OnceLock<Vec<Action>> = OnceLock::new();
-    JOINED.get_or_init(|| {
+    let all = JOINED.get_or_init(|| {
         let copy = |action: &Action| Action { ..*action };
         ALL.iter()
             .flat_map(|group| group.iter().map(copy))
             .collect()
-    })
+    });
+    match wave_synth::is_offered() {
+        true => all,
+        false => &all[..all.len() - wave_synth::ACTIONS.len()],
+    }
 }
 
 /// The actions that fit these words best, the best one first. All of them for no words.
@@ -221,6 +231,11 @@ fn related(action: &str) -> &'static str {
         "reset_pitch" => "restore original vocal tuning flex",
         "notes_from_audio" => "convert melody vocal midi transcription transcribe recording",
         "move_effect" => "reorder midi inserts",
+        "modulate" => {
+            "assign matrix routing envelope wobble vibrato tremolo macro wheel aftertouch depth"
+        }
+        "draw_lfo" => "wobble shape curve modulation steps rhythm",
+        "move_effect_inside" => "reorder chain order chorus phaser drive reverb delay",
         "remove_effect" => "delete midi insert",
         "set_strip" => {
             "track mute flex pitch no groups alone quieter louder balance left right silence fader rename colour output"

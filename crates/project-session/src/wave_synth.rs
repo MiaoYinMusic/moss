@@ -1,7 +1,7 @@
 //! What people and agents do to a Wave Synth in one step: assign a modulation, draw an LFO, move
 //! an effect inside it. Each is one edit, so that Cmd-Z takes it back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
 
 use moss_effects::Parameter;
@@ -201,6 +201,18 @@ fn lfo_id(lfo: usize) -> u16 {
     4400 + 100 * lfo as u16
 }
 
+pub fn lfo_shape(lfo: usize) -> &'static Parameter {
+    parameter(lfo_id(lfo)).expect("each LFO has a shape")
+}
+
+/// Whether this belongs to a point that is off. A Wave Synth has 64, and most of them are.
+pub fn is_off_point(device: &Device, knobs: &BTreeMap<u16, f64>, id: u16) -> bool {
+    let mut points = (0..LFOS).flat_map(|lfo| (0..LFO_POINTS).map(move |n| point_ids(lfo, n)));
+    let point = points.find(|ids| ids.contains(&id));
+    let is_on = |[on, ..]: [u16; 4]| knobs.get(&on).is_some_and(|value| *value >= 0.5);
+    is_wave_synth(device) && point.is_some_and(|ids| !is_on(ids))
+}
+
 /// Whether it is on, its time, its level and its curve.
 fn point_ids(lfo: usize, number: usize) -> [u16; 4] {
     let first = lfo_id(lfo) + 10 + 4 * number as u16;
@@ -253,7 +265,7 @@ pub fn draw_lfo(
     });
     let mut free = free.into_iter();
 
-    let shape = parameter(lfo_id(lfo)).expect("each LFO has a shape");
+    let shape = lfo_shape(lfo);
     let shapes = shape.items().unwrap_or_default();
     let drawn = shapes.iter().position(|it| *it == "Drawn");
     let mut knobs = vec![(shape.id, drawn.expect("a shape can be drawn") as f64)];
