@@ -624,20 +624,25 @@ fn detail_before_trash(others: Option<Others>) -> String {
         )),
         Sent::All => None,
     });
-    let alone = others.filter(|it| it.is_alone).map(|it| match it.is_host {
-        true => t!("Nobody else has joined this project. Only you have it."),
-        false => t!(
+    let alone = others.filter(|it| it.is_alone).map(|it| match () {
+        () if it.is_host => t!("Nobody else has joined this project. Only you have it."),
+        () if it.on_server => t!(
             "Moss knows of nobody else who has this project. The server keeps a copy. Unless that \
              is in the session list, only the invitation opens it, so copy the invitation first."
         ),
+        // Somebody else may share it, or its invitation is gone.
+        () => t!("Moss knows of nobody else who has this project."),
     });
     let recordings =
         t!("All its recordings go with it. Until you empty the Trash, you can put it back.");
-    let copies = others.filter(|it| !it.is_alone).map(|it| match it.is_host {
-        true => t!(
+    let copies = others.filter(|it| !it.is_alone).map(|it| match () {
+        () if it.is_host => t!(
             "The others keep their copies. Without yours, their changes no longer come together."
         ),
-        false => t!("The copies of the others and the one on the server stay as they are."),
+        () if it.on_server => {
+            t!("The copies of the others and the one on the server stay as they are.")
+        }
+        () => t!("The copies of the others stay as they are."),
     });
     let lines = [warning, alone, Some(recordings), copies];
     let lines: Vec<_> = lines.into_iter().flatten().collect();
@@ -1050,12 +1055,7 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
         window_bounds: bounds
             .and_then(|bounds| place(bounds, cx))
             .or_else(|| Some(centered(WINDOW, cx))),
-        // The row with the alternatives is the title bar of a Mac.
-        titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
-            appears_transparent: cfg!(target_os = "macos"),
-            traffic_light_position: Some(point(px(13.0), px(7.0))),
-        }),
+        titlebar: Some(title_bar(title)),
         // Otherwise macOS 27 waits for a second click before it passes one on.
         app_owns_titlebar_drag: true,
         window_min_size: Some(MIN_WINDOW),
@@ -1136,6 +1136,17 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
 fn activate_project(cx: &mut App) {
     if let Some((window, _)) = cx.global::<Application>().project.clone() {
         let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+/// The row with the alternatives is the title bar of a Mac, inside the content of the window. A
+/// bar above it would make the window higher each time it comes back: GPUI tells the size of the
+/// whole window, and takes it for that of the content.
+pub(crate) fn title_bar(title: String) -> TitlebarOptions {
+    TitlebarOptions {
+        title: Some(title.into()),
+        appears_transparent: cfg!(target_os = "macos"),
+        traffic_light_position: Some(point(px(13.0), px(7.0))),
     }
 }
 
@@ -3436,6 +3447,48 @@ mod tests {
         assert_eq!(copies(cx), 0);
         let in_trash = rig.folder().join("Trash/Song.moss/unfinished/take.caf");
         assert!(in_trash.is_file());
+    }
+
+    #[gpui::test]
+    fn who_joined_a_song_without_a_server_reads_nothing_about_one(cx: &mut TestAppContext) {
+        let mut ann = Rig::new("Ann");
+        ann.share().unwrap();
+        let mut ben = Rig::without_project("Ben");
+        ben.join(&ann.sharing().invite.clone().unwrap());
+        crate::presenters::support::until([&mut ann, &mut ben], "both know Ben", |[ann, ben]| {
+            ann.project().people().len() == 2 && ben.sharing().unsent == 0
+        });
+        ben.close();
+        begin(&ben, &[], cx);
+        let detail = format!("{RECORDINGS}\n\nThe copies of the others stay as they are.");
+        assert_eq!(asked_before_trash(&ben, cx), detail);
+    }
+
+    /// Without the invitation, this copy cannot tell who shares the song. Nobody else may have it.
+    #[gpui::test]
+    fn nobody_reads_about_other_copies_if_moss_knows_of_none(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Ann");
+        rig.share().unwrap();
+        rig.until("shared", |s| s.sharing().unsent == 0);
+        rig.stop_sharing().unwrap();
+        rig.close();
+        std::fs::remove_file(rig.song().join("former-invitation")).unwrap();
+        begin(&rig, &[], cx);
+        let unknown =
+            "Moss cannot tell whether the others have all changes and files of this copy.";
+        let detail = format!("Moss knows of nobody else who has this project.\n\n{RECORDINGS}");
+        assert_eq!(
+            asked_before_trash(&rig, cx),
+            format!("{unknown}\n\n{detail}")
+        );
+        // The folder of the song is on another computer, or a guest left before anything came.
+        let elsewhere = Others {
+            sent: Sent::All,
+            is_alone: true,
+            is_host: false,
+            on_server: false,
+        };
+        assert_eq!(detail_before_trash(Some(elsewhere)), detail);
     }
 
     #[gpui::test]

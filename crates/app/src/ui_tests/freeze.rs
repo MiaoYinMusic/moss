@@ -404,6 +404,39 @@ fn the_menu_of_a_track_counts_only_what_it_will_freeze(cx: &mut TestAppContext) 
     assert_eq!(song.freeze_label().as_deref(), Some("Freeze Track"));
 }
 
+/// An empty track has nothing to freeze, so it does not hide that the others can be unfrozen.
+#[gpui::test]
+fn the_menu_of_a_frozen_stack_offers_to_unfreeze_beside_an_empty_track(cx: &mut TestAppContext) {
+    let mut song = Song::frozen(cx);
+    let empty = song
+        .change(|s| s.edit(|e| e.add_track(TrackKind::Instrument, "Empty", None)))
+        .unwrap();
+    song.rig.frames();
+    song.select(&[KEYS, 2]);
+    assert_eq!(song.freeze_label().as_deref(), Some("Unfreeze Track"));
+    song.select(&[2]);
+    assert_eq!(song.freeze_label().as_deref(), Some("Freeze Track"));
+
+    let [bass, keys] = song.tracks;
+    for kind in [StackKind::Folder, StackKind::Summing] {
+        song.wait_for([FreezeState::Frozen; 2]);
+        let stack = song
+            .change(|s| s.create_track_stack(&[bass, keys, empty], kind, "Band", None))
+            .unwrap();
+        song.rig.frames();
+        song.select(&[0]);
+        assert_eq!(song.rig.selected_track(), stack);
+        assert_eq!(song.freeze_label().as_deref(), Some("Unfreeze 2 Tracks"));
+        song.rig.choose(Popup::Track, "Unfreeze 2 Tracks");
+        assert_eq!(song.states(), [FreezeState::Live; 2]);
+        assert_eq!(song.freeze_label().as_deref(), Some("Freeze 2 Tracks"));
+        song.change(|s| {
+            s.flatten_track_stack(stack).unwrap();
+            s.freeze_tracks(&[bass, keys]).unwrap();
+        });
+    }
+}
+
 #[gpui::test]
 fn the_commands_freeze_the_selected_tracks(cx: &mut TestAppContext) {
     let mut song = Song::new(cx);
