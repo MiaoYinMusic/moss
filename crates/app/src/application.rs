@@ -177,6 +177,10 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
     } = parts;
     commands::bind_keys(cx);
     commands::listen(cx);
+    #[cfg(feature = "drive")]
+    if args.without_alternatives {
+        cx.set_global(crate::project_window::Shown(false));
+    }
 
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
