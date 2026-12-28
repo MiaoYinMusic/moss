@@ -7115,8 +7115,8 @@ msgstr "你、{names} 都选了“一起”。"
 msgid "Your Servers"
 msgstr "你的服务器"
 
-msgid "Your copy of this song has alternatives, and Moss cannot share those yet. Move it to another folder and join again, to get a new copy."
-msgstr "你的这份歌曲副本有备选，Moss 目前还不能共享备选。请把它移到其他文件夹，然后重新加入，以获取新的副本。"
+msgid "Your copy of this song has alternatives, and Moss cannot share those yet. Move it to another folder and join again, to get a new copy. What the others do not have yet stays in the old one."
+msgstr "你的这份歌曲副本有备选，Moss 目前还不能共享备选。请把它移到其他文件夹，然后重新加入，以获取新的副本。其他人还没有收到的内容会留在旧副本里。"
 
 msgid "Your microphone is off because its input has changed or was disconnected. Click the microphone to talk again."
 msgstr "输入已更改或断开连接，所以你的麦克风已关闭。点按麦克风可以继续通话。"
