@@ -402,7 +402,8 @@ impl Timeline {
             let row = existing.take();
             let end = match file.data {
                 Data::Audio(frames, _) => {
-                    (!waiting_for_meter).then(|| audio + plan.tempo.imported_length(audio, frames))
+                    let played = 0..frames as u64;
+                    (!waiting_for_meter).then(|| audio + plan.tempo.imported_length(audio, played))
                 }
                 Data::Waiting => None,
                 _ => continue,

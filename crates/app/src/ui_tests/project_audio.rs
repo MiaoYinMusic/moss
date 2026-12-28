@@ -845,7 +845,7 @@ fn the_list_grows_shorter_while_a_file_plays(cx: &mut TestAppContext) {
     play(&mut r);
     stacks::ben_edits(&mut r, |e| {
         let (file, frames) = (e.audio_files()[0].file, e.audio_files()[0].frames);
-        let place = e.free_place(frames, None, 0);
+        let place = e.free_place(file, frames, None, 0);
         e.add_audio_file(file, frames, place).unwrap();
     });
     assert_eq!(r.list_state(), (2, 1, None));

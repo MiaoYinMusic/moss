@@ -4805,7 +4805,7 @@ fn a_file_that_is_added_plays_under_the_bent_lines_of_its_track() {
     rig.undo(moss_project_model::UndoScope::Edits).unwrap();
     let file = file_of(&rig, clip);
     rig.edit(|e| {
-        let place = e.free_place(96_000, Some(track), BAR);
+        let place = e.free_place(file, 96_000, Some(track), BAR);
         assert_eq!(place.track, Some(track));
         e.add_audio_file(file, 96_000, place)
     })

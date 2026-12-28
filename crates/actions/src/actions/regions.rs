@@ -112,7 +112,9 @@ impl Act for AddAudio {
                 _ => Problem::early("Moss is reading the length of the audio file."),
             });
         };
-        let place = s.editor.free_place(frames, track.map(|t| t.id), start);
+        let place = s
+            .editor
+            .free_place(file, frames, track.map(|t| t.id), start);
         let id = s.editor.add_audio_file(file, frames, place)?;
         let clip = s.project().clip(id).ok_or(EditError::NoSuchClip(id))?;
         let (track, end) = (clip.track, clip.end());
