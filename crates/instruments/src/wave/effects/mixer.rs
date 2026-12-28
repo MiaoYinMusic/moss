@@ -1,6 +1,6 @@
 //! The effects that the synth has from the mixer. They sound the same here as there.
 
-use super::{Effect, Values};
+use super::{Effect, Moment};
 use moss_audio_engine::{AudioProcessor, Transport};
 use moss_effects::{Controls, Effect as Kind, create};
 use std::time::Instant;
@@ -76,10 +76,10 @@ impl Borrowed {
 }
 
 impl Effect for Borrowed {
-    fn next(&mut self, knobs: &Values, _: bool) {
+    fn next(&mut self, now: &Moment, _: bool) {
         if self.is_due {
             for (own, twin) in self.knobs {
-                let value = knobs.of(*own);
+                let value = now.knobs.of(*own);
                 // Each turn begins a new glide.
                 if value != self.controls.get(*twin) {
                     self.controls.set(*twin, value);

@@ -1,7 +1,7 @@
 //! Bends the wave, which makes harmonics out of any sound. What would come back as wrong tones
 //! is filtered out at four times the rate, and the curves are smoothed over each sample.
 
-use super::{Effect, Values};
+use super::{Effect, Moment};
 use crate::{
     db,
     wave::{half::Half, step::Ramp},
@@ -129,11 +129,12 @@ impl Drive {
 
 impl Effect for Drive {
     /// Another curve would be a jump in the wave.
-    fn waits(&self, knobs: &Values) -> bool {
-        self.kind != knobs.of(6002) as usize
+    fn waits(&mut self, now: &Moment) -> bool {
+        self.kind != now.knobs.of(6002) as usize
     }
 
-    fn next(&mut self, knobs: &Values, is_heard: bool) {
+    fn next(&mut self, now: &Moment, is_heard: bool) {
+        let knobs = now.knobs;
         if !is_heard {
             self.kind = knobs.of(6002) as usize;
         }
@@ -193,7 +194,7 @@ impl Effect for Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wave::{step::FRAMES, transform::transform};
+    use crate::wave::{parameters::Values, step::FRAMES, transform::transform};
 
     const N: usize = 8192;
     /// The places in the menu Type.
@@ -202,12 +203,16 @@ mod tests {
     /// What comes out of a wave, after it has settled.
     fn bent(knobs: &[(u16, f64)], wave: impl Fn(usize) -> f64) -> Vec<f64> {
         let mut drive = Drive::new(48000.);
-        let knobs = Values::with(knobs);
+        let now = Moment {
+            knobs: &Values::with(knobs),
+            song: None,
+            has_jumped: false,
+        };
         let mut sound = vec![];
         for step in 0..(8 * N).div_ceil(FRAMES) {
             let mut left: [_; FRAMES] = std::array::from_fn(|i| wave(step * FRAMES + i) as f32);
             let mut right = [0.; FRAMES];
-            drive.next(&knobs, step > 0);
+            drive.next(&now, step > 0);
             drive.run(
                 &crate::wave::effects::tests::TRANSPORT,
                 0,
@@ -291,6 +296,8 @@ mod tests {
     /// The filters shift the wave, so a Mix outside of them would take tones away.
     #[test]
     fn mix_and_tone_do_what_they_say() {
+        let without = |amount| bent(&[(6003, amount), (6005, 0.)], |i| tone(45, i));
+        assert!(without(24.) == without(0.));
         // At 47 Hz, 996 Hz and 11.7 kHz, where Hard is still straight.
         for (periods, tilt) in [(8, 6.), (170, 0.), (2000, -6.)] {
             let there = |knobs: &[_]| {

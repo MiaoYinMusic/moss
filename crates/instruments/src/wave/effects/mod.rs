@@ -1,25 +1,40 @@
 //! The effects behind all voices, in an order that one can change. One that is off costs
 //! nothing and changes nothing. What cannot change without a click changes while nobody hears
-//! the effect: it goes away in 5 ms and comes back, and the others play on.
+//! the effect: it goes away in 10 ms and comes back, and the others play on.
 
+mod chorus;
 mod drive;
 mod mixer;
+mod phaser;
+mod swing;
 
 use super::{
     parameters::Values,
     step::{FRAMES, Ramp},
 };
+use chorus::Chorus;
 use drive::Drive;
 use mixer::Borrowed;
 use moss_audio_engine::Transport;
+use phaser::Phaser;
+
+/// The first frame of a step.
+struct Moment<'a> {
+    /// Those of the whole synth.
+    knobs: &'a Values,
+    /// The frame of the song, and `None` while it stands still.
+    song: Option<i64>,
+    /// It is not the one that follows the last step.
+    has_jumped: bool,
+}
 
 trait Effect: Send {
-    /// Whether these knobs change something that would click. Then it soon is not heard.
-    fn waits(&self, _: &Values) -> bool {
+    /// Whether something has to change that would click. Then it soon is not heard.
+    fn waits(&mut self, _: &Moment) -> bool {
         false
     }
-    /// Before each step, with the knobs of the synth.
-    fn next(&mut self, knobs: &Values, is_heard: bool);
+    /// Before each step.
+    fn next(&mut self, now: &Moment, is_heard: bool);
     /// Makes the next frames of a step, of which `done` are over, into what is heard at a Mix
     /// of 100 %.
     fn run(&mut self, transport: &Transport, done: usize, left: &mut [f32], right: &mut [f32]);
@@ -31,17 +46,19 @@ trait Effect: Send {
     }
 }
 
-const COUNT: usize = 5;
+const COUNT: usize = 7;
 
 pub struct Effects {
     /// By their ids.
     links: [Link; COUNT],
     /// Their places in `links`, from the first that the sound goes through to the last.
     order: [usize; COUNT],
-    /// So many steps are 5 ms.
+    /// So many steps are 10 ms. In 5 ms the switch of an effect was heard 9 dB more.
     fade: u32,
-    /// Where the song was before this step.
+    /// From the block in which this step began.
     transport: Option<Transport>,
+    /// See [`Moment`].
+    song: Option<i64>,
 }
 
 struct Link {
@@ -75,6 +92,8 @@ impl Effects {
             links: [
                 // Its Mix is inside, because its filters shift the wave.
                 link(6000, None, false, Box::new(Drive::new(rate))),
+                link(6100, Some(6105), true, Box::new(Chorus::new(rate))),
+                link(6200, Some(6206), true, Box::new(Phaser::new(rate))),
                 link(6300, Some(6309), true, Box::new(Borrowed::delay(rate))),
                 link(6400, Some(6408), true, Box::new(Borrowed::reverb(rate))),
                 link(6500, None, false, Box::new(Borrowed::eq(rate))),
@@ -86,15 +105,26 @@ impl Effects {
                 ),
             ],
             order: std::array::from_fn(|i| i),
-            fade: (0.005 * rate / FRAMES as f64).ceil() as u32,
+            fade: (0.01 * rate / FRAMES as f64).ceil() as u32,
             transport: None,
+            song: None,
         }
     }
 
-    /// Before each step, with the place of its first frame.
-    pub fn next(&mut self, knobs: &Values, transport: &Transport) {
+    /// Before each step, whose first frame is `offset` in the block.
+    pub fn next(&mut self, knobs: &Values, transport: &Transport, offset: usize) {
         // At the very beginning there is nothing that could click.
         let is_new = self.transport.replace(*transport).is_none();
+        let song = (transport.playing).then_some(transport.position_samples + offset as i64);
+        // Each place is rounded to a frame.
+        let follows = |last: i64, now| (last + FRAMES as i64).abs_diff(now) <= 1;
+        let has_jumped = song.is_some_and(|now| self.song.is_none_or(|last| !follows(last, now)));
+        self.song = song;
+        let now = Moment {
+            knobs,
+            song,
+            has_jumped,
+        };
         let mut order: [usize; COUNT] = std::array::from_fn(|i| i);
         let place = |i: usize| knobs.of(self.links[i].id + 1);
         order.sort_unstable_by(|a, b| place(*a).total_cmp(&place(*b)).then(a.cmp(b)));
@@ -113,7 +143,7 @@ impl Effects {
             self.order = order;
         }
         for (link, moves) in self.links.iter_mut().zip(moves) {
-            link.next(knobs, self.fade, is_new, moves);
+            link.next(&now, self.fade, is_new, moves);
         }
     }
 
@@ -143,15 +173,17 @@ impl Effects {
 }
 
 impl Link {
-    fn next(&mut self, knobs: &Values, fade: u32, is_new: bool, moves: bool) {
+    fn next(&mut self, now: &Moment, fade: u32, is_new: bool, moves: bool) {
+        let knobs = now.knobs;
         let is_on = knobs.of(self.id) != 0.;
         if is_on && !self.runs {
             self.effect.silence();
         }
         let is_heard = self.there > 0;
+        let waits = self.effect.waits(now) && is_heard;
         // The last step of a fade begins where it is still heard.
         self.runs = is_on || is_heard;
-        self.there = if !is_on || moves || is_heard && self.effect.waits(knobs) {
+        self.there = if !is_on || moves || waits {
             self.there.saturating_sub(1)
         } else if is_new {
             fade
@@ -170,7 +202,7 @@ impl Link {
             (self.input.to(input), self.amount.to(amount))
         };
         if self.runs {
-            self.effect.next(knobs, is_heard);
+            self.effect.next(now, is_heard);
         }
     }
 

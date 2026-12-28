@@ -116,7 +116,7 @@ impl Player {
         self.sound.knobs.of(id)
     }
 
-    fn step(&mut self, transport: &Transport) {
+    fn step(&mut self, transport: &Transport, at: usize) {
         self.choose_tables();
         self.voices
             .iter_mut()
@@ -127,7 +127,7 @@ impl Player {
             *pitch = newest.pitch;
         }
         self.halves.iter_mut().for_each(Half::settle);
-        self.effects.next(&self.sound.knobs, transport);
+        self.effects.next(&self.sound.knobs, transport, at);
         let level = db(self.knob(4000)) as f32;
         let before = self.level.unwrap_or(Ramp::still(level));
         self.level = Some(before.to(level));
@@ -334,7 +334,7 @@ impl AudioProcessor for Player {
             }
             if self.done == STEP {
                 self.done = 0;
-                self.step(transport);
+                self.step(transport, at);
             }
             let next = (notes.first()).map_or(left.len(), |note| note.offset as usize);
             let frames = (next.min(left.len()) - at).min((STEP - self.done) / 2);

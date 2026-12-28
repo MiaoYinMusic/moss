@@ -16,11 +16,13 @@ static ALLOCATOR: CheckedAllocator = CheckedAllocator;
 const RATE: usize = 48000;
 /// The first id of each group. Its switch is there, and its Place behind it.
 const DRIVE: u16 = 6000;
+const CHORUS: u16 = 6100;
+const PHASER: u16 = 6200;
 const DELAY: u16 = 6300;
 const REVERB: u16 = 6400;
 const EQ: u16 = 6500;
 const COMPRESSOR: u16 = 6600;
-const ALL: [u16; 5] = [DRIVE, DELAY, REVERB, EQ, COMPRESSOR];
+const ALL: [u16; 7] = [DRIVE, CHORUS, PHASER, DELAY, REVERB, EQ, COMPRESSOR];
 
 type Knobs<'a> = &'a [(u16, f64)];
 type Sound = [Vec<f32>; 2];
@@ -149,7 +151,7 @@ fn all_off_is_bit_for_bit_the_dry_sound() {
         let sound = play(&turned(&[effect]), 24000, &events);
         for (sound, dry) in sound.iter().zip(&dry) {
             assert!(sound[..6000] != dry[..6000], "{effect}");
-            assert!(sound[6320..] == dry[6320..], "{effect}");
+            assert!(sound[6550..] == dry[6550..], "{effect}");
         }
     }
 }
@@ -396,6 +398,11 @@ fn a_switch_does_not_click() {
             (6303, 6.),
             (6309, 100.),
             (6408, 100.),
+            (6103, 100.),
+            (6104, 80.),
+            (6105, 100.),
+            (6205, 80.),
+            (6206, 100.),
         ];
         let knobs = [&TONE[..], &[(effect, 1.)], &loud];
         check_for_clicks(&format!("the switch {effect}"), &knobs.concat(), |frame| {
@@ -477,6 +484,100 @@ fn loud_feedback_stays_in_bounds() {
                 side.iter().all(|x| x.is_finite()) && peak < 12.,
                 "{peak:.1} dB"
             );
+        }
+    }
+}
+
+/// Alike on both sides, and with nothing in it that beats.
+const MONO: [(u16, f64); 3] = [(4000, 0.), (4102, 200. / 3.), (4113, 0.)];
+
+#[test]
+fn chorus_is_wide_and_mono_safe() {
+    let dry = play(&MONO, 10 * RATE, &chord(10 * RATE));
+    assert!(dry[0] == dry[1]);
+    for (depth, feedback) in [(40., 0.), (100., 0.), (40., 100.), (100., 100.)] {
+        let own = [(CHORUS, 1.), (6103, depth), (6104, feedback)];
+        let sound = play(&[&MONO[..], &own].concat(), 10 * RATE, &chord(10 * RATE));
+        let both = |sign: f32| -> Vec<f32> {
+            let sides = sound[0].iter().zip(&sound[1]);
+            sides
+                .map(|(left, right)| 0.5 * (left + sign * right))
+                .collect()
+        };
+        let [middle, difference] = [both(1.), both(-1.)];
+        let wide = decibels(rms(&difference) / rms(&middle));
+        // A tenth of a second at a time.
+        let parts = middle.chunks(RATE / 10).zip(dry[0].chunks(RATE / 10));
+        let lost = parts.map(|(middle, dry)| decibels(rms(middle) / rms(dry)));
+        let lost = lost.fold(f64::MAX, f64::min);
+        println!("CHORUS {depth} {feedback}: wide {wide:.1} lost {lost:.1}");
+        let name = format!("{depth} % {feedback} %");
+        assert!(lost > -6., "{name}: {lost:.1} dB");
+        assert!(wide > -10., "{name}: {wide:.1} dB");
+    }
+}
+
+#[test]
+fn feedback_dies_out() {
+    let feedback = [(6104, 100.), (6105, 100.), (6205, 100.), (6206, 100.)];
+    for effect in [CHORUS, PHASER] {
+        let knobs = [&SAWS[..], &[(effect, 1.)], &feedback].concat();
+        let sound = play(&knobs, 12 * RATE, &chord(RATE));
+        for side in sound {
+            assert!(rms(&side[RATE + 2000..RATE + 4000]) > 1e-4, "{effect}");
+            assert_eq!(loudest(&side[11 * RATE + 2000..]), 0., "{effect}");
+        }
+    }
+}
+
+/// The swing of Chorus and Phaser belongs to a place of the song.
+#[test]
+fn two_starts_swing_alike() {
+    let own = [(CHORUS, 1.), (6102, 0.7), (PHASER, 1.), (6202, 1.3)];
+    let knobs = [&SAWS[..], &own].concat();
+    let sound = |start: usize, note: usize| {
+        let mut player = Player::new(&knobs);
+        player.frame = start;
+        let mut sound = player.play(note - start + 24000, &[on(note - start, 45)]);
+        sound.each_mut().map(|side| side.split_off(note - start))
+    };
+    let is_same = |a: &Sound, b: &Sound| {
+        let mut frames = a.iter().flatten().zip(b.iter().flatten());
+        frames.all(|(a, b)| (a - b).abs() < 1e-4)
+    };
+    let from_the_first_bar = sound(0, 96000);
+    assert!(is_same(&from_the_first_bar, &sound(70001, 96000)));
+    // Not only because nothing swings.
+    let mut late = Player::new(&knobs);
+    late.frame = 30000;
+    assert!(!is_same(
+        &from_the_first_bar,
+        &late.play(24000, &[on(0, 45)])
+    ));
+}
+
+#[test]
+fn a_jump_of_the_song_does_not_click() {
+    let loud = [
+        (6102, 3.),
+        (6103, 100.),
+        (6105, 100.),
+        (6202, 3.),
+        (6203, 100.),
+        (6206, 100.),
+    ];
+    for effect in [CHORUS, PHASER] {
+        let knobs = [&TONE[..], &[(effect, 1.)], &loud].concat();
+        for to in (100000..110000).step_by(997) {
+            let mut player = Player::new(&knobs);
+            let before = player.play(24000, &[on(0, 40)]);
+            player.frame = to;
+            let after = player.play(12000, &[]);
+            for (before, after) in before.iter().zip(&after) {
+                let sound = [&before[12000..], after].concat();
+                let click = decibels(corner(&sound) / loudest(&sound));
+                assert!(click < -55., "{effect} to {to}: {click:.1} dB");
+            }
         }
     }
 }
