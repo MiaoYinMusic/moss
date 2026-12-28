@@ -2175,10 +2175,11 @@ fn a_note_under_joins_around_a_restart_comes_back_when_their_author_works_on() {
 /// Ben has joined the middle region with the first one on his laptop, and with the last one on
 /// another computer. One of them has to take its join back, but it has not got the other join yet.
 /// Anna closes the song meanwhile. Her Moss must not put her note into the join that goes, or that
-/// would stay because of it, and the middle region would be heard twice.
+/// would stay because of it, and the middle region would be heard twice. Nor when he works on at the
+/// computer whose join stays.
 #[test]
 fn two_computers_of_one_person_cross_while_the_song_is_opened_again() {
-    let regions_after = |first: usize, is_closed: bool| {
+    let regions_after = |first: usize, is_closed: bool, works_on: bool| {
         let scratch = Scratch::new("two-computers-opened");
         let mut band = Band::new(3);
         band.editors[2] = Editor::with_session(person(1), 77 << 40, Clock::fixed(1_000_000));
@@ -2209,6 +2210,16 @@ fn two_computers_of_one_person_cross_while_the_song_is_opened_again() {
             reopen(&mut band, 0, &scratch);
             band.editors[0].settle_crossings().unwrap();
         }
+        if works_on {
+            band.sync(first);
+            band.editors[first].settle_crossings().unwrap();
+            band.editors[first].rename_track(keys, "Piano").unwrap();
+            for who in [first, 0] {
+                band.sync(who);
+            }
+            band.editors[0].settle_crossings().unwrap();
+            band.sync(0);
+        }
         way.settle(&mut band);
         let clips = band.editors[0].project().clips_on(keys);
         let mut bars: Vec<_> = clips.map(|c| (c.start / BAR, c.end() / BAR)).collect();
@@ -2216,8 +2227,9 @@ fn two_computers_of_one_person_cross_while_the_song_is_opened_again() {
         bars
     };
     for (first, expected) in [(1, [(0, 2), (2, 3)]), (2, [(0, 1), (1, 3)])] {
-        for is_closed in [false, true] {
-            assert_eq!(regions_after(first, is_closed), expected, "{is_closed}");
+        for (is_closed, works_on) in [(false, false), (false, true), (true, false), (true, true)] {
+            let regions = regions_after(first, is_closed, works_on);
+            assert_eq!(regions, expected, "{is_closed} {works_on}");
         }
     }
 }
@@ -2270,6 +2282,40 @@ fn what_others_have_used_is_not_expected_to_go() {
             "{told:?} {awaited:?}"
         );
     }
+}
+
+/// Carla has joined two halves again, started Moss again and trimmed the region, all without a
+/// connection. That looks as if a trim of somebody else had crossed the join. Anna has turned down
+/// the half that went into it, and is told when Carla works on.
+#[test]
+fn a_trim_after_a_restart_does_not_keep_its_join_in_doubt() {
+    let of_carla = Scratch::new("joined-and-trimmed");
+    let of_anna = Scratch::new("turned-down-half");
+    let mut band = Band::new(3);
+    on_disk(&mut band, 0, &of_anna);
+    on_disk(&mut band, 2, &of_carla);
+    let (keys, first, second) = halves(&mut band.editors[0], 0);
+    let way = Way {
+        order: vec![2, 0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    band.editors[0].set_clip_gain(&[second], -3.0).unwrap();
+    band.editors[2].join_clips(&[first, second]).unwrap();
+    band.editors[2] = editor(2);
+    let clock = Clock::fixed(1_000_000);
+    let opened = Editor::open_with(&of_carla.project(), person(2), 900 << 40, clock);
+    let mut carla = opened.unwrap().0;
+    let end = carla.project().clip(first).unwrap().end();
+    carla.trim_right(&[(first, end - BEAT)]).unwrap();
+    band.server.extend(carla.unsent().cloned());
+    carla.take_outgoing();
+    band.editors[2] = carla;
+    assert_eq!(way.settle(&mut band)[0], []);
+    reopen(&mut band, 0, &of_anna);
+    assert_eq!(way.settle(&mut band)[0], []);
+    band.editors[2].rename_track(keys, "Piano").unwrap();
+    assert_eq!(outcomes(&way.settle(&mut band)[0]), [Outcome::Lost]);
 }
 
 /// Ben's join comes before the server has got what Anna has done to one of these regions, so she is

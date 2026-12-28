@@ -2400,10 +2400,14 @@ impl Editor {
     }
 
     /// The same, but after a new start or on another computer. For [`Looked::of_one`] that is
-    /// enough: somebody can have started Moss again and again since then.
+    /// enough: somebody can have started Moss again and again since then. But who still works on
+    /// where the older of the two was made has two computers, and that one has nothing to take back.
     fn has_gone_on_anywhere(&self, place: usize, reason: usize) -> bool {
         let person = self.author_of(place);
-        self.is_decided(place, reason, |change| change.author.person == person)
+        let other = self.history.steps[reason].change.id.session;
+        self.is_decided(place, reason, |change| {
+            change.author.person == person && (place < reason || change.id.session != other)
+        })
     }
 
     fn is_decided(&self, place: usize, reason: usize, by: impl Fn(&Change) -> bool) -> bool {
