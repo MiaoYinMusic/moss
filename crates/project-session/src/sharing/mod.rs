@@ -358,7 +358,7 @@ impl Sharing {
     }
 
     fn start_files(&mut self, core: &Core, invite: &Invite) {
-        let log = upload_receipts::Log::for_relay(core.profile.folder(), invite);
+        let log = upload_receipts::Log::for_guest(core.profile.folder(), invite);
         self.files.start_again(log);
         self.state.uploads = None;
     }

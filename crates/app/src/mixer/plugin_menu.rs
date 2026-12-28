@@ -330,8 +330,8 @@ pub(crate) struct PluginMenu {
     selected: usize,
     scroll: UniformListScrollHandle,
     filter_scroll: ScrollHandle,
-    /// Where the pointer holds the thumb beside the list, from its upper end.
-    grip: Option<Pixels>,
+    /// The thumb beside the list for a new track.
+    rail: widgets::Rail,
     /// What the right button has opened.
     context: Option<(Point<Pixels>, Entity<FavoritesMenu>, Subscription)>,
     error: Option<String>,
@@ -386,7 +386,7 @@ impl PluginMenu {
             selected: 0,
             scroll: UniformListScrollHandle::default(),
             filter_scroll: ScrollHandle::default(),
-            grip: None,
+            rail: Default::default(),
             context: None,
             error: None,
         };

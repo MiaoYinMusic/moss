@@ -886,6 +886,86 @@ fn what_was_done_again_before_they_went_apart_is_not_done_twice() {
     }
 }
 
+/// Anna expects that Ben's join goes, because she has joined one of its regions first, so the bend
+/// is not put into it. But he has worked on it, and it stays. She has opened the alternative
+/// meanwhile where that is decided, also after a step that nobody else gets.
+#[test]
+fn what_i_expect_to_go_can_still_stay_where_i_go() {
+    type Way = fn(&mut Band, TrackId) -> ChangeId;
+    let stay = |_: &mut Band, _| ChangeId::MAIN;
+    let go = |band: &mut Band, _| band.editors[0].new_alternative("Slow").unwrap();
+    let come_back = |band: &mut Band, _| {
+        band.editors[0].new_alternative("Slow").unwrap();
+        go_to(band, ChangeId::MAIN);
+        ChangeId::MAIN
+    };
+    let go_after_a_large_step = |band: &mut Band, track| {
+        let slow = band.editors[0].new_alternative("Slow").unwrap();
+        go_to(band, ChangeId::MAIN);
+        band.sync(0);
+        alone(&mut band.editors[0], track);
+        band.editors[0].open_alternative(slow).unwrap();
+        slow
+    };
+    // What becomes of it in Main says nothing about the other one.
+    let go_after_he_has_decided = |band: &mut Band, _| {
+        let slow = band.editors[0].new_alternative("Slow").unwrap();
+        go_to(band, ChangeId::MAIN);
+        for who in [0, 1, 0] {
+            band.sync(who);
+            outcomes(&mut band.editors[who]);
+            band.sync(who);
+        }
+        band.editors[0].open_alternative(slow).unwrap();
+        slow
+    };
+    let ways: [(&str, Way); 5] = [
+        ("stay", stay),
+        ("go", go),
+        ("come back", come_back),
+        ("go after a large step", go_after_a_large_step),
+        ("go after he has decided", go_after_he_has_decided),
+    ];
+    let bends = ways.map(|(name, way)| {
+        let scratch = Scratch::new("alternative-expected-to-go");
+        let mut band = band(&scratch, 2);
+        let track = plain_track(&mut band.editors[0]);
+        let clips = [0, BAR, 2 * BAR].map(|start| band.editors[0].chords(track, start, BAR));
+        band.sync_all();
+        settle(&mut band);
+        let anna = &mut band.editors[0];
+        anna.join_clips(&clips[..2]).unwrap();
+        let source = anna.project().clip(clips[2]).unwrap().source;
+        let bend = NewControl::new(BEAT, ControlKind::PitchBend, 0.5);
+        anna.add_controls(source, &[bend]).unwrap();
+        let ben = &mut band.editors[1];
+        let joined = ben.join_clips(&clips[1..]).unwrap();
+        ben.rename_clips(&[joined], "Mine").unwrap();
+        for who in [0, 1, 0] {
+            band.sync(who);
+        }
+        assert_eq!(outcomes(&mut band.editors[0]), []);
+        band.editors[0].rename_track(track, "Piano").unwrap();
+        let here = way(&mut band, track);
+        assert_eq!(outcomes(&mut band.editors[0]), []);
+        band.sync(0);
+        band.sync(1);
+        band.editors[1].open_alternative(here).unwrap();
+        assert_eq!(outcomes(&mut band.editors[1]), [Outcome::Both], "{name}");
+        band.sync(1);
+        band.sync(0);
+        outcomes(&mut band.editors[0]);
+        let project = band.editors[0].project();
+        let source = project.clip(joined).unwrap().source;
+        let controls = project.controls(source);
+        let bends = controls.iter().map(|c| (c.tick, c.amount));
+        let bends: Vec<_> = bends.filter(|(_, amount)| *amount != 0.0).collect();
+        (name, bends)
+    });
+    let once = || vec![(BAR + BEAT, 0.5)];
+    assert_eq!(bends, ways.map(|(name, _)| (name, once())));
+}
+
 /// Ben draws the region out again in Main. So Anna's Moss has nothing to do for her note there, and
 /// writes down that she has heard of all. That says nothing about the alternative.
 #[test]
@@ -932,11 +1012,12 @@ fn what_i_have_heard_before_they_went_apart_is_not_told_again() {
     assert_eq!(outcomes(anna), []);
 }
 
-/// Ben is recording, so his Moss takes his edit back only later. Anna is away for a moment before
-/// hers has looked at it.
+/// Ben is recording, so his Moss takes his edit back only later. Anna is away for a moment, before
+/// hers has looked at it, or when it already expects that his edit goes. But he goes on with it, and
+/// it stays.
 #[test]
 fn a_short_visit_does_not_hide_a_crossing() {
-    for is_away in [false, true] {
+    for (has_looked, is_away) in [(false, false), (false, true), (true, true)] {
         let scratch = Scratch::new("alternative-short-visit");
         let mut band = band(&scratch, 2);
         let track = plain_track(&mut band.editors[0]);
@@ -954,6 +1035,9 @@ fn a_short_visit_does_not_hide_a_crossing() {
         let ben = band.editors[1].take_outgoing();
         band.server.extend(ben);
         band.sync(0);
+        if has_looked {
+            band.editors[0].settle_crossings().unwrap();
+        }
         if is_away {
             for id in [ChangeId::MAIN, slow] {
                 band.editors[0].open_alternative(id).unwrap();
@@ -1138,7 +1222,7 @@ fn a_glance_shows_the_alternative_that_opens() {
     e.open_alternative(slow).unwrap();
     let main = e.look_into(ChangeId::MAIN).unwrap().project().clone();
     let newer = from_a_newer_moss(&mut e, slow);
-    e.folder_mut().unwrap().append_raw(&newer.to_bytes());
+    e.folder_mut().unwrap().append_raw(0, &newer.to_bytes());
     assert_eq!(glance(), main);
     let (e, told) = reopen(e, 1);
     assert_eq!(e.alternative(), ChangeId::MAIN);
@@ -1182,7 +1266,7 @@ fn all_songs_are_read_at_once_while_the_project_is_open() {
 
     // One that this Moss cannot open has no song, but the others do.
     let newer = from_a_newer_moss(&mut e, slow);
-    e.folder_mut().unwrap().append_raw(&newer.to_bytes());
+    e.folder_mut().unwrap().append_raw(0, &newer.to_bytes());
     let all = AllSongs::read(&path).unwrap();
     assert!(all.last_changes().any(|it| it == (slow, newer.id)));
     assert_eq!(all.song(slow), None);
@@ -1253,7 +1337,7 @@ fn a_file_may_play_in_an_alternative_that_this_moss_cannot_read() {
     e.open_alternative(ChangeId::MAIN).unwrap();
     e.delete_clips(&[clip]).unwrap();
     let newer = from_a_newer_moss(&mut e, slow);
-    e.folder_mut().unwrap().append_raw(&newer.to_bytes());
+    e.folder_mut().unwrap().append_raw(0, &newer.to_bytes());
     let (e, _) = reopen(e, 1);
     assert!(e.alternatives()[1].needs_update);
     let file = e.audio_files().remove(0);
@@ -1545,8 +1629,10 @@ fn what_was_told_elsewhere_says_nothing_about_main() {
     assert_eq!(ben.settle_crossings().unwrap().len(), 1);
     let told = ben.looked.told;
     let last = ben.history.steps[told - 1].change.id;
+    // Nothing is expected to go. Then the next start does not have to look for it.
+    let going = [&[7][..], &slow.to_bytes()].concat();
     let record = [&[6][..], &slow.to_bytes(), &last.to_bytes()].concat();
-    assert_eq!(notes_since(ben, before), [record]);
+    assert_eq!(notes_since(ben, before), [going, record]);
     // What was told in Main says nothing about this one, either.
     let first = ben.history.steps[0].change.id;
     let folder = ben.folder_mut().unwrap();
