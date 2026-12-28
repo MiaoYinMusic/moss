@@ -11,9 +11,9 @@ use std::time::Duration;
 use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media_files::{MediaError, Store};
 use moss_project_model::{
-    Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
-    InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
-    project_file,
+    ChangeId, Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash,
+    HistoryEntry, InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId,
+    TrackKind, UndoScope, project_file,
 };
 
 use crate::automation::Automation;
@@ -76,7 +76,7 @@ pub struct Session {
     // A bus selected in the mixer may never have had a row in the tracks area.
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
-    /// See [`keep_to_main`](Self::keep_to_main).
+    /// See [`Setup::only_main`].
     only_main: bool,
     /// The folder of a new song before its first save, until the disk has confirmed that one.
     saved_from: Option<PathBuf>,
@@ -267,6 +267,11 @@ impl Session {
         editor.set_combined_undo_limit(moss_sharing::MAX_CHANGE);
         // Before the first edit. All later ones are dated after it.
         crate::sharing::recall_clock(&mut editor, &setup.profile);
+        // Before anything goes on, such as an import or an interrupted recording. In another one,
+        // nobody would see it, and a shared song could not connect.
+        if setup.only_main {
+            editor.open_alternative(ChangeId::MAIN)?;
+        }
         // The folder remembers its person. The name and the colour may be new.
         let me = setup.profile.me().clone();
         if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
@@ -345,7 +350,7 @@ impl Session {
             strip_selection: BTreeSet::new(),
             hidden_strips: BTreeSet::new(),
             is_closed: false,
-            only_main: false,
+            only_main: setup.only_main,
             saved_from: None,
         };
         session.recording.open(&mut session.core);

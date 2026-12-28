@@ -307,7 +307,7 @@ fn left_in_slower(a: &mut Rig, b: &mut Rig) -> (Rig, ChangeId) {
 }
 
 fn is_told_to_open_main(rig: &Rig) -> bool {
-    matches!(&rig.sharing().status, SharingStatus::Refused(why) if why.contains("share only Main"))
+    matches!(&rig.sharing().status, SharingStatus::Refused(why) if why.contains("Open Main"))
 }
 
 #[test]
@@ -334,13 +334,13 @@ fn from_another_alternative_of_a_shared_song_there_is_a_way_to_main() {
     assert!(songs(&c) == songs(&b));
 }
 
-/// A released Moss has no way to open Main by hand, so it does that when the song opens.
+/// A released Moss has no way to open Main by hand.
 #[test]
-fn a_song_that_keeps_to_main_connects_by_itself() {
+fn a_song_that_opens_in_main_connects_by_itself() {
     let (mut a, mut b, _) = together();
     let (mut c, _) = left_in_slower(&mut a, &mut b);
+    c.only_main = true;
     c.open();
-    c.keep_to_main().unwrap();
     agree([&mut a, &mut b, &mut c]);
     assert_eq!(c.editor().alternative(), ChangeId::MAIN);
     assert_eq!(shown(&c), ["Main"]);
@@ -355,16 +355,14 @@ fn a_song_that_keeps_to_main_connects_by_itself() {
     c.core.editor.open_alternative(songs(&b)[1].0.id).unwrap();
     c.stop_sharing().unwrap();
     c.open();
-    c.keep_to_main().unwrap();
+    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
     assert_eq!(c.sharing().status, SharingStatus::NotShared);
     assert_eq!(c.sharing().invite, None);
 }
 
-/// Everybody would get it in Main.
-#[test]
-fn an_interrupted_recording_stays_in_its_alternative_when_somebody_joins_again() {
-    let (mut a, mut b, voice) = together();
-    let (mut c, slow) = left_in_slower(&mut a, &mut b);
+/// Somebody whose Moss stopped in the middle of a recording in “Slower”.
+fn interrupted_in_slower(a: &mut Rig, b: &mut Rig, voice: TrackId) -> (Rig, ChangeId) {
+    let (mut c, slow) = left_in_slower(a, b);
     c.stop_sharing().unwrap();
     c.open();
     let mut mic = c.use_offline_input(1);
@@ -396,7 +394,28 @@ fn an_interrupted_recording_stays_in_its_alternative_when_somebody_joins_again()
     for (path, bytes) in kept {
         fs::write(path, bytes).unwrap();
     }
+    (c, slow)
+}
 
+/// A released Moss shows only Main, so it asks there, and everybody gets the recording.
+#[test]
+fn a_recording_from_a_hidden_alternative_does_not_end_the_sharing() {
+    let (mut a, mut b, voice) = together();
+    let (mut c, _) = interrupted_in_slower(&mut a, &mut b, voice);
+    c.only_main = true;
+    c.join(&invite(&a));
+    let path = c.interrupted_recordings()[0].path.clone();
+    c.recover_recording(&path).unwrap();
+    c.until("recovered", |s| s.project().clips().len() == 1);
+    agree([&mut a, &mut b, &mut c]);
+    assert_eq!(a.project().clips().len(), 1);
+}
+
+/// Everybody would get it in Main.
+#[test]
+fn an_interrupted_recording_stays_in_its_alternative_when_somebody_joins_again() {
+    let (mut a, mut b, voice) = together();
+    let (mut c, slow) = interrupted_in_slower(&mut a, &mut b, voice);
     c.join(&invite(&a));
     assert_eq!(c.interrupted_recordings().len(), 1);
     assert_eq!(c.editor().alternative(), slow);
@@ -446,7 +465,7 @@ fn a_copy_of_a_song_with_the_alternatives_of_others_can_be_shared() {
     a.open_alternative(slow).unwrap();
     assert_eq!(names(&a), ["Slow Voice"]);
     let why = a.begin_share().unwrap_err().to_string();
-    assert!(why.contains("share only Main"), "{why}");
+    assert!(why.contains("Open Main"), "{why}");
     assert_eq!(a.check_sharing().unwrap_err().to_string(), why);
     assert_eq!(a.sharing().status, SharingStatus::NotShared);
     a.open_alternative(ChangeId::MAIN).unwrap();

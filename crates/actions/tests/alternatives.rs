@@ -182,8 +182,8 @@ fn an_agent_goes_on_in_main_when_somebody_else_makes_alternatives() {
 fn an_agent_need_not_read_main_first_if_alternatives_are_hidden() {
     let (mut r, _) = song();
     r.new_alternative("Slow").unwrap();
+    r.only_main = true;
     r.open();
-    r.keep_to_main().unwrap();
     let mut a = ActionRunner::new("Band");
     send(&mut a, &mut r, bpm(90)).unwrap();
     assert_eq!(a.look(&r, &Pointing::default())["alternative"], Value::Null);

@@ -287,6 +287,7 @@ impl Application {
             keyboards: self.keyboards.clone(),
             preferences,
             output: self.output,
+            only_main: !are_shown(cx),
         }
     }
 
@@ -1046,16 +1047,10 @@ fn show_demo(cx: &mut App) {
 }
 
 /// Opens the window of a project. The start window goes away.
-fn show(mut session: Session, mut notices: Vec<String>, cx: &mut App) {
+fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
     notices.extend(updates::take_news(cx));
     #[cfg(feature = "drive")]
-    crate::drive::without_microphone(&mut session, cx);
-    // Otherwise somebody would work in another alternative without seeing it.
-    if !are_shown(cx)
-        && let Err(problem) = session.keep_to_main()
-    {
-        notices.push(words::say(&problem.to_string()));
-    }
+    let session = crate::drive::without_microphone(session, cx);
     let program = cx.global_mut::<Application>();
     program.is_busy = true;
     let args = program.args.clone();
@@ -2882,26 +2877,25 @@ mod tests {
         assert_eq!(tracks(cx), ["Voice", "Pad"]);
     }
 
-    /// It would land in Main.
+    /// In “Slow”, nobody would find it again.
     #[gpui::test]
-    fn a_released_moss_waits_with_main_until_a_recording_is_answered(cx: &mut TestAppContext) {
+    fn a_released_moss_recovers_a_recording_in_main(cx: &mut TestAppContext) {
         let rig = interrupted_in_slow();
         cx.update(|cx| cx.set_global(Shown(false)));
         begin(&rig, &[], cx);
-        let path = rig.song();
-        let open = StartEvent::Open { path };
+        let open = StartEvent::Open { path: rig.song() };
         perform_and_wait(open.clone(), cx);
-        let title = title_of_window(cx);
-        assert!(title.ends_with(" – Slow"), "{title}");
-        let why = newest_notice(cx);
-        assert!(why.starts_with("Moss has found a recording"), "{why}");
-        assert!(!are_met(cx));
-        cx.simulate_prompt_answer("Discard");
-        cx.run_until_parked();
-        cx.update(close_project);
-        cx.run_until_parked();
-        perform_and_wait(open, cx);
-        assert_eq!(format!("{} – Slow", title_of_window(cx)), title);
+        cx.simulate_prompt_answer("Recover");
+        for _ in 0..2 {
+            let title = title_of_window(cx);
+            assert!(!title.contains("Slow"), "{title}");
+            assert_eq!(newest_notice(cx), "");
+            let regions = cx.update(|cx| project(cx).unwrap().read(cx).project().clips().len());
+            assert_eq!(regions, 1);
+            cx.update(close_project);
+            cx.run_until_parked();
+            perform_and_wait(open.clone(), cx);
+        }
     }
 
     /// While it is shared, everybody is in Main, and a share can fail.

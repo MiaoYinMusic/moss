@@ -961,8 +961,6 @@ fn an_interrupted_recording_is_answered_first() {
         "Moss has found a recording that was interrupted. Recover or discard it first, so that \
          it lands in the right alternative.",
     );
-    assert!(rig.keep_to_main().is_err());
-    assert_eq!(name(&rig), "Slow");
     rig.recover_recording(&found).unwrap();
     rig.until("it is recovered", |s| s.check_leaving().is_ok());
     rig.open_alternative(ChangeId::MAIN).unwrap();
@@ -1057,10 +1055,9 @@ fn nobody_leaves_before_the_settings_are_on_the_disk() {
     assert_eq!(plugin.knob(), 99);
 }
 
-/// A ride, an audition and the last knobs are only ended when nothing can go wrong any more.
 /// For a window that does not show alternatives.
 #[test]
-fn a_song_that_keeps_to_main_loses_nothing() {
+fn a_song_that_opens_in_main_loses_nothing() {
     let (mut rig, keys, _) = song();
     let slow = rig.new_alternative("Slow").unwrap();
     rig.edit(|e| e.rename_track(keys, "Lead")).unwrap();
@@ -1072,7 +1069,8 @@ fn a_song_that_keeps_to_main_loses_nothing() {
     rig.open();
     let before = log(&rig);
 
-    rig.keep_to_main().unwrap();
+    rig.only_main = true;
+    rig.open();
     assert_eq!(rig.editor().alternative(), ChangeId::MAIN);
     assert!(*rig.project() == main);
     assert_eq!(rig.alternatives(), all[..1]);
@@ -1083,15 +1081,17 @@ fn a_song_that_keeps_to_main_loses_nothing() {
     assert_eq!(new.len() - old, 4 + 4 + 1 + 16);
     assert_eq!(new[old + 8..], [&[5][..], &[0; 16]].concat());
     // The second time, there is nothing to do.
-    rig.keep_to_main().unwrap();
+    rig.open();
     assert_eq!(log(&rig), new);
 
+    rig.only_main = false;
     rig.open();
     assert_eq!(rig.alternatives(), all);
     rig.open_alternative(slow).unwrap();
     assert!(*rig.project() == there);
 }
 
+/// A ride, an audition and the last knobs are only ended when nothing can go wrong any more.
 #[test]
 fn an_error_leaves_everything_as_it_was() {
     let (mut rig, keys, _) = song();
