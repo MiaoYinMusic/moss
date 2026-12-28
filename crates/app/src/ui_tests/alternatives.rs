@@ -426,12 +426,19 @@ fn a_shared_song_looks_as_before_when_somebody_else_makes_alternatives(cx: &mut 
     let [plain, new] = ["edit-0", "edit-1"].map(|it| r.cx.debug_bounds(it).unwrap());
     assert!(new.size.height > plain.size.height, "it says why");
 
-    // They are a part of her song, too, when she goes on alone.
+    // That stays so when she stops sharing. Work in one of them would end it for good.
     let stop = |w: &mut Workspace| w.session_mut().stop_sharing().unwrap();
     r.document.update(r.cx, |w, _| stop(w));
     r.tick();
+    r.cx.dispatch_action(EditAlternatives);
     r.frames();
-    assert_eq!(r.tabs(), [0, 1]);
+    assert_eq!(list.map(|it| r.is_shown(it)), [true, true, false, false]);
+    r.type_keys("escape");
+    assert_eq!(r.tabs(), [0_usize; 0]);
+    // One of her own ends it, too, and the dialog has said so. Now she sees all.
+    r.cx.dispatch_action(NewAlternative);
+    r.type_keys("enter");
+    assert_eq!(r.tabs(), [0, 1, 2]);
 }
 
 /// Her own alternatives would be in the way of sharing it again, and those of others are not.

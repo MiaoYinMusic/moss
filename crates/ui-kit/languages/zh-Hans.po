@@ -4059,6 +4059,9 @@ msgstr "其他窗口会断开连接，但会保留各自的本地副本。"
 msgid "Others can arrange and record. They hear your plug-ins as audio and cannot change their settings."
 msgstr "其他人可以编曲和录音。他们能听到你的插件的声音，但不能更改插件的设置。"
 
+msgid "Others have this song, too, and this version of Moss shows only Main of it. To open another alternative, choose Save As and work in the copy."
+msgstr "其他人也有这首歌，这个版本的 Moss 只显示它的主版本。想打开其他备选，请选取“保存为…”，然后在副本中工作。"
+
 msgctxt "fade"
 msgid "Out"
 msgstr "出"

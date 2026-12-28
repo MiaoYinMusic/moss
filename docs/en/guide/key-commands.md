@@ -123,7 +123,7 @@ Try another arrangement or mix without a second project. Every project has **Mai
 - **Frozen tracks.** A new alternative begins with the same [frozen tracks](../features/mixing.md#freeze-tracks). After that, each one has its own.
 - **Gray in the menu**, and with a dim tab, is an alternative that somebody has edited with a newer version of Moss. Update Moss to open it.
 - **Files** are there once for all alternatives. Project Audio says “Not used here” about a file that only another alternative plays, and leaves it out of Unused. While one is gray in the menu, Moss can’t tell what it plays, so Unused stays empty.
-- **Sharing.** A song with alternatives can’t be shared yet, even after you delete them, and a shared song can’t have any. The dialog says so before you make the first. A later version of Moss will share them. If somebody else makes an alternative in a shared song with such a version, you stay connected and in Main. Your copy keeps the alternative, and Undo History names it. After **Stop Sharing**, you can open it.
+- **Sharing.** A song with alternatives can’t be shared yet, even after you delete them, and a shared song can’t have any. The dialog says so before you make the first. A later version of Moss will share them. If somebody else makes an alternative in a shared song with such a version, you stay connected and in Main. Your copy keeps the alternative, and Undo History names it. To open it, choose **File → Save As…** and work in the copy. Recordings that only this alternative plays can be missing there. After **Stop Sharing**, the song still shows only Main until you make an alternative of your own.
 
 ### Templates
 

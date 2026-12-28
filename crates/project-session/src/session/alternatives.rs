@@ -40,10 +40,17 @@ impl Session {
     /// only the open one, also if somebody else has made some.
     pub fn alternatives(&self) -> Vec<Alternative> {
         let mut all = self.core.editor.alternatives();
-        if !self.can_have_alternatives() {
+        if all.len() > 1 && self.keeps_to_main() {
             all.retain(|it| it.id == self.core.editor.alternative());
         }
         all
+    }
+
+    /// Also after Stop Sharing, as long as nobody has made one here: work in one of somebody else
+    /// could not be sent, and then this song could never be shared again.
+    fn keeps_to_main(&self) -> bool {
+        !self.can_have_alternatives()
+            || self.sharing.was_shared() && !self.core.editor.has_own_alternatives()
     }
 
     /// Makes an alternative that begins with the song as it is now, and opens it.
@@ -76,6 +83,9 @@ impl Session {
     pub fn open_alternative(&mut self, id: ChangeId) -> Result<(), SessionError> {
         if id == self.core.editor.alternative() {
             return Ok(());
+        }
+        if self.keeps_to_main() {
+            return Err(SessionError::say(IS_SHARED));
         }
         self.check_leaving()?;
         let there = self.core.editor.read_alternative(id)?;
@@ -125,7 +135,7 @@ impl Session {
         &mut self,
         edit: impl FnOnce(&mut Editor) -> Result<(), EditError>,
     ) -> Result<(), SessionError> {
-        if !self.can_have_alternatives() {
+        if self.keeps_to_main() {
             return Err(SessionError::say(IS_SHARED));
         }
         edit(&mut self.core.editor)?;

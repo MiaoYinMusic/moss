@@ -73,6 +73,11 @@ fn invite(rig: &Rig) -> String {
     rig.sharing().invite.clone().unwrap()
 }
 
+/// The alternatives to which somebody can go here.
+fn shown(rig: &Rig) -> Vec<String> {
+    rig.alternatives().into_iter().map(|it| it.name).collect()
+}
+
 fn names(rig: &Rig) -> Vec<String> {
     let tracks = rig.project().tracks_in_order().into_iter();
     tracks.map(|track| track.name.clone()).collect()
@@ -183,44 +188,38 @@ fn alternatives_of_others_do_not_hold_up_the_way_back_after_a_move_that_failed()
     assert!(songs(&a) == all);
 }
 
-/// Who does not share any more can look at them. That changes nothing for the others, though Moss
-/// writes Cleo's name into an alternative that is older than her copy.
+/// What she did in one of them could not be sent, and then the song could not be shared again. It
+/// is shared from her Mac, so that would end it for everybody.
 #[test]
-fn whoever_has_looked_at_an_alternative_of_somebody_else_can_come_back() {
+fn whoever_has_stopped_sharing_does_not_get_into_the_alternatives_of_others() {
     let (mut a, mut b, _) = together();
     let (slow, _) = make_alternatives(&mut b);
-    let link = invite(&a);
-    let mut c = Rig::without_project("Cleo");
-    c.join(&link);
-    agree([&mut a, &mut b, &mut c]);
-    b.close();
-    for rig in [&mut a, &mut c] {
-        rig.stop_sharing().unwrap();
-        rig.open_alternative(slow).unwrap();
-        assert_eq!(names(rig), ["Slow Voice"]);
-    }
-    let why = a.begin_share().unwrap_err().to_string();
-    assert!(why.contains("Open Main"), "{why}");
-    assert_eq!(a.check_sharing().unwrap_err().to_string(), why);
-    assert_eq!(a.sharing().status, SharingStatus::NotShared);
-    a.open_alternative(ChangeId::MAIN).unwrap();
-    a.begin_share().unwrap();
-    a.until("Anna is back", |a| {
-        a.sharing().status == SharingStatus::Connected
-    });
-    c.close();
-    c.join(&link);
-    agree([&mut a, &mut c]);
-    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
-    assert_eq!(names(&c), ["Voice"]);
-
-    // What she does there comes only from her.
+    agree([&mut a, &mut b]);
+    let gone = a.editor().alternatives()[2].id;
     a.stop_sharing().unwrap();
+    for _ in 0..2 {
+        assert_eq!(shown(&a), ["Main"]);
+        let refused = [
+            a.open_alternative(slow),
+            a.rename_alternative(slow, "Mine"),
+            a.delete_alternative(slow),
+            a.restore_alternative(gone),
+        ];
+        for result in refused {
+            let why = result.unwrap_err().to_string();
+            assert!(why.contains("choose Save As"), "{why}");
+        }
+        a.open();
+    }
+    a.begin_share().unwrap();
+    agree([&mut a, &mut b]);
+
+    // The dialog says before that one of her own ends it. Then nothing is in the way any more.
+    a.stop_sharing().unwrap();
+    a.new_alternative("Mine").unwrap();
+    assert_eq!(shown(&a), ["Main", "Slower", "Gone", "Mine"]);
     a.open_alternative(slow).unwrap();
-    (a.edit(|e| e.add_track(TrackKind::Audio, "Mine", None))).unwrap();
-    a.open_alternative(ChangeId::MAIN).unwrap();
-    let why = a.begin_share().unwrap_err().to_string();
-    assert!(why.starts_with("This song has alternatives"), "{why}");
+    assert_eq!(names(&a), ["Slow Voice"]);
 }
 
 /// Otherwise the song would have something of one's own that nobody takes, and could not

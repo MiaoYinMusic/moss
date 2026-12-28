@@ -1260,6 +1260,11 @@ impl Sharing {
         self.invite.is_some()
     }
 
+    /// Others have it, also if it is not shared now.
+    pub fn was_shared(&self) -> bool {
+        self.previously_shared
+    }
+
     /// Also while a question is open, whether to go to its server.
     pub fn is_shared_or_will_be(&self, core: &Core) -> bool {
         let folder = core.editor.folder();

@@ -168,12 +168,16 @@ pub(super) fn small(text: impl Into<SharedString>) -> Div {
     div().text_xs().text_color(color).child(text.into())
 }
 
-/// Below the list of a shared song, which has only Main.
+/// Below the list of a song that others have, if it is only Main.
 pub(super) fn why_only_main(session: &Session) -> Option<Div> {
-    let why = (!session.can_have_alternatives()).then(|| session.check_leaving().err())??;
-    let hint = match session.editor().alternatives().len() {
-        1 => small(words::say(&why.to_string())),
-        _ => small(shows_only_main()),
+    let hint = if session.alternatives().len() < session.editor().alternatives().len() {
+        small(t!(
+            "Others have this song, too, and this version of Moss shows only Main of it. To open \
+             another alternative, choose Save As and work in the copy."
+        ))
+    } else {
+        let why = (!session.can_have_alternatives()).then(|| session.check_leaving().err())??;
+        small(words::say(&why.to_string()))
     };
     Some(hint.debug_selector(|| "alternatives-hint".into()))
 }
