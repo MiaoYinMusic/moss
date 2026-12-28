@@ -1181,6 +1181,11 @@ fn a_file_that_the_first_save_has_missed_comes_with_the_next_one() {
         assert!(has_failed || rig.notices().len() == 1, "nobody hears of it");
         assert!(rig.save().is_err(), "Moss says that it has saved the song");
         assert!(temporary.exists());
+        let are_there = |song: &Path| {
+            let store = Store::open(song.join("files")).unwrap();
+            files.map(|file| store.verify(&file).unwrap())
+        };
+        assert_eq!(are_there(&song), [true, false, true], "{next:?}");
         allow(0o600);
         match next {
             Next::Save => rig.save().unwrap(),
@@ -1190,9 +1195,7 @@ fn a_file_that_the_first_save_has_missed_comes_with_the_next_one() {
             }
             Next::Close => rig.close(),
         }
-        let store = Store::open(song.join("files")).unwrap();
-        let is_there = files.map(|file| store.verify(&file).unwrap());
-        assert_eq!(is_there, [true; 3], "{next:?}");
+        assert_eq!(are_there(&song), [true; 3], "{next:?}");
         assert!(!temporary.exists(), "{next:?}");
     }
 }

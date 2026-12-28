@@ -432,19 +432,23 @@ impl Session {
         Ok(())
     }
 
-    /// The editor knows only the files of a folder of its own.
+    /// The editor knows only the files of a folder of its own. One that cannot be copied is no
+    /// reason to leave out the others.
     fn copy_missing(&mut self, from: &Path) -> Result<(), MediaError> {
         let from = Store::open(from)?;
+        let mut result = Ok(());
         for file in from.list()? {
             if !self.core.store.contains(&file)
                 && let Some(path) = from.path(&file)
             {
-                self.core.store.put_file(path)?;
-                // What needs it can have looked for it already.
-                self.recording.written.push(file_hash(file));
+                match self.core.store.put_file(path) {
+                    // What needs it can have looked for it already.
+                    Ok(_) => self.recording.written.push(file_hash(file)),
+                    Err(error) => result = Err(error),
+                }
             }
         }
-        Ok(())
+        result
     }
 
     /// Call only after asking about [`prepare_to_disconnect`](Self::prepare_to_disconnect).
