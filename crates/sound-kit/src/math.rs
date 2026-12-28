@@ -27,6 +27,21 @@ pub fn octaves(x: f64) -> f64 {
                         + t * (1. / 24.
                             + t * (1. / 120. + t * (1. / 720. + t * (1. / 5040. + t / 40320.))))))))
 }
+
+/// The opposite of [`octaves`], for numbers above 0.
+#[inline]
+pub fn log2(x: f64) -> f64 {
+    // Down to a number between the roots of a half and of two.
+    let root = std::f64::consts::FRAC_1_SQRT_2.to_bits();
+    let whole = (x.to_bits() as i64 - root as i64) >> 52;
+    let part = f64::from_bits((x.to_bits() as i64 - (whole << 52)) as u64);
+    let s = (part - 1.) / (part + 1.);
+    // s + s³ / 3 + s⁵ / 5 and so on, as far as an f64 can tell.
+    let odd = [21., 19., 17., 15., 13., 11., 9., 7., 5., 3., 1.];
+    let sum = odd.iter().fold(0., |sum, n| sum * s * s + 1. / n);
+    whole as f64 + 2. * std::f64::consts::LOG2_E * s * sum
+}
+
 #[inline]
 pub fn clean(v: f64) -> f64 {
     if v.abs() > 1e-25 && v.is_finite() {

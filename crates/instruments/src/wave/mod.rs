@@ -15,12 +15,14 @@ mod tables;
 mod transform;
 mod voice;
 
+pub use filter::filter_response;
 pub use lfo::{Points, lfo_value};
 pub(crate) use parameters::{KNOBS, parameter};
 pub use parameters::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
 
 use crate::{Controls, db, plain};
 use effects::Effects;
+use filter::ECHOES;
 use half::Half;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, clean, sample_rate_or_default};
@@ -57,6 +59,7 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
         },
         voices: Vec::with_capacity(ROOM),
         room: Box::default(),
+        echoes: vec![[0.; 2]; ROOM * ECHOES].into(),
         halves: Default::default(),
         effects: Effects,
         level: None,
@@ -85,6 +88,8 @@ struct Player {
     /// The newest is the last.
     voices: Vec<Voice>,
     room: Box<Room>,
+    /// For the combs of all voices. Nothing touches the memory before one sounds.
+    echoes: Box<[[f32; 2]]>,
     halves: [Half; 2],
     effects: Effects,
     /// Of the whole sound. `None` before the first step.
@@ -205,7 +210,9 @@ impl Player {
         };
         let is_twin = |voice: &&Voice| voice.key == key && voice.place == place;
         let twins = self.voices.iter().filter(is_twin).count() as u32;
+        let is_free = |room: &usize| self.voices.iter().all(|voice| voice.room != *room);
         let start = Start {
+            room: (0..ROOM).find(is_free).expect("there is room for one more"),
             pressed: self.pressed,
             key,
             velocity,
@@ -265,7 +272,8 @@ impl Player {
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         let mut sum = [[0.; STEP]; 2];
         for voice in &mut self.voices {
-            voice.render(self.done, 2 * left.len(), &mut self.room, &mut sum);
+            let echoes = &mut self.echoes[voice.room * ECHOES..][..ECHOES];
+            voice.render(self.done, 2 * left.len(), &mut self.room, echoes, &mut sum);
         }
         self.voices.retain(|voice| !voice.is_over());
         let sides = [&mut *left, &mut *right].into_iter();

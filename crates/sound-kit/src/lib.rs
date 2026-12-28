@@ -5,7 +5,7 @@ mod math;
 mod voice;
 
 pub use envelope::{Adsr, Stage, envelope_level};
-pub use math::{clean, octaves, sine};
+pub use math::{clean, log2, octaves, sine};
 pub use voice::{Frame, Mode, Patch, Voice};
 
 use Unit::*;

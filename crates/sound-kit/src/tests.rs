@@ -22,6 +22,18 @@ fn ranges_pass_through_the_midpoint_and_round_trip() {
 }
 
 #[test]
+fn a_logarithm_goes_the_way_back() {
+    for i in -4000..=4000 {
+        let x = f64::from(i) * 0.013;
+        assert!((log2(octaves(x)) - x).abs() < 1e-9, "{x}");
+        assert!((log2(x.abs() + 1e-9) - (x.abs() + 1e-9).log2()).abs() < 1e-13);
+        // Exact for whole octaves.
+        let whole = f64::from(i % 60);
+        assert_eq!(log2(octaves(whole)), whole);
+    }
+}
+
+#[test]
 fn text_accepts_units_spacing_and_choice_labels() {
     assert_eq!(HZ.parse("1.2k"), Some(1200.));
     assert_eq!(HZ.text(1200.), "1.2 kHz");

@@ -34,6 +34,8 @@ pub struct Start {
     pub place: u32,
     /// All that is random in this note comes from here.
     pub seed: u32,
+    /// Its part of the room for echoes. No other voice has it.
+    pub room: usize,
     /// The pitch that it glides away from.
     pub from: f64,
 }
@@ -52,6 +54,7 @@ pub struct Voice {
     pub pressed: u32,
     pub key: u8,
     pub place: u32,
+    pub room: usize,
     state: State,
     velocity: f64,
     random: f64,
@@ -67,6 +70,8 @@ pub struct Voice {
     noise_color: usize,
     noise_level: Ramp,
     filter: Filter,
+    /// How much of Osc A, Osc B, the sub and the noise goes through the filter.
+    through: [Ramp; 4],
     amp: Envelope,
     loudness: Ramp,
 }
@@ -118,6 +123,7 @@ impl Voice {
             pressed: start.pressed,
             key: start.key,
             place: start.place,
+            room: start.room,
             state: State::Held,
             velocity: start.velocity,
             random,
@@ -130,7 +136,8 @@ impl Voice {
             noise: Noise::new((noise * 4294967296.) as u32),
             noise_color: values.of(4171) as usize,
             noise_level: Ramp::still(level(values, 4170, 4172)),
-            filter: Filter,
+            filter: Filter::new(values, above_c3(values, sound, pitch), sound.rate),
+            through: through(values).map(Ramp::still),
             amp: Envelope::new(Stages::new(values, 4300, sound.rate)),
             loudness: Ramp::still(loudness(values, start.velocity)),
         }
@@ -171,41 +178,64 @@ impl Voice {
         }
         self.noise_color = values.of(4171) as usize;
         self.noise_level = self.noise_level.to(level(values, 4170, 4172));
-        self.filter.next(values);
+        (self.filter).next(values, above_c3(values, sound, self.pitch), sound.rate);
+        for (ramp, to) in self.through.iter_mut().zip(through(values)) {
+            *ramp = ramp.to(to);
+        }
         self.amp.next(Stages::new(values, 4300, sound.rate));
         self.loudness = self.loudness.to(loudness(values, self.velocity));
     }
 
     /// Adds the next `n` samples of a step, of which `done` are over.
-    pub fn render(&mut self, done: usize, n: usize, room: &mut Room, out: &mut [Lane; 2]) {
-        let mut sum = [[0.; STEP]; 2];
-        let mut add = |lanes: [Lane; 2], levels: [Ramp; 2]| {
-            for ((sum, lane), level) in sum.iter_mut().zip(lanes).zip(levels) {
+    pub fn render(
+        &mut self,
+        done: usize,
+        n: usize,
+        room: &mut Room,
+        echoes: &mut [[f32; 2]],
+        out: &mut [Lane; 2],
+    ) {
+        let [mut sum, mut filtered] = [[[0.; STEP]; 2]; 2];
+        let is_off = self.filter.is_off();
+        let mut add = |lanes: [Lane; 2], levels: [Ramp; 2], through: Ramp| {
+            let through = if is_off { Ramp::still(0.) } else { through };
+            for (side, (lane, level)) in lanes.iter().zip(levels).enumerate() {
                 for s in 0..n {
-                    sum[s] += lane[s] * level.at(done + s);
+                    let sample = lane[s] * level.at(done + s);
+                    let through = through.at(done + s);
+                    sum[side][s] += sample * (1. - through);
+                    filtered[side][s] += sample * through;
                 }
             }
         };
-        for tone in &mut self.tones {
+        let [through_a, through_b, through_sub, through_noise] = self.through;
+        for (tone, through) in self.tones.iter_mut().zip([through_a, through_b]) {
             if tone.is_heard() {
                 let [mut left, mut right] = [[0.; STEP]; 2];
                 (tone.oscillator).render(done, n, room, &mut left, &mut right);
-                add([left, right], [tone.left, tone.right]);
+                add([left, right], [tone.left, tone.right], through);
             }
         }
         if is_heard(self.sub_level) {
             let [mut left, mut right] = [[0.; STEP]; 2];
             self.sub.render(done, n, room, &mut left, &mut right);
-            add([left, right], [self.sub_level; 2]);
+            add([left, right], [self.sub_level; 2], through_sub);
         }
         if is_heard(self.noise_level) {
             let mut lane = [0.; STEP];
             for sample in &mut lane[..n] {
                 *sample = self.noise.sample(self.noise_color);
             }
-            add([lane; 2], [self.noise_level; 2]);
+            add([lane; 2], [self.noise_level; 2], through_noise);
         }
-        self.filter.run(done, n, &mut sum);
+        if !is_off {
+            self.filter.run(done, n, &mut filtered, echoes);
+            for (sum, filtered) in sum.iter_mut().zip(&filtered) {
+                for s in 0..n {
+                    sum[s] += filtered[s];
+                }
+            }
+        }
         let [left, right] = out;
         let mut before = self.amp.level() as f32;
         for s in (0..n).step_by(2) {
@@ -337,6 +367,16 @@ fn hertz(pitch: f64) -> f64 {
 /// half of that rate on, so it does not have to go faster.
 fn increment(hz: f64, rate: f64) -> u32 {
     (hz / (2. * rate) * 4294967296.).min(2147483648.) as u32
+}
+
+/// The four switches of the filter.
+fn through(values: &Values) -> [f32; 4] {
+    [4207, 4208, 4209, 4210].map(|id| values.of(id) as f32)
+}
+
+/// Of all that sounds, in semitones.
+fn above_c3(values: &Values, sound: &Sound, pitch: f64) -> f64 {
+    pitch + shift(values, sound) - 60.
 }
 
 /// What moves the pitch of a whole voice.
