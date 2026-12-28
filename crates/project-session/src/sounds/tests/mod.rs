@@ -166,6 +166,37 @@ fn what_is_shared_is_rendered_after_a_rest() {
     assert_eq!(stage.versions(source), count, "once is enough");
 }
 
+/// The first time that a song is shared, all of it has to be rendered. Only the first region
+/// waits until nobody has changed anything for a second.
+#[test]
+fn one_region_after_the_other_is_rendered_without_a_pause() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = anna.add_instrument("Organ");
+    for region in 0..9 {
+        let added = anna.edit(|editor| editor.add_midi_clip(track, region * BAR, BAR, ""));
+        let source = anna.project().clip(added.unwrap()).unwrap().source;
+        let note = NewNote {
+            hold: Default::default(),
+            start: 0,
+            length: TICKS_PER_QUARTER,
+            key: 50 + region as u8,
+            velocity: 100,
+        };
+        (anna.edit(|editor| editor.add_notes(source, &[note]))).unwrap();
+    }
+    anna.share().unwrap();
+    let rendered = |session: &Session| {
+        let project = session.project();
+        let versions = project.clips().map(|c| project.versions_of(c.source));
+        versions.map(Iterator::count).sum::<usize>()
+    };
+    anna.until("the first one is rendered", |s| rendered(s) > 0);
+    assert!(rendered(&anna) < 9);
+    // Whatever waits for a time to pass, waits for ever now.
+    anna.sounds.renders.now = Some(Instant::now());
+    anna.until("all are rendered", |s| rendered(s) == 9);
+}
+
 #[test]
 fn the_newest_edit_is_rendered_first() {
     let mut stage = Stage::new();
