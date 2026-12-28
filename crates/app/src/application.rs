@@ -3445,6 +3445,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn who_joined_a_song_without_a_server_reads_nothing_about_one(cx: &mut TestAppContext) {
+        let mut ann = Rig::new("Ann");
+        ann.share().unwrap();
+        let mut ben = Rig::without_project("Ben");
+        ben.join(&ann.sharing().invite.clone().unwrap());
+        crate::presenters::support::until([&mut ann, &mut ben], "both know Ben", |[ann, ben]| {
+            ann.project().people().len() == 2 && ben.sharing().unsent == 0
+        });
+        ben.close();
+        begin(&ben, &[], cx);
+        assert_eq!(
+            asked_before_trash(&ben, cx),
+            format!("{RECORDINGS}\n\nThe copies of the others stay as they are.")
+        );
+    }
+
+    #[gpui::test]
     fn the_question_about_a_project_on_a_server_thinks_of_the_invitation(cx: &mut TestAppContext) {
         if !moss_sharing::test_relay::available() {
             return;

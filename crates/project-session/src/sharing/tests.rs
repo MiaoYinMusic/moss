@@ -227,6 +227,35 @@ fn a_closed_copy_says_whether_the_others_have_all_of_it() {
     assert_eq!(sent(&rig), Some(Sent::NotAll));
 }
 
+/// The server inside Moss confirms them like any other, and whoever joined writes that down.
+#[test]
+fn a_guest_without_a_server_knows_that_all_files_have_arrived() {
+    let mut anna = shared();
+    let mut ben = Rig::without_project("Ben");
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    until([&mut anna, &mut ben], "both know Ben", |[anna, ben]| {
+        let is_sent = ben.sharing().unsent == 0 && ben.sharing().uploads == Some(0);
+        is_sent && anna.project().people().len() == 2
+    });
+    ben.core.store.put_bytes(b"voice", "wav").unwrap();
+    ben.sharing.files.look_again();
+    for left in [1, 0] {
+        ben.until("it is on its way, and then there", |s| {
+            s.sharing().uploads == Some(left)
+        });
+    }
+    ben.close();
+    anna.close();
+    let sent =
+        |rig: &Rig| Session::others(&rig.song(), rig.profile.folder()).map(|others| others.sent);
+    // The receipts are written by a thread of their own.
+    assert!(crate::support::attempts().any(|()| sent(&ben) == Some(Sent::All)));
+    let file = format!("{}.wav", "7".repeat(64));
+    fs::write(ben.song().join("files").join(file), b"by hand").unwrap();
+    assert_eq!(sent(&ben), Some(Sent::NotAll));
+    assert_eq!(sent(&anna), Some(Sent::Unknown), "nobody tells her");
+}
+
 /// Another version of Moss has made them in a shared song, and sent them. Nobody else gets to
 /// see them, and this copy can be the only one with all of it.
 #[test]
