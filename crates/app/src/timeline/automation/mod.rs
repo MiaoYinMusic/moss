@@ -90,6 +90,9 @@ fn knob(project: &Project, slot: SlotId, id: u16) -> Option<&'static Parameter> 
     built_in_parameter(project.slot(slot)?, id)
 }
 
+/// Times from the first copied point, heights, and the lines between them.
+type Copied = Vec<(Ticks, f64, Bend)>;
+
 /// How the curves are looked at and worked with in this window.
 #[derive(Default)]
 pub struct Automation {
@@ -107,8 +110,9 @@ pub struct Automation {
     made: Option<PointId>,
     /// What the pencil has drawn so far.
     drawn: BTreeMap<Ticks, f64>,
-    /// Times from the first copied point, heights, and the lines between them.
-    pub copied: Vec<(Ticks, f64, Bend)>,
+    pub copied: Copied,
+    /// How high the curve could go from which they come, see [`moss_project_model::Editor::end_of`].
+    copied_end: f64,
     /// The effect, if it belongs to one, and the name there.
     names: HashMap<Automated, (Option<String>, String)>,
 }
@@ -1314,7 +1318,7 @@ impl Timeline {
         let Some(points) = self.points_to_copy(cx) else {
             return false;
         };
-        self.automation.copied = points;
+        (self.automation.copied, self.automation.copied_end) = points;
         self.globals.clear_clipboard();
         true
     }
@@ -1326,23 +1330,24 @@ impl Timeline {
         };
         self.delete_selected_points(cx);
         if self.automation.selected_points().is_none() {
-            self.automation.copied = points;
+            (self.automation.copied, self.automation.copied_end) = points;
             self.globals.clear_clipboard();
             cx.emit(super::Copied);
         }
         true
     }
 
-    /// The selected points from the first one on.
-    fn points_to_copy(&self, cx: &Context<Self>) -> Option<Vec<(Ticks, f64, Bend)>> {
+    /// The selected points from the first one on, and how high their curve can go.
+    fn points_to_copy(&self, cx: &Context<Self>) -> Option<(Copied, f64)> {
         let (of, ids) = self.automation.selected_points()?;
-        let points = self.document.read(cx).project().points(of);
+        let editor = self.document.read(cx).session().editor();
+        let points = editor.project().points(of);
         let points = points.iter().filter(|point| ids.contains(&point.id));
         let points: Vec<_> = points.map(|it| (it.tick, of.height(it.value))).collect();
         let first = points.first().map_or(0, |(tick, _)| *tick);
         let points = points.into_iter().zip(self.selected_bends(of, cx));
         let points = points.map(|((tick, height), bend)| (tick - first, height, bend));
-        Some(points.collect())
+        Some((points.collect(), editor.end_of(of)))
     }
 
     /// Into what the selected track shows, at the playhead.
@@ -1351,11 +1356,18 @@ impl Timeline {
             return;
         };
         let of = self.active_curve(track, cx);
+        let editor = self.document.read(cx).session().editor();
+        // A copy keeps the items of a newer Moss. The height of another knob means none of them.
+        let is_alike = editor.end_of(of) == self.automation.copied_end;
+        let value = |height| match of.value_at(height) {
+            value if is_alike => value,
+            value => editor.limit(of, value),
+        };
         let copied = self.automation.copied.iter();
         let course: Vec<_> = copied
             .map(|&(tick, height, bend)| match of.motion() {
-                Motion::Step => (at + tick, of.value_at(height), Bend::STRAIGHT),
-                _ => (at + tick, of.value_at(height), bend),
+                Motion::Step => (at + tick, value(height), Bend::STRAIGHT),
+                _ => (at + tick, value(height), bend),
             })
             .filter(|(tick, ..)| *tick < MAX_TIME)
             .collect();

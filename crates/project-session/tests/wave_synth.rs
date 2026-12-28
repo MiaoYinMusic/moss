@@ -231,15 +231,15 @@ fn a_point_stays_inside_the_known_items() {
         points.iter().map(|point| point.value).collect()
     };
 
-    // A single point, a line that is drawn, and one that is pasted with its bends.
-    rig.edit(|e| e.add_points(of, &[(0, 0.0), (BAR, 1.0)]))
+    // The knob, turned at a point and between two, and a line that is drawn.
+    rig.edit(|e| e.add_points(of, &[(0, 0.0), (BAR, 0.0)]))
         .unwrap();
-    assert_eq!(values(&rig), [0.0, last]);
+    for tick in [0, BAR / 2] {
+        rig.edit(|e| e.write_automation_point(of, tick, 1.0))
+            .unwrap();
+    }
+    assert_eq!(values(&rig), [last, last, 0.0]);
     rig.edit(|e| e.write_automation(of, 0..BAR, &[(0, 1.0), (BAR / 2, 0.1)], 1.0))
-        .unwrap();
-    assert!(values(&rig).iter().all(|value| *value <= last));
-    let bent = Bend::new(0.5).unwrap();
-    rig.edit(|e| e.add_course(of, &[(0, 0.0, bent), (BAR, 0.9, bent)]))
         .unwrap();
     assert!(values(&rig).iter().all(|value| *value <= last));
 
@@ -264,7 +264,7 @@ fn a_point_stays_inside_the_known_items() {
     assert_eq!(rig.slot_state(slot).status, SlotStatus::Ready);
 }
 
-/// Points of a newer Moss keep their places when this version moves them or copies them.
+/// Points of a newer Moss keep their values as long as nobody chooses another one.
 #[test]
 fn an_unknown_point_keeps_its_value() {
     let (mut a, mut b) = together();
@@ -287,6 +287,15 @@ fn an_unknown_point_keeps_its_value() {
         let points = a.project().points(Automated::Knob(slot, TABLE));
         assert_eq!((points[0].tick, points[0].value), (BAR, far));
     }
+
+    // Commands that copy points, or cut a line without choosing a value.
+    let course = [(4 * BAR, far, Bend::STRAIGHT)];
+    a.edit(|e| e.add_course(of, &course)).unwrap();
+    let clips: Vec<_> = a.project().clips_on(track).map(|clip| clip.id).collect();
+    a.points_at_borders(of, &clips, true).unwrap();
+    let points = a.project().points(of);
+    assert!(points.len() > 3);
+    assert!(points.iter().all(|point| point.value == far), "{points:?}");
 }
 
 /// The same notes twice: with a table that only a curve chooses, and with one on the knob.

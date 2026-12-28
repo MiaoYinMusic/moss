@@ -110,7 +110,7 @@ impl Editor {
     }
 
     /// Adds points to a curve, as times and values. A bent line that they cut goes on
-    /// behind each of them.
+    /// behind each of them. A value that somebody chooses goes through [`Self::limit`] before.
     pub fn add_points(
         &mut self,
         of: Automated,
@@ -161,10 +161,7 @@ impl Editor {
             let bends = editor.cut_lines(&editor.project.points(of), of.motion(), ticks);
             let points = points.iter().zip(bends);
             points
-                .map(|(p, bend)| {
-                    let value = editor.limit(of, finite(p.1)?);
-                    editor.put_line(of, p.0, value, bend)
-                })
+                .map(|(p, bend)| editor.put_line(of, p.0, p.1, bend))
                 .collect()
         })
     }
@@ -378,6 +375,7 @@ impl Editor {
         if let Some(point) = points.iter().rev().find(|p| p.tick == tick) {
             self.change_points(of, &[Point { value, ..*point }], "Change Automation")
         } else {
+            let value = self.limit(of, finite(value)?);
             self.add_points(of, &[(tick, value)]).map(drop)
         }
     }

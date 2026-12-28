@@ -224,6 +224,54 @@ fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
     assert_eq!(text(&r, 0.), "Basic Shapes");
 }
 
+/// Nobody has chosen another value for the tables that only a newer Moss knows. Points of
+/// another knob stop at the last table that is known here.
+#[gpui::test]
+fn copied_points_keep_the_tables_of_a_newer_moss(cx: &mut TestAppContext) {
+    if !has_wave_synth("copied_points_keep_the_tables_of_a_newer_moss", &["en"]) {
+        return;
+    }
+    let mut r = Rig::new(cx);
+    let slot = r.wave_synth();
+    let [table, cutoff] = [4101, 4202].map(|id| Automated::Knob(slot, id));
+    let (far, last) = (100. / 127., 39. / 127.);
+    let show = |r: &mut Rig, of| {
+        (r.timeline).update(r.cx, |t, cx| t.show_in_lane(FIRST, 0, of, cx));
+        r.lanes(0)[0]
+    };
+    r.edit(|e| e.set_knob_end(|_, _| 1.));
+    r.add_points(table, &[(0, far), (4 * BEAT, far)]);
+    r.edit(|e| e.set_knob_end(|_, id| if id == 4101 { 39. / 127. } else { 1. }));
+    r.press("a", false);
+    let lane = show(&mut r, table);
+    let [first, second, between, free] =
+        [0, 4, 2, 10].map(|beat| r.on_curve(lane, beat * BEAT, far));
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::shift());
+    r.press("cmd-c", false);
+    (r.cx).simulate_keystrokes(&crate::commands::pressed(". . . . cmd-v"));
+    assert_eq!(r.ticks(table), [0, 4, 16, 20].map(|beat| beat * BEAT));
+    r.modified_drag(first, free, Modifiers::alt());
+    assert_eq!(r.points(table).len(), 5);
+    // On the line, where a click makes a point that changes nothing.
+    r.press("escape", false);
+    r.click(between);
+    let points = r.points(table);
+    assert_eq!(points.len(), 6);
+    assert!(points.iter().all(|it| it.value == far), "{points:?}");
+
+    r.add_points(cutoff, &[(0, 1.)]);
+    let lane = show(&mut r, cutoff);
+    let top = r.on_curve(lane, 0, 1.);
+    r.click(top);
+    r.press("cmd-c", false);
+    show(&mut r, table);
+    (r.cx).simulate_keystrokes(&crate::commands::pressed(". . . . cmd-v"));
+    let points = r.points(table);
+    assert_eq!(points.len(), 7);
+    close(points[6].value, last);
+}
+
 #[gpui::test]
 fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
     if !has_wave_synth("an_amount_has_a_name_everywhere", &["en", "zh-Hans"]) {
