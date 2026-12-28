@@ -57,7 +57,7 @@ pub use keyboards::Keyboards;
 use crate::playback_plan::{Overlay, plan_control};
 use crate::state::{Core, key_of};
 use crate::{Preferences, SAMPLE_RATE, SessionError};
-use audio_take::AudioTake;
+use audio_take::{AudioTake, note_of};
 use keyboards::Played;
 use moss_audio_engine::PlanNote;
 use notes::{Beginning, HeldMidiInput, NoteTake, Unsaved};
@@ -283,9 +283,10 @@ impl Recording {
         for take in notes.iter_mut() {
             take.write_down(core.note_rides.get_mut(&take.track), sounds);
         }
-        let notes = notes.iter().filter_map(NoteTake::path);
-        let copies = notes.chain(audio.iter().map(|take| &*take.path));
-        self.copies.sync(core, copies.map(Path::to_owned).collect());
+        let notes = notes.iter().filter_map(NoteTake::path).map(Path::to_owned);
+        // The note beside a voice is written again whenever the music jumps.
+        let audio = (audio.iter()).flat_map(|take| [note_of(&take.path), take.path.clone()]);
+        self.copies.sync(core, notes.chain(audio).collect());
     }
 
     pub fn release_keys(&mut self) {
