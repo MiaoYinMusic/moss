@@ -16,7 +16,7 @@ use moss_project_model::{
 
 use moss_plugin_host::ParameterInfo;
 
-use crate::effects::{parameter, parameters, set, standing_at};
+use crate::effects::{modulations, parameter, parameters, set, standing_at};
 use crate::state::Core;
 use crate::{Session, SessionError};
 
@@ -484,7 +484,14 @@ fn movables(session: &Session, track: TrackId) -> Vec<Movable> {
             "" => parameter.name.to_owned(),
             group => format!("{group} {}", parameter.name),
         };
-        let knobs = params.iter();
+        // Modulations are too many for a list. The ones that have a curve are in it.
+        let modulations = automated.iter().filter_map(|of| match *of {
+            Automated::Knob(of, id) if of == slot.id => {
+                modulations(&slot.device).iter().find(|it| it.id == id)
+            }
+            _ => None,
+        });
+        let knobs = params.iter().chain(modulations);
         found.push(Movable {
             group: format!("{} {}", index + 1, slot.device.name()),
             slot: Some(slot.id),
