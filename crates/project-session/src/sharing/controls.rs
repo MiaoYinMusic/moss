@@ -167,6 +167,8 @@ pub struct Others {
     pub is_alone: bool,
     /// They connect through this Mac.
     pub is_host: bool,
+    /// They connect through a server that keeps a copy, and not to somebody's Moss.
+    pub on_server: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,6 +317,8 @@ impl Session {
         let files = files.zip(invite.as_ref());
         let files = files.and_then(|(it, invite)| upload_receipts::has_all(profile, invite, &it));
         let recordings = recording::is_left_in(path).map(|it| !it);
+        let on_server =
+            (invite.as_ref()).is_some_and(|it| matches!(it.address, Address::Tls { .. }));
         // The server on this Mac does not write down who has fetched what.
         let is_host = invite.is_some_and(|it| {
             matches!(it.address, Address::Local(_))
@@ -336,6 +340,7 @@ impl Session {
             sent,
             is_alone,
             is_host,
+            on_server,
         })
     }
 

@@ -3154,8 +3154,8 @@ msgstr "Moss 无法创建模板文件夹"
 msgid "Moss could not make the folder for templates. {error}"
 msgstr "Moss 无法创建模板文件夹。{error}"
 
-msgid "Moss could not remember which files reached the server. Check your settings folder. {error}"
-msgstr "Moss 无法记住哪些文件已传到服务器。请检查你的设置文件夹。{error}"
+msgid "Moss could not remember which files it has sent. Check your settings folder. {error}"
+msgstr "Moss 无法记住哪些文件已经传出去。请检查你的设置文件夹。{error}"
 
 msgid "Moss could not save the MIDI loop lengths. {error}. Reopen the project before editing the looped notes."
 msgstr "Moss 无法保存 MIDI 循环的长度。{error}。请重新打开项目，再编辑循环中的音符。"
@@ -3249,6 +3249,9 @@ msgstr "共享还没有准备好。"
 
 msgid "Moss is still working on “{name}”. Wait until it is finished, or cancel it."
 msgstr "Moss 还在处理“{name}”。请等待完成，或者将它取消。"
+
+msgid "Moss knows of nobody else who has this project."
+msgstr "据 Moss 所知，没有其他人有这个项目。"
 
 msgid "Moss knows of nobody else who has this project. The server keeps a copy. Unless that is in the session list, only the invitation opens it, so copy the invitation first."
 msgstr "据 Moss 所知，还没有其他人加入这个项目。服务器会保留一份副本，但如果它不在共享项目列表里，就只有用邀请才能打开，所以请先拷贝邀请。"
@@ -5823,6 +5826,9 @@ msgstr "服务器还没有确认，连接就断开了。请检查共享项目列
 
 msgid "The copies of the others and the one on the server stay as they are."
 msgstr "其他人和服务器上的副本不受影响。"
+
+msgid "The copies of the others stay as they are."
+msgstr "其他人的副本不受影响。"
 
 msgid "The copy of Moss that shares this project does not answer at {1}. Open the project there, and then join again."
 msgstr "共享这个项目的 Moss 在 {1} 没有响应。请在那里打开项目，然后重新加入。"
