@@ -1,5 +1,9 @@
 use super::*;
-use crate::wave::{half::Half, transform::transform};
+use crate::wave::{
+    half::Half,
+    parameters::{KNOBS, number},
+    transform::transform,
+};
 
 const FRAMES: usize = 1 << 13;
 
@@ -59,6 +63,37 @@ fn drive_has_few_wrong_tones() {
                 of_sine.max(of_saw) < limit,
                 "{hz} Hz, {decibels} dB: sine {of_sine:.1}, saw {of_saw:.1}"
             );
+        }
+    }
+}
+
+/// Some processors take a hundred times as long for the smallest numbers.
+#[test]
+fn nothing_tiny_stays_behind_a_sound() {
+    let mut knobs = Values(KNOBS.each_ref().map(|knob| knob.default));
+    let mut set = |id: u16, value| knobs.0[number(id)] = value;
+    set(4200, 1.);
+    set(4203, 90.);
+    set(4204, 12.);
+    let mut echoes = vec![[0.; 2]; ECHOES];
+    for kind in 0..Type::ALL.len() {
+        knobs.0[number(4201)] = kind as f64;
+        let mut filter = Filter::new(&knobs, 0., 48000.);
+        for step in 0..6000 {
+            let saw = |s: usize| ((step * STEP + s) % 700) as f32 / 700.;
+            let loud = if step < 100 { 0.5 } else { 0. };
+            let lane = std::array::from_fn(|s| saw(s) * loud);
+            let mut lanes = [lane, lane];
+            filter.run(0, STEP, &mut lanes, &mut echoes);
+            filter.next(&knobs, 0., 48000.);
+            let (core, drive) = (&filter.now, &filter.drive);
+            let mut left = [&core.state[..], &drive.state, &[drive.constant]]
+                .concat()
+                .concat();
+            left.retain(|x| *x != 0.);
+            let tiny = left.iter().find(|x| x.abs() < 1e-20);
+            assert_eq!(tiny, None, "{kind} in step {step}");
+            assert!(step < 5999 || left.is_empty(), "{kind}: {left:?}");
         }
     }
 }
