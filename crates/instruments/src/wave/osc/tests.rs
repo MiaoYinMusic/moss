@@ -390,7 +390,6 @@ fn fm_from_another_pitch_does_not_begin_with_a_push() {
                         other_increment: apart(16777216. * times),
                         left: loud,
                         right: loud,
-                        ..aim(0)
                     };
                     let mut osc = Oscillator::new(&phases[..count], aim);
                     let [left, _] = play(&mut osc, std::iter::repeat_n(aim, 64), &[STEP]);
