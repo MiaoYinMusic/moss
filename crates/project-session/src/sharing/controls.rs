@@ -511,7 +511,7 @@ impl Session {
     }
 
     pub fn follow_state(&self) -> FollowState {
-        self.sharing.follow_state()
+        self.sharing.follow_state(&self.core)
     }
 }
 

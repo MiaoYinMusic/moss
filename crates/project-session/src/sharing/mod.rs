@@ -688,7 +688,7 @@ impl Sharing {
                     );
                 }
                 core.changed.sharing = true;
-                if let Some(person) = self.people.called_by() {
+                if let Some(person) = self.people.called_by(core.editor.alternative()) {
                     self.answer_call(core, person);
                 }
             }
@@ -1362,14 +1362,15 @@ impl Sharing {
 
     fn enter_room(&mut self, core: &mut Core, on: bool) {
         let client = connected(&self.client, &self.state);
-        let somebody_plays = self.people.somebody_follows();
+        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
         self.room.follow(core, client, somebody_plays, on);
     }
 
-    pub fn follow_state(&self) -> FollowState {
+    pub fn follow_state(&self, core: &Core) -> FollowState {
         let is_following = self.room.is_following();
+        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
         // The last command stays when everybody who played is gone.
-        let others_play = self.people.somebody_follows() && self.room.plays_without_me();
+        let others_play = somebody_plays && self.room.plays_without_me();
         FollowState {
             is_following,
             comes_back: self.room.after_recording != AfterRecording::StaysOut,

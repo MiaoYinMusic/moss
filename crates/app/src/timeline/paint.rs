@@ -550,11 +550,13 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
                 paint_clip(timeline, w, clip, row, true, painter, cx);
             }
         }
+        // Somebody in another alternative is at another place of another song.
+        let here = Some(w.session().editor().alternative());
         for peer in w
             .session()
             .people()
             .into_iter()
-            .filter(|p| !p.is_me && p.is_online)
+            .filter(|p| !p.is_me && p.alternative == here)
         {
             let color = w.colour_of(peer.id).unwrap_or(theme::accent());
             // Both armed tracks can be inside the same closed stack.

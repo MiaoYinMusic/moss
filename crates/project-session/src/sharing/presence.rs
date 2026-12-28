@@ -159,10 +159,12 @@ impl People {
         other.is_some_and(|other| other.status.place().recording.is_some())
     }
 
-    /// Somebody else is listening to what the room plays.
-    pub fn somebody_follows(&self) -> bool {
-        let mut others = self.others.values();
-        others.any(|other| other.status.is_following && other.status.is_playing)
+    /// Somebody else is listening to what the room plays, in the alternative that is open here.
+    pub fn somebody_follows(&self, here: ChangeId) -> bool {
+        self.others.values().any(|other| {
+            let place = other.status.place();
+            place.alternative == here && other.status.is_following && place.is_playing
+        })
     }
 
     /// I have switched Play Together on or off.
@@ -176,12 +178,17 @@ impl People {
 
     /// Who has switched on Play Together since the last call of this. Of several, who was
     /// first. Only who pressed the button counts. Otherwise two people could bring each
-    /// other back for ever.
-    pub fn called_by(&mut self) -> Option<PersonId> {
+    /// other back for ever. Whoever is in another alternative than `here` cannot come along,
+    /// and is not brought in later either.
+    pub fn called_by(&mut self, here: ChangeId) -> Option<PersonId> {
         let mut calls = Vec::new();
         for (id, Other { status, .. }) in &self.others {
             let at = status.called_at;
-            if status.is_following && at != 0 && self.answered.insert(*id, at) != Some(at) {
+            if status.is_following
+                && at != 0
+                && self.answered.insert(*id, at) != Some(at)
+                && status.place().alternative == here
+            {
                 calls.push((at, *id));
             }
         }
@@ -406,7 +413,7 @@ mod tests {
                 }
             });
             people.set(others.collect(), me);
-            people.called_by()
+            people.called_by(ChangeId::MAIN)
         };
         assert_eq!(called_by(&[(anna, 9), (cleo, 7)]), Some(cleo));
         assert_eq!(called_by(&[(anna, 9), (cleo, 7)]), None);
@@ -465,6 +472,34 @@ mod tests {
                 assert_eq!(Status::read(&sent[..length]), expected, "{length} bytes");
             }
         }
+    }
+
+    /// Play Together is for those in one alternative. The bars of another one can be elsewhere.
+    #[test]
+    fn nobody_plays_together_with_somebody_elsewhere() {
+        let slow = sent_elsewhere().place().alternative;
+        let in_main = Status {
+            is_following: true,
+            ..sent()
+        };
+        let in_slow = Status {
+            is_following: true,
+            called_at: 2_000_000,
+            ..sent_elsewhere()
+        };
+        let mut people = People::default();
+        let mut set = |status| {
+            let bytes = postcard::to_stdvec(&status).unwrap();
+            people.set(ben(&bytes), PersonId::from_raw(1));
+            let mut with = |alternative| {
+                let is_called = people.called_by(alternative).is_some();
+                (people.somebody_follows(alternative), is_called)
+            };
+            // The second time, a call has been heard, also one from elsewhere.
+            [with(ChangeId::MAIN), with(slow)]
+        };
+        assert_eq!(set(in_slow), [(false, false), (true, false)]);
+        assert_eq!(set(in_main), [(true, true), (false, false)]);
     }
 
     #[test]
