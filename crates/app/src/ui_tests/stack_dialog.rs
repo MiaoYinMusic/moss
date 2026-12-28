@@ -431,3 +431,45 @@ fn the_two_commands_ask_nothing(cx: &mut TestAppContext) {
         r.press("cmd-z", false);
     }
 }
+
+/// GPUI runs a key binding again as long as its key is held. The next stack would take in the one
+/// before.
+#[gpui::test]
+fn a_held_key_makes_one_stack(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for (key, (_, _, kind, name)) in ["shift-cmd-h", "shift-cmd-g"].into_iter().zip(KINDS) {
+        let hold = |r: &mut Rig| {
+            for is_held in [false, true, true, true] {
+                r.press(key, is_held);
+            }
+        };
+        let steps = r.steps().len();
+        r.pick(1, Modifiers::default());
+        r.pick(2, shift());
+        let first = r.makes_one(hold);
+        let inside = vec![DRUMS_TRACK, BASS];
+        assert_eq!(r.about_stack(first), (kind, name.into(), inside));
+        assert_eq!(r.steps().len(), steps + 1);
+
+        // The next press counts. The guitar is behind the main track and its two subtracks.
+        r.pick(4, Modifiers::default());
+        let second = r.makes_one(hold);
+        assert_eq!(r.about_stack(second).2, [GUITAR]);
+        assert_eq!(r.steps().len(), steps + 2);
+
+        // Not from a text field, a dialog or an open menu.
+        for open in [
+            (|r| r.edit_tempo()) as fn(&mut Rig),
+            |r| r.press("alt-cmd-n", false),
+            |r| r.click_widget("menu-snap"),
+        ] {
+            open(&mut r);
+            r.frames();
+            r.makes_none(hold);
+            r.press("escape", false);
+            r.frames();
+        }
+        r.press("cmd-z", false);
+        r.press("cmd-z", false);
+    }
+}
