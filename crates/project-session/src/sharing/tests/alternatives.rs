@@ -5,10 +5,12 @@
 //! one day.
 
 use moss_project_model::{
-    AllSongs, Alternative, ChangeId, ClipTarget, Device, FileHash, NewRecording, Project, TrackId,
+    AllSongs, Alternative, ChangeId, ClipTarget, Device, FileHash, NewRecording, NewVersion,
+    Project, TrackId,
 };
 
 use super::*;
+use crate::Template;
 use crate::sharing::file_transfers::Pace;
 use crate::state::media_hash;
 use crate::support::instrument;
@@ -37,6 +39,15 @@ fn make_alternatives(ben: &mut Rig) -> (ChangeId, FileHash) {
     editor.open_alternative(ChangeId::MAIN).unwrap();
     editor.delete_alternative(gone).unwrap();
     (slow, file)
+}
+
+/// The same, but Ben does not have the file any more, so nobody gets it. Returns what is in it.
+fn record_without_the_file(ben: &mut Rig) -> (FileHash, Vec<u8>) {
+    let (_, take) = make_alternatives(ben);
+    let path = ben.core.store.path(&media_hash(take)).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    (take, bytes)
 }
 
 /// Every alternative that is on the disk here, with its song.
@@ -251,11 +262,7 @@ fn a_move_waits_for_a_recording_that_only_an_alternative_plays() {
         return;
     }
     let (mut a, mut b, _) = together();
-    let (_, take) = make_alternatives(&mut b);
-    let take = moss_media_files::Hash(take.0);
-    let path = b.core.store.path(&take).unwrap();
-    let bytes = fs::read(&path).unwrap();
-    fs::remove_file(path).unwrap();
+    let (take, bytes) = record_without_the_file(&mut b);
     agree([&mut a, &mut b]);
 
     let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
@@ -273,13 +280,81 @@ fn a_move_waits_for_a_recording_that_only_an_alternative_plays() {
     b.sharing.files.look_again();
     until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
     assert_eq!(a.sharing().not_moved, None);
-    assert!(!a.sharing().is_host && a.core.store.contains(&take));
+    assert!(!a.sharing().is_host && has(&a, take));
+}
+
+/// She would go on in a copy in which a part of “Slower” is silent.
+#[test]
+fn a_copy_waits_for_a_recording_that_only_an_alternative_plays() {
+    for waits in [false, true] {
+        let (mut a, mut b, _) = together();
+        let (take, bytes) = record_without_the_file(&mut b);
+        agree([&mut a, &mut b]);
+        assert_eq!(a.files_on_their_way(), 1);
+        let copy = a.folder().join("Copy.moss");
+        let why = a.save_as(&copy).unwrap_err().to_string();
+        assert!(why.starts_with("One file of this project has not"), "{why}");
+        if waits {
+            b.core.store.put_bytes(&bytes, "wav").unwrap();
+            b.sharing.files.look_again();
+            until([&mut a, &mut b], "it is here", |[a, _]| {
+                a.files_on_their_way() == 0
+            });
+            a.save_as(&copy).unwrap();
+        } else {
+            a.save_as_it_is(&copy).unwrap();
+        }
+        assert_eq!(has(&a, take), waits);
+    }
+}
+
+/// Whoever does not have the plug-in hears nothing without them.
+#[test]
+fn a_copy_and_a_move_wait_for_the_rendered_sounds_of_alternatives() {
+    let (mut a, mut b, _) = together_and_quick();
+    let editor = &mut b.core.editor;
+    editor.new_alternative("Slow").unwrap();
+    let keys = (editor.add_track(TrackKind::Instrument, "Keys", None)).unwrap();
+    let organ = Device::Plugin(instrument());
+    let slot = editor.add_slot(keys, organ, None, None).unwrap();
+    let clip = editor.add_midi_clip(keys, 0, 4 * TICKS_PER_QUARTER, "Verse");
+    let project = editor.project();
+    let clip = project.clip(clip.unwrap()).unwrap();
+    let version = NewVersion {
+        source: clip.source,
+        is_cut: false,
+        slots: vec![slot],
+        recipe: project.recipe_for(clip).unwrap(),
+        file: FileHash([7; 32]),
+        gain: 1.0,
+        bpm: project.bpm(),
+        beat_zero: 0,
+        frames: 96_000,
+        length: 4 * TICKS_PER_QUARTER,
+    };
+    editor.publish_version(version).unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    until([&mut a, &mut b], "she waits for it", |[a, _]| {
+        (a.files_on_their_way(), a.files_missing_to_move()) == (1, 1)
+    });
+}
+
+/// It holds only the open song.
+#[test]
+fn a_template_does_not_wait_for_other_alternatives() {
+    let (mut a, mut b, _) = together_and_quick();
+    record_without_the_file(&mut b);
+    agree([&mut a, &mut b]);
+    assert_eq!(a.files_on_their_way(), 1);
+    let rock = Template::named(a.profile.folder(), "Rock").unwrap();
+    let copy = a.copy_for(&rock).unwrap();
+    assert!(copy.missing() == 0 && a.can_complete(&copy));
 }
 
 /// A region that somebody has moved to an empty track goes on with its instrument, also when the
 /// track of that is gone. Without the settings, nobody can render it again.
 #[test]
-fn a_move_waits_for_the_settings_of_a_borrowed_instrument() {
+fn a_copy_and_a_move_wait_for_the_settings_of_a_borrowed_instrument() {
     for is_open in [true, false] {
         let (mut a, mut b, _) = together();
         a.plugins.uninstall(&instrument());
@@ -312,7 +387,7 @@ fn a_move_waits_for_the_settings_of_a_borrowed_instrument() {
             editor.delete_tracks(&[keys]).unwrap();
         }
         agree([&mut a, &mut b]);
-        assert_eq!(missing(&a), (usize::from(is_open), 1), "open: {is_open}");
+        assert_eq!(missing(&a), (1, 1), "open: {is_open}");
     }
 }
 
@@ -523,9 +598,12 @@ fn the_alternatives_of_others_cannot_be_changed_in_a_shared_song() {
 /// Moss advises this when the server has lost the song, or its invitation is lost.
 #[test]
 fn a_copy_of_a_song_with_the_alternatives_of_others_can_be_shared() {
-    let (mut a, mut b, _) = together();
+    let (mut a, mut b, _) = together_and_quick();
     let (slow, _) = make_alternatives(&mut b);
     agree([&mut a, &mut b]);
+    until([&mut a, &mut b], "every file is here", |[a, _]| {
+        a.files_on_their_way() == 0
+    });
     let copy = a.folder().join("Copy.moss");
     a.save_as(&copy).unwrap();
     assert_eq!(shown(&a), ["Main", "Slower", "Gone"]);

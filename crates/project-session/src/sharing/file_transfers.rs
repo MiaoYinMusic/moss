@@ -166,6 +166,11 @@ impl Files {
         matches!(self.asked.get(&file), Some(Asked::Absent))
     }
 
+    /// What the other alternatives need and is not here, as far as it is known.
+    pub fn elsewhere(&self) -> &[FileHash] {
+        &self.elsewhere
+    }
+
     /// The server has them. They come after what the project needs.
     pub fn fetch_too(&mut self, files: BTreeSet<FileHash>) {
         self.wanted_too = files;

@@ -400,10 +400,10 @@ impl Session {
         }))
     }
 
-    /// How many recordings, renders and settings of a shared project are not on this
-    /// computer yet. Reads the folder: do not ask in every frame.
+    /// How many recordings, renders and settings of a shared project, with all its
+    /// alternatives, are not on this computer yet. Reads the folder: do not ask in every frame.
     pub fn files_on_their_way(&self) -> usize {
-        self.sharing.missing(&self.core).len()
+        self.sharing.missing_in_all(&self.core).len()
     }
 
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their

@@ -902,8 +902,8 @@ impl Sharing {
         let mut from = None;
         match invite::last_known(folder) {
             Some(invite) if goes_to_server(core, &invite) => {
-                let is_complete =
-                    core.editor.is_settled() && missing_to_move(core, Some(&invite)).is_empty();
+                let is_complete = core.editor.is_settled()
+                    && self.missing_to_move(core, Some(&invite)).is_empty();
                 let closed = match is_complete {
                     true => close_here(core, &invite)?,
                     false => None,
@@ -1003,7 +1003,7 @@ impl Sharing {
         if server.is_none_or(|server| *server.address() != it.to) {
             return self.stay(core, OTHER_SERVER.into());
         }
-        let missing = missing_to_move(core, Some(invite));
+        let missing = self.missing_to_move(core, Some(invite));
         let count = missing.len();
         self.files.fetch_too(missing);
         let reason = match self.waits_for(core, count.saturating_sub(without), is_late) {
@@ -1246,7 +1246,7 @@ impl Sharing {
         &self.state
     }
 
-    /// Files that the project needs and the store does not have, if there is somebody
+    /// Files that the open song needs and the store does not have, if there is somebody
     /// who can send them.
     pub fn missing(&self, core: &Core) -> BTreeSet<FileHash> {
         match self.is_shared() {
@@ -1255,15 +1255,36 @@ impl Sharing {
         }
     }
 
+    /// The same for all alternatives: a copy has all of them.
+    pub fn missing_in_all(&self, core: &Core) -> BTreeSet<FileHash> {
+        match self.is_shared() {
+            true => self.missing_to_move(core, None),
+            false => BTreeSet::new(),
+        }
+    }
+
     /// The same for a project that goes from this Mac to a server, with those that have not
     /// come the last time that it tried.
     pub fn count_missing_to_move(&self, core: &Core) -> usize {
-        if !self.is_shared() {
-            return 0;
-        }
-        let mut missing = missing_to_move(core, None);
+        let mut missing = self.missing_in_all(core);
         missing.extend(self.files.still_wanted());
         missing.len()
+    }
+
+    /// Files that the project needs to go to a server, and that are not here. Those of the other
+    /// alternatives are among them: what somebody still sends would never arrive. With the
+    /// invitation to this Mac, also the others that the server here has got: an undo can bring
+    /// back what they are for.
+    fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
+        let mut files = file_transfers::files_of(core.editor.project());
+        // The thread also knows the rendered sounds, but not yet what came in the last moment.
+        files.extend(core.editor.files_elsewhere());
+        files.extend(self.files.elsewhere());
+        files.extend(
+            at.iter()
+                .flat_map(|it| local_server::files_of(&core.profile, &it.project)),
+        );
+        not_here(core, files)
     }
 
     /// What was chosen the last time for a project that goes to a server: that it is not in
@@ -1467,20 +1488,6 @@ fn close_here(core: &Core, invite: &Invite) -> Result<Option<Closed>, SessionErr
     })?;
     // Something can have come in between.
     Ok((closed.changes() == seen).then_some(closed))
-}
-
-/// Files that the project needs to go to a server, and that are not here. Those of the other
-/// alternatives are among them: what somebody still sends would never arrive. With the
-/// invitation to this Mac, also the others that the server here has got: an undo can bring back
-/// what they are for.
-fn missing_to_move(core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
-    let mut files = file_transfers::files_of(core.editor.project());
-    files.extend(core.editor.files_elsewhere());
-    files.extend(
-        at.iter()
-            .flat_map(|it| local_server::files_of(&core.profile, &it.project)),
-    );
-    not_here(core, files)
 }
 
 fn not_here(core: &Core, files: Vec<FileHash>) -> BTreeSet<FileHash> {
