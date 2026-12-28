@@ -1209,7 +1209,7 @@ fn a_glance_shows_the_alternative_that_opens() {
     e.open_alternative(slow).unwrap();
     let main = e.look_into(ChangeId::MAIN).unwrap().project().clone();
     let newer = from_a_newer_moss(&mut e, slow);
-    e.folder_mut().unwrap().append_raw(&newer.to_bytes());
+    e.folder_mut().unwrap().append_raw(0, &newer.to_bytes());
     assert_eq!(glance(), main);
     let (e, told) = reopen(e, 1);
     assert_eq!(e.alternative(), ChangeId::MAIN);
@@ -1253,7 +1253,7 @@ fn all_songs_are_read_at_once_while_the_project_is_open() {
 
     // One that this Moss cannot open has no song, but the others do.
     let newer = from_a_newer_moss(&mut e, slow);
-    e.folder_mut().unwrap().append_raw(&newer.to_bytes());
+    e.folder_mut().unwrap().append_raw(0, &newer.to_bytes());
     let all = AllSongs::read(&path).unwrap();
     assert!(all.last_changes().any(|it| it == (slow, newer.id)));
     assert_eq!(all.song(slow), None);
@@ -1324,7 +1324,7 @@ fn a_file_may_play_in_an_alternative_that_this_moss_cannot_read() {
     e.open_alternative(ChangeId::MAIN).unwrap();
     e.delete_clips(&[clip]).unwrap();
     let newer = from_a_newer_moss(&mut e, slow);
-    e.folder_mut().unwrap().append_raw(&newer.to_bytes());
+    e.folder_mut().unwrap().append_raw(0, &newer.to_bytes());
     let (e, _) = reopen(e, 1);
     assert!(e.alternatives()[1].needs_update);
     let file = e.audio_files().remove(0);

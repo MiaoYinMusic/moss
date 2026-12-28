@@ -666,10 +666,10 @@ impl ProjectFolder {
         Ok(())
     }
 
-    /// A change that this Moss could not have written.
+    /// A record that this Moss could not have written.
     #[cfg(test)]
-    pub(crate) fn append_raw(&mut self, change: &[u8]) {
-        self.append_record(0, change).unwrap();
+    pub(crate) fn append_raw(&mut self, kind: u8, contents: &[u8]) {
+        self.append_record(kind, contents).unwrap();
     }
 
     /// Makes all writes to the log fail, as on a full disk.

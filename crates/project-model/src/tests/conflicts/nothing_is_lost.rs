@@ -6,6 +6,7 @@ use std::path::Path;
 
 use super::*;
 use crate::change::MixEdit;
+use crate::project_folder::{Logged, read_log};
 use crate::{ChangeId, Clock, Field};
 
 /// The bars in which this key is heard, in hundredths.
@@ -1313,11 +1314,15 @@ fn stays_when_it_is_opened(band: &mut Band, way: &Way, who: usize, scratch: &Scr
     assert_eq!(band.editors[who].project(), &before);
 
     let scratch = Scratch::new(&format!("0.2.8-{name}"));
-    let old = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/fixtures/0.2.8");
-    std::fs::create_dir(scratch.project()).unwrap();
-    let old = Path::new(old).join(name).with_extension("log");
-    std::fs::copy(old, scratch.project().join("changes.log")).unwrap();
+    write_old_log(&format!("0.2.8/{name}.log"), &scratch.project());
     opens_in_silence(&mut Editor::open(&scratch.project(), person(who)).unwrap().0);
+}
+
+/// What an older version of Moss has saved, from `fixtures`.
+fn write_old_log(name: &str, song: &Path) {
+    let old = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/fixtures");
+    std::fs::create_dir_all(song).unwrap();
+    std::fs::copy(Path::new(old).join(name), song.join("changes.log")).unwrap();
 }
 
 fn after_later_edits(name: &str, act: impl Fn(&mut Band, &Way)) {
@@ -1767,6 +1772,132 @@ fn what_i_expect_to_go_can_still_stay_after_a_restart() {
         let (again, again_controls, is_awaited) = run(restart);
         assert_eq!((again, again_controls), (notes.clone(), controls.clone()));
         assert!(is_awaited || restart == BeforeLookingAtIt);
+    }
+}
+
+/// The same story, but Anna closes the song three times, and `closed` gets its folder then:
+/// before Ben's join, when she expects it to go, and when it has stayed. There is another conflict
+/// meanwhile, so that 0.2.13, too, writes down how far she has heard. Returns the bends that she
+/// hears in Ben's region at the end.
+fn joined_and_closed(name: &str, closed: impl Fn(usize, &Path)) -> Vec<(Ticks, f32)> {
+    let scratch = Scratch::new(name);
+    let mut band = Band::new(2);
+    on_disk(&mut band, 0, &scratch);
+    let close = |band: &mut Band, time| {
+        band.editors[0] = editor(0);
+        closed(time, &scratch.project());
+        let (session, clock) = ((1000 + time as u64) << 40, Clock::fixed(1_000_000));
+        let opened = Editor::open_with(&scratch.project(), person(0), session, clock);
+        band.editors[0] = opened.unwrap().0;
+        band.server.extend(band.editors[0].unsent().cloned());
+    };
+    let anna = &mut band.editors[0];
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+    let keys = keys.unwrap();
+    let clips = [0, 1, 2, 4, 5].map(|bar| anna.chords(keys, bar * BAR, BAR));
+    let source = anna.project().clip(clips[2]).unwrap().source;
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    close(&mut band, 0);
+
+    let anna = &mut band.editors[0];
+    assert_eq!(anna.settle_crossings().unwrap(), []);
+    anna.join_clips(&clips[..2]).unwrap();
+    let bend = NewControl::new(BEAT, ControlKind::PitchBend, 0.5);
+    anna.add_controls(source, &[bend]).unwrap();
+    anna.set_clip_gain(&clips[3..4], -3.0).unwrap();
+    let ben = &mut band.editors[1];
+    let joined = ben.join_clips(&clips[1..3]).unwrap();
+    ben.rename_clips(&[joined], "Mine").unwrap();
+    ben.join_clips(&clips[3..]).unwrap();
+    for who in [0, 1, 0] {
+        band.sync(who);
+    }
+    assert_eq!(band.editors[0].settle_crossings().unwrap().len(), 1);
+    band.sync(0);
+    close(&mut band, 1);
+
+    assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+    band.sync(1);
+    let told = band.editors[1].settle_crossings().unwrap();
+    assert_eq!(outcomes(&told), [Outcome::Both]);
+    band.sync(1);
+    band.sync(0);
+    let told = band.editors[0].settle_crossings().unwrap();
+    assert_eq!(outcomes(&told), [Outcome::Both]);
+    band.editors[0].rename_track(keys, "Piano").unwrap();
+    close(&mut band, 2);
+
+    way.settle(&mut band);
+    let project = band.editors[0].project();
+    let controls = project.controls(project.clip(joined).unwrap().source);
+    let bends = controls.iter().map(|c| (c.tick, c.amount));
+    bends.filter(|(_, amount)| *amount != 0.0).collect()
+}
+
+/// What Anna hears in the story above, however often she closes the song.
+const BENT_ONCE: [(Ticks, f32); 1] = [(BAR + BEAT, 0.5)];
+
+/// 0.2.13 writes down how far Anna has heard, but not what she expects to go. It has saved the
+/// logs in `fixtures/0.2.13`, so do not make them again. It was alone with the first song. The
+/// others were made here, and closed and opened there for a while: when Ben's join came, or when
+/// he decided.
+#[test]
+fn what_0_2_13_has_not_written_down_is_worked_out() {
+    assert_eq!(joined_and_closed("closed-often", |_, _| {}), BENT_ONCE);
+    let logs = [("alone", 1), ("visited-early", 1), ("visited-late", 2)];
+    let heard = logs.map(|(name, when)| {
+        let heard = joined_and_closed(name, |time, song| {
+            if time == when {
+                write_old_log(&format!("0.2.13/{name}.log"), song);
+            }
+        });
+        (name, heard)
+    });
+    assert_eq!(heard, logs.map(|(name, _)| (name, BENT_ONCE.to_vec())));
+}
+
+/// That takes a moment in a long song.
+#[test]
+fn what_an_older_version_has_not_written_down_is_worked_out_once() {
+    for name in ["0.2.8/settled-join", "0.2.13/alone"] {
+        let scratch = Scratch::new("worked-out-once");
+        write_old_log(&format!("{name}.log"), &scratch.project());
+        let logs = [(); 3].map(|()| {
+            let mut e = Editor::open(&scratch.project(), person(0)).unwrap().0;
+            e.settle_crossings().unwrap();
+            std::fs::read(scratch.project().join("changes.log")).unwrap()
+        });
+        let is_going = |logged: &Logged| matches!(logged, Logged::Going(..));
+        let written = read_log(&logs[0]).unwrap().0;
+        assert_eq!(written.into_iter().filter(is_going).count(), 1, "{name}");
+        assert!(logs[1] == logs[0] && logs[2] == logs[0], "{name}");
+    }
+}
+
+/// A later version may write more behind the list, or other records. They mean something that this
+/// one does not know, so they say nothing here.
+#[test]
+fn a_newer_record_of_what_is_expected_to_go_is_skipped() {
+    let main = ChangeId::MAIN.to_bytes();
+    let records = [
+        (7, vec![]),
+        (7, main[..15].to_vec()),
+        (7, [&main[..], &[1]].concat()),
+        (7, [main, main].concat()),
+        (7, [&[main; 3].concat()[..], &[1]].concat()),
+        (8, main.to_vec()),
+    ];
+    for (kind, contents) in records {
+        let heard = joined_and_closed("newer-record", |_, song| {
+            let mut e = Editor::open(song, person(0)).unwrap().0;
+            let folder = e.folder_mut().unwrap();
+            folder.append_raw(kind, &contents);
+        });
+        assert_eq!(heard, BENT_ONCE, "{kind} {contents:?}");
     }
 }
 
