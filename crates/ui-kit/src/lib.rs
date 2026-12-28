@@ -593,9 +593,8 @@ impl Rail {
                 let Some(thumb) = thumb(&shown) else { return };
                 let mut place = bounds;
                 (place.origin.y, place.size.height) = (thumb.start, thumb.end - thumb.start);
-                for (place, colour) in [(bounds, rgba(0x10111299)), (place, rgb(0x787c7e))] {
-                    window.paint_quad(fill(place, colour).corner_radii(px(4.0)));
-                }
+                window.paint_quad(fill(bounds, rgba(0x10111299)).corner_radii(px(2.5)));
+                window.paint_quad(fill(place, rgb(0x787c7e)).corner_radii(px(4.0)));
             },
         );
         let press = (self.clone(), scroll.clone());
