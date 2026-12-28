@@ -1,6 +1,8 @@
 //! The wave tables: 64 frames, and each of them in ten levels with fewer and fewer
 //! harmonics, so that high notes read one without wrong tones.
 
+mod recipes;
+
 use super::transform::transform;
 use std::{f64::consts::TAU, sync::OnceLock};
 
@@ -50,25 +52,32 @@ impl Table {
     /// 1 for the last.
     pub fn new(spectrum: impl Fn(f64) -> Spectrum) -> Self {
         let last = (FRAMES - 1) as f64;
-        let spectra: Vec<_> = (0..FRAMES).map(|i| spectrum(i as f64 / last)).collect();
+        let mut spectra: Vec<_> = (0..FRAMES).map(|i| spectrum(i as f64 / last)).collect();
+        for spectrum in &mut spectra {
+            let power: f64 = (spectrum[1..].iter())
+                .map(|[cosine, sine]| (cosine * cosine + sine * sine) * 0.5)
+                .sum();
+            let gain = 0.5 / power.max(1e-12).sqrt();
+            *spectrum = spectrum.map(|part| part.map(|x| x * gain));
+        }
         let mut samples = Vec::with_capacity(START[LEVELS]);
         let mut steep = [[0.; FRAMES]; LEVELS];
         for level in 0..LEVELS {
             let n = size(level);
-            for (spectrum, steep) in spectra.iter().zip(&mut steep[level]) {
-                let power: f64 = (spectrum[1..].iter())
-                    .map(|[cosine, sine]| (cosine * cosine + sine * sine) * 0.5)
-                    .sum();
-                let gain = 0.5 / power.max(1e-12).sqrt();
+            for (pair, steep) in spectra.chunks(2).zip(steep[level].chunks_mut(2)) {
+                // Two frames in one transform: the real part of the wave, and the imaginary one.
                 let mut wave = vec![[0.; 2]; n];
                 for k in 1..=harmonics(level) {
-                    let [cosine, sine] = spectrum[k];
-                    wave[k] = [cosine * gain, -sine * gain];
+                    let ([a, b], [c, d]) = (pair[0][k], pair[1][k]);
+                    wave[k] = [0.5 * (a + d), 0.5 * (c - b)];
+                    wave[n - k] = [0.5 * (a - d), 0.5 * (c + b)];
                 }
                 transform(&mut wave, 1.);
-                samples.extend((0..n + 3).map(|i| wave[(i + n - 1) % n][0] as f32));
-                let slopes = (0..n).map(|i| (wave[(i + 1) % n][0] - wave[i][0]).abs());
-                *steep = (slopes.fold(0., f64::max) * n as f64 / TAU) as f32;
+                for (side, steep) in steep.iter_mut().enumerate() {
+                    samples.extend((0..n + 3).map(|i| wave[(i + n - 1) % n][side] as f32));
+                    let slopes = (0..n).map(|i| (wave[(i + 1) % n][side] - wave[i][side]).abs());
+                    *steep = (slopes.fold(0., f64::max) * n as f64 / TAU) as f32;
+                }
             }
         }
         Self {
@@ -112,16 +121,8 @@ pub fn ready(number: usize) -> Option<&'static Table> {
 /// Takes some milliseconds the first time, so never on the audio thread. A table stays until
 /// Moss quits. `None` for one that only a newer Moss has.
 pub fn build(number: usize) -> Option<&'static Table> {
-    Some(TABLES.get(number)?.get_or_init(|| make(number)))
-}
-
-// Step 3 makes the forty. Until then each frame of each table is a sine.
-fn make(_number: usize) -> Table {
-    Table::new(|_| {
-        let mut spectrum = [[0.; 2]; harmonics(0) + 1];
-        spectrum[1] = [0., 1.];
-        spectrum
-    })
+    let table = TABLES.get(number)?;
+    Some(table.get_or_init(|| recipes::make(NAMES[number])))
 }
 
 #[cfg(test)]
