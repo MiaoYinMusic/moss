@@ -7,6 +7,7 @@ mod places;
 
 use std::collections::BTreeSet;
 
+use super::super::project_folder::Scratch;
 use super::*;
 use crate::change::Write;
 use crate::project::value::Birth;
@@ -73,6 +74,15 @@ struct Partners {
     harmony: bool,
     /// Where recordings are heard, if they do more than the others.
     places: Option<places::Places>,
+    /// Everybody closes the song before and after they look at what has come.
+    closes: bool,
+}
+
+/// The same as closing the song and opening it, but the next edits get the ids that they would
+/// have had.
+fn close(e: &mut Editor) {
+    let there = e.read_alternative(e.alternative()).unwrap();
+    e.go_to(there).unwrap();
 }
 
 impl Partners {
@@ -137,6 +147,7 @@ impl Partners {
             resizes: seed.is_multiple_of(5),
             harmony,
             places: None,
+            closes: false,
         };
         partners.everybody();
         // Some clocks are ahead.
@@ -144,6 +155,21 @@ impl Partners {
             e.set_clock_correction(partners.rng.below(3) as i64 * 20);
         }
         partners
+    }
+
+    /// The same song, but everybody has it in a folder.
+    fn on_disk(mut self, scratch: &Scratch) -> Self {
+        for (who, e) in self.editors.iter_mut().enumerate() {
+            let path = scratch.0.join(format!("{who}.moss"));
+            // Another start, so that no id is given twice.
+            let (session, clock) = ((300 + who as u64) << 40, Clock::fixed(1_000_000));
+            *e = Editor::create_with(&path, person(who), session, clock).unwrap();
+        }
+        self.everybody();
+        for e in &mut self.editors {
+            e.set_clock_correction(self.rng.below(3) as i64 * 20);
+        }
+        self
     }
 
     fn who_record(seed: u64) -> Self {
@@ -403,7 +429,13 @@ impl Partners {
         }
         if !self.is_recording(who) {
             let e = &mut self.editors[who];
+            if self.closes {
+                close(e);
+            }
             self.told.extend(e.settle_crossings().unwrap());
+            if self.closes {
+                close(e);
+            }
             let hidden = e.project().hidden_chords.values().flatten();
             self.hidden.extend(hidden);
         }
@@ -516,21 +548,25 @@ impl Partners {
 
     fn run(&mut self) {
         for _ in 0..4 {
-            for _ in 0..10 {
-                let who = self.below(self.editors.len());
-                if self.below(6) == 0 {
-                    self.is_online[who] = !self.is_online[who];
-                }
-                if !self.record(who) {
-                    drop(self.act(who));
-                }
-                if self.is_online[who] {
-                    self.connect(who, false);
-                }
-            }
-            self.everybody();
+            self.work();
             self.check_music();
         }
+    }
+
+    fn work(&mut self) {
+        for _ in 0..10 {
+            let who = self.below(self.editors.len());
+            if self.below(6) == 0 {
+                self.is_online[who] = !self.is_online[who];
+            }
+            if !self.record(who) {
+                drop(self.act(who));
+            }
+            if self.is_online[who] {
+                self.connect(who, false);
+            }
+        }
+        self.everybody();
     }
 
     /// Where and how long every note plays for one of them.
@@ -917,6 +953,33 @@ fn partners() {
 #[test]
 fn partners_with_harmony() {
     check_songs(Partners::with_harmony);
+}
+
+/// What the server gets and what everybody is told is the same if they close the song at every
+/// exchange. With 9,000 songs of each kind, 30 differ, in the count of some ids and nothing else.
+#[test]
+fn closing_the_song_changes_nothing() {
+    check_closing("plain", Partners::new, seeds(25));
+    // A look repeats an edit, but has to wait with something else.
+    check_closing("plain", Partners::new, 180..181);
+    check_closing("harmony", Partners::with_harmony, seeds(25));
+    check_closing("record", Partners::who_record, seeds(25));
+    check_closing("places", Partners::with_places, seeds(25));
+}
+
+fn check_closing(name: &str, song: fn(u64) -> Partners, seeds: std::ops::Range<u64>) {
+    for seed in seeds {
+        let run = |closes| {
+            let scratch = Scratch::new(&format!("partners-{name}-{seed}-{closes}"));
+            let mut partners = song(seed).on_disk(&scratch);
+            partners.closes = closes;
+            (0..2).for_each(|_| partners.work());
+            let told = partners.told.into_iter();
+            let told: Vec<_> = told.map(|it| (it.outcome, it.changes, it.text)).collect();
+            (partners.server, told)
+        };
+        assert!(run(true) == run(false), "{name} {seed}");
+    }
 }
 
 fn check_songs(song: fn(u64) -> Partners) {

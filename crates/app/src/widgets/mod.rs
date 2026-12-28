@@ -4,9 +4,9 @@ pub(super) mod editor_paint;
 mod menus;
 pub(super) mod text_field;
 
-use crate::project_window::layout::TITLE_ROW_HEIGHT;
+use crate::project_window::layout::BELOW_TITLE_ROW;
 use gpui::{
-    ClickEvent, Div, FontWeight, MouseButton, Pixels, Point, Size, Stateful, div, point,
+    ClickEvent, Div, FontWeight, MouseButton, Pixels, Point, Size, Stateful, deferred, div, point,
     prelude::*, px,
 };
 pub use menus::{MenuLine, Menus};
@@ -16,7 +16,7 @@ pub use moss_ui_kit::*;
 pub fn inside(at: Point<Pixels>, panel: Size<Pixels>, window: Size<Pixels>) -> Point<Pixels> {
     point(
         at.x.min(window.width - panel.width).max(px(0.)),
-        (at.y.min(window.height - panel.height)).max(px(TITLE_ROW_HEIGHT)),
+        (at.y.min(window.height - panel.height)).max(px(BELOW_TITLE_ROW)),
     )
 }
 
@@ -36,8 +36,16 @@ pub fn moves_window(bar: Stateful<Div>) -> Stateful<Div> {
         })
 }
 
+/// For what an item of the menus can open. Linux has the menus in the window, and the Enter that has
+/// run the item there is not for this until it comes up.
+pub fn without_menu_key(root: Div) -> Div {
+    #[cfg(target_os = "linux")]
+    let root = crate::app_menu_linux::without_menu_key(root);
+    root
+}
+
 /// A small dialog that asks for a name or shows a list, see [`over_window`].
-pub fn dialog(selector: &'static str, title: &'static str) -> Div {
+pub fn dialog(selector: &'static str, title: impl IntoElement) -> Div {
     empty_dialog(selector)
         .w(px(400.0))
         .p_4()
@@ -70,6 +78,16 @@ pub fn over_window(dialog: Div) -> Div {
         .text_size(px(13.0))
         .text_color(theme::text())
         .child(dialog)
+}
+
+/// Around all that is in a window where Moss can ask something. GPUI hangs its question, which Linux
+/// has, below the layer that it has drawn last over the window, and all that is above that layer gets
+/// the keys first. So the last layer is an empty one out here, where nothing takes a key.
+pub fn below_questions(content: impl IntoElement) -> Div {
+    // A layer of a layer, such as a menu of a menu, is drawn after all the others.
+    let inner = deferred(gpui::Empty).priority(usize::MAX);
+    let last = deferred(inner).priority(usize::MAX);
+    div().size_full().child(content).child(last)
 }
 
 /// A narrow panel for checking shared controls without opening an audio device.

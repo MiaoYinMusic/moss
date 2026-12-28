@@ -535,7 +535,7 @@ impl Render for MusicalTyping {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project_window::layout::TITLE_ROW_HEIGHT;
+    use crate::project_window::layout::BELOW_TITLE_ROW;
     use TypingEvent::*;
     use gpui::{InputEvent, Keystroke, TestAppContext, VisualTestContext, point, size};
 
@@ -699,7 +699,7 @@ mod tests {
         let outside = point(px(1500.), px(900.));
         cx.simulate_mouse_down(at, MouseButton::Left, none);
         cx.simulate_mouse_move(point(px(-1.), px(-1.)), MouseButton::Left, none);
-        assert_eq!(bounds(cx).origin, point(px(0.), px(TITLE_ROW_HEIGHT)));
+        assert_eq!(bounds(cx).origin, point(px(0.), px(BELOW_TITLE_ROW)));
         cx.simulate_mouse_move(outside, MouseButton::Left, none);
         assert_eq!(bounds(cx).bottom_right(), point(large.width, large.height));
         cx.simulate_mouse_up(outside, MouseButton::Left, none);
@@ -757,7 +757,9 @@ mod tests {
         });
         let panel = cx.read(|cx| owner.read(cx).panel.clone());
         let mut events = cx.events(&panel);
-        cx.simulate_keystrokes("space enter r cmd-r ctrl-alt-cmd-z k cmd-k");
+        cx.simulate_keystrokes(&crate::commands::pressed(
+            "space enter r cmd-r ctrl-alt-cmd-z k cmd-k",
+        ));
         assert!(!cx.read(|cx| panel.read(cx).is_visible()));
         assert_eq!(
             events.try_recv().unwrap(),
@@ -767,7 +769,7 @@ mod tests {
             }
         );
         assert_eq!(events.try_recv().unwrap(), NoteOff { key: 72 });
-        cx.simulate_keystrokes("k cmd-k");
+        cx.simulate_keystrokes(&crate::commands::pressed("k cmd-k"));
         assert!(cx.read(|cx| panel.read(cx).is_visible()));
         assert_eq!(
             cx.read(|cx| owner.read(cx).commands.clone()),
@@ -1007,7 +1009,7 @@ mod tests {
             "space", "enter", "r", "cmd-r", "cmd-k", "cmd-z", "shift-k", "b",
         ] {
             let event = KeyDownEvent {
-                keystroke: Keystroke::parse(key).unwrap(),
+                keystroke: crate::commands::pressed_keystroke(key),
                 is_held: false,
                 prefer_character_input: false,
             };

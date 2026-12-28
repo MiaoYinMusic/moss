@@ -6,6 +6,7 @@ use super::*;
 use crate::commands::{
     EditAlternatives, ExportMidi, NewAlternative, OpenAlternative, ToggleUndoHistory,
 };
+use crate::project_window::layout::TITLE_ROW_HEIGHT;
 
 /// A song with an empty audio track and these alternatives. The last one is open.
 pub(super) fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
@@ -49,7 +50,7 @@ impl Rig<'_> {
     }
 
     pub(super) fn type_keys(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(keys);
+        self.cx.simulate_keystrokes(&crate::commands::pressed(keys));
         self.frames();
     }
 }
@@ -682,7 +683,7 @@ fn what_is_typed_does_not_land_in_the_alternative_that_is_opened(cx: &mut TestAp
 #[gpui::test]
 fn undo_does_not_follow_what_was_pasted_in_another_alternative(cx: &mut TestAppContext) {
     let mut r = demo_song(cx);
-    r.cx.simulate_keystrokes("cmd-c cmd-v");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-c cmd-v"));
     r.tick();
     let after = r.document.read_with(r.cx, |w, _| w.playhead());
     assert!(after > 0.0);
@@ -690,7 +691,7 @@ fn undo_does_not_follow_what_was_pasted_in_another_alternative(cx: &mut TestAppC
     r.document.update(r.cx, |w, cx| {
         w.edit(cx, |e| e.add_marker(0, "Chorus")).unwrap();
     });
-    r.cx.simulate_keystrokes("cmd-z");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-z"));
     r.tick();
     assert!(r.project(|p| p.markers().is_empty()));
     let now = r.document.read_with(r.cx, |w, _| w.playhead());

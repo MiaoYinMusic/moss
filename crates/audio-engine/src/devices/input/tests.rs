@@ -268,6 +268,27 @@ fn closing_the_input_ends_its_takes() {
     assert_eq!(take.handle().status(), TakeStatus::Stopped);
 }
 
+#[test]
+fn a_lost_input_fails_after_realtime_priority_was_refused() {
+    let (input, _feed) = bare_input(1);
+    let realtime_denied = AtomicBool::new(false);
+    stream_error(
+        ErrorKind::RealtimeDenied,
+        &input.monitor,
+        &input.shared,
+        &realtime_denied,
+    );
+    stream_error(
+        ErrorKind::DeviceNotAvailable,
+        &input.monitor,
+        &input.shared,
+        &realtime_denied,
+    );
+    assert!(input.monitor.lost.load(Acquire));
+    assert!(!input.is_connected());
+    assert!(realtime_denied.load(Relaxed));
+}
+
 /// An input by itself, with buffers of 100 frames at 10 kHz, which take 10 ms.
 fn bare_input(channels: u16) -> (AudioInput, OfflineInput) {
     Engine::offline(Plan::default(), RATE).open_offline_input(10_000.0, channels, Duration::ZERO)
@@ -474,8 +495,11 @@ fn the_callback_does_not_allocate() {
 #[test]
 fn an_input_without_realtime_priority_stays_connected() {
     let (input, _feed) = bare_input(1);
-    stream_error(ErrorKind::RealtimeDenied, &input.monitor, &input.shared);
-    stream_error(ErrorKind::Xrun, &input.monitor, &input.shared);
+    let realtime_denied = AtomicBool::new(false);
+    let error = |kind| stream_error(kind, &input.monitor, &input.shared, &realtime_denied);
+    error(ErrorKind::RealtimeDenied);
+    assert!(realtime_denied.load(Relaxed));
+    error(ErrorKind::Xrun);
     assert!(input.is_connected());
     assert!(!input.monitor.lost.load(Acquire));
 }
@@ -483,7 +507,14 @@ fn an_input_without_realtime_priority_stays_connected() {
 #[test]
 fn a_lost_input_device_disconnects_the_input() {
     let (input, _feed) = bare_input(1);
-    stream_error(ErrorKind::DeviceNotAvailable, &input.monitor, &input.shared);
+    let realtime_denied = AtomicBool::new(false);
+    stream_error(
+        ErrorKind::DeviceNotAvailable,
+        &input.monitor,
+        &input.shared,
+        &realtime_denied,
+    );
+    assert!(!realtime_denied.load(Relaxed));
     assert!(!input.is_connected());
     assert!(input.monitor.lost.load(Acquire));
 }

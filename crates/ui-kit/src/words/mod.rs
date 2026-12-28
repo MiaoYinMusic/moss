@@ -51,9 +51,22 @@ const TEXTS: [&str; 4] = ["error", LABEL, "reason", "why"];
 /// A value with one of these names comes from Moss as well and always has an entry in the context
 /// of its name. Where something else stands, it is another message: “It {how}.” is not “It
 /// changes when you quit.”
-const CLOSED: [&str; 10] = [
-    "advice", "apart", "because", "event", "gap", "how", "items", "lost", "moved", "place",
+const CLOSED: [&str; 11] = [
+    "advice",
+    "apart",
+    "because",
+    THIS_COMPUTER,
+    "event",
+    "gap",
+    "how",
+    "items",
+    "lost",
+    "moved",
+    "place",
 ];
+
+/// What this computer is called: “Mac”, or “computer” on Linux.
+const THIS_COMPUTER: &str = "computer";
 
 /// Among how many texts of a message stay English: so many that it is another message.
 const ANOTHER: usize = 1 << 20;
@@ -457,15 +470,27 @@ impl Table {
     /// be saved: No space left on device.” Only the first one has an entry of its own.
     fn failed(&self, english: &str) -> Option<(usize, String)> {
         let (what, why) = english.split_once(": ")?;
-        let what = self.find("", what).filter(|_| what.contains(' '))?;
+        let what = match self.find("", what) {
+            Some(entry) => what.contains(' ').then(|| entry.forms[0].to_owned())?,
+            None => self.about_the_computer(what)?,
+        };
         let colon = if self.language.stop == "。" {
             "："
         } else {
             ": "
         };
         let (wrong, why) = self.said("error", why);
-        let said = format!("{}{colon}{why}", what.forms[0]);
+        let said = format!("{what}{colon}{why}");
         Some((wrong.min(1), said))
+    }
+
+    /// Of a text that has values otherwise, nobody knows where its name ends and the reason begins.
+    fn about_the_computer(&self, english: &str) -> Option<String> {
+        self.patterns[""].iter().find_map(|it| {
+            let values = (it.names == [THIS_COMPUTER]).then(|| it.values(english))??;
+            let (unknown, said) = self.fill("", it.entry, &values, false);
+            (unknown == 0).then_some(said)
+        })
     }
 
     fn label(&self, english: &str, given: &str) -> String {
@@ -827,6 +852,8 @@ macro_rules! t {
 /// - `n!("Check {file}", file = name)` gives the English as a `String`, such as for an error that
 ///   the log gets, too. The window passes it to [`say`](crate::words::say).
 /// - `n!("{name} is gone" as why, name = name)` is for a value `{why}` in another text.
+/// - `n!(concat!("Only on this ", computer!()))` has the entry “Only on this {computer}”. Its English
+///   goes to [`say`](crate::words::say), as `look_up` finds no text with a value.
 #[macro_export]
 macro_rules! n {
     ($text:literal $(as $context:ident)?) => {
@@ -834,6 +861,9 @@ macro_rules! n {
     };
     ($text:literal $(as $context:ident)?, $($name:ident = $value:expr),+ $(,)?) => {
         format!(concat!($text), $($name = $value),+)
+    };
+    (concat!($($part:tt)+)) => {
+        $crate::words::Text(concat!($($part)+))
     };
 }
 
@@ -1039,6 +1069,54 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         }
     }
 
+    /// The text is the same on every system, and only its value is another word.
+    #[test]
+    fn the_name_of_this_computer_is_found_in_every_text() {
+        let mut entries = [
+            ("computer", "Mac", "Mac"),
+            ("computer", "computer", "电脑"),
+            (
+                "",
+                "It is not on this {computer}.",
+                "它不在这台 {computer} 上。",
+            ),
+            ("", "Only on this {computer}", "仅在这台 {computer} 上"),
+            (
+                "",
+                "Choose This {computer} only.",
+                "请选取“仅这台 {computer}”。",
+            ),
+            (
+                "",
+                "“{name}” stays on this {computer}",
+                "“{name}”留在这台 {computer} 上",
+            ),
+        ];
+        entries.sort_by_key(|(context, english, _)| (*english, *context));
+        let entries = entries.map(|(context, english, chinese)| {
+            format!("msgctxt \"{context}\"\nmsgid \"{english}\"\nmsgstr \"{chinese}\"\n\n")
+        });
+        let table = table(&entries.concat());
+        for (english, expected) in [
+            ("It is not on this Mac.", "它不在这台 Mac 上。"),
+            ("It is not on this computer.", "它不在这台电脑上。"),
+            ("Choose This Computer only.", "请选取“仅这台电脑”。"),
+            ("Only on this Mac: No space.", "仅在这台 Mac 上：No space."),
+            (
+                "Only on this computer: No space.",
+                "仅在这台电脑上：No space.",
+            ),
+            // Nobody knows where the name ends.
+            (
+                "“Kit” stays on this Mac: No space.",
+                "“Kit” stays on this Mac: No space.",
+            ),
+            ("It is not on this Moon.", "It is not on this Moon."),
+        ] {
+            assert_eq!(table.say("", english), expected);
+        }
+    }
+
     #[test]
     fn joined_messages_are_found_one_by_one() {
         let table = table(
@@ -1203,6 +1281,7 @@ msgstr "这台 Mac 上没有安装“{name}”。"
         assert_eq!(t!("Key" as sampler), "Key");
         assert_eq!((n!("Save").0, n!("Save").look_up()), ("Save", "Save"));
         assert_eq!(n!("{name} is on", name = "Kit"), "Kit is on");
+        assert_eq!(n!(concat!("On this ", "Mac")).0, "On this Mac");
         assert_eq!(n!("{name} is on" as why, name = "Kit"), "Kit is on");
         assert_eq!(t!("{name} was removed", name), "Kit was removed");
         assert_eq!(

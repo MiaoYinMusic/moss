@@ -10,7 +10,7 @@ use gpui::{
 use moss_project_model::{Alternative, ChangeId};
 
 use super::alternative_card::Card;
-use super::layout::TITLE_ROW_HEIGHT;
+use super::layout::{MENUS_HEIGHT, TITLE_ROW_HEIGHT};
 use super::{ProjectWindow, shown_name};
 use crate::commands::{NewAlternative, OpenAlternative};
 use crate::menus::{OpenMenu, Popup};
@@ -157,7 +157,7 @@ impl ProjectWindow {
             .id("title-row-handle")
             .occlude()
             .absolute()
-            .top_0()
+            .top(px(MENUS_HEIGHT))
             .left_0()
             .right_0()
             .h(px(TITLE_ROW_HEIGHT));

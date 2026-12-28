@@ -22,10 +22,11 @@ use crate::project_window::workspace::person_colour;
 use crate::widgets::icons::Icon;
 use crate::{widgets, widgets::theme};
 
-const ONLY_HERE: &str = n!(
-    "This project is shared on this Mac only. To talk with people on other computers, click Share \
-     and share it through a server."
-)
+const ONLY_HERE: &str = n!(concat!(
+    "This project is shared on this ",
+    computer!(),
+    " only. To talk with people on other computers, click Share and share it through a server."
+))
 .0;
 
 #[derive(Default)]
@@ -115,7 +116,8 @@ impl People {
                 person.voice = voice(call, &self.talking, person);
             }
             data.call = Some(CallData {
-                on: call.status != CallStatus::Left,
+                on: (call.status != CallStatus::Unavailable)
+                    .then_some(call.status != CallStatus::Left),
                 problem: problem(call),
             });
         }
@@ -694,7 +696,8 @@ mod tests {
             assert_eq!(rig.call().status, CallStatus::OnlyHere, "{name}");
             assert!(rig.call().callers.is_empty(), "{name}");
             let problem = call_problem(rig).unwrap_or_default();
-            assert!(problem.contains("on this Mac only"), "{name}: {problem}");
+            let only_here = concat!("on this ", computer!(), " only");
+            assert!(problem.contains(only_here), "{name}: {problem}");
         }
         // Only Anna can take it to a server.
         assert_eq!(call_problem(&anna), Some(ONLY_HERE));

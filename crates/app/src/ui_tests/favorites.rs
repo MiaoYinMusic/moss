@@ -10,7 +10,7 @@ const REVERB: &str = "moss:3";
 
 impl Rig<'_> {
     /// The inspector shows the first track and the output, whose slots are found first.
-    fn open_slot(&mut self, slot: &'static str) {
+    pub(super) fn open_slot(&mut self, slot: &'static str) {
         if !self.is_shown(slot) {
             self.cx.update(|window, _| window.activate_window());
             let at = self.at(TICKS_PER_QUARTER, 0);
@@ -44,7 +44,7 @@ impl Rig<'_> {
         })
     }
 
-    fn context(&mut self, row: &'static str) {
+    pub(super) fn context(&mut self, row: &'static str) {
         let at = self.center(row);
         self.right_click(at);
     }
@@ -90,7 +90,7 @@ fn starred_plug_ins_come_first_in_a_search_and_only_once(cx: &mut TestAppContext
     r.cx.simulate_input("e");
     r.frames();
     assert!(r.top("menu-EQ") < r.top("menu-Reverb"));
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.cx.simulate_input("rev");
     let tracks = r.project(|p| p.strips_in_order().len());
     r.press("cmd-d", false);
@@ -99,7 +99,7 @@ fn starred_plug_ins_come_first_in_a_search_and_only_once(cx: &mut TestAppContext
     assert!(r.favorites().is_starred(REVERB));
     // The same key duplicates a track in the song behind the menu.
     assert_eq!(r.project(|p| p.strips_in_order().len()), tracks);
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.cx.simulate_input("e");
     r.frames();
     assert!(!r.is_shown("menu-Favorites"));
@@ -177,7 +177,7 @@ fn a_group_is_made_opened_renamed_moved_and_deleted_in_the_menu(cx: &mut TestApp
     r.click_and_draw("in-group-1");
     assert_eq!(r.favorites().groups()[1].plugins().len(), 0);
 
-    r.cx.simulate_keystrokes("cmd-a backspace");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
     r.frames();
     // An empty group has no line. The other one has only its plug-ins in it.
     assert!(!r.is_shown("menu-Drums"));
@@ -192,12 +192,12 @@ fn a_group_is_made_opened_renamed_moved_and_deleted_in_the_menu(cx: &mut TestApp
     assert_eq!(r.group_names(), ["Drums", "Vocals"]);
     r.context("menu-Vocals");
     r.click_and_draw("rename-plugin-group");
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.cx.simulate_input("drums");
     r.cx.simulate_keystrokes("enter");
     r.frames();
     assert!(r.is_shown("favorites-problem"));
-    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
     r.cx.simulate_input("Voice");
     r.cx.simulate_keystrokes("enter");
     r.frames();

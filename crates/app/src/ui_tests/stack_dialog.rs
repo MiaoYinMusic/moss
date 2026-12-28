@@ -231,7 +231,7 @@ fn the_stack_dialog_gives_the_keys_back(cx: &mut TestAppContext) {
         (|r: &mut Rig| r.press("escape", false)) as fn(&mut Rig),
         |r| r.click_widget("cancel-track"),
         // Below the title row, which moves the window.
-        |r| r.click(point(px(5.), px(TITLE_ROW_HEIGHT + 5.))),
+        |r| r.click(point(px(5.), px(BELOW_TITLE_ROW + 5.))),
         |r| r.cx.simulate_keystrokes("tab escape"),
     ] {
         r.open_stack_dialog();

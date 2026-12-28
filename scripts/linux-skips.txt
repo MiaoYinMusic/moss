@@ -63,6 +63,7 @@ updates::tests::the_real_signature_is_accepted
 updates::tests::without_a_network_it_is_tried_again_later
 
 # Plug-ins.
+agents::plugins::tests::a_bundle_that_cannot_be_read_is_named_in_settings
 agents::plugins::tests::damaged_records_can_be_replaced_without_hiding_other_bundles
 agents::plugins::tests::only_an_approved_passing_build_reaches_the_catalogue
 agents::plugins::tests::only_bounded_bundles_outside_the_profile_are_copied

@@ -6,6 +6,7 @@ use moss_project_model::ChangeId;
 use super::*;
 use crate::commands::{EditAlternatives, NewAlternative};
 use crate::project_window::alternative_card::REST;
+use crate::project_window::layout::{MENUS_HEIGHT, TITLE_ROW_HEIGHT};
 
 impl Rig<'_> {
     /// A place in the row where nothing is.
@@ -19,7 +20,7 @@ impl Rig<'_> {
 fn the_name_is_in_the_middle_and_everything_else_below(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let row = r.cx.debug_bounds("title-row").unwrap();
-    assert_eq!(row.origin, point(px(0.0), px(0.0)));
+    assert_eq!(row.origin, point(px(0.0), px(MENUS_HEIGHT)));
     assert_eq!(row.size, size(WINDOW.width, px(TITLE_ROW_HEIGHT)));
     let name = r.cx.debug_bounds("song-name").unwrap();
     assert_eq!(name.center(), row.center());
@@ -258,7 +259,7 @@ fn a_key_right_after_a_click_is_for_the_song_of_that_tab(cx: &mut TestAppContext
     let tracks = |r: &mut Rig| r.project(|project| project.tracks_in_order().len());
     let slow = tracks(&mut r);
     r.click_widget(TABS[0]);
-    r.cx.simulate_keystrokes("cmd-z");
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-z"));
     assert_eq!((r.open_name(), tracks(&mut r)), ("Main".into(), slow - 2));
     r.frames();
     assert_eq!(r.open_name(), "Main");
@@ -675,7 +676,7 @@ fn a_release_that_macos_keeps_does_not_keep_the_song_open(cx: &mut TestAppContex
     let mut r = alternatives::song(&["Slow"], cx);
     let slow = r.alternatives()[1].id;
     // Beside the buttons, where nothing takes the press.
-    let empty = point(px(4.0), px(TITLE_ROW_HEIGHT + 4.0));
+    let empty = point(px(4.0), px(BELOW_TITLE_ROW + 4.0));
     let none = Modifiers::default();
     for (goes_out, id, name) in [(false, ChangeId::MAIN, "Main"), (true, slow, "Slow")] {
         r.cx.simulate_mouse_down(empty, MouseButton::Left, none);

@@ -244,7 +244,7 @@ fn a_glance_leaves_a_project_as_it_is() {
     let (mut e, _) = Editor::open(&path, person(0)).unwrap();
     e.folder_mut()
         .unwrap()
-        .append_raw(&[crate::NEWEST_FORMAT + 1, 1]);
+        .append_raw(0, &[crate::NEWEST_FORMAT + 1, 1]);
     let newer = ProjectFolder::glance(&path).map(drop);
     assert!(matches!(newer, Err(FolderError::TooNew)));
     let nothing = ProjectFolder::glance(&scratch.0).map(drop);

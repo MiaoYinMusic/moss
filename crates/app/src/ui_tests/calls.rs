@@ -7,6 +7,8 @@ use super::*;
 use crate::commands::{GoToPosition, ToggleCallMicrophone};
 use crate::presenters::people::in_a_call;
 
+const ONLY_HERE: &str = concat!("on this ", moss_project_session::computer!(), " only");
+
 /// The window of Ben, who is in a call with Anna.
 fn window(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>, OfflineInput) {
     let [anna, mut ben] = in_a_call();
@@ -75,7 +77,7 @@ fn the_microphone_is_there_only_where_people_elsewhere_can_listen(cx: &mut TestA
     rig.cx.dispatch_action(ToggleCallMicrophone);
     rig.tick();
     assert!(!rig.call().microphone, "nothing would show that it is on");
-    assert!(rig.said().contains("on this Mac only"), "{}", rig.said());
+    assert!(rig.said().contains(ONLY_HERE), "{}", rig.said());
 }
 
 #[gpui::test]
@@ -90,7 +92,7 @@ fn whoever_joins_on_the_same_mac_has_no_microphone_either(cx: &mut TestAppContex
     rig.cx.dispatch_action(ToggleCallMicrophone);
     rig.tick();
     assert!(!rig.call().microphone);
-    assert!(rig.said().contains("on this Mac only"), "{}", rig.said());
+    assert!(rig.said().contains(ONLY_HERE), "{}", rig.said());
 }
 
 #[gpui::test]

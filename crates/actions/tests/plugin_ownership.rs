@@ -3,7 +3,7 @@
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_session::SharingStatus;
+use moss_project_session::{SharingStatus, computer};
 use serde_json::{Value, json};
 use support::{Rig, effect, instrument, until};
 
@@ -172,7 +172,10 @@ fn an_effect_that_only_anna_hears_is_told_wherever_the_mix_is_read() {
     let bus = bus.iter().find(|track| track.name == "Room").unwrap().id;
     band.anna.insert_plugin(bus, effect(), None).unwrap();
     band.agree();
-    let words = ["missing here and cannot be heard on this Mac", "buses"];
+    let words = [
+        concat!("missing here and cannot be heard on this ", computer!()),
+        "buses",
+    ];
 
     let check = band.read(json!({"kind":"check"}));
     let rows = check["effects_not_heard"]["rows"].as_array().unwrap();
@@ -322,7 +325,8 @@ fn an_agent_takes_over_a_plug_in_that_is_installed() {
     let slot = organ["plug_ins"][0]["id"].clone();
     let take = json!({"do":"take_over","slots":[slot]});
     let why = band.refused(take.clone());
-    assert_says(&why.text, &["Fake Organ", "not installed on this Mac"]);
+    let not_here = concat!("not installed on this ", computer!());
+    assert_says(&why.text, &["Fake Organ", not_here]);
 
     band.ben.plugins.install(&instrument());
     let done = band.act(json!([take]));
