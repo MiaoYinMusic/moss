@@ -331,6 +331,19 @@ fn a_note_between_two_places_draws_the_same_from_every_start() {
     assert!(before != halfway && halfway == after);
 }
 
+/// Blocks count from their first frame, and the sums of two ways to a frame differ a little.
+#[test]
+fn a_note_draws_the_same_in_every_block() {
+    // At 120 BPM, 375 frames are one place. At 0.504, each of these notes was exactly at a border.
+    let notes: Vec<_> = (0..200).map(|i| on(186 + 375 * i, 60)).collect();
+    let sound = |block| {
+        let mut player = Player::new(&[(4001, 1.)]);
+        player.block = block;
+        player.left(375 * 200, &notes)
+    };
+    assert!(sound(512) == sound(33));
+}
+
 /// The engine puts what a curve says behind the notes of the same frame.
 #[test]
 fn a_curve_that_jumps_with_a_note_reaches_it() {

@@ -104,10 +104,12 @@ impl Player {
     /// between two computers do not matter. Each has 240 ticks, and a note that is halfway
     /// goes up. It begins in the frame in which it is due, so up to one frame early, and that
     /// is nearly a tick at 180 BPM. The tick before halfway goes down, so there is room for it.
+    /// The odd digits keep all frames off the point where the rounding turns, at each usual rate
+    /// and each tempo with one decimal.
     fn place(&self, transport: &Transport, offset: u32) -> u32 {
         let beats_per_frame = transport.bpm / (60. * self.sound.rate);
         let beats = transport.position_beats + f64::from(offset) * beats_per_frame;
-        (beats * 64. + 0.504) as u32
+        (beats * 64. + 0.504_123_457) as u32
     }
 
     fn knob(&self, id: u16) -> f64 {
