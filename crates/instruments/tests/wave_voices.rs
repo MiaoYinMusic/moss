@@ -1,117 +1,13 @@
 //! Check the notes of the Wave Synth.
 
+mod player;
+
 use moss_audio_engine::{
-    AudioProcessor, AudioThreadGuard, CheckedAllocator, NoteEvent,
-    NoteKind::{self, *},
-    Transport, allocation_violations,
+    AudioThreadGuard, NoteEvent,
+    NoteKind::{Control, On, PitchBend},
+    allocation_violations,
 };
-use moss_instruments::{Controls, Instrument, create};
-use std::time::Instant;
-
-#[global_allocator]
-static ALLOCATOR: CheckedAllocator = CheckedAllocator;
-
-const RATE: f64 = 48000.;
-const BPM: f64 = 120.;
-/// In frames.
-const BEAT: usize = 24000;
-
-fn event(frame: usize, key: u8, kind: NoteKind) -> NoteEvent {
-    NoteEvent {
-        offset: frame as u32,
-        key,
-        kind,
-    }
-}
-fn on(frame: usize, key: u8) -> NoteEvent {
-    event(frame, key, On { velocity: 1. })
-}
-fn off(frame: usize, key: u8) -> NoteEvent {
-    event(frame, key, Off)
-}
-fn turn(frame: usize, id: u32, value: f32) -> NoteEvent {
-    event(frame, 0, Parameter { id, value })
-}
-fn pedal(frame: usize, value: f32) -> NoteEvent {
-    let controller = 64;
-    event(frame, 0, Control { controller, value })
-}
-
-/// A Wave Synth in a song, on the audio thread.
-struct Player {
-    synth: Box<dyn AudioProcessor>,
-    controls: Controls,
-    rate: f64,
-    block: usize,
-    playing: bool,
-    /// Where the song began, in beats, and how far it is.
-    start: f64,
-    frame: usize,
-}
-
-impl Player {
-    fn new(knobs: &[(u16, f64)]) -> Self {
-        Self::at(RATE, knobs)
-    }
-
-    fn at(rate: f64, knobs: &[(u16, f64)]) -> Self {
-        let (synth, controls) = create(Instrument::WaveSynth, rate, knobs, vec![]);
-        Self {
-            synth,
-            controls,
-            rate,
-            block: 512,
-            playing: true,
-            start: 0.,
-            frame: 0,
-        }
-    }
-
-    /// The next frames on both sides. The events are in order and count from here.
-    fn play(&mut self, frames: usize, events: &[NoteEvent]) -> [Vec<f32>; 2] {
-        let [mut left, mut right] = [vec![0.; frames], vec![0.; frames]];
-        let blocks = left
-            .chunks_mut(self.block)
-            .zip(right.chunks_mut(self.block));
-        for (i, (left, right)) in blocks.enumerate() {
-            let start = i * self.block;
-            let of_block =
-                |e: &&NoteEvent| (start..start + left.len()).contains(&(e.offset as usize));
-            let mut events: Vec<_> = events.iter().filter(of_block).copied().collect();
-            for event in &mut events {
-                event.offset -= start as u32;
-            }
-            let frame = self.frame + if self.playing { start } else { 0 };
-            let transport = Transport {
-                playing: self.playing,
-                bpm: BPM,
-                position_beats: self.start + frame as f64 * BPM / (60. * self.rate),
-                time_signature: (4, 4),
-                bar_start_beats: 0.,
-                bar: 0,
-                position_samples: frame as i64,
-                continuous_samples: 0,
-                loop_beats: None,
-            };
-            let now = Instant::now();
-            let _guard = AudioThreadGuard::enter();
-            self.synth.process(&transport, &events, now, left, right);
-        }
-        self.frame += if self.playing { frames } else { 0 };
-        assert!(left.iter().chain(&right).all(|x| x.abs() < 10.));
-        [left, right]
-    }
-
-    fn left(&mut self, frames: usize, events: &[NoteEvent]) -> Vec<f32> {
-        let [left, _] = self.play(frames, events);
-        left
-    }
-}
-
-fn rms(samples: &[f32]) -> f64 {
-    let power: f64 = samples.iter().map(|x| f64::from(*x).powi(2)).sum();
-    (power / samples.len() as f64).sqrt()
-}
+use player::*;
 
 /// In semitones, as the keys.
 fn pitch(samples: &[f32]) -> f64 {
