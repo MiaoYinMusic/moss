@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::*;
 use crate::change::MixEdit;
-use crate::project_folder::{Logged, read_log};
+use crate::project_folder::{Logged, REFUSED, read_log};
 use crate::{ChangeId, Clock, Field};
 
 /// The bars in which this key is heard, in hundredths.
@@ -1909,6 +1909,55 @@ fn what_an_older_version_has_not_written_down_is_worked_out_once() {
     }
 }
 
+/// Carla's join came first, so Anna expects Ben's to go, and her note is not made again in it. The
+/// disk is full, and has room only for the shorter record, how far she has looked. If that named both
+/// joins, her Moss would not know after the next start that it still has to look at Ben's. It stays,
+/// because he has worked on it. Or something else comes before she closes the song.
+#[test]
+fn a_list_that_the_disk_refuses_is_worked_out_again() {
+    for goes_on in [false, true] {
+        let scratch = Scratch::new("refused-list");
+        let mut band = Band::new(3);
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, 1, 2].map(|bar| anna.chords(keys, bar * BAR, BAR));
+        let source = anna.project().clip(clips[2]).unwrap().source;
+        let way = Way {
+            order: vec![2, 1, 0],
+            late: 0,
+        };
+        way.part(&mut band);
+        let anna = &mut band.editors[0];
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        let ben = &mut band.editors[1];
+        let joined = ben.join_clips(&clips[1..]).unwrap();
+        ben.rename_clips(&[joined], "Mine").unwrap();
+        band.editors[2].join_clips(&clips[..2]).unwrap();
+        for who in [2, 1, 0, 0] {
+            band.sync(who);
+        }
+        REFUSED.set(Some(7));
+        let told = band.editors[0].settle_crossings();
+        REFUSED.set(None);
+        assert_eq!(told.unwrap(), []);
+        assert_eq!(band.editors[0].awaited(), [person(1).id].into());
+        if goes_on {
+            band.editors[2].rename_track(keys, "Piano").unwrap();
+            band.sync(2);
+            band.sync(0);
+            assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        }
+        let told = band.editors[1].settle_crossings().unwrap();
+        assert_eq!(outcomes(&told), [Outcome::Both]);
+        band.sync(1);
+        reopen(&mut band, 0, &scratch);
+        way.settle(&mut band);
+        assert_eq!(bars_of(&band.editors[0], keys, 99), [225], "{goes_on}");
+    }
+}
+
 /// Two people who work together look at each edit when it comes. So Anna's log says only what the
 /// next start has to know, or it would grow by a third.
 #[test]
@@ -2250,53 +2299,55 @@ fn two_computers_of_one_person_cross_while_the_song_is_opened_again() {
     }
 }
 
-/// Ben's join came first, so Carla's should go. But she does not open her copy of the song again, or
-/// only at the end. Anna closes the song, this Moss or 0.2.13. Then she writes a note in Carla's
-/// region, and Ben joins that with the next one. So it stays, whoever comes back, and Anna's Moss must
-/// not go on expecting that it goes, or the note would be gone, and nobody told.
+/// Ben's join came first, so Carla's should go, but she does not open her copy of the song for a
+/// while. Ben joins her region with the next one, and has to take that back, because Anna has joined
+/// that one with another. So it says nothing about Carla's join, whether Anna has closed the song or
+/// not. If her Moss put her note into it, it would stay, and the second region would be heard twice.
 #[test]
-fn what_others_have_used_is_not_expected_to_go() {
-    for (is_old, comes_back) in [(false, false), (false, true), (true, false), (true, true)] {
-        let scratch = Scratch::new("used-by-others");
+fn a_use_that_goes_itself_does_not_keep_a_join() {
+    for is_closed in [false, true] {
+        let scratch = Scratch::new("use-that-goes");
         let mut band = Band::new(3);
         on_disk(&mut band, 0, &scratch);
         let anna = &mut band.editors[0];
         let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
         let keys = keys.unwrap();
-        let clips = [0, 1, 2, 3].map(|bar| anna.chords(keys, bar * BAR, BAR));
+        let clips = [0, 1, 2, 3, 4].map(|bar| anna.chords(keys, bar * BAR, BAR));
+        let source = anna.project().clip(clips[2]).unwrap().source;
         let way = Way {
             order: vec![1, 0],
             late: 0,
         };
         way.part(&mut band);
+        let anna = &mut band.editors[0];
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
         band.editors[1].join_clips(&clips[..2]).unwrap();
         let joined = band.editors[2].join_clips(&clips[1..3]).unwrap();
         band.sync(1);
         let hers = band.editors[2].take_outgoing();
         band.server.extend(hers);
-        way.settle(&mut band);
-        if is_old {
-            without_going(&scratch.project());
+        settle_among(&mut band, &[1, 0]);
+        if is_closed {
+            reopen(&mut band, 0, &scratch);
+            settle_among(&mut band, &[1, 0]);
         }
-        reopen(&mut band, 0, &scratch);
-        way.settle(&mut band);
-        assert_eq!(band.editors[0].awaited(), [person(2).id].into());
-        let anna = &mut band.editors[0];
-        let source = anna.project().clip(joined).unwrap().source;
-        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        band.editors[0].join_clips(&clips[3..]).unwrap();
         band.editors[1].join_clips(&[joined, clips[3]]).unwrap();
-        let mut told = way.settle(&mut band).remove(0);
-        let awaited = band.editors[0].awaited();
-        if comes_back {
-            told.extend(settle_among(&mut band, &[2, 1, 0]).remove(0));
+        band.sync(0);
+        band.sync(1);
+        let mut told = settle_among(&mut band, &[0, 1]);
+        for (told, more) in told.iter_mut().zip(settle_among(&mut band, &[2, 1, 0])) {
+            told.extend(more);
         }
-        let bars = band.editors[..2].iter().map(|e| bars_of(e, keys, 99));
-        let bars: Vec<_> = bars.collect();
-        assert_eq!(bars, [[125], [125]], "{is_old} {comes_back}");
-        assert!(
-            told.is_empty() && awaited.is_empty(),
-            "{told:?} {awaited:?}"
-        );
+        let project = band.editors[0].project();
+        let clips = project.clips_on(keys);
+        let mut bars: Vec<_> = clips.map(|c| (c.start / BAR, c.end() / BAR)).collect();
+        bars.sort_unstable();
+        assert_eq!(bars, [(0, 2), (2, 3), (3, 5)], "{is_closed}");
+        assert_eq!(bars_of(&band.editors[0], keys, 99), [225], "{is_closed}");
+        let back = vec![Outcome::TakenBack];
+        let told: Vec<_> = told.iter().map(|told| outcomes(told)).collect();
+        assert_eq!(told, [vec![], back.clone(), back], "{is_closed}");
     }
 }
 
