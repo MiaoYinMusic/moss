@@ -375,13 +375,18 @@ fn copy_folder(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
+        // On Windows, nobody else can read this file while a thread of Moss puts one there.
+        if entry.file_name() == ".moss-lock" {
+            continue;
+        }
         let to = to.join(entry.file_name());
         match entry.file_type().unwrap().is_dir() {
             true => copy_folder(&entry.path(), &to),
             // A thread of Moss can rename a file that it has just written.
             false => match fs::copy(entry.path(), to) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                copied => drop(copied.unwrap()),
+                Err(error) => panic!("{:?}: {error}", entry.path()),
+                Ok(_) => {}
             },
         }
     }
