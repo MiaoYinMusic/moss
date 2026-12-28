@@ -959,25 +959,24 @@ fn partners_with_harmony() {
 /// exchange. With 9,000 songs of each kind, nine differ, in the count of some ids and nothing else.
 #[test]
 fn closing_the_song_changes_nothing() {
-    let songs: [(&str, fn(u64) -> Partners); 4] = [
-        ("plain", Partners::new),
-        ("harmony", Partners::with_harmony),
-        ("record", Partners::who_record),
-        ("places", Partners::with_places),
-    ];
-    for (name, song) in songs {
-        for seed in seeds(25) {
-            let run = |closes| {
-                let scratch = Scratch::new(&format!("partners-{name}-{seed}-{closes}"));
-                let mut partners = song(seed).on_disk(&scratch);
-                partners.closes = closes;
-                (0..2).for_each(|_| partners.work());
-                let told = partners.told.into_iter();
-                let told: Vec<_> = told.map(|it| (it.outcome, it.changes, it.text)).collect();
-                (partners.server, told)
-            };
-            assert!(run(true) == run(false), "{name} {seed}");
-        }
+    check_closing("plain", Partners::new);
+    check_closing("harmony", Partners::with_harmony);
+    check_closing("record", Partners::who_record);
+    check_closing("places", Partners::with_places);
+}
+
+fn check_closing(name: &str, song: fn(u64) -> Partners) {
+    for seed in seeds(25) {
+        let run = |closes| {
+            let scratch = Scratch::new(&format!("partners-{name}-{seed}-{closes}"));
+            let mut partners = song(seed).on_disk(&scratch);
+            partners.closes = closes;
+            (0..2).for_each(|_| partners.work());
+            let told = partners.told.into_iter();
+            let told: Vec<_> = told.map(|it| (it.outcome, it.changes, it.text)).collect();
+            (partners.server, told)
+        };
+        assert!(run(true) == run(false), "{name} {seed}");
     }
 }
 
