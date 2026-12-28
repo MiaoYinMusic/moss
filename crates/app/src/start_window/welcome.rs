@@ -6,7 +6,7 @@ use gpui::{
 };
 use moss_project_model::{Project, TrackKind};
 
-use super::frame::{FOOTER, TOOLBAR};
+use super::frame::{FOOTER, TOOLBAR, height_below_menus};
 use super::stage::{self, GAP, RULER, SIGNS, paint_grid, paint_playhead, paint_sign};
 use super::{StartEvent, StartWindow};
 use crate::widgets::icons::{Icon, icon};
@@ -35,7 +35,7 @@ impl StartWindow {
 
     pub(super) fn welcome(&self, window: &Window, cx: &Context<Self>) -> Div {
         let footer = if self.has_footer(cx) { FOOTER } else { 0. };
-        let height = f32::from(window.viewport_size().height) - TOOLBAR - BELOW - footer;
+        let height = height_below_menus(window) - TOOLBAR - BELOW - footer;
         let height = height.clamp(120., STAGE);
         let welcome = div()
             .flex_none()

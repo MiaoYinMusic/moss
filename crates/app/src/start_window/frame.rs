@@ -2,12 +2,13 @@
 
 use gpui::{
     App, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, SharedString,
-    Stateful, canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb,
-    size,
+    Stateful, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px,
+    rgb, size,
 };
 
 use super::{Page, StartEvent, StartWindow, Step, soft};
 use crate::commands::written;
+use crate::project_window::layout::MENUS_HEIGHT;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 
@@ -16,6 +17,11 @@ pub(super) const TOOLBAR: f32 = 46.;
 pub(super) const FOOTER: f32 = 40.;
 /// With buttons of 14 points, they are in the middle of the toolbar.
 pub const BUTTONS: (f32, f32) = (15., 16.);
+
+/// How much of the window is left below the menus, which Linux has in the window.
+pub(super) fn height_below_menus(window: &Window) -> f32 {
+    f32::from(window.viewport_size().height) - MENUS_HEIGHT
+}
 
 impl StartWindow {
     pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

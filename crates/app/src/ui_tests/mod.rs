@@ -47,7 +47,7 @@ use crate::presenters::support;
 use crate::presenters::together::{Me, Together};
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar_input::Subject;
-use crate::project_window::layout::{BELOW_TITLE_ROW, SIDE_WIDTH, Side};
+use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SIDE_WIDTH, Side};
 use crate::project_window::workspace::{Command, Workspace};
 use crate::settings_window::{self, SettingsWindow};
 use crate::timeline::Timeline;
@@ -3419,7 +3419,14 @@ fn musical_typing_follows_the_bottom_middle_until_it_is_dragged(cx: &mut TestApp
     for (width, height, x, y, w, h) in [
         (1440., 860., 410., 634., 620., 194.),
         (410., 328., 8., 70., 394., 226.),
-        (320., 320., 8., BELOW_TITLE_ROW.max(30.), 304., 258.),
+        (
+            320.,
+            320. + MENUS_HEIGHT,
+            8.,
+            30. + MENUS_HEIGHT,
+            304.,
+            258.,
+        ),
         (1001., 700., 190.5, 474., 620., 194.),
     ] {
         r.cx.simulate_resize(size(px(width), px(height)));

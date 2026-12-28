@@ -9,7 +9,7 @@ use gpui::{
 use moss_project_model::PersonId;
 use moss_sharing::ListedSession;
 
-use super::frame::{FOOTER, TOOLBAR};
+use super::frame::{FOOTER, TOOLBAR, height_below_menus};
 use super::recents::{mark, row_height};
 use super::stage::{self, SIGNS, more_people, paint_lanes, paint_line};
 use super::{
@@ -225,7 +225,7 @@ impl StartWindow {
                 .child(line(server.into()));
         }
         let footer = if self.has_footer(cx) { FOOTER } else { 0. };
-        let room = f32::from(window.viewport_size().height) - TOOLBAR - STAGE - ABOVE - footer;
+        let room = height_below_menus(window) - TOOLBAR - STAGE - ABOVE - footer;
         let height = row_height(ROW, self.sessions().count(), room);
         let on_stage = self.session_on_stage().map(|(_, song)| song);
         let mut list = list;

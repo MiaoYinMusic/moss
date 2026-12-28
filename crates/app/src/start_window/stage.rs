@@ -9,7 +9,7 @@ use gpui::{
 };
 use moss_project_model::{Bars, Ticks, TrackKind};
 
-use super::frame::{FOOTER, TOOLBAR};
+use super::frame::{FOOTER, TOOLBAR, height_below_menus};
 use super::{ON_STAGE, Recent, StartEvent, StartWindow, dim, message, soft};
 use crate::commands::written;
 use crate::project_window::people_panel::PersonData;
@@ -60,12 +60,12 @@ fn name_size(name: &str, room: f32, (least, most): (f32, f32), window: &Window) 
 }
 
 fn height(window: &Window) -> f32 {
-    (f32::from(window.viewport_size().height) - REST).clamp(120., 230.)
+    (height_below_menus(window) - REST).clamp(120., 230.)
 }
 
 /// How much height there is below it, above the footer.
 pub(super) fn room_below(window: &Window) -> f32 {
-    f32::from(window.viewport_size().height) - TOOLBAR - height(window) - FOOTER
+    height_below_menus(window) - TOOLBAR - height(window) - FOOTER
 }
 
 /// The dark part below the toolbar.

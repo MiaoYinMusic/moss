@@ -1383,9 +1383,9 @@ mod tests {
             let field = cx.update(|window, cx| window.focused(cx)).unwrap();
             assert!(settings(cx).is_none());
 
-            // Moss: Check for Updates, Report a Problem, Settings. Right and Left
-            // would change the page, and Enter would make the project.
-            cx.simulate_keystrokes("f10 right left down down enter");
+            // Moss: Check for Updates, What's New, Report a Problem, Settings. Right
+            // and Left would change the page, and Enter would make the project.
+            cx.simulate_keystrokes("f10 right left down down down enter");
 
             assert!(settings(cx).is_some());
             assert!(!is_open(cx));
@@ -1410,7 +1410,7 @@ mod tests {
                 assert!(cx.debug_bounds(selector).is_some(), "{menu}");
             }
             let strip = cx.debug_bounds("app-menu Moss").unwrap();
-            let tab = cx.debug_bounds("new-project").unwrap();
+            let tab = cx.debug_bounds("open-panel").unwrap();
             assert!(strip.bottom() <= tab.top(), "{strip:?} {tab:?}");
             assert!(settings(cx).is_none());
 
@@ -1533,9 +1533,9 @@ mod tests {
             assert_eq!(composing, ("ni".to_owned(), Some(0..2)));
             assert!(settings(cx).is_none());
 
-            // Moss: Check for Updates, Report a Problem, Settings, Quit, then
-            // back up to Settings.
-            cx.simulate_keystrokes("f10 right left down down down up enter");
+            // Moss: Check for Updates, What's New, Report a Problem, Settings, Quit,
+            // then back up to Settings.
+            cx.simulate_keystrokes("f10 right left down down down down up enter");
 
             assert!(settings(cx).is_some(), "Up, Down and Enter ran the menu");
             assert!(!is_open(cx));
