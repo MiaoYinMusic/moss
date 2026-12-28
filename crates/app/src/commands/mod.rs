@@ -598,8 +598,8 @@ pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
     };
     COMMANDS.iter().find(|command| {
         command.is_plain()
-            && (command.keystroke())
-                .is_some_and(|wanted| wanted.key == key && wanted.modifiers == keystroke.modifiers)
+            && Keystroke::parse_with_os(&bound(command.key), gpui::OperatingSystem::Mac)
+                .is_ok_and(|wanted| wanted.key == key && wanted.modifiers == keystroke.modifiers)
     })
 }
 

@@ -29,25 +29,41 @@ pub(crate) const EXCEPTIONS: &[(&str, &str)] = &[
     ("alt-space", "ctrl-alt-space"),
 ];
 
-/// The key to bind for the Mac key `mac`, as GPUI writes it.
+/// The key in place of the Mac key `mac`, as it is on the keyboard.
+fn on_keyboard(mac: &str) -> Keystroke {
+    if let Some((_, linux)) = EXCEPTIONS.iter().find(|(key, _)| *key == mac) {
+        return linux_keystroke(linux);
+    }
+    let mut key = Keystroke::parse_with_os(mac, OperatingSystem::Mac)
+        .expect("the keys in the list are valid");
+    key.modifiers = in_place_of(key.modifiers);
+    key
+}
+
+/// The key to bind for the Mac key `mac`, as GPUI writes it. A sign that needs Shift arrives as
+/// that sign, without Shift, so Shift+' is `"`.
 pub(crate) fn bound(mac: &str) -> Cow<'_, str> {
     if mac.is_empty() {
         return Cow::Borrowed(mac);
     }
-    if let Some((_, linux)) = EXCEPTIONS.iter().find(|(key, _)| *key == mac) {
-        return Cow::Borrowed(linux);
+    let mut key = on_keyboard(mac);
+    if key.modifiers.shift
+        && let Some(sign) = with_shift(&key.key)
+    {
+        key.modifiers.shift = false;
+        key.key = sign.into();
     }
-    let Keystroke { modifiers, key, .. } = Keystroke::parse_with_os(mac, OperatingSystem::Mac)
-        .expect("the keys in the list are valid");
-    let m = in_place_of(modifiers);
-    let mut linux = String::new();
-    for (is_down, name) in [(m.control, "ctrl-"), (m.alt, "alt-"), (m.shift, "shift-")] {
-        if is_down {
-            linux.push_str(name);
-        }
-    }
-    linux.push_str(&key);
-    Cow::Owned(linux)
+    Cow::Owned(key.unparse(OperatingSystem::Linux))
+}
+
+/// The sign that a US keyboard types with Shift and this key, unless the key has a letter or a name.
+/// On another keyboard, the sign counts and not the place of its key.
+fn with_shift(key: &str) -> Option<char> {
+    const ALONE: &str = r"`1234567890-=[]\;',./";
+    const SHIFTED: &str = r#"~!@#$%^&*()_+{}|:"<>?"#;
+    (ALONE.chars().zip(SHIFTED.chars()))
+        .find(|(alone, _)| key.chars().eq([*alone]))
+        .map(|(_, sign)| sign)
 }
 
 /// The modifiers as a Mac would have them, for views that read Command keys themselves.
@@ -70,7 +86,7 @@ fn linux_keystroke(key: &str) -> Keystroke {
 
 /// The Mac key `mac` as menus and tips write the one in its place, such as Ctrl+Shift+Z.
 pub fn written(mac: &str) -> String {
-    let Keystroke { modifiers, key, .. } = linux_keystroke(&bound(mac));
+    let Keystroke { modifiers, key, .. } = on_keyboard(mac);
     let key = match key.as_str() {
         "space" => t!("Space" as key).to_owned(),
         "enter" => "Enter".to_owned(),
@@ -148,6 +164,34 @@ mod tests {
         for (mac, _) in EXCEPTIONS {
             assert!(COMMANDS.iter().any(|command| command.key == *mac), "{mac}");
         }
+    }
+
+    /// GPUI passes on a sign that needs Shift as that sign, without Shift.
+    #[gpui::test]
+    fn no_sign_is_bound_with_shift(cx: &mut TestAppContext) {
+        let never_sent = |keystroke: &Keystroke| {
+            let key = &keystroke.key;
+            keystroke.modifiers.shift
+                && key.chars().count() == 1
+                && key.to_lowercase() == key.to_uppercase()
+        };
+        let bindings = bound_keys(cx);
+        let bound = bindings.iter().map(|(keystroke, _)| keystroke.clone());
+        let listed = COMMANDS.iter().filter(|command| !command.key.is_empty());
+        let listed = listed.map(|command| linux_keystroke(&bound_to(command)));
+        let dead: Vec<_> = bound.chain(listed).filter(never_sent).collect();
+        assert!(dead.is_empty(), "{dead:?}");
+        for (mac, sent) in [("shift-'", "\""), ("alt-shift-'", "alt-\"")] {
+            assert_eq!(super::bound(mac), sent);
+        }
+        // The menus show the key as it is on the keyboard.
+        assert_eq!(Command::of::<RenameMarker>().key_hint(), "Shift+'");
+        let regions = Command::of::<CreateMarkerForRegions>();
+        assert_eq!(regions.key_hint(), "Alt+Shift+'");
+    }
+
+    fn bound_to(command: &Command) -> String {
+        super::bound(command.key).into_owned()
     }
 
     #[gpui::test]
