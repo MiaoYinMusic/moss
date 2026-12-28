@@ -2101,8 +2101,8 @@ msgstr "跟随速度"
 msgid "Follow Track Stacks"
 msgstr "跟随 Track Stack"
 
-msgid "For now, Moss can share only Main. Open Main, and then share the song."
-msgstr "目前 Moss 只能共享主版本。请打开主版本，然后共享歌曲。"
+msgid "For now, Moss can share only Main. As soon as Main is open, you can share the song."
+msgstr "目前 Moss 只能共享主版本。打开主版本以后，就可以共享歌曲。"
 
 msgid "For {agent}: This has happened to {n} of its edits in all. {agent} gets the whole list when it goes on."
 msgstr "给 {agent} 的消息：它一共有 {n} 个编辑遇到了这种情况。{agent} 继续工作时会收到完整的列表。"

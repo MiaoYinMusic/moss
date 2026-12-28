@@ -72,6 +72,8 @@ pub struct Session {
     // A bus selected in the mixer may never have had a row in the tracks area.
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
+    /// See [`keep_to_main`](Self::keep_to_main).
+    only_main: bool,
 }
 
 pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is not in the \
@@ -336,6 +338,7 @@ impl Session {
             strip_selection: BTreeSet::new(),
             hidden_strips: BTreeSet::new(),
             is_closed: false,
+            only_main: false,
         };
         session.recording.open(&mut session.core);
         session.sounds.open(&mut session.core);

@@ -31,17 +31,18 @@ pub(crate) const CANNOT_BE_SHARED: &str = "This song has alternatives, and Moss 
      begin a new song with it.";
 
 /// The same while one of somebody else is open. Until Moss can share alternatives, everybody in
-/// a shared song is in Main.
+/// a shared song is in Main. A window that does not show them has no way to open it by hand.
 pub(crate) const ONLY_MAIN: &str =
-    "For now, Moss can share only Main. Open Main, and then share the song.";
+    "For now, Moss can share only Main. As soon as Main is open, you can share the song.";
 
 impl Session {
     /// Those to which somebody can go here, the deleted ones among them. In a shared song that is
-    /// only Main, also if somebody else has made some. Another version of Moss can have left it
-    /// with one of them open. Then that one is there, too.
+    /// only Main, also if somebody else has made some, and so it is after
+    /// [`keep_to_main`](Self::keep_to_main). Another version of Moss can have left the song with
+    /// one of them open. Then that one is there, too.
     pub fn alternatives(&self) -> Vec<Alternative> {
         let mut all = self.core.editor.alternatives();
-        if all.len() > 1 && self.keeps_to_main() {
+        if all.len() > 1 && (self.only_main || self.keeps_to_main()) {
             let open = self.core.editor.alternative();
             all.retain(|it| it.id == ChangeId::MAIN || it.id == open);
         }
@@ -53,6 +54,20 @@ impl Session {
     fn keeps_to_main(&self) -> bool {
         !self.can_have_alternatives()
             || self.sharing.was_shared() && !self.core.editor.has_own_alternatives()
+    }
+
+    /// For a window that does not show alternatives. Opens Main if another one was open last, and
+    /// from now on, [`alternatives`](Self::alternatives) gives only Main. The song keeps the
+    /// others. After an error, it is still where it was.
+    pub fn keep_to_main(&mut self) -> Result<(), SessionError> {
+        self.only_main = true;
+        let was_elsewhere = self.core.editor.alternative() != ChangeId::MAIN;
+        self.open_alternative(ChangeId::MAIN)?;
+        // A shared song connects only from Main, and it has opened in the other one.
+        if was_elsewhere && self.sharing.is_shared() {
+            self.begin_share()?;
+        }
+        Ok(())
     }
 
     /// Makes an alternative that begins with the song as it is now, and opens it.

@@ -1042,10 +1042,16 @@ fn show_demo(cx: &mut App) {
 }
 
 /// Opens the window of a project. The start window goes away.
-fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
+fn show(mut session: Session, mut notices: Vec<String>, cx: &mut App) {
     notices.extend(updates::take_news(cx));
     #[cfg(feature = "drive")]
-    let session = crate::drive::without_microphone(session, cx);
+    crate::drive::without_microphone(&mut session, cx);
+    // Otherwise somebody would work in another alternative without seeing it.
+    if !are_shown(cx)
+        && let Err(problem) = session.keep_to_main()
+    {
+        notices.push(words::say(&problem.to_string()));
+    }
     let program = cx.global_mut::<Application>();
     program.is_busy = true;
     let args = program.args.clone();
@@ -1465,6 +1471,8 @@ mod tests {
 
     use super::*;
     use crate::presenters::support::{Rig, alternatives_of_ben};
+    use crate::project_window::Shown;
+    use crate::ui_tests::alternatives::interrupted_in_slow;
     use crate::updates::tests::Place;
 
     /// Moss as it is after the start, without a sound card.
@@ -2714,14 +2722,18 @@ mod tests {
         assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 3"));
     }
 
-    /// The title of the window, and File > Project Alternatives.
-    fn alternatives(cx: &mut TestAppContext) -> (String, Vec<String>) {
+    fn title_of_window(cx: &mut TestAppContext) -> String {
         cx.executor().advance_clock(Duration::from_millis(50));
         cx.run_until_parked();
-        let title = in_project_window(cx).window_title().unwrap_or_else(|| {
+        in_project_window(cx).window_title().unwrap_or_else(|| {
             // The window has opened with this one, and nobody has set another.
             cx.update(|cx| title(project(cx).unwrap().read(cx), cx))
-        });
+        })
+    }
+
+    /// The title of the window, and File > Project Alternatives.
+    fn alternatives(cx: &mut TestAppContext) -> (String, Vec<String>) {
+        let title = title_of_window(cx);
         (title, in_file_menu("Project Alternatives", cx))
     }
 
@@ -2804,6 +2816,88 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
+    }
+
+    /// Whether somebody meets alternatives in the menu bar or in the window.
+    fn are_met(cx: &mut TestAppContext) -> bool {
+        use gpui::OwnedMenuItem::Submenu;
+        let menus = cx.update(|cx| cx.get_menus()).unwrap();
+        let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+        let mut items = file.items.iter();
+        let has_menu =
+            items.any(|it| matches!(it, Submenu(menu) if menu.name == "Project Alternatives"));
+        let mut window = in_project_window(cx);
+        let mut tabs = ["alternative-tab-0", "add-alternative"].into_iter();
+        let has_tabs = tabs.any(|it| window.debug_bounds(it).is_some());
+        let main = commands::OpenAlternative { id: ChangeId::MAIN };
+        let listens = window.update(|window, cx| {
+            window.is_action_available(&commands::NewAlternative, cx)
+                || window.is_action_available(&commands::EditAlternatives, cx)
+                || window.is_action_available(&main, cx)
+        });
+        has_menu || has_tabs || listens
+    }
+
+    #[gpui::test]
+    fn a_released_moss_opens_a_song_in_main_and_keeps_its_alternatives(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Low Tide", cx);
+        add_track("Voice", cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let make = |w: &mut Workspace| w.session_mut().new_alternative("Slow").unwrap();
+        let slow = document.update(cx, |w, _| make(w));
+        add_track("Pad", cx);
+        assert_eq!(title_of_window(cx), "Low Tide – Slow");
+        assert!(are_met(cx));
+
+        let open_again = |cx: &mut TestAppContext| {
+            cx.update(close_project);
+            cx.run_until_parked();
+            let path = rig.folder().join("Low Tide.moss");
+            perform_and_wait(StartEvent::Open { path }, cx);
+        };
+        cx.update(|cx| cx.set_global(Shown(false)));
+        for _ in 0..2 {
+            open_again(cx);
+            assert_eq!(title_of_window(cx), "Low Tide");
+            assert_eq!(tracks(cx), ["Voice"]);
+            assert_eq!(newest_notice(cx), "");
+            assert!(!are_met(cx));
+        }
+        add_track("Bass", cx);
+
+        cx.update(|cx| cx.set_global(Shown(true)));
+        open_again(cx);
+        let main = shown("Low Tide", &["✓ Main", "Slow"]);
+        assert_eq!(alternatives(cx), main);
+        assert_eq!(tracks(cx), ["Voice", "Bass"]);
+        in_project_window(cx).dispatch_action(commands::OpenAlternative { id: slow });
+        let slow = shown("Low Tide – Slow", &["Main", "✓ Slow"]);
+        assert_eq!(alternatives(cx), slow);
+        assert_eq!(tracks(cx), ["Voice", "Pad"]);
+    }
+
+    /// It would land in Main.
+    #[gpui::test]
+    fn a_released_moss_waits_with_main_until_a_recording_is_answered(cx: &mut TestAppContext) {
+        let rig = interrupted_in_slow();
+        cx.update(|cx| cx.set_global(Shown(false)));
+        begin(&rig, &[], cx);
+        let path = rig.song();
+        let open = StartEvent::Open { path };
+        perform_and_wait(open.clone(), cx);
+        let title = title_of_window(cx);
+        assert!(title.ends_with(" – Slow"), "{title}");
+        let why = newest_notice(cx);
+        assert!(why.starts_with("Moss has found a recording"), "{why}");
+        assert!(!are_met(cx));
+        cx.simulate_prompt_answer("Discard");
+        cx.run_until_parked();
+        cx.update(close_project);
+        cx.run_until_parked();
+        perform_and_wait(open, cx);
+        assert_eq!(format!("{} – Slow", title_of_window(cx)), title);
     }
 
     #[gpui::test]

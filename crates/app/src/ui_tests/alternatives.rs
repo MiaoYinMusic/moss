@@ -522,9 +522,8 @@ fn whoever_records_hears_why_no_other_one_can_be_opened(cx: &mut TestAppContext)
     assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
 }
 
-/// Moss would put it into the alternative that is open when it is recovered.
-#[gpui::test]
-fn an_interrupted_recording_is_offered_before_another_one_opens(cx: &mut TestAppContext) {
+/// Moss has stopped in the middle of a recording in “Slow”.
+pub(crate) fn interrupted_in_slow() -> support::Rig {
     let mut parts = support::Rig::new("window");
     let (keys, _) = parts.add_instrument("Keys");
     parts.new_alternative("Slow").unwrap();
@@ -551,8 +550,14 @@ fn an_interrupted_recording_is_offered_before_another_one_opens(cx: &mut TestApp
     let written = std::fs::read(&notes).unwrap();
     parts.cancel_recording();
     parts.close();
-    // As if Moss had stopped in the middle of it.
     std::fs::write(&notes, written).unwrap();
+    parts
+}
+
+/// Moss would put it into the alternative that is open when it is recovered.
+#[gpui::test]
+fn an_interrupted_recording_is_offered_before_another_one_opens(cx: &mut TestAppContext) {
+    let parts = interrupted_in_slow();
     let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
     assert_eq!(session.interrupted_recordings().len(), 1);
     let mut r = Rig::with(session, parts, cx);

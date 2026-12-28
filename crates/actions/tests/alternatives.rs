@@ -177,6 +177,20 @@ fn an_agent_goes_on_in_main_when_somebody_else_makes_alternatives() {
     assert!(why.to_string().contains("own changes"), "{why}");
 }
 
+/// A released Moss opens Main and shows nothing else. There is nothing to tell apart.
+#[test]
+fn an_agent_need_not_read_main_first_if_alternatives_are_hidden() {
+    let (mut r, _) = song();
+    r.new_alternative("Slow").unwrap();
+    r.open();
+    r.keep_to_main().unwrap();
+    let mut a = ActionRunner::new("Band");
+    send(&mut a, &mut r, bpm(90)).unwrap();
+    assert_eq!(a.look(&r, &Pointing::default())["alternative"], Value::Null);
+    let project = read(&mut a, &mut r, json!({"kind":"project"}));
+    assert_eq!(project["alternative"], Value::Null);
+}
+
 /// As soon as the song is shared, the window shows only Main. The agent still means “Slow”.
 #[test]
 fn an_agent_reads_again_when_the_other_alternatives_are_hidden() {

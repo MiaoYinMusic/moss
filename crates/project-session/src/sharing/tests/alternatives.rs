@@ -266,7 +266,7 @@ fn left_in_slower(a: &mut Rig, b: &mut Rig) -> (Rig, ChangeId) {
 }
 
 fn is_told_to_open_main(rig: &Rig) -> bool {
-    matches!(&rig.sharing().status, SharingStatus::Refused(why) if why.contains("Open Main"))
+    matches!(&rig.sharing().status, SharingStatus::Refused(why) if why.contains("share only Main"))
 }
 
 #[test]
@@ -291,6 +291,32 @@ fn from_another_alternative_of_a_shared_song_there_is_a_way_to_main() {
     c.begin_share().unwrap();
     agree([&mut a, &mut b, &mut c]);
     assert!(songs(&c) == songs(&b));
+}
+
+/// A released Moss has no way to open Main by hand, so it does that when the song opens.
+#[test]
+fn a_song_that_keeps_to_main_connects_by_itself() {
+    let (mut a, mut b, _) = together();
+    let (mut c, _) = left_in_slower(&mut a, &mut b);
+    c.open();
+    c.keep_to_main().unwrap();
+    agree([&mut a, &mut b, &mut c]);
+    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
+    assert_eq!(shown(&c), ["Main"]);
+    b.core.editor.new_alternative("One More").unwrap();
+    b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b, &mut c]);
+    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
+    assert_eq!(shown(&c), ["Main"]);
+    assert!(songs(&c) == songs(&b));
+
+    // It does not share what is not shared.
+    c.core.editor.open_alternative(songs(&b)[1].0.id).unwrap();
+    c.stop_sharing().unwrap();
+    c.open();
+    c.keep_to_main().unwrap();
+    assert_eq!(c.sharing().status, SharingStatus::NotShared);
+    assert_eq!(c.sharing().invite, None);
 }
 
 /// Everybody would get it in Main.
@@ -379,7 +405,7 @@ fn a_copy_of_a_song_with_the_alternatives_of_others_can_be_shared() {
     a.open_alternative(slow).unwrap();
     assert_eq!(names(&a), ["Slow Voice"]);
     let why = a.begin_share().unwrap_err().to_string();
-    assert!(why.contains("Open Main"), "{why}");
+    assert!(why.contains("share only Main"), "{why}");
     assert_eq!(a.check_sharing().unwrap_err().to_string(), why);
     assert_eq!(a.sharing().status, SharingStatus::NotShared);
     a.open_alternative(ChangeId::MAIN).unwrap();

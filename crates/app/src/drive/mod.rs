@@ -138,11 +138,10 @@ struct Device {
 impl Global for Device {}
 
 /// Before a project is shown, so that a script can never open the real one.
-pub fn without_microphone(mut session: Session, cx: &App) -> Session {
+pub fn without_microphone(session: &mut Session, cx: &App) {
     if let Some(device) = cx.try_global::<Device>() {
-        *device.microphone.borrow_mut() = Some(Microphone::new(&mut session));
+        *device.microphone.borrow_mut() = Some(Microphone::new(session));
     }
-    session
 }
 
 impl Microphone {
