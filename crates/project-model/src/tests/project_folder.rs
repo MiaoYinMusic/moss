@@ -558,6 +558,78 @@ fn what_cannot_be_written_does_not_happen() {
     assert_eq!(*open(&path).project(), project);
 }
 
+/// After an error, the system can have thrown away what it could not write, and the next flush
+/// says nothing about that.
+#[test]
+fn a_flush_after_a_failed_one_writes_the_end_again() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let scratch = Scratch::new("flush");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let track = e.audio_track();
+    e.save().unwrap();
+    let confirmed = e.folder().unwrap().log_length();
+    e.rename_track(track, "A").unwrap();
+    e.folder_mut().unwrap().fail_next_flush();
+
+    // What it reads back is not what was written.
+    let log = path.join("changes.log");
+    let written = fs::read(&log).unwrap();
+    let put = |bytes: &[u8]| {
+        let mut file = fs::File::options().write(true).open(&log).unwrap();
+        file.seek(SeekFrom::Start(confirmed)).unwrap();
+        file.write_all(bytes).unwrap();
+    };
+    let end = &written[confirmed as usize..];
+    put(&vec![0; end.len()]);
+    for _ in 0..2 {
+        assert!(e.folder_mut().unwrap().flush().is_err());
+    }
+    put(end);
+    e.folder_mut().unwrap().flush().unwrap();
+    // From now on, the end that was damaged is not looked at any more.
+    put(&vec![0; end.len()]);
+    e.folder_mut().unwrap().flush().unwrap();
+    put(end);
+
+    // Also what an earlier Moss has written, if nobody knows what the disk said to that.
+    drop(e);
+    let mut e = open(&path);
+    e.folder().unwrap().doubt_the_disk();
+    put(&vec![0; end.len()]);
+    assert!(e.folder_mut().unwrap().flush().is_err());
+    put(end);
+    e.rename_track(track, "B").unwrap();
+    let later = e.folder().unwrap().flush_later();
+    e.rename_track(track, "C").unwrap();
+    std::thread::spawn(move || later.run())
+        .join()
+        .unwrap()
+        .unwrap();
+    let (project, length) = (e.project().clone(), e.folder().unwrap().log_length());
+    drop(e);
+    assert_eq!(fs::metadata(&log).unwrap().len(), length);
+    assert_eq!(*open(&path).project(), project);
+}
+
+/// It covers less, so it says nothing about the rest that the failed one has tried.
+#[test]
+fn a_flush_that_was_planned_before_a_failed_one_writes_the_end_again() {
+    let scratch = Scratch::new("early-flush");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let track = e.audio_track();
+    let early = e.folder().unwrap().flush_later();
+    let covered = e.folder().unwrap().log_length() as usize;
+    e.rename_track(track, "A").unwrap();
+    e.folder_mut().unwrap().fail_next_flush();
+    let log = scratch.project().join("changes.log");
+    let mut damaged = fs::read(&log).unwrap();
+    damaged[covered..].fill(0);
+    fs::write(&log, damaged).unwrap();
+    assert!(early.run().is_err());
+}
+
 #[test]
 #[ignore = "measures a large project on demand"]
 fn automation_timings() {

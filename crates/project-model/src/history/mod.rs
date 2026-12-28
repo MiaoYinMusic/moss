@@ -604,6 +604,10 @@ pub(crate) struct Undone {
 }
 
 impl Undone {
+    pub(crate) fn is_whole(&self, id: ChangeId) -> bool {
+        self.whole.contains(&id)
+    }
+
     pub(crate) fn includes(&self, id: ChangeId, key: (ObjectId, Field)) -> bool {
         self.whole.contains(&id) || self.parts.get(&id).is_some_and(|p| p.contains(&key))
     }

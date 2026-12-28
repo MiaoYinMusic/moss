@@ -68,9 +68,13 @@ impl Editor {
         &mut self,
         edits: impl FnOnce(&mut Self) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
-        let frozen = std::mem::take(&mut self.frozen.now);
+        let (frozen, objects) = (std::mem::take(&mut self.frozen.now), self.objects);
         let result = self.group("Record", edits);
         self.frozen.now = frozen;
+        if result.is_err() {
+            // A full disk can refuse the same recording for hours.
+            self.objects = objects;
+        }
         result
     }
 
