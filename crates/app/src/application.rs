@@ -3462,14 +3462,33 @@ mod tests {
         begin(&ben, &[], cx);
         let detail = format!("{RECORDINGS}\n\nThe copies of the others stay as they are.");
         assert_eq!(asked_before_trash(&ben, cx), detail);
-        // Also if he left before anything of hers had come.
-        let only_him = Others {
+    }
+
+    /// Without the invitation, this copy cannot tell who shares the song. Nobody else may have it.
+    #[gpui::test]
+    fn nobody_reads_about_other_copies_if_moss_knows_of_none(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Ann");
+        rig.share().unwrap();
+        rig.until("shared", |s| s.sharing().unsent == 0);
+        rig.stop_sharing().unwrap();
+        rig.close();
+        std::fs::remove_file(rig.song().join("former-invitation")).unwrap();
+        begin(&rig, &[], cx);
+        let unknown =
+            "Moss cannot tell whether the others have all changes and files of this copy.";
+        let detail = format!("Moss knows of nobody else who has this project.\n\n{RECORDINGS}");
+        assert_eq!(
+            asked_before_trash(&rig, cx),
+            format!("{unknown}\n\n{detail}")
+        );
+        // The folder of the song is on another computer, or a guest left before anything came.
+        let elsewhere = Others {
             sent: Sent::All,
             is_alone: true,
             is_host: false,
             on_server: false,
         };
-        assert_eq!(detail_before_trash(Some(only_him)), detail);
+        assert_eq!(detail_before_trash(Some(elsewhere)), detail);
     }
 
     #[gpui::test]

@@ -1130,7 +1130,9 @@ fn long_notes_show_that_they_go_on(cx: &mut TestAppContext) {
     assert!(last.top() > area.bottom());
 
     let rail = visual.debug_bounds("rail").expect("it is drawn");
-    assert_eq!((rail.right(), rail.bottom()), (area.right(), area.bottom()));
+    assert_eq!(rail.bottom(), area.bottom());
+    // macOS resizes or moves the window with a press in the last three points.
+    assert!(rail.right() <= area.right() - px(3.), "{rail:?}");
     let (from, to) = (
         point(rail.center().x, above.start + px(9.)),
         rail.bottom_right(),

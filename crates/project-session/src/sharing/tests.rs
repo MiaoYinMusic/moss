@@ -245,6 +245,7 @@ fn a_guest_without_a_server_knows_that_all_files_have_arrived() {
             s.sharing().uploads == Some(left)
         });
     }
+    let list = list_of_uploads(&anna, &ben);
     ben.close();
     anna.close();
     let sent =
@@ -255,6 +256,30 @@ fn a_guest_without_a_server_knows_that_all_files_have_arrived() {
     fs::write(ben.song().join("files").join(file), b"by hand").unwrap();
     assert_eq!(sent(&ben), Some(Sent::NotAll));
     assert_eq!(sent(&anna), Some(Sent::Unknown), "nobody tells her");
+    // Moss 0.2.13 kept no list for such a song, however much of it had arrived.
+    fs::remove_file(list).unwrap();
+    assert_eq!(sent(&ben), Some(Sent::Unknown));
+}
+
+fn list_of_uploads(host: &Rig, guest: &Rig) -> std::path::PathBuf {
+    let project = u128::from_be_bytes(host.sharing.invite.as_ref().unwrap().project);
+    let name = format!("uploads-{project:032x}.txt");
+    guest.profile.folder().join(name)
+}
+
+#[test]
+fn a_guest_without_a_server_hears_of_none_if_the_list_cannot_be_kept() {
+    let mut anna = shared();
+    let mut ben = Rig::without_project("Ben");
+    // Nobody can write into a folder.
+    fs::create_dir(list_of_uploads(&anna, &ben)).unwrap();
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    until([&mut anna, &mut ben], "Ben hears of it", |[_, ben]| {
+        !ben.notices().is_empty()
+    });
+    let notice = &ben.notices()[0];
+    let expected = "Moss could not remember which files it has sent. Check your settings folder. ";
+    assert!(notice.starts_with(expected), "{notice}");
 }
 
 /// Another version of Moss has made them in a shared song, and sent them. Nobody else gets to
