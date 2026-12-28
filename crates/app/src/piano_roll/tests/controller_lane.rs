@@ -421,6 +421,16 @@ fn keys_mean_the_events_while_the_strip_has_the_focus(cx: &mut TestAppContext) {
     assert_eq!(r.edits(), [RollEvent::Delete { ids: vec![1] }]);
 }
 
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn super_and_control_alt_keys_do_not_edit_the_strip(cx: &mut TestAppContext) {
+    let r = Rig::strip(cx, BEND);
+    r.cx.simulate_click(r.on(BEAT, 4_096), NONE);
+    r.cx.simulate_keystrokes("super-a super-x super-alt-left ctrl-alt-left ctrl-alt-up");
+    assert_eq!(r.chosen(), [10]);
+    assert!(r.edits().is_empty());
+}
+
 #[gpui::test]
 fn the_pencil_draws_a_course_in_parts_of_the_grid(cx: &mut TestAppContext) {
     let mut r = Rig::strip(cx, BEND);

@@ -644,6 +644,14 @@ fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAp
         })
         .collect();
     assert_eq!(shifts, [(1200, 2), (-1200, 2), (1200, 2), (100, 2)]);
+
+    #[cfg(target_os = "linux")]
+    {
+        // Super is the key of the desktop, and Ctrl+Alt stands for the Control of a Mac.
+        let others = "ctrl-alt-up ctrl-alt-shift-down ctrl-alt-left super-alt-up super-j";
+        rig.cx.simulate_keystrokes(others);
+        assert_eq!(rig.take(), []);
+    }
 }
 
 #[gpui::test]

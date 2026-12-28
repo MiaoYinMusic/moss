@@ -9,6 +9,7 @@ use moss_ui_kit::words::Text;
 
 use super::notes::{self, Block, Kind};
 use super::{Updates, Version};
+use crate::commands::as_mac;
 use crate::{application, widgets, widgets::theme};
 
 const WIDTH: f32 = 560.;
@@ -302,7 +303,7 @@ impl Render for NotesWindow {
                 match event.keystroke.key.as_str() {
                     "enter" => view.answer(default.0, window, cx),
                     "escape" => window.remove_window(),
-                    "w" if event.keystroke.modifiers.platform => window.remove_window(),
+                    "w" if as_mac(event.keystroke.modifiers).platform => window.remove_window(),
                     _ => return,
                 }
                 cx.stop_propagation();

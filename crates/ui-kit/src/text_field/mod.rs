@@ -95,10 +95,10 @@ impl Value {
     }
 
     fn step(&self, forward: bool, modifiers: Modifiers) -> usize {
-        if modifiers.platform {
+        if goes_to_the_end(modifiers) {
             return if forward { self.text.len() } else { 0 };
         }
-        if modifiers.alt {
+        if goes_by_words(modifiers) {
             let mut words = self.text.unicode_word_indices();
             return if forward {
                 words
@@ -120,6 +120,17 @@ impl Value {
                 .map_or(0, |(i, _)| i)
         }
     }
+}
+
+/// With an arrow or a deleting key. Linux has only Home and End for it: Super belongs to the
+/// desktop there.
+fn goes_to_the_end(m: Modifiers) -> bool {
+    m.platform && !cfg!(target_os = "linux")
+}
+
+/// With an arrow or a deleting key. Linux has Ctrl for it, too.
+fn goes_by_words(m: Modifiers) -> bool {
+    m.alt || (m.control && cfg!(target_os = "linux"))
 }
 
 fn one_line(text: &str) -> String {
@@ -388,7 +399,7 @@ impl TextField {
             "e" if m.control => end,
             "left" | "right" => {
                 let selection = self.value.selection();
-                if !m.shift && !m.alt && !m.platform && !selection.is_empty() {
+                if !m.shift && !goes_by_words(m) && !goes_to_the_end(m) && !selection.is_empty() {
                     if key == "left" {
                         selection.start
                     } else {

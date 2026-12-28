@@ -631,6 +631,8 @@ fn control_alt_keys_in_the_roll_are_not_edits(cx: &mut TestAppContext) {
     r.cx.simulate_click(r.at(1200 * T, 60), NONE);
     r.take();
     r.cx.simulate_keystrokes("ctrl-alt-m ctrl-alt-a ctrl-alt-x ctrl-alt-r ctrl-alt-shift-a");
+    // Super is the key of the desktop.
+    r.cx.simulate_keystrokes("super-a super-x super-r super-j super-alt-up super-right");
     assert_eq!(r.selected(), [1]);
     assert!(r.edits().is_empty());
     r.cx.simulate_keystrokes("ctrl-a");

@@ -50,18 +50,17 @@ pub(crate) fn bound(mac: &str) -> Cow<'_, str> {
     Cow::Owned(linux)
 }
 
-/// The modifiers as a Mac would have them, for views that read Command keys
-/// themselves. Ctrl alone, or with Shift, is Command; Ctrl with Alt stays as
-/// it is, since that is how the Control keys of Logic are pressed here.
+/// The modifiers as a Mac would have them, for views that read Command keys themselves.
+///
+/// Ctrl alone, or with Shift, is Command. Ctrl with Alt is a Control key, since that is how the
+/// Control keys of Logic are pressed here. So is a key with Super, which belongs to the desktop:
+/// no view has a Control key of its own.
 pub(crate) fn as_mac(m: Modifiers) -> Modifiers {
-    if m.control && !m.alt && !m.platform {
-        Modifiers {
-            control: false,
-            platform: true,
-            ..m
-        }
-    } else {
-        m
+    let is_command = m.control && !m.alt && !m.platform;
+    Modifiers {
+        control: !is_command && (m.control || m.platform),
+        platform: is_command,
+        ..m
     }
 }
 
@@ -315,9 +314,10 @@ mod tests {
                 "ctrl-alt-shift-b",
                 "ctrl-alt-shift-b",
             ),
-            ("ctrl with super stays", "ctrl-cmd-a", "ctrl-cmd-a"),
+            ("super is not command", "cmd-a", "ctrl-a"),
+            ("super with ctrl is not either", "ctrl-cmd-a", "ctrl-a"),
+            ("super with alt is not alt", "alt-cmd-left", "ctrl-alt-left"),
             ("alt alone stays", "alt-left", "alt-left"),
-            ("super alone stays", "cmd-a", "cmd-a"),
             ("shift alone stays", "shift-up", "shift-up"),
             ("no modifier stays", "a", "a"),
         ];
