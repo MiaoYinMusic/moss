@@ -211,6 +211,23 @@ impl Oscillator {
         }
     }
 
+    /// The same for one that nobody hears. It keeps its pitch and runs on with [`pass`], so it
+    /// comes back where it would be, and costs next to nothing.
+    ///
+    /// [`pass`]: Self::pass
+    pub fn tune(&mut self, aim: &Aim) {
+        self.aim.increment = aim.increment;
+        self.aim.other_increment = aim.other_increment;
+    }
+
+    /// So many samples go by.
+    pub fn pass(&mut self, n: usize) {
+        for u in 0..self.count {
+            self.phase[u] = moved_on(self.phase[u], self.aim.increment[u], n);
+            self.other_phase[u] = moved_on(self.other_phase[u], self.aim.other_increment[u], n);
+        }
+    }
+
     /// Writes the next `n` samples of a step, of which `done` are over. A step may come in
     /// any number of pieces.
     ///
@@ -333,10 +350,7 @@ impl Oscillator {
                 right[s] = old_right[s] + (right[s] - old_right[s]) * way;
             }
         }
-        for u in 0..self.count {
-            self.phase[u] = moved_on(self.phase[u], self.aim.increment[u], n);
-            self.other_phase[u] = moved_on(self.other_phase[u], self.aim.other_increment[u], n);
-        }
+        self.pass(n);
     }
 
     fn sound(

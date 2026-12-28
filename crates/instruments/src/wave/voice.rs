@@ -198,17 +198,21 @@ impl Voice {
         let [a, b] = &self.tones;
         let aims = aims(values, sound, &[a, b].map(|tone| tone.unison), self.pitch);
         for (tone, aim) in self.tones.iter_mut().zip(aims) {
-            // One that is off waits where it is.
             if tone.is_heard() {
                 // In 5 ms it is gone, and a new table or warp would cost as much as one more.
                 let is_going = self.state == State::Replaced;
                 let aim = if is_going { tone.oscillator.aim() } else { aim };
                 tone.oscillator.next(aim);
+            } else {
+                tone.oscillator.tune(&aim);
             }
         }
         self.sub_level = self.sub_level.to(level(values, 4160, 4163));
+        let aim = sub_aim(values, sound, self.pitch);
         if is_heard(self.sub_level) {
-            self.sub.next(sub_aim(values, sound, self.pitch));
+            self.sub.next(aim);
+        } else {
+            self.sub.tune(&aim);
         }
         self.noise_color = values.of(4171) as usize;
         self.noise_level = self.noise_level.to(level(values, 4170, 4172));
@@ -248,12 +252,16 @@ impl Voice {
                 let [mut left, mut right] = [[0.; STEP]; 2];
                 (tone.oscillator).render(done, n, room, &mut left, &mut right);
                 add([left, right], [tone.left, tone.right], through);
+            } else {
+                tone.oscillator.pass(n);
             }
         }
         if is_heard(self.sub_level) {
             let [mut left, mut right] = [[0.; STEP]; 2];
             self.sub.render(done, n, room, &mut left, &mut right);
             add([left, right], [self.sub_level; 2], through_sub);
+        } else {
+            self.sub.pass(n);
         }
         if is_heard(self.noise_level) {
             let mut lane = [0.; STEP];
