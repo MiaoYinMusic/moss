@@ -15,7 +15,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media_files::Store;
-use moss_project_model::{Editor, FileHash, Project, project_file};
+use moss_project_model::{
+    AllSongs, ChangeId, Editor, FileHash, FolderError, Project, project_file,
+};
 use moss_sharing::{Client, Event};
 
 use super::upload_receipts::{History, Log, Upload};
@@ -209,6 +211,7 @@ impl Files {
                     "Moss could not remember which files it has sent. Check your settings folder. {error}"
                 )),
                 Done::Looked(result) => self.scanned(core, result),
+                Done::Elsewhere(_) => {}
                 Done::Kept(file, Ok(())) => {
                     self.here.insert(file);
                     self.arrived.push(file);
@@ -657,6 +660,23 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
         }
     }
     files.extend(hidden);
+    each_once(files)
+}
+
+/// What the other alternatives need than the open one, Main first. Also the deleted ones, which
+/// can come back. One that a newer Moss has edited cannot say it.
+fn files_elsewhere(song: &Path, open: ChangeId) -> Result<Vec<FileHash>, FolderError> {
+    let all = AllSongs::read(song)?;
+    let closed = all.last_changes().filter(|(id, _)| *id != open);
+    let mut files = Vec::new();
+    // One at a time, because a large one needs a lot of memory.
+    for (id, _) in closed {
+        files.extend(all.song(id).iter().flat_map(files_of));
+    }
+    Ok(each_once(files))
+}
+
+fn each_once(mut files: Vec<FileHash>) -> Vec<FileHash> {
     let mut known = HashSet::new();
     files.retain(|file| known.insert(*file));
     files
@@ -691,6 +711,8 @@ struct Worker {
 
 enum Task {
     Look(PathBuf),
+    /// What the other alternatives of this song play than the open one.
+    Elsewhere(PathBuf, ChangeId),
     Remember(FileHash, Option<Upload>),
     Keep(FileHash, PathBuf),
 }
@@ -699,6 +721,7 @@ enum Done {
     Known(History),
     LogError(io::Error),
     Looked(io::Result<Scan>),
+    Elsewhere(Result<Vec<FileHash>, FolderError>),
     Kept(FileHash, Result<(), String>),
 }
 
@@ -723,6 +746,7 @@ impl Worker {
             for task in todo {
                 let result = match task {
                     Task::Look(folder) => Done::Looked(files_in(&folder)),
+                    Task::Elsewhere(song, open) => Done::Elsewhere(files_elsewhere(&song, open)),
                     Task::Keep(file, path) => Done::Kept(file, keep(&store, file, &path)),
                     Task::Remember(file, outcome) => {
                         let Some(log) = &log else { continue };
@@ -745,6 +769,10 @@ impl Worker {
     fn look(&self, folder: PathBuf) {
         // The thread only ends after `self`.
         let _ = self.tasks.send(Task::Look(folder));
+    }
+
+    fn look_elsewhere(&self, song: PathBuf, open: ChangeId) {
+        let _ = self.tasks.send(Task::Elsewhere(song, open));
     }
 
     fn keep(&self, file: FileHash, path: PathBuf) {
@@ -849,6 +877,7 @@ mod tests {
     use super::*;
     use crate::links::symlink;
     use crate::support::TempFolder;
+    use moss_project_model::{Change, NewRecording, Person, PersonId, TrackKind};
 
     #[test]
     fn a_file_without_a_name_gets_the_right_one() {
@@ -870,6 +899,69 @@ mod tests {
         let path = folder.path().join("wrong");
         fs::write(&path, b"something else").unwrap();
         assert!(keep(&store, FileHash([7; 32]), &path).is_err());
+    }
+
+    /// Ben has made them. The last one he has edited with a newer Moss.
+    #[test]
+    fn the_thread_says_what_closed_alternatives_play() {
+        let folder = TempFolder::new("elsewhere");
+        let create = |name: &str| {
+            let me = Person {
+                id: PersonId::from_raw(name.len() as u128),
+                name: name.into(),
+                colour: None,
+            };
+            Editor::create(&folder.path().join(name), me).unwrap()
+        };
+        let (mut anna, mut ben) = (create("Anna.moss"), create("Ben.moss"));
+        let track = ben.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        let record = |ben: &mut Editor, file: u8| {
+            let recording = NewRecording {
+                file: FileHash([file; 32]),
+                frames: 1_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            let start = i64::from(file) * 1_000;
+            (ben.add_recording(track, recording, start, 0, "Take")).unwrap();
+        };
+        record(&mut ben, 1);
+        for (name, file) in [("Slow", 3), ("Gone", 2), ("Newer", 4)] {
+            ben.new_alternative(name).unwrap();
+            record(&mut ben, file);
+            ben.open_alternative(ChangeId::MAIN).unwrap();
+        }
+        let all: Vec<_> = ben.alternatives().into_iter().map(|it| it.id).collect();
+        ben.delete_alternative(all[2]).unwrap();
+        record(&mut ben, 5);
+        let mut changes = ben.take_outgoing();
+        // The real change is packed into it, and begins with the same format and date.
+        let newer = changes.iter_mut().rfind(|it| it.label.contains("Settings"));
+        let newer = newer.unwrap();
+        let mut bytes = newer.to_bytes();
+        let inside = bytes.windows(8).rposition(|it| *it == bytes[..8]).unwrap();
+        bytes[inside] = 99;
+        *newer = Change::from_bytes(&bytes).unwrap();
+        anna.receive((1..).zip(changes)).unwrap();
+        assert!(anna.alternatives()[3].needs_update);
+
+        let store = Store::open(folder.path().join("files")).unwrap();
+        let worker = Worker::start(store, &folder.path().join("incoming"), None);
+        let song = anna.folder().unwrap().path();
+        for (open, expected) in [(0, &[1, 3, 2][..]), (1, &[1, 5, 2])] {
+            worker.look_elsewhere(song.to_owned(), all[open]);
+            let Ok(Done::Elsewhere(Ok(files))) = worker.results.recv() else {
+                panic!("it did not look");
+            };
+            assert_eq!(
+                files,
+                expected
+                    .iter()
+                    .map(|it| FileHash([*it; 32]))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]
