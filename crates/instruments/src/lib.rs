@@ -4,6 +4,7 @@ mod drums;
 mod parameters;
 mod sample;
 mod synth;
+mod travel;
 pub mod wave;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_project_model::Zone;
@@ -18,6 +19,7 @@ use std::{
     },
     time::Instant,
 };
+use travel::Travel;
 
 pub type Sample = (Zone, Arc<[f32]>);
 
@@ -122,10 +124,7 @@ fn plain(p: &Parameter, value: f32) -> f64 {
     if let Kind::Range { min, mid, max, .. } = p.kind
         && mid != (min + max) * 0.5
     {
-        // A power of two in all instruments, such as 32 for times and 16 for a cutoff.
-        let ratio = ((max - mid) / (mid - min)).round() as u32;
-        let power = f64::from(2 * ratio.ilog2());
-        return p.clamp(min + (max - min) * (octaves(t * power) - 1.) / (octaves(power) - 1.));
+        return Travel::new(p).value(t);
     }
     p.from_unit(t)
 }
