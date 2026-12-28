@@ -26,12 +26,16 @@ pub struct Drive {
     mix: Ramp,
     /// The same as `split` for the constant part, at the rate of the song.
     still: f32,
+    /// Where the low pass in front of all turns, as a tangent.
+    top: f32,
     rate: f64,
     sides: [Side; 2],
 }
 
 #[derive(Default)]
 struct Side {
+    /// The low pass.
+    top: [[f32; 2]; 2],
     up: [Half; 2],
     down: [Half; 2],
     /// The sample before, at four times the rate.
@@ -39,6 +43,16 @@ struct Side {
     low: f32,
     /// A wave that is not the same above and below gets a constant part, which goes here.
     constant: f32,
+}
+
+/// One of the two low passes in a row that are flat until they turn.
+#[inline(always)]
+fn low_pass([band, low]: &mut [f32; 2], x: f32, top: f32, damping: f32) -> f32 {
+    let through = (*band + top * (x - *low)) / (1. + top * (top + damping));
+    let y = *low + top * through;
+    *band = 2. * through - *band;
+    *low = 2. * y - *low;
+    y
 }
 
 /// How far a filter goes to its input in a sample.
@@ -87,6 +101,7 @@ fn fold(a: f32, b: f32) -> f32 {
 
 impl Drive {
     pub fn new(rate: f64) -> Self {
+        let half = 0.5 * (18000. / rate).min(0.45);
         Self {
             kind: 0,
             gain: Ramp::default(),
@@ -95,6 +110,7 @@ impl Drive {
             split: Ramp::default(),
             mix: Ramp::default(),
             still: pole(5., rate) as f32,
+            top: (sine(half) / sine(half + 0.25)) as f32,
             rate,
             sides: Default::default(),
         }
@@ -114,6 +130,11 @@ impl Drive {
                     let dry = (last + x) * 0.5;
                     dry + (wet - dry) * mix
                 };
+                // The oscillators have tones over 20 kHz, and the way up would mirror them at
+                // 24 kHz. Nobody hears either, but bent together they make others that one hears.
+                for (state, damping) in side.top.iter_mut().zip([1.848, 0.765]) {
+                    *x = low_pass(state, *x, self.top, damping);
+                }
                 let [first, second] = side.up[0].up(*x).map(|x| {
                     let [first, second] = side.up[1].up(x);
                     let (first, second) = (bend(first), bend(second));
@@ -170,7 +191,8 @@ impl Effect for Drive {
                 .iter_mut()
                 .chain(&mut side.down)
                 .for_each(Half::settle);
-            for x in [&mut side.low, &mut side.constant] {
+            let rest = [&mut side.low, &mut side.constant];
+            for x in side.top.iter_mut().flatten().chain(rest) {
                 if x.abs() < 1e-20 {
                     *x = 0.;
                 }
@@ -279,7 +301,7 @@ mod tests {
     /// They have some tones over 20 kHz, which must not come back as others.
     #[test]
     fn drive_has_few_wrong_tones_behind_the_oscillators() {
-        // From C6 to C8, and on the way E7 and F#7, which were the worst.
+        // From C6 to C8.
         for periods in [179, 201, 253, 301, 357, 401, 450, 505, 601, 715] {
             let hz = periods as f64 * 48000. / N as f64;
             let above = 12. * (hz / 440.).log2();
@@ -302,7 +324,7 @@ mod tests {
                     sound = left.map(f64::from).to_vec();
                 }
                 let there = wrong_tone(&sound, periods);
-                assert!(there < -45., "{kind} {hz:.0} Hz: {there:.1}");
+                assert!(there < -65., "{kind} {hz:.0} Hz: {there:.1}");
             }
         }
     }
