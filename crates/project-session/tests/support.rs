@@ -102,6 +102,8 @@ pub struct Rig {
     /// The sharing server of the test that this person uses, see `support/server.rs`. It
     /// runs as long as somebody uses it.
     pub server: Option<Rc<dyn std::any::Any>>,
+    /// See [`Setup::only_main`].
+    pub only_main: bool,
     // Last, so that it goes when nothing uses it any more.
     folder: TempFolder,
 }
@@ -149,6 +151,7 @@ impl Rig {
             changes: Vec::new(),
             behind: 0.0,
             server: None,
+            only_main: false,
             folder,
         }
     }
@@ -163,6 +166,7 @@ impl Rig {
             keyboards: self.keyboards.clone(),
             preferences: Preferences::default(),
             output: Output::Offline,
+            only_main: self.only_main,
         }
     }
 

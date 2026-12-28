@@ -9,7 +9,7 @@ use moss_audio_engine::AudioProcessor;
 use moss_media_files::{Format, write_wav};
 use moss_plugin_host::{AudioConfig, Health, KeyPress, Timing};
 use moss_project_model::{
-    Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind, project_file,
+    ChangeId, Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind, project_file,
 };
 
 use super::*;
@@ -989,6 +989,22 @@ fn imports_go_on_after_the_project_was_closed() {
     std::fs::write(&unfinished, "in the way").unwrap();
     let imports = std::mem::take(&mut rig.sounds.imports);
     assert_eq!(imports.close(&rig.core), ["the file “One.wav”"]);
+}
+
+/// A window that does not show alternatives opens Main at once. The file goes there, too.
+#[test]
+fn an_import_goes_on_in_main_if_alternatives_are_hidden() {
+    let mut rig = Rig::new("Anna");
+    rig.new_alternative("Slow").unwrap();
+    let path = rig.folder().join("One.wav");
+    write_wav(&path, &[0.5; 4_800], SAMPLE_RATE, 2, Format::Float32).unwrap();
+    rig.import_audio(&path, None, BAR).unwrap();
+    let imports = std::mem::take(&mut rig.sounds.imports);
+    assert!(imports.close(&rig.core).is_empty(), "nothing is lost");
+    rig.only_main = true;
+    rig.open();
+    rig.until("it is there", |s| s.project().clips().len() == 1);
+    assert_eq!(rig.editor().alternative(), ChangeId::MAIN);
 }
 
 #[test]
