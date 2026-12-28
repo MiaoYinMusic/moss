@@ -1869,8 +1869,12 @@ pub(crate) fn check_media_folder(folder: &Path) -> Result<(), SessionError> {
 
 fn temporary_folder() -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("moss-untitled-{}-{number}", std::process::id()))
+    free_folder(&std::env::temp_dir(), &NEXT)
+}
+
+fn free_folder(parent: &Path, next: &AtomicU64) -> PathBuf {
+    let number = next.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!("moss-untitled-{}-{number}", std::process::id()))
 }
 
 fn remove_temporary(folder: &Path) {
