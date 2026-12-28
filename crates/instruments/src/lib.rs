@@ -4,6 +4,7 @@ mod drums;
 mod parameters;
 mod sample;
 mod synth;
+mod wave;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_project_model::Zone;
 use moss_sound_kit::{

@@ -1,6 +1,9 @@
 # What scripts/check-words.py takes for a text of the interface and is none: a file or a folder
 # as a whole, or a file and one text. Everybody sees the English there.
 
+# The Wave Synth, which nobody sees before it is finished. Then it gets its Chinese.
+crates/instruments/src/wave/
+
 # Only agents read these.
 crates/app/src/agents/mcp.rs
 crates/app/src/agents/mod.rs "Access was declined or disconnected. Ask the person before connecting again."
