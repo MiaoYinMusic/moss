@@ -44,7 +44,7 @@ fn a_song_with_alternatives_does_not_connect() {
     let mut rig = shared();
     let invite = rig.sharing.invite.clone().unwrap();
     rig.stop_sharing().unwrap();
-    rig.new_alternative("Slow").unwrap();
+    let slow = rig.new_alternative("Slow").unwrap();
     let folder = rig.core.editor.folder_mut().unwrap();
     super::invite::remember(folder, &invite).unwrap();
     rig.open();
@@ -59,13 +59,11 @@ fn a_song_with_alternatives_does_not_connect() {
     assert!(refused(&rig) && rig.sharing.client.is_none());
     let why = rig.move_to_server(true, 0).unwrap_err().to_string();
     assert!(why.contains("has alternatives"), "{why}");
-    assert!(
-        rig.open_alternative(moss_project_model::ChangeId::MAIN)
-            .is_err()
-    );
-    rig.stop_sharing().unwrap();
     rig.open_alternative(moss_project_model::ChangeId::MAIN)
         .unwrap();
+    assert!(rig.open_alternative(slow).is_err());
+    rig.stop_sharing().unwrap();
+    rig.open_alternative(slow).unwrap();
 }
 
 /// It would be shared with them a moment later.

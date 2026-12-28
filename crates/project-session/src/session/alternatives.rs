@@ -37,11 +37,13 @@ pub(crate) const ONLY_MAIN: &str =
 
 impl Session {
     /// Those to which somebody can go here, the deleted ones among them. In a shared song that is
-    /// only the open one, also if somebody else has made some.
+    /// only Main, also if somebody else has made some. Another version of Moss can have left it
+    /// with one of them open. Then that one is there, too.
     pub fn alternatives(&self) -> Vec<Alternative> {
         let mut all = self.core.editor.alternatives();
         if all.len() > 1 && self.keeps_to_main() {
-            all.retain(|it| it.id == self.core.editor.alternative());
+            let open = self.core.editor.alternative();
+            all.retain(|it| it.id == ChangeId::MAIN || it.id == open);
         }
         all
     }
@@ -55,6 +57,9 @@ impl Session {
 
     /// Makes an alternative that begins with the song as it is now, and opens it.
     pub fn new_alternative(&mut self, name: &str) -> Result<ChangeId, SessionError> {
+        if !self.can_have_alternatives() {
+            return Err(SessionError::say(IS_SHARED));
+        }
         self.check_leaving()?;
         let name = self.core.editor.check_new_alternative(name)?;
         self.check_name(&name, None)?;
@@ -84,7 +89,7 @@ impl Session {
         if id == self.core.editor.alternative() {
             return Ok(());
         }
-        if self.keeps_to_main() {
+        if id != ChangeId::MAIN && self.keeps_to_main() {
             return Err(SessionError::say(IS_SHARED));
         }
         self.check_leaving()?;
@@ -149,8 +154,9 @@ impl Session {
     }
 
     /// Why nobody can go to another alternative now, or make one. A plug-in can still refuse.
+    /// From another one than Main, the way back is always there.
     pub fn check_leaving(&self) -> Result<(), SessionError> {
-        if !self.can_have_alternatives() {
+        if !self.can_have_alternatives() && self.core.editor.alternative() == ChangeId::MAIN {
             return Err(SessionError::say(IS_SHARED));
         }
         self.check_recordings()?;

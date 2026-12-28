@@ -222,6 +222,44 @@ fn whoever_has_stopped_sharing_does_not_get_into_the_alternatives_of_others() {
     assert_eq!(names(&a), ["Slow Voice"]);
 }
 
+/// Cleo joins, and with another version of Moss she has “Slower” open when she closes the song.
+fn left_in_slower(a: &mut Rig, b: &mut Rig) -> (Rig, ChangeId) {
+    let (slow, _) = make_alternatives(b);
+    let mut c = Rig::without_project("Cleo");
+    c.join(&invite(a));
+    agree([a, b, &mut c]);
+    c.core.editor.open_alternative(slow).unwrap();
+    (c, slow)
+}
+
+fn is_told_to_open_main(rig: &Rig) -> bool {
+    matches!(&rig.sharing().status, SharingStatus::Refused(why) if why.contains("Open Main"))
+}
+
+#[test]
+fn from_another_alternative_of_a_shared_song_there_is_a_way_to_main() {
+    let (mut a, mut b, _) = together();
+    let (mut c, slow) = left_in_slower(&mut a, &mut b);
+    c.open();
+    assert!(is_told_to_open_main(&c));
+    assert_eq!(shown(&c), ["Main", "Slower"]);
+    let gone = c.editor().alternatives()[2].id;
+    let refused = [
+        c.new_alternative("Mine").map(|_| ()),
+        c.open_alternative(gone),
+        c.rename_alternative(slow, "Mine"),
+    ];
+    for result in refused {
+        let why = result.unwrap_err().to_string();
+        assert!(why.starts_with("A shared song cannot have"), "{why}");
+    }
+    c.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(shown(&c), ["Main"]);
+    c.begin_share().unwrap();
+    agree([&mut a, &mut b, &mut c]);
+    assert!(songs(&c) == songs(&b));
+}
+
 /// Otherwise the song would have something of one's own that nobody takes, and could not
 /// connect any more.
 #[test]
