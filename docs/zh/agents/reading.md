@@ -114,7 +114,7 @@
 
 Wave Synth 另有 `modulations`，每个调制一行，如 `"LFO 1 to Filter Cutoff: 40 %, both directions, via Mod Wheel"`。调制量有曲线时写 `follows a curve`。有人给宏起过名字时，名字在 `macro_names` 里。手绘 LFO 里关着的点不列出。
 
-自带乐器和效果器的 `preset` 和 `knobs` 可以原样交给 `set_effect`，数值按显示的精度取整。外部插件用 `set_parameter` 改参数。AU、VST3 和 CLAP 每个插槽最多列 100 个旋钮，余数在 `more_knobs`。没有在本机运行时，`unknown` 写明原因，属于别人时 `owner` 是所有者。
+自带乐器和效果器的 `preset` 和 `knobs` 可以原样交给 `set_effect`，数值按显示的精度取整。外部插件用 `set_parameter` 改参数。AU、VST3 和 CLAP 每个插槽最多列 100 个旋钮，余数在 `more_knobs`。没有在本机运行时，`unknown` 写明原因。Wave Synth 因为被更新版本的 Moss 改过而不发声时，也是这样。属于别人时 `owner` 是所有者。
 
 ## read check
 

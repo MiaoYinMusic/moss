@@ -1809,6 +1809,9 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
         result["presets"] = json!(presets(&slot.device));
         knob_notes(&slot.device, &mut result);
         crate::actions::wave_synth::describe(s, slot, &mut result);
+        if let moss_project_session::SlotStatus::Crashed(why) = s.slot_state(id).status {
+            result["remarks"] = json!([why]);
+        }
         if slot.device.midi_effect() == Some(moss_project_model::MidiEffect::Chord) {
             result["chords"] = (0..=127)
                 .filter_map(|key| {

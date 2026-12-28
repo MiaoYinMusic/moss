@@ -6,7 +6,7 @@ mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
 use moss_project_model::Automated;
-use moss_project_session::Instrument;
+use moss_project_session::{Instrument, SlotStatus};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Once;
@@ -259,6 +259,38 @@ fn wrong_names_get_the_nearest() {
     let other = act(&mut d, &mut s, bass).unwrap()["slot"].clone();
     let refused = act(&mut d, &mut s, modulate(json!({"slot":other}))).unwrap_err();
     assert!(refused.text.contains("Wave Synth"), "{}", refused.text);
+}
+
+/// An agent that asks for the knobs must not take them for a sound.
+#[test]
+fn agents_read_why_a_wave_synth_is_silent() {
+    let (mut d, mut s) = start();
+    act(&mut d, &mut s, add()).unwrap();
+    let track = s.project().tracks_in_order()[0].id;
+    let slot = s.project().instrument(track).unwrap().id;
+    let mut read = |s: &mut Rig| {
+        let short = read(&mut d, s, json!({"kind":"knobs","slots":["s1"]}));
+        let long = read(&mut d, s, json!({"kind":"knobs","slot":"s1"}));
+        let mut short = short["items"][0].clone();
+        [short["unknown"].take(), long["remarks"][0].clone()]
+    };
+    assert_eq!(read(&mut s), [Value::Null, Value::Null]);
+    // A table, and a knob, that only a newer Moss has.
+    for unknown in [(4101, 100.0), (4999, 1.0)] {
+        s.edit(|e| e.turn_knobs(slot, &[(unknown.0, Some(unknown.1))]))
+            .unwrap();
+        s.until("it is silent", |s| {
+            matches!(s.slot_state(slot).status, SlotStatus::Crashed(_))
+        });
+        let why = "Update Moss to use “Wave Synth”.";
+        assert_eq!(read(&mut s), [why, why]);
+        s.edit(|e| e.turn_knobs(slot, &[(unknown.0, None)]))
+            .unwrap();
+        s.until("it plays", |s| {
+            s.slot_state(slot).status == SlotStatus::Ready
+        });
+    }
+    assert_eq!(read(&mut s), [Value::Null, Value::Null]);
 }
 
 /// A list has room for items that only a newer Moss knows.
