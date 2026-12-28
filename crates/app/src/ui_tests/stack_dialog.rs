@@ -473,3 +473,33 @@ fn a_held_key_makes_one_stack(cx: &mut TestAppContext) {
         r.press("cmd-z", false);
     }
 }
+
+/// A text field keeps the release of a key to itself. The panel of Musical Typing notices only if
+/// it had the keys before the field.
+#[gpui::test]
+fn a_note_ends_although_a_field_has_the_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.cx.update(|window, _| window.activate_window());
+    r.double_click(region);
+    r.press("cmd-k", false);
+    r.click(region);
+    r.press("a", false);
+    r.tick();
+    let sounds = |r: &mut Rig| {
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60))
+    };
+    assert!(sounds(&mut r));
+    r.open_stack_dialog();
+    r.press("tab", false);
+    r.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: Keystroke::parse("a").unwrap(),
+    });
+    r.tick();
+    assert!(!sounds(&mut r));
+    let name = r.timeline.read_with(r.cx, |t, cx| match &t.dialog {
+        Some(Dialog::Stack(form)) => form.name.read(cx).text().to_owned(),
+        _ => panic!("no dialog"),
+    });
+    assert_eq!(name, "");
+}
