@@ -404,11 +404,14 @@ impl Look {
             Warp::Fm => {
                 let other = highest(&aim.other_increment);
                 let steep = |level| TAU * steep(aim.other_table, level, other_position) * other;
-                // It depends on the pitch alone, so a moving amount does not change it.
+                // It depends on the pitch alone, so a moving amount does not change it. A sine
+                // is never too steep, and all the harmonics of its level, which it does not
+                // even have, would leave no room for this wave. So it gets as many as a saw.
                 second = (
                     aim.other_table,
                     level(&|level, harmonics| {
                         2. * (pitch + steep(level)) + harmonics * other <= LIMIT
+                            && 8. * harmonics * other <= LIMIT
                     }),
                 );
                 let fastest = pitch + deviation(amount) * steep(second.1);
