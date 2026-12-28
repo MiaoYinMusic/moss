@@ -184,7 +184,7 @@ impl Render for List {
                 .child(widgets::progress(done(job)))
         };
         // As far from the pointer as every other tip.
-        div().pt(px(20.0)).child(
+        div().font(widgets::font()).pt(px(20.0)).child(
             div()
                 .debug_selector(|| "busy-list".to_owned())
                 .w(px(240.0))

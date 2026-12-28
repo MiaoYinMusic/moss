@@ -74,6 +74,16 @@ target/release/moss
 - Moss lists registered Audio Units without loading them and scans installed VST3 and CLAP plug-ins. **Some plug-ins may open license windows.** Moss caches results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
 - **Open Moss.app for microphone access.** Launching the executable directly can prevent the macOS permission prompt. Expect another prompt after upgrading from 0.2.4 or earlier, and possibly after each local build. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
 
+### Language
+
+Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start.
+
+Some texts are English in both languages:
+
+- **Names in a song**, such as Audio 1 and Stereo Out. They belong to the project, so everyone who works on it reads the same.
+- **Names of effects and instruments**, such as Compressor and Sampler. Two people whose windows speak different languages still mean the same thing. A few terms of Logic Pro stay, too, such as Track Stack and Flex Time.
+- **Answers to agents and output on the command line.** An agent finds the same words whichever language your window has.
+
 ### Record a part
 
 In the start window, type a name under **New Project** and click **Create**.

@@ -43,8 +43,16 @@ fn language(path: &Path) -> String {
         )
     });
     let entries: String = entries.collect();
-    let (plural, stop) = (file.plural, file.stop);
+    let po::File {
+        name,
+        system,
+        fonts,
+        plural,
+        stop,
+        ..
+    } = file;
     format!(
-        "Language {{ code: {code:?}, plural: {plural:?}, stop: {stop:?}, entries: &[{entries}] }},"
+        "Language {{ code: {code:?}, name: {name:?}, system: &{system:?}, fonts: &{fonts:?}, \
+         plural: {plural:?}, stop: {stop:?}, entries: &[{entries}] }},"
     )
 }

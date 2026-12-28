@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2_audio_toolbox::*;
 use objc2_core_audio_types::*;
 use objc2_core_foundation::{CFRetained, CFString};
-use objc2_foundation::{NSArray, NSDictionary, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSLocale, NSString};
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -37,7 +37,9 @@ const FORWARD: u32 = u32::from_be_bytes(*b"fwrd");
 /// Has a view, and tells its size as the text of the parameter. Setting the
 /// parameter makes the view ask for another size.
 const VIEW: u32 = u32::from_be_bytes(*b"view");
-const MODES: [u32; 12] = [
+/// Names its parameter after the first language that macOS gives to the process.
+const LANGUAGE: u32 = u32::from_be_bytes(*b"lang");
+const MODES: [u32; 13] = [
     GAIN,
     TONE,
     CRASH,
@@ -50,6 +52,7 @@ const MODES: [u32; 12] = [
     BUSY_OCTAVE,
     FORWARD,
     VIEW,
+    LANGUAGE,
 ];
 
 pub fn id(code: [u8; 4]) -> [u8; 16] {
@@ -282,7 +285,13 @@ unsafe extern "C" fn get(
                     | AudioUnitParameterOptions::Flag_CanRamp;
                 p.maxValue = 2.;
                 p.defaultValue = 1.;
-                p.name[..4].copy_from_slice(&b"Gain".map(|v| v as i8));
+                let name = match (*unit).mode {
+                    LANGUAGE => NSLocale::preferredLanguages().objectAtIndex(0).to_string(),
+                    _ => "Gain".to_owned(),
+                };
+                for (to, from) in p.name.iter_mut().zip(name.bytes()) {
+                    *to = from as i8;
+                }
                 out.cast::<AudioUnitParameterInfo>().write(p);
             }
             kAudioUnitProperty_Latency => {

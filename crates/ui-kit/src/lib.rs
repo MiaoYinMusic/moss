@@ -9,10 +9,13 @@ pub mod text_field;
 pub mod theme;
 pub mod words;
 
+use std::sync::OnceLock;
+
 use gpui::{
-    AnyView, App, Bounds, Canvas, CursorStyle, Div, Focusable, FontFeatures, FontWeight,
-    HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, Stateful, Svg, Window, canvas, div, fill, point, prelude::*, px, size,
+    AnyView, App, Bounds, Canvas, CursorStyle, Div, Focusable, Font, FontFallbacks, FontFeatures,
+    FontWeight, HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, SharedString, Stateful, Svg, Window, canvas, div, fill, point, prelude::*, px,
+    size,
 };
 
 use crate::icons::{Icon, icon};
@@ -912,12 +915,28 @@ fn popup_in(
         .child(deferred(place.snap_to_window().child(menu)).priority(2))
 }
 
+/// The font of every window, and of whatever GPUI draws outside of its window's outermost element,
+/// such as a tip. With Japanese in the list of a Mac, macOS takes some letters of a Chinese word
+/// from a Japanese font, so a language names its own.
+pub fn font() -> Font {
+    static FONT: OnceLock<Font> = OnceLock::new();
+    let with_fallbacks = || {
+        let names = words::fonts().iter().map(|name| (*name).to_owned());
+        let is_needed = cfg!(target_os = "macos") && names.len() > 0;
+        Font {
+            fallbacks: is_needed.then(|| FontFallbacks::from_fonts(names.collect())),
+            ..Font::default()
+        }
+    };
+    FONT.get_or_init(with_fallbacks).clone()
+}
+
 pub struct Tip(pub String);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         // GPUI puts a tip right at the pointer, where it covers the next button.
-        div().pt(px(20.0)).child(
+        div().font(font()).pt(px(20.0)).child(
             div()
                 .debug_selector(|| self.0.clone())
                 .px_2()

@@ -41,5 +41,15 @@ pub fn command() -> io::Result<Command> {
             "Moss was updated while it was running. Quit it and open it again",
         ));
     }
-    Ok(Command::new(env::current_exe()?))
+    in_english()
+}
+
+/// This program for plug-ins. Those of Apple call their parameters what they are called in the
+/// language that macOS has for the process, and these names go into the shared song and to agents.
+pub fn in_english() -> io::Result<Command> {
+    let mut command = Command::new(env::current_exe()?);
+    if cfg!(target_os = "macos") {
+        command.args(["-AppleLanguages", "(en)"]);
+    }
+    Ok(command)
 }

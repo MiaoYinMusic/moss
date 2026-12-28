@@ -1716,7 +1716,8 @@ fn a_recording_over_regions_that_are_joined_meanwhile_is_kept() {
             singer.sing(3 * BEAT_TIME, 0.3);
             let id = join(&mut singer);
             if joined_first {
-                singer.rig.until("the regions are joined", is_joined);
+                // The clocks stand still, or the microphone would miss something.
+                support::wait_for_message([&mut singer.rig], "the join", |[s]| is_joined(s));
             }
             singer.sing(BEAT_TIME, 0.3);
             singer.rig.stop();
