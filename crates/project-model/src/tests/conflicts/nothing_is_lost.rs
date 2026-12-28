@@ -7,7 +7,7 @@ use std::path::Path;
 use super::*;
 use crate::change::MixEdit;
 use crate::project_folder::{Logged, read_log};
-use crate::{ChangeId, Clock, Field};
+use crate::{ChangeId, Clock, Field, SourceId};
 
 /// The bars in which this key is heard, in hundredths.
 fn bars_of(e: &Editor, track: TrackId, key: u8) -> Vec<Ticks> {
@@ -1926,14 +1926,16 @@ fn only_what_is_taken_back_takes_a_walk_through_the_history() {
 }
 
 /// Carla has joined regions, started Moss again and joined the result with another one, all
-/// without a connection. Those are not two people at the same moment, and both joins stay.
-#[test]
-fn joins_before_and_after_a_restart_do_not_cross() {
-    let of_carla = Scratch::new("joined-before-and-after");
-    let of_anna = Scratch::new("told-of-both-joins");
+/// without a connection. Those are not two people at the same moment, and both joins stay. Anna
+/// has done something in the third region meanwhile. Returns the joined region and the next one.
+fn joined_around_a_restart(
+    of_anna: &Scratch,
+    of_carla: &Scratch,
+    meanwhile: impl FnOnce(&mut Editor, SourceId),
+) -> (Band, ClipId, ClipId) {
     let mut band = Band::new(3);
-    on_disk(&mut band, 0, &of_anna);
-    on_disk(&mut band, 2, &of_carla);
+    on_disk(&mut band, 0, of_anna);
+    on_disk(&mut band, 2, of_carla);
     let anna = &mut band.editors[0];
     let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
     let keys = keys.unwrap();
@@ -1948,6 +1950,22 @@ fn joins_before_and_after_a_restart_do_not_cross() {
     band.server.extend(carla.unsent().cloned());
     carla.take_outgoing();
     band.editors[2] = carla;
+    let anna = &mut band.editors[0];
+    let source = anna.project().clip(clips[2]).unwrap().source;
+    meanwhile(anna, source);
+    (band, joined, clips[3])
+}
+
+fn count_of_99(e: &Editor, clip: ClipId) -> usize {
+    let source = e.project().clip(clip).unwrap().source;
+    let notes = e.project().notes(source);
+    notes.iter().filter(|note| note.key == 99).count()
+}
+
+#[test]
+fn joins_before_and_after_a_restart_do_not_cross() {
+    let [of_anna, of_carla] = ["told-of-both-joins", "joined-twice"].map(Scratch::new);
+    let (mut band, joined, last) = joined_around_a_restart(&of_anna, &of_carla, |_, _| {});
     for who in [2, 0, 1] {
         band.sync(who);
         assert_eq!(band.editors[who].settle_crossings().unwrap(), []);
@@ -1957,15 +1975,33 @@ fn joins_before_and_after_a_restart_do_not_cross() {
     anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
     reopen(&mut band, 0, &of_anna);
     let ben = &mut band.editors[1];
-    let joined = ben.join_clips(&[joined, clips[3]]).unwrap();
+    let joined = ben.join_clips(&[joined, last]).unwrap();
     band.sync(1);
     band.sync(0);
     let told = band.editors[0].settle_crossings().unwrap();
-    let anna = &band.editors[0];
-    let source = anna.project().clip(joined).unwrap().source;
-    let notes = anna.project().notes(source);
-    assert_eq!(notes.iter().filter(|n| n.key == 99).count(), 1);
+    assert_eq!(count_of_99(&band.editors[0], joined), 1);
     assert_eq!(outcomes(&told), []);
+}
+
+/// While the song is open, Anna's Moss takes them for two people and waits for Carla to take one
+/// back. When it is started again it knows better, and makes Anna's note again in the region.
+#[test]
+fn a_note_under_joins_around_a_restart_is_there_at_the_next_start() {
+    let [of_anna, of_carla] = ["note-under-joins", "joined-over-note"].map(Scratch::new);
+    let add = |anna: &mut Editor, source| {
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+    };
+    let (mut band, joined, _) = joined_around_a_restart(&of_anna, &of_carla, add);
+    let way = Way {
+        order: vec![2, 0, 1],
+        late: 0,
+    };
+    way.settle(&mut band);
+    for _ in 0..2 {
+        reopen(&mut band, 0, &of_anna);
+        way.settle(&mut band);
+        assert_eq!(count_of_99(&band.editors[0], joined), 1);
+    }
 }
 
 #[test]
