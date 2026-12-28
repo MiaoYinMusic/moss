@@ -381,6 +381,7 @@ impl People {
                 saved,
                 can_undo: undoable,
                 by_agent: given.is_some(),
+                is_elsewhere: false,
             });
         }
         lines

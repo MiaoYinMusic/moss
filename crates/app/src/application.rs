@@ -1435,7 +1435,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::presenters::support::Rig;
+    use crate::presenters::support::{Rig, alternatives_of_ben};
     use crate::updates::tests::Place;
 
     /// Moss as it is after the start, without a sound card.
@@ -2700,6 +2700,14 @@ mod tests {
         document.update(cx, |w, _| w.session_mut().share().unwrap());
         assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
         assert!(!is_offered(cx));
+        // Nor open one that somebody else has made.
+        document.update(cx, |w, cx| {
+            let new = alternatives_of_ben(w.session().editor(), rig.folder());
+            w.edit(cx, |e| e.receive(new)).unwrap();
+            assert_eq!(w.session().editor().alternatives().len(), 3);
+        });
+        cx.run_until_parked();
+        assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
     }
 
     #[gpui::test]

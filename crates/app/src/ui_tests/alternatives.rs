@@ -3,7 +3,9 @@
 use moss_project_model::{Alternative, Change, ChangeId};
 
 use super::*;
-use crate::commands::{EditAlternatives, ExportMidi, NewAlternative, OpenAlternative};
+use crate::commands::{
+    EditAlternatives, ExportMidi, NewAlternative, OpenAlternative, ToggleUndoHistory,
+};
 
 /// A song with an empty audio track and these alternatives. The last one is open.
 pub(super) fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
@@ -353,6 +355,89 @@ fn the_list_of_a_shared_song_says_why_there_is_only_main(cx: &mut TestAppContext
         r.frames();
         assert_eq!(r.is_shown("alternatives-hint"), is_shared);
         r.type_keys("escape");
+    }
+}
+
+/// This Moss shows only Main of it, so it has to look as before. Only the history says something,
+/// and why there is nothing to see.
+#[gpui::test]
+fn a_shared_song_looks_as_before_when_somebody_else_makes_alternatives(cx: &mut TestAppContext) {
+    let mut r = song(&[], cx);
+    let folder = r.parts.folder().to_owned();
+    r.document.update(r.cx, |w, cx| {
+        let session = w.session_mut();
+        session.share().unwrap();
+        let new = support::alternatives_of_ben(session.editor(), &folder);
+        w.edit(cx, |e| e.receive(new)).unwrap();
+    });
+    r.tick();
+    let names = ["Main", "Slow", "Gone"];
+    assert_eq!(
+        r.alternatives()
+            .iter()
+            .map(|it| &it.name)
+            .collect::<Vec<_>>(),
+        names
+    );
+    assert_eq!((r.tabs(), r.told()), (vec![], None));
+    r.cx.dispatch_action(EditAlternatives);
+    r.frames();
+    let list = [
+        "alternative-0",
+        "alternatives-hint",
+        "alternative-1",
+        "alternatives-deleted",
+    ];
+    assert_eq!(list.map(|it| r.is_shown(it)), [true, true, false, false]);
+    r.type_keys("escape");
+
+    r.cx.dispatch_action(ToggleUndoHistory);
+    r.frames();
+    let lines = r.shell.read_with(r.cx, |shell, cx| {
+        let lines = shell.history.read(cx).lines().iter().take(4);
+        let lines = lines.map(|line| (line.label.clone(), line.is_elsewhere));
+        lines.collect::<Vec<_>>()
+    });
+    let expected = [
+        ("Delete Alternative “Gone”", false),
+        ("New Alternative “Gone”", true),
+        ("New Alternative “Slow”", true),
+        ("Set Name and Color", false),
+    ];
+    assert_eq!(
+        lines,
+        expected.map(|(label, hint)| (label.to_owned(), hint))
+    );
+    let [plain, new] = ["edit-0", "edit-1"].map(|it| r.cx.debug_bounds(it).unwrap());
+    assert!(new.size.height > plain.size.height, "it says why");
+
+    // They are a part of her song, too, when she goes on alone.
+    let stop = |w: &mut Workspace| w.session_mut().stop_sharing().unwrap();
+    r.document.update(r.cx, |w, _| stop(w));
+    r.tick();
+    r.frames();
+    assert_eq!(r.tabs(), [0, 1]);
+}
+
+/// Her own alternatives would be in the way of sharing it again, and those of others are not.
+#[gpui::test]
+fn a_new_alternative_warns_as_long_as_the_song_can_be_shared(cx: &mut TestAppContext) {
+    let mut r = song(&[], cx);
+    let folder = r.parts.folder().to_owned();
+    r.document.update(r.cx, |w, cx| {
+        let session = w.session_mut();
+        session.share().unwrap();
+        let new = support::alternatives_of_ben(session.editor(), &folder);
+        w.edit(cx, |e| e.receive(new)).unwrap();
+        w.session_mut().stop_sharing().unwrap();
+    });
+    r.tick();
+    for warns in [true, false] {
+        r.cx.dispatch_action(NewAlternative);
+        r.frames();
+        assert_eq!(r.is_shown("alternative-warning"), warns);
+        r.type_keys("enter");
+        assert!(!r.is_shown("new-alternative"));
     }
 }
 

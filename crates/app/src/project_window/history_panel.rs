@@ -23,6 +23,8 @@ pub struct HistoryLine {
     pub conflict: bool,
     pub can_undo: bool,
     pub by_agent: bool,
+    /// Somebody else has made an alternative, and this window does not show it.
+    pub is_elsewhere: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -473,6 +475,7 @@ mod tests {
             conflict: false,
             can_undo: index.is_multiple_of(2),
             by_agent: false,
+            is_elsewhere: false,
         }
     }
 
