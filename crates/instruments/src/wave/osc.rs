@@ -34,8 +34,12 @@ impl Warp {
     pub const NAMES: [&str; 7] = ["Off", "Bend", "Sync", "Mirror", "Fold", "Pulse Width", "FM"];
 }
 
-/// Where an oscillator should be at the end of a step. A phase has 2^32 parts, and an
-/// increment is how many of them pass in a sample at twice the rate.
+/// What an oscillator does in a step. `position`, `amount` and `other_position` are where it
+/// arrives at the end, in a straight line. The rest counts from the start of the step, and a
+/// new `table` or `warp` fades in.
+///
+/// A phase has 2^32 parts, and an increment is how many of them pass in a sample at twice the
+/// rate.
 #[derive(Clone, Copy)]
 pub struct Aim {
     pub table: &'static Table,
@@ -46,9 +50,12 @@ pub struct Aim {
     pub amount: f32,
     /// For each unison voice.
     pub increment: [u32; UNISON],
+    /// How much of each unison voice goes to a side. Level and Pan are not in it: they need a
+    /// ramp, and the voice has it.
     pub left: [f32; UNISON],
     pub right: [f32; UNISON],
-    /// The other oscillator, which FM hears before its warp and also when it is off.
+    /// The other oscillator, which FM hears before its warp and also when it is off. It begins
+    /// in the same phases.
     pub other_table: &'static Table,
     pub other_position: f32,
     pub other_increment: [u32; UNISON],
@@ -65,7 +72,8 @@ pub struct Oscillator {
 }
 
 impl Oscillator {
-    /// A new note with a unison voice for each of these phases, which begins at `aim`.
+    /// A new note with a unison voice for each of these phases. It stands still at `aim` until
+    /// the next step, also when it begins in the middle of one.
     pub fn new(phases: &[u32], aim: Aim) -> Self {
         let mut phase = [0; UNISON];
         phase[..phases.len()].copy_from_slice(phases);
