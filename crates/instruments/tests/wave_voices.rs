@@ -421,6 +421,30 @@ fn glide_and_legato() {
     }
 }
 
+/// A step has 32 frames, and a glide goes on from step to step.
+#[test]
+fn a_glide_does_not_hear_where_in_a_step_it_begins() {
+    let decibels = |a: &[f32], b: &[f32]| {
+        let apart: Vec<_> = a.iter().zip(b).map(|(a, b)| a - b).collect();
+        20. * (rms(&apart) / rms(a)).max(1e-9).log10()
+    };
+    for (mode, first_up) in [(POLY, 4700), (LEGATO, 5000)] {
+        let sound = |wait: usize| {
+            let mut player = Player::new(&[(4002, mode), (4003, 100.), (4113, 0.), (4304, 5.)]);
+            player.left(wait, &[]);
+            let mut notes = [on(0, 60), on(4800, 72), off(first_up, 60)];
+            notes.sort_by_key(|note| note.offset);
+            // Where it has arrived, its phase tells how long it took.
+            player.left(19200, &notes).split_off(4800 + 9600)
+        };
+        let first = sound(0);
+        for wait in 1..=32 {
+            let there = decibels(&first, &sound(wait));
+            assert!(there < -40., "mode {mode}, {wait} frames later: {there:.1}");
+        }
+    }
+}
+
 /// The pedal holds what the keys let go, so a key that comes while it is down overlaps.
 #[test]
 fn the_pedal_counts_as_a_key_in_legato() {
