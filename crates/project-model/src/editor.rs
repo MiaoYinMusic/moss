@@ -1043,10 +1043,10 @@ impl Editor {
             let is_new = !self.has(id);
             if let Some(folder) = &mut self.folder {
                 let written = match is_new {
-                    true => folder.append(&change, false),
-                    false => Ok(()),
+                    true => folder.append_received(&change, number),
+                    false => folder.append_number(id, number),
                 };
-                if let Err(error) = written.and_then(|()| folder.append_number(id, number)) {
+                if let Err(error) = written {
                     result = Err(EditError::Disk(error));
                     break;
                 }

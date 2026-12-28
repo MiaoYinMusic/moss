@@ -417,15 +417,18 @@ impl ProjectFolder {
             return Err(FolderError::NotAProject(path.to_owned()));
         }
 
-        let (records, length) = read_log(&bytes)?;
+        let ReadLog {
+            records,
+            length,
+            is_damaged,
+        } = read_log(&bytes)?;
         let mut repaired = None;
-        if length < bytes.len() {
+        if is_damaged {
             // The end is worth keeping: after a damaged block there may be more.
             let kept = unused_name(path);
             project_file::write(&kept, &bytes[length..]).map_err(error)?;
             // Before the log loses it. A disk that cannot do this must not keep the song shut.
             let _ = project_file::sync(&kept).and_then(|()| project_file::sync_folder(path));
-            log.set_len(length as u64).map_err(error)?;
             repaired = Some(format!(
                 "The end of the project was damaged, {} bytes. The latest changes may be missing, \
                  so check the song. Moss opened what comes before the damage and put the rest into \
@@ -433,6 +436,9 @@ impl ProjectFolder {
                 bytes.len() - length,
                 kept.display()
             ));
+        }
+        if length < bytes.len() {
+            log.set_len(length as u64).map_err(error)?;
         }
         log.seek(SeekFrom::Start(length as u64)).map_err(error)?;
         project_file::directory(&path.join(FILES)).map_err(error)?;
@@ -472,8 +478,8 @@ impl ProjectFolder {
         if !bytes.starts_with(LOG_HEADER) {
             return Err(FolderError::NotAProject(path.to_owned()));
         }
-        let (records, length) = read_log(&bytes)?;
-        Ok((records, length == bytes.len()))
+        let log = read_log(&bytes)?;
+        Ok((log.records, !log.is_damaged))
     }
 
     pub(crate) fn read(path: &Path) -> Result<Contents, FolderError> {
@@ -670,6 +676,16 @@ impl ProjectFolder {
         self.append_record(0, &change.to_bytes())
     }
 
+    /// A change that comes from the server, with its number. The log says only by the number
+    /// right behind it that it was not made here.
+    pub(crate) fn append_received(&mut self, change: &Change, number: u64) -> io::Result<()> {
+        let records = [
+            record(0, &change.to_bytes())?,
+            record(1, &numbered(change.id, number))?,
+        ];
+        self.write(&together(&records)?)
+    }
+
     /// Record 3 is about Main. Versions up to 0.2.11 believe it, so what was told elsewhere has
     /// a record of its own.
     pub(crate) fn told(&mut self, alternative: ChangeId, through: ChangeId) -> io::Result<()> {
@@ -717,7 +733,9 @@ impl ProjectFolder {
         log.seek(SeekFrom::Start(self.log_length))?;
         read?;
         match read_log(&bytes) {
-            Ok((log, length)) if length == bytes.len() && bytes.starts_with(LOG_HEADER) => Ok(log),
+            Ok(log) if log.length == bytes.len() && bytes.starts_with(LOG_HEADER) => {
+                Ok(log.records)
+            }
             _ => Err(io::Error::other(
                 "the project has been damaged since it was opened",
             )),
@@ -725,9 +743,7 @@ impl ProjectFolder {
     }
 
     pub(crate) fn append_number(&mut self, id: ChangeId, number: u64) -> io::Result<()> {
-        let mut bytes = id.to_bytes().to_vec();
-        bytes.extend(number.to_le_bytes());
-        self.append_record(1, &bytes)
+        self.append_record(1, &numbered(id, number))
     }
 
     /// Whether there is room for some more edits. A crash in here leaves zeros at the end, and
@@ -745,24 +761,19 @@ impl ProjectFolder {
         if REFUSED.get() == Some(kind) {
             return Err(io::ErrorKind::StorageFull.into());
         }
-        let length = u32::try_from(payload.len() + 1)
-            .map_err(|_| io::Error::other("the change is larger than 4 GB"))?;
-        let mut record = Vec::with_capacity(RECORD_HEADER + payload.len() + 1);
-        record.extend(length.to_le_bytes());
-        record.extend([0; 4]);
-        record.push(kind);
-        record.extend(payload);
-        let sum = checksum(&record[RECORD_HEADER..]);
-        record[4..RECORD_HEADER].copy_from_slice(&sum);
+        self.write(&record(kind, payload)?)
+    }
 
-        if let Err(error) = self.log.write_all(&record) {
+    /// Writes whole records.
+    fn write(&mut self, records: &[u8]) -> io::Result<()> {
+        if let Err(error) = self.log.write_all(records) {
             // Half a record would hide everything that is written after it. If
             // this fails, too, the next write starts at the same place.
             self.log.set_len(self.log_length).ok();
             self.log.seek(SeekFrom::Start(self.log_length)).ok();
             return Err(error);
         }
-        self.log_length += record.len() as u64;
+        self.log_length += records.len() as u64;
         Ok(())
     }
 
@@ -898,12 +909,37 @@ fn unused_name(path: &Path) -> PathBuf {
         .expect("a folder has fewer files than there are numbers")
 }
 
-/// Everything that can be read, and where the first damage is.
-pub(crate) fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
+/// What can be read of a log.
+pub(crate) struct ReadLog {
+    pub records: Vec<Logged>,
+    /// What is behind this does not count: it is damaged, or only a part of what belongs
+    /// together.
+    pub length: usize,
+    /// Only a part of what belongs together is no damage. It comes again, or Moss works it out
+    /// again.
+    pub is_damaged: bool,
+}
+
+/// Everything up to the first damage, or up to records that belong together and are not all
+/// there.
+pub(crate) fn read_log(bytes: &[u8]) -> Result<ReadLog, FolderError> {
     let mut records = Vec::new();
     let mut at = LOG_HEADER.len();
+    // The last record 8, how many there were before it, and the sums that still have to come.
+    let mut unfinished: Option<(usize, usize, &[[u8; 4]])> = None;
     while let Some(record) = bytes.get(at..).and_then(read_record) {
+        if let Some((start, count, [next, rest @ ..])) = unfinished {
+            // Behind another sum, an older version has gone on after a crash.
+            let goes_on = bytes[at + 4..].starts_with(next) && !rest.is_empty();
+            unfinished = goes_on.then_some((start, count, rest));
+        }
         match record {
+            [8, sums @ ..] => {
+                let (sums, more) = sums.as_chunks::<4>();
+                if !sums.is_empty() && more.is_empty() {
+                    unfinished = Some((at, records.len(), sums));
+                }
+            }
             [0, change @ ..] => match Change::from_bytes(change) {
                 Ok(change) => records.push(Logged::Change(change)),
                 Err(ChangeError::TooNew) => return Err(FolderError::TooNew),
@@ -955,7 +991,43 @@ pub(crate) fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError
         }
         at += RECORD_HEADER + record.len();
     }
-    Ok((records, at))
+    let is_damaged = at < bytes.len();
+    if let Some((start, count, _)) = unfinished {
+        records.truncate(count);
+        at = start;
+    }
+    Ok(ReadLog {
+        records,
+        length: at,
+        is_damaged,
+    })
+}
+
+/// These records behind one that names their sums. If not all of them are there, none counts.
+/// Versions up to 0.2.13 skip the first one and read the others.
+fn together(records: &[Vec<u8>]) -> io::Result<Vec<u8>> {
+    let sums = records.iter().flat_map(|it| &it[4..RECORD_HEADER]);
+    let first = record(8, &sums.copied().collect::<Vec<_>>())?;
+    Ok([first, records.concat()].concat())
+}
+
+/// The contents of record 1.
+fn numbered(id: ChangeId, number: u64) -> Vec<u8> {
+    [&id.to_bytes()[..], &number.to_le_bytes()].concat()
+}
+
+/// A record as it is in the log.
+fn record(kind: u8, contents: &[u8]) -> io::Result<Vec<u8>> {
+    let length = u32::try_from(contents.len() + 1)
+        .map_err(|_| io::Error::other("the change is larger than 4 GB"))?;
+    let mut record = Vec::with_capacity(RECORD_HEADER + contents.len() + 1);
+    record.extend(length.to_le_bytes());
+    record.extend([0; 4]);
+    record.push(kind);
+    record.extend(contents);
+    let sum = checksum(&record[RECORD_HEADER..]);
+    record[4..RECORD_HEADER].copy_from_slice(&sum);
+    Ok(record)
 }
 
 /// The contents of the record at the beginning, if they are intact.

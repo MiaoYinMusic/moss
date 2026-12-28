@@ -1,7 +1,7 @@
 //! Moss stops while it writes `changes.log`. What the log has then must end as the same song,
 //! once everything has arrived again.
 
-use super::nothing_is_lost::{ends_of_records, on_disk};
+use super::nothing_is_lost::on_disk;
 use super::*;
 use crate::Clock;
 
@@ -125,7 +125,6 @@ fn joined_by_two(cut: Cut) -> Option<(Vec<(Ticks, Ticks)>, String)> {
 }
 
 #[test]
-#[ignore = "Moss writes the change and its number one after the other"]
 fn a_change_cut_off_from_its_number_is_received_again() {
     let whole = joined_by_two(&|log, _| Some(log.len())).unwrap();
     assert_eq!(whole.0, [(0, 2 * BAR), (2 * BAR, 3 * BAR)]);

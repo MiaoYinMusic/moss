@@ -4,7 +4,7 @@
 mod cut_logs;
 mod nothing_is_lost;
 
-use super::project_folder::Scratch;
+use super::project_folder::{Scratch, ends_of_records, without_records};
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
