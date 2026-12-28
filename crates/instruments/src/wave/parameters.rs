@@ -307,8 +307,14 @@ impl Values {
     /// Only for an id that is in [`KNOBS`].
     #[inline(always)]
     pub fn of(&self, id: u16) -> f64 {
-        self.0[usize::from(PLACES[usize::from(id - KNOBS[0].id)])]
+        self.0[number(id)]
     }
+}
+
+/// Where the knob with this id is in [`KNOBS`].
+#[inline(always)]
+pub fn number(id: u16) -> usize {
+    usize::from(PLACES[usize::from(id - KNOBS[0].id)])
 }
 
 /// What can move a knob. There is room for 32.
@@ -430,6 +436,10 @@ pub fn parameter(id: u16) -> Option<&'static Parameter> {
     let Some((source, target, part)) = unpair(id) else {
         return knob(id);
     };
-    let place = (source * TARGETS.len() + target) * Part::ALL.len() + part as usize;
-    pair_parameters().get(place)
+    pair_parameters().get(pair_number(source, target, part))
+}
+
+/// Where a value of a pair is in [`pair_parameters`].
+pub fn pair_number(source: usize, target: usize, part: Part) -> usize {
+    (source * TARGETS.len() + target) * Part::ALL.len() + part as usize
 }

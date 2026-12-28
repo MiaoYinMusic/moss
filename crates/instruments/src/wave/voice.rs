@@ -3,13 +3,16 @@
 use super::{
     envelope::{Envelope, Stages},
     filter::Filter,
-    matrix::{Sources, moved},
+    lfo::{Lfo, Tempo},
+    matrix::{ENV_1, Matrix},
+    mover::Mover,
     noise::Noise,
     osc::{Aim, Oscillator, Room, UNISON, Warp},
     parameters::Values,
     step::{FRAMES, Lane, Ramp, STEP},
     tables::{self, Table},
 };
+use crate::db;
 use moss_sound_kit::octaves;
 
 /// What all voices share in a step.
@@ -22,6 +25,13 @@ pub struct Sound {
     pub shapes: &'static Table,
     /// The wheel, from -1 to 1.
     pub bend: f64,
+    /// The other wheel and the pressure, from 0 to 1.
+    pub wheel: f64,
+    pub pressure: f64,
+    pub tempo: Tempo,
+    pub lfos: [Lfo; 4],
+    /// Where the free ones are at the end of the step.
+    pub free: [u128; 4],
 }
 
 /// A key that goes down.
@@ -38,6 +48,8 @@ pub struct Start {
     pub room: usize,
     /// The pitch that it glides away from.
     pub from: f64,
+    /// How many frames there are before the next step.
+    pub late: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,12 +64,11 @@ enum State {
 
 pub struct Voice {
     pub pressed: u32,
-    pub key: u8,
     pub place: u32,
     pub room: usize,
+    pub mover: Mover,
     state: State,
     velocity: f64,
-    random: f64,
     /// In semitones, as the keys. It arrives at its key in so many steps.
     pub pitch: f64,
     gliding: u32,
@@ -86,18 +97,26 @@ struct Tone {
 
 impl Voice {
     /// It stands still until the next step, also when it begins in the middle of one.
-    pub fn new(start: &Start, sound: &Sound) -> Self {
-        let mut draws = (0..).map(|n| draw(start.seed, n));
+    pub fn new(start: &Start, sound: &Sound, matrix: &mut Matrix) -> Self {
+        let Start {
+            key,
+            velocity,
+            seed,
+            late,
+            ..
+        } = *start;
+        let mover = Mover::new(key, velocity, seed, late, sound, matrix);
+        let values = matrix.moved(&mover.sources(0., sound, matrix));
+        // The first is that of the source Random.
+        let mut draws = (1..).map(|n| draw(seed, n));
         let mut draw = || draws.next().unwrap();
-        let [random, noise] = [draw(), draw()];
-        let sources = sources(start.key, start.velocity, random);
-        let values = moved(&sound.knobs, &sources);
+        let noise = draw();
         let glide = glide_steps(values, sound.rate);
-        let is_gliding = glide > 0 && start.from != f64::from(start.key);
+        let is_gliding = glide > 0 && start.from != f64::from(key);
         let pitch = if is_gliding {
             start.from
         } else {
-            f64::from(start.key)
+            f64::from(key)
         };
         let unisons = [0, 1].map(|i| {
             let count = values.of(knob(i, 8)).round() as usize;
@@ -121,12 +140,11 @@ impl Voice {
         });
         Self {
             pressed: start.pressed,
-            key: start.key,
             place: start.place,
             room: start.room,
+            mover,
             state: State::Held,
-            velocity: start.velocity,
-            random,
+            velocity,
             pitch,
             gliding: if is_gliding { glide } else { 0 },
             glide,
@@ -139,16 +157,24 @@ impl Voice {
             filter: Filter::new(values, above_c3(values, sound, pitch), sound.rate),
             through: through(values).map(Ramp::still),
             amp: Envelope::new(Stages::new(values, 4300, sound.rate)),
-            loudness: Ramp::still(loudness(values, start.velocity)),
+            loudness: Ramp::still(loudness(values, sound, velocity)),
         }
     }
 
     /// Before each further step.
-    pub fn next(&mut self, sound: &Sound) {
-        let sources = sources(self.key, self.velocity, self.random);
-        let values = moved(&sound.knobs, &sources);
+    pub fn next(&mut self, sound: &Sound, matrix: &mut Matrix) {
+        self.mover.go();
+        // Env 1 runs from frame to frame, so its end of the step is still to come.
+        let mut amp = self.amp;
+        let amp = if matrix.uses(ENV_1) {
+            amp.run(FRAMES as u32)
+        } else {
+            0.
+        };
+        let values = matrix.moved(&self.mover.sources(amp, sound, matrix));
+        self.mover.follow(values, sound);
         self.glide = glide_steps(values, sound.rate);
-        let key = f64::from(self.key);
+        let key = f64::from(self.mover.key);
         if self.gliding > 0 {
             self.pitch += (key - self.pitch) / f64::from(self.gliding);
             self.gliding -= 1;
@@ -183,7 +209,7 @@ impl Voice {
             *ramp = ramp.to(to);
         }
         self.amp.next(Stages::new(values, 4300, sound.rate));
-        self.loudness = self.loudness.to(loudness(values, self.velocity));
+        self.loudness = (self.loudness).to(loudness(values, sound, self.velocity));
     }
 
     /// Adds the next `n` samples of a step, of which `done` are over.
@@ -269,7 +295,7 @@ impl Voice {
 
     /// Goes on with another key, without a new start.
     pub fn go_to(&mut self, key: u8) {
-        self.key = key;
+        self.mover.key = key;
         self.state = State::Held;
         self.gliding = self.glide;
     }
@@ -287,6 +313,7 @@ impl Voice {
         if self.state == State::Sustained {
             self.state = State::Released;
             self.amp.release();
+            self.mover.release();
         }
     }
 
@@ -312,16 +339,8 @@ const fn knob(oscillator: usize, number: u16) -> u16 {
     4100 + 30 * oscillator as u16 + number
 }
 
-fn sources(key: u8, velocity: f64, random: f64) -> Sources {
-    Sources {
-        velocity,
-        key: (0.5 + (f64::from(key) - 60.) / 120.).clamp(0., 1.),
-        random,
-    }
-}
-
 /// From 0 to 1: number `n` of the numbers that a note draws. Each computer draws the same.
-fn draw(seed: u32, n: u32) -> f64 {
+pub fn draw(seed: u32, n: u32) -> f64 {
     f64::from(scatter(seed ^ scatter(n + 1))) / 4294967296.
 }
 
@@ -340,9 +359,11 @@ fn glide_steps(values: &Values, rate: f64) -> u32 {
     (values.of(4003) * 0.001 * rate / FRAMES as f64).round() as u32
 }
 
-/// 1 at full velocity. The knob says how much of it a soft key loses.
-fn loudness(values: &Values, velocity: f64) -> f32 {
-    (1. - (1. - velocity) * values.of(4005) * 0.01) as f32
+/// 1 at full velocity. The knob says how much of it a soft key loses. The whole sound has the
+/// knob Level, so here is only what moves it in this voice.
+fn loudness(values: &Values, sound: &Sound, velocity: f64) -> f32 {
+    let level = db(values.of(4000) - sound.knobs.of(4000));
+    ((1. - (1. - velocity) * values.of(4005) * 0.01) * level) as f32
 }
 
 /// Level is a square law, and nothing while the switch is off.

@@ -40,6 +40,7 @@ enum Stage {
 
 /// Attack is a straight line. Decay and release fall like a discharge, but end on time. A
 /// stage takes its length from the knobs when it begins.
+#[derive(Clone, Copy)]
 pub struct Envelope {
     stages: Stages,
     stage: Stage,
@@ -109,6 +110,17 @@ impl Envelope {
         self.level
     }
 
+    /// The level after so many frames.
+    pub fn run(&mut self, frames: u32) -> f64 {
+        for _ in 0..frames {
+            if self.left == 0 {
+                break;
+            }
+            self.frame();
+        }
+        self.level
+    }
+
     fn arrive(&mut self) {
         self.level = self.goal;
         match self.stage {
@@ -156,28 +168,24 @@ mod tests {
         release: 300.,
     };
 
-    fn run(envelope: &mut Envelope, frames: usize) -> f64 {
-        (0..frames).fold(0., |_, _| envelope.frame())
-    }
-
     #[test]
     fn stages_end_on_time() {
         let mut envelope = Envelope::new(STAGES);
-        assert!((run(&mut envelope, 50) - 0.5).abs() < 1e-12);
-        assert!(run(&mut envelope, 49) < 1.);
+        assert!((envelope.run(50) - 0.5).abs() < 1e-12);
+        assert!(envelope.run(49) < 1.);
         for _ in 0..51 {
             assert_eq!(envelope.frame(), 1.);
         }
         // Halfway only e^-2.5 of the way is left.
-        let middle = run(&mut envelope, 500);
+        let middle = envelope.run(500);
         assert!((middle - (0.4 + 0.6 * 0.0759)).abs() < 1e-3, "{middle}");
-        assert!(run(&mut envelope, 499) > 0.4);
+        assert!(envelope.run(499) > 0.4);
         for _ in 0..500 {
             assert_eq!(envelope.frame(), 0.4);
         }
         envelope.release();
-        assert!(run(&mut envelope, 299) > 0. && !envelope.is_over());
-        assert_eq!(run(&mut envelope, 1), 0.);
+        assert!(envelope.run(299) > 0. && !envelope.is_over());
+        assert_eq!(envelope.run(1), 0.);
         assert!(envelope.is_over());
     }
 
@@ -185,16 +193,16 @@ mod tests {
     fn a_key_may_go_up_at_any_time() {
         for frames in [0, 30, 120, 400, 2000] {
             let mut envelope = Envelope::new(STAGES);
-            run(&mut envelope, frames);
+            envelope.run(frames);
             let held = envelope.level();
             envelope.release();
             let next = envelope.frame();
             assert!(next <= held && held - next < 0.02, "{frames}");
-            run(&mut envelope, 298);
+            envelope.run(298);
             // It is on its way out already, and that does not take longer now.
             envelope.end(100.);
             assert!(!envelope.is_over());
-            run(&mut envelope, 1);
+            envelope.run(1);
             assert!(envelope.is_over());
         }
     }
@@ -202,14 +210,14 @@ mod tests {
     #[test]
     fn sustain_follows_its_knob_in_a_line() {
         let mut envelope = Envelope::new(STAGES);
-        run(&mut envelope, 2000);
+        envelope.run(2000);
         envelope.next(Stages {
             sustain: 0.8,
             ..STAGES
         });
-        assert!((run(&mut envelope, FRAMES / 2) - 0.6).abs() < 1e-12);
-        assert_eq!(run(&mut envelope, FRAMES / 2), 0.8);
-        assert_eq!(run(&mut envelope, 100), 0.8);
+        assert!((envelope.run(FRAMES as u32 / 2) - 0.6).abs() < 1e-12);
+        assert_eq!(envelope.run(FRAMES as u32 / 2), 0.8);
+        assert_eq!(envelope.run(100), 0.8);
     }
 
     #[test]

@@ -114,3 +114,12 @@ pub fn rms(samples: &[f32]) -> f64 {
     let power: f64 = samples.iter().map(|x| f64::from(*x).powi(2)).sum();
     (power / samples.len() as f64).sqrt()
 }
+
+/// Of each bit of a sound.
+pub fn hash(sound: &[Vec<f32>; 2]) -> u64 {
+    let samples = sound.iter().flatten();
+    let bytes = samples.flat_map(|x| x.to_bits().to_le_bytes());
+    bytes.fold(0xcbf29ce484222325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
+}

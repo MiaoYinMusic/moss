@@ -269,15 +269,15 @@ impl Core {
                     let before = |samples: usize| line[(self.written + LINE - samples) % LINE];
                     let [near, far] = [before(whole), before(whole + 1)];
                     let level = 1. - DARK * back.abs();
-                    let mut out = [0.; 2];
+                    let mut out = [lanes[0][s], lanes[1][s]];
                     for c in 0..2 {
                         let echo = near[c] + (far[c] - near[c]) * between;
                         self.state[0][c] += DARK * (echo - self.state[0][c]);
-                        let sum = lanes[c][s] + back * self.state[0][c];
+                        let sum = out[c] + back * self.state[0][c];
                         out[c] = if sum.abs() < 1e-20 { 0. } else { sum };
-                        lanes[c][s] = out[c] * level;
                     }
                     line[self.written % LINE] = out;
+                    [lanes[0][s], lanes[1][s]] = out.map(|x| x * level);
                     self.written += 1;
                 }
             }

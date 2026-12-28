@@ -24,13 +24,20 @@ use travel::Travel;
 pub type Sample = (Zone, Arc<[f32]>);
 
 #[derive(Clone)]
-pub struct Controls(Arc<[Manual]>);
+pub struct Controls {
+    /// All knobs, and behind them the pairs of the Wave Synth.
+    knobs: Arc<[Manual]>,
+    wave: Option<Arc<wave::Shared>>,
+}
 
 impl Controls {
     pub fn set(&self, id: u16, value: f64) {
         wave::prepare(id, value);
-        if let Some(k) = self.0.iter().find(|k| k.param.id == id) {
+        if let Some(k) = self.knobs.iter().find(|k| k.param.id == id) {
             k.set(value);
+            if let Some(wave) = &self.wave {
+                wave.has_turned(id);
+            }
         }
     }
 }
@@ -83,7 +90,7 @@ impl Player {
             })
             .collect();
         samples.retain(|(z, data)| z.valid() && z.end <= data.len() as u64 / 2);
-        let controls = Controls(knobs);
+        let controls = Controls { knobs, wave: None };
         Self {
             preview: None,
             kind,
@@ -124,7 +131,7 @@ fn plain(p: &Parameter, value: f32) -> f64 {
     if let Kind::Range { min, mid, max, .. } = p.kind
         && mid != (min + max) * 0.5
     {
-        return Travel::new(p).value(t);
+        return p.clamp(Travel::new(p).value(t));
     }
     p.from_unit(t)
 }
@@ -249,7 +256,7 @@ impl Player {
             }
         }
         self.targets[i] = v;
-        if self.fresh || !matches!(self.controls.0[i].param.kind, Kind::Range { .. }) {
+        if self.fresh || !matches!(self.controls.knobs[i].param.kind, Kind::Range { .. }) {
             self.values[i] = v;
         } else {
             self.active |= 1 << i;
@@ -334,11 +341,11 @@ impl Player {
             NoteKind::Parameter { id, value } => {
                 if let Some(i) = self
                     .controls
-                    .0
+                    .knobs
                     .iter()
                     .position(|k| u32::from(k.param.id) == id)
                 {
-                    self.set(i, plain(self.controls.0[i].param, value))
+                    self.set(i, plain(self.controls.knobs[i].param, value))
                 }
             }
             NoteKind::On { velocity } if velocity > 0. => {
@@ -507,8 +514,8 @@ impl AudioProcessor for Player {
         l: &mut [f32],
         r: &mut [f32],
     ) {
-        for i in 0..self.controls.0.len() {
-            if let Some(value) = self.controls.0[i].changed(&mut self.revisions[i]) {
+        for i in 0..self.controls.knobs.len() {
+            if let Some(value) = self.controls.knobs[i].changed(&mut self.revisions[i]) {
                 self.set(i, value);
             }
         }

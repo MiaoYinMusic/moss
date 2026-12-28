@@ -7,6 +7,7 @@ mod filter;
 mod half;
 mod lfo;
 mod matrix;
+mod mover;
 mod noise;
 mod osc;
 mod parameters;
@@ -24,12 +25,24 @@ use crate::{Controls, db, plain};
 use effects::Effects;
 use filter::ECHOES;
 use half::Half;
+use lfo::{Lfo, Tempo};
+use matrix::Matrix;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, clean, sample_rate_or_default};
+use mover::Mover;
 use osc::Room;
 use parameters::Values;
-use std::time::Instant;
-use step::{Ramp, STEP};
+use std::{
+    sync::{
+        Arc,
+        atomic::{
+            AtomicU32,
+            Ordering::{Acquire, Release},
+        },
+    },
+    time::Instant,
+};
+use step::{FRAMES, Ramp, STEP};
 use voice::{Sound, Start, Voice, scatter};
 
 /// The knobs that choose a table.
@@ -42,21 +55,54 @@ pub(crate) fn prepare(id: u16, value: f64) {
     }
 }
 
+/// What the player and those who turn its knobs both know.
+#[derive(Default)]
+pub(crate) struct Shared {
+    /// Counts for each source the changes of its pairs. There are thousands, and most of the
+    /// time none changes.
+    pairs: [AtomicU32; SOURCES.len()],
+}
+
+impl Shared {
+    pub(crate) fn has_turned(&self, id: u16) {
+        if let Some((source, ..)) = unpair(id) {
+            self.pairs[source].fetch_add(1, Release);
+        }
+    }
+}
+
 pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcessor>, Controls) {
-    let controls = Controls(KNOBS.iter().map(|knob| Manual::new(knob, values)).collect());
-    let knobs = Values(std::array::from_fn(|i| controls.0[i].get()));
+    let all = KNOBS.iter().chain(pair_parameters());
+    let shared = Arc::<Shared>::default();
+    let controls = Controls {
+        knobs: all.map(|knob| Manual::new(knob, values)).collect(),
+        wave: Some(shared.clone()),
+    };
+    let knobs = Values(std::array::from_fn(|i| controls.knobs[i].get()));
     let shapes = tables::build(0).expect("the first table is always there");
+    let mut matrix = Matrix::new(&knobs, &controls.knobs[KNOBS.len()..]);
+    let sound = Sound {
+        rate: sample_rate_or_default(rate),
+        // One that only a newer Moss has sounds like the first.
+        tables: TABLES.map(|id| tables::build(knobs.of(id) as usize).unwrap_or(shapes)),
+        shapes,
+        lfos: std::array::from_fn(|n| Lfo::new(n, &knobs)),
+        knobs,
+        bend: 0.,
+        wheel: 0.,
+        pressure: 0.,
+        tempo: Tempo::default(),
+        free: [0; 4],
+    };
     let player = Player {
         controls: controls.clone(),
         revisions: [0; KNOBS.len()],
-        sound: Sound {
-            rate: sample_rate_or_default(rate),
-            // One that only a newer Moss has sounds like the first.
-            tables: TABLES.map(|id| tables::build(knobs.of(id) as usize).unwrap_or(shapes)),
-            shapes,
-            knobs,
-            bend: 0.,
-        },
+        shared,
+        seen: [0; _],
+        newest: nobody(&sound, &mut matrix),
+        is_stale: true,
+        matrix,
+        sound,
         voices: Vec::with_capacity(ROOM),
         room: Box::default(),
         echoes: vec![[0.; 2]; ROOM * ECHOES].into(),
@@ -69,8 +115,16 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
         started: 0,
         last: None,
         has_pedal: false,
+        was_playing: false,
     };
     (Box::new(player), controls)
+}
+
+/// What moves the effects before the first note.
+fn nobody(sound: &Sound, matrix: &mut Matrix) -> Mover {
+    let mut mover = Mover::new(60, 0., 0, 0, sound, matrix);
+    mover.release();
+    mover
 }
 
 /// Twice as many as can be held, because a voice that is replaced falls silent beside the new
@@ -84,6 +138,14 @@ const LEGATO: f64 = 2.;
 struct Player {
     controls: Controls,
     revisions: [u64; KNOBS.len()],
+    shared: Arc<Shared>,
+    /// Up to where the changes of pairs are known.
+    seen: [u32; SOURCES.len()],
+    matrix: Matrix,
+    /// Whether a knob or a pair has changed since the matrix looked.
+    is_stale: bool,
+    /// Of the newest voice, or the last there was. It moves the effects.
+    newest: Mover,
     sound: Sound,
     /// The newest is the last.
     voices: Vec<Voice>,
@@ -104,6 +166,8 @@ struct Player {
     /// When the note that began last was pressed, and its pitch.
     last: Option<(u32, f64)>,
     has_pedal: bool,
+    /// Whether the song went on, from the same place.
+    was_playing: bool,
 }
 
 impl Player {
@@ -114,7 +178,7 @@ impl Player {
     /// The odd digits keep all frames off the point where the rounding turns, at each usual rate
     /// and each tempo with one decimal.
     fn place(&self, transport: &Transport, offset: u32) -> u32 {
-        let beats_per_frame = transport.bpm / (60. * self.sound.rate);
+        let beats_per_frame = self.sound.tempo.beats_per_frame;
         let beats = transport.position_beats + f64::from(offset) * beats_per_frame;
         (beats * 64. + 0.504_123_457) as u32
     }
@@ -123,18 +187,70 @@ impl Player {
         self.sound.knobs.of(id)
     }
 
-    fn step(&mut self) {
+    /// After knobs have changed, before somebody listens to them.
+    fn follow(&mut self) {
+        if std::mem::take(&mut self.is_stale) {
+            self.matrix.follow(&self.sound.knobs);
+            self.sound.lfos = std::array::from_fn(|n| Lfo::new(n, &self.sound.knobs));
+        }
+    }
+
+    /// When the song starts or jumps, the free LFOs go to where they would be if it had come
+    /// from its beginning. When it stops, they go on.
+    fn start(&mut self, transport: &Transport) {
+        if !transport.playing {
+            return;
+        }
+        self.follow();
+        let sources = self.newest.sources(0., &self.sound, &self.matrix);
+        self.newest.follow(self.matrix.moved(&sources), &self.sound);
+        let left = self.left();
+        let samples = transport.position_samples + i64::from(left);
+        for (free, speed) in self.sound.free.iter_mut().zip(self.newest.speeds) {
+            *free = (i128::from(samples) * i128::from(speed)) as u128;
+        }
+        self.keep_time(transport, left);
+    }
+
+    /// Those with Sync are where the song says, so many frames behind the start of the block.
+    fn keep_time(&mut self, transport: &Transport, frames: u32) {
+        for (free, lfo) in self.sound.free.iter_mut().zip(&self.sound.lfos) {
+            if let Some(place) = lfo.place(transport, &self.sound.tempo, frames) {
+                *free = place;
+            }
+        }
+    }
+
+    /// How many frames of the step are to come.
+    fn left(&self) -> u32 {
+        (STEP - self.done) as u32 / 2
+    }
+
+    /// At this frame of the block.
+    fn step(&mut self, transport: &Transport, at: usize) {
+        self.follow();
+        for (free, speed) in self.sound.free.iter_mut().zip(self.newest.speeds) {
+            *free = free.wrapping_add(u128::from(speed) * FRAMES as u128);
+        }
+        self.keep_time(transport, (at + FRAMES) as u32);
         self.choose_tables();
-        self.voices
-            .iter_mut()
-            .for_each(|voice| voice.next(&self.sound));
+        for voice in &mut self.voices {
+            voice.next(&self.sound, &mut self.matrix);
+        }
+        if let Some(newest) = self.voices.last() {
+            self.newest = newest.mover;
+        } else {
+            self.newest.go();
+            let sources = self.newest.sources(0., &self.sound, &self.matrix);
+            self.newest.follow(self.matrix.moved(&sources), &self.sound);
+        }
         if let Some((pressed, pitch)) = &mut self.last
             && let Some(newest) = self.voices.last().filter(|voice| voice.pressed == *pressed)
         {
             *pitch = newest.pitch;
         }
         self.halves.iter_mut().for_each(Half::settle);
-        self.effects.next(&self.sound.knobs);
+        self.effects.next(self.matrix.last());
         let level = db(self.knob(4000)) as f32;
         let before = self.level.unwrap_or(Ramp::still(level));
         self.level = Some(before.to(level));
@@ -160,8 +276,15 @@ impl Player {
                 if let Ok(i) = KNOBS.binary_search_by_key(&id, |knob| knob.id.into()) {
                     self.sound.knobs.0[i] = plain(&KNOBS[i], value);
                 }
+                self.matrix.turn(id, value);
+                self.is_stale = true;
             }
             NoteKind::PitchBend(bend) => self.sound.bend = clean(f64::from(bend)).clamp(-1., 1.),
+            NoteKind::Pressure(value) => self.sound.pressure = from_0_to_1(value),
+            NoteKind::Control {
+                controller: 1,
+                value,
+            } => self.sound.wheel = from_0_to_1(value),
             NoteKind::Control {
                 controller: 64,
                 value,
@@ -208,7 +331,7 @@ impl Player {
             self.started += 1;
             self.started
         };
-        let is_twin = |voice: &&Voice| voice.key == key && voice.place == place;
+        let is_twin = |voice: &&Voice| voice.mover.key == key && voice.place == place;
         let twins = self.voices.iter().filter(is_twin).count() as u32;
         let is_free = |room: &usize| self.voices.iter().all(|voice| voice.room != *room);
         let start = Start {
@@ -222,9 +345,11 @@ impl Player {
             from: (self.last)
                 .filter(|_| mode != LEGATO)
                 .map_or(f64::from(key), |(_, pitch)| pitch),
+            late: self.left(),
         };
+        self.follow();
         self.choose_tables();
-        let voice = Voice::new(&start, &self.sound);
+        let voice = Voice::new(&start, &self.sound, &mut self.matrix);
         self.last = Some((self.pressed, voice.pitch));
         self.voices.push(voice);
     }
@@ -258,7 +383,7 @@ impl Player {
         let next = newest.filter(|(_, pressed)| **pressed > 0 && self.knob(4002) != POLY);
         let next = next.map(|(key, _)| key as u8);
         for voice in self.voices.iter_mut() {
-            if voice.key == key && voice.is_held() {
+            if voice.mover.key == key && voice.is_held() {
                 // With a single voice, a key that is still down gets it back.
                 match next {
                     Some(key) => voice.go_to(key),
@@ -292,6 +417,10 @@ impl Player {
     }
 }
 
+fn from_0_to_1(value: f32) -> f64 {
+    clean(f64::from(value)).clamp(0., 1.)
+}
+
 impl AudioProcessor for Player {
     fn silence(&mut self) {
         self.reset();
@@ -301,13 +430,16 @@ impl AudioProcessor for Player {
         self.level = None;
         self.done = STEP;
         self.started = 0;
+        self.sound.free = [0; 4];
+        self.newest = nobody(&self.sound, &mut self.matrix);
     }
 
     fn reset(&mut self) {
         self.keys.fill(0);
         self.has_pedal = false;
-        self.sound.bend = 0.;
+        (self.sound.bend, self.sound.wheel, self.sound.pressure) = (0., 0., 0.);
         self.last = None;
+        self.was_playing = false;
         self.voices.iter_mut().for_each(|voice| voice.key_up(false));
     }
 
@@ -319,12 +451,23 @@ impl AudioProcessor for Player {
         left: &mut [f32],
         right: &mut [f32],
     ) {
-        let knobs = self.controls.0.iter().zip(&mut self.revisions);
+        let (knobs, pairs) = self.controls.knobs.split_at(KNOBS.len());
+        let knobs = knobs.iter().zip(&mut self.revisions);
         for ((knob, seen), value) in knobs.zip(&mut self.sound.knobs.0) {
             if let Some(turned) = knob.changed(seen) {
                 *value = turned;
+                self.is_stale = true;
             }
         }
+        for (source, changes) in self.shared.pairs.iter().enumerate() {
+            let changes = changes.load(Acquire);
+            if changes != self.seen[source] {
+                self.seen[source] = changes;
+                self.matrix.read(source, pairs);
+                self.is_stale = true;
+            }
+        }
+        self.sound.tempo = Tempo::new(transport, self.sound.rate);
         let mut notes = notes;
         let mut at = 0;
         while at < left.len() {
@@ -332,6 +475,10 @@ impl AudioProcessor for Player {
             (now, notes) = notes.split_at(notes.partition_point(|note| note.offset as usize <= at));
             // What a curve says counts for the notes of the same frame, and comes behind them.
             for is_knob in [true, false] {
+                if !is_knob && self.was_playing != transport.playing {
+                    self.was_playing = transport.playing;
+                    self.start(transport);
+                }
                 for event in now {
                     if matches!(event.kind, NoteKind::Parameter { .. }) == is_knob {
                         self.event(event, transport);
@@ -340,7 +487,7 @@ impl AudioProcessor for Player {
             }
             if self.done == STEP {
                 self.done = 0;
-                self.step();
+                self.step(transport, at);
             }
             let next = (notes.first()).map_or(left.len(), |note| note.offset as usize);
             let frames = (next.min(left.len()) - at).min((STEP - self.done) / 2);

@@ -115,18 +115,9 @@ fn equal_in_every_block_size() {
 /// Nothing here depends on the system, so these are the same on each computer.
 #[test]
 fn samples_are_the_same_everywhere() {
-    let hash = |warp, rate| {
-        let sound = Player::at(rate, &busy(warp)).play(6000, &events());
-        let bytes = sound
-            .iter()
-            .flatten()
-            .flat_map(|x| x.to_bits().to_le_bytes());
-        bytes.fold(0xcbf29ce484222325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-        })
-    };
+    let sound = |warp, rate| Player::at(rate, &busy(warp)).play(6000, &events());
     let hashes: Vec<_> = (0..7)
-        .map(|w| [44100., 48000.].map(|rate| hash(w, rate)))
+        .map(|w| [44100., 48000.].map(|rate| hash(&sound(w, rate))))
         .collect();
     let expected = [
         [0x46c3b7c80135b5f4, 0x7712fdbed412cc72],
