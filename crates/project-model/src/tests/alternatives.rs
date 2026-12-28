@@ -523,6 +523,7 @@ fn what_somebody_else_has_made_does_not_come_only_from_here() {
         let copy = scratch.0.join(format!("{who} Copy.moss"));
         let original = e.folder().unwrap().path().to_owned();
         e.save_as(&copy).unwrap();
+        assert_eq!(is_own(&e), who == 1);
         let (mut e, _) = reopen(e, 3);
         assert_eq!(is_own(&e), who == 1);
         e.audio_track();

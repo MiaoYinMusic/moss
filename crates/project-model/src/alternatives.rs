@@ -776,7 +776,9 @@ impl Editor {
         }
         let mut all = self.alternatives.with(&self.history.steps);
         all.any(|it| {
-            it.number.or(it.former_number).is_none() && it.change.is_work_elsewhere(self.me)
+            // A copy made with Save As has the former ones in memory, but not on the disk.
+            let former = it.former_number.filter(|_| self.is_shared());
+            it.number.or(former).is_none() && it.change.is_work_elsewhere(self.me)
         })
     }
 
